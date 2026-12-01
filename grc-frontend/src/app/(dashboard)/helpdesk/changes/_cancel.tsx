@@ -1,7 +1,7 @@
 "use client";
 
-/** "Cancel change" with a confirm that takes a reason (deploy 4). The change ends Cancelled (or Closed when the
- *  workflow has no Cancelled status), its pending approval is withdrawn and its SLA stops. Private file: not a route. */
+/** "Cancel change" with a confirm that takes a reason (deploy 4). The change ends Cancelled (r16: the status is
+ *  created for a tenant that had none), its pending approval is withdrawn and its SLA stops. Private file: not a route. */
 import { useState } from "react";
 import { Btn, Field, FormError, Modal, Textarea, hdCall } from "../_admin";
 

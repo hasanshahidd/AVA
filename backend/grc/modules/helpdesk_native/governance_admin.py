@@ -532,15 +532,16 @@ def list_risk_matrix(db: Session, tid: int) -> dict:
 
 
 def put_risk_cell(db: Session, tid: int, body: RiskMatrixPut) -> dict:
-    impact = _req_text(body.impact, "impact")
-    likelihood = _req_text(body.likelihood, "likelihood")
+    # r16: one row per cell whatever the case ("High" == "high"); the case-blind unique index backs this
+    impact = " ".join(_req_text(body.impact, "impact").lower().split())
+    likelihood = " ".join(_req_text(body.likelihood, "likelihood").lower().split())
     risk_level = _req_text(body.risk_level, "risk_level")
     row = (
         db.query(HDChangeRiskMatrix)
         .filter(
             HDChangeRiskMatrix.tenant_id == tid,
-            HDChangeRiskMatrix.impact == impact,
-            HDChangeRiskMatrix.likelihood == likelihood,
+            func.lower(HDChangeRiskMatrix.impact) == impact,
+            func.lower(HDChangeRiskMatrix.likelihood) == likelihood,
         )
         .first()
     )

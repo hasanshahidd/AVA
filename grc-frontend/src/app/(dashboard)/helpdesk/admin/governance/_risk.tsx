@@ -31,6 +31,9 @@ export function RiskBadge({ level }: { level?: string | null }) {
   return <span className={`inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold ring-1 ring-inset ${tone}`}>{levelLabel(level)}</span>;
 }
 
+// r16: a level is stored lower-case (the server keeps one row per cell whatever the case), so new axis levels match it
+const cellKey = (v: string) => v.toLowerCase().replace(/\s+/g, " ").trim();
+
 const scrollToGrid = () => document.getElementById("risk-grid")?.scrollIntoView({ behavior: "smooth" });
 
 export function RiskMatrixTab() {
@@ -111,8 +114,8 @@ export function RiskMatrixTab() {
             );
           }} />
         <AxisAdders>
-          <AddLevel label="Add impact level" onAdd={(v) => setExtraImpacts((x) => [...x, v])} />
-          <AddLevel label="Add likelihood level" onAdd={(v) => setExtraLikelihoods((x) => [...x, v])} />
+          <AddLevel label="Add impact level" onAdd={(v) => setExtraImpacts((x) => [...x, cellKey(v)])} />
+          <AddLevel label="Add likelihood level" onAdd={(v) => setExtraLikelihoods((x) => [...x, cellKey(v)])} />
         </AxisAdders>
       </Gate>
     </Section>

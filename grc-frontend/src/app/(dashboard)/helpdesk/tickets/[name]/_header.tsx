@@ -3,14 +3,14 @@
 /** The ticket page's header band (r14, owner on prod #82): #, process, subject and the status / priority / SLA chips
  *  on the left; on the right ONLY the inline Assignee picker, ONE primary button for the next step (the same one the
  *  progress line shows), the "AI" menu and the "More" menu (every other action). Private file: not a route. */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowUpCircle, Ban, Bug, Search, CheckCircle2, ChevronDown, Clock, FileText, GitPullRequest, RotateCcw, ShieldAlert, Siren, Sparkles, UserPlus, XCircle } from "lucide-react";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 import { BackLink, processList } from "../../_back";
 import { AI_OFF, useAiStatus } from "../../_ai_assist";
-import { Avatar, Chip, PRIORITY_CHIP, changeSlaWaiting, dueWords, slaPaused, slaState } from "../../_ui";
+import { Avatar, Chip, PRIORITY_CHIP, changeSlaWaiting, dueWords, slaPaused, slaState, useEscapeClose } from "../../_ui";
 import { useMyEmail } from "../../_me";
 import { flowPosition } from "../../_flows";
 import { EscalateDialog } from "./_escalate";
@@ -52,11 +52,10 @@ function AiMenu({ items, onPick, busy }: { items: AiItem[]; onPick: (id: AiItem[
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => { const n = e.target as Node; if (!ref.current?.contains(n) && !menu.current?.contains(n)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+    return () => document.removeEventListener("mousedown", away);
   }, [open]);
+  useEscapeClose(open, useCallback(() => setOpen(false), []));
   return (
     <div ref={ref} className="relative">
       <button onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} disabled={busy} title="Every AI action on this ticket: summary, reply draft, resolution, root cause, knowledge article"
@@ -110,10 +109,10 @@ function AssigneePicker({ t, data, agents, canEdit: can, assign }: { t: any; dat
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", away); document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
   }, [open]);
+  useEscapeClose(open, useCallback(() => setOpen(false), []));
   // owner #23: with a team, only its members who can take tickets (workable.py); else every agent
   const eligible: { email: string; name: string }[] | null = data?.assign?.eligible ?? null;
   const people = eligible ? eligible.map((e) => ({ value: e.email, label: e.name || e.email }))

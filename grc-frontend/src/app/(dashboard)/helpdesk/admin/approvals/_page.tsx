@@ -12,6 +12,7 @@ import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Toggle, hdCall, useConfirmDelete } from "../../_admin";
 import { HowThisWorks } from "../../_how";
 import { MultiSelectDropdown } from "@/components/ui/MultiSelectDropdown";
+import { humanize } from "@/lib/hdFormat";
 
 const BASE = "/helpdesk/admin/approval-chains";
 const PROCESS_LABEL: Record<string, string> = { change: "Change", service_request: "Service request" };
@@ -100,7 +101,7 @@ export default function ApprovalChainsAdmin() {
               <td className="px-4 py-2.5 font-medium">{c.name}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-slate-600">
                 {PROCESS_LABEL[c.process] || c.process}
-                {c.change_type ? ` · ${c.change_type}` : ""}{c.request_category ? ` · ${c.request_category}` : ""}
+                {c.change_type ? ` · ${humanize(c.change_type)}` : ""}{c.request_category ? ` · ${c.request_category}` : ""}
               </td>
               <td className="px-4 py-2.5 text-[12px] text-slate-600">
                 {(c.stages || []).map((s: any, i: number) => (

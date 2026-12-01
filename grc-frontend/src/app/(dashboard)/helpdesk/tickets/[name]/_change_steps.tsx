@@ -17,6 +17,7 @@ import { ChangeRelease } from "./_release";
 import { FindRootCauseButton } from "./_find_root_cause";
 import { Card, Empty } from "./_kit";
 import { StepPages } from "./_steps";
+import { humanize } from "@/lib/hdFormat";
 
 const ORDER = ["draft", "pending_approval", "approved", "scheduled", "in_progress", "review", "closed"];
 // the sub-page a change opens on: where its work is now
@@ -39,8 +40,8 @@ export function ChangeSteps({ t, data, id, canFind, onChanged, onNote, goTab }: 
         <div className="space-y-3">
           <Card title="Implementation plan" sub="Edit it until the change is finished." actions={<ChangeActions change={t} onChanged={onChanged} />}>
             <div className="grid gap-x-6 sm:grid-cols-3">
-              <PropRow label="Change type"><span className="capitalize">{t.change_type || "Not set"}</span></PropRow>
-              <PropRow label="Risk"><span className="capitalize">{t.change_risk || "Not assessed"}</span></PropRow>
+              <PropRow label="Change type">{humanize(t.change_type) || "Not set"}</PropRow>
+              <PropRow label="Risk">{humanize(t.change_risk) || "Not assessed"}</PropRow>
               <PropRow label="Approval"><ApprovalBadge state={t.approval_state} /></PropRow>
             </div>
             <div className="mt-2 space-y-3"><ChangePlan t={t} onChanged={onChanged} /></div>

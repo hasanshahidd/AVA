@@ -1200,6 +1200,36 @@ def _ensure_risk_matrix(db: Session, tid: int) -> int:
     return created
 
 
+def _cell_key(v) -> str:
+    return " ".join(str(v or "").lower().split())
+
+
+def dedupe_risk_matrix(db: Session, tid: int) -> int:
+    """r16 boot heal: the risk matrix listed a cell twice. The unique index on (tenant, impact, likelihood) is
+    case-sensitive, so an admin's "High" sat beside the seeded "high" (and an older table may lack the index).
+    Keep the oldest row per cell (it takes the newest row's level and CAB flag, the latest decision), delete the
+    rest, store the keys lower-case, then add a case-blind unique index so it cannot recur. Returns rows deleted."""
+    rows = (db.query(HDChangeRiskMatrix).filter(HDChangeRiskMatrix.tenant_id == tid)
+            .order_by(HDChangeRiskMatrix.id.asc()).all())
+    keep: dict = {}
+    dropped = 0
+    for r in rows:
+        k = (_cell_key(r.impact), _cell_key(r.likelihood))
+        first = keep.setdefault(k, r)
+        if first is not r:
+            first.risk_level, first.cab_required = r.risk_level, r.cab_required
+            db.delete(r)
+            dropped += 1
+    db.flush()
+    for (impact, likelihood), r in keep.items():
+        r.impact, r.likelihood = impact, likelihood
+    db.commit()
+    db.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_hd_change_risk_cell_ci ON grc_hd_change_risk_matrix "
+                    "(tenant_id, lower(impact), lower(likelihood))"))
+    db.commit()
+    return dropped
+
+
 def _ensure_process_categories(db: Session, tid: int, model) -> int:
     """Seed the canonical category tree (SERVICE_CATALOG → category + subcategory)
     into a per-process category table (incident/problem/change). Idempotent — upserts
@@ -1384,9 +1414,11 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     from . import cancelled_end  # r10-a: cancelled tickets stamped as resolved before the rule
     from . import kb_visibility  # r13: platform how-to articles are agents-only
     from . import kb_capture  # deploy 4
-    for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
+    for _heal in (dedupe_risk_matrix,  # r16: before the baseline re-adds a cell under its lower-case key
+                  ensure_governance_baseline, _ensure_departments, sla_unify.unify,
                   category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status,
-                  cancelled_end.heal, kb_visibility.heal, seed_hd_roles,  # r12: preset roles regain missing perms on boot
+                  cancelled_end.heal, cancelled_end.heal_status,  # r16: a Cancelled status for every tenant
+                  kb_visibility.heal, seed_hd_roles,  # r12: preset roles regain missing perms on boot
                   approvals.heal_ended_pending,  # deploy 4: closed tickets no longer "Waiting for approval"
                   kb_capture.apply_mode):  # deploy 4: earlier AI drafts follow "Publish for agents now"
         try:

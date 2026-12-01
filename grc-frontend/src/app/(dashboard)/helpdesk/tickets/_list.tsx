@@ -78,8 +78,8 @@ const EXTRA: Record<Proc, { head: string; cell: (t: any) => React.ReactNode; csv
   },
   change: {
     head: "Type · window",
-    cell: (t) => <span className="text-[12px]"><span className="capitalize">{t.change_type || "—"}</span>{t.planned_start ? <span className="block text-[11px] text-[#64748B]">{fmtDateTime(t.planned_start)}</span> : null}</span>,
-    csv: (t) => [t.change_type, t.planned_start].filter(Boolean).join(" · "),
+    cell: (t) => <span className="text-[12px]"><span>{humanize(t.change_type) || "—"}</span>{t.planned_start ? <span className="block text-[11px] text-[#64748B]">{fmtDateTime(t.planned_start)}</span> : null}</span>,
+    csv: (t) => [humanize(t.change_type), t.planned_start].filter(Boolean).join(" · "),
   },
 };
 

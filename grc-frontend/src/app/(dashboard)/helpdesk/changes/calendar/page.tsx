@@ -19,6 +19,7 @@ import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Textarea, hdCall,
 import { ApprovalBadge } from "../_actions";
 import { useQueryParam } from "@/lib/useQueryParam";
 import { fmtDateTime } from "../../_dates";
+import { humanize } from "@/lib/hdFormat";
 
 type Chg = {
   name: string; subject: string; approval_state: string; change_type: string | null; change_risk: string | null;
@@ -175,7 +176,7 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
                   <span className="min-w-0 flex-1 truncate text-[13px] font-medium">#{c.name} {c.subject}</span>
                   <ApprovalBadge state={c.approval_state} />
                 </div>
-                <div className="mt-0.5 text-[12px] text-slate-500">{fmt(c.planned_start)} → {fmt(c.planned_end)}{c.change_risk ? ` · ${c.change_risk} risk` : ""}</div>
+                <div className="mt-0.5 text-[12px] text-slate-500">{fmt(c.planned_start)} → {fmt(c.planned_end)}{c.change_risk ? ` · ${humanize(c.change_risk)} risk` : ""}</div>
                 {c.clashes_with.length > 0 && (
                   <div className="mt-1 inline-flex items-center gap-1 text-[11.5px] font-semibold text-red-700"><AlertTriangle size={12} /> Clashes with #{c.clashes_with.join(", #")}</div>
                 )}

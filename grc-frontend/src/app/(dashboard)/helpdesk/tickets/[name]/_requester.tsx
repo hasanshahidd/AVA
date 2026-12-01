@@ -4,12 +4,12 @@
  *  searchable people picker (workspace sign-ins + contacts, GET /helpdesk/contacts/requesters), showing who raised
  *  it until someone picks another; and the Customer picker, suggested from the requester's email. Saving goes
  *  through the ticket's own update (contact / customer_id). Private file: not a route. */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Search } from "lucide-react";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 import { apiClient } from "@/lib/api";
-import { Avatar, useHd } from "../../_ui";
+import { Avatar, useEscapeClose, useHd } from "../../_ui";
 
 type Person = { email: string; name: string; kind: "user" | "contact" };
 type Act = (path: string, body: any, ok: string) => Promise<boolean>;
@@ -37,6 +37,7 @@ export function RequesterPicker({ t, canEdit, act }: { t: any; canEdit: boolean;
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
   }, [open]);
+  useEscapeClose(open, useCallback(() => setOpen(false), []));
   const label = people.find((p) => p.email.toLowerCase() === current.toLowerCase())?.name || current;
   const pick = (p: Person) => { setOpen(false); setQ(""); if (p.email !== current) void act("update", { contact: p.email }, `Requester set to ${p.name}.`); };
   return (

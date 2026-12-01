@@ -45,7 +45,7 @@ export function KeyRoutingFields({ value, onChange }: { value: Routing; onChange
       {noTeam && (
         <p className="m-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-800">
           {dept?.name} has no default team yet, so its tickets would arrive unassigned. Pick a team here, or give the
-          department a default team in Settings → Departments.
+          department a default team in Settings → People & routing → Service departments.
         </p>
       )}
       {!value.default_department_id && !value.default_team_id && (

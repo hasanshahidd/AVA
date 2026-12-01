@@ -166,8 +166,9 @@ def _sync_terminal_status(db: Session, tid: int, cid: int, label: str, cancelled
     status chain), so there's no seeded transition into 'Closed' — we set it
     directly and recompute the SLA here, which stamps the resolution. Idempotent."""
     ticket = _get_change(db, tid, cid)
-    st = tickets._status_by_label(db, tid, label)
-    if st is None and cancelled:  # deploy 4: a workflow with no "Cancelled" status ends it as Closed
+    # r16: Cancelled is created when the tenant has none (it used to end the change "Closed")
+    st = tickets.cancelled_end.cancelled_status(db, tid) if cancelled else tickets._status_by_label(db, tid, label)
+    if st is None and cancelled:  # only when an admin made "Cancelled" an open status
         st = tickets._status_by_label(db, tid, tickets.CLOSED_LABEL)
     if not ticket or not st or ticket.status_id == st.id:
         return
@@ -556,7 +557,7 @@ def record_pir(cid: int, body: PirBody, db: Session = Depends(get_db),
 
 def cancel(db: Session, tid: int, cid: int, actor_email: Optional[str], reason: Optional[str] = None) -> dict:
     """Cancel a change from any state: approval_state=cancelled, its pending CAB approval withdrawn, the ticket
-    ended Cancelled (Closed when the workflow has no Cancelled status) with cancelled_on and no resolution, so
+    ended Cancelled (the status is created when the tenant has none) with cancelled_on and no resolution, so
     the SLA stops and Resolve is gone. The reason is kept on the ticket and its activity."""
     r = _apply(db, tid, cid, "cancel", actor_email=actor_email)
     if r.get("ok"):
