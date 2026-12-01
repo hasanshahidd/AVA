@@ -283,9 +283,24 @@ def agent_not_applicable(check: dict, runner_type: str, host_family: Optional[st
         return None   # SQL, cloud, manual: not tied to the host OS
     if fam in allowed:
         return None
+    names = {"linux": "Linux", "macos": "macOS", "unix": "Unix", "windows": "Windows"}
+    rule_os = "Linux" if allowed <= _POSIX_FAMILIES and "linux" in allowed else " / ".join(names.get(a, a) for a in sorted(allowed))
     return RunnerResult(status="skipped",
-                        summary=f"Not applicable on a {fam} host (this check is for: {', '.join(sorted(allowed))}).",
-                        raw_output={"not_applicable": True, "host_family": fam})
+                        summary=f"Not applicable: {rule_os}-only rule; this host runs {names.get(fam, fam)}.",
+                        raw_output={"not_applicable": True, "host_family": fam, "rule_families": sorted(allowed)})
+
+
+def record_result(db: Session, *, tenant_id: int, user_id: Optional[int], plugin: CompliancePlugin,
+                  asset: Optional[ITAsset], result: RunnerResult, triggered_by: str = "scan_all") -> CompliancePluginRun:
+    """A run row for a rule the scan decided WITHOUT executing it (Not applicable on this OS, or no login here can
+    run it). Without the row the scan's progress never reaches its total and the rule keeps an older verdict."""
+    now = datetime.utcnow()
+    run = CompliancePluginRun(tenant_id=tenant_id, plugin_id=plugin.id, asset_id=asset.id if asset else None,
+                              status="running", triggered_by=triggered_by, triggered_by_user_id=user_id,
+                              started_at=now, remediation_shown=plugin.remediation)
+    db.add(run)
+    db.flush()
+    return _finalize_run(db, run, result, plugin=plugin, tenant_id=tenant_id, user_id=user_id, triggered_by=triggered_by)
 
 
 def execute_plugin(
@@ -380,26 +395,14 @@ def execute_plugin(
     # applicable_host_families, return not_applicable (skipped) — never a
     # silent auto-pass and never a fabricated fail.
     host_family = _resolve_host_family(run_asset or asset)
-    applicable_families = effective_check.get("applicable_host_families") or []
-    if applicable_families and host_family:
-        allowed = {str(f).lower() for f in applicable_families}
+    if effective_check.get("applicable_host_families") and host_family == "windows" \
+            and isinstance(effective_check.get("windows_winrm"), dict):
         # Windows alternate payload: swap runner + check when present.
-        if host_family == "windows" and isinstance(effective_check.get("windows_winrm"), dict):
-            win_cd = dict(effective_check["windows_winrm"])
-            result = run_check("windows_winrm", win_cd, credentials)
-        elif host_family not in allowed:
-            result = RunnerResult(
-                status="skipped",
-                summary=(
-                    f"Not applicable on host OS family '{host_family}' "
-                    f"(rule applies to: {sorted(allowed)})."
-                ),
-                raw_output={"not_applicable": True, "host_family": host_family},
-            )
-        else:
-            result = run_check(plugin.runner_type, effective_check, credentials)
+        result = run_check("windows_winrm", dict(effective_check["windows_winrm"]), credentials)
     else:
-        result = run_check(plugin.runner_type, effective_check, credentials)
+        # the rule's own families, else a shell rule is POSIX-only and a PowerShell rule Windows-only (as on the agent)
+        result = agent_not_applicable(effective_check, plugin.runner_type, host_family) \
+            or run_check(plugin.runner_type, effective_check, credentials)
 
     return _finalize_run(
         db, run, result, plugin=plugin, tenant_id=tenant_id,

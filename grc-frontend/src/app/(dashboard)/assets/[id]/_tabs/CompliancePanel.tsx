@@ -581,6 +581,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
     const autoPassed = rows.filter((r) => (r.status || '').toLowerCase() === 'passed').length;
     const autoFailed = rows.filter((r) => (r.status || '').toLowerCase() === 'failed').length;
     const errored = rows.filter((r) => (r.status || '').toLowerCase() === 'error').length;
+    const skipped = rows.filter((r) => (r.status || '').toLowerCase() === 'skipped').length;   // Not applicable: outside the score
     const scanned = rows.length;
     // Manual attestations count toward the one CIS score (owner's call): a human
     // pass/fail on a manual check is a verdict like any other. Only attested
@@ -608,7 +609,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
     // every rule errored. Manual attestations don't speak to host reachability.
     const executed = (autoPassed + autoFailed) > 0;
     const bypassed = scanned > 0 && (autoPassed + autoFailed) === 0 && errored > 0;
-    return { passed, failed, errored, scanned, passRate, evaluated, executed, bypassed, manualPassed, manualFailed };
+    return { passed, failed, errored, skipped, scanned, passRate, evaluated, executed, bypassed, manualPassed, manualFailed };
   }, [latestByPlugin, previewQuery.data, manualChecksQ.data]);
 
   // One session per Scan-all invocation — runs within 5 min of each other.
@@ -943,7 +944,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
               {scored ? (
                 <>
                   <b className={'text-[#1F7A54] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset" variant="text" as="span">{scanStats.passed}</Drill></b> pass ·{' '}
-                  <b className={'text-[#B23A3A] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'failed' }} count={scanStats.failed} label="Failed CIS checks on this asset" variant="text" as="span">{scanStats.failed}</Drill></b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'error' }} count={scanStats.errored} label="Errored CIS checks on this asset" variant="text" as="span">{scanStats.errored}</Drill></b> error</>} ·{' '}
+                  <b className={'text-[#B23A3A] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'failed' }} count={scanStats.failed} label="Failed CIS checks on this asset" variant="text" as="span">{scanStats.failed}</Drill></b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'error' }} count={scanStats.errored} label="Errored CIS checks on this asset" variant="text" as="span">{scanStats.errored}</Drill></b> error</>}{scanStats.skipped > 0 && <> · <b className={'text-[#5B6673] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'skipped' }} count={scanStats.skipped} label="Not applicable CIS checks on this asset (outside the pass rate)" variant="text" as="span">{scanStats.skipped}</Drill></b> not applicable</>} ·{' '}
                   <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset (the pass rate's numerator)" variant="text" as="span">{scanStats.passRate}%</Drill></b> of <Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed,failed' }} count={scanStats.evaluated} label="Assessed CIS checks on this asset (pass or fail)" variant="text" as="span">{scanStats.evaluated.toLocaleString()}</Drill> assessed · {cov.text}</span>
                   {/* the parts of that total, so the 537 on the host row reconciles; each part opens its rules */}
                   {' · '}<button type="button" data-cis-part="benchmark" data-count={ruleCount} onClick={() => setCTab('bench')} title={`Open the ${ruleCount.toLocaleString()} rules of ${bench.title} that run on this asset`} className={PART}>host benchmark {ruleCount.toLocaleString()} ({(scanStats.evaluated - manualAssessed).toLocaleString()} assessed)</button>
