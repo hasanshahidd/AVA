@@ -15,6 +15,8 @@ export type ForSoftware = {
   available: boolean; reason: string | null;
   agent: { key: string; name: string; versions: string[]; os_supported: string[]; collects: string[]; cis?: string | null; level?: AgentLevel } | null;
   agent_id?: number; bound_asset_id?: number | null; expires_in?: number;
+  /** the host's OS family when CAIVA knows it: the install panel opens on that tab */
+  host_os?: 'linux' | 'windows' | null;
   install: { linux: InstallOs; windows: InstallOs } | null;
 };
 export type SwAgentStatus = {
