@@ -13,7 +13,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import AuditLog, HDChangeFreeze, HDRelease, HDReleaseChange, HDTicket, HDTicketActivity, HDTicketCI, Tenant
+from grc.models import (AuditLog, HDChangeFreeze, HDCIRelationship, HDCIRelationshipType, HDConfigurationItem,
+                        HDRelease, HDReleaseChange, HDTicket, HDTicketActivity, HDTicketCI, Tenant)
 from grc.modules.helpdesk_native import change_calendar as cc
 from grc.modules.helpdesk_native import releases as rel
 from grc.modules.helpdesk_native.releases import ReleaseIn
@@ -25,7 +26,8 @@ H = timedelta(hours=1)
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (Tenant, HDTicket, HDTicketActivity, AuditLog, HDRelease, HDReleaseChange, HDChangeFreeze, HDTicketCI):
+    for m in (Tenant, HDTicket, HDTicketActivity, AuditLog, HDRelease, HDReleaseChange, HDChangeFreeze, HDTicketCI,
+              HDConfigurationItem, HDCIRelationshipType, HDCIRelationship):  # the calendar walks the CMDB graph (r18)
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([Tenant(id=1, name="Acme", slug="acme"),

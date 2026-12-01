@@ -50,7 +50,8 @@ def impacted_exposure(db: Session, tid: int, ticket) -> Optional[dict]:
     as before. The CAB escalation calls this in place of the single-CI check."""
     internet = pci = False
     saw = False
-    for cid in impacted_ci_ids(db, tid, ticket):
+    ids = impacted_ci_ids(db, tid, ticket)
+    for cid in ids:
         flags = cmdb_admin.ci_exposure_flags(db, tid, cid)
         if flags is None:
             continue
@@ -59,7 +60,12 @@ def impacted_exposure(db: Session, tid: int, ticket) -> Optional[dict]:
         pci = pci or bool(flags["pci"])
     if not saw:
         return None
-    return {"internet_facing": internet, "pci": pci}
+    # r18: a CI downstream in the dependency graph (runs on / depends on what changes) escalates the same way
+    from . import ci_impact  # lazy: ci_impact imports this module
+    down = ci_impact.impact(db, tid, ids)
+    downstream = (down["internet_facing"] and not internet) or (down["pci"] and not pci)
+    return {"internet_facing": internet or down["internet_facing"], "pci": pci or down["pci"],
+            "downstream": bool(downstream)}
 
 
 def list_impacted(db: Session, tid: int, ticket) -> list:

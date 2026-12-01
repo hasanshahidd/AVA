@@ -2,7 +2,9 @@
 
 GET /helpdesk/change-calendar lists changes by planned window with a clash flag:
 two live changes clash when their windows overlap AND they touch the same CI
-(primary ci_id or any impacted CI) or the same business service. Freeze periods
+(primary ci_id or any impacted CI) or the same business service, or (r18) when their
+downstream impact sets from the CMDB dependency graph overlap (ci_impact; listed again in
+`impact_clashes_with`). Freeze periods
 (grc_hd_change_freeze, CRUD on the settings gate) block submitting/scheduling a
 non-emergency change whose window overlaps one — `check_freeze`, called from
 change.py. All datetimes are naive UTC, like every HD datetime.
@@ -18,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from ...models import GRCUser, HDChangeFreeze, HDTicket, HDTicketCI, get_db
 from ...routers.auth_router import require_auth
-from . import releases
+from . import ci_impact, releases
 from .audit import hd_audit
 from .common import _require_any, iso, require_processes_view, require_settings_manage, tenant_id
 
@@ -87,16 +89,26 @@ def calendar(db: Session, tid: int, start: Optional[datetime], end: Optional[dat
         for link in (db.query(HDTicketCI)
                      .filter(HDTicketCI.tenant_id == tid, HDTicketCI.ticket_id.in_([t.id for t in rows])).all()):
             impacted.setdefault(link.ticket_id, set()).add(f"ci:{link.ci_id}")
-    keyed = []
+    keyed, reach_keyed = [], []
+    neighbours = ci_impact.graph(db, tid) if rows else None   # one memoised graph for every change's walk
     for t in rows:
         keys = set(impacted.get(t.id, set()))
         if t.ci_id:
             keys.add(f"ci:{t.ci_id}")
         if t.business_service_id:
             keys.add(f"bs:{t.business_service_id}")
-        keyed.append({"id": t.id, "start": t.planned_start, "end": t.planned_end or t.planned_start,
-                      "state": t.approval_state, "keys": keys})
+        row = {"id": t.id, "start": t.planned_start, "end": t.planned_end or t.planned_start,
+               "state": t.approval_state, "keys": keys}
+        keyed.append(row)
+        # r18: the change's impact set (downstream CIs + the services they serve) also clashes when shared
+        ci_ids = [int(k[3:]) for k in keys if k.startswith("ci:")]
+        down = ci_impact.impact_keys(db, tid, ci_impact.reach(db, tid, ci_ids, neighbours)) if ci_ids else set()
+        reach_keyed.append({**row, "keys": keys | down})
     clashes = find_clashes(keyed)
+    via_impact = {k: sorted(set(v) - set(clashes.get(k, []))) for k, v in find_clashes(reach_keyed).items()}
+    via_impact = {k: v for k, v in via_impact.items() if v}
+    for k, v in via_impact.items():
+        clashes[k] = list(clashes.get(k, [])) + v
     fq = db.query(HDChangeFreeze).filter(HDChangeFreeze.tenant_id == tid)
     if start:
         fq = fq.filter(HDChangeFreeze.end_at > start)
@@ -108,6 +120,8 @@ def calendar(db: Session, tid: int, start: Optional[datetime], end: Optional[dat
             "change_type": t.change_type, "change_risk": t.change_risk,
             "planned_start": iso(t.planned_start), "planned_end": iso(t.planned_end),
             "clashes_with": [str(x) for x in sorted(clashes.get(t.id, []))],
+            # the subset of clashes_with that only share downstream impact (no CI or service in common)
+            "impact_clashes_with": [str(x) for x in via_impact.get(t.id, [])],
         } for t in sorted(rows, key=lambda x: x.planned_start)],
         "freezes": [_freeze_row(f) for f in fq.order_by(HDChangeFreeze.start_at.asc()).all()],
         "releases": releases.calendar_rows(db, tid, start, end),  # night-e

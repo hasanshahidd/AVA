@@ -13,6 +13,7 @@ import { Knowledge } from "./_knowledge";
 import { TicketTags } from "./_tags";
 import { RailFooter } from "./_workspace";
 import { ImpactedCis } from "./_impacted";
+import { ImpactBlock } from "../../_impact";
 import { CiSecurity } from "./_rail";
 import { CustomerPicker } from "./_requester";
 import { Card, RailRow } from "./_kit";
@@ -53,6 +54,12 @@ export function DetailsTab({ t, data, name, canEdit, act, reload }: {
         <Card title={isChange ? "Configuration items" : "Asset security"}>
           {t.ci?.security && <CiSecurity sec={t.ci.security} assetId={t.ci.ava_asset_id} />}
           {isChange && <div className={t.ci?.security ? "mt-3" : ""}><ImpactedCis name={id} impacted={data?.impacted_cis} onChanged={reload} /></div>}
+        </Card>
+      )}
+
+      {!isChange && (t.process || "incident") === "incident" && t.ci && (
+        <Card title="What else this affects" className="xl:col-span-2">
+          <ImpactBlock path={`/helpdesk/tickets/${encodeURIComponent(id)}/impact`} title="Downstream impact" />
         </Card>
       )}
 

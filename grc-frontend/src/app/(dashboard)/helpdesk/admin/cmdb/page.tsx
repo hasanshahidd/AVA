@@ -13,6 +13,7 @@ import { HowThisWorks } from "../../_how";
 import { LocationSelect } from "../../_location";
 import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP, MiniBadge, inventoryUrl, childNoun } from "../../_ci";
 import { confirmDialog } from "../../_confirm";
+import { ImpactBlock } from "../../_impact";
 import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
 import { humanValue, humanize } from "@/lib/hdFormat";
 import { fmtDateTime } from "../../_dates";
@@ -991,6 +992,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
           </div>
         )}
         {init.id && <RelatedTickets ciId={init.id} />}
+        {init.id && <ImpactBlock path={`${BASE}/cis/${init.id}/impact`} title="Impact if this fails" />}
       </div>
     </Modal>
   );

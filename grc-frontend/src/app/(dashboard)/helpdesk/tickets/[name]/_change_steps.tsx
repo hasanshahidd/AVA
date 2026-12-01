@@ -10,6 +10,7 @@ import { PropRow } from "../../_ui";
 import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
 import { ChangePlan, ChangeReview, TextBlock } from "../../changes/_detail";
 import { AiRiskCard } from "../../changes/_ai_risk";
+import { ImpactBlock } from "../../_impact";
 import { ApprovalPanel } from "../../changes/_approval";
 import { fmtDateTime } from "../../_dates";
 import { ApprovalStages } from "./_stages";
@@ -50,8 +51,13 @@ export function ChangeSteps({ t, data, id, canFind, onChanged, onNote, goTab }: 
         </div>
       ) },
     { key: "risk", label: "Risk", done: past("draft"),
-      sub: "The AI reads the plan, the impacted CIs and past changes and rates the risk; check it before you submit.",
-      body: <AiRiskCard t={t} onChanged={onChanged} /> },
+      sub: "What depends on the impacted CIs, then the AI reads the plan, that impact and past changes and rates the risk; check it before you submit.",
+      body: (
+        <div className="space-y-3">
+          <Card title="Impact"><ImpactBlock path={`/helpdesk/tickets/${encodeURIComponent(id)}/impact`} title="Downstream impact" /></Card>
+          <AiRiskCard t={t} onChanged={onChanged} />
+        </div>
+      ) },
     { key: "approve", label: "Approve (CAB)", done: past("pending_approval"),
       sub: "The named approvers approve or reject; whoever raised it cannot. The flow bar above shows who it waits on.",
       body: ap ? (
