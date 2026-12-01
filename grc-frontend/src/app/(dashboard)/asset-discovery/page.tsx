@@ -1336,12 +1336,12 @@ function Credentials() {
                         <td className="as-mono" style={td}>{c.username || '—'}</td>
                         <td style={td}>{(c.applies_to_cidrs && c.applies_to_cidrs.length) ? c.applies_to_cidrs.join(', ') : (cat.key === 'host' ? 'Any host' : 'Account-wide')}</td>
                         <td style={{ ...td, whiteSpace: 'nowrap' }}>
-                          {DB_LOGIN_KINDS.includes(c.kind) && (
-                            <button className="as-btn as-btn-secondary" style={{ padding: '4px 8px', fontSize: 11.5, marginRight: 6 }} data-edit-login={c.id}
-                              title="Change host, port, user or password (tested before saving)" onClick={() => setEditing(c)}><Pencil size={11} /> Edit</button>
-                          )}
-                          <button className="as-btn as-btn-secondary" style={{ padding: '4px 8px', fontSize: 11.5 }}
-                            disabled={del.isPending} onClick={() => { if (confirm(`Delete login "${c.name}"?`)) del.mutate(c.id); }}><Trash2 size={11} /></button>
+                          <button className="as-btn as-btn-secondary" style={{ padding: '4px 8px', fontSize: 11.5, marginRight: 6 }} data-edit-login={c.id}
+                            title={`Edit login "${c.name}": change ${DB_LOGIN_KINDS.includes(c.kind) ? 'host, port, user or password' : 'user, password or port'} (tested before saving)`}
+                            aria-label={`Edit login ${c.name}`} onClick={() => setEditing(c)}><Pencil size={11} /> Edit</button>
+                          <button className="as-btn as-btn-secondary" style={{ padding: '4px 8px', fontSize: 11.5 }} data-delete-login={c.id}
+                            title={`Delete login "${c.name}"`} aria-label={`Delete login ${c.name}`}
+                            disabled={del.isPending} onClick={() => { if (confirm(`Delete login "${c.name}"?`)) del.mutate(c.id); }}><Trash2 size={11} aria-hidden /></button>
                         </td>
                       </tr>
                     ))}

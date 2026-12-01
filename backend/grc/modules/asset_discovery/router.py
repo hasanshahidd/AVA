@@ -2389,12 +2389,16 @@ def create_credential(
 
 
 class CredentialEditIn(BaseModel):
-    """What changed on a saved database login; omitted / blank = keep. The password is write-only."""
+    """What changed on a saved login; omitted / blank = keep. The password / secret is write-only.
+    host + database: database logins. domain: WinRM. test_host: the host a WinRM / SSH / Cisco / SNMP login is tested
+    against (default: a host that already uses this login)."""
     host: Optional[str] = Field(None, max_length=255, pattern=r"^[A-Za-z0-9._:\-\[\]]*$")
     port: Optional[int] = Field(None, ge=1, le=65535)
     username: Optional[str] = Field(None, max_length=200)
     password: Optional[str] = Field(None, max_length=500)
     database: Optional[str] = Field(None, max_length=200)
+    domain: Optional[str] = Field(None, max_length=255)
+    test_host: Optional[str] = Field(None, max_length=255, pattern=r"^[A-Za-z0-9._:\-\[\]]*$")
 
 
 @router.put("/credentials/{cred_id}")
@@ -2405,9 +2409,10 @@ def edit_credential(
     current_user: GRCUser = Depends(require_auth),
     _perm: bool = Depends(_require_discover),
 ):
-    """Edit a saved DATABASE login (host / port / user / password / database). The new values are tested live first
-    (the setup's own preflight); nothing is saved when the test fails. Saved: the login itself and the CIS-scan
-    connection of every software asset set up with it, keeping each connection's asset binding
+    """Edit a saved login. The new values are tested live first (the same checks the setup / discovery run); nothing
+    is saved when the test fails. Database logins: host / port / user / password / database, and the CIS-scan
+    connection of every software asset set up with it. Every other kind: user / password / port (/ domain), and the
+    CIS-scan connections discovery made from it for the hosts that use it. Each connection keeps its asset binding
     (credentials_extra_json.asset_id). Never returns a secret."""
     from grc.modules.compliance_plugins.services.preflight import preflight_check
     from .services.login_edit import DB_KINDS, apply_to_connection, apply_to_profile, merged_login
@@ -2417,9 +2422,9 @@ def edit_credential(
     if not c:
         raise HTTPException(404, "Credential not found")
     kind = (c.kind or "").lower()
-    if kind not in DB_KINDS:
-        raise HTTPException(400, "Only database logins (PostgreSQL, MySQL, SQL Server, Oracle) can be edited here.")
     change = {k: v for k, v in body.model_dump().items() if v not in (None, "")}
+    if kind not in DB_KINDS:
+        return _edit_host_login(db, tid, c, kind, change)
     v, creds = merged_login(kind, c.extra_json, c.username, c.port, change, decrypt_secret(c.secret_encrypted) or "")
     if not v["host"] or not v["username"] or not v["password"]:
         raise HTTPException(400, "Host, username and password are required.")
@@ -2439,6 +2444,50 @@ def edit_credential(
     db.refresh(c)
     return {**_credential_dict(c), "host": v["host"], "database": v["database"], "test": pf.code,
             "connections_updated": len(conns)}
+
+
+def _edit_host_login(db: Session, tid: int, c: CredentialProfile, kind: str, change: dict) -> dict:
+    """PUT /credentials/{id} for every login that is not a database login (see edit_credential)."""
+    from grc.modules.compliance_plugins.services.preflight import preflight_check
+    from .services.fingerprint import _snmp_get_one
+    from .services.login_edit import (LIVE_TEST_KINDS, apply_host_connection, apply_host_profile, host_test_creds,
+                                      merged_host_login)
+
+    v = merged_host_login(c.username, c.port, c.domain, change, decrypt_secret(c.secret_encrypted) or "")
+    if not v["password"] or (kind not in ("snmp", "k8s", "github", "gcp") and not v["username"]):
+        raise HTTPException(400, "A username and a password (or secret) are required.")
+    assets = db.query(ITAsset).filter(ITAsset.tenant_id == tid, ITAsset.credential_profile_id == c.id).all()
+    hosts = {h for a in assets for h in (a.host_name, a.ip_address) if h}
+    test_host = change.get("test_host") or next((a.ip_address or a.host_name for a in assets if a.ip_address or a.host_name), None)
+    code, message = "not_available", f"CAIVA has no live test for {kind} logins yet; saved without one."
+    if kind in LIVE_TEST_KINDS:
+        if not test_host:
+            raise HTTPException(400, detail={"preflight_failed": True, "code": "no_host",
+                                             "message": "No host uses this login yet. Type a host to test it against.",
+                                             "hint": "Nothing was saved."})
+        if kind == "snmp":
+            ok = _snmp_get_one(test_host, v["password"].encode(), 3.0) is not None
+            code, message = ("ok", "SNMP answered") if ok else ("auth_failed", f"{test_host} did not answer SNMP with this community")
+        else:
+            itype, creds = host_test_creds(kind, v, test_host, c.secret_kind or "password", c.winrm_transport)
+            pf = preflight_check(itype, creds)
+            ok, code, message = pf.ok, pf.code, pf.detail
+        if not ok:
+            raise HTTPException(400, detail={"preflight_failed": True, "code": code, "message": message,
+                                             "hint": "Nothing was saved. Fix the login or the test host and test again."})
+    apply_host_profile(c, v, encrypt_secret)
+    # the CIS-scan connections discovery registered from this login (deep_collect._ensure_integration_connection)
+    conns = [x for x in db.query(IntegrationConnection).filter(
+        IntegrationConnection.tenant_id == tid,
+        IntegrationConnection.integration_type.in_(("windows_winrm", "windows_wmi") if kind == "winrm" else ("linux_ssh",))).all()
+        if x.console_url in hosts or (isinstance(x.credentials_extra_json, dict)
+                                      and x.credentials_extra_json.get("asset_id") in {a.id for a in assets})]         if kind in ("winrm", "ssh", "cisco") and assets else []
+    for x in conns:
+        apply_host_connection(x, kind, v, c.secret_encrypted)
+    db.commit()
+    db.refresh(c)
+    return {**_credential_dict(c), "test": code, "test_message": message if code != "ok" else None,
+            "test_host": test_host if kind in LIVE_TEST_KINDS else None, "connections_updated": len(conns)}
 
 
 @router.delete("/credentials/{cred_id}", status_code=204)

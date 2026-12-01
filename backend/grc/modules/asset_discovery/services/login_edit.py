@@ -52,3 +52,53 @@ def apply_to_connection(conn, kind: str, v: Dict[str, Any], encrypt) -> None:
     conn.credentials_extra_json = ex
     conn.console_port, conn.username, conn.password = v["port"], v["username"], encrypt(v["password"])
     conn.status = "connected"
+
+
+# ---- every other saved login (WinRM, SSH, Cisco, SNMP, LDAP, cloud ...): same rules as a database login ----
+# The test runs against a host: the one typed in the form, else a host that already uses this login.
+LIVE_TEST_KINDS = ("winrm", "ssh", "cisco", "snmp")
+
+
+def merged_host_login(username: Optional[str], port: Optional[int], domain: Optional[str], change: Dict[str, Any],
+                      stored_secret: str) -> Dict[str, Any]:
+    """The values after the edit. Pure. Blank / omitted = keep (the secret is write-only)."""
+    return {"username": (change.get("username") or username or "").strip(),
+            "password": change.get("password") or stored_secret or "",
+            "port": int(change["port"]) if change.get("port") else port,
+            "domain": (change["domain"].strip() or None) if change.get("domain") is not None else domain}
+
+
+def host_test_creds(kind: str, v: Dict[str, Any], ip: str, secret_kind: str = "password",
+                    winrm_transport: Optional[str] = None) -> Tuple[Optional[str], Dict[str, Any]]:
+    """(preflight integration type, creds) built the way discovery logs in with a saved login (deep_collect)."""
+    from .deep_collect import winrm_endpoint_for, winrm_port_for
+    if kind == "winrm":
+        user = f"{v['domain']}\\{v['username']}" if v.get("domain") else v["username"]
+        return "windows_winrm", {"winrm_endpoint": winrm_endpoint_for(ip, winrm_port_for(ip, v.get("port"))),
+                                 "winrm_username": user, "winrm_password": v["password"],
+                                 "winrm_transport": winrm_transport or "ntlm", "winrm_server_cert_validation": "ignore"}
+    if kind in ("ssh", "cisco"):
+        key = secret_kind == "ssh_key"
+        return "linux_ssh", {"ssh_host": ip, "ssh_username": v["username"], "ssh_port": v.get("port") or 22,
+                             "ssh_password": None if key else v["password"], "ssh_private_key": v["password"] if key else None,
+                             "ssh_accept_unknown_hosts": "1"}
+    return None, {}
+
+
+def apply_host_profile(profile, v: Dict[str, Any], encrypt) -> None:
+    profile.username, profile.port, profile.domain = v["username"], v["port"], v["domain"]
+    profile.secret_encrypted = encrypt(v["password"])
+
+
+def apply_host_connection(conn, kind: str, v: Dict[str, Any], profile_secret: str) -> None:
+    """A host's CIS-scan connection made from this login (deep_collect._ensure_integration_connection): user, port and
+    secret follow the login; its host, asset binding (credentials_extra_json) and the rest are kept."""
+    from .deep_collect import winrm_port_for
+    windows = (conn.integration_type or "").startswith("windows_")
+    conn.username = f"{v['domain']}\\{v['username']}" if windows and v.get("domain") else v["username"]
+    conn.password = profile_secret                    # same grc.crypto scheme as the profile, as discovery stores it
+    if conn.integration_type == "windows_winrm":
+        conn.console_port = winrm_port_for(conn.console_url, v.get("port"))
+    elif conn.integration_type == "linux_ssh":
+        conn.console_port = v.get("port") or 22
+    conn.status = "connected"
