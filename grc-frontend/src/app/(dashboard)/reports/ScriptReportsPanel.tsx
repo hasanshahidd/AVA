@@ -16,6 +16,7 @@ import { apiClient } from '@/lib/api';
 import { useQueryParam } from '@/lib/useQueryParam';
 import { apiErrorMessage, blobErrorMessage, saveBlob } from '@/lib/reportingExtrasApi';
 import { HowThisWorks } from '../helpdesk/_how';
+import HdBuilder, { type BuilderSpec } from './HdBuilder';
 import { fmtCell } from './dates';
 import { useWorkspaceTimeZone } from './TimeZoneSetting';
 import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnGhost, btnPrimary, fieldLabel, fmtWhen, inputCls } from './shared';
@@ -25,6 +26,8 @@ interface ViewDef { name: string; label: string; columns: ViewCol[] }
 interface ScriptReport {
   id: number; name: string; description: string | null; sql: string;
   updated_by: string | null; updated_at: string | null; last_run_at: string | null; last_row_count: number | null;
+  /** r18: made with the no-code builder (private, or shared with a role) */
+  builder: boolean; spec: BuilderSpec | null; visibility: string; shared_role_id: number | null; can_edit: boolean;
 }
 interface ListResp {
   reports: ScriptReport[]; views: ViewDef[]; can_write: boolean;
@@ -58,6 +61,7 @@ export default function ScriptReportsPanel({ onSchedule }: { onSchedule: (r: { i
   const canWrite = !!data?.can_write;
   const current = useMemo(() => reports.find((r) => String(r.id) === sel) ?? null, [reports, sel]);
   const isNew = sel === 'new' && canWrite;
+  const building = sel === 'build' || !!current?.builder;
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -82,7 +86,7 @@ export default function ScriptReportsPanel({ onSchedule }: { onSchedule: (r: { i
   }, [current?.id, isNew]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty = !!current && (sql !== current.sql || name !== current.name || description !== (current.description ?? ''));
-  const editing = isNew || !!current;
+  const editing = isNew || (!!current && !current.builder);
 
   const run = async () => {
     const saved = !!current && !dirty; // an unchanged saved report runs as saved (and records its last run)
@@ -162,13 +166,20 @@ export default function ScriptReportsPanel({ onSchedule }: { onSchedule: (r: { i
   return (
     <PanelShell
       icon={Code2}
-      title="Script reports"
-      description="Read-only SQL over the Help Desk reporting views: run it, save it, export it and email it on a schedule."
-      actions={canWrite && (
-        <button onClick={() => setSel('new')} className={btnPrimary} style={{ background: ACCENT }}>
-          <Plus size={15} /> New query
-        </button>
-      )}
+      title="Help Desk custom reports"
+      description="Build a report without code, or write read-only SQL over the Help Desk reporting views: run it, save it, export it and email it on a schedule."
+      actions={
+        <>
+          <button onClick={() => setSel('build')} className={btnPrimary} style={{ background: ACCENT }}>
+            <Plus size={15} /> New report
+          </button>
+          {canWrite && (
+            <button onClick={() => setSel('new')} className={btnGhost}>
+              <Code2 size={15} /> New SQL query
+            </button>
+          )}
+        </>
+      }
     >
       <div className="mt-4">
         <HowThisWorks id="reports-script">
@@ -203,7 +214,7 @@ export default function ScriptReportsPanel({ onSchedule }: { onSchedule: (r: { i
               <div className={fieldLabel}>Saved reports</div>
               {reports.length === 0 ? (
                 <p className="text-[13px] text-[var(--color-muted)]">
-                  {canWrite ? 'No saved script reports yet. Press New query to write the first one.' : 'No script reports have been saved yet. An administrator writes them.'}
+                  No saved reports yet. Press New report to build the first one.
                 </p>
               ) : (
                 <ul className="space-y-1">
@@ -216,6 +227,7 @@ export default function ScriptReportsPanel({ onSchedule }: { onSchedule: (r: { i
                       >
                         <span className="block truncate font-medium text-[var(--color-text)]">{r.name}</span>
                         <span className="block text-[11.5px] text-[var(--color-muted)]">
+                          {r.builder && (r.visibility === 'role' ? 'Shared · ' : 'Private · ')}
                           {r.last_run_at ? `Last run ${fmtWhen(r.last_run_at)} · ${r.last_row_count ?? 0} rows` : 'Not run yet'}
                         </span>
                       </button>
@@ -228,9 +240,20 @@ export default function ScriptReportsPanel({ onSchedule }: { onSchedule: (r: { i
           </aside>
 
           <div className="min-w-0 space-y-4">
-            {!editing ? (
+            {building ? (
+              <HdBuilder
+                report={current?.builder ? current : null}
+                onSaved={async (id) => {
+                  await qc.invalidateQueries({ queryKey: KEY });
+                  toast({ title: 'Report saved', message: 'It is ready to run, download or schedule.', type: 'success' });
+                  setSel(String(id), { replace: true });
+                }}
+                onDeleted={async () => { await qc.invalidateQueries({ queryKey: KEY }); setSel(null); }}
+                onSchedule={onSchedule}
+              />
+            ) : !editing ? (
               <EmptyBlock icon={Table2} title={sel && sel !== 'new' ? 'That script report no longer exists' : 'Open a script report'}>
-                {canWrite ? 'Pick a saved report on the left, or press New query to write one.' : 'Pick a saved report on the left to run or export it.'}
+                Pick a saved report on the left, or press New report to build one.
               </EmptyBlock>
             ) : (
               <>

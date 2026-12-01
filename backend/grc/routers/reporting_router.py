@@ -60,6 +60,7 @@ from ..models._pentest_runs import PentestRun
 from ..modules.sbp_inventory.registry import EXPORT_HEADERS as SBP_EXPORT_HEADERS, FIELDS as SBP_FIELDS
 from ..services import metric_catalog, metric_snapshots
 from ..services import report_linkages
+from ..services.hd_report_catalog import LIBRARY as _HD_LIBRARY
 from .auth_router import get_user_primary_tenant, get_user_tenants, require_auth
 
 router = APIRouter(prefix="/reporting", tags=["Reporting Engine"])
@@ -161,8 +162,16 @@ _HD_STD: Dict[str, tuple] = {   # key -> (label, [(column, header), ...])
 }
 
 
+# Halo gap #3: the Help Desk report library (services/hd_report_catalog.py, builders in
+# helpdesk_native/report_library.py) - more hd_std_* datasets on the same engine.
+_HD_LIB: Dict[str, tuple] = {k: (f"Help Desk: {v['title']}", v["columns"]) for k, v in _HD_LIBRARY.items()}
+
+
 def _hd_std_builder(key: str):
     def build(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
+        if key in _HD_LIB:
+            from ..modules.helpdesk_native import report_library  # lazy: the HD package is heavy to import
+            return report_library.build(key, db, rows)
         from ..modules.helpdesk_native import std_reports  # lazy: the HD package is heavy to import
         return std_reports.build(key, db, rows)
     return build
@@ -170,7 +179,7 @@ def _hd_std_builder(key: str):
 
 def _hd_std_spec(key: str) -> DatasetSpec:
     from ..modules.contracts.models import Contract  # lazy, like the builders
-    cols = _HD_STD[key][1]
+    cols = (_HD_STD.get(key) or _HD_LIB[key])[1]
     contract = key == "hd_std_contract_expiry"
     return DatasetSpec(
         Contract if contract else HDTicket, permissions=_HD_PERMS,
@@ -178,7 +187,9 @@ def _hd_std_spec(key: str) -> DatasetSpec:
         search=["title", "reference"] if contract else ["subject"],
         sortable=["end_date"] if contract else ["created_at"],
         filterable=({"kind": "badge", "status": "badge", "end_date": "date"} if contract else
-                    {"created_at": "date", "resolution_date": "date", "assigned_agent": "text", "process": "text"}),
+                    {"created_at": "date", "resolution_date": "date", "assigned_agent": "text", "process": "text",
+                     # the report library's parameters (team, department, priority)
+                     "agent_group_id": "number", "department_id": "number", "priority_id": "number"}),
         default_order=("end_date", "asc") if contract else ("created_at", "desc"),
         summary_builder=_hd_std_builder(key),
     )
@@ -828,7 +839,7 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
 }
 
 
-SERVER_DATASETS.update({k: _hd_std_spec(k) for k in _HD_STD})  # r5-ops Help Desk standard reports
+SERVER_DATASETS.update({k: _hd_std_spec(k) for k in (*_HD_STD, *_HD_LIB)})  # r5-ops standard reports + library
 
 
 # Human labels for the dataset keys — used for the PDF report header and as a
@@ -849,7 +860,7 @@ DATASET_LABELS: Dict[str, str] = {
     "licenses": "Licenses",
     "advisories": "Security Advisories",
 }
-DATASET_LABELS.update({k: v[0] for k, v in _HD_STD.items()})  # r5-ops
+DATASET_LABELS.update({k: v[0] for k, v in (*_HD_STD.items(), *_HD_LIB.items())})  # r5-ops + library
 
 
 def _dataset_label(key: str) -> str:
@@ -1328,7 +1339,7 @@ def _resolve_ref_fields(spec: DatasetSpec, rows: List[Any], serialized: List[Dic
 AVA_DATASET_ALLOWLIST = [
     "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "helpdesk_tat", "sbp_inventory",
     "discovery", "pentest_findings", "software_inventory", "pentest_scans", "ctem_scopes",
-    "risk_posture", "licenses", "advisories", *_HD_STD,
+    "risk_posture", "licenses", "advisories", *_HD_STD, *_HD_LIB,
 ]
 
 

@@ -468,6 +468,9 @@ helpdesk_native_router.include_router(rca_router)                            # /
 from . import tat  # noqa: E402 — round-3 reports: MIS / TAT per team, priority, agent + export
 helpdesk_native_router.include_router(tat.router)                            # /helpdesk/dashboard-tat (+ /export)
 helpdesk_native_router.include_router(script_reports.router)                 # /helpdesk/script-reports (r5-insight)
+from . import report_builder, report_library  # noqa: E402 — r18: no-code report builder + report library
+helpdesk_native_router.include_router(report_builder.router)                 # /helpdesk/report-builder (r18)
+helpdesk_native_router.include_router(report_library.router)                 # /helpdesk/report-library (r18)
 helpdesk_native_router.include_router(change_risk_ai.router)                 # /helpdesk/changes/{id}/ai-risk (r5-insight)
 from . import holidays, routing_setup  # noqa: E402 — r5-ops: named holidays + routing setup checklist
 helpdesk_native_router.include_router(holidays.router)                       # /helpdesk/holiday-lists/{id}/holidays (r5-ops)
