@@ -23,7 +23,7 @@ import { humanize } from "@/lib/hdFormat";
 
 type Chg = {
   name: string; subject: string; approval_state: string; change_type: string | null; change_risk: string | null;
-  planned_start: string; planned_end: string | null; clashes_with: string[];
+  planned_start: string; planned_end: string | null; clashes_with: string[]; impact_clashes_with?: string[];
 };
 type Freeze = { id: number; name: string; start_at: string; end_at: string; reason: string | null };
 // night-e: releases (groups of changes) shown alongside the changes
@@ -104,8 +104,8 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
       <ChangesNav />
       <HowThisWorks>
         Each change appears on the days of its planned window, coloured by approval state with a left edge for risk. A red ring
-        means it clashes: another live change overlaps in time and touches the same configuration item or business service, so
-        reschedule one of them. Shaded days are freeze periods; normal and standard changes can&apos;t be submitted or scheduled
+        means it clashes: another live change overlaps in time and touches the same configuration item or business service, or
+        something downstream of both in the CMDB (a service or CI that depends on what each one changes), so reschedule one of them. Shaded days are freeze periods; normal and standard changes can&apos;t be submitted or scheduled
         inside them, emergency changes can. Changes show here once they have a planned window, set with <b>Schedule</b> on the
         Changes list. Click a change to open it.
       </HowThisWorks>
@@ -178,7 +178,8 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
                 </div>
                 <div className="mt-0.5 text-[12px] text-slate-500">{fmt(c.planned_start)} → {fmt(c.planned_end)}{c.change_risk ? ` · ${humanize(c.change_risk)} risk` : ""}</div>
                 {c.clashes_with.length > 0 && (
-                  <div className="mt-1 inline-flex items-center gap-1 text-[11.5px] font-semibold text-red-700"><AlertTriangle size={12} /> Clashes with #{c.clashes_with.join(", #")}</div>
+                  <div className="mt-1 inline-flex items-center gap-1 text-[11.5px] font-semibold text-red-700"><AlertTriangle size={12} /> Clashes with #{c.clashes_with.join(", #")}
+                    {(c.impact_clashes_with || []).length > 0 && <span className="font-normal text-red-600">(#{(c.impact_clashes_with || []).join(", #")} through shared downstream impact)</span>}</div>
                 )}
               </Link>
             ))}

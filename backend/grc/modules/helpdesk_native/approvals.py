@@ -537,7 +537,7 @@ def _exposure_escalation_reason(flags: dict) -> str:
         bits.append("internet-facing")
     if flags.get("pci"):
         bits.append("PCI")
-    return "CAB required: CI is " + " + ".join(bits)
+    return ("CAB required: a downstream CI is " if flags.get("downstream") else "CAB required: CI is ") + " + ".join(bits)
 
 
 def approval_detail(db: Session, tid: int, ticket_id: int,

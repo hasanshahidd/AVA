@@ -16,7 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from grc.models import (
-    AuditLog, GRCUser, HDChangeFreeze, HDRelease, HDReleaseChange, HDCustomField, HDLocation, HDTicket, HDTicketCI, HDTicketStatus, HDTicketWorklog, Tenant,
+    AuditLog, GRCUser, HDChangeFreeze, HDCIRelationship, HDCIRelationshipType, HDRelease, HDReleaseChange, HDCustomField, HDLocation, HDTicket, HDTicketCI, HDTicketStatus, HDTicketWorklog, Tenant,
     HDConfigurationItem,
 )
 from grc.modules.helpdesk_native import (
@@ -33,7 +33,8 @@ def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, HDTicketStatus, HDTicket, AuditLog, HDLocation, HDCustomField,
               HDChangeFreeze, HDTicketCI, HDTicketWorklog, HDRelease, HDReleaseChange,
-              HDConfigurationItem):  # delete_location also checks CIs (ui-polish)
+              HDConfigurationItem,  # delete_location also checks CIs (ui-polish)
+              HDCIRelationshipType, HDCIRelationship):  # the calendar walks the CMDB graph (r18)
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="Acme", slug="acme"))

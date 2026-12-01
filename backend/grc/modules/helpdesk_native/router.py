@@ -427,6 +427,8 @@ from . import portal_home  # noqa: E402 — rd-portal: portal AI status, popular
 helpdesk_native_router.include_router(portal_home.router)                   # /helpdesk/portal/ai-status|popular|my-approvals/history
 helpdesk_native_router.include_router(attachments.router)                   # /helpdesk/tickets/{id}/attachments + download (persisted files)
 helpdesk_native_router.include_router(ticket_cis.router)                     # /helpdesk/tickets/{id}/impacted-cis (Batch 4 linkage B)
+from . import ci_impact  # noqa: E402 — r18: CI impact across the CMDB dependency graph
+helpdesk_native_router.include_router(ci_impact.router)                      # /helpdesk/tickets/{id}/impact + admin/cmdb/cis/{id}/impact
 helpdesk_native_router.include_router(convert.router)                        # /helpdesk/tickets/{id}/convert (B13/B19 → problem/change)
 helpdesk_native_router.include_router(ticket_kb.router)                      # /helpdesk/tickets/{id}/kb-links + kb-suggestions (Batch 4 linkage C)
 helpdesk_native_router.include_router(watchers.router)                       # /helpdesk/tickets/{id}/watch + watchers (wave C)
