@@ -254,7 +254,7 @@ def test_response_read_is_capped(monkeypatch):
         def close(self):
             pass
     from grc.modules.connectors import guarded_http
-    monkeypatch.setattr(guarded_http, "request", lambda *a, **k: Resp())
+    monkeypatch.setattr(guarded_http.Session, "request", lambda self, *a, **k: Resp())
     status, text, _ = I._send("GET", "https://api.example.com/", {}, None)
     assert status == 200 and len(text) == I.MAX_RESPONSE
 
@@ -267,9 +267,10 @@ def test_send_never_follows_redirects(monkeypatch):
         status_code, encoding, headers = 302, None, {}
         iter_content = staticmethod(lambda n: iter([b""]))
         close = staticmethod(lambda: None)
-    monkeypatch.setattr(guarded_http, "request", lambda *a, **k: seen.update(k) or Resp())
+    monkeypatch.setattr(guarded_http.Session, "request", lambda self, *a, **k: seen.update(k, env=self.trust_env) or Resp())
     I._send("GET", "https://api.example.com/", {}, None)
     assert seen["allow_redirects"] is False and seen["timeout"] == I.TIMEOUT
+    assert seen["env"] is False      # no ~/.netrc credentials or proxy settings from the server
 
 
 def test_dry_run_never_calls_out(db, monkeypatch):
@@ -506,3 +507,70 @@ def test_settings_lists_only_chat_and_ticketing_connections(api):
     s.close()
     conns = c.get("/workflows/settings").json()["connections"]
     assert sorted((x["provider"], x["category"]) for x in conns) == [("servicenow", "ticketing"), ("slack", "collab")]
+
+
+# ── Phase 7 security review regressions ────────────────────────────────────
+
+def test_secret_in_a_crashing_url_is_masked(db, monkeypatch):
+    """A URL parser error quotes the URL; with a secret in it, the error must still be masked."""
+    _setup(db)
+    run, step, sent = _run_step(db, monkeypatch, _http(url="https://{{secret.api_token}}？.api.example.com/"))
+    assert run.status == "failed" and not sent.calls
+    assert TOKEN not in (run.error or "") + str(step.error) + json.dumps(step.output or {})
+    ev = db.query(WfEvent).filter(WfEvent.name == "workflow.run_failed").all()
+    assert all(TOKEN not in json.dumps(e.payload) for e in ev)
+
+
+def test_bare_secret_reference_never_sends_all_secrets(db, monkeypatch):
+    _setup(db)
+    run, _, sent = _run_step(db, monkeypatch, _http(body="{{secret}}"))
+    assert run.status == "failed" and "one secret at a time" in run.error and not sent.calls
+
+
+def test_no_secret_prefix_survives_truncation(db, monkeypatch):
+    _setup(db)
+    body = "x" * (65536 - 6) + "ECHO"
+    run, step, _ = _run_step(db, monkeypatch, _http(headers='{"A": "{{secret.api_token}}"}'), sent=Sent(body=body, ctype="text/plain"))
+    assert run.status == "completed" and "tok-SU" not in json.dumps(step.output, ensure_ascii=False)
+
+
+def test_trickling_server_hits_the_total_deadline(monkeypatch):
+    from grc.modules.connectors import guarded_http
+    clock = iter(range(0, 10_000, 10))
+    monkeypatch.setattr(I.time, "monotonic", lambda: next(clock))
+
+    class Resp:
+        status_code, encoding, headers = 200, "utf-8", {}
+
+        def iter_content(self, n):
+            while True:
+                yield b"x"
+
+        def close(self):
+            pass
+    monkeypatch.setattr(guarded_http.Session, "request", lambda self, *a, **k: Resp())
+    with pytest.raises(A.ActionError, match="longer than"):
+        I._send("GET", "https://api.example.com/", {}, None)
+
+
+@pytest.mark.parametrize("url", ["https://api.example.com:6379/", "https://api.example.com:80/", "https://api.example.com:99999/"])
+def test_only_the_https_port(url):
+    with pytest.raises(A.ActionError, match="port"):
+        I.check_target(url, ["api.example.com"])
+
+
+@pytest.mark.parametrize("hosts", [["1.2.3.4"], ["*.10.0.0.1"]])
+def test_ip_addresses_are_not_allowlist_entries(hosts):
+    with pytest.raises(ValueError):
+        I.clean_hosts(hosts)
+
+
+def test_ipv4_compatible_ipv6_is_refused():
+    assert url_guard.refusal("::7f00:1") and url_guard.refusal("::a00:5") and url_guard.refusal("::1")
+    assert url_guard.refusal("8.8.8.8") is None
+
+
+def test_short_secrets_are_refused(api):
+    c, _, _ = api
+    assert c.put("/workflows/settings/secrets/k", json={"value": "abc"}).status_code == 400
+    assert c.put("/workflows/settings/secrets/k", json={"value": "abcdefgh"}).status_code == 200

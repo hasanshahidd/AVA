@@ -192,16 +192,23 @@ def _snapshot(db: Session, wf: WfWorkflow, user_id: Optional[int]) -> None:
         db.query(WfWorkflowVersion).filter(WfWorkflowVersion.id.in_([o.id for o in old])).delete(synchronize_session=False)
 
 
-def _subflow_errors(db: Optional[Session], wf: WfWorkflow) -> List[str]:
-    """Sub-workflow steps must point at a workflow of this workspace."""
+def _subflow_errors(db: Optional[Session], wf: WfWorkflow, user=None) -> List[str]:
+    """Sub-workflow steps must point at a workflow of this workspace that `user` may run
+    (so a sub-workflow can't be used to run a workflow whose access list leaves you out)."""
     if db is None:
         return []
     errs = []
     for n in (wf.graph or {}).get("nodes") or []:
         wid = (n.get("config") or {}).get("workflow_id") if n.get("type") == "subflow" else None
-        if isinstance(wid, int) and not db.query(WfWorkflow.id).filter(WfWorkflow.id == wid,
-                                                                     WfWorkflow.tenant_id == wf.tenant_id).first():
-            errs.append(f"'{n.get('label') or n.get('id')}': workflow #{wid} no longer exists")
+        if not isinstance(wid, int):
+            continue
+        target = db.query(WfWorkflow).filter(WfWorkflow.id == wid, WfWorkflow.tenant_id == wf.tenant_id).first()
+        name = n.get("label") or n.get("id")
+        if target is None:
+            errs.append(f"'{name}': workflow #{wid} no longer exists")
+        elif user is not None and not _allowed(db, user if isinstance(user, GRCUser) else db.get(GRCUser, user),
+                                               target, "run"):
+            errs.append(f"'{name}': you aren't allowed to run '{target.name}'")
     return errs
 
 
@@ -253,7 +260,7 @@ def _apply(wf: WfWorkflow, body: WorkflowBody, user_id: int, db: Optional[Sessio
     if "enabled" in sent:
         wf.enabled = bool(body.enabled)
     if wf.enabled and not wf.system_key:
-        errs = engine.validate(_ser_wf(wf)) + _subflow_errors(db, wf)
+        errs = engine.validate(_ser_wf(wf)) + _subflow_errors(db, wf, user_id)
         if errs:
             raise HTTPException(status_code=400, detail={"message": "Fix these before enabling", "errors": errs})
     wf.next_run_at = engine.next_fire(wf.schedule_cron, datetime.utcnow(), wf.timezone) if (
@@ -389,6 +396,8 @@ def list_approvals(status: str = "pending", mine: bool = True, db: Session = Dep
         # ponytail: JSON column filtered in Python; use a JSONB containment query if pending approvals grow large.
         rows = [a for a in q.all() if user.id in (a.approver_user_ids or [])][:200]
     else:
+        if not _is_admin(db, user):  # everyone else sees only the approvals they were asked for
+            raise HTTPException(status_code=403, detail="Only an administrator can list everyone's approvals")
         rows = q.limit(200).all()
     return [_ser_appr(a) for a in rows]
 
@@ -649,8 +658,8 @@ def set_secret(name: str, body: SecretBody, db: Session = Depends(get_db), user:
     tid = _tenant(user, db)
     if not I.SECRET_NAME.match(name):
         raise HTTPException(status_code=400, detail="Secret names use lowercase letters, digits and _ (start with a letter)")
-    if not body.value or len(body.value) > I.MAX_SECRET_LEN or any(c in body.value for c in "\r\n"):
-        raise HTTPException(status_code=400, detail="Secret value is empty, too long or contains a line break")
+    if len(body.value or "") < I.MIN_SECRET_LEN or len(body.value) > I.MAX_SECRET_LEN or any(c in body.value for c in "\r\n"):
+        raise HTTPException(status_code=400, detail=f"Secret value must be {I.MIN_SECRET_LEN}-{I.MAX_SECRET_LEN} characters with no line breaks")
     values = I.secret_values(db, tid)
     if name not in values and len(values) >= I.MAX_SECRETS:
         raise HTTPException(status_code=400, detail=f"At most {I.MAX_SECRETS} secrets")
@@ -805,6 +814,14 @@ def export_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = D
             "people": people}
 
 
+def _depth(v, d: int = 0) -> int:
+    """How deeply nested a JSON value is (stops counting past 20)."""
+    if d > 20 or not isinstance(v, (dict, list)):
+        return d
+    items = v.values() if isinstance(v, dict) else v
+    return max((_depth(x, d + 1) for x in items), default=d + 1)
+
+
 @router.post("/import")
 async def import_workflow(request: Request, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                           _: bool = Depends(can_edit)):
@@ -818,7 +835,7 @@ async def import_workflow(request: Request, db: Session = Depends(get_db), user:
         raise HTTPException(status_code=413, detail="File is too large (max 1 MB)")
     try:
         doc = json.loads(raw or b"{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         raise HTTPException(status_code=400, detail="Not a valid JSON file")
     if not isinstance(doc, dict) or doc.get("format") != EXPORT_FORMAT or not isinstance(doc.get("workflow"), dict):
         raise HTTPException(status_code=400, detail="Not a CAIVA workflow export")
@@ -835,11 +852,17 @@ async def import_workflow(request: Request, db: Session = Depends(get_db), user:
         if n.get("type") not in engine.NODE_TYPES:
             raise HTTPException(status_code=400, detail=f"Unknown step type '{n.get('type')}'")
         cfg = n.get("config") if isinstance(n.get("config"), dict) else {}
-        if n["type"] == "action" and cfg.get("action") not in A.ACTIONS:
+        if n["type"] == "action" and (cfg.get("action") not in A.ACTIONS or A.ACTIONS[cfg["action"]]["hidden"]):
             raise HTTPException(status_code=400, detail=f"Unknown action '{cfg.get('action')}'")
+        if _depth(cfg) > 12:
+            raise HTTPException(status_code=400, detail="A step's settings are nested too deeply")
         pos = n.get("position") if isinstance(n.get("position"), dict) else {}
+        try:
+            xy = {"x": float(pos.get("x") or 0), "y": float(pos.get("y") or 0)}
+        except (TypeError, ValueError):
+            xy = {"x": 0.0, "y": 0.0}
         nodes.append({"id": n["id"], "type": n["type"], "label": str(n.get("label") or "")[:200], "config": copy.deepcopy(cfg),
-                      "position": {"x": float(pos.get("x") or 0), "y": float(pos.get("y") or 0)}})
+                      "position": xy})
     for e in graph["edges"]:
         if not isinstance(e, dict):
             raise HTTPException(status_code=400, detail="Invalid connection")
@@ -877,8 +900,10 @@ async def import_workflow(request: Request, db: Session = Depends(get_db), user:
             cleared_subflows += 1
 
     body = WorkflowBody(name=str(src.get("name") or "Imported workflow")[:190] + " (imported)",
-                        description=src.get("description"), trigger_type=src.get("trigger_type") or "manual",
-                        trigger_event=src.get("trigger_event"), trigger_filter=src.get("trigger_filter") or {},
+                        description=str(src.get("description") or "")[:2000] or None,
+                        trigger_type=src.get("trigger_type") or "manual", trigger_event=src.get("trigger_event"),
+                        trigger_filter=tf if isinstance(tf := src.get("trigger_filter"), dict) and _depth(tf) <= 6
+                        and len(json.dumps(tf)) <= 20_000 else {},
                         schedule_cron=src.get("schedule_cron"), graph=new_graph)
     wf = WfWorkflow(tenant_id=tid, name=body.name, enabled=False, trigger_type="manual",
                     graph={"nodes": [], "edges": []}, created_by_id=user.id)
@@ -953,7 +978,7 @@ def delete_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = D
 def validate_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                       _: bool = Depends(can_view)):
     wf = _wf(db, _tenant(user, db), wf_id)
-    sub = _subflow_errors(db, wf)
+    sub = _subflow_errors(db, wf, user)
     found = engine.issues(_ser_wf(wf))
     nodes = (wf.graph or {}).get("nodes") or []
     for msg in sub:  # same "'<label>': ..." shape
@@ -1028,7 +1053,7 @@ def run_now(wf_id: int, body: RunBody, db: Session = Depends(get_db), user: GRCU
     wf = _wf(db, tid, wf_id)
     _require(db, user, wf, "run")
     # validate as a manual workflow: the trigger's event/schedule settings don't matter for a test run
-    errs = engine.validate({**_ser_wf(wf), "trigger_type": "manual"})
+    errs = engine.validate({**_ser_wf(wf), "trigger_type": "manual"}) + _subflow_errors(db, wf, user)
     if errs:
         raise HTTPException(status_code=400, detail={"message": "Fix these before running", "errors": errs})
     run = engine.start_run(db, wf, trigger_type="manual", payload=body.payload or {}, user_id=user.id,
@@ -1051,6 +1076,7 @@ def save_as_template(wf_id: int, body: SaveTemplateBody, db: Session = Depends(g
     import copy
     tid = _tenant(user, db)
     wf = _wf(db, tid, wf_id)
+    _require(db, user, wf, "edit")
     name = (body.name or "").strip() or (wf.name or "").strip()  # blank -> the workflow's own name
     if not name:
         raise HTTPException(status_code=400, detail="Name is required")
@@ -1070,6 +1096,7 @@ def duplicate_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser 
                        _: bool = Depends(can_edit)):
     tid = _tenant(user, db)
     src = _wf(db, tid, wf_id)
+    _require(db, user, src, "edit")
     spec = _spec(src)
     spec["name"] = f"{spec['name']} (copy)"[:200]
     copy_ = _from_spec(db, tid, user.id, spec)

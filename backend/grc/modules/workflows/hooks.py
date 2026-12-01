@@ -217,6 +217,7 @@ def _adv_matches(a) -> dict:
     from sqlalchemy import func, select
     from sqlalchemy.orm import object_session
     from grc.models import ITAsset, Vulnerability, VulnerabilityAssetLink
+    from grc.modules.advisories.applicability import _still_open  # same "open finding" rule as the matcher
     cves = sorted({c.cve_id.upper() for c in a.cves if c.cve_id})
     if not cves:
         return {"cve_ids": "", "affected_assets": "", "matches": ""}
@@ -225,7 +226,7 @@ def _adv_matches(a) -> dict:
          .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
          .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
          .where(Vulnerability.tenant_id == a.tenant_id, func.upper(Vulnerability.cve_id).in_(cves),
-                VulnerabilityAssetLink.link_source != "advisory").distinct())
+                VulnerabilityAssetLink.link_source != "advisory", _still_open()).distinct())
     by_cve: Dict[str, list] = {}
     for cve, host in object_session(a).connection().execute(q):
         by_cve.setdefault(cve, []).append(host)

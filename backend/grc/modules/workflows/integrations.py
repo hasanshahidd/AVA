@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -32,6 +33,8 @@ MAX_SECRET_LEN = 8192
 MAX_BODY = 1_000_000
 MAX_RESPONSE = 256 * 1024
 TIMEOUT = 15
+TOTAL_TIME = 30
+MIN_SECRET_LEN = 8          # shorter values could not be masked safely in outputs
 MASK = "••••••"
 SECRET_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _HOST = re.compile(r"^(\*\.)?(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
@@ -69,8 +72,8 @@ def clean_hosts(hosts: Any) -> List[str]:
         h = str(h or "").strip().lower().rstrip(".")
         if not h:
             continue
-        if not _HOST.match(h):
-            raise ValueError(f"'{h}' is not a host name (write api.example.com or *.example.com, no https:// or path)")
+        if not _HOST.match(h) or re.fullmatch(r"[\d.]+", h.lstrip("*.")):
+            raise ValueError(f"'{h}' is not a host name (write api.example.com or *.example.com; no IP address, https:// or path)")
         if h not in out:
             out.append(h)
     if len(out) > MAX_HOSTS:
@@ -96,6 +99,8 @@ def _fill(ctx: ActionContext, p: dict) -> tuple[dict, Dict[str, str]]:
     from .engine import _TPL, resolve
     raw = ctx.raw if ctx.raw is not None else p
     secrets = secret_values(ctx.db, ctx.tenant_id)
+    if any(m.group(1) == "secret" for v in _strings(raw) for m in _TPL.finditer(v)):
+        raise ActionError("Use one secret at a time: {{secret.name}}")
     missing = sorted({m.group(1)[7:] for v in _strings(raw) for m in _TPL.finditer(v)
                       if m.group(1).startswith("secret.") and m.group(1)[7:] not in secrets})
     if missing:
@@ -167,6 +172,12 @@ def check_target(url: str, allowed: List[str]) -> str:
     u = urlparse(url)
     if u.scheme != "https":
         raise ActionError("Only https:// URLs can be called")
+    try:
+        port = u.port
+    except ValueError:
+        raise ActionError("URL port is not valid")
+    if port not in (None, 443):
+        raise ActionError("Only the standard HTTPS port (443) can be called")
     if "@" in u.netloc:
         raise ActionError("URLs with a user name or password are not allowed; use a header with {{secret.x}}")
     host = (u.hostname or "").lower().rstrip(".")
@@ -187,25 +198,30 @@ def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str]) -
     """One guarded request: SSRF-checked and DNS-pinned, no redirects, capped read."""
     from grc.modules.connectors import guarded_http
     from grc.modules.connectors.url_guard import UnsafeURL
-    try:
-        r = guarded_http.request(method, url, headers=headers, data=body.encode("utf-8") if body is not None else None,
-                                 timeout=TIMEOUT, allow_redirects=False, stream=True)
-    except UnsafeURL as e:
-        raise ActionError(f"Blocked: {e}")
-    except guarded_http.Timeout:
-        raise ActionError(f"No answer within {TIMEOUT} seconds")
-    except guarded_http.RequestException as e:
-        raise ActionError(f"Request failed: {type(e).__name__}: {e}")
-    try:
-        chunks, size = [], 0
-        for chunk in r.iter_content(16384):
-            chunks.append(chunk)
-            size += len(chunk)
-            if size >= MAX_RESPONSE:
-                break
-        data = b"".join(chunks)[:MAX_RESPONSE]
-    finally:
-        r.close()
+    with guarded_http.Session() as s:
+        s.trust_env = False   # never pick up the server's ~/.netrc credentials or proxy settings
+        try:
+            r = s.request(method, url, headers=headers, data=body.encode("utf-8") if body is not None else None,
+                          timeout=TIMEOUT, allow_redirects=False, stream=True)
+        except UnsafeURL as e:
+            raise ActionError(f"Blocked: {e}")
+        except guarded_http.Timeout:
+            raise ActionError(f"No answer within {TIMEOUT} seconds")
+        except guarded_http.RequestException as e:
+            raise ActionError(f"Request failed: {type(e).__name__}: {e}")
+        deadline = time.monotonic() + TOTAL_TIME
+        try:
+            chunks, size = [], 0
+            for chunk in r.iter_content(16384):
+                chunks.append(chunk)
+                size += len(chunk)
+                if size >= MAX_RESPONSE:
+                    break
+                if time.monotonic() > deadline:   # timeout= is per read; a trickling server can't hold the runtime
+                    raise ActionError(f"The answer took longer than {TOTAL_TIME} seconds")
+            data = b"".join(chunks)[:MAX_RESPONSE]
+        finally:
+            r.close()
     return r.status_code, data.decode(r.encoding or "utf-8", errors="replace"), r.headers.get("content-type", "")
 
 
@@ -238,6 +254,9 @@ def http_request(ctx: ActionContext, p: dict) -> dict:
         status, text, ctype = _send(method, url, headers, body)
     except ActionError as e:
         raise _fail(str(e), secrets)
+    except Exception as e:  # noqa: BLE001 — e.g. a URL parser error that quotes the (secret-filled) URL
+        raise _fail(f"{type(e).__name__}: {e}", secrets)
+    text = mask(text, secrets)   # mask before any cut, so no prefix of a secret survives
     parsed = None
     if "json" in ctype.lower():
         try:
@@ -350,8 +369,9 @@ def _pagerduty(ctx: ActionContext, p: dict, event_action: str) -> dict:
                           "timestamp": datetime.utcnow().isoformat() + "Z"}
     try:
         status, text, _ = _send("POST", PAGERDUTY_URL, {"Content-Type": "application/json"}, json.dumps(msg))
-    except ActionError as e:
-        raise _fail(str(e), secrets)
+    except Exception as e:  # noqa: BLE001
+        raise _fail(str(e) if isinstance(e, ActionError) else f"{type(e).__name__}: {e}", secrets)
+    text = mask(text, secrets)
     if status != 202:
         raise _fail(f"PagerDuty answered HTTP {status}: {text[:300]}", secrets)
     return {"dedup_key": msg["dedup_key"], "status": "triggered" if event_action == "trigger" else "resolved"}

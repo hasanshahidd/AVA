@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 
 ALLOW_ENV = "ALLOW_PRIVATE_CONNECTOR_HOSTS"
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_V4COMPAT = ipaddress.ip_network("::/96")
 # cloud metadata services outside link-local (AWS IPv6, Azure wireserver, Alibaba, Oracle)
 _METADATA = tuple(ipaddress.ip_network(n) for n in (
     "fd00:ec2::254/128", "168.63.129.16/32", "100.100.100.200/32", "192.0.0.192/32"))
@@ -45,7 +46,7 @@ def _allowed_hosts() -> set[str]:
 
 def _unwrap(ip):
     if isinstance(ip, ipaddress.IPv6Address):
-        if ip in _NAT64:
+        if ip in _NAT64 or (ip in _V4COMPAT and int(ip) > 1):  # ::7f00:1 (deprecated IPv4-compatible) = 127.0.0.1
             return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         return ip.ipv4_mapped or ip.sixtofour or ip
     return ip

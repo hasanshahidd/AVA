@@ -17,6 +17,7 @@ Every executed node is a wf_steps row; the run commits after each step.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -212,6 +213,8 @@ def validate(wf_fields: dict) -> List[str]:
             a = A.ACTIONS.get(c.get("action"))
             if not a:
                 errs.append(f"'{name}': pick an action")
+            elif a.get("hidden") and not wf_fields.get("system"):
+                errs.append(f"'{name}': '{c.get('action')}' is only for CAIVA's built-in workflows")
             else:
                 for p in a["params"]:
                     if p.get("required") and (c.get("params") or {}).get(p["key"]) in (None, "", []):
@@ -290,6 +293,15 @@ def validate(wf_fields: dict) -> List[str]:
                 errs.append(f"'{n.get('label') or n.get('id')}': branches must end on their own; continue after the "
                             f"'done' output instead of joining them")
 
+    # A For each / Parallel step must not lead back to itself: every child would spawn more children.
+    for n in nodes:
+        if n.get("type") in ("for_each", "parallel"):
+            out = [e.get("target") for e in g.get("edges") or [] if e.get("source") == n.get("id")
+                   and (e.get("label") == "each" or str(e.get("label", "")).startswith("branch_"))]
+            if n.get("id") in _reach(g, out):
+                errs.append(f"'{n.get('label') or n.get('id')}': its steps lead back to itself, which would start "
+                            f"runs without end; end the loop or continue after 'done'")
+
     # Steps that need a human go-ahead: they must be unreachable from the trigger
     # without passing an Approval's "approved" output.
     gated = {n.get("id") for n in nodes if n.get("type") == "action"
@@ -307,6 +319,17 @@ def validate(wf_fields: dict) -> List[str]:
                     stack.append(e.get("target"))
         for nid in gated & seen:
             errs.append(f"'{by_id[nid].get('label') or nid}': must come after an Approval step's 'approved' output")
+        # ...and that go-ahead must come from a named person: not auto-approved, not picked by event data
+        for n in nodes:
+            c = n.get("config") or {}
+            if n.get("type") != "approval":
+                continue
+            if c.get("on_timeout") == "approve":
+                errs.append(f"'{n.get('label') or n.get('id')}': this workflow has a step that needs a person's "
+                            f"go-ahead, so its approvals can't approve on their own when they time out")
+            if "{{" in json.dumps(c.get("approver_user_ids")):
+                errs.append(f"'{n.get('label') or n.get('id')}': pick the approvers; they can't come from event data "
+                            f"in a workflow with a step that needs a go-ahead")
     return errs
 
 
@@ -519,6 +542,9 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
         run.resume_at = due
         return "waiting", None, {"approval_id": appr.id, "approvers": approvers}, None
 
+    if t in ("for_each", "parallel", "subflow") and not resuming and _child_runs_active(db, run.tenant_id) >= MAX_ACTIVE_CHILD_RUNS:
+        return "failed", None, None, f"Too many sub-runs in progress (over {MAX_ACTIVE_CHILD_RUNS}); try again later"
+
     if t == "for_each":
         items = resolve(c.get("items"), scope)
         if isinstance(items, str):
@@ -625,6 +651,14 @@ def _wait_until(db: Session, run: WfRun, node: dict, c: dict, scope: dict, wf_na
                              "gives_up_at": deadline.isoformat()}, None
 
 
+MAX_ACTIVE_CHILD_RUNS = 2000  # ponytail: per-tenant safety net; a per-run budget if one tenant legitimately needs more
+
+
+def _child_runs_active(db: Session, tenant_id: int) -> int:
+    return db.query(WfRun.id).filter(WfRun.tenant_id == tenant_id, WfRun.parent_run_id.isnot(None),
+                                     WfRun.status.in_(("queued", "running", "waiting"))).count()
+
+
 def _spawn(db: Session, run: WfRun, node: dict, c: dict, scope: dict):
     """Parallel: one child run per branch. Sub-workflow: one child run of another workflow.
     The parent waits (vars._join) until the runtime sees every child finished."""
@@ -647,6 +681,9 @@ def _spawn(db: Session, run: WfRun, node: dict, c: dict, scope: dict):
         target = db.query(WfWorkflow).filter(WfWorkflow.id == c.get("workflow_id"), WfWorkflow.tenant_id == run.tenant_id).first()
         if not target:
             return "failed", None, None, f"Workflow #{c.get('workflow_id')} was not found"
+        bad = validate({"trigger_type": "manual", "graph": target.graph or {}, "system": bool(target.system_key)})
+        if bad:
+            return "failed", None, None, f"Workflow '{target.name}' can't run as a sub-workflow: {bad[0]}"
         tg = target.graph or {}
         root = next((n for n in tg.get("nodes") or [] if n.get("type") == "trigger"), None)
         payload = resolve(c.get("payload") or {}, scope)

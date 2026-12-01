@@ -513,7 +513,7 @@ def ctem_approve_plan(ctx: ActionContext, p: dict) -> dict:
         return {"ok": False}
     now = datetime.utcnow()
     if plan.approved_at is None:
-        uid = _ids(p.get("approved_by_id"))
+        uid = [i for i in _ids(p.get("approved_by_id")) if human_decision(ctx, i, "approved")]
         u = ctx.db.query(GRCUser).filter(GRCUser.id == uid[0]).first() if uid else None
         plan.approved_by_id = u.id if u else None
         plan.approved_by_name = (getattr(u, "display_name", None) or getattr(u, "email", None)) if u else None
@@ -808,6 +808,18 @@ def vuln_request_exception(ctx: ActionContext, p: dict) -> dict:
     return {"exception_status": v.exception_status}
 
 
+def human_decision(ctx: ActionContext, user_id: int, status: str) -> bool:
+    """True when `user_id` really decided (`status`: approved / rejected) an Approval step of this run
+    or a run it was started from. A workflow can't name someone else as the decider."""
+    from .models import WfApproval, WfRun
+    ids, rid = [], ctx.run_id
+    while rid and len(ids) < 10:
+        ids.append(rid)
+        rid = ctx.db.query(WfRun.parent_run_id).filter(WfRun.id == rid).scalar()
+    return ctx.db.query(WfApproval.id).filter(WfApproval.run_id.in_(ids), WfApproval.decided_by_id == user_id,
+                                              WfApproval.status == status).first() is not None
+
+
 @action("vulnerability.decide_exception", label="Approve / deny risk exception", module="Vulnerabilities",
         description="Record the decision on a requested exception (approver must differ from requester).",
         params=[P("vulnerability_id", "Vulnerability ID", "number", True),
@@ -818,8 +830,11 @@ def vuln_request_exception(ctx: ActionContext, p: dict) -> dict:
 def vuln_decide_exception(ctx: ActionContext, p: dict) -> dict:
     _require(p, "vulnerability_id", "decision", "decided_by")
     from grc.services.vuln_exception import approve_exception, deny_exception
-    v = _vuln(ctx, p["vulnerability_id"])
     actor = _int(p["decided_by"], "decided_by")
+    if not human_decision(ctx, actor, "approved" if p["decision"] == "approve" else "rejected"):
+        raise ActionError("'Decided by' must be the person who decided this run's Approval step "
+                          "(use {{vars.<approval step>.decided_by_id}})")
+    v = _vuln(ctx, p["vulnerability_id"])
     if p["decision"] == "approve":
         _exc_call(approve_exception, vuln=v, actor_id=actor, comment=p.get("comment"))
     else:
