@@ -63,4 +63,5 @@ from ._88_helpdesk_insight_models import *  # noqa: F401,F403 - HD script report
 from ._89_helpdesk_announcement_models import *  # noqa: F401,F403 - HD portal announcements (r15)
 from ._90_helpdesk_virtual_agent_models import *  # noqa: F401,F403 - HD virtual agent conversations (r18)
 from ._90_helpdesk_ola_models import *  # noqa: F401,F403 - HD OLA targets + OLA/UC legs (r18)
+from ._90_helpdesk_kb_governance_models import *  # noqa: F401,F403 - HD KB version history (r18)
 from ..ai_gateway.models import AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log

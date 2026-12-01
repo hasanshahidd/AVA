@@ -5,12 +5,13 @@
 // (DELETE /helpdesk/kb/categories/{id}; its articles move to General).
 import { useState } from "react";
 import { Merge, Trash2 } from "lucide-react";
+import { usePermissions } from "@/hooks/usePermissions";
 import { useHd } from "../_ui";
-import { Btn, FormError, Modal, Select, hdCall } from "../_admin";
+import { Btn, FormError, Modal, Select, Toggle, hdCall } from "../_admin";
 import { HowThisWorks } from "../_how";
 import { confirmDialog } from "../_confirm";
 
-type Cat = { name: string; category_name: string; article_count: number };
+type Cat = { name: string; category_name: string; article_count: number; controlled?: boolean };
 
 export function ManageCategoriesModal({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
   const cats = useHd<{ categories: Cat[] }>("/helpdesk/kb/categories?all=true");
@@ -20,6 +21,14 @@ export function ManageCategoriesModal({ onClose, onChanged }: { onClose: () => v
   const [err, setErr] = useState<string | null>(null);
 
   const done = () => { cats.reload(); onChanged(); };
+  const canControl = usePermissions().hasPermission("helpdesk:settings:manage"); // r18 KB governance
+
+  const setControlled = async (c: Cat, controlled: boolean) => {
+    setBusy(c.name); setErr(null);
+    const r = await hdCall("put", `/helpdesk/kb/categories/${encodeURIComponent(c.name)}/controlled`, { controlled });
+    setBusy(null);
+    if (r.ok) done(); else setErr(r.error || "Couldn't change it.");
+  };
 
   const merge = async (c: Cat) => {
     const target = list.find((t) => t.name === into[c.name]);
@@ -48,7 +57,8 @@ export function ManageCategoriesModal({ onClose, onChanged }: { onClose: () => v
           then the emptied category is removed. Delete removes a category and moves its articles to General, which
           is created if it doesn&apos;t exist yet; General itself can&apos;t be merged away or deleted. Nothing is
           lost either way, and both actions are recorded in the audit log. New categories are added from the
-          article editor.
+          article editor. Controlled makes every article in the category a controlled document: it is published only
+          when its named reviewer approves it.
         </HowThisWorks>
         <FormError msg={err} />
         {cats.loading ? <p className="m-0 text-sm text-slate-500">Loading categories…</p> : list.length === 0 ? (
@@ -61,6 +71,7 @@ export function ManageCategoriesModal({ onClose, onChanged }: { onClose: () => v
                 <div key={c.name} className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-[13px]">
                   <span className="min-w-0 flex-1 truncate font-medium text-[#0F172A]">{c.category_name}</span>
                   <span className="text-xs text-slate-400">{c.article_count} published</span>
+                  {canControl && <Toggle checked={!!c.controlled} onChange={(v) => setControlled(c, v)} label="Controlled" ariaLabel={`${c.category_name}: controlled documents`} />}
                   {general ? <span className="text-xs text-slate-400">reserved</span> : <>
                     <div className="w-44">
                       <Select aria-label={`Merge ${c.category_name} into`} value={into[c.name] || ""}

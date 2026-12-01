@@ -487,3 +487,6 @@ helpdesk_native_router.include_router(virtual_agent.router)                 # /h
 helpdesk_native_router.include_router(va_teams.router)                      # /helpdesk/teams/messages (r18, off by default)
 from . import ola  # noqa: E402 — r18: OLA targets + OLA / underpinning-contract legs (also registers the leg listener)
 helpdesk_native_router.include_router(ola.router)                           # /helpdesk/ola-targets (r18)
+from . import kb_governance, known_issues  # noqa: E402 — r18: KB versions + controlled documents; known errors on the portal
+helpdesk_native_router.include_router(kb_governance.router)                 # /helpdesk/articles/{name}/versions|governance|review/* (r18)
+helpdesk_native_router.include_router(known_issues.router)                  # /helpdesk/problems/{id}/known-issue + /helpdesk/portal/known-issues (r18)

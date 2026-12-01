@@ -9,11 +9,12 @@
  *   POST /helpdesk/problems/{id}/known-error  {known_error:bool}
  *   POST /helpdesk/problems/{id}/link-incident   {incident_id:int}
  *   POST /helpdesk/problems/{id}/unlink-incident {incident_id:int}
+ *   GET|POST /helpdesk/problems/{id}/known-issue[/publish|/unpublish]  r18: the known error on the portal (KB authors)
  */
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Link2, Sparkles, Unlink } from "lucide-react";
+import { Globe, Link2, Sparkles, Unlink } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useHd } from "../_ui";
 import { RichEditor } from "@/components/editor/RichEditor";
@@ -150,6 +151,7 @@ export function ProblemPanel({ problem, onClose, onChanged }: { problem: any; on
           </div>
           <Toggle checked={knownError} onChange={setKnownError} />
         </div>
+        <KnownIssuePortal id={id} unsaved={Boolean(problem.known_error) !== knownError || (problem.workaround || "") !== workaround} />
 
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <Field label="Impact" hint="Priority is re-derived from impact × urgency.">
@@ -211,5 +213,38 @@ export function ProblemPanel({ problem, onClose, onChanged }: { problem: any; on
         )}
       </div>
     </Modal>
+  );
+}
+
+type KnownIssueState = { published: boolean; on_portal: boolean; published_by?: string | null; published_at?: string | null; blocker?: string | null };
+
+/** r18: publish this known error to the requester portal as a "Known issue" (title, service, workaround and last
+ *  update only). One KB author's approval, as for portal articles; it leaves the portal when the problem ends. */
+function KnownIssuePortal({ id, unsaved }: { id: string; unsaved: boolean }) {
+  const canPublish = usePermissions().hasPermission("helpdesk:kb:author");
+  const { data, reload } = useHd<KnownIssueState>(`/helpdesk/problems/${id}/known-issue`);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!data) return null;
+  const act = async (verb: "publish" | "unpublish") => {
+    setBusy(true); setErr(null);
+    const r = await hdCall("post", `/helpdesk/problems/${id}/known-issue/${verb}`);
+    setBusy(false);
+    if (r.ok) reload(); else setErr(r.error || "Couldn't change it.");
+  };
+  const line = data.on_portal ? `On the portal as a known issue${data.published_by ? `, approved by ${data.published_by}` : ""}.`
+    : data.published ? `Approved for the portal, but hidden: ${data.blocker}` : data.blocker || "Not on the portal.";
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-[9px] border border-[#E2E5EC] bg-[#F9FAFC] px-3 py-2.5">
+      <div className="min-w-0">
+        <p className="m-0 inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#0F172A]"><Globe size={13} /> Known issue on the portal</p>
+        <p className="m-0 text-[11px] text-[#64748B]">{unsaved ? "Save your changes first." : line}</p>
+        {err && <p className="m-0 text-[11px] text-rose-700">{err}</p>}
+      </div>
+      {canPublish && (data.published
+        ? <Btn onClick={() => act("unpublish")} busy={busy}>Take off the portal</Btn>
+        : <Btn variant="primary" onClick={() => act("publish")} busy={busy} disabled={unsaved || !!data.blocker}
+            title="Requesters see the title, affected service, workaround and last update; nothing else">Publish to portal</Btn>)}
+    </div>
   );
 }
