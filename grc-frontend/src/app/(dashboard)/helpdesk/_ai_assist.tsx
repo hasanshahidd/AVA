@@ -179,16 +179,16 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, ticke
   live.current = { run, fill, undo };
   const ready = on && result?.configured !== false && result?.enabled !== false;
   const offTitle = !status ? "" : !status.configured || result?.configured === false ? (result?.message || AI_OFF) : AI_DISABLED;
-  const chipsKey = JSON.stringify([filledList.map((s) => [s.field, s.value, s.confidence, s.source]), others.map((s) => [s.field, s.value, s.confidence])]);
+  const chipsKey = JSON.stringify([kb?.kind, filledList.map((s) => [s.field, s.value, s.confidence, s.source]), others.map((s) => [s.field, s.value, s.confidence])]);
   const setFill = scope?.setFill;
   useEffect(() => {
     if (!setFill || !status) return;
     const chips: Record<string, AiChip> = {};
     for (const s of others) {
-      chips[labelKey(s.field_label)] = { value: s.label, confidence: s.confidence, reason: s.reason, source: s.source, apply: () => live.current.fill([s]) };
+      chips[labelKey(s.field_label)] = { value: s.label, confidence: s.confidence, reason: s.reason, source: s.source === KB_SOURCE && kb?.kind === "ticket" ? "past ticket" : s.source, apply: () => live.current.fill([s]) };
     }
     for (const s of filledList) {
-      chips[labelKey(s.field_label)] = { value: s.label, confidence: s.confidence, reason: s.reason, source: s.source, filled: true,
+      chips[labelKey(s.field_label)] = { value: s.label, confidence: s.confidence, reason: s.reason, source: s.source === KB_SOURCE && kb?.kind === "ticket" ? "past ticket" : s.source, filled: true,
         apply: () => undefined, undo: () => live.current.undo([s.field]) };
     }
     setFill({ id: myId, run: () => live.current.run(), busy, ready, title: ready ? FILL_TITLE : offTitle, chips });
@@ -207,9 +207,11 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, ticke
     );
   }
 
+  // sweep 2026-12-01: a match on a resolved ticket is not a knowledge article; say where it came from
+  const kbWord = kb?.kind === "ticket" ? "From a past ticket" : "From knowledge base";
   const tag = (s: Suggestion) => (
     <span className="shrink-0 rounded-full bg-[#005B96]/10 px-1.5 py-px text-[10.5px] font-semibold text-[#005B96]" title={s.reason || undefined}>
-      {s.source === KB_SOURCE ? "From knowledge base" : s.source === DRAFT_SOURCE ? "AI draft" : "AI"} · {confidenceWord(s.confidence)} {Math.round(s.confidence * 100)}%
+      {s.source === KB_SOURCE ? kbWord : s.source === DRAFT_SOURCE ? "AI draft" : "AI"} · {confidenceWord(s.confidence)} {Math.round(s.confidence * 100)}%
     </span>
   );
   const idle = busy ? (ticket ? "Reading this ticket… (the first answer can take up to a minute)" : "Reading what you typed…")
@@ -236,7 +238,7 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, ticke
       </div>
       {kb && (
         <p className="m-0 mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[#334155]">
-          <BookOpen size={12} className="text-[#005B96]" /> Found in knowledge base: <b className="font-semibold">{kb.title}</b>
+          <BookOpen size={12} className="text-[#005B96]" /> {kb.kind === "ticket" ? "Found in a past ticket" : "Found in knowledge base"}: <b className="font-semibold">{kb.title}</b>
           <a href={kb.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-[#005B96] hover:underline">Open</a>
         </p>
       )}
