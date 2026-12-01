@@ -24,6 +24,12 @@ class HDScriptReport(Base):
     last_run_at = Column(DateTime, nullable=True)
     last_run_by = Column(String(255), nullable=True)
     last_row_count = Column(Integer, nullable=True)
+    # r18 no-code builder: the builder's choices (JSON, report_builder.BuilderSpec), compiled again on every
+    # run; NULL = a SQL script report. visibility private | role (a builder report); NULL = every report viewer.
+    # itsm_seed ALTERs these in on existing tenant DBs.
+    spec = Column(Text, nullable=True)
+    visibility = Column(String(10), nullable=True)
+    shared_role_id = Column(Integer, nullable=True)
 
     __table_args__ = (Index("uq_hd_script_report_name", "tenant_id", "name", unique=True),)
 

@@ -200,7 +200,9 @@ _R3_ASSIGN_ALTERS = [("grc_team_members", [("weight", "INTEGER DEFAULT 1")]),  #
                      ("grc_itsm_api_keys", [("default_department_id", "INTEGER"), ("default_team_id", "INTEGER"),  # r5-ops key routing
                                             ("acting_as", "VARCHAR(255)"), ("ip_allow", "JSON"),  # r18-api REST keys
                                             ("expires_at", "TIMESTAMP"), ("last_used_ip", "VARCHAR(64)")]),
-                     ("grc_hd_rca_settings", [("ai_key", "TEXT")])]  # r16 AI provider key (encrypted)
+                     ("grc_hd_rca_settings", [("ai_key", "TEXT")]),  # r16 AI provider key (encrypted)
+                     ("grc_hd_script_report", [("spec", "TEXT"), ("visibility", "VARCHAR(10)"),
+                                               ("shared_role_id", "INTEGER")])]  # r18 no-code report builder
 # Microsoft 365 / Graph mailbox on the existing email-account table.
 _EMAIL_ACCOUNT_ALTER_COLUMNS = [
     ("account_type", "VARCHAR(20) NOT NULL DEFAULT 'smtp_imap'"),  # wave-d

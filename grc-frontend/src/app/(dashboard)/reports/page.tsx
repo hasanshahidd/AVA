@@ -8,10 +8,12 @@
 //   Scheduled       emailed reports on a schedule (/report-schedules)
 //   Trends          metric history, change and status vs target (/reporting/trends/*)
 //   Incident reports  Help Desk incident reports (SBP), moved here from the ticket page (IncidentReportsPanel)
+//   Help Desk library  41 ready-made Help Desk reports with parameters, charts and drill-down (HdLibraryPanel)
+//   Help Desk custom reports  the no-code report builder (HdBuilder) and read-only SQL (ScriptReportsPanel)
 // The page title lives in the top bar (Header PAGE_TITLES '/reports'), so the
 // body renders only the tab bar and the cards — no second heading.
 import React, { useCallback, useRef, useState } from 'react';
-import { Table2, Bookmark, CalendarClock, Activity, Code2, FileText, type LucideIcon } from 'lucide-react';
+import { Table2, Bookmark, CalendarClock, Activity, Code2, FileText, Library, type LucideIcon } from 'lucide-react';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTabParam } from '@/lib/useTabParam';
 import type {
@@ -26,15 +28,17 @@ import ScheduleModal, { type ScheduleEditor } from './ScheduleModal';
 import TrendsPanel from './TrendsPanel';
 import ScriptReportsPanel from './ScriptReportsPanel';
 import IncidentReportsPanel from './IncidentReportsPanel';
+import HdLibraryPanel from './HdLibraryPanel';
 
-const TAB_IDS = ['builder', 'saved', 'scheduled', 'trends', 'script', 'incident'] as const;
+const TAB_IDS = ['builder', 'saved', 'scheduled', 'trends', 'library', 'script', 'incident'] as const;
 type TabId = (typeof TAB_IDS)[number];
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'builder', label: 'Report builder', icon: Table2 },
   { id: 'saved', label: 'Saved reports', icon: Bookmark },
   { id: 'scheduled', label: 'Scheduled', icon: CalendarClock },
   { id: 'trends', label: 'Trends', icon: Activity },
-  { id: 'script', label: 'Script reports', icon: Code2 }, // Help Desk read-only SQL reports
+  { id: 'library', label: 'Help Desk library', icon: Library }, // r18: ready-made Help Desk reports (hd_std_*)
+  { id: 'script', label: 'Help Desk custom reports', icon: Code2 }, // r18 no-code builder + read-only SQL reports
   { id: 'incident', label: 'Incident reports (SBP)', icon: FileText }, // Help Desk incident reports (rd-rca-kb)
 ];
 
@@ -80,7 +84,7 @@ export default function ReportsPage() {
   return (
     <div className="space-y-4">
       <div role="tablist" aria-label="Reports" className="flex flex-wrap gap-1 border-b border-[var(--color-border)]">
-        {TABS.filter((t) => (t.id !== 'script' || canScript) && (t.id !== 'incident' || canIncident)).map((t) => {
+        {TABS.filter((t) => ((t.id !== 'script' && t.id !== 'library') || canScript) && (t.id !== 'incident' || canIncident)).map((t) => {
           const active = tab === t.id;
           return (
             <button
@@ -135,6 +139,9 @@ export default function ReportsPage() {
       )}
       {tab === 'trends' && <TrendsPanel />}
       {tab === 'incident' && canIncident && <IncidentReportsPanel />}
+      {tab === 'library' && canScript && (
+        <HdLibraryPanel onSchedule={(snap) => setScheduleEditor({ mode: 'new', source: { kind: 'inline', snapshot: snap } })} />
+      )}
       {tab === 'script' && canScript && (
         <ScriptReportsPanel onSchedule={(r) => setScheduleEditor({ mode: 'new', source: { kind: 'script', id: r.id, name: r.name } })} />
       )}

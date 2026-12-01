@@ -21,6 +21,7 @@ is audited with ids, view names and a hash of the query, never its text.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from datetime import date, datetime, time
@@ -32,7 +33,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from ...models import GRCUser, HDScriptReport, get_db
+from ...models import GRCUser, HDScriptReport, UserRole, get_db
 from ...routers.auth_router import require_auth
 from . import script_sql
 from .audit import hd_audit
@@ -71,6 +72,42 @@ def _need(db: Session, user: Any, write: bool) -> None:
         raise HTTPException(status_code=403, detail=(
             "Only a Help Desk administrator can write or change script reports." if write
             else "You need access to Help Desk reports to use script reports."))
+
+
+# --- who sees a saved report (r18: builder reports are private or shared with one role) ---------------------
+def _role_ids(db: Session, user: Any) -> set:
+    return {r for (r,) in db.query(UserRole.role_id).filter(UserRole.user_id == getattr(user, "id", None))}
+
+
+def _mine(row: HDScriptReport, user: Any) -> bool:
+    return bool(row.created_by) and row.created_by.lower() == (getattr(user, "email", None) or "").lower()
+
+
+def visible(db: Session, user: Any, row: HDScriptReport) -> bool:
+    """A SQL script report: every report viewer. A builder report: its owner, or anyone holding the role
+    it is shared with."""
+    if not row.spec:
+        return True
+    return _mine(row, user) or (row.visibility == "role" and row.shared_role_id in _role_ids(db, user))
+
+
+def can_edit(db: Session, user: Any, row: HDScriptReport) -> bool:
+    """SQL: report admins. Builder: its owner, or a report admin who can see it."""
+    admin = access(db, user)[1]
+    return admin if not row.spec else visible(db, user, row) and (_mine(row, user) or admin)
+
+
+def prepared(db: Session, row: HDScriptReport) -> tuple:
+    """(checked query, bind parameters or None) for a saved report. A builder report is compiled again on
+    every run, so a "last 30 days" filter rolls. ScriptSqlError if it cannot run."""
+    if row.spec:
+        from .report_builder import BuildError, BuilderSpec, compile_spec  # lazy: report_builder imports this
+        try:
+            checked, params, _ = compile_spec(BuilderSpec.model_validate(json.loads(row.spec)))
+        except (BuildError, ValueError) as exc:
+            raise script_sql.ScriptSqlError(str(exc)) from exc
+        return checked, params
+    return script_sql.check(row.sql, {v["name"] for v in catalog(db)}), None
 
 
 # --- the views and the role ---------------------------------------------------------------------------------
@@ -194,8 +231,9 @@ def _friendly(exc: Exception) -> str:
     return "The query could not run. Check it against the views and columns listed, then try again."
 
 
-def execute(db: Session, checked: script_sql.Checked, conn=None) -> dict:
-    """Run a checked query. ``conn``: for tests (a fake connection that records the statements)."""
+def execute(db: Session, checked: script_sql.Checked, conn=None, params: Optional[dict] = None) -> dict:
+    """Run a checked query. ``conn``: for tests (a fake connection that records the statements).
+    ``params``: bind values for a builder report's :p0 ... :lim (never part of the SQL text)."""
     state = ensure_views(db)
     own = conn is None
     if own:
@@ -216,9 +254,9 @@ def execute(db: Session, checked: script_sql.Checked, conn=None) -> dict:
                 if clash:
                     raise script_sql.ScriptSqlError(
                         f"'{clash[0]}' is the name of a database table. Give the WITH part another name.")
-            res = None
-            for stmt in stmts[_SETTINGS:]:
-                res = conn.exec_driver_sql(stmt)
+            for stmt in stmts[_SETTINGS:-1]:  # the role
+                conn.exec_driver_sql(stmt)
+            res = conn.execute(text(stmts[-1]), params) if params else conn.exec_driver_sql(stmts[-1])
             columns = list(res.keys())
             rows = [[_cell(v) for v in r] for r in res.fetchall()]
         finally:
@@ -250,9 +288,9 @@ def check(db: Session, sql: str) -> script_sql.Checked:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _run(db: Session, checked: script_sql.Checked) -> dict:
+def _run(db: Session, checked: script_sql.Checked, params: Optional[dict] = None) -> dict:
     try:
-        return execute(db, checked)
+        return execute(db, checked, params=params) if params else execute(db, checked)
     except script_sql.ScriptSqlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -297,9 +335,11 @@ def file_for(db: Session, owner: Any, script_id: int, fmt: str, stem: str) -> tu
     row = db.query(HDScriptReport).filter(HDScriptReport.tenant_id == tid, HDScriptReport.id == script_id).first()
     if row is None:
         raise ValueError("The script report this schedule uses was deleted. Pick another report.")
+    if not visible(db, owner, row):
+        raise ValueError("The schedule's owner can no longer see this report (it is private or no longer shared).")
     try:
-        checked = script_sql.check(row.sql, {v["name"] for v in catalog(db)})
-        out = execute(db, checked)
+        checked, params = prepared(db, row)
+        out = execute(db, checked, params=params) if params else execute(db, checked)
     except script_sql.ScriptSqlError as exc:
         raise ValueError(f"The script report '{row.name}' could not run: {exc}") from exc
     rows, generated = _file_rows(db, out)
@@ -319,7 +359,7 @@ def schedule_target(db: Session, user: Any, dataset: str) -> HDScriptReport:
     if raw.isdigit():
         row = (db.query(HDScriptReport)
                .filter(HDScriptReport.tenant_id == tenant_id(db), HDScriptReport.id == int(raw)).first())
-    if row is None:
+    if row is None or not visible(db, user, row):
         raise ValueError("That script report was not found. Save it first, then schedule it.")
     return row
 
@@ -354,12 +394,14 @@ def _out(r: HDScriptReport) -> dict:
     return {"id": r.id, "name": r.name, "description": r.description, "sql": r.sql,
             "created_by": r.created_by, "updated_by": r.updated_by, "created_at": iso(r.created_at),
             "updated_at": iso(r.updated_at), "last_run_at": iso(r.last_run_at), "last_run_by": r.last_run_by,
-            "last_row_count": r.last_row_count}
+            "last_row_count": r.last_row_count, "builder": bool(r.spec),
+            "spec": json.loads(r.spec) if r.spec else None, "visibility": r.visibility or "workspace",
+            "shared_role_id": r.shared_role_id}
 
 
-def _get(db: Session, tid, rid: int) -> HDScriptReport:
+def _get(db: Session, tid, rid: int, user: Any) -> HDScriptReport:
     row = db.query(HDScriptReport).filter(HDScriptReport.tenant_id == tid, HDScriptReport.id == rid).first()
-    if row is None:
+    if row is None or not visible(db, user, row):
         raise HTTPException(status_code=404, detail="That script report no longer exists.")
     return row
 
@@ -387,7 +429,8 @@ def list_reports(db: Session = Depends(get_db), user: GRCUser = Depends(require_
     tid = tenant_id(db)
     rows = (db.query(HDScriptReport).filter(HDScriptReport.tenant_id == tid)
             .order_by(HDScriptReport.name.asc()).all())
-    return {"reports": [_out(r) for r in rows], "views": catalog(db), "can_write": access(db, user)[1],
+    return {"reports": [{**_out(r), "can_edit": can_edit(db, user, r)} for r in rows if visible(db, user, r)],
+            "views": catalog(db), "can_write": access(db, user)[1],
             "limits": {"max_rows": MAX_ROWS, "preview_rows": PREVIEW_ROWS, "timeout_seconds": int(TIMEOUT[:-1])}}
 
 
@@ -433,7 +476,9 @@ def create_report(body: ReportBody, db: Session = Depends(get_db), user: GRCUser
 def update_report(rid: int, body: ReportBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     _need(db, user, write=True)
     tid = tenant_id(db)
-    row = _get(db, tid, rid)
+    row = _get(db, tid, rid, user)
+    if row.spec:
+        raise HTTPException(status_code=409, detail="This report was made with the report builder. Change it there.")
     name = _clean_name(db, tid, body.name, rid)
     checked = check(db, body.sql)
     before = {"query_sha": _sha(row.sql)}
@@ -447,9 +492,13 @@ def update_report(rid: int, body: ReportBody, db: Session = Depends(get_db), use
 
 @router.delete("/{rid}")
 def delete_report(rid: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
-    _need(db, user, write=True)
+    _need(db, user, write=False)
     tid = tenant_id(db)
-    row = _get(db, tid, rid)
+    row = _get(db, tid, rid, user)
+    if not can_edit(db, user, row):
+        raise HTTPException(status_code=403, detail=(
+            "Only the report's owner or a Help Desk administrator can delete it." if row.spec
+            else "Only a Help Desk administrator can write or change script reports."))
     db.delete(row)
     _audit(db, tid, user, "script_report.delete", rid, {"query_sha": _sha(row.sql)})
     return {"ok": True, "id": rid}
@@ -459,9 +508,12 @@ def delete_report(rid: int, db: Session = Depends(get_db), user: GRCUser = Depen
 def run_saved(rid: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     _need(db, user, write=False)
     tid = tenant_id(db)
-    row = _get(db, tid, rid)
-    checked = check(db, row.sql)
-    out = _run(db, checked)
+    row = _get(db, tid, rid, user)
+    try:
+        checked, params = prepared(db, row)
+    except script_sql.ScriptSqlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    out = _run(db, checked, params)
     row.last_run_at, row.last_run_by, row.last_row_count = datetime.utcnow(), user.email, out["row_count"]
     _audit(db, tid, user, "script_report.run", rid, {"views": checked.views, "rows": out["row_count"]})
     return _preview(out)
@@ -472,7 +524,7 @@ def export_saved(rid: int, format: str = Query("xlsx", pattern="^(csv|xlsx)$"),
                  db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     _need(db, user, write=False)
     tid = tenant_id(db)
-    row = _get(db, tid, rid)
+    row = _get(db, tid, rid, user)
     try:
         resp, n, _ = file_for(db, user, rid, format, row.name or "script-report")
     except ValueError as exc:

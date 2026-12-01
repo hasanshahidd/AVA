@@ -40,21 +40,6 @@ interface StandardReport {
   run: (fmt: 'csv' | 'xlsx', range: { start: string; end: string }) => Promise<{ data: unknown }>;
 }
 
-// Help Desk standard reports (RFP row 32): Report Builder datasets hd_std_* (backend
-// helpdesk_native/std_reports.py). The server applies "restrict tickets to own team".
-const HD_STANDARD: [string, string, string][] = [
-  ['hd_std_open_by_team', 'Help Desk: open tickets by team and priority', 'Every open ticket counted per team and priority, with how many are unassigned, already past their SLA, and the oldest.'],
-  ['hd_std_sla_breaches', 'Help Desk: SLA breaches this month', 'Each first-response or resolution deadline missed this calendar month: ticket, team, assignee, due time and hours late.'],
-  ['hd_std_daily_flow', 'Help Desk: tickets created vs resolved per day', 'Last 30 days, one row per day: tickets opened, tickets resolved and the net change in the backlog.'],
-  ['hd_std_agent_performance', 'Help Desk: agent performance', 'Last 30 days per agent: assigned, resolved, average first response and resolution (TAT), SLA %, first-contact resolution and utilisation.'],
-  ['hd_std_change_success', 'Help Desk: change success rate', 'Per month, the post-implementation review outcomes of changes (successful, with issues, failed, rolled back) and the success rate.'],
-  ['hd_std_problem_register', 'Help Desk: problem and known-error register', 'Every problem with its status, known-error flag, root cause, workaround and number of linked incidents.'],
-  ['hd_std_contract_expiry', 'Help Desk: contracts expiring in 90 days', 'Active contracts ending in the next 90 days: party, end date, days left, auto-renew, notice period, value and owner.'],
-  ['hd_std_csat', 'Help Desk: CSAT summary', 'Customer satisfaction overall, per team and per agent: responses, average rating out of 5, % satisfied and dissatisfied.'],
-  ['hd_std_ola', 'Help Desk: OLA and underpinning contracts by team and month', 'Per month, each team (OLA) and supplier (underpinning contract): legs met, breached and still running, and how many breached on a ticket whose SLA also breached.'],
-  ['hd_std_ola_legs', 'Help Desk: OLA and underpinning-contract legs', 'Every team and supplier leg behind the monthly OLA figures: ticket, who, when it started and stopped, the result and whether it caused an SLA breach.'],
-];
-
 const STANDARD: StandardReport[] = [
   {
     key: 'exceptions-active',
@@ -90,10 +75,7 @@ const STANDARD: StandardReport[] = [
     perm: 'vulnerabilities:vulnerability_register:*',
     run: (format) => reportsApi.patchEvidence({ format }),
   },
-  ...HD_STANDARD.map(([dataset, title, blurb]): StandardReport => ({
-    key: dataset, dataset, title, blurb, perm: 'helpdesk:reports:view',
-    run: (format) => reportingApi.exportReport({ dataset, columns: [], format }),
-  })),
+  // r18: the Help Desk standard reports moved to Reports > Help Desk library (HdLibraryPanel), with 33 more.
 ];
 
 // Download label for a saved definition's format; CSV ones download as Excel.
@@ -332,7 +314,7 @@ export default function SavedReportsPanel({
         <PanelShell
           icon={ClipboardList}
           title="Standard exports"
-          description="Ready-made audit, compliance and Help Desk extracts. No setup: pick a format and download. Help Desk reports can also be emailed on a schedule, and agents restricted to their own team only see that team's tickets."
+          description="Ready-made audit and compliance extracts. No setup: pick a format and download. Help Desk reports are in the Help Desk library tab."
         >
           <ul className="mt-4 divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]">
             {visibleStandard.map((s) => (

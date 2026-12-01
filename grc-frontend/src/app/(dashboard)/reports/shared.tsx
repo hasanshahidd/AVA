@@ -54,8 +54,10 @@ export const DATASET_LABELS: Record<string, string> = {
   licenses: 'Licenses',
   advisories: 'Security Advisories',
 };
+/** Labels of the Help Desk library reports (hd_std_*), filled by HdLibraryPanel from /helpdesk/report-library. */
+export const LIBRARY_LABELS: Record<string, string> = {};
 /** Display label for a dataset key (saved/scheduled report cards). */
-export const datasetLabel = (k: string) => DATASET_LABELS[k] ?? labelize(k);
+export const datasetLabel = (k: string) => DATASET_LABELS[k] ?? LIBRARY_LABELS[k] ?? labelize(k);
 
 export const inputCls =
   'w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-sm text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-base)] focus:outline-none';
