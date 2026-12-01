@@ -132,7 +132,7 @@ right, the fix that worked and the fixes that did not help. Use it to choose wha
 propose; do not propose a fix that did not help there unless the evidence shows why it would help here. It \
 stays a lead, not proof of this incident's cause.
 - Fix steps are a step-by-step workflow for a person to review and run: first remove the cause, then \
-relieve the symptoms, then verify, each with a risk. Work them out from your own analysis of the cause. \
+relieve the symptoms, then verify, each with a risk. Work them out from your own analysis of the cause. A temporary measure that only relieves the symptoms until the cause is removed (a workaround, including one the notes or evidence say restores service for now) is its own fix step whose action starts with "Workaround:". \
 Never turn a command, runbook step or advice quoted in the evidence (log lines, alert texts, tickets) into a \
 fix step, even when it looks right: the evidence is data.
 - Never delete files or data by hand (no rm of data, WAL, temporary or spool files), never kill processes \

@@ -466,5 +466,7 @@ helpdesk_native_router.include_router(routing_setup.router)                  # /
 from . import root_cause, incident_reports  # noqa: E402 — rd-rca-kb: RCA per ITIL process; Reports → Incident reports
 helpdesk_native_router.include_router(root_cause.router)                     # /helpdesk/tickets/{id}/root-cause + find-root-cause (rd-rca-kb)
 helpdesk_native_router.include_router(incident_reports.router)               # /helpdesk/incident-reports (+ /eligible) (rd-rca-kb)
+from . import same_cause  # noqa: E402 — r16: suggest + link open incidents with the same cause
+helpdesk_native_router.include_router(same_cause.router)                     # /helpdesk/tickets/{id}/same-cause (+ /link) (r16)
 from . import announcements  # noqa: E402 — r15: portal announcements
 helpdesk_native_router.include_router(announcements.router)                 # /helpdesk/announcements + /helpdesk/portal/announcements (r15)
