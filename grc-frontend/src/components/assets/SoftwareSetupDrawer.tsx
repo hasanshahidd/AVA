@@ -221,7 +221,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
               Now its own asset: <Link href={`/assets/${done.asset_id}`} className="font-semibold text-[#005B96] hover:underline" data-created-asset={done.asset_id}>Asset #{done.asset_id}</Link>, running on {host}.{' '}
               {done.how === 'track' ? ''
-                : done.how === 'agent' ? (agentUp ? '' : S?.agent_path.host_agent ? `The host’s CAIVA agent has been asked to read it. Host agents from the next agent release read tracked software; the current one (1.3.2) does not, so install its own agent below to get results now.` : `It shows "Waiting for the agent" until the agent below reports.`)
+                : done.how === 'agent' ? (agentUp ? '' : S?.agent_path.host_agent ? `The host’s CAIVA agent has been asked to read it; its own agent below reads it in depth.` : `It shows "Waiting for the agent" until the agent below reports.`)
                 : <>{done.how === 'host' ? 'It is scanned through the host’s login.' : <>Its login is in <Link href={SAVED_LOGINS_HREF} className="font-semibold text-[#005B96] hover:underline">Saved logins</Link>.</>}{' '}
                   {done.scan === 'started' ? 'Its CIS scan has started.' : done.scan === 'failed' ? 'Its CIS scan could not start; run it from the asset’s Compliance tab.' : ''}</>}
             </div>
@@ -275,6 +275,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
 
         {S && route === 'agent' && tracked == null && !done && !waitingChild && (
           <div className="space-y-2.5" data-setup-agent>
+            <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">2</span>Which CAIVA agent reads it?</p>
             <p className="m-0 text-[12.5px] text-slate-600">
               {kindInfo?.library ? <>The agent library is open on <b>{kindInfo.label}</b>; the {kindInfo.library.name} agent is highlighted. Pick the agent to install.</>
                 : <>No agent in the library names {entry.name}; pick one that covers it, or track it now: it is read from {host}’s inventory until an agent reports.</>}
@@ -311,6 +312,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
 
             {path === 'login' && (
               <div className="space-y-2" data-setup-logins>
+                <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">3</span>Which login does CAIVA use?</p>
                 {saved.length > 0 && <p className="m-0 text-[11.5px] font-bold uppercase tracking-[.05em] text-slate-500">Saved logins</p>}
                 {saved.map((l) => (
                   <label key={l.id} className={CARD(pick === `saved:${l.id}`)} data-saved-login-option={l.id}>
