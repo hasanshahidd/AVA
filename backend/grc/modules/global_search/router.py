@@ -45,6 +45,11 @@ _stores: Dict[Any, Any] = {}
 # under the same key. shortcut: it can be up to SOFTWARE_TTL behind a scan; "Track as asset" reloads it (?fresh=1).
 SOFTWARE_TTL = 300.0
 _software: Dict[Any, Any] = {}
+# The Filters catalogue (counts of every filter value) costs seconds when the row store is cold, and every page's
+# search bar asks for it on mount. Kept per (database, tenants, grants, user) for FILTERS_TTL.
+# shortcut: its counts can be up to FILTERS_TTL behind a write, like the row store; shorten it if that ever matters.
+FILTERS_TTL = 120.0
+_filters: Dict[Any, Any] = {}
 
 
 def _store_key(db: Session, tids, grants) -> tuple:
@@ -119,7 +124,13 @@ def search_explore(body: ExploreIn, db: Session = Depends(get_db), user: GRCUser
 def search_filters(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)) -> Dict[str, Any]:
     """The Filters panel of the palette and Explore: record types and filter values from the caller's own data, with counts."""
     try:
-        return filter_options(_ctx(db, user))
+        key = (*_store_key(db, get_user_tenants(user, db), load_grants(db, user)), user.id)
+        hit = _filters.get(key)
+        if not hit or time.monotonic() - hit[0] > FILTERS_TTL:
+            hit = _filters[key] = (time.monotonic(), filter_options(_ctx(db, user)))
+            for old in sorted(_filters, key=lambda k: _filters[k][0])[:-STORE_MAX]:
+                _filters.pop(old, None)
+        return hit[1]   # shared: callers only serialise it
     except (QueryError, PermissionError) as e:
         _fail(e)
 

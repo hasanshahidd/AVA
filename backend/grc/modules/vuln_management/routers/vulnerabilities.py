@@ -474,6 +474,21 @@ class FindingFacets:
         return basis, match_findings(basis, now, RESOLVED_STATUSES, **kw)
 
 
+_SWEEP_EVERY = 60.0
+_last_sweep: dict = {}
+
+
+def _sweep_due(db: Session, user_tenants: List[int]) -> bool:
+    """True at most once per _SWEEP_EVERY seconds per (database, tenant set)."""
+    import time
+    url = db.get_bind().url
+    key, now = (url.host, url.port, url.database, tuple(sorted(user_tenants))), time.monotonic()
+    if now - _last_sweep.get(key, -_SWEEP_EVERY) < _SWEEP_EVERY:
+        return False
+    _last_sweep[key] = now
+    return True
+
+
 # Whitelisted sort keys for the list (`sort=cvss` ascending, `sort=-cvss` descending). Never a raw column name.
 def _sort_columns():
     from sqlalchemy import case
@@ -528,6 +543,50 @@ def findings_summary(
     if group_by:
         out["groups"] = group_counts(rows, basis, group_by, now)
     return out
+
+
+_FACETS_DEPENDANT = None
+MAX_TOTALS = 200
+
+
+def _facets_from_query(qs: str) -> "FindingFacets":
+    """FindingFacets from one query string, validated exactly as FastAPI validates the summary's own params."""
+    from fastapi.dependencies.utils import get_dependant, request_params_to_args
+    from starlette.datastructures import QueryParams
+    global _FACETS_DEPENDANT
+    if _FACETS_DEPENDANT is None:
+        _FACETS_DEPENDANT = get_dependant(path="", call=FindingFacets)
+    values, errors = request_params_to_args(_FACETS_DEPENDANT.query_params, QueryParams(qs))
+    if errors:
+        raise ValueError(str(errors)[:200])
+    return FindingFacets(**values)
+
+
+@router.get("/vulnerabilities/summary/totals")
+def findings_summary_totals(
+    q: List[str] = Query(..., description="one /vulnerabilities/summary query string per number"),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
+):
+    """Many `/vulnerabilities/summary?total_only=true` in one call: a page of drill numbers proving themselves.
+    Each query string is validated like the summary's own params and counted with the same matcher over the same
+    basis, so each total equals that summary's `total`. Returns {"totals": [...]} in request order; null = that
+    query string was invalid (the summary would have answered 422). Read-only."""
+    from ..dedup_count import RESOLVED_STATUSES
+    from ..finding_basis import match_findings
+    if len(q) > MAX_TOTALS:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_TOTALS} queries per call")
+    tenant_ids, now, totals = get_user_tenants(current_user, db), datetime.utcnow(), []
+    for qs in q:
+        try:
+            facets = _facets_from_query(qs)
+        except ValueError:
+            totals.append(None)
+            continue
+        basis, kw = facets.load(db, tenant_ids)
+        totals.append(len(match_findings(basis, now, RESOLVED_STATUSES, **kw)))
+    return {"totals": totals}
 
 
 @router.get("/vulnerabilities/scan-run-counts")
@@ -637,37 +696,40 @@ def list_vulnerabilities(
     if not user_tenants:
         return []
 
-    # Lapse any risk acceptances that are past their review date before we read.
-    #
-    # The proper home for this is the nightly Celery task in grc/tasks/exceptions.py,
-    # but no worker runs in this deployment, which meant acceptances never actually
-    # expired — a finding parked as "accepted" stayed hidden forever. Doing it here
-    # is a bounded, indexed query (exception_status + exception_expires_at are both
-    # indexed) scoped to the caller's tenants, and it runs once per register load
-    # rather than once per record. When a worker does exist this stays correct;
-    # it just finds nothing to do.
-    try:
-        from ....services.vuln_exception import expire_due_exceptions
-        expire_due_exceptions(db, tenant_ids=user_tenants)
-    except Exception:  # noqa: BLE001 — never let the sweep break the register
-        import logging
-        logging.getLogger(__name__).exception("exception expiry sweep failed")
-        db.rollback()
+    # Both sweeps below write; on every list call they cost seconds (the backfill re-reads every un-scorable NULL
+    # row, which never converges) and a page fires several list calls. Run them at most once a minute per tenant set.
+    if _sweep_due(db, user_tenants):
+        # Lapse any risk acceptances that are past their review date before we read.
+        #
+        # The proper home for this is the nightly Celery task in grc/tasks/exceptions.py,
+        # but no worker runs in this deployment, which meant acceptances never actually
+        # expired — a finding parked as "accepted" stayed hidden forever. Doing it here
+        # is a bounded, indexed query (exception_status + exception_expires_at are both
+        # indexed) scoped to the caller's tenants, and it runs once per register load
+        # rather than once per record. When a worker does exist this stays correct;
+        # it just finds nothing to do.
+        try:
+            from ....services.vuln_exception import expire_due_exceptions
+            expire_due_exceptions(db, tenant_ids=user_tenants)
+        except Exception:  # noqa: BLE001 — never let the sweep break the register
+            import logging
+            logging.getLogger(__name__).exception("exception expiry sweep failed")
+            db.rollback()
 
-    # Same rationale as the sweep above (no Celery worker in this deployment):
-    # composite_priority (the register's Contextual score) is otherwise written only
-    # when a finding is individually opened / edited / enriched, so a register nobody
-    # has clicked through shows "not scored" for every row despite every input
-    # (CVSS/EPSS/KEV/…) already being present. Score the NULL rows once, in place, from
-    # stored fields only — no external calls. Bounded + best-effort; converges to a
-    # no-op after the first load.
-    try:
-        from ..enrichment.enrichment_service import backfill_composite_priorities
-        backfill_composite_priorities(db, user_tenants)
-    except Exception:  # noqa: BLE001 — never let the backfill break the register
-        import logging
-        logging.getLogger(__name__).exception("composite priority backfill failed")
-        db.rollback()
+        # Same rationale as the sweep above (no Celery worker in this deployment):
+        # composite_priority (the register's Contextual score) is otherwise written only
+        # when a finding is individually opened / edited / enriched, so a register nobody
+        # has clicked through shows "not scored" for every row despite every input
+        # (CVSS/EPSS/KEV/…) already being present. Score the NULL rows once, in place, from
+        # stored fields only — no external calls. Bounded + best-effort; converges to a
+        # no-op after the first load.
+        try:
+            from ..enrichment.enrichment_service import backfill_composite_priorities
+            backfill_composite_priorities(db, user_tenants)
+        except Exception:  # noqa: BLE001 — never let the backfill break the register
+            import logging
+            logging.getLogger(__name__).exception("composite priority backfill failed")
+            db.rollback()
 
     # Collections via selectinload (one IN query each) — joinedload of three sibling
     # collections multiplies rows per finding, which hurts now the register loads in full.

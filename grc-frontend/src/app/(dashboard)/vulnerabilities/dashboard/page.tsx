@@ -92,12 +92,6 @@ interface DashboardData {
   by_department?: Record<string, number>;
 }
 
-interface DiscoveryTrend {
-  date: string;
-  discovered: number;
-  resolved: number;
-}
-
 // Shape returned by /vuln-management/dashboard/threat-intel. Powers the
 // new "Threat Intelligence & Real-World Risk" section below — KEV donut,
 // composite-priority bars, EPSS bands, asset-criticality × severity matrix,
@@ -939,15 +933,6 @@ export default function VulnerabilityDashboardPage() {
       setReportDownloading(false);
     }
   };
-
-  const { data: trendData } = useQuery({
-    queryKey: ['vuln-discovery-trend'],
-    queryFn: async () => {
-      const res = await vulnManagementApi.dashboard.getDiscoveryTrend(12);
-      return res.data as DiscoveryTrend[];
-    },
-    refetchInterval: 60000,
-  });
 
   // Threat-intelligence aggregations (KEV exposure, composite-priority
   // buckets, EPSS bands, asset-criticality × severity matrix, top-10).

@@ -121,6 +121,44 @@ _basis_locks: Dict[Any, Any] = {}
 _basis_guard = __import__("threading").Lock()
 
 
+# Tables the basis is built from. A commit in THIS process that touched one drops every shared basis at once (other
+# worker processes see the write through the fingerprint within _BASIS_RECHECK seconds).
+_BASIS_TABLES = {"grc_vulnerabilities", "grc_vulnerability_asset_links", "grc_vulnerability_department_assignments",
+                 "grc_vulnerability_mitigations", "grc_it_assets", "grc_departments", "grc_users"}
+
+
+def _touches_basis(objs) -> bool:
+    return any(getattr(o, "__tablename__", None) in _BASIS_TABLES for o in objs)
+
+
+def _watch_basis_writes() -> None:
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    @event.listens_for(Session, "after_flush")
+    def _flushed(session, _ctx):   # new / dirty / deleted still hold the flushed objects here
+        if _touches_basis(session.new) or _touches_basis(session.dirty) or _touches_basis(session.deleted):
+            session.info["basis_stale"] = True
+
+    @event.listens_for(Session, "do_orm_execute")
+    def _bulk(state):              # query.update() / delete() flush no objects
+        m = state.bind_mapper
+        if (state.is_update or state.is_delete) and m is not None and m.local_table.name in _BASIS_TABLES:
+            state.session.info["basis_stale"] = True
+
+    @event.listens_for(Session, "after_commit")
+    def _committed(session):
+        if session.info.pop("basis_stale", False):
+            _basis_cache.clear()
+
+    @event.listens_for(Session, "after_rollback")
+    def _rolled_back(session):
+        session.info.pop("basis_stale", None)
+
+
+_watch_basis_writes()
+
+
 def _basis_fingerprint(db, tenant_ids: List[int]) -> Tuple:
     """Changes whenever a row the basis reads is added, removed or updated: one cheap aggregate round trip.
     Findings carry updated_at; the small tables (assets: no updated_at column in the field DBs) are hashed whole."""

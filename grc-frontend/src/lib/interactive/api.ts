@@ -90,9 +90,49 @@ export async function findingsSummary(f: Filters, groupBy?: string, o: { q?: str
   return data;
 }
 
-/** Only the total behind the filters (= findingsSummary(f).total, without the tile breakdowns). */
-export async function findingsTotal(f: Filters): Promise<{ total: number }> {
-  return (await apiClient.get('/vuln-management/vulnerabilities/summary', { params: { ...findingsParams(f), total_only: true } })).data;
+type PendingTotal = { params: Record<string, unknown>; qs: string; resolve: (v: { total: number }) => void; reject: (e: unknown) => void };
+const TOTALS_WAIT_MS = 25;      // one render wave
+const TOTALS_URL_MAX = 6000;    // chars of q=... per request, well under the server's request-line limit
+const TOTALS_MAX = 200;         // the server's per-call cap
+let totalsQueue: PendingTotal[] = [];
+
+/** Only the total behind the filters (= findingsSummary(f).total, without the tile breakdowns). The calls made in
+ *  one render wave go to the server as ONE /summary/totals request (a page proves ~45 numbers at once); a lone call,
+ *  or one too long for a shared URL, keeps the single /summary?total_only=true request. */
+export function findingsTotal(f: Filters): Promise<{ total: number }> {
+  const params = findingsParams(f);
+  const qs = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
+  return new Promise((resolve, reject) => {
+    totalsQueue.push({ params, qs, resolve, reject });
+    if (totalsQueue.length === 1) setTimeout(flushTotals, TOTALS_WAIT_MS);
+  });
+}
+
+function flushTotals() {
+  const all = totalsQueue;
+  totalsQueue = [];
+  const chunks: PendingTotal[][] = [];
+  let cur: PendingTotal[] = [], len = 0;
+  for (const p of all) {
+    const n = encodeURIComponent(p.qs).length + 3;
+    if (cur.length && (len + n > TOTALS_URL_MAX || cur.length >= TOTALS_MAX)) { chunks.push(cur); cur = []; len = 0; }
+    cur.push(p); len += n;
+  }
+  if (cur.length) chunks.push(cur);
+  for (const chunk of chunks) {
+    if (chunk.length === 1) {
+      const [p] = chunk;
+      apiClient.get('/vuln-management/vulnerabilities/summary', { params: { ...p.params, total_only: true } })
+        .then((r) => p.resolve(r.data), p.reject);
+      continue;
+    }
+    apiClient.get(`/vuln-management/vulnerabilities/summary/totals?${chunk.map((p) => `q=${encodeURIComponent(p.qs)}`).join('&')}`)
+      .then((r) => chunk.forEach((p, i) => {
+        const t = r.data?.totals?.[i];
+        if (typeof t === 'number') p.resolve({ total: t });
+        else p.reject(new Error('invalid finding filters'));
+      }), (e) => chunk.forEach((p) => p.reject(e)));
+  }
 }
 
 /** Distinct findings first seen / last seen by each of the newest scan runs (same rule as the first_scan / last_scan filters). */
