@@ -555,6 +555,7 @@ def advisories_by_asset(
             Advisory.title.label("advisory_title"),
             Advisory.severity.label("advisory_severity"),
             Advisory.url.label("url"),
+            Advisory.published_at.label("published_at"),
             Advisory.source_id.label("source_id"),
             Advisory.raw_file_path.label("raw_file_path"),
             Advisory.extraction_meta.label("extraction_meta"),
@@ -612,6 +613,7 @@ def advisories_by_asset(
         "cve_severity": (sev_by_cve.get((r.cve_id or "").upper()) or r.advisory_severity or "info"),
         "region": _region(r),
         "url": r.url,
+        "published_at": r.published_at.isoformat() if r.published_at else None,
         "checked_at": r.checked_at.isoformat() if r.checked_at else None,
     } for r in rows]
     # Two stable passes: checked_at desc, then severity rank asc (critical first).

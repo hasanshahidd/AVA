@@ -16,7 +16,7 @@ import { SoftwareAgentPanel } from '@/components/assets/SoftwareAgentPanel';
 import { Card, Row } from './_telemetry-cards';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const errText = (e: any) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : e?.message || 'It did not start.');
+const errText = (e: any) => { const d = e?.response?.data?.detail; return typeof d === 'string' ? d : d?.message || e?.message || 'It did not start.'; };
 const BTN = 'inline-flex items-center gap-1.5 rounded-md border border-[#C9DCEA] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#005B96] hover:bg-[#EFF5FA] disabled:opacity-60';
 const SEV: Record<string, string> = { critical: '#b23a3a', high: '#c2410c', medium: '#a16207', low: '#4b5563' };
 
@@ -39,7 +39,7 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
       setMsg({ tone: 'ok', text: kind === 'login' ? 'Its CIS scan has started; results show on the Compliance tab.' : 'The scan without a login has started; this page updates when it ends.' });
       refresh();
     } catch (e: any) {
-      if (e?.response?.status === 409 && kind === 'surface') setConfirm(errText(e).replace(/ \(send confirm_remote_scan=true\)$/, ''));
+      if (e?.response?.status === 409 && kind === 'surface') setConfirm(errText(e));
       else setMsg({ tone: 'bad', text: errText(e) });
     } finally { setBusy(null); }
   }

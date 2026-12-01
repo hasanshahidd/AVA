@@ -177,7 +177,8 @@ export default function InventoryRedesign(p: Props) {
     agent: v === 'agent' ? '1' : v === 'agentless' ? '0' : null,
   });
   const [sel, setSel] = useState<Set<number>>(new Set());
-  const [openApex, setOpenApex] = useState<Set<string>>(new Set());
+  const openApex = useMemo(() => new Set(r.list('open')), [r]);
+  const setOpenApex = (fn: (s: Set<string>) => Set<string>) => { const n = fn(new Set(openApex)); r.set('open', n.size ? Array.from(n).join(',') : null, 'replace'); };
 
   const ov = useQuery({
     queryKey: [...SCORECARD_QUERY_KEYS.assets],
@@ -245,9 +246,10 @@ export default function InventoryRedesign(p: Props) {
     </th>
   );
 
-  // Nest external subdomains under their apex. Apex rows get a ▸ toggle + "N subs"
-  // badge; children are inserted right after the apex only when it's expanded.
-  const { orderedRows, subCount, childApexOf } = useMemo(() => {
+  // Nest external subdomains under their apex, and software tracked as an asset under its host (parent_asset_id;
+  // key "host:<id>"). A parent row gets a ▸ toggle + an "N subs" / "N software" badge; children are inserted right
+  // after it only when it's expanded. Children are still register rows: every count and filter is unchanged.
+  const { orderedRows, subCount, childApexOf, hiddenSubs } = useMemo(() => {
     const present = new Map<string, any>();
     for (const a of rows) { const n = dnsName(a); if (n && isExternalRow(a)) present.set(n, a); }
     const kids = new Map<string, any[]>();
@@ -258,16 +260,27 @@ export default function InventoryRedesign(p: Props) {
       if (!apex || name === apex || !present.has(apex)) continue;
       const arr = kids.get(apex) ?? []; arr.push(a); kids.set(apex, arr); childOf.set(a.id, apex);
     }
+    const ids = new Set(rows.map((a) => a.id));
+    for (const a of rows) {
+      const pid = (a as any).parent_asset_id;
+      if (childOf.has(a.id) || !pid || !ids.has(pid) || String(a.asset_type || '').toLowerCase() !== 'application') continue;
+      const k = `host:${pid}`;
+      const arr = kids.get(k) ?? []; arr.push(a); kids.set(k, arr); childOf.set(a.id, k);
+    }
     const counts = new Map<string, number>();
     kids.forEach((arr, apex) => counts.set(apex, arr.length));
     const display: any[] = [];
+    let hidden = 0;
     for (const a of rows) {
       if (childOf.has(a.id)) continue;
       display.push(a);
-      const nm = dnsName(a);
-      if (openApex.has(nm) && kids.has(nm)) for (const k of kids.get(nm)!) display.push(k);
+      for (const g of [dnsName(a), `host:${a.id}`]) {
+        if (!kids.has(g)) continue;
+        if (openApex.has(g)) for (const k of kids.get(g)!) display.push(k);
+        else if (!g.startsWith('host:')) hidden += kids.get(g)!.length;
+      }
     }
-    return { orderedRows: display, subCount: counts, childApexOf: childOf };
+    return { orderedRows: display, subCount: counts, childApexOf: childOf, hiddenSubs: hidden };
   }, [rows, openApex]);
 
   const sColor = score == null ? '#78838F' : score >= 80 ? '#186A49' : score >= 55 ? '#8A5A0C' : '#A32B2B';
@@ -405,7 +418,7 @@ export default function InventoryRedesign(p: Props) {
             <NotApplied entity="assets" filters={f.filters} onRemove={(k) => f.set(k, null)} />
             <span style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}>
               <b className="num" data-register-total={rows.length} style={{ color: 'var(--ink)' }}><Drill entity="assets" scope="none" filters={eff} count={rows.length} label="Rows of this register" variant="text" as="span">{rows.length.toLocaleString()}</Drill></b> {f.bool('rollup') ? (rows.length === 1 ? 'asset' : 'assets') : (rows.length === 1 ? 'host' : 'hosts')}
-              {!f.bool('rollup') && orderedRows.length !== rows.length ? <> in <Drill entity="assets" scope="none" filters={{ ...eff, rollup: '1' }} count={orderedRows.length} label="Register rows, subdomains folded under their domain" variant="text" as="span">{orderedRows.length.toLocaleString()}</Drill> rows (subdomains folded under their domain)</> : null}
+              {!f.bool('rollup') && hiddenSubs > 0 ? <> in <Drill entity="assets" scope="none" filters={{ ...eff, rollup: '1' }} count={rows.length - hiddenSubs} label="Register rows, subdomains folded under their domain" variant="text" as="span">{(rows.length - hiddenSubs).toLocaleString()}</Drill> rows (subdomains folded under their domain)</> : null}
             </span>
           </div>
           {tab === 'reg' ? (
@@ -447,17 +460,20 @@ export default function InventoryRedesign(p: Props) {
                       const ck = CRIT[critOf(a)];
                       const st = (a.status || '').toLowerCase();
                       const stMap: Record<string, { c: string; l: string }> = { active: { c: '#005B96', l: 'Active' }, inactive: { c: '#AEB6BF', l: 'Inactive' }, decommissioned: { c: '#C2542E', l: 'Decommissioned' } };
-                      const nSubs = subCount.get(dnsName(a)) || 0;
+                      const gKey = subCount.has(dnsName(a)) ? dnsName(a) : `host:${a.id}`;
+                      const nSubs = subCount.get(gKey) || 0;
+                      const isHost = gKey.startsWith('host:');
                       const isChild = childApexOf.has(a.id);
-                      const apexOpen = openApex.has(dnsName(a));
+                      const apexOpen = openApex.has(gKey);
                       return (
-                        <tr key={a.id} style={{ cursor: 'pointer' }} className="rrow" onClick={() => p.onView(a)}>
+                        <tr key={a.id} style={{ cursor: 'pointer' }} className="rrow" data-group-child={childApexOf.get(a.id)} onClick={() => p.onView(a)}>
                           <td style={td} onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={sel.has(a.id)} onChange={() => toggle(a.id)} style={{ accentColor: '#014A81', width: 15, height: 15 }} /></td>
                           <td style={td}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 11, paddingLeft: isChild ? 24 : 0 }}>
                               {nSubs > 0 ? (
-                                <button type="button" title={(apexOpen ? 'Collapse' : 'Expand') + ' subdomains'}
-                                  onClick={(e) => { e.stopPropagation(); setOpenApex((s) => { const n = new Set(s); const k = dnsName(a); if (n.has(k)) n.delete(k); else n.add(k); return n; }); }}
+                                <button type="button" title={(apexOpen ? 'Collapse' : 'Expand') + (isHost ? ' the software tracked from this host' : ' subdomains')}
+                                  aria-label={(apexOpen ? 'Collapse' : 'Expand') + (isHost ? ` the software tracked from ${a.name}` : ` the subdomains of ${a.name}`)} aria-expanded={apexOpen} data-group-toggle={gKey}
+                                  onClick={(e) => { e.stopPropagation(); setOpenApex((s) => { const n = new Set(s); if (n.has(gKey)) n.delete(gKey); else n.add(gKey); return n; }); }}
                                   style={{ width: 18, height: 18, flex: 'none', border: 'none', background: 'transparent', cursor: 'pointer', color: '#78838F', fontSize: 12, lineHeight: 1, transform: apexOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s' }}>▸</button>
                               ) : isChild ? <span style={{ width: 18, flex: 'none', color: '#C4CCD3', textAlign: 'center' }}>└</span> : null}
                               <span style={{ width: 26, height: 26, borderRadius: 7, fontSize: 12, background: tl.bg, color: tl.fg, display: 'grid', placeItems: 'center', fontWeight: 600, flex: 'none' }}>{(a.name || '?').match(/[a-z0-9]/i)?.[0]?.toUpperCase() || '?'}</span>
@@ -469,7 +485,7 @@ export default function InventoryRedesign(p: Props) {
                                     : (a.scan_depth ?? 'credentialed') === 'surface'
                                       ? <span title="Found by network discovery — no credentials" style={chip('#EEF1F3', '#6B7787')}>Agentless</span>
                                       : <span title="Credentialed remote scan (deep)" style={chip('#E7F0F8', '#28578F')}>Credentialed</span>}
-                                  {nSubs > 0 ? <span style={chip('#E4EDF6', '#3A5A80')}>{nSubs} sub{nSubs > 1 ? 's' : ''}</span> : null}
+                                  {nSubs > 0 ? <span style={chip('#E4EDF6', '#3A5A80')} data-group-count={gKey}>{isHost ? `${nSubs} software` : `${nSubs} sub${nSubs > 1 ? 's' : ''}`}</span> : null}
                                   {a.internet_facing ? <span title="Internet-facing" style={chip('#DBE8FA', '#28578F')}>Internet</span> : null}
                                   {a.cde_environment ? <span title="In PCI scope" style={chip('#F7D8D8', '#A32B2B')}>PCI</span> : null}
                                   {(a.open_findings ?? 0) > 0 ? (

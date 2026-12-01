@@ -30,6 +30,8 @@ interface AdvisoryItem {
   region?: string | null;
   url?: string | null;
   checked_at?: string | null;
+  /** when the advisory itself was published (backend 4ec465a8; optional until then) */
+  published_at?: string | null;
 }
 
 const SEV: Record<string, { bg: string; fg: string; label: string }> = {
@@ -112,6 +114,7 @@ export default function AdvisoriesPanel({ assetId, data }: { assetId: number; da
                 <th className="px-3 py-2.5 font-semibold"><SortBtn list={L} k="advisory_severity">Severity</SortBtn></th>
                 <th className="px-3 py-2.5 font-semibold"><SortBtn list={L} k="region">Region</SortBtn></th>
                 <th className="px-3 py-2.5 font-semibold">Checked</th>
+                <th className="px-3 py-2.5 font-semibold">Published</th>
                 <th className="px-5 py-2.5 font-semibold text-right">Source</th>
               </tr>
             </thead>
@@ -133,6 +136,7 @@ export default function AdvisoriesPanel({ assetId, data }: { assetId: number; da
                   <td className="px-3 py-3 align-middle"><SevPill value={it.advisory_severity} /></td>
                   <td className="px-3 py-3 align-middle text-slate-600">{it.region || <span className="text-slate-400">—</span>}</td>
                   <td className="px-3 py-3 align-middle text-slate-500">{fmtDate(it.checked_at)}</td>
+                  <td className="px-3 py-3 align-middle text-slate-500" data-adv-published>{fmtDate(it.published_at)}</td>
                   <td className="px-5 py-3 text-right align-middle">
                     {it.url ? (
                       <a href={it.url} target="_blank" rel="noopener noreferrer"

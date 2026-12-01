@@ -11,9 +11,8 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useBackTarget } from '@/lib/interactive/nav';
+import { BackLink } from '@/components/interactive/BackLink';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft } from 'lucide-react';
 import apiClient from '@/lib/api';
 import ChangeHistory from '../_components/change-history/ChangeHistory';
 import { OneWindow } from '@/components/interactive/OneWindow';
@@ -36,7 +35,6 @@ export default function AssetHistoryPage() {
   const params = useParams();
   const assetId = Number(params?.id);
   const valid = Number.isInteger(assetId) && assetId > 0;
-  const back = useBackTarget(`/assets/${assetId}`, 'asset');
 
   const { data: asset } = useQuery({
     queryKey: ['asset', assetId, 'head'],
@@ -50,10 +48,7 @@ export default function AssetHistoryPage() {
   return (
     <div className="px-3 sm:px-4 pt-1 font-['Poppins',system-ui,sans-serif]">
       <header className="mb-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
-        <a href={back.href} onClick={back.onClick} data-back-link aria-label={`Back to ${back.label}`} title={`Back to ${back.label}`}
-          className="flex h-7 w-7 items-center justify-center rounded-[8px] text-[#5F6A76] hover:bg-white hover:text-[#005B96] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#19A8E6]">
-          <ArrowLeft className="h-4 w-4" aria-hidden />
-        </a>
+        <BackLink fallback={`/assets/${assetId}`} fallbackLabel="asset" />
         <h1 className="text-[18px] font-semibold leading-tight tracking-[-0.015em] text-[#0F1F2B] break-words min-w-0">
           <span className="font-normal text-[#5F6A76]">Change history · </span>
           {asset?.name || (valid ? `Asset ${assetId}` : 'Asset')}

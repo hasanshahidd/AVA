@@ -288,8 +288,12 @@ def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
     db.commit()
     db.refresh(agent)
     tenant = getattr(request.state, "tenant_slug", None) or ""
+    on = host or child
+    fam = " ".join(str(getattr(on, f, None) or "") for f in ("os_family", "os_version", "os_normalized")).lower() if on else ""
+    # the install panel opens on the server's own OS; unknown -> None (the panel falls back to Linux)
+    host_os = "windows" if "windows" in fam else ("linux" if any(x in fam for x in ("linux", "ubuntu", "debian", "rhel", "centos", "red hat", "rocky", "alma", "suse", "amazon")) else None)
     return {"agent_id": agent.id, "expires_in": int(ENROLLMENT_TTL.total_seconds()),
-            "bound_asset_id": agent.asset_id, "install": _install(request, key, enr, tenant, reach)}
+            "bound_asset_id": agent.asset_id, "host_os": host_os, "install": _install(request, key, enr, tenant, reach)}
 
 
 # ── USER-facing ───────────────────────────────────────────────────────────────
@@ -339,7 +343,7 @@ def for_software(request: Request, software_key: str, host_asset_id: Optional[in
     out = _issue(db, request, current_user, e["key"], host_asset_id=host_asset_id,
                  child_asset_id=child_asset_id, reach=reachability)
     return {"available": True, "agent": agent_meta, "agent_id": out["agent_id"], "bound_asset_id": out["bound_asset_id"],
-            "expires_in": out["expires_in"], "install": out["install"], "reason": None}
+            "expires_in": out["expires_in"], "host_os": out.get("host_os"), "install": out["install"], "reason": None}
 
 
 @router.get("/status/{agent_id}")
@@ -447,7 +451,7 @@ $ErrorActionPreference = "Stop"
 Write-Host "Downloading the CAIVA $Key agent..."
 Invoke-WebRequest "$AvaUrl/api/agents/software-agents/bin/$Key/windows-amd64" -OutFile $exe -UseBasicParsing
 $cfg = @{{ URL = $AvaUrl; Tenant = $AvaTenant; Enroll = $AvaEnroll; Proxy = $env:HTTPS_PROXY }} | ConvertTo-Json -Compress
-Set-Content -Path "$dir\\config.json" -Value $cfg -Encoding UTF8
+[IO.File]::WriteAllText("$dir\\config.json", $cfg, (New-Object Text.UTF8Encoding $false))   # no BOM: the agent JSON reader rejects one
 $bin = "`"$exe`"{args}"
 sc.exe create $Svc binPath= $bin start= auto obj= LocalSystem DisplayName= "CAIVA $Key agent" 2>$null | Out-Null
 sc.exe config $Svc binPath= $bin start= auto obj= LocalSystem | Out-Null

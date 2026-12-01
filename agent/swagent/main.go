@@ -96,7 +96,9 @@ func loadConfigFrom(dir string) {
 		return
 	}
 	var c struct{ URL, Tenant, Enroll, Proxy string }
-	if json.Unmarshal(b, &c) != nil {
+	if err := json.Unmarshal(stripBOM(b), &c); err != nil {
+		// without it the service falls back to inherited env (the OS agent's spent AVA_ENROLL -> 401 on enroll)
+		logf("config.json in %s is not valid JSON, so its URL/tenant/enrollment token are NOT used: %v", dir, err)
 		return
 	}
 	for k, v := range map[string]string{"AVA_URL": c.URL, "AVA_TENANT": c.Tenant, "AVA_ENROLL": c.Enroll, "HTTPS_PROXY": c.Proxy} {
@@ -106,11 +108,15 @@ func loadConfigFrom(dir string) {
 	}
 }
 
+// stripBOM drops a leading UTF-8 byte-order mark: Windows PowerShell 5.1 `Set-Content -Encoding UTF8` and Notepad
+// write one, and encoding/json rejects it.
+func stripBOM(b []byte) []byte { return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")) }
+
 // localConfig is the operator's optional local.json (DB login, binary/config path).
 func localConfig() collectors.Config {
 	var c collectors.Config
 	if b, err := os.ReadFile(filepath.Join(stateDir(), "local.json")); err == nil {
-		if err := json.Unmarshal(b, &c); err != nil {
+		if err := json.Unmarshal(stripBOM(b), &c); err != nil {
 			logf("local.json is not valid JSON: %v", err)
 		}
 	}

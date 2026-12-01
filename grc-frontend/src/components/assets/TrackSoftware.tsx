@@ -21,6 +21,8 @@ export type TrackTarget = {
   trackedAssetId?: number | null;
   /** tracked, but the login its connection wizard was opened for was never finished */
   loginPending?: boolean;
+  /** tracked, and its own CAIVA agent is active: "Agent connected" instead of the install button */
+  agentConnected?: boolean;
   /** kept for callers that have the detected-software row; only name / version / key are used */
   entry?: SoftwareSetupEntry;
 };
@@ -64,7 +66,14 @@ export function TrackSoftware({ t, canTrack, onDone }: { t: TrackTarget; canTrac
           <Plus className="h-3 w-3" />Track as asset
         </button>
       )}
-      {t.trackedAssetId && !t.loginPending && canTrack && (
+      {t.trackedAssetId && !t.loginPending && t.agentConnected && (
+        <Link href={`/assets/${t.trackedAssetId}`} data-track-agent-connected={t.trackedAssetId} onClick={(e) => e.stopPropagation()}
+          title={`${t.name}'s CAIVA agent is connected and reports into asset #${t.trackedAssetId}`}
+          className="ml-1.5 inline-flex items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#CDEBDD] bg-[#F1FAF5] px-2 py-[2px] text-[11px] font-semibold text-[#1F7A54] hover:underline">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#1F7A54]" aria-hidden />Agent connected
+        </Link>
+      )}
+      {t.trackedAssetId && !t.loginPending && !t.agentConnected && canTrack && (
         <button type="button" onClick={(e) => { e.stopPropagation(); setAgentOpen(true); }} data-track-agent={t.trackedAssetId}
           title={`Install the CAIVA agent for ${t.name} (asset #${t.trackedAssetId}); it reports straight into that asset`}
           className="ml-1.5 whitespace-nowrap rounded-[7px] border border-[#C9DCEA] bg-white px-2 py-[2px] text-[11px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]">
