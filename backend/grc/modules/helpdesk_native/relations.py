@@ -96,7 +96,18 @@ def _changes_from(db: Session, tid: int, ticket: HDTicket) -> list:
         .order_by(HDTicket.id.asc())
         .all()
     )
-    return [_tagged(_ref(r), _converted(ticket, r)) for r in rows]
+    # r16: the problem stepper's Fix step is done only once a change closed successful (approval_state + PIR outcome)
+    return [_tagged({**_ref(r), "approval_state": r.approval_state, "outcome": _outcome(r)}, _converted(ticket, r))
+            for r in rows]
+
+
+def _outcome(change: HDTicket) -> Optional[str]:
+    """The change's post-implementation review outcome (successful / failed / rolled_back), else None."""
+    try:
+        pir = json.loads(change.pir) if isinstance(change.pir, str) else change.pir
+    except ValueError:
+        return None
+    return pir.get("outcome") if isinstance(pir, dict) else None
 
 
 def _problems_referencing(db: Session, tid: int, incident_id: int) -> list:
@@ -154,10 +165,14 @@ def _unstamped(db: Session, tid: int, missing: list) -> list:
     acts = (db.query(HDTicketActivity.ticket_id, HDTicketActivity.action, HDTicketActivity.created_at)
             .filter(HDTicketActivity.tenant_id == tid, HDTicketActivity.ticket_id.in_(set(holders)),
                     HDTicketActivity.action.like("linked %")).all())
+    audited = _audited_links(db, tid, set(holders))
     out = []
     for ref, h, r in missing:
         t = holders.get(h)
         if t is None:
+            continue
+        if (h, r) in audited:  # r16: the audit log of the link names who linked it and when
+            out.append((ref, *audited[(h, r)]))
             continue
         said = (f"linked incident #{r}", f"linked to #{r}")
         when = max((at for tk, action, at in acts if tk == h and action in said and at), default=None)
@@ -165,6 +180,27 @@ def _unstamped(db: Session, tid: int, missing: list) -> list:
             out.append((ref, None, when))
         elif t.origin_ticket_id == r:  # raised from it: its raiser linked it as it was made
             out.append((ref, t.raised_by, t.created_at))
+    return out
+
+
+_LINK_AUDITS = {"problem.link_incident": "incident_id", "change.set_origin": "origin_ticket_id"}
+
+
+def _audited_links(db: Session, tid: int, holder_ids: set) -> dict:
+    """r16: {(holder id, related id): (actor email, when)} from the audit rows of links made before r14 stamped
+    them (problem "link incident", change "link origin"); the latest row wins."""
+    from ...models import AuditLog  # lazy, like the other optional lookups here
+    rows = (db.query(AuditLog.resource_id, AuditLog.action, AuditLog.changes, AuditLog.timestamp)
+            .filter(AuditLog.tenant_id == tid, AuditLog.action.in_(tuple(_LINK_AUDITS)),
+                    AuditLog.resource_id.in_(holder_ids or {-1}))
+            .order_by(AuditLog.timestamp.asc()).all())
+    out: dict = {}
+    for holder, action, changes, at in rows:
+        changes = changes if isinstance(changes, dict) else {}
+        after = (changes.get("snapshot") or {}).get("after") or {}
+        rid, actor = after.get(_LINK_AUDITS[action]), changes.get("actor")
+        if str(rid or "").isdigit() and actor:
+            out[(holder, int(rid))] = (actor, at)
     return out
 
 

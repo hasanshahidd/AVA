@@ -9,12 +9,12 @@
  *                  contract hours bank billable time draws from (night-f).
  * Endpoints: /helpdesk/tickets/{id}/watch|watchers|worklogs|merge|split.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChevronDown, Clock, Eye, EyeOff, GitMerge, Scissors, Trash2, Users, X } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
-import { timeAgo, useHd } from "../../_ui";
+import { timeAgo, useEscapeClose, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, Textarea, Toggle, hdCall } from "../../_admin";
 import { AiSuggest } from "../../_ai_assist";
 
@@ -47,12 +47,7 @@ export function MoreMenu({ name, data, items = [] }: { name: string; data: any; 
   const { data: w } = useWatchers(name);
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState<"merge" | "split" | null>(null);
-  useEffect(() => { // qa5: Escape closes it, like the AI menu
-    if (!open) return;
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
-  }, [open]);
+  useEscapeClose(open, useCallback(() => setOpen(false), [])); // qa5: Escape closes it, like the AI menu
   const [err, setErr] = useState<string | null>(null);
   const links = data?.merge_links || {};
   const id = encodeURIComponent(name);

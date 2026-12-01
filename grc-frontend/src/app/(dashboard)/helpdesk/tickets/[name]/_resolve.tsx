@@ -114,8 +114,9 @@ export function ResolveDialog({ t, data: ticketData, rca, canAuthorKb, autoAi, o
       return setErr(r.data?.error || r.error || "Couldn't resolve this ticket.");
     }
     let msg = `Resolved: ${code}.`;
-    if (r.data?.notified === true) msg += " The notes were sent to the requester.";
-    if (r.data?.notified === false) msg += " The reply to the requester couldn't be sent — reply manually.";
+    if (!notify) msg += " The requester was not emailed.";
+    else if (r.data?.notified === true) msg += " The notes were sent to the requester.";
+    else if (r.data?.notified === false) msg += " The reply to the requester couldn't be sent — reply manually.";
     const kc = r.data?.kb_capture as { state?: string; reason?: string } | undefined;
     if (capturing && kc?.state) {
       msg += " " + captureOutcome(kc);

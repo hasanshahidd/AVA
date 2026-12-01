@@ -125,7 +125,7 @@ export function Knowledge({ name, kbLinks, onChanged }: {
       />
       {err && <p className="mt-1 text-[11px] text-rose-600">{err}</p>}
       {suggestions.data?.ai === false && (
-        <p className="mt-1 text-[10.5px] text-slate-400">AI suggestions are off: an admin can connect an AI provider in Settings → AI</p>
+        <p className="mt-1 text-[10.5px] text-slate-400">AI suggestions are off: an admin can connect an AI provider in Administration → AI provider</p>
       )}
     </div>
   );

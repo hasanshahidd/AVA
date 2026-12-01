@@ -41,7 +41,7 @@ type Status = { configured: boolean; form_suggestions: boolean; email_category: 
 
 const TIMEOUT_MS = 60000; // r10: above the server's 2 × 25 s (ai_assist.TIMEOUT_S, one retry)
 const MIN_CHARS = 8;
-export const AI_OFF = "AI suggestions are off: an admin can connect an AI provider in Settings → AI.";
+export const AI_OFF = "AI suggestions are off: an admin can connect an AI provider in Administration → AI provider.";
 const AI_DISABLED = "AI form suggestions are turned off: an admin can turn them on in Settings → AI.";
 const FILL_TITLE = "Fills the empty fields from the knowledge base and AI, from what you typed. Your own entries are never overwritten; undo any field.";
 const NEED_TEXT = "Type a few words first (a title or description), then press Fill with AI.";

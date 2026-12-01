@@ -8,6 +8,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Btn, FormError, Modal, hdCall } from "../../_admin";
+import { HowThisWorks } from "../../_how";
 
 type Target = "problem" | "change";
 const COPY: Record<Target, { title: string; body: string; go: string }> = {
@@ -53,7 +54,20 @@ export function ConvertDialog({ base, target, onClose }: { base: string; target:
         <Btn variant="primary" onClick={run} busy={busy}>{COPY[target].go}</Btn>
       </>}>
       <FormError msg={err} />
-      <p className="text-[13px] leading-relaxed text-slate-600">{COPY[target].body}</p>
+      <div className="flex items-start gap-1">
+        <p className="m-0 flex-1 text-[13px] leading-relaxed text-slate-600">{COPY[target].body}</p>
+        {target === "problem" && (
+          <HowThisWorks compact>
+            <p className="m-0 mb-1 font-semibold">When to convert to a problem</p>
+            <ul className="m-0 list-disc space-y-0.5 pl-4">
+              <li>The same cause hit two or more incidents.</li>
+              <li>A P1 was fixed only with a workaround.</li>
+              <li>The permanent fix needs a change.</li>
+              <li>The cause is unknown and needs investigating.</li>
+            </ul>
+          </HowThisWorks>
+        )}
+      </div>
     </Modal>
   );
 }

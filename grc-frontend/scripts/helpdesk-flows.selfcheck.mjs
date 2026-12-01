@@ -11,11 +11,11 @@ export async function resolve(spec, ctx, next) {
     throw e;
   }
 }`));
-const { FLOWS, PROCS, STAGES, flowPosition, needsAction, stageOf } = await import(SRC + "app/(dashboard)/helpdesk/_flows.ts");
+const { FLOWS, PROCS, STAGES, flowPosition, needsAction, stageOf, nextSentence, splitFixSteps } = await import(SRC + "app/(dashboard)/helpdesk/_flows.ts");
 
 const keys = (p) => FLOWS[p].steps.map((s) => s.key);
 assert.deepEqual(keys("incident"), ["raise", "assign", "work", "resolve", "close"]);
-assert.deepEqual(keys("problem"), ["log", "investigate", "rca", "known_error", "fix", "close"]);
+assert.deepEqual(keys("problem"), ["log", "rca", "known_error", "fix", "close"]); // r16: Investigate = the RCA step
 assert.deepEqual(keys("change"), ["draft", "assess", "authorise", "schedule", "implement", "review", "close"]);
 assert.deepEqual(keys("service_request"), ["request", "approve", "fulfil", "confirm", "close"]);
 for (const p of PROCS) for (const st of FLOWS[p].steps) assert.ok(st.who && st.what, `${p}.${st.key} says who and what`);
@@ -52,17 +52,42 @@ assert.equal(noAppr.steps[1].state, "skipped");
 assert.equal(cur({ process: "service_request", status: "Resolved", status_category: "Resolved" }), "confirm");
 assert.equal(pos({ process: "service_request", status: "Rejected", status_category: "Resolved", approval_state: "rejected" }).steps[1].state, "ended");
 
-// problem: investigate -> rca -> known error -> fix -> close
-assert.equal(cur({ ...open, process: "problem" }), "investigate");
-assert.equal(cur({ ...open, process: "problem", agent: "a@x" }), "rca");
-assert.equal(pos({ ...open, process: "problem", agent: "a@x" }).next.cta, "rca");
-assert.equal(cur({ ...open, process: "problem", agent: "a@x" }, { rcaApproved: true }), "known_error");
-assert.equal(cur({ ...open, process: "problem", agent: "a@x", root_cause: "x", workaround: "w" }), "fix");
-assert.equal(pos({ ...open, process: "problem", agent: "a@x", root_cause: "x", known_error: true }).next.cta, "raise_change");
-assert.equal(cur({ ...open, process: "problem", agent: "a@x", root_cause: "x", known_error: true }, { hasChange: true }), "close");
+// problem (r16): log -> investigate (the RCA) -> known error -> fix -> close
+const P = (extra = {}) => ({ ...open, process: "problem", ...extra });
+assert.equal(FLOWS.problem.steps[1].label, "Investigate");
+assert.equal(cur(P()), "log");
+assert.equal(pos(P()).next.cta, "assign_me", "assigning is part of Log");
+assert.equal(cur(P({ agent: "a@x" })), "rca");
+assert.equal(pos(P({ agent: "a@x" })).next.cta, "rca");
+// a draft RCA puts Investigate current (even before anyone is assigned) and asks for approval
+const draft = pos(P(), { rcaDraft: true });
+assert.equal(draft.steps[draft.current].key, "rca");
+assert.equal(draft.next.cta, "rca_review");
+assert.equal(nextSentence(P(), draft, { rcaDraft: true }), "Review and approve the root cause.");
+// prod #109: an approved RCA with workaround + fix TEXT is not a known error and not a fix
+const p109 = P({ agent: "a@x", root_cause: "x", workaround: "<p>gpupdate /force</p>", problem_resolution: "<ol><li>fix</li></ol>" });
+assert.equal(cur(p109, { rcaApproved: true }), "known_error");
+assert.equal(pos(p109, { rcaApproved: true }).next.cta, "mark_known");
+assert.equal(pos(P({ agent: "a@x", root_cause: "x" })).next.cta, "problem_record", "no workaround yet: write it");
+const ke = P({ agent: "a@x", root_cause: "x", known_error: true, problem_resolution: "plan" });
+assert.equal(cur(ke), "fix", "fix text alone is only the plan");
+assert.equal(pos(ke).next.cta, "raise_change");
+const waitingCh = pos(ke, { changes: [{ name: "120", approval_state: "scheduled" }] });
+assert.equal(waitingCh.steps[waitingCh.current].key, "fix");
+assert.equal(waitingCh.next.cta, null);
+assert.equal(nextSentence(ke, waitingCh, {}), "Waiting for change #120.");
+assert.equal(cur(ke, { changes: [{ name: "120", approval_state: "closed", outcome: "failed" }] }), "fix", "a failed change is no fix");
+const fixed = pos(ke, { changes: [{ name: "120", approval_state: "closed", outcome: "successful" }] });
+assert.equal(fixed.steps[fixed.current].key, "close");
+assert.equal(fixed.next.cta, "resolve", "Close resolves first (the Resolve dialog), then closes");
+assert.equal(pos(P({ ...ke, status: "Resolved", status_category: "Resolved" })).next.cta, "close");
 const closedP = pos({ process: "problem", status: "Closed", status_category: "Closed", agent: "a@x", root_cause: "x" });
 assert.equal(closedP.current, -1);
-assert.deepEqual(closedP.steps.map((s) => s.state), ["done", "done", "done", "skipped", "skipped", "done"]);
+assert.deepEqual(closedP.steps.map((s) => s.state), ["done", "done", "skipped", "done", "done"]);
+// the approve dialog: temporary measures go to Workaround, the rest to Permanent fix
+const split = splitFixSteps([{ action: "Workaround: run gpupdate /force to restore S:" }, { action: "Fix the GPO drive map" }, { action: "Restart the service until the patch lands" }]);
+assert.deepEqual(split.workaround.map((x) => x.action[0]), ["W", "R"]);
+assert.deepEqual(split.fix.map((x) => x.action), ["Fix the GPO drive map"]);
 
 // change: draft -> assess -> authorise -> schedule -> implement -> review -> close
 const ch = (approval_state, extra = {}) => ({ ...open, process: "change", approval_state, ...extra });

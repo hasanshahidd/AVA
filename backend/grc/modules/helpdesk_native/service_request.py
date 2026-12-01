@@ -33,3 +33,10 @@ def service_catalog(db: Session = Depends(get_db), _: bool = Depends(require_vie
     """Returns the category→subcategory map, e.g. {"IT": ["Hardware", ...], ...}.
     itsm_seed.SERVICE_CATALOG is the one runtime source of truth."""
     return itsm_seed.SERVICE_CATALOG
+
+
+@router.get("/service-catalog/items")
+def service_catalog_items(db: Session = Depends(get_db), _: bool = Depends(require_view)):
+    """r16: the portal's catalogue items, for an agent raising a service request in the New ticket form."""
+    from . import portal  # lazy: portal imports this package's modules
+    return portal.catalogue(db, tenant_id(db))

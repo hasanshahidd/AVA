@@ -535,6 +535,18 @@ def list_assets(
         a.scan_mode = _scan_mode(a)
         a.fleet_lane = _fleet_lane(a)
     try:
+        from ..services.software_setup import software_way
+        _apps = [a for a in assets if a.parent_asset_id and str(a.asset_type or "").lower() == "application"]
+        if _apps:
+            from ..models import IntegrationConnection
+            _bound = {(c.credentials_extra_json or {}).get("asset_id") for c in db.query(IntegrationConnection.credentials_extra_json)
+                      .filter(IntegrationConnection.tenant_id.in_(user_tenants), IntegrationConnection.is_active.is_(True)).all()
+                      if isinstance(c.credentials_extra_json, dict)}
+            for a in _apps:
+                a.software_way = software_way(a, a.id in _bound)
+    except Exception as e:  # noqa: BLE001 — a chip must never break the register
+        logger.warning("software_way not computed: %s", e)
+    try:
         counts = _open_findings_by_asset(db, assets, user_tenants)
         for a in assets:
             a.open_findings = counts.get(a.id, 0)
@@ -4112,7 +4124,8 @@ def get_detected_software(
     carries software_key, benchmark availability, and (if already promoted)
     the child asset id. Drives the "Detected on this server" panel."""
     asset = _tenant_asset_or_404(db, current_user, asset_id)
-    inventory = list(asset.detected_software_json or [])
+    from ..services.software_setup import link_tracked
+    inventory = link_tracked(db, asset, list(asset.detected_software_json or []))   # tracked = its child assets
     # Enrich each entry with live benchmark + executable rule count (same
     # exclusions as the scanner — never advertise hollow expect:any rules).
     try:
@@ -4219,7 +4232,8 @@ def promote_software(
     # list() shares the inner dicts with the ORM attribute, and after an
     # in-place mutation the comparison returns equal — the UPDATE is then
     # silently skipped and the promotions don't persist.
-    inventory = _copy.deepcopy(asset.detected_software_json or [])
+    from ..services.software_setup import link_tracked as _link_tracked
+    inventory = _link_tracked(db, asset, _copy.deepcopy(asset.detected_software_json or []))   # tracked = its child assets
     by_key = {e.get("software_key"): e for e in inventory}
     created, skipped = [], []
     for key in body.software_keys:
@@ -4419,18 +4433,16 @@ def setup_software(
 
     from ..services.software_setup import ensure_key, find_entry, mode_refusal
     asset = _tenant_asset_or_404(db, current_user, asset_id)
-    inventory = _copy.deepcopy(asset.detected_software_json or [])
+    from ..services.software_setup import link_tracked as _link_tracked
+    inventory = _link_tracked(db, asset, _copy.deepcopy(asset.detected_software_json or []))   # tracked = its child assets
     entry = find_entry(inventory, body.software_key, body.name, body.version)
     if entry is None:
         raise HTTPException(404, f"{body.software_key or body.name!r} is not in this host's detected software")
     body.software_key = ensure_key(inventory, entry)     # an entry no scan identified gets its key here (stored below)
     if entry.get("promoted_asset_id"):
-        return {
-            "created": False,
-            "asset_id": entry["promoted_asset_id"],
-            "reason": "already_promoted",
-            "mode": mode,
-        }
+        # never a duplicate: the software is already its own asset
+        raise HTTPException(409, detail={"already_tracked": True, "asset_id": entry["promoted_asset_id"],
+                                         "message": f"Already tracked as asset #{entry['promoted_asset_id']}."})
 
     platform = _software_platform(body.software_key)
     if mode == "scan" and (body.platform or "").lower() in ("postgres", "mssql", "mysql", "oracle"):
@@ -4784,7 +4796,8 @@ def software_scan_again(
         raise HTTPException(400, "kind must be 'surface' or 'login'.")
     if kind == "surface":
         from ..services.software_track import software_ports
-        entry = next((e for e in (host.detected_software_json or [])
+        from ..services.software_setup import link_tracked
+        entry = next((e for e in link_tracked(db, host)
                       if isinstance(e, dict) and e.get("promoted_asset_id") == child.id), None)
         if entry is None:
             raise HTTPException(404, f"{host.name} no longer lists this software, so there is nothing to scan.")
@@ -4933,7 +4946,8 @@ def get_software_setup(
     from ..services.software_setup import SQL_LABEL, ensure_key, find_entry, setup_ways, sql_kind
 
     asset = _tenant_asset_or_404(db, current_user, asset_id)
-    inventory = _copy.deepcopy(asset.detected_software_json or [])
+    from ..services.software_setup import link_tracked as _link_tracked
+    inventory = _link_tracked(db, asset, _copy.deepcopy(asset.detected_software_json or []))   # tracked = its child assets
     entry = find_entry(inventory, software_key, name, version)
     if entry is None:
         raise HTTPException(404, "This software is not in the host's detected software.")

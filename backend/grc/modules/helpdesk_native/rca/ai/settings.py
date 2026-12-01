@@ -47,7 +47,7 @@ MAX_KEY_CHARS = 4_000
 HINT_CHARS = 4
 HINT_MIN_KEY_CHARS = 12  # a shorter key shows none of its characters
 _API_VERSION = re.compile(r"^\d{4}-\d{2}-\d{2}(?:-preview)?$")
-_UNREADABLE = "The saved AI settings cannot be read: an administrator should save them again in Settings → AI."
+_UNREADABLE = "The saved AI settings cannot be read: an administrator should save them again in Administration → AI provider."
 
 logger = logging.getLogger(__name__)
 
@@ -270,10 +270,10 @@ def read_key(tenant_id: str, settings: AISettings) -> str:
     except Exception as exc:
         logger.warning("the AI service's key could not be read",
                        extra={"tenant_id": tenant_id, "error": type(exc).__name__})
-        raise AIUnavailable("The AI service's API key could not be read: enter it again in Settings → AI.") from exc
+        raise AIUnavailable("The AI service's API key could not be read: enter it again in Administration → AI provider.") from exc
     if service != (settings.provider, settings.base_url) or not isinstance(key, str) or not key:
         logger.warning("the saved AI key belongs to another service", extra={"tenant_id": tenant_id})
-        raise AIUnavailable("The saved API key was entered for another service: enter it again in Settings → AI.")
+        raise AIUnavailable("The saved API key was entered for another service: enter it again in Administration → AI provider.")
     return key
 
 

@@ -236,3 +236,15 @@ def test_reading_needs_process_view_and_assessing_needs_process_manage(db, monke
     assert client.get(f"/helpdesk/changes/{change.id}/ai-risk").json()["assessment"]["id"] == made["id"]
     assert client.post(f"/helpdesk/changes/{change.id}/ai-risk/{made['id']}/apply").json()["change_risk"] == "high"
     assert client.get("/helpdesk/changes/999/ai-risk").status_code == 404
+
+
+def test_the_test_plan_reaches_the_prompt(db):
+    """r16: Assess risk sent the implementation and backout plans to the AI but not the test plan."""
+    change = _estate(db)
+    change.test_plan = "<p>Run the smoke suite on branch 0042 and compare balances</p>"
+    db.commit()
+    ev = R.gather(db, 1, change)
+    text = R.prompt(change, ev, R.scale(db, 1), SimpleNamespace(text=lambda s: s))
+    assert "Test plan: Run the smoke suite on branch 0042 and compare balances" in text
+    plans = text.split("</change>")[0].split("\n\n")[-1]  # the plan block after the evidence
+    assert plans.index("Implementation plan:") < plans.index("Test plan:") < plans.index("Backout plan:")

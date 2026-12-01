@@ -20,6 +20,7 @@ import { AgentAssist } from "./_assist";
 import { ApplyMacro } from "./_macro";
 import { isFinished } from "./_view";
 import { LinkedIncidents } from "./_linked_incidents";
+import { UnderProblem } from "./_under_problem";
 import { useMyEmail } from "../../_me";
 import { useQueryParam } from "@/lib/useQueryParam";
 import { useSessionDraft } from "../../_use_draft";
@@ -189,7 +190,11 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
         <ClusterSuggestion name={name} block={data?.cluster_suggestion} onChanged={reload} />
       </section>
 
-      {isProblem && <LinkedIncidents related={data?.related} />}
+      {isProblem ? <LinkedIncidents related={data?.related} name={name} onDone={(m) => { onNote(m); reload(); }} />
+        : <UnderProblem name={name} canReply={!finished} onUse={(html) => {
+          startComposer("reply", html);
+          setTimeout(() => composerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+        }} />}
 
       {t.description && (
         <div className="rounded-xl border border-slate-200 bg-white p-4">
