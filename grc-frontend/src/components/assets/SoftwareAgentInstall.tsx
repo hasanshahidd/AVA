@@ -6,25 +6,40 @@
  * created the asset, it is the real install panel (components/agents/SoftwareAgentInstall): commands bound to that
  * asset, steps, and live "Waiting for the agent… / Connected" status.
  */
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import AgentInstall from '@/components/agents/SoftwareAgentInstall';
-import { softwareAgentsApi, LEVEL_LABEL } from '@/lib/interactive/softwareAgents';
+import { softwareAgentsApi, LEVEL_LABEL, type AgentLoginMode } from '@/lib/interactive/softwareAgents';
+import { AgentLoginChoice } from './AgentLoginChoice';
 
-export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, softwareName, onReported, onConnected }: {
+export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, softwareName, hostIp, initialLogin, onReported, onConnected }: {
   softwareKey: string; hostAssetId: number; childAssetId?: number | null; softwareName?: string; onReported?: () => void; onConnected?: () => void;
+  /** the host's address: saved logins that fit it are offered first */
+  hostIp?: string | null;
+  /** the asset's current agent login choice (asset page: "Change the agent's login") */
+  initialLogin?: AgentLoginMode | null;
 }) {
   const name = softwareName || softwareKey;
+  const [login, setLogin] = useState<AgentLoginMode>(initialLogin === 'saved' ? 'saved' : 'prompt');
   const q = useQuery({
     queryKey: ['software-agent-preview', softwareKey, softwareName ?? null],
     queryFn: () => softwareAgentsApi.forSoftware({ software_key: softwareKey, name: softwareName, issue: false }),
-    enabled: !childAssetId, retry: false, staleTime: 60000,
+    retry: false, staleTime: 60000,
   });
   if (childAssetId) {
+    const ln = q.data?.agent?.login_needed;
+    const needs = !!(ln && (ln.windows || ln.linux));   // databases only; never apps or web servers
+    if (q.isLoading) return <p className="m-0 flex items-center gap-2 text-[12.5px] text-slate-500"><Loader2 className="h-3.5 w-3.5 animate-spin" />Preparing its agent…</p>;
     return (
-      <div className="space-y-2 rounded-lg border border-[#C9DCEA] bg-[#EFF5FA] px-3 py-2.5" data-software-agent-install>
+      <div className="space-y-2.5 rounded-lg border border-[#C9DCEA] bg-[#EFF5FA] px-3 py-2.5" data-software-agent-install>
+        {needs && q.data?.agent && (
+          <AgentLoginChoice childAssetId={childAssetId} agentKey={q.data.agent.key} softwareName={name} hostIp={hostIp}
+            value={login} onChange={(m) => setLogin(m)} />
+        )}
         <p className="m-0 text-sm font-semibold text-slate-900">Install its CAIVA agent on the server</p>
-        <AgentInstall softwareKey={softwareKey} softwareName={softwareName} hostAssetId={hostAssetId} childAssetId={childAssetId} onReported={onReported} onConnected={onConnected} />
+        <AgentInstall softwareKey={softwareKey} softwareName={softwareName} hostAssetId={hostAssetId} childAssetId={childAssetId}
+          login={needs ? login : null} onReported={onReported} onConnected={onConnected} />
       </div>
     );
   }

@@ -112,6 +112,70 @@ func loadConfigFrom(dir string) {
 // write one, and encoding/json rejects it.
 func stripBOM(b []byte) []byte { return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")) }
 
+// fetchedBy marks a local.json written from a saved login fetched from CAIVA (option B); one typed on the server
+// (option A, the installer prompt) has no such mark and is never touched by the agent.
+const fetchedBy = "caiva"
+
+// fetchSavedLogin asks CAIVA for the saved login bound to this agent's software asset (its own api token; the
+// server refuses every other agent) and keeps it in dir/local.json. The values are never logged.
+func fetchSavedLogin(token, dir string) {
+	rb, code, err := call("GET", "/api/agents/software-agents/login", token, nil)
+	if err != nil {
+		return
+	}
+	p := filepath.Join(dir, "local.json")
+	switch code {
+	case 200:
+		changed, werr := writeFetchedLogin(p, rb)
+		if werr != nil {
+			logf("saved login: could not store it: %v", werr)
+		} else if changed {
+			logf("saved login: stored in local.json (this server only)")
+		}
+	case 403, 404:
+		if removeFetchedLogin(p) {
+			logf("saved login: no longer bound in CAIVA; removed the fetched copy")
+		}
+	}
+}
+
+// writeFetchedLogin writes the fetched login as local.json (0600, no BOM, marked as fetched). True when it changed.
+func writeFetchedLogin(p string, body []byte) (bool, error) {
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return false, fmt.Errorf("unreadable login reply")
+	}
+	if u, _ := m["user"].(string); u == "" {
+		return false, fmt.Errorf("the reply has no user")
+	}
+	m["source"] = fetchedBy
+	out, _ := json.Marshal(m)
+	if old, err := os.ReadFile(p); err == nil && bytes.Equal(stripBOM(old), out) {
+		return false, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return false, err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+		return false, err
+	}
+	return true, os.Rename(tmp, p)
+}
+
+// removeFetchedLogin deletes local.json only when the agent itself wrote it from CAIVA.
+func removeFetchedLogin(p string) bool {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(stripBOM(b), &m) != nil || m["source"] != fetchedBy {
+		return false
+	}
+	return os.Remove(p) == nil
+}
+
 // localConfig is the operator's optional local.json (DB login, binary/config path).
 func localConfig() collectors.Config {
 	var c collectors.Config
@@ -478,6 +542,9 @@ func runAgent(col *collectors.Collector, stop <-chan struct{}) {
 		logf("enrolled OK")
 	}
 	doReport := func() {
+		if col.Query != nil { // databases: a saved login bound in CAIVA (option B) is fetched before each report
+			fetchSavedLogin(st.APIToken, stateDir())
+		}
 		if err := report(col, st.APIToken); err != nil {
 			logf("report error: %v", err)
 			if strings.Contains(err.Error(), "(401)") && os.Getenv("AVA_ENROLL") != "" {
