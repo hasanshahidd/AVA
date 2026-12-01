@@ -15,7 +15,7 @@ import { useScrollRestore } from "../_scroll";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X, FolderInput, FolderCog, ShieldCheck, CalendarClock } from "lucide-react";
-import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, timeAgo, useHd } from "../_ui";
+import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, timeAgo, useHd, authorLabel } from "../_ui";
 import { Modal, Field, Input, Textarea, Select, Btn, NewBtn, hdCall } from "../_admin";
 import { apiClient } from "@/lib/api";
 import { KB_FILE_ACCEPT, KB_FILE_MAX_BYTES, KbFileChips, type KbFile, uploadKbFile } from "../_kbfiles";
@@ -318,7 +318,7 @@ function KnowledgeBasePage() {
                         <FileText size={18} className="mt-0.5 shrink-0 text-slate-400" />
                         <div className="min-w-0 flex-1">
                           <div className="truncate pr-8 font-medium text-[var(--color-text)]">{a.title || a.name}</div>
-                          <div className="mt-1 text-xs text-slate-500">{a.author || "CAIVA"} · updated {timeAgo(a.modified)}</div>
+                          <div className="mt-1 text-xs text-slate-500">{authorLabel(a.author)} · updated {timeAgo(a.modified)}</div>
                           <div className="mt-2 flex items-center gap-3 text-xs text-slate-400">
                             <span className="inline-flex items-center gap-1"><Eye size={12} />{a.views ?? 0}</span>
                             {(a.helpful > 0 || a.not_helpful > 0) && <>

@@ -9,6 +9,10 @@ import { sanitizeHtml } from "./_sanitize";
 import { fmtDateTime } from "./_dates";
 import "@/components/editor/rich-content.css"; // .rte-content: rich replies look as they did in the editor
 
+/** An article/version author for display: automatic writers ("system:ai-kb") read as words, not ids. */
+export const authorLabel = (a?: string | null, fallback = "CAIVA"): string =>
+  !a ? fallback : a === "system:ai-kb" ? "Captured by AI" : a.startsWith("system:") ? "CAIVA (automatic)" : a;
+
 export const STATUS_CHIP: Record<string, string> = {
   open: "bg-blue-50 text-blue-700", replied: "bg-indigo-50 text-indigo-700",
   paused: "bg-amber-50 text-amber-700", resolved: "bg-emerald-50 text-emerald-700",

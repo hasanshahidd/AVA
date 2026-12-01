@@ -227,7 +227,7 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, ticke
       <div className="flex items-center gap-2">
         <Sparkles size={14} className="shrink-0 text-[#005B96]" />
         <span className="flex-1 text-[12px] font-semibold text-[#0F172A]">
-          {filledList.length ? `${plain ? "We filled" : "Filled"} ${filledList.length} field${filledList.length === 1 ? "" : "s"} for you` : plain ? "Suggestions" : "Fill with AI"}
+          {filledList.length ? `${plain ? "We filled" : "Filled"} ${filledList.length} field${filledList.length === 1 ? "" : "s"} for you` : plain ? "Suggestions" : ownButton ? "Fill with AI" : "AI suggestions"}
           {busy && <Loader2 size={12} className="ml-1.5 inline animate-spin text-[#64748B]" />}
         </span>
         {filledList.length > 1 && (

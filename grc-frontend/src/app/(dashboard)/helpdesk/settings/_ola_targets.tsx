@@ -32,7 +32,7 @@ export function OlaTargetsSection() {
   const del = useConfirmDelete();
 
   return (
-    <Section title="OLA targets" description="How fast each support team responds and finishes its part of a ticket."
+    <Section title="Targets by team" // the tab header already names and describes OLA targets
       action={canManage ? <NewBtn label="New OLA target" onClick={() => rec.open("new")} /> : undefined}>
       <HowThisWorks id="hd-ola">
         When a ticket lands on a team that has a target here, that team&apos;s clock (a leg) starts. It pauses on the

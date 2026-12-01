@@ -13,7 +13,7 @@ import ReactMarkdown from "react-markdown";
 import { RichView } from "@/components/editor/RichView";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, BookOpen, Eye, ThumbsDown, ThumbsUp } from "lucide-react";
-import { Chip, ErrorBanner, Loading, useHd } from "../../_ui";
+import { Chip, ErrorBanner, Loading, useHd, authorLabel } from "../../_ui";
 import { KbAttachments } from "../../_kbfiles";
 import { HowThisWorks } from "../../_how";
 import { BackLink } from "../../_back";
@@ -59,7 +59,7 @@ function KbArticle() {
           )}
           <h1 className="text-xl font-semibold text-[var(--color-text)]">{a.title || `Article ${name}`}</h1>
           <p className="mt-1 text-xs text-slate-400">
-            {a.author || "CAIVA"}
+            {authorLabel(a.author)}
             {fmtDate(a.modified) ? ` · updated ${fmtDate(a.modified)}` : ""}
           </p>
           <div className="mt-2 flex items-center gap-3 text-xs text-slate-400">

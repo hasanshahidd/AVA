@@ -10,7 +10,7 @@
  */
 import { useEffect, useState } from "react";
 import { History, RotateCcw } from "lucide-react";
-import { Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
+import { Empty, ErrorBanner, Loading, Table, useHd, authorLabel } from "../../_ui";
 import { Btn, FormError, Select, hdCall } from "../../_admin";
 import { confirmDialog } from "../../_confirm";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -62,7 +62,7 @@ export function ArticleHistory({ name, onRestored }: { name: string; onRestored:
 
   if (loading) return <Loading what="the history" />;
   if (error) return <ErrorBanner msg={error} />;
-  if (!versions.length) return <Empty icon={History} title="No versions yet" hint="A version is saved each time the article changes." />;
+  if (!versions.length) return <Empty icon={History} title="No versions yet" hint="History starts with the next change: that save keeps today's text as version 1." />;
 
   const pick = (value: string, set: (v: string) => void, label: string) => (
     <Select aria-label={label} value={value} onChange={(e) => set(e.target.value)} className="!w-auto">
@@ -78,7 +78,7 @@ export function ArticleHistory({ name, onRestored }: { name: string; onRestored:
           <tr key={v.version} className="align-top">
             <td className="px-4 py-2 font-mono text-xs text-slate-500">v{v.version}{i === 0 && <span className="ml-1.5 rounded-full bg-[#005B96]/10 px-1.5 font-sans text-[10.5px] font-semibold text-[#005B96]">Current</span>}</td>
             <td className="whitespace-nowrap px-4 py-2 text-xs text-slate-500">{fmtDateTime(v.created)}</td>
-            <td className="px-4 py-2 text-xs">{v.author || "—"}{v.note && <div className="text-[11px] text-slate-400">{v.note}</div>}</td>
+            <td className="px-4 py-2 text-xs">{authorLabel(v.author, "—")}{v.note && <div className="text-[11px] text-slate-400">{v.note}</div>}</td>
             <td className="px-4 py-2 text-[13px]">{v.title}{v.category && <div className="text-[11px] text-slate-400">{v.category}</div>}</td>
             <td className="px-4 py-2 text-xs">{v.status}</td>
             <td className="px-4 py-2 text-xs">{v.visibility === "internal" ? "Agents only" : "Public"}</td>
