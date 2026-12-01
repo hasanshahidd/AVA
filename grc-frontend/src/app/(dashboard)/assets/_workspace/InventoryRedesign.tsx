@@ -48,7 +48,18 @@ interface Props {
 }
 
 const typeKey = (a: ITAsset) => (a.asset_type || '').toLowerCase().replace(/[ _-]/g, '');
+// a tracked software asset (nested under its host) reads "Software · <kind>"; display only, its lane is unchanged
+const SW_KIND: [RegExp, string][] = [
+  [/chrome|\bedge\b|firefox|safari|opera|brave|browser/i, 'Browser'],
+  [/postgres|mysql|mariadb|sql server|mssql|oracle|mongo|redis|sqlite|db2/i, 'Database'],
+  [/nginx|apache|iis|tomcat|httpd|jboss|weblogic/i, 'Web server'],
+  [/\bgit\b|python|node\.?js|java|jdk|visual studio|vs ?code|docker|npm/i, 'Developer tool'],
+];
 const laneLabel = (a: ITAsset): string => {
+  if (String(a.asset_type || '').toLowerCase() === 'application' && (a as any).parent_asset_id) {
+    const k = `${(a as any).os_normalized || ''} ${a.name || ''}`;
+    return `Software · ${SW_KIND.find(([re]) => re.test(k))?.[1] ?? 'App'}`;
+  }
   const l = laneOf(a);
   if (l !== 'host') return LANE_LABEL[l];
   // agents run on Windows, Linux and macOS — label from the reported OS, not the agent
