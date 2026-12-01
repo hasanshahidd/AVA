@@ -4,13 +4,13 @@
  * "Track as asset" for one installed software entry on one host (GET /assets/{host}/software-setup decides what
  * applies; backend services/software_setup.py + software_track.py):
  *
- *   Step 1. Does it need a login to be checked? Pre-answered from its kind (database / web or app server /
- *      directory / mail: yes; desktop apps such as Chrome or WhatsApp: no); the user can change it.
- *   Step 2. Agent or Agentless, always both (how the HOST is connected only preselects one):
+ *   Step 1. Agent or Agentless, always both (how the HOST is connected only preselects one):
  *   - Agent: the agent LIBRARY opens on this software's category with its agent highlighted; the user picks a card,
  *     the software is tracked (mode=agent) and that agent's install command is issued for the new asset
- *     (SoftwareAgentInstall, live: "Waiting for the agent… / Connected")
- *   - Agentless, as Asset Discovery -> Connections does it:
+ *     (SoftwareAgentInstall, live: "Waiting for the agent… / Connected"). No login question on this path.
+ *   - Agentless, as Asset Discovery -> Connections does it, then
+ *   Step 2 (Agentless only). Does it need a login to be checked? Pre-answered from its kind (database / web or app
+ *      server / directory / mail: yes; desktop apps such as Chrome or 7-Zip: no); the user can change it.
  *     - needs a login: pick a saved login that fits (the software's engine, or the host's OS login) or the host's
  *       existing login, or save a new one with the FULL connection wizard inside the drawer; then connect and scan
  *     - no login: the credential-free scan of its service(s) and its version's NVD CVEs (mode=surface); on a host
@@ -206,8 +206,26 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
         )}
 
         {S && tracked == null && !done && !waitingChild && (
+          <div className="space-y-2" data-setup-route>
+            <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">1</span>How should CAIVA reach it?</p>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" className={CARD(route === 'agent')} onClick={() => { setRoute('agent'); setError(null); setConfirming(false); }} data-setup-route-pick="agent">
+                <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
+                <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Agent</span>
+                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">Pick its CAIVA agent from the library and install it.</span></span>
+              </button>
+              <button type="button" className={CARD(route === 'agentless')} onClick={() => { setRoute('agentless'); setError(null); }} data-setup-route-pick="agentless">
+                <Radar className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
+                <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Agentless</span>
+                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">Nothing installed: a saved login, or a scan without one.</span></span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {S && route === 'agentless' && tracked == null && !done && !waitingChild && (
           <div className="space-y-2" data-setup-step="login">
-            <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">1</span>Does {entry.name} need a login to be checked?</p>
+            <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">2</span>Does {entry.name} need a login to be checked?</p>
             <div className="grid grid-cols-2 gap-2">
               <button type="button" className={CARD(path === 'login')} onClick={() => { setPath('login'); setError(null); setConfirming(false); }} data-setup-path="login">
                 <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
@@ -225,24 +243,6 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
                 CAIVA answered {kindInfo.needs_login ? 'yes' : 'no'}: {entry.name} is listed as <b>{kindInfo.label}</b>. Change it if that is wrong.
               </p>
             )}
-          </div>
-        )}
-
-        {S && tracked == null && !done && !waitingChild && (
-          <div className="space-y-2" data-setup-route>
-            <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">2</span>How should CAIVA reach it?</p>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" className={CARD(route === 'agent')} onClick={() => { setRoute('agent'); setError(null); setConfirming(false); }} data-setup-route-pick="agent">
-                <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
-                <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Agent</span>
-                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">Pick its CAIVA agent from the library and install it.</span></span>
-              </button>
-              <button type="button" className={CARD(route === 'agentless')} onClick={() => { setRoute('agentless'); setError(null); }} data-setup-route-pick="agentless">
-                <Radar className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
-                <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Agentless</span>
-                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">{path === 'login' ? 'A saved login, or save a new one; nothing installed.' : 'A scan without a login; nothing installed.'}</span></span>
-              </button>
-            </div>
           </div>
         )}
 
