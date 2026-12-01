@@ -399,14 +399,15 @@ def test_report_rows_and_columns(db):
 
 
 def test_contract_expiry_next_90_days(db):
-    today = datetime.utcnow()
+    # a fixed midday: utcnow() near local midnight put the workspace-local date a day ahead (29 vs 30 days)
+    today = datetime(2026, 6, 15, 12, 0)
     db.add_all([Contract(tenant_id=T, reference="C-1", title="Core switch AMC", supplier_name="Cisco",
                          end_date=today + timedelta(days=30), status="active"),
                 Contract(tenant_id=T, reference="C-2", title="Later", end_date=today + timedelta(days=200)),
                 Contract(tenant_id=T, reference="C-3", title="Gone", end_date=today + timedelta(days=5),
                          status="terminated")])
     db.commit()
-    out = std_reports.contract_expiry(db, db.query(Contract).all())
+    out = std_reports.contract_expiry(db, db.query(Contract).all(), today)
     assert [(r["reference"], r["party"], r["days_left"]) for r in out] == [("C-1", "Cisco", 30)]
     assert list(out[0]) == [c for c, _ in rr._HD_STD["hd_std_contract_expiry"][1]]
 
