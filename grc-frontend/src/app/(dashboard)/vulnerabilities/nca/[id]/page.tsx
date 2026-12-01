@@ -2,11 +2,11 @@
 
 import { useState, useMemo } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { useBackTarget } from '@/lib/interactive/nav';
+import { BackLink } from '@/components/interactive/BackLink';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient, { assetsApi, controlsApi } from '@/lib/api';
 import {
-  ArrowLeft, Edit2, Loader2, Sparkles, AlertCircle, Plus, Trash2,
+  Edit2, Loader2, Sparkles, AlertCircle, Plus, Trash2,
   X, CheckCircle, Layers, Shield, ListTodo, Calendar, User, ExternalLink,
   ChevronDown, ChevronUp, Bug,
 } from 'lucide-react';
@@ -303,7 +303,6 @@ function LinkPicker<T extends { id: number }>({
 export default function NcaVulnDetailPage() {
   const params = useParams();
   const router = useRouter();
-  const back = useBackTarget('/vulnerabilities?view=nca', 'NCA Vulnerability Register');
   const queryClient = useQueryClient();
   const id = Number(params?.id);
 
@@ -388,12 +387,7 @@ export default function NcaVulnDetailPage() {
 
   return (
     <div className="space-y-4 px-3 sm:px-6 max-w-7xl mx-auto pb-12">
-      <button
-        onClick={back.go} data-back-link
-        className="text-sm text-gray-600 hover:text-blue-600 flex items-center gap-1"
-      >
-        <ArrowLeft className="h-4 w-4" /> Back to {back.label}
-      </button>
+      <BackLink fallback="/vulnerabilities?view=nca" fallbackLabel="NCA Vulnerability Register" />
 
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
         <div className="flex items-start justify-between gap-3 flex-wrap">
