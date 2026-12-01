@@ -83,7 +83,7 @@ export function AiRiskCard({ t, onChanged }: { t: any; onChanged: () => void }) 
       ) : error ? (
         <p className="text-[12px] text-rose-700">{error}</p>
       ) : !data?.configured ? (
-        <p className="text-[12px] text-slate-500">{data?.message || "AI risk assessment is off: an admin can connect an AI provider in Settings → AI."}</p>
+        <p className="text-[12px] text-slate-500">{data?.message || "AI risk assessment is off: an admin can connect an AI provider in Administration → AI provider."}</p>
       ) : !a ? (
         <p className="text-[12px] text-slate-500">
           {canManage ? "No assessment yet. Press Assess risk once the plans and affected CIs are filled in." : "No assessment yet. A change manager can run one."}

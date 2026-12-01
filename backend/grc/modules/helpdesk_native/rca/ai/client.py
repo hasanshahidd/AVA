@@ -72,7 +72,7 @@ def build(settings: AISettings, api_key: str | None, **options):
     http_client = egress.http_client(options.get("timeout"))
     if settings.provider == "azure_openai":
         if not api_key:  # else the client library would look for AZURE_OPENAI_API_KEY on the server
-            raise AIUnavailable("Azure OpenAI needs its API key: enter it in Settings → AI.")
+            raise AIUnavailable("Azure OpenAI needs its API key: enter it in Administration → AI provider.")
         client = AzureOpenAI(azure_endpoint=settings.base_url, api_key=api_key, api_version=settings.api_version,
                              http_client=http_client, **options)
         client._azure_ad_token = None  # read from AZURE_OPENAI_AD_TOKEN when not given: the server's, not theirs
@@ -100,7 +100,7 @@ def for_tenant(tenant_id: str | None, server_model: str = OPENAI_MODEL_NAME, **o
         client = OpenAI(api_key=get_openai_api_key(), base_url=get_openai_base_url() or None, **options)
         return Connection(wrap_openai_for_tracing(client, feature="helpdesk_rca"), server_model, "server")
     if not settings.ready:
-        raise AIUnavailable("The AI service has no API key: enter it in Settings → AI.")
+        raise AIUnavailable("The AI service has no API key: enter it in Administration → AI provider.")
     api_key = ai_settings.read_key(tenant_id, settings) if settings.api_key_set else None
     return Connection(build(settings, api_key, **options), settings.model, "tenant", settings.masks)
 

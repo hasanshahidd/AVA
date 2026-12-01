@@ -50,7 +50,7 @@ MAX_MITIGATIONS = 6
 WEIGHTS = ("high", "medium", "low")
 TERMINAL = {"closed", "cancelled", "rejected"}
 FAILED = {"failed", "rolled_back"}
-OFF = "AI risk assessment is off: an admin can connect an AI provider in Settings → AI."
+OFF = "AI risk assessment is off: an admin can connect an AI provider in Administration → AI provider."
 
 SYSTEM_PROMPT = """You assess the risk of one IT change for a bank's change advisory board.
 

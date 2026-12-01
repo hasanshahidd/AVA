@@ -474,6 +474,8 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   { id: 'audit',            label: 'Audit Logs',            icon: ScrollText },
   // Runtime safety around CAIVA's own AI features (settings + activity), next to /admin/ai-usage.
   { id: 'ai-guardrails',    label: 'AI Guardrails',         icon: ShieldAlert, href: '/admin/ai-guardrails' },
+  // r16: the tenant's AI service, model and API key (Help Desk AI features); server env when nothing is saved.
+  { id: 'ai-provider',      label: 'AI Provider',           icon: Bot,         href: '/admin/ai-provider' },
   // How often advisory feeds are fetched and advisories re-checked against the estate.
   { id: 'advisory-automation', label: 'Advisory Automation', icon: RefreshCw, href: '/admin/advisory-automation' },
 ];

@@ -313,6 +313,8 @@ app.include_router(software_agents_router)
 app.include_router(admin_ai_usage_router)
 from .ai_gateway.router import router as ai_guardrails_router  # noqa: E402 - AI gateway admin (settings, test, activity)
 app.include_router(ai_guardrails_router)
+from .modules.helpdesk_native.ai_provider import router as ai_provider_router  # noqa: E402 - r16 Administration → AI provider
+app.include_router(ai_provider_router)
 if "pytest" not in sys.modules:
     # load Presidio + NeMo in the background now (this app is mounted, so startup events do not fire here)
     from .ai_gateway.detectors import warm_up as _ai_gateway_warm_up  # noqa: E402

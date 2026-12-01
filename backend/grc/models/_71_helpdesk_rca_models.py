@@ -1,5 +1,6 @@
 from ._68_helpdesk_channels_models import *  # noqa: F401,F403 — Base, Column types, datetime, Index, ForeignKey, UniqueConstraint
 from sqlalchemy import JSON, Uuid
+from sqlalchemy.orm import deferred
 from uuid import uuid4
 
 # =============================================================================
@@ -264,3 +265,6 @@ class HDRcaSettings(Base):
     configuration = Column(JSON, nullable=False, default=dict)
     updated_by = Column(String(255), nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # r16: the tenant's own AI service key (Administration → AI provider), grc.crypto-encrypted; deferred so the
+    # configuration reads never load it (and still work on a tenant DB not yet healed)
+    ai_key = deferred(Column(Text, nullable=True))
