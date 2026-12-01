@@ -90,6 +90,11 @@ export async function findingsSummary(f: Filters, groupBy?: string, o: { q?: str
   return data;
 }
 
+/** Only the total behind the filters (= findingsSummary(f).total, without the tile breakdowns). */
+export async function findingsTotal(f: Filters): Promise<{ total: number }> {
+  return (await apiClient.get('/vuln-management/vulnerabilities/summary', { params: { ...findingsParams(f), total_only: true } })).data;
+}
+
 /** Distinct findings first seen / last seen by each of the newest scan runs (same rule as the first_scan / last_scan filters). */
 export async function scanRunCounts(limit = 100): Promise<Record<string, { first: number; last: number }>> {
   return (await apiClient.get('/vuln-management/vulnerabilities/scan-run-counts', { params: { limit } })).data?.runs ?? {};

@@ -501,6 +501,7 @@ def _order_by(sort: Optional[str]):
 @router.get("/vulnerabilities/summary")
 def findings_summary(
     group_by: Optional[str] = Query(None, max_length=20),
+    total_only: bool = Query(False),
     facets: FindingFacets = Depends(),
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
@@ -519,6 +520,9 @@ def findings_summary(
         raise HTTPException(status_code=400, detail=f"group_by must be one of {', '.join(GROUP_BYS)}")
     now = datetime.utcnow()  # discovered_at is naive UTC
     basis, kw = facets.load(db, get_user_tenants(current_user, db))
+    if total_only and not group_by:   # a number proving itself needs only the total: faceted_summary's own rows
+        from ..finding_basis import match_findings
+        return {"total": len(match_findings(basis, now, RESOLVED_STATUSES, **kw))}
     rows, findings = faceted_summary(basis, now, RESOLVED_STATUSES, **kw)
     out = {"total": len(rows), "findings": findings}
     if group_by:

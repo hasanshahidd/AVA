@@ -110,7 +110,58 @@ class Basis:
     assignee_names: Dict[int, str] = field(default_factory=dict)  # user id -> display name
 
 
+# One page load of the classic Vulnerability dashboard asks for this basis ~10 times at once (every panel and every
+# drawer-proof count). Building it is ~1 s of Python, so the parallel calls queued on the GIL for ~20 s. The built basis
+# is shared while the data it was built from is unchanged (fingerprint below) and for at most _BASIS_TTL seconds
+# (the ceiling covers edits the fingerprint cannot see, e.g. a department or user rename). Callers only read it.
+_BASIS_TTL = 30.0
+_BASIS_RECHECK = 2.0   # a burst of calls (one page load) checks the fingerprint once, not once per call
+_basis_cache: Dict[Any, list] = {}   # key -> [built_at, fingerprint, basis, fingerprint_checked_at]
+_basis_locks: Dict[Any, Any] = {}
+_basis_guard = __import__("threading").Lock()
+
+
+def _basis_fingerprint(db, tenant_ids: List[int]) -> Tuple:
+    """Changes whenever a row the basis reads is added, removed or updated: one cheap aggregate round trip.
+    Findings carry updated_at; the small tables (assets: no updated_at column in the field DBs) are hashed whole."""
+    from sqlalchemy import text
+    return tuple(db.execute(text(
+        "SELECT (SELECT concat(count(*), ':', max(id), ':', max(updated_at)) FROM grc_vulnerabilities"
+        "        WHERE tenant_id = ANY(:t)),"
+        " (SELECT concat(count(*), ':', max(id)) FROM grc_vulnerability_asset_links),"
+        " (SELECT md5(string_agg(d::text, '|' ORDER BY d.id)) FROM grc_vulnerability_department_assignments d),"
+        " (SELECT concat(count(*), ':', max(id), ':', max(updated_at)) FROM grc_vulnerability_mitigations),"
+        " (SELECT md5(string_agg(a::text, '|' ORDER BY a.id)) FROM grc_it_assets a)"),
+        {"t": list(tenant_ids)}).one())
+
+
 def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
+    """Cached _load_basis (see _BASIS_TTL): the same Basis, built once per data change instead of once per request."""
+    import time
+    if not tenant_ids:
+        return _load_basis(db, tenant_ids, distinct=distinct)
+    url = db.get_bind().url
+    key = (url.host, url.port, url.database, tuple(sorted(tenant_ids)), distinct)
+    with _basis_guard:
+        lock = _basis_locks.setdefault(key, __import__("threading").Lock())
+    with lock:   # concurrent callers wait for the one build instead of each building it
+        hit, now = _basis_cache.get(key), time.monotonic()
+        if hit and now - hit[3] < _BASIS_RECHECK and now - hit[0] < _BASIS_TTL:
+            return hit[2]
+        try:
+            with db.begin_nested():
+                fp = _basis_fingerprint(db, tenant_ids)
+        except Exception:  # noqa: BLE001 - a DB without one of these tables: build uncached, as before
+            return _load_basis(db, tenant_ids, distinct=distinct)
+        if hit and hit[1] == fp and now - hit[0] < _BASIS_TTL:
+            hit[3] = now
+            return hit[2]
+        basis = _load_basis(db, tenant_ids, distinct=distinct)
+        _basis_cache[key] = [time.monotonic(), fp, basis, time.monotonic()]
+        return basis
+
+
+def _load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
     """Load the tenant's findings on the dashboard basis. Inventory only (exclude_adhoc; links to every non-ad-hoc asset,
     sweep-only hosts included). distinct=True folds rows into DISTINCT findings by dedup_key over REAL findings
     (no false positives / retired-asset closures) — exactly what the exec headline counts."""

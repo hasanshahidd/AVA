@@ -1,7 +1,8 @@
+from functools import lru_cache
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timedelta, date
 from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, load_only
 from sqlalchemy import func, and_, or_
 
 from ....models import (
@@ -42,6 +43,23 @@ def _register_open_counts(db: Session, tenant_ids: list, asset_ids: Optional[lis
         ITAsset.id.in_(asset_ids if asset_ids is not None else db.query(VulnerabilityAssetLink.asset_id)),
     )
     return _open_findings_by_asset(db, q.all(), tenant_ids)
+
+
+# The Vulnerability columns the classic dashboard panels (summary, threat intel, heat map) and the dedup fold read.
+# Loading only these skips decoding ~10 JSON columns per row (~1-2 s per panel on 8k rows); a column missed here is
+# still correct, just lazy-loaded.
+_PANEL_COLS = load_only(*(getattr(Vulnerability, c) for c in (
+    "id", "tenant_id", "vuln_id", "cve_id", "title", "affected_url", "affected_component", "severity", "status",
+    "assigned_to", "due_date", "discovered_at", "resolved_at", "kev_flag", "public_exploit_count", "exploitdb_count",
+    "cwe_id", "cvss_vector", "cvss_score", "epss_score", "epss_percentile", "patch_references", "remediation_guidance",
+    "composite_priority", "nvd_last_synced_at", "public_exploit_synced_at")))
+
+
+@lru_cache(maxsize=8192)
+def _high_tactics_cached(cwe_id: Optional[str], cvss_vector: Optional[str]) -> bool:
+    """attack.selection.is_high_tactics is pure in (cwe, vector) and ~0.7 ms a call: the register repeats pairs."""
+    from ..attack.selection import is_high_tactics
+    return is_high_tactics(cwe_id, cvss_vector)
 
 
 def _facet_in(facets: "FindingFacets", db: Session, tenant_ids) -> list:
@@ -95,7 +113,7 @@ def get_dashboard(
     
     # The finding basis of the drawers (finding_basis.load_basis): advisory rows, false positives and retired-asset
     # closures are not findings, so total_vulnerabilities = the "distinct findings" drawer total.
-    query = db.query(Vulnerability).filter(
+    query = db.query(Vulnerability).options(_PANEL_COLS).filter(
         Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db), basis_findings_only(),
         *_facet_in(facets, db, user_tenants))
 
@@ -157,7 +175,7 @@ def get_dashboard(
 
     # Lazy import — the ATT&CK selection path is pure/in-memory and cheap enough
     # to run once per dashboard load over the register (hundreds of rows).
-    from ..attack.selection import is_high_tactics
+    is_high_tactics = _high_tactics_cached
     
     aging_buckets = {
         "0-7 days": 0,
@@ -2245,7 +2263,7 @@ def get_threat_intel_dashboard(
             "enrichment_coverage": {"total_open": 0, "enriched": 0, "kev_count": 0, "epss_count": 0},
         }
 
-    base_query = db.query(Vulnerability).filter(
+    base_query = db.query(Vulnerability).options(_PANEL_COLS).filter(
         Vulnerability.tenant_id.in_(user_tenants),
         exclude_adhoc(db), *_facet_in(facets, db, user_tenants),
         ~Vulnerability.status.in_(RESOLVED_STATUSES),
@@ -2448,7 +2466,7 @@ def get_asset_risk_heatmap(
     # rather than N+1. We group in Python because the pivot we need is
     # awkward in SQL across all dialects.
     open_vulns_q = (
-        db.query(Vulnerability)
+        db.query(Vulnerability).options(_PANEL_COLS)
         .filter(
             Vulnerability.tenant_id.in_(filter_tenants),
             exclude_adhoc(db), *_facet_in(facets, db, filter_tenants),

@@ -832,9 +832,19 @@ export default function VulnerabilityDashboardPage() {
   const P = pf.filters, PA = { ...ALL, ...P };
   // the same cross-filter, as finding facets for the server-aggregated panels (SLA gauge, trends, threat intel, heat map)
   const pfp = useMemo(() => (pf.active ? findingsParams(pf.filters) : {}), [pf.active, pf.filters]);
-  const byAssigneeQ = useQuery({ queryKey: ['idash', 'olddash-assignee', P], queryFn: () => findingsSummary(PA, 'assignee'), staleTime: 60_000 });
-  const byDeptQ = useQuery({ queryKey: ['idash', 'olddash-dept', P], queryFn: () => findingsSummary(PA, 'department'), staleTime: 60_000 });
-  const byMitQ = useQuery({ queryKey: ['idash', 'olddash-mit', P], queryFn: () => findingsSummary(PA, 'mitigated'), staleTime: 60_000 });
+  const { data: dashboard, isLoading, refetch } = useQuery({
+    queryKey: ['vuln-dashboard'],
+    queryFn: async () => {
+      const res = await vulnManagementApi.dashboard.get(pfp);
+      return res.data as DashboardData;
+    },
+    refetchInterval: 60000,
+  });
+  // The server is CPU-bound on these: let the headline query (the first paint) run alone, then the panels.
+  const panelsOn = !!dashboard;
+  const byAssigneeQ = useQuery({ queryKey: ['idash', 'olddash-assignee', P], enabled: panelsOn, queryFn: () => findingsSummary(PA, 'assignee'), staleTime: 60_000 });
+  const byDeptQ = useQuery({ queryKey: ['idash', 'olddash-dept', P], enabled: panelsOn, queryFn: () => findingsSummary(PA, 'department'), staleTime: 60_000 });
+  const byMitQ = useQuery({ queryKey: ['idash', 'olddash-mit', P], enabled: panelsOn, queryFn: () => findingsSummary(PA, 'mitigated'), staleTime: 60_000 });
   // the server dashboard takes no filters: under a page filter its headline fields are re-read on the finding basis
   const pfDash = useQuery({
     queryKey: ['idash', 'olddash-pf', P], enabled: pf.active, staleTime: 60_000,
@@ -849,8 +859,8 @@ export default function VulnerabilityDashboardPage() {
   const F = pf.active ? pfDash.data : undefined;
   // Severity Exposure Radar: REAL counts per severity on the finding basis (open vs closed distinct findings).
   // It used to multiply each severity's total by the register-wide active / resolved ratio: an estimate.
-  const radarOpen = useQuery({ queryKey: ['idash', 'radar-open', P], queryFn: () => findingsSummary(P), staleTime: 60_000 });
-  const radarClosed = useQuery({ queryKey: ['idash', 'radar-closed', P], queryFn: () => findingsSummary({ ...P, state: 'closed' }), staleTime: 60_000 });
+  const radarOpen = useQuery({ queryKey: ['idash', 'radar-open', P], enabled: panelsOn, queryFn: () => findingsSummary(P), staleTime: 60_000 });
+  const radarClosed = useQuery({ queryKey: ['idash', 'radar-closed', P], enabled: panelsOn, queryFn: () => findingsSummary({ ...P, state: 'closed' }), staleTime: 60_000 });
   const [trendPeriod, setTrendPeriod] = useState<TrendPeriod>('90d');
   const [reportDownloading, setReportDownloading] = useState(false);
   // Custom date-range state — when both are set and validates, the trend
@@ -869,17 +879,10 @@ export default function VulnerabilityDashboardPage() {
     return { mode: 'preset', period: trendPeriod };
   })();
 
-  const { data: dashboard, isLoading, refetch } = useQuery({
-    queryKey: ['vuln-dashboard'],
-    queryFn: async () => {
-      const res = await vulnManagementApi.dashboard.get(pfp);
-      return res.data as DashboardData;
-    },
-    refetchInterval: 60000,
-  });
 
   const { data: trends } = useQuery({
     // Key includes the resolved range so a custom-date change refetches.
+    enabled: panelsOn,
     queryKey: ['vuln-trends', activeRange.mode, activeRange.period ?? '', activeRange.start ?? '', activeRange.end ?? '', pfp],
     queryFn: async () => {
       const res = await vulnManagementApi.dashboard.getTrends(
@@ -950,6 +953,7 @@ export default function VulnerabilityDashboardPage() {
   // buckets, EPSS bands, asset-criticality × severity matrix, top-10).
   // Cheap query, refreshed on the same cadence as the main dashboard.
   const { data: threatIntel } = useQuery({
+    enabled: panelsOn,
     queryKey: ['vuln-threat-intel', pfp],
     queryFn: async () => {
       const res = await vulnManagementApi.dashboard.getThreatIntel(pfp);
@@ -962,6 +966,7 @@ export default function VulnerabilityDashboardPage() {
   // server-side so the JSON stays compact even on tenants with thousands of
   // assets.
   const { data: assetHeatmap } = useQuery({
+    enabled: panelsOn,
     queryKey: ['vuln-asset-heatmap', pfp],
     queryFn: async () => {
       const res = await vulnManagementApi.dashboard.getAssetRiskHeatmap(pfp);
