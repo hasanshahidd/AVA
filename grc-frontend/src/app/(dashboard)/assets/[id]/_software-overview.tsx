@@ -221,7 +221,7 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
                   None. {p.agent?.reported_at ? `Its CAIVA agent's last report (${String(p.agent.reported_at).slice(0, 16).replace('T', ' ')}) found none.` : 'The last report found none.'}
                 </p>
               )}
-              {empty && !none && (
+              {empty && !none && !notes.length && (   // a specific reason above (e.g. access rules denied) is not repeated generically
                 <p className="m-0 text-[12px] text-[#6b7787]" data-software-empty>
                   {s.note || <HowToGet how={s.empty} p={p} onLogin={() => setLogin(true)} onAgent={() => setAgent(true)} />}
                 </p>
