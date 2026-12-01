@@ -3506,7 +3506,8 @@ def _agent_connection_for_asset(
 def _software_agent_connection(db: Session, tenant_id: int, asset: Optional[ITAsset]):
     """(connection, extra runner types) of the software agent (mode 'sw:<key>') bound
     to this asset, else (None, ()). The agent runs its software's SQL rules and the
-    shell rules of the OS it sits on (linux_ssh on Linux, windows_winrm on Windows)."""
+    shell rules of both OS families: /agents/jobs runs the ones for its own OS and marks the others
+    Not applicable, so a Linux-only rule on a Windows server shows N/A instead of never-run."""
     if asset is None:
         return None, ()
     from grc.models import ComplianceAgent
@@ -3520,8 +3521,7 @@ def _software_agent_connection(db: Session, tenant_id: int, asset: Optional[ITAs
             .filter(IntegrationConnection.tenant_id == tenant_id,
                     IntegrationConnection.assigned_collector_agent_id == agent.id,
                     IntegrationConnection.is_active.is_(True)).first())
-    shell = "windows_winrm" if (agent.os_family or "").lower() == "windows" else "linux_ssh"
-    return conn, ((shell,) if conn is not None else ())
+    return conn, (("linux_ssh", "windows_winrm") if conn is not None else ())
 
 
 def _resolve_connection_for_plugin(

@@ -513,6 +513,9 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
                 continue
             _seen.add(k)
             _sw.append(s)
+        iis = iis_software_entry(pp.get("services"), body.os_name, _sw)
+        if iis:
+            _sw.append(iis)
         asset.detected_software_json = _sw
     asset.last_seen_at = now
     asset.last_seen_source = "agent"
@@ -934,13 +937,21 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
     jobs = []
     for run, plugin in rows:
         cd = plugin.check_definition if isinstance(plugin.check_definition, dict) else {}
+        # A rule for another OS family (Linux-only shell check on a Windows host, ...) is Not applicable,
+        # never sent to fail or error on the wrong OS.
+        from grc.modules.compliance_plugins.services.run_service import agent_not_applicable
+        na = agent_not_applicable(cd, plugin.runner_type, agent.os_family)
+        if na is not None:
+            from grc.modules.compliance_plugins.services.run_service import _finalize_run
+            _finalize_run(db, run, na, plugin=plugin, tenant_id=agent.tenant_id, user_id=None, triggered_by="agent")
+            continue
         # Windows CIS: the agent runs the plugin's PowerShell/cmd check locally
         # (as SYSTEM, no creds) and ships raw stdout — the server scores it with
         # the SAME evaluator the credentialed WinRM path uses. Only ship a command
         # that passes the read-only safety gate, so a mutating command never runs
         # on the endpoint. Unsafe curated content (rare) is left pending.
         win = None
-        if plugin.runner_type == "windows_winrm":
+        if plugin.runner_type == "windows_winrm" or _windows_variant(cd, agent):
             # check_definition is usually FLAT ({shell,command,expect,...}); some
             # may nest it under a "windows_winrm" key. Prefer the nested form,
             # else use cd itself — mirrors run_service's effective_check handling.
@@ -989,6 +1000,11 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
                               plugin=plugin, tenant_id=agent.tenant_id, user_id=None, triggered_by="agent")
                 continue
             sql = {"sql": q, "timeout": int(cd.get("timeout_seconds") or 30)}
+        if not (win or sh or sql or cd.get("oscap")):
+            # nothing the agent may run (no command, or blocked by the read-only gate): finalize instead of
+            # shipping an empty job, which the agent skips and this endpoint re-sent every poll, pending forever
+            _finalize_unrunnable(db, run, plugin, agent.tenant_id)
+            continue
         jobs.append({
             "run_id": run.id, "plugin_id": plugin.id,
             "rule_id": plugin.rule_id, "plugin_key": plugin.plugin_key,
@@ -1006,6 +1022,43 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
     # services/software_track.queue_agent_scan). Agents that do not know the field ignore it; the agent posts what
     # it finds to POST /agents/software-results.
     return {"jobs": jobs, "count": len(jobs), "software": software}
+
+
+_IIS_NAME = _re.compile(r"internet information services|^iis\b(?!.*express)", _re.I)
+
+
+def iis_software_entry(services, os_name: Optional[str], software: list) -> Optional[dict]:
+    """IIS is a Windows feature, not an installed program, so it is never in the Uninstall-key inventory: add an
+    "Internet Information Services" entry when the host has the W3SVC service. On Windows 10/11 and Server
+    2016-2025 the only IIS is 10.0 (the OS agent does not send InetStp yet; its software agent reads it)."""
+    rows = services.get("data") if isinstance(services, dict) else services
+    if not isinstance(rows, list):
+        return None
+    w3 = next((s for s in rows if isinstance(s, dict) and str(s.get("name") or "").lower() == "w3svc"), None)
+    if w3 is None or any(_IIS_NAME.search(str(s.get("name") or "")) for s in software if isinstance(s, dict)):
+        return None
+    osn = (os_name or "").lower()
+    version = "10.0" if _re.search(r"windows (10|11)\b|server (2016|2019|2022|2025)", osn) else None
+    from grc.modules.compliance_plugins.services.software_normaliser import normalise_software
+    name = "Internet Information Services"
+    return {"name": name, "version": version, "publisher": "Microsoft Corporation", "source": "windows_feature",
+            "software_key": normalise_software(f"{name} {version or ''}".strip(), version),
+            "attributes": {"service_name": "W3SVC", "service_state": w3.get("state")}}
+
+
+def _windows_variant(cd, agent) -> bool:
+    """A shell rule that also carries a Windows payload, on a Windows agent: run and score the Windows one."""
+    return (str(getattr(agent, "os_family", "") or "").lower() == "windows"
+            and isinstance(cd, dict) and isinstance(cd.get("windows_winrm"), dict))
+
+
+def _finalize_unrunnable(db: Session, run, plugin, tenant_id: int) -> None:
+    from grc.modules.compliance_plugins.runners.registry import RunnerResult
+    from grc.modules.compliance_plugins.services.run_service import _finalize_run
+    why = ("This check cannot run on the agent: its command is missing or is blocked by the read-only safety gate "
+           "(the rule content needs review).")
+    _finalize_run(db, run, RunnerResult(status="error", summary=why, error_message="not_runnable_on_agent"),
+                  plugin=plugin, tenant_id=tenant_id, user_id=None, triggered_by="agent")
 
 
 def _software_requests(db: Session, agent) -> list:
@@ -1081,7 +1134,12 @@ def agent_jobs_results(body: CisResultsIn,
             continue
         if plugin.runner_type in _SQL_RUNNERS and (r.rowcount is not None or r.error):
             result = _score_agent_sql(plugin, r)
-        elif plugin.runner_type == "windows_winrm" and r.exit_status is not None:
+        elif r.exit_status == -1 and (r.stderr or "").startswith("check is not runnable on"):
+            # an older server shipped a check for the other OS family; the agent refused it
+            result = RunnerResult(status="skipped", summary="Not applicable: " + (r.stderr or "")[:300],
+                                  raw_output={"not_applicable": True})
+        elif r.exit_status is not None and (plugin.runner_type == "windows_winrm"
+                                            or _windows_variant(plugin.check_definition, agent)):
             # Windows: score the agent's raw output server-side with the SAME
             # evaluator (expect kinds + no-evidence guard) the WinRM runner uses,
             # so an agent verdict is identical to a credentialed-scan verdict.
