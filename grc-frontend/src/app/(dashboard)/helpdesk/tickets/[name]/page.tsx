@@ -6,7 +6,7 @@
  *  (properties with the Requester, SLA, affected CI, related count). Only the steps, the next button and the Work tab
  *  differ per process. The parts live in the sibling _*.tsx files; which tabs and actions show is _view.ts. */
 import { useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Activity, ClipboardList, GitBranch, ListChecks, MessageSquare, Bug, Sparkles, FileText, GitPullRequest, ShieldCheck, X } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { apiClient } from "@/lib/api";
@@ -48,11 +48,25 @@ function RcaApproved({ name, tick, onState }: { name: string; tick: number; onSt
   return null;
 }
 
+const LOAD_GIVE_UP_MS = 20000;
+
 export default function TicketDetail() {
   const params = useParams();
   const name = decodeURIComponent(String(params.name));
   const base = `/helpdesk/tickets/${encodeURIComponent(name)}`;
-  const { data, loading, error, reload: load } = useHd<any>(base);
+  const { data, loading, error, denied, reload: load } = useHd<any>(base);
+  // r16: /helpdesk/tickets/new (a login redirect can land here) is the New ticket form, not a ticket called "new"
+  const isNew = name.toLowerCase() === "new";
+  const router = useRouter();
+  useEffect(() => { if (isNew) router.replace("/helpdesk/tickets?new=1"); }, [isNew, router]);
+  // r16: a load that never answers ends as "not found" instead of an endless "Loading ticket…"
+  const [gaveUp, setGaveUp] = useState(false);
+  useEffect(() => {
+    setGaveUp(false);
+    if (!loading) return;
+    const h = setTimeout(() => setGaveUp(true), LOAD_GIVE_UP_MS);
+    return () => clearTimeout(h);
+  }, [loading, name]);
   const { data: meta } = useHd<any>("/helpdesk/meta");
   const { data: agentsData } = useHd<any>("/helpdesk/agents");
   const { data: teamsData } = useHd<any>("/helpdesk/teams");
@@ -105,11 +119,20 @@ export default function TicketDetail() {
   };
 
   const t = data?.ticket;
-  if (loading && !t) return <div className="p-6"><Loading what="ticket" /></div>;
+  if (isNew || (loading && !t && !gaveUp)) return <div className="p-6"><Loading what="ticket" /></div>;
   if (!t) return (
-    <div className="space-y-3">
-      <BackLink fallback="/helpdesk/tickets" label="Tickets" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
-      {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">Ticket not found.</div>}
+    <div className="space-y-3 p-6">
+      {denied && error ? <ErrorBanner msg={error} /> : (
+        <div className="mt-10 text-center">
+          <p className="m-0 text-[15px] font-semibold text-slate-700">Ticket not found</p>
+          <p className="m-0 mt-1 text-[13px] text-slate-500">
+            {error || gaveUp ? `Ticket ${name} couldn't be loaded. Try again in a moment.` : `There is no ticket ${name}. It may have been deleted or merged.`}
+          </p>
+        </div>
+      )}
+      <div className="text-center">
+        <BackLink fallback="/helpdesk/tickets" label="Tickets" className="inline-flex items-center gap-1.5 text-sm font-medium text-[#005B96] hover:underline"><ArrowLeft size={15} /></BackLink>
+      </div>
     </div>
   );
 

@@ -129,6 +129,7 @@ class TicketCreate(BaseModel):
     origin_process: Optional[str] = None
     request_category: Optional[str] = None
     request_subcategory: Optional[str] = None
+    request_item_id: Optional[int] = None  # r16: the catalogue item a service request is for (as on the portal)
     incident_category_id: Optional[int] = None
     problem_category_id: Optional[int] = None
     change_category_id: Optional[int] = None
@@ -230,6 +231,13 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
         team_id = department.resolve_department_team(db, tid, data["department_id"])
         if team_id:
             data["agent_group_id"] = team_id
+    # r16: a service request for a catalogue item gets what the portal gives it (team, sign-off, checklist)
+    item_id = data.pop("request_item_id", None)
+    ri = portal.catalogue_item(db, tid, item_id) if (data.get("process") or "") == "service_request" else None
+    if item_id and ri is None and (data.get("process") or "") == "service_request":
+        raise HTTPException(status_code=400, detail="That catalogue item no longer exists. Pick another one.")
+    if ri is not None and ri.fulfilment_team_id and not data.get("agent_group_id"):
+        data["agent_group_id"] = ri.fulfilment_team_id
     if data.get("assigned_agent"):
         err = tickets._unassignable_reason(db, tid, data["assigned_agent"])
         if err:
@@ -240,6 +248,7 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
         if made is not None:
             made.intake_channel = "Agent console"
             db.commit()
+    portal.apply_catalogue_item(db, tid, res, ri, current_user.email)
     return res
 
 

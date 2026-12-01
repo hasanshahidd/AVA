@@ -300,7 +300,7 @@ def test_routing_checklist_reports_each_gap_then_ready(db):
     items = {i["key"]: i for i in out["items"]}
     assert out["ready"] is False
     assert items["departments"]["missing"] == ["Finance"]  # a disabled department isn't a gap
-    assert items["departments"]["link"] == "/helpdesk/settings?tab=departments"
+    assert items["departments"]["link"] == "/helpdesk/settings/people?tab=departments"
     assert items["support_groups"]["missing"] == ["No support groups yet"]
     assert items["agent_statuses"]["ok"] is False
     assert items["team_members"]["missing"] == ["Empty team"]

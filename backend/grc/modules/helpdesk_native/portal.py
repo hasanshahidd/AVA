@@ -101,6 +101,44 @@ def _own_ticket(db: Session, tid: int, name: str, email: str):
 
 
 # ─── requests (create / track-own / reply) ─────────────────────────────────
+PORTAL_PROCESSES = ("service_request", "incident")  # Request something | Report an issue
+
+
+def catalogue_item(db: Session, tid: int, item_id: Optional[int]):
+    """The tenant's catalogue item, or None (an unknown or another tenant's id links nothing)."""
+    return db.query(HDRequestItem).filter_by(tenant_id=tid, id=item_id).first() if item_id else None
+
+
+def apply_catalogue_item(db: Session, tid: int, res: dict, ri, email: str) -> None:
+    """A new request raised for catalogue item ``ri`` (portal or agent console, r16): link the item, open its
+    sign-off when it needs one, and add its fulfilment checklist. Routing to the item's fulfilment team happens
+    before create (the caller sets agent_group_id). No-op without an item or a created ticket."""
+    if ri is None or not res.get("ok"):
+        return
+    t = tickets._get_ticket(db, tid, res["name"])
+    if t is None:
+        return
+    t.request_item_id = ri.id
+    db.flush()
+    # ITSM: an approval-gated catalogue item opens a sign-off approval so
+    # the request parks in 'pending_approval', surfaces in My Approvals,
+    # and freezes its SLA until signed off — the service-request mirror of
+    # the change CAB routing (approvals engine, flow #3). When the item
+    # names an approver ("Line Manager + Security", a ROLE-* code), it is
+    # resolved to named people per stage (approver_resolve), with a fallback
+    # so somebody can always act; SoD on the vote stops self-approval.
+    if approvals.request_item_needs_approval(db, tid, ri):  # deploy 4: chains count
+        approvals.open_approval(db, tid, t, kind="request", required_quorum=1, opened_by=email,
+                                stages=approver_resolve.request_stages(db, tid, t, ri.approver_role))
+        try:
+            sla.recompute(db, t, prev_status_category=t.status_category)
+        except Exception:  # noqa: BLE001 — SLA pause must never block the sign-off
+            pass
+        res["approval_state"] = t.approval_state
+    db.commit()
+    fulfilment.ensure_tasks(db, tid, t)  # r14: the item's checklist (or the default 3)
+
+
 @router.post("/requests")
 def create_request(body: RequestCreate, db: Session = Depends(get_db),
                    email: str = Depends(current_user_email),
@@ -110,6 +148,10 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
     can never file as someone else."""
     tid = tenant_id(db)
     data = body.model_dump(exclude_none=True)
+    # r16 trust boundary: the portal raises only "Request something" and "Report an issue"; a requester posting
+    # process "change" or "problem" straight to the API gets an incident, as when no process is sent
+    if data.get("process") not in PORTAL_PROCESSES:
+        data["process"] = "incident"
     # request_item_id / fields are handled here (create_ticket doesn't take them):
     # the UI already folds field answers into `description`; we just persist the
     # catalogue link after the ticket exists.
@@ -118,8 +160,7 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
     data.pop("fields", None)
     # Load the catalogue item up front so its OWN config drives routing + approval
     # (previously both were dropped, making the admin's catalogue setup cosmetic).
-    ri = (db.query(HDRequestItem).filter_by(tenant_id=tid, id=req_item_id).first()
-          if req_item_id else None)
+    ri = catalogue_item(db, tid, req_item_id)
     # Routing: an explicit department pick wins; otherwise the catalogue item's
     # own fulfilment team (grc_teams) routes the request to the right queue.
     if data.get("department_id"):
@@ -143,28 +184,7 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
             t.incident_category_id = inc_cat_id
             db.flush()
             db.commit()
-    if req_item_id and res.get("ok"):
-        t = tickets._get_ticket(db, tid, res["name"])
-        if t is not None:
-            t.request_item_id = req_item_id
-            db.flush()
-            # ITSM: an approval-gated catalogue item opens a sign-off approval so
-            # the request parks in 'pending_approval', surfaces in My Approvals,
-            # and freezes its SLA until signed off — the service-request mirror of
-            # the change CAB routing (approvals engine, flow #3). When the item
-            # names an approver ("Line Manager + Security", a ROLE-* code), it is
-            # resolved to named people per stage (approver_resolve), with a fallback
-            # so somebody can always act; SoD on the vote stops self-approval.
-            if ri is not None and approvals.request_item_needs_approval(db, tid, ri):  # deploy 4: chains count
-                approvals.open_approval(db, tid, t, kind="request", required_quorum=1, opened_by=email,
-                                        stages=approver_resolve.request_stages(db, tid, t, ri.approver_role))
-                try:
-                    sla.recompute(db, t, prev_status_category=t.status_category)
-                except Exception:  # noqa: BLE001 — SLA pause must never block the sign-off
-                    pass
-                res["approval_state"] = t.approval_state
-            db.commit()
-            fulfilment.ensure_tasks(db, tid, t)  # r14: the item's checklist (or the default 3)
+    apply_catalogue_item(db, tid, res, ri, email)
     if res.get("ok"):  # ai-rest: AI category for the agent when the requester picked none (never raises)
         from .ai_assist import suggest_in_background
         suggest_in_background(db, tid, res.get("name"))
@@ -318,7 +338,9 @@ def reopen_request(db: Session, tid: int, ticket, reason: str, email: str) -> di
 def cancel_request(db: Session, tid: int, ticket, reason: str, email: str) -> dict:
     if (ticket.status_category or "") == tickets.RESOLVED:
         raise HTTPException(status_code=400, detail="This request is already resolved or closed.")
-    target = (tickets._status_by_label(db, tid, tickets.CLOSED_LABEL)
+    # r16: a withdrawn request ends Cancelled (cancelled_on, no resolution), not Closed
+    target = (tickets.cancelled_end.cancelled_status(db, tid)
+              or tickets._status_by_label(db, tid, tickets.CLOSED_LABEL)
               or tickets._resolved_status(db, tid, ticket.process))
     if target is None:
         raise HTTPException(status_code=400, detail="No closed status is configured.")
@@ -523,8 +545,11 @@ def portal_catalogue(db: Session = Depends(get_db), email: str = Depends(current
     """The live service catalogue for the end-user request wizard: enabled
     categories, business services and request items from the ingested tables.
     Read-only + requester-gated (the admin /helpdesk/admin/catalogue surface is
-    settings-gated and not for end users)."""
-    tid = tenant_id(db)
+    settings-gated and not for end users). Agents read the same list (r16)."""
+    return catalogue(db, tenant_id(db))
+
+
+def catalogue(db: Session, tid: int) -> dict:
     cats = db.query(HDServiceCategory).filter_by(tenant_id=tid, enabled=True).all()
     svcs = db.query(HDBusinessService).filter_by(tenant_id=tid, enabled=True).all()
     reqs = db.query(HDRequestItem).filter_by(tenant_id=tid, enabled=True).all()

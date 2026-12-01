@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from grc.models import (
-    HDApproval, HDCommunication, HDSettings, HDTicket, HDTicketActivity, HDTicketStatus,
+    HDApproval, HDCommunication, HDSettings, HDStateTransition, HDTicket, HDTicketActivity, HDTicketStatus,
 )
 from grc.modules.helpdesk_native import portal, tickets
 
@@ -22,7 +22,7 @@ from grc.modules.helpdesk_native import portal, tickets
 @pytest.fixture
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (HDSettings, HDTicketStatus, HDTicket, HDCommunication, HDTicketActivity, HDApproval):
+    for m in (HDSettings, HDTicketStatus, HDTicket, HDCommunication, HDTicketActivity, HDApproval, HDStateTransition):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([HDTicketStatus(tenant_id=1, label_agent="Open", category="Open", enabled=True, order=1),
@@ -86,10 +86,11 @@ def test_reply_on_stale_resolved_request_is_refused(db, monkeypatch):
 
 def test_cancel_open_request(db):
     res = portal.cancel_request(db, 1, _own(db, "3"), "not needed", "req@x")
-    assert res == {"ok": True, "status": "Closed"}
+    assert res == {"ok": True, "status": "Cancelled"}  # r16: ends Cancelled (created for this tenant), not Closed
     db.expire_all()
     t = db.get(HDTicket, 3)
     assert (t.status_category, t.resolution_code) == ("Resolved", "Cancelled by requester")
+    assert t.cancelled_on is not None and t.resolution_date is None
     assert db.query(HDApproval).one().state == "cancelled"
     with pytest.raises(HTTPException, match="already"):
         portal.cancel_request(db, 1, _own(db, "3"), "", "req@x")

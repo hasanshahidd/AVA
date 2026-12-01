@@ -7,7 +7,8 @@
 // the ticket detail CI card and the CMDB modal all render the same thing.
 // Everything is null-safe — a null `ci` renders nothing, never crashes.
 // Private file: not a route.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEscapeClose } from "./_ui";
 import { Boxes, ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { apiClient } from "@/lib/api";
 
@@ -148,6 +149,7 @@ export function AffectedCiPicker({ value, onChange, disabled }: {
 
   const toggle = (id: number) => setExpanded((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const pick = (c: CiLite | null) => { onChange(c); setOpen(false); setQ(""); };
+  useEscapeClose(open, useCallback(() => setOpen(false), [])); // r16: wherever focus is, not only inside the panel
 
   const Option = ({ c, depth, expandable, parent }: { c: CiLite; depth: number; expandable?: boolean; parent?: CiLite }) => {
     const isOpen = expandable && expanded.has(c.id);
@@ -210,8 +212,7 @@ export function AffectedCiPicker({ value, onChange, disabled }: {
 
       {/* Inline expanding panel (avoids dropdown clipping inside scrolling modals) */}
       {open && !disabled && (
-        <div className="mt-1.5 rounded-[10px] border border-[#EEF1F5] bg-[#F9FAFB] p-2"
-          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setOpen(false); } }}>
+        <div className="mt-1.5 rounded-[10px] border border-[#EEF1F5] bg-[#F9FAFB] p-2">
           <div className="relative mb-1.5">
             <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
             <input value={q} onChange={(e) => setQ(e.target.value)} autoFocus placeholder="Search by name or code…"
