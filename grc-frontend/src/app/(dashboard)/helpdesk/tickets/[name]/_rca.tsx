@@ -135,14 +135,14 @@ function ApproveDialog({ name, a, record, onClose, onApproved }: {
   // r17 (prod #112): no workaround step, so offer the one an agent wrote in the ticket's description or notes
   const { data: tk } = useHd<any>(`/helpdesk/tickets/${encodeURIComponent(name)}`);
   const offered = useRef(false); // once: a field the analyst clears stays clear
-  const isProblem = !!record;
+  const offerNotes = !!record && !plain(record.workaround); // the record's own workaround wins: no Replace prompt
   useEffect(() => {
-    if (offered.current || !isProblem || workaround.length || !tk?.ticket) return;
+    if (offered.current || !offerNotes || workaround.length || !tk?.ticket) return;
     offered.current = true;
     const found = workaroundFromNotes([tk.ticket.description, ...(tk.conversation || [])
       .filter((m: any) => !/activity/i.test(m.type || "")).map((m: any) => m.content)]);
     if (found.length) setText((t) => (plain(t.workaround) ? t : { ...t, workaround: `<p>${found.map(esc).join(" ")}</p>` }));
-  }, [tk, isProblem, workaround.length]);
+  }, [tk, offerNotes, workaround.length]);
   const [replace, setReplace] = useState<FillKey[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
