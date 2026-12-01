@@ -532,11 +532,17 @@ def r_save_form(rid: int, body: FormIn, db: Session = Depends(get_db), user: GRC
 
 
 # ─── r18: the user-picker's people (active sign-ins), for the portal and the agent page ─
+PEOPLE_MIN_CHARS = 2
+
+
 def search_people(db: Session, q: Optional[str]) -> List[dict]:
-    like = f"%{(q or '').strip()[:100]}%"
+    term = (q or "").strip()[:100]
+    if len(term) < PEOPLE_MIN_CHARS:  # a requester never browses the directory: they type a name first
+        return []
+    like = "%" + term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
     rows = (db.query(GRCUser).filter(GRCUser.is_active.is_(True), GRCUser.email.isnot(None),
-                                     or_(GRCUser.email.ilike(like), GRCUser.display_name.ilike(like),
-                                         GRCUser.username.ilike(like)))
+                                     or_(GRCUser.email.ilike(like, escape="\\"), GRCUser.display_name.ilike(like, escape="\\"),
+                                         GRCUser.username.ilike(like, escape="\\")))
             .order_by(GRCUser.display_name.asc(), GRCUser.email.asc()).limit(PEOPLE_MAX).all())
     return [{"email": u.email.lower(), "name": u.display_name or u.username or u.email} for u in rows]
 

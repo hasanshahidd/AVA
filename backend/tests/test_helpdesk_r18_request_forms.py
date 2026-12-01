@@ -306,3 +306,22 @@ def test_the_laptop_item_gets_the_example_form_only_when_it_is_created(db):
     itsm_seed._ensure_service_catalog(db, 6)
     old = db.query(HDRequestItem).filter_by(tenant_id=6, name="Laptop").one()
     assert cf._item_defs(db, 6, old.id) == []
+
+
+# --- integrator: the people picker never lists the directory and treats % / _ as text ----------------------
+def test_search_people_needs_two_chars_and_escapes_wildcards():
+    from grc.modules.helpdesk_native import custom_fields as CF
+    seen = {}
+
+    class Q:
+        def filter(self, *a):
+            seen["sql"] = " ".join(str(x.compile(compile_kwargs={"literal_binds": True})) for x in a)
+            return self
+        def order_by(self, *a): return self
+        def limit(self, n): return self
+        def all(self): return []
+
+    db = type("DB", (), {"query": lambda self, *_: Q()})()
+    assert CF.search_people(db, None) == [] and CF.search_people(db, " a ") == [] and "sql" not in seen
+    CF.search_people(db, "10%_x")
+    assert "10\%\_x" in seen["sql"] and "ESCAPE" in seen["sql"].upper()
