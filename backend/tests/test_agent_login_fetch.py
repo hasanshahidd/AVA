@@ -23,8 +23,11 @@ def db():
     s.close()
 
 
+_N = iter(range(1, 10_000))
+
+
 def _agent(db, asset_id, mode="sw:postgresql", enrolled=True):
-    a = ComplianceAgent(tenant_id=1, asset_id=asset_id, agent_name=f"a{asset_id}-{mode}-{datetime.utcnow().timestamp()}",
+    a = ComplianceAgent(tenant_id=1, asset_id=asset_id, agent_name=f"a{asset_id}-{mode}-{next(_N)}",
                         mode=mode, status="active" if enrolled else "pending", enrollment_token_hash="x" * 64,
                         api_token_hash=("y" * 64 if enrolled else None), created_at=datetime.utcnow())
     db.add(a)
