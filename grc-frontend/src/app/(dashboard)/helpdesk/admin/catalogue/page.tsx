@@ -4,7 +4,7 @@
 // (with the business <-> technical dependency links) and request items.
 // Backend: /helpdesk/admin/catalogue/* (catalogue_admin.py). Retiring is
 // reversible (enabled=false) so a retired row can be restored.
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   FolderTree, Layers, Server, ClipboardList, Pencil, Archive, RotateCcw,
   ChevronRight, ChevronDown, Link2, Plus, X, Search, BookMarked, Sparkles,
@@ -22,6 +22,7 @@ const plain = (v: any) => (isHtml(String(v || "")) ? htmlToText(String(v)) : v);
 import { AiSuggest } from "../../_ai_assist";
 import { confirmDialog } from "../../_confirm";
 import { useOpenRecord, useQueryParam } from "@/lib/useQueryParam";
+import { RequestFormEditor } from "./_request_form_editor";
 
 const BASE = "/helpdesk/admin/catalogue";
 
@@ -130,9 +131,12 @@ function EmptyAction({ icon: Icon, title, hint, action }: {
 
 // ── one CRUD tab (table + create/edit modal + retire/restore) ───────────────
 function EntityTab({
-  noun, icon, rows, loading, path, fields, columns, reloadAll, renderExpanded, ai,
+  noun, icon, rows, loading, path, fields, columns, reloadAll, renderExpanded, ai, extra,
 }: {
   ai?: string; // AI-suggest form key
+  // r18: more of the record below its fields (a request item's form); `register` hands over a save that runs
+  // after the record saved and returns an error to show, or null
+  extra?: (row: any | null, register: (save: (() => Promise<string | null>) | null) => void) => ReactNode;
   noun: string;
   icon: typeof FolderTree;
   rows: any[];
@@ -153,6 +157,8 @@ function EntityTab({
   const [rowErr, setRowErr] = useState<string | null>(null);
   const [pending, setPending] = useState<number | null>(null);
   const [open, setOpen] = useState<Record<number, boolean>>({});
+  const extraSave = useRef<(() => Promise<string | null>) | null>(null);
+  const registerExtra = useCallback((fn: (() => Promise<string | null>) | null) => { extraSave.current = fn; }, []);
 
   const visible = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -191,9 +197,10 @@ function EntityTab({
     const r = mode === "edit"
       ? await write("patch", `${BASE}${path}/${editing.row.id}`, payload)
       : await write("post", `${BASE}${path}`, payload);
+    const extraErr = r.ok && extraSave.current ? await extraSave.current() : null;
     setBusy(false);
-    if (r.ok) { openP.close(); reloadAll(); }
-    else setErr(r.error || "Save failed.");
+    if (r.ok && !extraErr) { openP.close(); reloadAll(); }
+    else setErr(extraErr || r.error || "Save failed.");
   };
 
   const retire = async (row: any) => {
@@ -301,6 +308,7 @@ function EntityTab({
 
       <Modal
         open={!!editing}
+        wide={!!extra}
         onClose={openP.close}
         title={editing && editing.row ? `${noun} — ${editing.row.name || editing.row.code}` : `New ${noun.toLowerCase()}`}
         subtitle={editing && editing.row ? `Code ${editing.row.code}` : undefined}
@@ -341,6 +349,7 @@ function EntityTab({
             }
             return <Field key={d.key} label={d.label} required={d.required} hint={d.hint}>{control}</Field>;
           })}
+          {extra && editing && extra(editing.row, registerExtra)}
         </div>
       </Modal>
     </div>
@@ -588,7 +597,8 @@ export default function CatalogueAdminPage() {
       )}
       {tab === "requests" && (
         <EntityTab noun="Request item" icon={ClipboardList} rows={requests} loading={reqs.loading} path="/requests"
-          fields={requestFields} columns={requestCols} reloadAll={reloadAll} ai="catalogue_item" />
+          fields={requestFields} columns={requestCols} reloadAll={reloadAll} ai="catalogue_item"
+          extra={(row, register) => <RequestFormEditor itemId={row ? row.id : null} register={register} />} />
       )}
       {tab === "skills" && <SkillRequirementsTab />}
     </div>

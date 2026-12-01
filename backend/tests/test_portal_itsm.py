@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
     Tenant, HDServiceCategory, HDBusinessService, HDRequestItem,
-    HDApproval, HDApprovalVote, HDTicket, GRCUser,
+    HDApproval, HDApprovalVote, HDTicket, GRCUser, HDCustomField,
 )
 from grc.modules.helpdesk_native import portal
 
@@ -23,7 +23,8 @@ TENANT = 1
 def db():
     engine = create_engine("sqlite://")
     for m in (Tenant, HDServiceCategory, HDBusinessService, HDRequestItem,
-              HDApproval, HDApprovalVote, HDTicket, GRCUser):  # votes show approver names (r12)
+              HDApproval, HDApprovalVote, HDTicket, GRCUser,  # votes show approver names (r12)
+              HDCustomField):  # r18: each item's request form
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=TENANT, name="Acme", slug="acme"))

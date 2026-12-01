@@ -16,7 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from grc.models import (
-    AuditLog, HDChangeRiskMatrix, HDRequestItem, HDStateTransition, HDTicket, HDTicketActivity, HDTicketStatus,
+    AuditLog, HDChangeRiskMatrix, HDCustomField, HDRequestItem, HDStateTransition, HDTicket, HDTicketActivity, HDTicketStatus,
 )
 from grc.modules.helpdesk_native import (
     approvals, approver_resolve, cancelled_end, fulfilment, governance_admin, itsm_seed, portal, relations,
@@ -30,7 +30,7 @@ T = 1
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (HDTicket, HDTicketStatus, HDTicketActivity, HDStateTransition, AuditLog, HDChangeRiskMatrix,
-              HDRequestItem):
+              HDRequestItem, HDCustomField):  # r18: the portal reads the item's form
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     yield s

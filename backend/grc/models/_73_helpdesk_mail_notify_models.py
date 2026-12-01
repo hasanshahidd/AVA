@@ -29,6 +29,7 @@ class HDMailRule(Base):
     set_priority_id = Column(Integer, ForeignKey("grc_hd_ticket_priority.id", ondelete="SET NULL"), nullable=True)
     set_department_id = Column(Integer, ForeignKey("grc_hd_department.id", ondelete="SET NULL"), nullable=True)
     set_team_id = Column(Integer, ForeignKey("grc_teams.id", ondelete="SET NULL"), nullable=True)
+    set_request_item_id = Column(Integer, nullable=True)  # r18: the catalogue item the new request is for
     add_tag = Column(String(140), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

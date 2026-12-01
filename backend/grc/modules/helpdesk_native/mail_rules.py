@@ -41,7 +41,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...models import (
-    HDDepartment, HDMailBlockedSender, HDMailIntakeLog, HDMailRule, HDTicketPriority, HDTicketType, Team, get_db,
+    HDDepartment, HDMailBlockedSender, HDRequestItem, HDMailIntakeLog, HDMailRule, HDTicketPriority, HDTicketType, Team, get_db,
 )
 from .audit import hd_audit
 from .common import current_user_email, iso, require_settings_manage, require_settings_view, tenant_id
@@ -53,7 +53,7 @@ router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native) — Mailbox rul
 DROP = {"ignore": "ignored", "block_sender": "blocked", "spam": "spam"}
 ROUTE = (("process", "set_process"), ("ticket_type_id", "set_ticket_type_id"),
          ("priority_id", "set_priority_id"), ("department_id", "set_department_id"),
-         ("agent_group_id", "set_team_id"))
+         ("agent_group_id", "set_team_id"), ("request_item_id", "set_request_item_id"))  # r18: catalogue item
 SUBJECT_CAP = 500          # chars of subject a condition ever looks at
 VALUE_CAP = SUBJECT_CAP    # chars of any value (sender, recipient, header) a condition looks at
 PATTERN_CAP = 200          # chars of a regex pattern
@@ -350,13 +350,16 @@ class RuleBody(BaseModel):
     set_priority_id: Optional[int] = None
     set_department_id: Optional[int] = None
     set_team_id: Optional[int] = None
+    set_request_item_id: Optional[int] = None  # r18: the new ticket is a request for this catalogue item
     add_tag: Optional[str] = Field(None, max_length=140)
 
     @model_validator(mode="after")
     def _route(self):
         if self.action == "route" and not (self.set_process or self.set_ticket_type_id or self.set_priority_id
-                                           or self.set_department_id or self.set_team_id or (self.add_tag or "").strip()):
-            raise ValueError("a routing rule must set at least one value (type, priority, department, team, process or tag)")
+                                           or self.set_department_id or self.set_team_id or self.set_request_item_id
+                                           or (self.add_tag or "").strip()):
+            raise ValueError("a routing rule must set at least one value "
+                             "(type, priority, department, team, process, request item or tag)")
         return self
 
 
@@ -377,7 +380,7 @@ def rule_dict(r: HDMailRule) -> dict:
             "action": r.action, "continue_matching": bool(r.continue_matching),
             "set_process": r.set_process, "set_ticket_type_id": r.set_ticket_type_id,
             "set_priority_id": r.set_priority_id, "set_department_id": r.set_department_id,
-            "set_team_id": r.set_team_id, "add_tag": r.add_tag}
+            "set_team_id": r.set_team_id, "set_request_item_id": r.set_request_item_id, "add_tag": r.add_tag}
 
 
 def _check_values(b: RuleBody) -> None:
@@ -397,7 +400,8 @@ def _check_refs(db: Session, tid: int, b: RuleBody) -> None:
     for model, val, label in ((HDTicketType, b.set_ticket_type_id, "ticket type"),
                               (HDTicketPriority, b.set_priority_id, "priority"),
                               (HDDepartment, b.set_department_id, "department"),
-                              (Team, b.set_team_id, "team")):
+                              (Team, b.set_team_id, "team"),
+                              (HDRequestItem, b.set_request_item_id, "request item")):
         if val is not None and not db.query(model.id).filter(model.id == val, model.tenant_id == tid).first():
             raise HTTPException(status_code=400, detail=f"unknown {label}")
 

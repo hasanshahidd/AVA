@@ -39,6 +39,7 @@ import {
 } from "../_portal_ui";
 import { readWizard, wizardSearch } from "./_wizard_url";
 import { GENERAL, groupCategories, normalise, searchItems, type Group, type Item } from "./_catalogue";
+import { FormFields, answerText, answersPayload, missingQuestions, shownQuestions, type FormAnswers } from "../../_request_form";
 
 // Catalogue / template descriptions may be editor HTML (or older plain text): cards and search use the text.
 const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
@@ -46,7 +47,7 @@ const STEPS = ["Category", "Service", "Request", "Details", "Who & when", "Revie
 const [S_CAT, S_SVC, S_ITEM, S_DETAILS, S_WHEN, S_REVIEW] = [0, 1, 2, 3, 4, 5];
 const OTHER_KEY = "__other";
 const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} minutes` : h === 1 ? "1 hour" : h < 48 ? `${h} hours` : `${Math.round(h / 24)} days`);
-type Draft = { answers: Record<string, string>; notes: string; affected: string; urgency: string; asset: PickedAsset | null; locationId: string };
+type Draft = { answers: Record<string, string>; form: FormAnswers; notes: string; affected: string; urgency: string; asset: PickedAsset | null; locationId: string };
 
 export default function RequestSomething() {
   const hasLocations = useLocations().locations.length > 0;
@@ -79,6 +80,7 @@ export default function RequestSomething() {
   const [search, setSearch] = useState("");
   const [item, setItem] = useState<Item | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [form, setForm] = useState<FormAnswers>({}); // r18: the item's request form answers
   const [notes, setNotes] = useState("");
   const [affected, setAffected] = useState<Answer>(""); // required: the requester answers it
   const [urgency, setUrgency] = useState<Level>("medium");
@@ -95,9 +97,9 @@ export default function RequestSomething() {
 
   // one draft per item: answers, notes, who/when, asset and place (files can't be kept)
   const draft = useSessionDraft<Draft>(`portal-request:${item?.key || ""}`, !!item && !done,
-    { answers, notes, affected, urgency, asset, locationId }, ["answers", "notes"],
+    { answers, form, notes, affected, urgency, asset, locationId }, ["answers", "form", "notes"],
     (d) => {
-      setAnswers(d.answers || {}); setNotes(d.notes || ""); setAffected(asLevel(d.affected, ""));
+      setAnswers(d.answers || {}); setForm(d.form || {}); setNotes(d.notes || ""); setAffected(asLevel(d.affected, ""));
       setUrgency(asLevel(d.urgency, "medium")); setAsset(d.asset ?? null); setLocationId(d.locationId || "");
     });
 
@@ -119,7 +121,7 @@ export default function RequestSomething() {
   const pickItem = (i: Item, fresh = false) => {
     setErr(null);
     if (!fresh && i.key === item?.key) return; // Back and pick the same item: every answer stays
-    setItem(i); setAnswers({}); setNotes(""); setAffected(""); setUrgency(asLevel(i.urgency, "medium"));
+    setItem(i); setAnswers({}); setForm({}); setNotes(""); setAffected(""); setUrgency(asLevel(i.urgency, "medium"));
   };
   const openItem = (i: Item) => {
     setCategoryKey(i.categoryKey); setCategoryName(i.category);
@@ -133,6 +135,7 @@ export default function RequestSomething() {
     categoryKey: cKey || `n:${cName}`, category: cName, serviceKey: sKey || GENERAL, service: sName,
     approvalRequired: false, approver: null, team: null, slaHours: null, cost: null, departmentId: null,
     impact: "low", urgency: "medium", requestCategory: cName, requestSubcategory: "Other", defaultDescription: "", fields: [],
+    form: [],
   });
 
   const missing = (it: Item | null) => (it?.fields || []).filter((f) => f.required && f.type !== "checkbox" && !(answers[f.key] || "").trim());
@@ -141,7 +144,7 @@ export default function RequestSomething() {
     if (s === S_SVC && !serviceKey) return "Choose a service to carry on.";
     if (s === S_ITEM && !item) return "Choose what you'd like to request.";
     if (s === S_DETAILS && item) {
-      const m = missing(item);
+      const m = [...missing(item), ...missingQuestions(item.form, form)];
       if (m.length) return `Answer ${m.length === 1 ? `“${m[0].label}”` : `the ${m.length} questions marked *`} to carry on.`;
       if (item.key === OTHER_KEY && isEmptyHtml(notes)) return "Describe what you need in “Anything else we should know?”.";
     }
@@ -263,12 +266,19 @@ export default function RequestSomething() {
       request_subcategory: item.requestSubcategory || item.service || undefined,
       fields: answers,
     };
+    if (item.form.length) body.answers = answersPayload(item.form, form);
     if (item.departmentId != null) body.department_id = item.departmentId;
     if (item.requestItemId != null) body.request_item_id = item.requestItemId;
     if (asset) body.ci_id = asset.id;
     if (locationId) body.location_id = Number(locationId);
     const r = await hdCall("post", "/helpdesk/portal/requests", body);
-    if (!r.ok || !r.data?.name) { setBusy(false); setErr("We couldn't send that just now. Your answers are kept: please try again."); setErrAt(step); return; }
+    if (!r.ok || !r.data?.name) {
+      setBusy(false);
+      // r18: a form answer the server refused says which one (the request item's form is checked there too)
+      setErr(item.form.length && r.error?.startsWith("Required") ? `Some answers are missing: ${r.error.slice(10)}.`
+        : "We couldn't send that just now. Your answers are kept: please try again.");
+      setErrAt(step); return;
+    }
     const id = String(r.data.name);
     const failed = files.length ? await uploadTicketEvidence(id, files) : [];
     setBusy(false);
@@ -279,7 +289,7 @@ export default function RequestSomething() {
 
   const reset = () => {
     setDone(null); setStep(0); setCategoryKey(null); setCategoryName(""); setServiceKey(null); setServiceName("");
-    setSearch(""); setItem(null); setAnswers({}); setNotes(""); setAffected(""); setUrgency("medium"); setAsset(null);
+    setSearch(""); setItem(null); setAnswers({}); setForm({}); setNotes(""); setAffected(""); setUrgency("medium"); setAsset(null);
     setLocationId(""); setErr(null); setFiles([]);
   };
 
@@ -307,7 +317,7 @@ export default function RequestSomething() {
 
         <div className="rounded-xl border border-[#E2E5EC] bg-white p-4">
           <FormError msg={errAt === step ? err : null} />
-          {item && (step === S_WHEN || (step === S_DETAILS && (item.key === OTHER_KEY || item.fields.some((f) => f.required)))) && <RequiredLegend />}
+          {item && (step === S_WHEN || (step === S_DETAILS && (item.key === OTHER_KEY || item.fields.some((f) => f.required) || item.form.some((q) => q.required)))) && <RequiredLegend />}
           {loading ? <Loading what="the catalogue" /> : items.length === 0 ? (
             <EmptyCta icon={Inbox} title="Nothing to request yet" hint="No request items are published for you yet. If something is broken, report it and the team will help."
               action={<Link href="/helpdesk/portal/report"><Btn variant="primary">Report an issue</Btn></Link>} />
@@ -348,7 +358,7 @@ export default function RequestSomething() {
 
               {step === S_DETAILS && item && (
                 <div className="flex flex-col gap-5">
-                  {draft.restored && <DraftBanner onDiscard={() => { draft.clear(); setAnswers({}); setNotes(""); setAffected(""); setUrgency(asLevel(item.urgency, "medium")); setAsset(null); setLocationId(""); }} />}
+                  {draft.restored && <DraftBanner onDiscard={() => { draft.clear(); setAnswers({}); setForm({}); setNotes(""); setAffected(""); setUrgency(asLevel(item.urgency, "medium")); setAsset(null); setLocationId(""); }} />}
                   <ItemPage item={item} onSolved={(a) => { draft.clear(); setSolved(a); }} />
                   <FillSummary fill={fill} />
                   {item.fields.length > 0 && (
@@ -358,6 +368,9 @@ export default function RequestSomething() {
                           onChange={(v) => setAnswers((a) => ({ ...a, [f.key]: v }))} />
                       ))}
                     </div>
+                  )}
+                  {item.form.length > 0 && (
+                    <FormFields questions={item.form} answers={form} onChange={setForm} showErrors={errAt === S_DETAILS} ci="portal" />
                   )}
                   <Question label="Anything else we should know?" required={item.key === OTHER_KEY} tag={<FillTagChip fill={fill} field="notes" />}
                     error={errAt === S_DETAILS && item.key === OTHER_KEY && isEmptyHtml(notes) ? "Describe what you need." : null}
@@ -403,6 +416,8 @@ export default function RequestSomething() {
                     <ReviewRow label="Request" value={item.name} sub={[item.category, item.service].filter(Boolean).join(" › ")} onEdit={() => jump(S_ITEM)} />
                     {item.fields.map((f) => <ReviewRow key={f.key} label={f.label}
                       value={f.type === "checkbox" ? (answers[f.key] === "yes" ? "Yes" : "No") : answers[f.key] || "Not answered"} onEdit={() => jump(S_DETAILS)} />)}
+                    {shownQuestions(item.form, form).map((q) => <ReviewRow key={`q${q.id}`} label={q.label}
+                      value={answerText(form[String(q.id)]) || "Not answered"} onEdit={() => jump(S_DETAILS)} />)}
                     <ReviewRow label="Details" value={notesText || "None added"} onEdit={() => jump(S_DETAILS)} />
                     <ReviewRow label="For" value={choiceLabel(FOR_WHOM, affected)} onEdit={() => jump(S_WHEN)} />
                     <ReviewRow label="Needed" value={choiceLabel(HOW_SOON, urgency)} onEdit={() => jump(S_WHEN)} />

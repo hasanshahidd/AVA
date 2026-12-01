@@ -30,12 +30,17 @@ class HDCustomField(Base):
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
     label = Column(String(120), nullable=False)
-    field_type = Column(String(20), nullable=False)         # text | number | select | date | checkbox
-    options = Column(JSON, nullable=True)                   # list[str], select only
+    field_type = Column(String(20), nullable=False)         # text | number | select | date | checkbox (+ form types)
+    options = Column(JSON, nullable=True)                   # list[str], select / multiselect only
     required = Column(Boolean, default=False, nullable=False)
     process = Column(String(20), nullable=True)             # null = every process
     sort_order = Column(Integer, default=0, nullable=False)
     enabled = Column(Boolean, default=True, nullable=False)
+    # r18: set = a question on that catalogue item's request form (not a global ticket field).
+    # Plain column (no FK), healed in itsm_seed like the other ALTER-added columns.
+    request_item_id = Column(Integer, nullable=True, index=True)
+    help_text = Column(String(500), nullable=True)          # r18: shown behind (i)
+    show_if = Column(JSON, nullable=True)                   # r18: {"field_id": int, "equals": str}
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

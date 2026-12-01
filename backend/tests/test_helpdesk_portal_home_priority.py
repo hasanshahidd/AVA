@@ -147,8 +147,9 @@ def test_catalogue_names_the_approver_in_words(db):
     db.commit()
     for m in ("HDServiceCategory", "HDBusinessService"):
         getattr(portal, m).__table__.create(db.get_bind(), checkfirst=True)
-    from grc.models import Team
-    Team.__table__.create(db.get_bind(), checkfirst=True)
+    from grc.models import HDCustomField, Team
+    for t in (Team, HDCustomField):  # r18: the catalogue carries each item's request form
+        t.__table__.create(db.get_bind(), checkfirst=True)
     reqs = {r["id"]: r for r in portal.portal_catalogue(db=db, email=ME, _=True)["requests"]}
     assert reqs[1]["approver"] == "Line Manager, then Information Security"
     assert reqs[2]["approver"] is None
