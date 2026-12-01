@@ -343,7 +343,7 @@ def for_software(request: Request, software_key: str, host_asset_id: Optional[in
     out = _issue(db, request, current_user, e["key"], host_asset_id=host_asset_id,
                  child_asset_id=child_asset_id, reach=reachability)
     return {"available": True, "agent": agent_meta, "agent_id": out["agent_id"], "bound_asset_id": out["bound_asset_id"],
-            "expires_in": out["expires_in"], "install": out["install"], "reason": None}
+            "expires_in": out["expires_in"], "host_os": out.get("host_os"), "install": out["install"], "reason": None}
 
 
 @router.get("/status/{agent_id}")
