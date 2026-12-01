@@ -24,6 +24,7 @@ from ...models import (
     HDAgent,
     HDAnnouncement,  # r15
     HDAnnouncementDismissal,  # r15
+    HDVAConversation,  # r18
     HDApproval,
     HDApprovalVote,
     HDBusinessService,
@@ -171,6 +172,11 @@ _SETTINGS_ALTER_COLUMNS = [
     ("assignment_strategy", "VARCHAR(20) DEFAULT 'round_robin'"),  # wave-a
     ("csat_followup_threshold", "INTEGER DEFAULT 2"),  # night-a
     ("time_zone", "VARCHAR(64)"),  # r3-reports
+    ("va_enabled", "BOOLEAN DEFAULT true"),  # r18 virtual agent
+    ("va_retention_days", "INTEGER DEFAULT 90"),  # r18
+    ("widget_origins", "TEXT"),  # r18 website widget
+    ("teams_bot_enabled", "BOOLEAN DEFAULT false"),  # r18 Teams bot
+    ("teams_app_id", "VARCHAR(64)"),  # r18
 ]
 _ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)"),
@@ -239,6 +245,7 @@ _ITSM_MODELS = (
     HDTicketCI,  # Batch 4 linkage B — impacted-CI bridge
     HDTicketKBLink,  # Batch 4 linkage C — ticket<->KB article bridge
     HDAnnouncement, HDAnnouncementDismissal,  # r15: portal announcements
+    HDVAConversation,  # r18: virtual agent conversations
 )
 
 # §A2 (v2) — the departments the request library is organized by, each mapped to

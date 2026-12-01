@@ -23,6 +23,7 @@ import { HowThisWorks } from "../_how";
 import { useKbMatches } from "./_kb_first";
 import { BUCKET_LABEL, CategoryIcon, StatusChip, bucketOf } from "./_portal_ui";
 import { PortalAnnouncements } from "./_announcements"; // r15: portal announcements
+import { AssistantButton } from "./_assistant"; // r18: virtual agent chat
 import { itemHref, normalise, searchItems } from "./request/_catalogue";
 
 const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
@@ -68,7 +69,10 @@ function PortalHome() {
     <div className="flex w-full flex-col gap-3 text-[#0F172A]">
       <PortalAnnouncements />
       <section className="rounded-xl border border-[#E2E5EC] bg-gradient-to-br from-[#005B96] to-[#014A81] px-5 py-4 text-white">
-        <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-white/70"><LifeBuoy size={14} /> Self-service</div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-white/70"><LifeBuoy size={14} /> Self-service</div>
+          <AssistantButton />
+        </div>
         <h1 className="m-0 mt-1 text-[24px] font-semibold">{greeting()}{name ? `, ${name}` : ""}</h1>
         <p className="m-0 mt-0.5 text-[13.5px] text-white/80">Find an answer, report a problem or ask for something new.</p>
         <div className="relative mt-3">
