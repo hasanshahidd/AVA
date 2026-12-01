@@ -324,6 +324,21 @@ def get_run(run_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(
             "approvals": [_ser_appr(a) for a in apprs]}
 
 
+@router.get("/runs/{run_id}/explain")
+def explain_run(run_id: int, ai: bool = True, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                _: bool = Depends(can_view)):
+    """Why a run failed and what to do: worked out by code; AI (when configured) only rewords it."""
+    from . import ai as AI
+    tid = _tenant(user, db)
+    r = db.query(WfRun).filter(WfRun.id == run_id, WfRun.tenant_id == tid).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Run not found")
+    if r.status != "failed":
+        raise HTTPException(status_code=409, detail="Only a failed run can be explained")
+    steps = db.query(WfStep).filter(WfStep.run_id == r.id).order_by(WfStep.id).all()
+    return AI.explain(r, steps, use_ai=ai)
+
+
 @router.post("/runs/{run_id}/cancel")
 def cancel_run(run_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                _: bool = Depends(can_run)):

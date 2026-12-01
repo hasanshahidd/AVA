@@ -1096,5 +1096,21 @@ INTEGRATIONS = [
                end()],
         edges=[E("trigger", "h"), E("h", "end"), E("h", "f", "error"), E("f", "end")],
         setup=["Change the URL to your API", SECRET_NOTE]),
+
+    tpl("email_ai_triage", "AI triage of incoming email", "Help Desk",
+        "AI reads each new email to a Help Desk mailbox and sorts it: phishing alerts security, "
+        "the rest gets an AI summary as an internal note for the agent. AI only suggests; people decide.",
+        trigger_type="event", event="email.received", filter_rules=[("outcome", "eq", "created")],
+        nodes=[T("Email opened a ticket"),
+               act("ai", "Classify with AI", "ai.generate", task="classify", text="{{payload.subject}}",
+                   labels="phishing, malware, access request, other"),
+               switch("kind", "What kind?", "{{vars.ai.label}}", ["phishing", "malware"]),
+               bell("b", "AI flagged possible {{vars.ai.label}}: {{payload.subject}}", "{{vars.ai.result}}", "warning", link=HD),
+               act("s", "Summarise with AI", "ai.generate", task="summarize", text="{{payload.subject}}"),
+               note("n", "AI summary (check before acting): {{vars.s.result}}"),
+               end()],
+        edges=[E("trigger", "ai"), E("ai", "kind"), E("kind", "b", "phishing"), E("kind", "b", "malware"), E("b", "end"),
+               E("kind", "s", "default"), E("s", "n"), E("n", "end"), E("ai", "s", "error")],
+        setup=[PEOPLE]),
 ]
 TEMPLATES.extend(INTEGRATIONS)

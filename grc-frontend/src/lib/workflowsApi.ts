@@ -103,7 +103,13 @@ export interface Template {
 export interface WfConnection { id: number; name: string; provider: string; provider_label: string; category: 'collab' | 'ticketing' }
 export interface WfSettings { http_allowed_hosts: string[]; secrets: string[]; connections: WfConnection[]; can_manage: boolean }
 
+export interface RunExplanation {
+  headline: string; why: string; steps: string[]; error: string; can_retry: boolean; ai_used: boolean;
+  failed_step: { node_id: string; label: string | null; type: string; action: string | null } | null;
+}
+
 export const workflowsApi = {
+  explainRun: (runId: number) => apiClient.get<RunExplanation>(`/workflows/runs/${runId}/explain`).then((r) => r.data),
   settings: () => apiClient.get<WfSettings>('/workflows/settings').then((r) => r.data),
   setAllowedHosts: (hosts: string[]) => apiClient.put<WfSettings>('/workflows/settings/allowed-hosts', { hosts }).then((r) => r.data),
   setSecret: (name: string, value: string) =>

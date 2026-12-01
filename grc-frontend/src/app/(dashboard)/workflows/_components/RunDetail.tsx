@@ -3,7 +3,7 @@
 // One run: status, trigger data and the step-by-step trace (each node, the edge it took, its output or error).
 import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Clock, FlaskConical, Loader2, RotateCcw, SkipForward, Square, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, FlaskConical, Lightbulb, Loader2, RotateCcw, SkipForward, Square, X, XCircle } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { STATUS_TONE, workflowsApi, wfError, type RunDetail as RunDetailT } from '@/lib/workflowsApi';
 import { btnRow, fmtWhen } from '../../reports/shared';
@@ -130,6 +130,7 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
             {run.error && (
               <div className="mb-4 rounded-lg border border-[var(--color-danger)] bg-[var(--color-danger-soft)] p-3 text-sm text-[var(--color-danger)]">{run.error}</div>
             )}
+            {run.status === 'failed' && <WhyFailed runId={run.id} />}
             {run.status === 'failed' && run.steps.some((s) => s.status === 'failed') && (
               <div className="mb-4 flex flex-wrap items-center gap-2">
                 <button className={btnRow} onClick={() => resume(false)} disabled={busy !== null}
@@ -192,6 +193,41 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
           </>
         )}
       </aside>
+    </div>
+  );
+}
+
+
+/** "Why did this fail?" Cause and fix steps come from CAIVA's own rules; AI (if configured) only rewords them. */
+function WhyFailed({ runId }: { runId: number }) {
+  const [open, setOpen] = React.useState(false);
+  const { data, isLoading, error } = useQuery({ queryKey: ['wf-explain', runId], queryFn: () => workflowsApi.explainRun(runId),
+    enabled: open, staleTime: 5 * 60000 });
+  if (!open) {
+    return (
+      <button className={`${btnRow} mb-3`} onClick={() => setOpen(true)} title="Explain in plain words why this run failed and what to do">
+        <Lightbulb size={12} /> Explain this failure
+      </button>
+    );
+  }
+  return (
+    <div className="mb-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] p-3 text-sm" aria-live="polite">
+      {isLoading ? (
+        <span className="flex items-center gap-2 text-[var(--color-muted)]"><Loader2 size={14} className="animate-spin" /> Looking at the failure…</span>
+      ) : error || !data ? (
+        <span className="text-[var(--color-danger)]">Could not explain this run: {wfError(error)}</span>
+      ) : (
+        <>
+          <div className="flex items-center gap-2 font-semibold text-[var(--color-text)]">
+            <Lightbulb size={15} /> {data.headline}
+            {data.ai_used && <span className="ml-auto rounded bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-muted)]" title="Wording by AI; the cause and the steps come from CAIVA's own checks">AI-worded</span>}
+          </div>
+          {data.failed_step && <div className="mt-0.5 text-xs text-[var(--color-muted)]">Failed at: {data.failed_step.label ?? data.failed_step.node_id}</div>}
+          <p className="mt-2 text-[var(--color-text)]">{data.why}</p>
+          <div className="mt-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">What to do</div>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-[var(--color-text)]">{data.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
+        </>
+      )}
     </div>
   );
 }
