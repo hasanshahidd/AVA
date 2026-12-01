@@ -329,9 +329,7 @@ def match_findings(
 ) -> List[Dict[str, Any]]:
     """Rows of `basis` passing every given filter. Pure: the same predicates the tiles are counted with."""
     closed = set(resolved)
-    linked: Dict[int, Set[int]] = {}
-    for vid, aid in basis.links:
-        linked.setdefault(vid, set()).add(aid)
+    linked = _linked(basis)
     sev_f, src_f, asm_f, ast_f = split_csv(severity), split_csv(source), split_csv(assessment), split_csv(asset)
     dep_f, cve_f, pri_f = split_csv(department), split_csv(cve), split_csv(priority)
     asg_f, eb_f = split_csv(assignee), split_csv(epss_band)
@@ -418,7 +416,33 @@ def match_findings(
                 return False
         return True
 
-    return [v for v in basis.rows if keep(v)]
+    return [v for v in _candidates(basis, member_ids) if keep(v)]
+
+
+def _linked(basis: Basis) -> Dict[int, Set[int]]:
+    """row id -> managed asset ids, built once per basis (a shared basis answers many matches; read-only after)."""
+    out = basis.__dict__.get("_linked")
+    if out is None:
+        out = {}
+        for vid, aid in basis.links:
+            out.setdefault(vid, set()).add(aid)
+        basis.__dict__["_linked"] = out
+    return out
+
+
+def _candidates(basis: Basis, member_ids: Optional[Set[int]]) -> List[Dict[str, Any]]:
+    """The rows keep() can accept: with member_ids only the rows standing for one of them (same order as basis.rows),
+    so a one-finding number (a choke point, a counter naming its ids) does not walk the whole register."""
+    if member_ids is None:
+        return basis.rows
+    pos = basis.__dict__.get("_row_of_member")
+    if pos is None:   # vuln id -> index of the row standing for it (a row with no members entry stands for itself)
+        pos = {}
+        for i, v in enumerate(basis.rows):
+            for m in basis.members.get(v["id"], [v["id"]]):
+                pos.setdefault(m, set()).add(i)
+        basis.__dict__["_row_of_member"] = pos
+    return [basis.rows[i] for i in sorted({i for m in member_ids for i in pos.get(m, ())})]
 
 
 # Cross-filter semantics (faceted counts): a breakdown ignores the filter on ITS OWN dimension, so a
