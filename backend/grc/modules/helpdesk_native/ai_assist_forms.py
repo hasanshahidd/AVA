@@ -94,6 +94,7 @@ class Form:
     thread: bool = False             # "ticket" is the whole masked thread (replies, notes, resolution), newest kept
     consistent: Optional[Callable] = None  # (picked {field: suggestion}) -> picked: drops answers that contradict
     kb_first: bool = False           # ai_kb_first: a strong KB article / resolved-ticket match fills fields first
+    kb_reference: bool = False       # with kb_first: the match settles NO field; the AI gets it as a similar case only
 
 
 def _fixed(opts: list[Opt]) -> Callable:
@@ -450,6 +451,7 @@ FORMS: dict[str, Form] = {
               hint="only one about the same thing as the ticket's subject and category; leave out if none is"),
     )),
     "resolve": Form(EDIT, "An agent resolving a ticket.", thread=True, texts=("ticket", "notes"), kb_first=True,
+                    kb_reference=True,
                     consistent=resolve_consistent, fields=(
         Field("code", "Resolution code", source=resolution_codes,
               hint="how the ticket ended, from its replies and notes; leave out if they don't say or it is not "

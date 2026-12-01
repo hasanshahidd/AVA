@@ -151,7 +151,7 @@ def _offered(db: Session, tid, spec: forms.Form, ctx: dict, wanted=None) -> list
     return out
 
 
-def _prompt(spec: forms.Form, offered: list, text: dict, values: dict, redact) -> str:
+def _prompt(spec: forms.Form, offered: list, text: dict, values: dict, redact, reference: str = "") -> str:
     def shown(s: str, n: int = 90) -> str:
         s = " ".join(redact.text(str(s)).split())
         return s if len(s) <= n else s[: n - 1] + "…"
@@ -168,6 +168,9 @@ def _prompt(spec: forms.Form, offered: list, text: dict, values: dict, redact) -
         for i, o in enumerate(opts or [], 1):  # an option may carry a third part: what it is for (AI only)
             lines.append(f"    {i}: {shown(o[1])}" + (f" (handles: {shown(o[2], 240)})" if len(o) > 2 and o[2] else ""))
     lines += ["", "<typed>", *[f"{k}: {shown(v, MAX_TICKET if k == 'ticket' else MAX_TEXT)}" for k, v in text.items()], "</typed>"]
+    if reference:  # kb_reference: a similar resolved case, context only
+        lines += ["", "<similar_case> A resolved case about something similar. Use a step only if it fits THIS "
+                  "ticket; never copy its outcome, code or wording.", shown(reference, MAX_TEXT), "</similar_case>"]
     return "\n".join(lines)
 
 
@@ -319,7 +322,13 @@ def run(db: Session, tid, spec: forms.Form, text: dict, values: dict, connection
         offered = _offered(db, tid, spec, ctx, wanted)
         if not offered:  # e.g. no saved replies to pick from: say so instead of an empty panel
             return {**out, "note": NOTHING_TO_PICK}
-        if spec.kb_first:
+        reference = ""
+        if spec.kb_first and spec.kb_reference:
+            match = ai_kb_first.find(db, tid, ctx["text"], exclude_ticket=ticket_id)
+            if match:
+                out["kb_match"] = ai_kb_first.ref(match)
+                reference = ai_kb_first.solution_text(match)
+        elif spec.kb_first:
             match = ai_kb_first.find(db, tid, ctx["text"], exclude_ticket=ticket_id)
             from_kb = ai_kb_first.fill(db, tid, offered, values, match, ctx) if match else []
             if from_kb:
@@ -333,7 +342,7 @@ def run(db: Session, tid, spec: forms.Form, text: dict, values: dict, connection
                     return out  # the knowledge base settled every field: no AI call
         redact = Redactor(extra=connection.masks)
         try:
-            raw = _ask(connection, _prompt(spec, offered, text, values, redact), spec.plain)
+            raw = _ask(connection, _prompt(spec, offered, text, values, redact, reference), spec.plain)
         except RuntimeError as exc:
             logger.info("helpdesk.ai_assist ask failed: %s", exc)
             return {**out, "error": "The AI didn't answer in time. Keep typing to try again."}

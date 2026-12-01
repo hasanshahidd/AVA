@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ...models import HDArticle, HDTicket
@@ -19,6 +20,7 @@ from . import ai_relevance
 from .html_sanitize import html_to_text
 
 SOURCE = "knowledge base"
+NO_FIX_CODES = ("Duplicate", "Cancelled by requester")  # = kb_capture.DEFAULT_SKIP: endings that record no fix
 MAX_CANDIDATES = 400        # newest published articles / resolved tickets compared
 SOLUTION_FIELDS = ("workaround", "solution", "resolution", "steps", "notes")  # notes: the Resolve dialog  # text fields a KB solution may fill
 _CATEGORY_COLUMN = {"incident": "incident_category_id", "problem": "problem_category_id",
@@ -55,6 +57,8 @@ def find(db: Session, tid, text: str, exclude_ticket: Optional[int] = None) -> O
     q = (db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.status_category == "Resolved",
                                    HDTicket.resolution_details.isnot(None)))
     q = q.filter(HDTicket.cancelled_on.is_(None))  # cancelled is not resolved
+    # "Cancelled by requester" / "Duplicate" endings carry no fix (prod verify5: one was copied as a resolution)
+    q = q.filter(or_(HDTicket.resolution_code.is_(None), HDTicket.resolution_code.notin_(NO_FIX_CODES)))
     if exclude_ticket:
         q = q.filter(HDTicket.id != exclude_ticket)
     for t in q.order_by(HDTicket.resolution_date.desc()).limit(MAX_CANDIDATES).all():
@@ -91,6 +95,19 @@ def _article_candidates(a: HDArticle) -> dict:
     return {k: body for k in SOLUTION_FIELDS}
 
 
+def ref(match: dict) -> dict:
+    """What the UI shows for a match ("Knowledge match")."""
+    return {"kind": match["kind"], "title": match["title"], "url": match["url"], "name": match["name"]}
+
+
+def solution_text(match: dict) -> str:
+    """The match's fix as plain text: the article body, or the resolved ticket's workaround / resolution."""
+    obj = match["obj"]
+    if match["kind"] == "article":
+        return html_to_text(obj.content or "")
+    return html_to_text(obj.workaround or obj.resolution_details or "")
+
+
 def fill(db: Session, tid, offered: list, values: dict, match: dict, ctx: dict) -> list[dict]:
     """Suggestions (the ai_assist shape plus ``source`` and ``kb``) for the offered fields the match settles."""
     from . import ai_assist_forms as forms
@@ -102,7 +119,7 @@ def fill(db: Session, tid, offered: list, values: dict, match: dict, ctx: dict) 
             cand.update(category="", subcategory="")
     else:
         cand = _article_candidates(obj)
-    ref = {"kind": match["kind"], "title": match["title"], "url": match["url"], "name": match["name"]}
+    shown = ref(match)
     conf = match["conf"]  # from the match itself, never a fixed "High 95%"
     reason = f'From {"the knowledge-base article" if match["kind"] == "article" else "resolved ticket #" + match["name"]}: ' \
              f'{(match["title"] or "")[:80]}'
@@ -122,5 +139,5 @@ def fill(db: Session, tid, offered: list, values: dict, match: dict, ctx: dict) 
         else:
             continue
         out.append({"field": f.key, "field_label": f.label, "value": value, "label": label,
-                    "confidence": conf, "reason": reason, "source": SOURCE, "kb": ref})
+                    "confidence": conf, "reason": reason, "source": SOURCE, "kb": shown})
     return out

@@ -176,19 +176,29 @@ def test_an_unnamed_judgement_call_is_shown_below_high(db, ai):
     assert conf["impact"] <= 0.75 and conf["category"] <= 0.75
 
 
-def test_resolve_dialog_takes_code_and_notes_from_a_resolved_twin_and_says_what_it_read(db, ai):
-    """owner #31: KB first in the Resolve dialog; the "Used:" line names what the AI read."""
+def test_resolve_dialog_uses_a_resolved_twin_as_reference_only_and_says_what_it_read(db, ai):
+    """owner #31 + prod verify5: in the Resolve dialog the knowledge match is shown and given to the AI as a similar
+    case, but it settles no field: the notes and code come from THIS ticket's thread (the AI), never copied."""
     src = _resolved(db, "Printer paper jam 3rd floor", resolution_code="Solved (permanently)")
     db.add(HDTicket(tenant_id=1, subject="x"))  # keeps ids apart
     db.commit()
-    thread = "Subject: Printer paper jam on 3rd floor\nDescription: jams every page\nRequester: still jamming"
+    thread = "Subject: Printer paper jam on 3rd floor" + "\n" + "Description: jams every page" + "\n" + "Requester: still jamming"
     out = ai_assist.run(db, 1, forms.FORMS["resolve"], {"ticket": thread}, {"code": "", "notes": ""},
                         wanted={"code", "notes"}, ticket_id=999)
-    by = {s["field"]: s for s in out["suggestions"]}
-    assert by["notes"]["source"] == "knowledge base" and "rollers" in by["notes"]["value"]
+    assert not [s for s in out["suggestions"] if s.get("source") == "knowledge base"]
     assert out["kb_match"]["name"] == str(src.id)
+    prompt = ai.calls[-1]["messages"][1]["content"]
+    assert "<similar_case>" in prompt and "rollers" in prompt and "still jamming" in prompt
     assert ai_assist.used_line(thread, out) == f"Used: subject, description, 1 reply, KB: {src.subject}"
     assert ai_assist.used_line(thread, {"suggestions": []}) == "Used: subject, description, 1 reply, KB: no match"
+
+
+def test_a_cancelled_or_duplicate_ending_is_never_a_knowledge_match(db, ai):
+    """prod verify5: a "[verify4] … cancelled" ticket resolved as "Cancelled by requester" was offered as the fix."""
+    _resolved(db, "Printer paper jam 3rd floor", resolution_code="Cancelled by requester")
+    _resolved(db, "Printer paper jam 3rd floor", resolution_code="Duplicate")
+    out = ai_assist.run(db, 1, forms.FORMS["ticket"], dict(TYPED), {}, wanted=None)
+    assert "kb_match" not in out
 
 
 def test_one_shared_word_is_not_a_knowledge_base_match_r13_82(db, ai):
