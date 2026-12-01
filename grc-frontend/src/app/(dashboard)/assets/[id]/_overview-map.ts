@@ -883,6 +883,9 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       agent: !!swa,
       // a database agent's login: where it comes from (prompt on the server / a saved login it fetches)
       agentKey: swa?.key ?? null, agentLogin: pp?.agent_login?.mode ?? null, agentLoginLabel: pp?.agent_login?.label ?? null,
+      // the agent's own test of a saved login (CAIVA cannot reach the database), and the port it reported
+      agentLoginTest: (pp?.agent_login?.test ?? null) as { at: string; ok: boolean; error?: string | null } | null,
+      agentPort: (Array.isArray(swa?.ports) ? swa.ports[0] : null) as number | null,
       hostIp: asset?.ip_address ?? null,
     };
   }

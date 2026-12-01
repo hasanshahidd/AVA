@@ -84,6 +84,13 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
           </div>
         )}
 
+        {card.agent && card.agentLogin === 'saved' && (
+          <p className={'m-0 mt-2 text-[12px] ' + (card.agentLoginTest && !card.agentLoginTest.ok ? 'text-rose-800' : 'text-slate-600')} data-agent-login-status={card.agentLoginTest ? (card.agentLoginTest.ok ? 'ok' : 'failed') : 'untested'}>
+            Its login: saved in CAIVA{card.agentLoginLabel ? ` (${card.agentLoginLabel})` : ''} · {card.agentLoginTest
+              ? <>tested by the agent at {new Date(card.agentLoginTest.at.endsWith('Z') ? card.agentLoginTest.at : card.agentLoginTest.at + 'Z').toLocaleString()} · {card.agentLoginTest.ok ? 'OK' : `failed: ${card.agentLoginTest.error || 'the agent could not sign in'}`}</>
+              : 'not tested by the agent yet (it tests it before its next report)'}
+          </p>
+        )}
         <div className="mt-3 flex flex-wrap gap-2 border-t border-[#f0f3f5] pt-2.5" data-software-actions>
           {card.awaiting && card.hostId && (
             <button type="button" className={BTN} onClick={() => setFinish(true)} data-software-action="finish">Finish adding its login</button>
@@ -128,9 +135,9 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
         <RightSlidePanel isOpen onClose={() => { setLoginOpen(false); qc.invalidateQueries({ queryKey: ['asset-detail', assetId] }); }}
           title={card.softwareName} subtitle={`Asset #${assetId} · the agent's login`} width="w-full max-w-2xl">
           <div className="space-y-2" data-agent-login-panel={assetId}>
-            <p className="m-0 text-[12.5px] text-slate-600">Entering it on the server issues a new install command that asks for the login there (re-run it on the server). A saved login is fetched by the running agent before its next report.</p>
+            <p className="m-0 text-[12.5px] text-slate-600">A saved login is fetched and tested by the running agent before its next report. Entering it on the server needs a new install command (New command), re-run there.</p>
             <SoftwareAgentInstall softwareKey={card.agentKey} softwareName={card.softwareName} hostAssetId={card.hostId} childAssetId={assetId}
-              hostIp={card.hostIp} initialLogin={card.agentLogin} />
+              hostIp={card.hostIp} initialLogin={card.agentLogin} dbPort={card.agentPort} changeLogin />
           </div>
         </RightSlidePanel>
       )}

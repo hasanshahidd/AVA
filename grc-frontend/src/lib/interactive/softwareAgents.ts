@@ -33,7 +33,8 @@ export const softwareAgentsApi = {
   forSoftware: async (p: { software_key: string; name?: string; host_asset_id?: number | null; child_asset_id?: number | null; reachability?: 'public' | 'private'; issue?: boolean; login?: AgentLoginMode | null }) =>
     (await apiClient.get('/agents/software-agents/for-software', { params: Object.fromEntries(Object.entries(p).filter(([, v]) => v != null && v !== '')) })).data as ForSoftware,
   /** how the software asset's agent signs in to its database (A: typed on the server, B: a saved login it fetches) */
-  setLogin: async (assetId: number, body: { mode: AgentLoginMode; credential_id?: number; connection_id?: number }) =>
+  setLogin: async (assetId: number, body: { mode: AgentLoginMode; credential_id?: number; connection_id?: number;
+    user?: string; password?: string; host?: string; port?: number; database?: string }) =>
     (await apiClient.put(`/agents/software-agents/login/${assetId}`, body)).data as { ok: boolean; mode: AgentLoginMode; label?: string | null },
   status: async (agentId: number) => (await apiClient.get(`/agents/software-agents/status/${agentId}`)).data as SwAgentStatus,
 };
