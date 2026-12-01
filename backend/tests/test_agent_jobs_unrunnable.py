@@ -88,3 +88,12 @@ def test_windows_check_without_admin_rights_is_indeterminate_not_failed():
     assert r.status == "error" and "administrator" in r.summary
     assert evaluate_windows_result(cd, "", 1, "Get-Content : Cannot find path 'web.config' because it does not exist.").status == "failed"
     assert evaluate_windows_result(cd, "Enabled : True", 0, "").status == "passed"
+
+
+def test_deep_probe_lists_every_service_role_services_first():
+    """The services list was cut at the first 300 (alphabetical), so a host with more services lost W3SVC and IIS never showed."""
+    from grc.modules.compliance_plugins.services.agentless_inventory import _WIN_DEEP_PS, _win_deep_batches
+    block = _WIN_DEEP_PS[_WIN_DEEP_PS.index("$out.services"):_WIN_DEEP_PS.index("$out.defender")]
+    assert "-First 300" not in block and "-First 2000" in block
+    assert block.index("$role") < block.index("Sort-Object") and all(s in block for s in ("W3SVC", "MSSQL", "postgresql", "NTDS"))
+    assert max(len(b) for b in _win_deep_batches()) <= 2400   # still fits WinRM's command line on the agentless path
