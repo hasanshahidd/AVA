@@ -81,6 +81,8 @@ export const SETTINGS_HUB: SettingsPage[] = [
   ] },
   { key: "portal", label: "Portal", tabs: [
     t("announcements", "Announcements", "Banners on the requester portal home: outages, warnings and news, for everyone or one department."),
+    t("virtual-agent", "Virtual agent", "The Get help chat that answers from help articles, shows requests and raises them; also as a Teams bot."),
+    t("widget", "Website widget", "Put the Get help chat on an intranet page, and which websites may show it."),
   ] },
 ];
 

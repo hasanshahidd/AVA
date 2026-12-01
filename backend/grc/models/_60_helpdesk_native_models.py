@@ -989,6 +989,12 @@ class HDSettings(Base):
     assignment_strategy = Column(String(20), default="round_robin")  # round_robin | load_balanced | skills
     csat_followup_threshold = Column(Integer, default=2)   # night-a: <= this many stars (of 5) opens a follow-up; 0 = off
     time_zone = Column(String(64), nullable=True)          # round-3 reports: IANA zone scheduled reports run in; NULL = Asia/Karachi
+    # r18 virtual agent (Settings → Portal): chat on/off, conversation retention, widget origins, Teams bot
+    va_enabled = Column(Boolean, default=True)
+    va_retention_days = Column(Integer, default=90)
+    widget_origins = Column(Text, nullable=True)           # one https origin per line; empty = the widget is off
+    teams_bot_enabled = Column(Boolean, default=False)
+    teams_app_id = Column(String(64), nullable=True)       # the bot's Microsoft App ID (the JWT audience)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

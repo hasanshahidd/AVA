@@ -29,11 +29,14 @@ import TeamsPage from "../teams/_page";
 import { GOVERNANCE_PAGES } from "../admin/governance/_tabs";
 import { EmailAccountsSection } from "./_email_accounts";
 import { AnnouncementsSection } from "./_announcements";
+import { VirtualAgentSection, WidgetSection } from "./_virtual_agent";
 
 export const SETTINGS_TABS_UI: Record<string, () => JSX.Element> = {
   ...GOVERNANCE_PAGES, // priority matrix, CAB, change types, risk matrix, transitions, categories, KPIs, departments, roles, support groups
   email: () => <EmailAccountsSection />,
   announcements: () => <AnnouncementsSection />,
+  "virtual-agent": () => <VirtualAgentSection />, // r18
+  widget: () => <WidgetSection />, // r18
   general: () => <GeneralSection />,
   "email-rules": () => <EmailTabs />,
   notifications: () => <ChannelPostsSection />,

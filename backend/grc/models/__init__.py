@@ -61,4 +61,5 @@ from ._87_helpdesk_fulfilment_models import *  # noqa: F401,F403 - HD service re
 from ._88_helpdesk_link_models import *  # noqa: F401,F403 - HD who-linked stamps (r14 G2)
 from ._88_helpdesk_insight_models import *  # noqa: F401,F403 - HD script reports + AI change risk (r5-insight)
 from ._89_helpdesk_announcement_models import *  # noqa: F401,F403 - HD portal announcements (r15)
+from ._90_helpdesk_virtual_agent_models import *  # noqa: F401,F403 - HD virtual agent conversations (r18)
 from ..ai_gateway.models import AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log
