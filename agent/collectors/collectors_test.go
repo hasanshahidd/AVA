@@ -272,3 +272,37 @@ func TestCleanExtensions(t *testing.T) {
 		}
 	}
 }
+
+// A blank service query (Apache run from a zip, not a service) must not panic, and quoted paths keep their spaces.
+func TestExePathAndListenPortsNeverPanic(t *testing.T) {
+	cases := map[string]string{
+		"": "", "  \r\n": "",
+		`"C:\Program Files\Apache24\bin\httpd.exe" -k runservice`: `C:\Program Files\Apache24\bin\httpd.exe`,
+		`C:\Apache24\bin\httpd.exe -k runservice`:                 `C:\Apache24\bin\httpd.exe`,
+	}
+	for in, want := range cases {
+		if got := exePath(in); got != want {
+			t.Fatalf("exePath(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := listenPorts([]string{"", "   ", "127.0.0.1:8089", "443 https"}); !reflect.DeepEqual(got, []int{443, 8089}) {
+		t.Fatalf("listenPorts = %v", got)
+	}
+}
+
+// nginx for Windows has no load_module lines: its modules are the ones compiled in.
+func TestNginxModules(t *testing.T) {
+	conf := "--with-cc=cl --with-debug --with-http_v2_module --with-http_realip_module --with-mail --with-stream --with-openssl=objs/lib/openssl"
+	got := NginxModules(conf, []Directive{{Name: "load_module", Args: "modules/ngx_stream_geoip_module.so;"}, {Name: "listen", Args: "80"}})
+	want := []string{"http_v2_module (built in)", "http_realip_module (built in)", "mail (built in)", "stream (built in)",
+		"modules/ngx_stream_geoip_module.so (loaded)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestIISHeadersDropsEmptyPlaceholder(t *testing.T) {
+	if got := IISHeaders([]string{": ", "X-Frame-Options: DENY", ""}); !reflect.DeepEqual(got, []string{"X-Frame-Options: DENY"}) {
+		t.Fatalf("%v", got)
+	}
+}
