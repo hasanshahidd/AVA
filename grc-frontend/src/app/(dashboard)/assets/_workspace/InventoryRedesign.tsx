@@ -491,7 +491,13 @@ export default function InventoryRedesign(p: Props) {
                               <div style={{ minWidth: 0 }}>
                                 <span style={{ fontWeight: 600, color: '#0F1F2B' }}>{a.name}</span>
                                 <span style={{ display: 'flex', flexWrap: 'nowrap', gap: 4, marginTop: 3 }}>
-                                  {agentManaged(a)
+                                  {(a as any).software_way
+                                    // tracked software: how it is read itself, not the host's way
+                                    ? ((a as any).software_way === 'agent'
+                                      ? <span title="Its own CAIVA software agent reports it" style={chip('#CFF2E7', '#0B6B4F')} data-software-way="agent">Agent</span>
+                                      : <span title={(a as any).software_way === 'agentless' ? 'Read without an agent, with its own saved login' : 'Read without an agent and without a login (version and NVD lookup, the host's scans)'}
+                                          style={chip('#EEF1F3', '#6B7787')} data-software-way={(a as any).software_way}>{(a as any).software_way === 'agentless' ? 'Agentless' : 'Agentless · no login'}</span>)
+                                    : agentManaged(a)
                                     ? <span title="Managed by an installed Ava agent (local collector)" style={chip('#CFF2E7', '#0B6B4F')}>Agent</span>
                                     : (a.scan_depth ?? 'credentialed') === 'surface'
                                       ? <span title="Found by network discovery — no credentials" style={chip('#EEF1F3', '#6B7787')}>Agentless</span>
