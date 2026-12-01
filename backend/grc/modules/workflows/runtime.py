@@ -16,6 +16,7 @@ import logging
 import os
 import threading
 import time
+from typing import Dict
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, update
@@ -175,9 +176,21 @@ def periodic_checks(db: Session, tenant_id: int) -> int:
     return n
 
 
+REMATCH_SECONDS = 300
+_last_rematch: Dict[int, float] = {}
+
+
 def tick_tenant(db: Session, tenant_id: int, periodic: bool) -> None:
     if periodic:
         periodic_checks(db, tenant_id)
+        if time.monotonic() - _last_rematch.get(tenant_id, 0.0) >= REMATCH_SECONDS:
+            _last_rematch[tenant_id] = time.monotonic()
+            try:
+                from .advisory_watch import rematch
+                rematch(db, tenant_id)
+            except Exception:  # noqa: BLE001 — advisories must never stop the workflow runtime
+                db.rollback()
+                logger.warning("workflows: advisory re-match failed for tenant %s", tenant_id, exc_info=True)
     process_schedules(db)
     process_events(db)
     process_queued(db)

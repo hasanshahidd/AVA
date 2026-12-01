@@ -55,8 +55,12 @@ TRIGGERS: List[Dict] = [
     {"event": "pentest.run_failed", "module": "AI Pentest", "label": "Pentest run failed", "fields": _P},
     # Advisories
     {"event": "advisory.created", "module": "Advisories", "label": "Advisory ingested", "fields": _D},
-    {"event": "advisory.assets_affected", "module": "Advisories", "label": "Advisory affects your assets",
-     "fields": _D + ["cve_ids", "affected_assets", "matches"]},
+    {"event": "advisory.assets_affected", "module": "Advisories",
+     "label": "Advisory affects your assets (first time, or more endpoints)",
+     "fields": _D + ["cve_ids", "asset_ids", "affected_assets", "matches", "new_asset_ids", "new_affected_assets",
+                     "new_matches", "first_alert"]},
+    {"event": "advisory.assets_cleared", "module": "Advisories", "label": "Advisory no longer affects any asset",
+     "fields": _D + ["previous_count"]},
     # Help Desk
     {"event": "ticket.created", "module": "Help Desk", "label": "Ticket created", "fields": _T},
     {"event": "ticket.status_changed", "module": "Help Desk", "label": "Ticket status changed", "fields": _T + ["old_status_category"]},

@@ -838,14 +838,34 @@ X = [
         nodes=[T("Advisory ingested"), act("rm", "Re-match all", "advisory.recheck_all")],
         edges=[E("trigger", "rm")]),
 
+    tpl("adv_ticket_per_endpoint", "Advisory hits your assets: one ticket per endpoint", "Advisories",
+        "For each endpoint an advisory newly affects (first match or found later), open a ticket naming the "
+        "endpoint and the CVEs. Endpoints already ticketed for this advisory are not ticketed again.",
+        trigger_type="event", event="advisory.assets_affected",
+        nodes=[T("Advisory affects assets"), each("fe", "Each new endpoint", "{{payload.new_asset_ids}}"),
+               act("a", "Endpoint details", "asset.lookup", asset_id="{{item}}"),
+               ticket("t", "{{payload.cve_ids}} on {{vars.a.name}}",
+                      "{{payload.title}}\nEndpoint: {{vars.a.name}} ({{vars.a.ip_address}}), criticality "
+                      "{{vars.a.criticality}}.\n{{payload.url}}", "High", "High"),
+               end()],
+        edges=[E("trigger", "fe"), E("fe", "a", "each"), E("a", "t"), E("t", "end"), E("fe", "end", "done")]),
+
+    tpl("adv_cleared_notify", "Advisory no longer affects any asset", "Advisories",
+        "When every endpoint an advisory affected is fixed (or closed), tell the team it is cleared.",
+        trigger_type="event", event="advisory.assets_cleared",
+        nodes=[T("Advisory cleared"),
+               bell("b", "Cleared: {{payload.title}}", "No endpoint is affected any more "
+                    "(was {{payload.previous_count}}).", "success", link="/advisories")],
+        edges=[E("trigger", "b")], setup=[PEOPLE]),
+
     tpl("adv_emergency_change", "Advisory hits your assets: emergency change?", "Advisories",
         "When an advisory affects your assets, ask an approver whether to raise an emergency change.",
         trigger_type="event", event="advisory.assets_affected",
         nodes=[T("Advisory affects assets"),
                approval("ap", "Emergency change?", "Emergency change for {{payload.cve_ids}}?",
-                        "{{payload.matches}}", 24),
+                        "{{payload.new_matches}}", 24),
                act("ch", "Create emergency change", "helpdesk.create_change", subject="Patch {{payload.cve_ids}}",
-                   description="{{payload.title}}: {{payload.matches}}", change_type="emergency", change_risk="high",
+                   description="{{payload.title}}: {{payload.new_matches}}", change_type="emergency", change_risk="high",
                    submit_for_approval=True),
                end()],
         edges=[E("trigger", "ap"), E("ap", "ch", "approved"), E("ap", "end", "rejected"), E("ch", "end")],
