@@ -664,6 +664,11 @@ export default function AssetDetailPage() {
   // ── Tab count badges ────────────────────────────────────────────────
   // Alerts and Software are the only two counts not already on the page, so
   // they get their own small queries. Everything else reuses data we hold.
+  // the register's CHANGES column (last 30 days): the same query and cache key, so it is not fetched twice
+  const changeSummaryQ = useQuery({
+    queryKey: ['asset-change-summary', 30],
+    queryFn: async () => { try { return (await entityExtrasApi.assetChangeSummary(30)).data.items; } catch { return {} as Record<string, { count: number; last_at: string | null }>; } },
+  });
   const { data: alertsForCount } = useQuery({
     queryKey: ['asset-alerts', assetId],
     queryFn: async () => (await entityExtrasApi.assetAlerts(assetId)).data,
@@ -779,6 +784,7 @@ export default function AssetDetailPage() {
   const posture = asset?.security_posture || null;
 
   const tabCounts: Partial<Record<TabType, number>> = {
+    history: changeSummaryQ.data?.[String(assetId)]?.count ?? 0,
     risks: (asset?.linked_risks?.length ?? 0)
       + (asset?.linked_internal_controls?.length ?? 0)
       + (asset?.linked_framework_controls?.length ?? 0),
@@ -809,7 +815,7 @@ export default function AssetDetailPage() {
     ...(!outsideOnly ? [{ id: 'lifecycle' as TabType, label: 'Lifecycle', icon: GitBranch }] : []),
     { id: 'evidence', label: 'Attachments', icon: FileCheck },
     { id: 'notes', label: 'Notes', icon: MessageSquare },
-    { id: 'history', label: 'History', icon: Clock },
+    { id: 'history', label: 'Change history', icon: Clock },
     // ── Beyond the reference: our GRC-specific views ──
     // CIS Module Updated drop — Compliance / room scan (HostApplicationsPanel + ComplianceTab).
     ...(!outsideOnly ? [{ id: 'compliance' as TabType, label: 'Compliance', icon: Cpu }] : []),

@@ -513,7 +513,9 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
                 continue
             _seen.add(k)
             _sw.append(s)
-        asset.detected_software_json = _sw
+        # a new inventory replaces the list: keep the tracked-software links and keys we stored on its entries
+        from grc.modules.compliance_plugins.services.software_normaliser import preserve_promotions
+        asset.detected_software_json = preserve_promotions(asset.detected_software_json, _sw)
     asset.last_seen_at = now
     asset.last_seen_source = "agent"
     # Recompute the security posture from the fresh deep data + software, so the
@@ -1314,7 +1316,7 @@ Invoke-WebRequest "$AvaUrl/api/agents/installer/windows/bin" -OutFile "$dir\\ava
 # the dependable source; Machine env is kept only for an interactive/debug run.
 # Optional corporate proxy: set $env:HTTPS_PROXY before running this installer.
 $cfg = @{{ URL = $AvaUrl; Tenant = $AvaTenant; Enroll = $AvaEnroll; Proxy = $env:HTTPS_PROXY }} | ConvertTo-Json -Compress
-Set-Content -Path "$dir\\config.json" -Value $cfg -Encoding UTF8
+[IO.File]::WriteAllText("$dir\\config.json", $cfg, (New-Object Text.UTF8Encoding $false))   # no BOM: the agent JSON reader rejects one
 [Environment]::SetEnvironmentVariable('AVA_URL', $AvaUrl, 'Machine')
 [Environment]::SetEnvironmentVariable('AVA_ENROLL', $AvaEnroll, 'Machine')
 [Environment]::SetEnvironmentVariable('AVA_TENANT', $AvaTenant, 'Machine')

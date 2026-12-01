@@ -295,11 +295,14 @@ export function RichEditor({
         </div>
       </div>
 
-      <div className="flex items-center gap-3 border-t border-[#d5dae2] bg-[#f3f4f7] px-3 py-0.5 text-[11px] text-slate-500">
-        <span>{counts.words} {counts.words === 1 ? "word" : "words"}</span>
-        <span>{maxChars ? `${counts.chars} / ${maxChars} characters` : `${counts.chars} characters`}</span>
-        <span className="ml-auto">{view.zoom}%</span>
-      </div>
+      {/* r16: no "0 words 0 characters 100%" on an empty editor: the counts appear with the first character */}
+      {(counts.chars > 0 || view.zoom !== 100) && (
+        <div className="flex items-center gap-3 border-t border-[#d5dae2] bg-[#f3f4f7] px-3 py-0.5 text-[11px] text-slate-500">
+          {counts.chars > 0 && <span>{counts.words} {counts.words === 1 ? "word" : "words"}</span>}
+          {counts.chars > 0 && <span>{maxChars ? `${counts.chars} / ${maxChars} characters` : `${counts.chars} characters`}</span>}
+          <span className="ml-auto">{view.zoom}%</span>
+        </div>
+      )}
     </div>
   );
 }

@@ -89,7 +89,8 @@ func loadConfig() {
 	}
 	// Proxy (optional): a corporate outbound proxy, e.g. "http://proxy.bank.local:8080".
 	var c struct{ URL, Tenant, Enroll, Proxy string }
-	if json.Unmarshal(b, &c) != nil {
+	if err := json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &c); err != nil {   // a PowerShell 5.1 UTF-8 BOM
+		fmt.Fprintf(os.Stderr, "config.json is not valid JSON, so its URL/tenant/enrollment token are NOT used: %v\n", err)
 		return
 	}
 	setenvIfEmpty("AVA_URL", c.URL)
@@ -1219,7 +1220,7 @@ type swReq struct {
 func swLocalConfig(key string) collectors.Config {
 	var c collectors.Config
 	if b, err := os.ReadFile(filepath.Join(filepath.Dir(statePath())+"-"+key, "local.json")); err == nil {
-		_ = json.Unmarshal(b, &c)
+		_ = json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &c)   // Notepad / PowerShell 5.1 write a BOM
 	}
 	return c
 }

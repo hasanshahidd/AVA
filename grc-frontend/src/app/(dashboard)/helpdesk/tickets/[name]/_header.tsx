@@ -3,14 +3,14 @@
 /** The ticket page's header band (r14, owner on prod #82): #, process, subject and the status / priority / SLA chips
  *  on the left; on the right ONLY the inline Assignee picker, ONE primary button for the next step (the same one the
  *  progress line shows), the "AI" menu and the "More" menu (every other action). Private file: not a route. */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowUpCircle, Ban, Bug, Search, CheckCircle2, ChevronDown, Clock, FileText, GitPullRequest, RotateCcw, ShieldAlert, Siren, Sparkles, UserPlus, XCircle } from "lucide-react";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 import { BackLink, processList } from "../../_back";
 import { AI_OFF, useAiStatus } from "../../_ai_assist";
-import { Avatar, Chip, PRIORITY_CHIP, changeSlaWaiting, dueWords, slaPaused, slaState } from "../../_ui";
+import { Avatar, Chip, PRIORITY_CHIP, changeSlaWaiting, dueWords, slaPaused, slaState, useEscapeClose } from "../../_ui";
 import { useMyEmail } from "../../_me";
 import { flowPosition } from "../../_flows";
 import { EscalateDialog } from "./_escalate";
@@ -22,7 +22,7 @@ import { aiMenu, assignLocked, headerActions, incidentReportHref, processLabel, 
 import { isEnded, rcaRules } from "./_rca_rules"; // rd-rca-kb: RCA per ITIL process
 import { FindRootCauseDialog } from "./_find_root_cause";
 import { CancelChangeDialog } from "../../changes/_cancel";
-import { NextButton, type FlowProps } from "./_flow";
+import { NextButton, ctxOf, type FlowProps } from "./_flow";
 import { SlaVerdict } from "./_sla";
 
 const MENU_W = 288;
@@ -52,11 +52,10 @@ function AiMenu({ items, onPick, busy }: { items: AiItem[]; onPick: (id: AiItem[
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => { const n = e.target as Node; if (!ref.current?.contains(n) && !menu.current?.contains(n)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+    return () => document.removeEventListener("mousedown", away);
   }, [open]);
+  useEscapeClose(open, useCallback(() => setOpen(false), []));
   return (
     <div ref={ref} className="relative">
       <button onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} disabled={busy} title="Every AI action on this ticket: summary, reply draft, resolution, root cause, knowledge article"
@@ -110,10 +109,10 @@ function AssigneePicker({ t, data, agents, canEdit: can, assign }: { t: any; dat
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", away); document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
   }, [open]);
+  useEscapeClose(open, useCallback(() => setOpen(false), []));
   // owner #23: with a team, only its members who can take tickets (workable.py); else every agent
   const eligible: { email: string; name: string }[] | null = data?.assign?.eligible ?? null;
   const people = eligible ? eligible.map((e) => ({ value: e.email, label: e.name || e.email }))
@@ -188,7 +187,9 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
   const [dlg, setDlg] = useState<"escalate" | "problem" | "change" | "cancel_change" | null>(null);
   const esc = data?.escalation;
   const id = t.name || name;
-  const cta = flowPosition(t, { canResolve: !!data?.can_resolve, fulfilment: data?.fulfilment ?? null, rcaApproved }).next?.cta;
+  const cta = flowPosition(t, ctxOf(flow)).next?.cta;
+  // r16 (prod #108): already under an open problem = open it, never raise a second one
+  const underProblem = (data?.related?.problems || []).find((x: any) => !/closed|resolved|cancel/i.test(x.status || ""));
   // r14: every action but the next step lives in More (Resolve / Close / Reopen too, when they are not the next step)
   const more: MoreItem[] = [
     ...(canEdit && cta !== "resolve" && t.status_category !== "Resolved" && (data?.can_resolve || data?.resolve_hint) ? [{ key: "resolve", label: "Resolve",
@@ -203,7 +204,9 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
       icon: <Search size={14} />, onClick: () => (t.process === "change" ? setFinding(true) : goTab("rca", { view: null, run: "1", step: "analyse" })) }] : []),
     ...(actions.includes("escalate") && esc?.can_escalate && canEdit ? [{ key: "escalate", label: `Escalate to tier L${esc.level + 1}`,
       title: `Move it to the next support tier (now L${esc.level}) with a reason; the team lead is told`, icon: <ArrowUpCircle size={14} />, onClick: () => setDlg("escalate") }] : []),
-    ...(canConvert && actions.includes("convert_problem") ? [{ key: "problem", label: "Convert to problem",
+    ...(underProblem ? [{ key: "problem", label: `Open problem #${underProblem.name}`, title: "This incident is linked to that problem: its root cause and workaround are there",
+      icon: <Bug size={14} />, onClick: () => router.push(`/helpdesk/tickets/${encodeURIComponent(underProblem.name)}`) }] : []),
+    ...(canConvert && actions.includes("convert_problem") && !underProblem ? [{ key: "problem", label: "Convert to problem",
       title: "Create a linked problem record to find the cause behind this incident", icon: <Bug size={14} />, onClick: () => setDlg("problem") }] : []),
     ...(canConvert && actions.includes("raise_change") ? [{ key: "change", label: "Raise change request",
       title: "Create a linked draft change to deliver the fix", icon: <GitPullRequest size={14} />, onClick: () => setDlg("change") }] : []),

@@ -95,7 +95,8 @@ export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAs
     return <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600" data-sw-install="unavailable">{d?.reason ?? 'No agent for this software.'}</div>;
   }
   const oses = (['linux', 'windows'] as const).filter((o) => d.install?.[o]);
-  const cur = os && d.install[os] ? os : (defaultOs && d.install[defaultOs] ? defaultOs : oses[0]);
+  const pref = defaultOs ?? d.host_os ?? 'linux';   // the server's own OS when known; Linux only when it is not
+  const cur = os && d.install[os] ? os : (d.install[pref] ? pref : oses[0]);
   const inst = d.install[cur]!;
   const doCopy = async (text: string, what: string) => { if (await copyText(text)) { setCopied(what); setTimeout(() => setCopied(null), 1500); } };
 

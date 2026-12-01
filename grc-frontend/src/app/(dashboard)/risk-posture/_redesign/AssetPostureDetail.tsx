@@ -21,9 +21,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import Link from 'next/link';
-import { useBackTarget } from '@/lib/interactive/nav';
+import { BackLink } from '@/components/interactive/BackLink';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, X, RefreshCw, Sparkles, ExternalLink, SlidersHorizontal } from 'lucide-react';
+import { X, RefreshCw, Sparkles, ExternalLink, SlidersHorizontal } from 'lucide-react';
 import { assetsApi, riskPostureApi } from '@/lib/api';
 import { Drill } from '@/components/interactive';
 import AssetTelemetry from '../_telemetry/AssetTelemetry';
@@ -304,8 +304,6 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
 
   // Back = return to wherever the user came from (usually the asset's Risk &
   // Controls tab). Falls back to the posture dashboard on a cold deep-link.
-  const back = useBackTarget('/risk-posture', 'Risk Posture');
-  const goBack = back.go;
 
   if (postureQ.isLoading || (assetId > 0 && assetQ.isLoading && !postureQ.data)) {
     return <div style={{ padding: 24, fontSize: 13, color: MUTED }}>Loading risk breakdown…</div>;
@@ -313,7 +311,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   if (postureQ.isError || !postureQ.data) {
     return (
       <div style={{ padding: 16, fontFamily: 'Poppins, system-ui, sans-serif' }}>
-        <button style={btnSm} onClick={goBack} data-back-link title={`Back to ${back.label}`}><ArrowLeft size={14} /> Back to {back.label}</button>
+        <BackLink fallback="/risk-posture" fallbackLabel="Risk Posture" />
         <div style={{ marginTop: 16, fontSize: 13, color: '#B23A3A' }}>Failed to load asset.</div>
       </div>
     );
@@ -328,7 +326,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   // ── shared header shell ──
   const shell = (extraPill: ReactNode, hostLine: string, subLine: string, actions: ReactNode) => (
     <>
-      <button style={{ ...btnSm, marginBottom: 10 }} onClick={goBack} data-back-link title={`Back to ${back.label}`}><ArrowLeft size={14} /> Back to {back.label}</button>
+      <BackLink fallback="/risk-posture" fallbackLabel="Risk Posture" style={{ marginBottom: 10 }} />
       <div style={{ ...card, display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', padding: '12px 16px', marginBottom: 12 }}>
         <Ring score={data.score ?? 0} size={66} col={b.bar} />
         <div style={{ flex: 1, minWidth: 200 }}>

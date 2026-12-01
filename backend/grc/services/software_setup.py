@@ -105,12 +105,65 @@ def setup_ways(*, name: str, host: str, kind: Optional[str], benchmark: bool, ag
 # How the HOST is connected never decides how its software is tracked: every mode is allowed on every host.
 # One guard keeps the old rule "never remote-scan an agent-managed host": a scan without a login (a network probe
 # from outside) of software on such a host needs the user's explicit confirmation, recorded in history.
-REMOTE_SCAN_CONFIRM = ("{host} already runs the CAIVA agent; a network scan will also probe it from outside. "
-                       "Continue?")
+REMOTE_SCAN_CONFIRM = ("{host} already runs the CAIVA agent. A scan without a login will also probe it from outside "
+                       "over the network. Continue?")
 
 
-def mode_refusal(mode: str, agent_managed: bool, host: str, confirmed: bool = False) -> Optional[str]:
-    """Why this setup mode cannot go ahead yet on this host, or None when it can."""
-    if mode == "surface" and agent_managed and not confirmed:
-        return REMOTE_SCAN_CONFIRM.format(host=host) + " (send confirm_remote_scan=true)"
+def mode_refusal(mode: str, agent_managed: bool, host: str, confirmed: bool = False, probes: bool = True) -> Optional[str]:
+    """Why this setup mode cannot go ahead yet on this host, or None when it can. Only a scan that really probes a
+    port needs the confirmation: software with no network service is only looked up in NVD, nothing touches the host."""
+    if mode == "surface" and agent_managed and probes and not confirmed:
+        return REMOTE_SCAN_CONFIRM.format(host=host)
     return None
+
+
+# ---- tracked software: the child assets are the truth, not the entry marker ----
+# Every inventory write replaces the host's detected_software_json, so a marker (promoted_asset_id) on an entry can be
+# lost. The link is derived from the host's tracked children (parent_asset_id = host, asset_type application), matched
+# by software key, else by normalised name (trim, case, inner spaces); an entry marker is kept as the fallback.
+def norm_name(s: Any) -> str:
+    return " ".join(str(s or "").lower().split())
+
+
+def link_children(inventory: Optional[List[Any]], children: List[Any]) -> List[Any]:
+    """Pure. `children`: (id, software key or None, child name "<software> @ <host>"). A new list; each entry a child
+    matches carries promoted_asset_id (an entry that already has one keeps it). One child links one entry."""
+    inv = list(inventory or [])
+    kids = [(cid, norm_name(key), norm_name(str(name or "").split(" @ ")[0])) for cid, key, name in children]
+    if not kids:
+        return inv
+    used = {e.get("promoted_asset_id") for e in inv if isinstance(e, dict) and e.get("promoted_asset_id")}
+    out = []
+    for e in inv:
+        if isinstance(e, dict) and not e.get("promoted_asset_id"):
+            k, n = norm_name(e.get("software_key")), norm_name(e.get("name"))
+            hit = next((cid for cid, ck, _ in kids if cid not in used and k and ck == k), None) or \
+                next((cid for cid, _, cn in kids if cid not in used and n and cn == n), None)
+            if hit:
+                used.add(hit)
+                e = {**e, "promoted_asset_id": hit}
+        out.append(e)
+    return out
+
+
+def tracked_children(db, host) -> List[Any]:
+    from grc.models import ITAsset
+    return [(r.id, r.os_normalized, r.name) for r in db.query(ITAsset.id, ITAsset.os_normalized, ITAsset.name).filter(
+        ITAsset.tenant_id == host.tenant_id, ITAsset.parent_asset_id == host.id,
+        ITAsset.asset_type == "application").order_by(ITAsset.id).all()]
+
+
+def link_tracked(db, host, inventory: Optional[List[Any]] = None) -> List[Any]:
+    """The host's inventory with every tracked software linked to its asset (see link_children)."""
+    return link_children(host.detected_software_json if inventory is None else inventory, tracked_children(db, host))
+
+
+def software_way(child, bound_login: bool) -> Optional[str]:
+    """How a tracked software asset itself is read, for the register chip: its own software agent reported -> agent;
+    else agentless (with its own saved login) or agentless_nologin. None for anything that is not tracked software."""
+    if str(getattr(child, "asset_type", "") or "").lower() != "application" or not getattr(child, "parent_asset_id", None):
+        return None
+    pp = child.platform_properties if isinstance(getattr(child, "platform_properties", None), dict) else {}
+    if pp.get("software_agent"):
+        return "agent"
+    return "agentless" if (bound_login or getattr(child, "credential_profile_id", None)) else "agentless_nologin"

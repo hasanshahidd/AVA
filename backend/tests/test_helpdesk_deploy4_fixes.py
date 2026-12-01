@@ -193,11 +193,11 @@ def _nullctx(db):
     yield
 
 
-# ─── V2(b): cancelling a change ends it (Closed when there is no Cancelled status), SLA off, no Resolve ──
+# ─── V2(b): cancelling a change ends it (r16: Cancelled, created when the tenant has none), SLA off, no Resolve ──
 from tests.test_helpdesk_r4_change import PLAN, TENANT, _mk_change, db as chg_db  # noqa: E402,F401
 
 
-def test_cancel_pending_change_without_cancelled_status_ends_closed(chg_db):
+def test_cancel_pending_change_without_cancelled_status_ends_cancelled(chg_db):
     from grc.models import HDTicketStatus
     from grc.modules.helpdesk_native import change as change_mod, sla_state
     chg_db.add(HDTicketStatus(tenant_id=TENANT, label_agent="Closed", category="Resolved", enabled=True))
@@ -208,7 +208,7 @@ def test_cancel_pending_change_without_cancelled_status_ends_closed(chg_db):
     assert change_mod.cancel(chg_db, TENANT, t.id, "cm@x.com", "Vendor pulled the patch")["ok"]
     chg_db.refresh(t)
     assert t.approval_state == "cancelled"
-    assert t.status.label_agent == "Closed" and t.status_category == "Resolved"   # Resolve is gone
+    assert t.status.label_agent == "Cancelled" and t.status_category == "Resolved"   # r16: never "Closed"
     assert t.cancelled_on is not None and t.resolution_date is None               # ended, not resolved
     assert sla_state.is_cancelled(t) and sla_state.live_status(t) == "Not Applicable"
     assert t.resolution_details == "Vendor pulled the patch"

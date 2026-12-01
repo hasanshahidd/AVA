@@ -14,7 +14,7 @@ export function AiProviderLine() {
   return (
     <p className="m-0 rounded-lg border border-[#E2E5EC] bg-[#F8FAFC] px-3 py-2 text-[12.5px] text-[#334155]">
       Provider and keys are set in{" "}
-      <Link href="/admin/ai-guardrails" className="font-semibold text-[#005B96] hover:underline">Administration → AI</Link>.
+      <Link href="/admin/ai-provider" className="font-semibold text-[#005B96] hover:underline">Administration → AI provider</Link>.
     </p>
   );
 }
@@ -63,7 +63,7 @@ export function AiAssistSettingsSection() {
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
       {loading && !data ? <Loading what="settings" /> : data && (
         <div className="flex max-w-xl flex-col gap-3 rounded-xl border border-[#E2E5EC] bg-white p-4">
-          {!data.ai_configured && <Note>No AI is connected yet, so forms show &ldquo;AI suggestions are off&rdquo;. Connect one in Administration → AI first.</Note>}
+          {!data.ai_configured && <Note>No AI is connected yet, so forms show &ldquo;AI suggestions are off&rdquo;. Connect one in Administration → AI provider first.</Note>}
           {SWITCHES.map(([k, label, hint]) => (
             <div key={k} className="flex flex-col gap-0.5">
               {canManage

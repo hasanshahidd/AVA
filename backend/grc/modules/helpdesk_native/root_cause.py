@@ -169,7 +169,7 @@ def root_cause(db: Session, tid, ticket: HDTicket) -> dict:
     if problems:  # an incident's linked problem (and its analysis) shows next to its own RCA
         p = problems[0]
         out["problem"] = {"name": str(p.id), "subject": p.subject, "status": p.status.label_agent if p.status else None,
-                          "root_cause": p.root_cause, "known_error": bool(p.known_error),
+                          "root_cause": p.root_cause, "known_error": bool(p.known_error), "workaround": p.workaround,
                           "linked": len(_linked_ids(p.linked_incident_ids)), "analysis": _analysis(db, tid, p)}
     return out
 

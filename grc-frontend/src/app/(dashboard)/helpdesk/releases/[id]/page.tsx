@@ -17,6 +17,7 @@ import { ReadyBadge, ReleaseForm, ReleaseStatus, fmtWhen } from "../_shared";
 import { HowThisWorks } from "../../_how";
 import { BackLink } from "../../_back";
 import { RichView } from "@/components/editor/RichView";
+import { humanize } from "@/lib/hdFormat";
 
 export default function ReleaseDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -74,7 +75,7 @@ export default function ReleaseDetailPage() {
                   <td className="px-4 py-2.5 font-mono text-[11px] text-[#94A3B8]">#{c.name}</td>
                   <td className="px-4 py-2.5"><Link href={`/helpdesk/tickets/${encodeURIComponent(c.name)}`} className="font-medium hover:text-[#005B96]">{c.subject || "(no subject)"}</Link></td>
                   <td className="px-4 py-2.5"><ApprovalBadge state={c.approval_state} /></td>
-                  <td className="px-4 py-2.5 text-[12.5px] capitalize text-[#475569]">{c.change_type || "—"}</td>
+                  <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{humanize(c.change_type) || "—"}</td>
                   <td className="px-4 py-2.5 text-[12px] text-[#475569]">{c.planned_start ? `${fmtWhen(c.planned_start)} → ${fmtWhen(c.planned_end) || "?"}` : "—"}</td>
                   <td className="px-4 py-2.5 text-right">
                     {canManage && (

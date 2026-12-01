@@ -16,7 +16,7 @@ import { KeyRound, Pencil } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { DB_LOGIN_KINDS, EditDbLogin, type DbLogin } from './EditDbLogin';
 
-type Login = { id: number; name: string; type?: string; kind?: string; host?: string; port?: number | null; username?: string | null; status?: string | null; database?: string | null };
+type Login = { id: number; name: string; type?: string; kind?: string; host?: string; port?: number | null; username?: string | null; status?: string | null; database?: string | null; domain?: string | null; secret_kind?: string | null };
 type ScanLoginsRes = { asset_id: number; connection: Login | null; credential_profile: Login | null };
 
 const TYPE: Record<string, string> = {
@@ -33,8 +33,10 @@ export function ScanLogins({ assetId, className = '' }: { assetId: number; class
   const [editing, setEditing] = useState<DbLogin | null>(null);
   if (!q.data) return null;
   const { connection: c, credential_profile: p } = q.data;
-  // a database login is edited where it is saved (the profile); its CIS-scan connection follows, bound to this asset
+  // a login is edited where it is saved (the profile); its CIS-scan connection follows, bound to this asset
   const editable = p && DB_LOGIN_KINDS.includes(p.kind ?? '');
+  const editProfile = () => p && setEditing({ id: p.id, name: p.name, kind: p.kind ?? '', username: p.username, port: p.port ?? null,
+    domain: p.domain ?? null, secret_kind: p.secret_kind ?? null, test_host: c?.host ?? null });
   return (
     <div className={`rounded-[13px] border border-[#E2E5EC] bg-white ${className}`} data-scan-logins={assetId}>
       <div className="ix-head flex items-center gap-2" style={{ margin: 0, padding: '9px 14px 8px' }}>
@@ -62,7 +64,12 @@ export function ScanLogins({ assetId, className = '' }: { assetId: number; class
           {p ? (
             <>
               <span>{p.name}</span> <span className="font-mono text-[11.5px]">{p.username}</span>{' '}
-              <Link href="/asset-discovery?tab=connections&r.view=logins" className="font-semibold text-[#005B96] hover:underline">view or change in Saved logins</Link>
+              {!editable && (
+                <button type="button" data-edit-login={p.id} onClick={editProfile} aria-label={`Edit login ${p.name}`} title="Change user, password or port (tested on this host before saving)"
+                  className="mr-2 inline-flex cursor-pointer items-center gap-1 rounded-[6px] border border-[#005B96] bg-white px-1.5 py-[1px] text-[11px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]">
+                  <Pencil className="h-3 w-3" aria-hidden />Edit login</button>
+              )}
+              <Link href="/asset-discovery?tab=connections&r.view=logins" className="font-semibold text-[#005B96] hover:underline">view all saved logins</Link>
             </>
           ) : <span className="text-[#64748B]">no discovery login linked to this asset.</span>}
         </div>

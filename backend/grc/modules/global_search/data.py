@@ -165,9 +165,15 @@ def _assets(ctx: Ctx) -> List[Row]:
             A.assigned_user, A.custodian, A.department, A.owning_team, A.asset_type, A.criticality, A.internet_facing,
             A.is_internet_facing, A.origin_source, A.discovery_state, A.environment, A.location, A.status, A.os_family,
             A.os_version, A.os_normalized, A.os_build, A.os_edition, A.manufacturer, A.vendor, A.model, A.cpu_cores,
-            A.memory_gb, A.storage_gb, A.detected_software_json, A.platform_properties, A.last_seen_at)
+            A.memory_gb, A.storage_gb, A.detected_software_json, A.platform_properties, A.last_seen_at, A.parent_asset_id)
+    from grc.services.software_setup import link_children
     out: List[Row] = []
-    for r in ctx.db.query(*cols).filter(A.tenant_id.in_(ctx.tids), *inventory_assets_only(A)).all():
+    rows = ctx.db.query(*cols).filter(A.tenant_id.in_(ctx.tids), *inventory_assets_only(A)).all()
+    kids: Dict[int, list] = {}      # tracked software per host: the child assets are the truth, not the entry marker
+    for r in rows:
+        if r.parent_asset_id and str(r.asset_type or "").lower() == "application":
+            kids.setdefault(r.parent_asset_id, []).append((r.id, r.os_normalized, r.name))
+    for r in rows:
         pp = _dict(r.platform_properties)
         osd, idn, cpu, mem = _dict(_data(pp, "os")), _dict(_data(pp, "identity")), _dict(_data(pp, "cpu")), _dict(_data(pp, "memory"))
         bios = _dict(_dict(_data(pp, "firmware")).get("bios"))
@@ -198,7 +204,8 @@ def _assets(ctx: Ctx) -> List[Row]:
             # entry was never identified, promoted child asset id, CIS benchmark known at collection time)
             "sw": [(_s(p.get("name")).lower(), _s(p.get("version")), _s(p.get("software_key")) or None,
                     p.get("promoted_asset_id") or None, bool(p.get("benchmark_available")), bool(p.get("login_pending")))
-                   for p in _list(r.detected_software_json) if isinstance(p, dict) and _s(p.get("name"))],
+                   for p in link_children(_list(r.detected_software_json), kids.get(r.id, []))
+                   if isinstance(p, dict) and _s(p.get("name"))],
             "svc": [s for s in _list(_data(pp, "services")) if isinstance(s, dict) and _s(s.get("name"))],
             "user": _vals([u.get("name") for u in _list(_data(pp, "local_users")) if isinstance(u, dict)]),
             "vendor": _vals(r.manufacturer or idn.get("manufacturer") or r.vendor), "model": _vals(r.model or idn.get("model")),

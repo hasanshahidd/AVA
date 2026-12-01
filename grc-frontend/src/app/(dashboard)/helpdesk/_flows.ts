@@ -48,14 +48,14 @@ export const FLOWS: Record<Proc, FlowDef> = {
   problem: {
     noun: "problem", plural: "Problems", href: "/helpdesk/problems", endpoint: "/helpdesk/problems",
     what: "The cause behind one or more incidents. Find it, publish a workaround, and get it fixed for good.",
-    afterCreate: "It is logged for the problem team. Link the incidents it explains, then run the root-cause analysis from the RCA tab.",
+    afterCreate: "It is logged for the problem team. Link the incidents it explains, assign an owner, then run the root-cause analysis from the Root cause tab.",
+    // r16 (owner): Investigate IS the root-cause analysis (Analyse -> Approve -> Problem record): one step, key "rca"
     steps: [
-      s("log", "Log", "Problem manager", "Record the symptom and link the incidents it explains."),
-      s("investigate", "Investigate", "Problem analyst", "Take ownership and start the investigation."),
-      s("rca", "Root cause", "Analyst with AI", "Run the root-cause analysis (RCA tab); approving it fills the problem record."),
-      s("known_error", "Known error", "Analyst", "Record the workaround and mark it a known error, so agents can use it on new incidents."),
-      s("fix", "Fix", "Change manager", "Raise a change that delivers the permanent fix."),
-      s("close", "Close", "Problem manager", "Close once the fix is in and the incidents stop."),
+      s("log", "Log", "Problem manager", "Record the symptom, link the incidents it explains and assign an owner."),
+      s("rca", "Investigate", "Problem owner with AI", "Root cause tab: run the analysis, then approve it. Any agent with edit rights can approve; the approver is recorded, and approving fills the problem record."),
+      s("known_error", "Known error", "Problem owner", "Write the workaround so agents can use it on new incidents, then mark it a known error: it then shows in the portal AI and agent suggestions."),
+      s("fix", "Fix", "Change manager", "Raise a change request for the permanent fix. Done when that change closes successful, or when the problem is resolved with the fix applied."),
+      s("close", "Close", "Problem manager", "Once the change is done and no new incidents arrive: resolve it with the fix applied, then close it."),
     ],
   },
   change: {
@@ -86,14 +86,18 @@ export type FlowTicket = ViewTicket & {
 };
 /** r14: a service request's fulfilment checklist (GET /tickets/{n}/tasks) and who an approval waits on. */
 export type Fulfilment = { done: number; total: number; next?: string | null };
+/** r16: a change raised from the ticket (related.changes): the problem's Fix step waits on it. */
+export type ChangeRef = { name: string; approval_state?: string | null; outcome?: string | null };
 export type FlowCtx = {
   canResolve?: boolean; autoCloseDays?: number | null; fromAlert?: boolean; hasChange?: boolean; rcaApproved?: boolean;
+  /** r16: an RCA ran (draft or running) but is not approved yet */
+  rcaDraft?: boolean; changes?: ChangeRef[];
   fulfilment?: Fulfilment | null; approvers?: string[];
 };
 
 export type Cta =
   | "assign_me" | "start" | "resolve" | "close" | "fulfil" // incident / request (the existing nextStep; fulfil: tasks left)
-  | "rca" | "problem_record" | "raise_change"            // problem
+  | "rca" | "rca_review" | "problem_record" | "mark_known" | "raise_change" // problem
   | "edit_plan" | "submit" | "vote" | "schedule" | "start_impl" | "to_review" | "pir" | "complete"; // change
 export type StepState = "done" | "current" | "todo" | "skipped" | "ended";
 export type Position = {
@@ -127,19 +131,7 @@ export function flowPosition(t: FlowTicket, ctx: FlowCtx = {}): Position {
 
   if (proc === "change") return changePosition(t, at, ended, done, who);
 
-  if (proc === "problem") {
-    if (cancelled(t)) return ended(t.agent ? "investigate" : "log");
-    const have = { investigate: !!t.agent, rca: !!t.root_cause || !!ctx.rcaApproved, known_error: !!t.known_error || !!t.workaround, fix: !!ctx.hasChange || !!t.problem_resolution };
-    const skipped = (Object.keys(have) as (keyof typeof have)[]).filter((k) => !have[k]).map(idx);
-    if (isClosed(t)) return done(true, skipped);
-    if (isFinished(t)) return at("close", { title: "Next: Close", who: who("close"), text: "The fix is in: close the problem once the incidents have stopped.", cta: "close" }, skipped);
-    if (!have.investigate) return at("investigate", { title: "Next: Take ownership", who: t.team ? `${t.team} team` : who("investigate"), text: "Pick the analyst who will investigate, or take it yourself.", cta: "assign_me" });
-    const later = (k: keyof typeof have) => skipped.filter((i) => i < idx(k));
-    if (!have.rca) return at("rca", { title: "Next: Find the root cause", who: t.agent || who("rca"), text: "Run the root-cause analysis: the AI collects the evidence from the linked incidents and drafts the cause. Approving it fills the problem record.", cta: "rca" }, later("rca"));
-    if (!have.known_error) return at("known_error", { title: "Next: Record the workaround", who: t.agent || who("known_error"), text: "Write the workaround in the problem record and mark it a known error, so agents can use it on new incidents.", cta: "problem_record" }, later("known_error"));
-    if (!have.fix) return at("fix", { title: "Next: Raise the fix", who: who("fix"), text: "Raise a change that delivers the permanent fix; it is linked to this problem.", cta: "raise_change" }, later("fix"));
-    return at("close", { title: "Next: Close", who: who("close"), text: "The fix is raised: close the problem once it is in and the incidents have stopped.", cta: "close" });
-  }
+  if (proc === "problem") return problemPosition(t, ctx, at, ended, done, who, idx);
 
   // incident and service request share the agent-side steps (the existing nextStep rules)
   const isReq = proc === "service_request";
@@ -168,6 +160,32 @@ export function flowPosition(t: FlowTicket, ctx: FlowCtx = {}): Position {
     : raw;
   const actor = ns.cta === "close" ? (t.contact || t.raised_by || who(key)) : ns.cta === "assign_me" ? (t.team ? `${t.team} team` : who(isReq ? "fulfil" : "assign")) : (t.agent || who(key));
   return at(key, { ...ns, who: actor }, noApproval);
+}
+
+/** r16 (prod #109): Known error is done only when marked; Fix only when a change closed successful or the problem was
+ *  resolved with the fix applied (fix TEXT is only the plan); Close comes after Fix and resolves first. */
+function problemPosition(t: FlowTicket, ctx: FlowCtx, at: (k: string, n: Position["next"], sk?: number[]) => Position,
+  ended: (k: string) => Position, done: (complete?: boolean, sk?: number[]) => Position, who: (k: string) => string,
+  idx: (k: string) => number): Position {
+  if (cancelled(t)) return ended(t.agent ? "rca" : "log");
+  const changes = ctx.changes || [];
+  const changeDone = changes.some((c) => (c.approval_state || "").toLowerCase() === "closed" && !/failed|rolled/i.test(c.outcome || ""));
+  const openChange = changes.find((c) => !/^(closed|cancelled|rejected)$/i.test(c.approval_state || ""));
+  const have = { rca: !!t.root_cause || !!ctx.rcaApproved, known_error: !!t.known_error, fix: changeDone || isFinished(t) };
+  const skipped = (Object.keys(have) as (keyof typeof have)[]).filter((k) => !have[k]).map(idx);
+  const later = (k: keyof typeof have) => skipped.filter((i) => i < idx(k));
+  if (isClosed(t)) return done(true, skipped);
+  if (isFinished(t)) return at("close", { title: "Next: Close", who: who("close"), text: "The fix is applied: close the problem once no new incidents arrive.", cta: "close" }, skipped);
+  if (!have.rca && ctx.rcaDraft) return at("rca", { title: "Next: Review and approve the root cause", who: "Any agent with edit rights", text: "The AI's analysis is a draft: review it on the Root cause tab and approve it. The approver is recorded, and approving fills the problem record.", cta: "rca_review" });
+  if (!t.agent) return at("log", { title: "Next: Assign an owner", who: t.team ? `${t.team} team` : who("log"), text: "Pick the person who owns this problem, or take it yourself.", cta: "assign_me" });
+  if (!have.rca) return at("rca", { title: "Next: Find the root cause", who: t.agent, text: "Run the root-cause analysis: the AI collects the evidence from the linked incidents and drafts the cause. Approving it fills the problem record.", cta: "rca" });
+  if (!have.known_error) return at("known_error", (t.workaround || "").replace(/<[^>]+>/g, "").trim()
+    ? { title: "Next: Mark as known error", who: t.agent, text: "The workaround is written: mark it a known error so agents and the portal AI offer it on new incidents.", cta: "mark_known" }
+    : { title: "Next: Record the workaround", who: t.agent, text: "Write the workaround in the problem record so agents can use it on new incidents, then mark it a known error.", cta: "problem_record" }, later("known_error"));
+  if (!have.fix) return openChange
+    ? at("fix", { title: `Waiting for change #${openChange.name}`, who: who("fix"), text: `The permanent fix is change #${openChange.name}: this step is done when it closes successful.`, cta: null }, later("fix"))
+    : at("fix", { title: "Next: Raise the fix", who: who("fix"), text: "Raise a change request for the permanent fix; it is linked to this problem. Fixed without a change? Resolve the problem with the fix applied.", cta: "raise_change" }, later("fix"));
+  return at("close", { title: "Next: Resolve and close", who: who("close"), text: "The change is done: once no new incidents arrive, resolve the problem with the fix applied, then close it.", cta: "resolve" }, skipped);
 }
 
 function changePosition(t: FlowTicket, at: (k: string, n: Position["next"]) => Position, ended: (k: string) => Position,
@@ -283,6 +301,13 @@ export function resolvePrefill(a: RcaLite, cur: { code: string; notes: string },
   return out;
 }
 
+/** r16 (prod #109): split an RCA's fix steps into the workaround (temporary measures: "Workaround:", "temporary",
+ *  "until", "for now", "interim") and the permanent fix (the rest), for the Approve dialog's two record fields. */
+export function splitFixSteps<T extends { action?: string | null }>(steps: T[]): { workaround: T[]; fix: T[] } {
+  const temp = (x: T) => /\b(workaround|temporar(y|ily)|until|for now|interim|stop-?gap|in the meantime)\b/i.test(x.action || "");
+  return { workaround: steps.filter(temp), fix: steps.filter((x) => !temp(x)) };
+}
+
 // ── r14: the ONE short "Next:" sentence under the progress bar (owner: at most ~15 words) ──────────────
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const names = (xs?: string[]) => (xs && xs.length ? xs.slice(0, 2).join(", ") + (xs.length > 2 ? ` +${xs.length - 2}` : "") : "the approvers");
@@ -297,11 +322,13 @@ export function nextSentence(t: FlowTicket, pos: Position, ctx: FlowCtx = {}): s
     case "assign_me": return t.team ? `Assign it: ${t.team} has no person on it yet.` : "Assign it to a person, or take it yourself.";
     case "start": return "Start work: reply to the requester or set it in progress.";
     case "fulfil": return `Fulfil: ${plural((f?.total || 0) - (f?.done || 0), "task")} left${f?.next ? `: ${f.next}` : ""}.`;
-    case "resolve": return isReq ? (f?.total ? "All tasks done: resolve it so the requester can confirm." : "Deliver what was asked, then resolve it.")
+    case "resolve": return procOf(t) === "problem" ? "Once no new incidents arrive, resolve it with the fix applied." : isReq ? (f?.total ? "All tasks done: resolve it so the requester can confirm." : "Deliver what was asked, then resolve it.")
       : ctx.rcaApproved ? "Resolve it: the approved root cause fills the notes." : "Resolve it once the fix is done.";
-    case "close": return isReq ? "Ask the requester to confirm." : procOf(t) === "problem" ? "Close it once the incidents have stopped." : "Close it once the requester confirms the fix.";
+    case "close": return isReq ? "Ask the requester to confirm." : procOf(t) === "problem" ? "Close it once no new incidents arrive." : "Close it once the requester confirms the fix.";
     case "rca": return "Find the root cause with the AI analysis.";
-    case "problem_record": return "Record the workaround and mark it a known error.";
+    case "rca_review": return "Review and approve the root cause.";
+    case "problem_record": return "Write the workaround, then mark it a known error.";
+    case "mark_known": return "Mark it a known error so agents can use the workaround.";
     case "raise_change": return "Raise a change for the permanent fix.";
     case "edit_plan": return "Write the implementation, test and backout plan.";
     case "submit": return "Check the AI risk, then submit for approval.";

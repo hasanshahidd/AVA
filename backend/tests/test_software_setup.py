@@ -78,3 +78,11 @@ def test_a_reinventory_keeps_the_pending_login_of_a_tracked_software():
     out = preserve_promotions(prev, [{"software_key": "mariadb-12"}, {"software_key": "git"}, {"software_key": "x"}])
     assert out[0] == {"software_key": "mariadb-12", "promoted_asset_id": 9, "login_pending": True}
     assert out[1] == {"software_key": "git", "promoted_asset_id": 4} and "promoted_asset_id" not in out[2]
+
+
+def test_no_confirmation_when_nothing_is_probed():
+    """Software with no network service is only looked up in NVD: an agent-managed host needs no confirmation."""
+    from grc.services.software_setup import mode_refusal
+    assert mode_refusal("surface", True, "pc-01", probes=False) is None
+    why = mode_refusal("surface", True, "pc-01", probes=True)
+    assert why and "confirm_remote_scan" not in why          # plain words, never a parameter name

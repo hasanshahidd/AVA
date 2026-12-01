@@ -1030,6 +1030,10 @@ class ITAssetResponse(BaseModel):
     name: str
     description: Optional[str]
     asset_type: str
+    # the host a tracked software asset runs on: the register nests it under that host (as subdomains under their domain)
+    parent_asset_id: Optional[int] = None
+    # transient, tracked software only: agent | agentless | agentless_nologin (services/software_setup.software_way)
+    software_way: Optional[str] = None
     owner_id: Optional[int]
     owner_name: Optional[str] = None
     custodian: Optional[str] = None
