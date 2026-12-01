@@ -15,7 +15,8 @@ SETUP_FIELDS = {"Users", "Approvers", "Connection ID", "Connector ID", "Teams co
 
 def _setup_only(err: str) -> bool:
     m = re.search(r"'([^']+)' is required", err)
-    return bool(m and m.group(1) in SETUP_FIELDS) or "pick at least one approver" in err
+    return (bool(m and m.group(1) in SETUP_FIELDS) or "pick at least one approver" in err
+            or "pick the workflow to run" in err)
 
 
 def test_template_keys_unique_and_many():

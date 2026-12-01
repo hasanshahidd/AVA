@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 import grc.modules.workflows  # noqa: F401  (library + hooks)
 from grc.models import WorkflowNotification
 from grc.modules.workflows import actions as A
-from grc.modules.workflows import engine
+from grc.modules.workflows import engine, runtime
 from grc.modules.workflows.models import WfApproval, WfEvent, WfRun, WfStep, WfWorkflow
 from grc.modules.workflows.templates import TEMPLATES
 from grc.modules.workflows.triggers import TRIGGERS
@@ -27,6 +27,8 @@ def _sample(name):
         return 2
     if name in ("found", "ok", "sent", "started", "is_open", "created", "already_pending", "internet_facing", "kev_flag"):
         return True
+    if name.endswith("_score") or name == "pass_rate":
+        return 7.5
     if name.endswith("_id") or name in ("id", "assigned_to", "owner_id", "requested_by", "decided_by"):
         return 7
     return "x"
@@ -69,6 +71,9 @@ def _graph_with_people(graph):
 
 
 def _drive(db, run, approve):
+    """Play the run to the end: decide approvals, fast-forward waits, finish joins. A 'Wait until'
+    is met on the approved pass and times out on the rejected pass, so both of its paths run."""
+    import copy
     for _ in range(100):
         db.refresh(run)
         for child in db.query(WfRun).filter(WfRun.status == "queued").all():
@@ -78,6 +83,20 @@ def _drive(db, run, approve):
             continue
         if run.status != "waiting":
             break
+        if (run.vars or {}).get("_join"):
+            runtime.process_joins(db)
+            continue
+        node = next((n for n in (run.graph or {}).get("nodes", []) if n["id"] == run.current_node_id), None)
+        if node and node["type"] == "wait_until":
+            if approve:   # make the check match now
+                g = copy.deepcopy(run.graph)
+                next(n for n in g["nodes"] if n["id"] == node["id"])["config"]["rules"] = []
+                run.graph = g
+            else:         # let it run out of time
+                run.vars = {**(run.vars or {}), "_until": {node["id"]: "2000-01-01T00:00:00"}}
+            db.commit()
+            engine.resume(db, run, "")
+            continue
         appr = db.query(WfApproval).filter(WfApproval.run_id == run.id, WfApproval.status == "pending").first()
         if appr:
             engine.decide_approval(db, appr, approve=approve, user_id=1)
@@ -89,8 +108,18 @@ def _drive(db, run, approve):
 @pytest.mark.parametrize("approve", [True, False], ids=["approved", "rejected"])
 @pytest.mark.parametrize("tpl", TEMPLATES, ids=[t["key"] for t in TEMPLATES])
 def test_every_template_runs_to_completion(db, tpl, approve):
+    graph = _graph_with_people(tpl["graph"])
+    subs = [n for n in graph["nodes"] if n["type"] == "subflow"]
+    if subs:   # what the user does at setup: pick the workflow a 'Run workflow' step calls
+        target = WfWorkflow(tenant_id=1, name="shared", trigger_type="manual", graph={
+            "nodes": [{"id": "t", "type": "trigger", "config": {}}, {"id": "e", "type": "end", "config": {}}],
+            "edges": [{"source": "t", "target": "e"}]})
+        db.add(target)
+        db.commit()
+        for n in subs:
+            n["config"]["workflow_id"] = target.id
     wf = WfWorkflow(tenant_id=1, name=tpl["name"], trigger_type=tpl["trigger_type"], trigger_event=tpl["trigger_event"],
-                    graph=_graph_with_people(tpl["graph"]))
+                    graph=graph)
     db.add(wf)
     db.commit()
     run = engine.start_run(db, wf, trigger_type="manual", payload=_payload(tpl))
