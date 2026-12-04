@@ -1391,6 +1391,8 @@ echo "Ava agent installed and started. It will appear in your console shortly."
 def _windows_installer(url: str, token: str, tenant: str) -> str:
     return f"""# Ava Compliance Agent installer (Windows). Run in an elevated PowerShell.
 $ErrorActionPreference = "Stop"
+# Not elevated -> the locked agent folder gives a bare "Access denied" later; say so now. (throw, not exit: iex runs in the user's shell)
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {{ throw "Run this in PowerShell opened as Administrator (right-click PowerShell > Run as administrator), then paste the same command again." }}
 $AvaUrl = "{url}"
 $AvaEnroll = "{token}"
 $AvaTenant = "{tenant}"

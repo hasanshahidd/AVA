@@ -445,6 +445,8 @@ def _windows_script(url: str, key: str, token: str, tenant: str, prompt: bool = 
     args = f" --app {key}" if _bin_key(key) == "app" else ""
     return f"""# CAIVA {LIB[key]['name']} agent installer (Windows). Run in an elevated PowerShell.
 $ErrorActionPreference = "Stop"
+# Not elevated -> the locked agent folder gives a bare "Access denied" later; say so now. (throw, not exit: iex runs in the user's shell)
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {{ throw "Run this in PowerShell opened as Administrator (right-click PowerShell > Run as administrator), then paste the same command again." }}
 $AvaUrl = "{url}"
 $AvaEnroll = "{token}"
 $AvaTenant = "{tenant}"
