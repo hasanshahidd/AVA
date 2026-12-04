@@ -71,9 +71,11 @@ def test_event_names_cve_and_endpoints(db):
     assert p["matches"] == "CVE-2026-3055 on DEMO Laptop, web-01"
 
 
-def test_advisory_backlinks_do_not_count_and_no_event_without_match(db):
+def test_no_event_without_match(db):
+    # main 003bf070: advisories match the register's open findings exactly and write no back-links,
+    # so the old "advisory back-link doesn't count" case no longer exists; a CVE no finding names -> no event.
     web = _asset(db, "DEMO Web", "web-01")
-    _finding(db, web, "CVE-2026-3055", source="advisory")   # CAIVA's own bridge, not a real detection
+    _finding(db, web, "CVE-2025-1111")
     adv = _advisory(db, "CVE-2026-3055")
     recheck_advisory(adv, db)
     db.commit()
