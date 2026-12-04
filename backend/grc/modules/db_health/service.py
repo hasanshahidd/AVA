@@ -46,7 +46,10 @@ _OPT_IN = ("linux_ssh", "windows_winrm", "k8s_api")
 
 
 def settings(conn) -> Dict[str, Any]:
-    base = {**DEFAULTS, "enabled": conn.integration_type not in _OPT_IN}
+    # An agent-backed login (category "collector") holds no credentials on the server: its agent keeps the
+    # DB login on the host, so server-side polling can only fail ("host and username are required"). Opt-in.
+    auto = conn.integration_type not in _OPT_IN and getattr(conn, "category", None) != "collector"
+    base = {**DEFAULTS, "enabled": auto}
     return {**base, **((conn.provider_config or {}).get("db_health") or {})}
 
 

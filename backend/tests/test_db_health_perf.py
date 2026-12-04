@@ -184,6 +184,12 @@ def test_fleet_tiles_offline_and_collectors(monkeypatch):
             (1, "down", "mysql_sql", None), (1, "never", "redis_db", None), (2, "foreign", "postgres_sql", None))
         revoked = _setup_one(db, 1, "revoked", "postgres_sql")
         _run(db, revoked, "crit", [], error="could not connect: agent revoked")   # not monitored: not counted
+        from grc.models import IntegrationConnection
+        agent_pg = IntegrationConnection(tenant_id=1, connection_name="agent-pg", integration_type="postgres_sql",
+                                         category="collector", console_url="pc", is_active=True)
+        db.add(agent_pg)
+        db.commit()
+        _run(db, agent_pg, "crit", [], error="could not connect: PostgreSQL host and username are required")
         _run(db, sql, "crit", [_row("blocking", "crit", 12, "sessions", {"longest_wait_s": 400}),
                                _row("deadlocks", "crit", 276.0, "per day", {"count_7d": 1932}),
                                _row("connections", "ok", 40, "%"), _row("backup_full", "error", None)])
@@ -196,10 +202,12 @@ def test_fleet_tiles_offline_and_collectors(monkeypatch):
                             active_sessions=7.0, total_sessions=40.0, raw={"counters": {"reads": 99}}))
         db.commit()
         out = _app(db, monkeypatch).get("/db-health/fleet").json()
-        assert out["tiles"] == {"servers": 4, "healthy": 1, "warning": 0, "critical": 1, "offline": 1,
+        assert out["tiles"] == {"servers": 5, "healthy": 1, "warning": 0, "critical": 1, "offline": 1,
                                 "blocking": 12, "deadlocks": 1932}
         items = {i["name"]: i for i in out["items"]}
-        assert set(items) == {"sql1", "pg1", "down", "never"}
+        assert set(items) == {"sql1", "pg1", "down", "never", "agent-pg"}
+        assert items["agent-pg"]["paused"] and items["agent-pg"]["status"] == "none"   # agent-backed: opt-in, not offline
+        assert "agent-pg" not in {a["name"] for a in out["attention"]}
         t = items["sql1"]["tiles"]
         assert t["cpu"] == {"value": 80.0, "sql": 60.0, "other": 20.0, "status": "warn", "source": "engine"}
         assert t["threads"] == {"free": 62.0, "used": 450.0, "max": 512.0, "status": "warn"}

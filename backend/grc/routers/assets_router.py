@@ -693,6 +693,11 @@ def _purge_asset_references(db: Session, asset: "ITAsset") -> None:
     # entity, and the host-pinned one is already deactivated further down.
     # Same for the other two FKs onto those agents: CIS runs they executed (evidence,
     # kept) and agents spawned from them (e.g. a software agent from the host's OS agent).
+    # An agent-backed DB login (category "collector") is that agent's own login: it goes with the agent.
+    db.execute(_sql(
+        "UPDATE grc_integration_connections SET is_active = false, status = 'revoked' "
+        "WHERE category = 'collector' AND assigned_collector_agent_id IN "
+        "(SELECT id FROM grc_compliance_agents WHERE asset_id = :aid)"), {"aid": aid})
     for table, col in (("grc_integration_connections", "assigned_collector_agent_id"),
                        ("grc_compliance_plugin_runs", "executed_by_agent_id"),
                        ("grc_compliance_agents", "spawned_from_agent_id")):

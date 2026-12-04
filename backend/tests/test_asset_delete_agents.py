@@ -10,7 +10,8 @@ assets_router = importlib.import_module("grc.routers.assets_router")
 
 
 def test_delete_asset_whose_agent_has_runs_and_children():
-    from grc.models import (ComplianceAgent, CompliancePlugin, CompliancePluginRun, ITAsset, Tenant)
+    from grc.models import (ComplianceAgent, CompliancePlugin, CompliancePluginRun, IntegrationConnection, ITAsset,
+                            Tenant)
     from sqlalchemy import text
     with scratch_session(full_schema=True) as db:
         for t in ("grc_license_assignments",):      # created outside Base.metadata on real tenants
@@ -31,7 +32,10 @@ def test_delete_asset_whose_agent_has_runs_and_children():
         db.flush()
         run = CompliancePluginRun(tenant_id=1, plugin_id=plugin.id, status="passed", asset_id=sw.id,
                                   executed_by_agent_id=os_agent.id)
-        db.add(run)
+        conn = IntegrationConnection(tenant_id=1, connection_name="Software agent · PostgreSQL", category="collector",
+                                     integration_type="postgres_sql", console_url="host", is_active=True,
+                                     status="connected", assigned_collector_agent_id=os_agent.id)
+        db.add_all([run, conn])
         db.commit()
 
         sw_id, agent_id = sw.id, os_agent.id
@@ -41,6 +45,8 @@ def test_delete_asset_whose_agent_has_runs_and_children():
 
         db.refresh(run)
         db.refresh(child)
+        db.refresh(conn)
+        assert conn.is_active is False and conn.status == "revoked"            # agent login dies with the agent
         assert db.get(ITAsset, sw_id) is None and db.get(ComplianceAgent, agent_id) is None
         assert run.asset_id is None and run.executed_by_agent_id is None      # CIS evidence kept, detached
         assert child.spawned_from_agent_id is None                             # other asset's agent kept

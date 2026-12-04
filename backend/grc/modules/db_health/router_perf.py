@@ -120,11 +120,13 @@ def fleet(db: Session = Depends(get_db), current_user: GRCUser = Depends(require
         if not c.is_active:   # revoked agent / switched-off login: not monitored (same as the dashboard tile)
             continue
         run, p = service.last_run(db, c.id), perf.latest(db, c.id, with_raw=False)
-        off = _offline(run)
+        paused = not c.is_active or not service.settings(c).get("enabled")
+        live = None if paused and _offline(run) else run   # a paused login's old failed connect is not "offline" now
+        off = _offline(live)
         it = {"id": c.id, "name": c.connection_name, "engine": c.integration_type, "host": c.console_url,
-              "status": run.status if run else "none", "online": bool(run) and not off,
+              "status": live.status if live else "none", "online": bool(live) and not off,
               "last_check": _iso(run.started_at) if run and run.started_at else None,
-              "paused": not c.is_active or not service.settings(c).get("enabled"), "tiles": _tiles(run, p, perf.ext_of(db, [p.id]).get(p.id) if p is not None else None)}
+              "paused": paused, "tiles": _tiles(run, p, perf.ext_of(db, [p.id]).get(p.id) if p is not None else None)}
         items.append(it)
         tiles["servers"] += 1
         if off:
@@ -138,7 +140,7 @@ def fleet(db: Session = Depends(get_db), current_user: GRCUser = Depends(require
             tiles[k] += v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
         if off or it["status"] in ("warn", "crit"):
             attention.append({"id": c.id, "name": c.connection_name, "engine": c.integration_type,
-                              "status": "error" if off else it["status"], "summary": _summary(it, run)})
+                              "status": "error" if off else it["status"], "summary": _summary(it, live)})
     rank = {"error": 0, "crit": 1, "warn": 2}
     attention.sort(key=lambda a: (rank.get(a["status"], 3), a["name"] or ""))
     return {"tiles": tiles, "attention": attention, "items": items}
