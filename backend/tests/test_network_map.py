@@ -23,7 +23,7 @@ def test_classify_and_subnets():
 
 def _asset(db, n, **kw):
     from grc.models import ITAsset
-    a = ITAsset(tenant_id=kw.pop("tenant_id", 1), name=n, asset_type=kw.pop("asset_type", "infrastructure"), status="active", **kw)
+    a = ITAsset(tenant_id=kw.pop("tenant_id", 1), name=n, asset_type=kw.pop("asset_type", "infrastructure"), status=kw.pop("status", "active"), **kw)
     db.add(a)
     db.flush()
     return a
@@ -43,6 +43,7 @@ def test_build_gateways_evidence_and_edge_cases():
         noip = _asset(db, "spare-laptop", os_family="windows", os_version="Windows 11 Pro")
         _asset(db, "old-srv", ip_address="10.0.1.30", lifecycle_state="decommissioned")          # retired: hidden
         _asset(db, "CRM app", ip_address="10.0.1.40", asset_type="application")                   # logical: hidden
+        _asset(db, "pentest-target", ip_address="10.0.1.41", status="adhoc")                        # ad-hoc pentest target: hidden
         _asset(db, "other-tenant", ip_address="10.0.1.99", tenant_id=2)                           # isolation
         db.add(AssetRelationship(tenant_id=1, source_asset_id=srv.id, target_asset_id=db_.id, relationship_type="connects_to"))
         snmp = IntegrationConnection(tenant_id=1, connection_name="core", integration_type="snmp_v2c", category="network",
@@ -63,7 +64,7 @@ def test_build_gateways_evidence_and_edge_cases():
         edges = {frozenset((e["source"], e["target"])): e for e in m["edges"]}
         a = lambda x: f"a{x.id}"   # noqa: E731
         assert "other-tenant" not in {n.get("name") for n in m["nodes"]}
-        assert not any(n.get("name") in ("old-srv", "CRM app") for n in m["nodes"]) and m["stats"]["excluded"] == 2
+        assert not any(n.get("name") in ("old-srv", "CRM app", "pentest-target") for n in m["nodes"]) and m["stats"]["excluded"] == 3
         assert nodes[a(fw)]["kind"] == "firewall" and nodes[a(core)]["kind"] == "switch" and nodes[a(pc)]["kind"] == "workstation"
         # measured beats inferred, ports and link-down carried
         e = edges[frozenset((a(core), a(fw)))]

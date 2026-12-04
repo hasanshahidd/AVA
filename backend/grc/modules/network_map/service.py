@@ -250,7 +250,7 @@ def build(db: Session, tenant_ids: List[int]) -> Dict[str, Any]:
     from grc.models import AssetRelationship, DiscoveryObservation, IntegrationConnection, ITAsset
     rows = (db.query(ITAsset).filter(ITAsset.tenant_id.in_(tenant_ids)).order_by(ITAsset.id).all())
     assets = [a for a in rows
-              if (a.status or "active").lower() not in _RETIRED
+              if (a.status or "active").lower() not in _RETIRED | {"adhoc"}   # ad-hoc pentest targets aren't inventory
               and (a.lifecycle_state or "").lower() not in _RETIRED
               and (a.asset_type or "").lower() not in _EXCLUDED_TYPES
               and (a.asset_role or "") != "application"]

@@ -77,7 +77,9 @@ export const fieldLabel = 'mb-1.5 block text-xs font-semibold uppercase tracking
 /** Date + time in the viewer's locale (or in `timeZone`, e.g. the workspace zone). API timestamps are UTC ISO strings. */
 export function fmtWhen(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '-';
-  const d = new Date(iso);
+  // The API sends naive UTC ("2026-12-04T18:03:00"); JS would read that as local time.
+  const naive = /[T ]\d{2}:\d{2}/.test(iso) && !/(Z|[+-]\d{2}:?\d{2})$/.test(iso);
+  const d = new Date(naive ? `${iso.replace(' ', 'T')}Z` : iso);
   if (Number.isNaN(d.getTime())) return '-';
   return fmtDateTimeIn(d, timeZone);
 }

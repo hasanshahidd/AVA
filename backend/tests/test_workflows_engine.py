@@ -46,6 +46,7 @@ def test_templates_keep_types_and_interpolate():
     assert engine.resolve("{{payload.n}}", scope) == 5
     assert engine.resolve("{{ payload.ids }}", scope) == [1, 2]
     assert engine.resolve("Fix {{payload.cve}} now", scope) == "Fix CVE-1 now"
+    assert engine.resolve("ids: {{payload.ids}}", scope) == "ids: 1, 2"     # list in text: joined, not ['..']
     assert engine.resolve({"k": ["{{vars.a.x}}", "{{missing.y}}"]}, scope) == {"k": [True, None]}
 
 

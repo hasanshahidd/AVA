@@ -101,6 +101,11 @@ def _kept(m: "re.Match") -> str:
     return "{{" + m.group(1) + "}}"
 
 
+def _text(x: Any) -> str:
+    """A list inside text reads "a, b", not Python's "['a', 'b']"."""
+    return ", ".join(str(i) for i in x) if isinstance(x, (list, tuple)) else str(x)
+
+
 def resolve(value: Any, scope: Dict[str, Any]) -> Any:
     """Fill {{path}} templates. A string that is exactly one template keeps the raw type."""
     if isinstance(value, str):
@@ -108,7 +113,7 @@ def resolve(value: Any, scope: Dict[str, Any]) -> Any:
         if m:
             return _kept(m) if _secret_ref(m, scope) else _lookup(scope, m.group(1))
         return _TPL.sub(lambda mm: _kept(mm) if _secret_ref(mm, scope)
-                        else "" if (x := _lookup(scope, mm.group(1))) is None else str(x), value)
+                        else "" if (x := _lookup(scope, mm.group(1))) is None else _text(x), value)
     if isinstance(value, dict):
         return {k: resolve(v, scope) for k, v in value.items()}
     if isinstance(value, list):
