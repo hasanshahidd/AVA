@@ -10,7 +10,7 @@ import { apiClient } from '@/lib/api';
 // default port, default database name, and (for Oracle) the TNS service-name
 // vs SID twist.
 
-export type SqlPlatformId = 'postgres' | 'mssql' | 'mysql' | 'oracle';
+export type SqlPlatformId = 'postgres' | 'mssql' | 'mysql' | 'oracle' | 'mongodb' | 'redis' | 'proxysql';
 
 type SqlPlatformConfig = {
   label: string;
@@ -24,6 +24,8 @@ type SqlPlatformConfig = {
   dbDefault: string;
   // True when Oracle — we also render the optional SID field as an alt.
   isOracle?: boolean;
+  // MongoDB / Redis may run without authentication: user + password optional.
+  credsOptional?: boolean;
   userPlaceholder: string;
   hostPlaceholder: string;
   rolePrep: React.ReactNode;
@@ -112,6 +114,61 @@ export const SQL_DB_CONFIGS: Record<SqlPlatformId, SqlPlatformConfig> = {
       {' '}<code className="font-mono">dba_profiles</code>, audit settings, etc. — purely read-only via
       {' '}<code className="font-mono">oracledb</code>. Service name preferred; SID supplied as an
       alternative for legacy 11g/XE installs.</>
+    ),
+  },
+  mongodb: {
+    label: 'MongoDB',
+    runner: 'mongodb_db',
+    icon: '🍃',
+    defaultPort: 27017,
+    credsOptional: true,
+    dbFieldLabel: 'Auth database',
+    dbFieldHint: 'Default admin',
+    dbPlaceholder: 'admin',
+    dbDefault: 'admin',
+    userPlaceholder: 'caiva_monitor',
+    hostPlaceholder: 'mongo-prod-01.bank.local',
+    unreachableLabel: 'Cannot reach MongoDB',
+    rolePrep: (
+      <>Use a user with the built-in <strong><code className="font-mono">clusterMonitor</code></strong> role (read-only
+      server status, replication and current operations). Leave user and password empty if the server runs without
+      authentication. Used for health checks only — nothing is written.</>
+    ),
+  },
+  proxysql: {
+    label: 'ProxySQL',
+    runner: 'proxysql_db',
+    icon: '🔀',
+    defaultPort: 6032,
+    dbFieldLabel: 'Admin schema',
+    dbFieldHint: 'Not used (admin interface)',
+    dbPlaceholder: 'main',
+    dbDefault: 'main',
+    userPlaceholder: 'radmin (or a stats user)',
+    hostPlaceholder: 'proxysql-01.bank.local',
+    unreachableLabel: 'Cannot reach the ProxySQL admin interface',
+    rolePrep: (
+      <>Use the ProxySQL <strong>admin interface</strong> (port 6032) with a read-only <code className="font-mono">admin-stats_credentials</code> user.
+      CAIVA only reads <code className="font-mono">runtime_mysql_servers</code>, <code className="font-mono">stats_mysql_*</code> and global variables. Nothing is changed.</>
+    ),
+  },
+  redis: {
+    label: 'Redis',
+    runner: 'redis_db',
+    icon: '🟥',
+    defaultPort: 6379,
+    credsOptional: true,
+    dbFieldLabel: 'Database number',
+    dbFieldHint: 'Default 0',
+    dbPlaceholder: '0',
+    dbDefault: '0',
+    userPlaceholder: 'default (or an ACL user)',
+    hostPlaceholder: 'redis-prod-01.bank.local',
+    unreachableLabel: 'Cannot reach Redis',
+    rolePrep: (
+      <>Give the monitoring ACL user <strong><code className="font-mono">INFO, CONFIG GET, SLOWLOG, PING</code></strong>
+      {' '}only (e.g. <code className="font-mono">ACL SETUSER caiva_monitor on &gt;pass +info +config|get +slowlog +ping</code>).
+      Leave the user empty to use the default user with just the password. Nothing is written.</>
     ),
   },
 };
@@ -312,6 +369,7 @@ export function SqlDbForm({
           <p className="text-sm text-emerald-800">
             <strong className="font-medium">{target}</strong> is ready to scan.
           </p>
+          <p className="mt-1 text-xs text-emerald-800">Health checks start within the hour · <a href="/db-health" className="underline">DB &amp; Device Health</a></p>
           <button
             type="button"
             onClick={onCancel}
@@ -329,6 +387,7 @@ export function SqlDbForm({
         <p className="text-slate-600 mb-4">
           <strong className="text-slate-900">{target}</strong> is now ready to scan.
         </p>
+        <p className="text-sm text-slate-600 mb-4">Its health is now checked on a schedule (default hourly): <a href="/db-health" className="text-primary-600 underline">open DB &amp; Device Health</a>.</p>
         <p className="text-xs text-slate-500 mb-4">
           Backend runner: <code className="font-mono">{cfg.runner}</code> · CIS {cfg.label} Benchmark plugins will execute on the next scan tick.
         </p>
@@ -458,7 +517,7 @@ export function SqlDbForm({
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder={cfg.userPlaceholder}
-                required
+                required={!cfg.credsOptional}
                 className={inputCls + " font-mono"}
               />
             </div>
@@ -471,7 +530,7 @@ export function SqlDbForm({
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                required
+                required={!cfg.credsOptional}
                 className={inputCls + " font-mono"}
               />
             </div>

@@ -2724,7 +2724,8 @@ function AddConnectionModal({ onClose }: { onClose: () => void }) {
               )}
               {ptype && ptype !== 'windows' && ptype !== 'linux' && (
                 <div style={{ marginTop: 6, marginLeft: -24, marginRight: -24 }}>
-                  <ConnectWizardPage embedded initialPlatform={ptype} />
+                  {/* key: a new type starts a fresh form (the wizard only boots once per mount) */}
+                  <ConnectWizardPage key={ptype} embedded initialPlatform={ptype} />
                 </div>
               )}
             </div>

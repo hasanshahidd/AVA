@@ -18,7 +18,9 @@ from .catalog import FEATURE_KEYS, GUARDRAIL_BY_KEY, GUARDRAILS
 
 SETTINGS_KEY = "ai_guardrails"
 _TOOL_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-DEFAULT_TOOLS = ["search_findings", "get_finding", "get_asset", "list_controls"]  # read-only lookups
+DEFAULT_TOOLS = ["search_findings", "get_finding", "get_asset", "list_controls",   # read-only lookups
+                 # network assistant (grc/modules/netsvc/assistant.py): read-only network lookups
+                 "list_active_alarms", "device_status", "top_talkers", "path_trace", "service_availability", "find_device"]
 LIMIT_KEYS = ("daily_calls", "monthly_tokens", "monthly_cost_usd")
 
 

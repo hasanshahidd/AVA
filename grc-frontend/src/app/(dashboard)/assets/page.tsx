@@ -33,12 +33,14 @@ import {
   LayoutDashboard,
   Boxes,
   History,
+  Network,
   Package,
 } from 'lucide-react';
 // CIS Benchmark now lives as a tab inside IT Asset Inventory (merged from the
 // former standalone /compliance-overview page). Render just the overview body —
 // not the default export's own Overview/Rules tab strip, which the design drops.
 import CisBenchmark from './_cis/CisBenchmark';
+import NetworkPanel from './_network/NetworkPanel';
 // Design-handoff theme (warm cream + IBM Plex), scoped under .asset-suite.
 import './_suite/asset-suite.css';
 import { InventoryStats } from './_suite/InventoryStats';
@@ -61,12 +63,12 @@ export default function AssetsPage() {
   // browser Back/Forward walk the views. Switching view drops the previous view's filters.
   const tabParam = searchParams.get('tab');
   const hasRegisterFilters = Array.from(searchParams.keys()).some((k) => k.startsWith('f.') || k.startsWith('r.') || k === 'view' || k === 'scan_mode' || k === 'scan_depth');
-  const activeView: 'overview' | 'inventory' | 'cis' | 'history' | 'software' =
-    tabParam === 'cis' || tabParam === 'inventory' || tabParam === 'history' || tabParam === 'overview' || tabParam === 'software' ? tabParam : hasRegisterFilters ? 'inventory' : 'overview';
+  const activeView: 'overview' | 'inventory' | 'network' | 'cis' | 'history' | 'software' =
+    tabParam === 'cis' || tabParam === 'inventory' || tabParam === 'network' || tabParam === 'history' || tabParam === 'overview' || tabParam === 'software' ? tabParam : hasRegisterFilters ? 'inventory' : 'overview';
   // The view is always explicit in the URL (?tab=): a filter never decides which view Back returns to.
   // A legacy link without ?tab= is resolved once (above) and written back without a history entry.
   useEffect(() => { if (!tabParam) updateUrl((p) => { p.set('tab', activeView); }, 'replace'); }, [tabParam, activeView]);
-  const switchView = (v: 'overview' | 'inventory' | 'cis' | 'history' | 'software') => updateUrl((p) => {
+  const switchView = (v: 'overview' | 'inventory' | 'network' | 'cis' | 'history' | 'software') => updateUrl((p) => {
     Array.from(p.keys()).filter((k) => /^(f|r|pf|d|h|sw)\./.test(k) || k.startsWith('c.swreg.') || ['drill', 'view', 'scan_mode', 'scan_depth', 'cis'].includes(k)).forEach((k) => p.delete(k));
     p.set('tab', v);
   });
@@ -377,7 +379,7 @@ export default function AssetsPage() {
   const noopEvent = { stopPropagation: () => {} } as unknown as React.MouseEvent;
 
   return (
-    <div className="asset-suite assets-light space-y-2 px-3 sm:px-4 pt-0" style={{ marginTop: -10, fontSize: 13.5 }}>
+    <div className="asset-suite assets-light space-y-2 px-3 sm:px-4 pt-3" style={{ fontSize: 13.5 }}>
       {/* Common header (mock): one title + actions on top, the Inventory | CIS
           toggle below it — so the page name appears once and the toggle sits
           left, styled like the mock (grey track, white pill, green active). */}
@@ -394,6 +396,7 @@ export default function AssetsPage() {
               actions={[
                 { key: 'overview', label: 'Overview', icon: LayoutDashboard, onClick: () => switchView('overview'), active: activeView === 'overview' },
                 { key: 'inventory', label: 'Inventory', icon: Boxes, onClick: () => switchView('inventory'), active: activeView === 'inventory' },
+                { key: 'network', label: 'Network map', icon: Network, onClick: () => switchView('network'), active: activeView === 'network' },
                 { key: 'cis', label: 'CIS Benchmark', icon: ShieldCheck, onClick: () => switchView('cis'), active: activeView === 'cis' },
                 { key: 'software', label: 'Software', icon: Package, onClick: () => switchView('software'), active: activeView === 'software' },
                 { key: 'history', label: 'Asset history', icon: History, onClick: () => switchView('history'), active: activeView === 'history' },
@@ -415,6 +418,8 @@ export default function AssetsPage() {
 
       {activeView === 'overview' ? (
         <OneWindow><InventoryOverview /></OneWindow>
+      ) : activeView === 'network' ? (
+        <NetworkPanel />
       ) : activeView === 'cis' ? (
         <OneWindow><CisBenchmark view={cisView} /></OneWindow>
       ) : activeView === 'history' ? (

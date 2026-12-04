@@ -35,6 +35,10 @@ from ._pentest_runs import PentestRun  # noqa: F401 - AVA pentest batch/run doma
 from ._pentest_run_assets import PentestRunAsset  # noqa: F401 - AVA pentest per-asset run state (P1)
 from ._pentest_run_findings import PentestRunFinding  # noqa: F401 - AVA pentest immutable per-run finding snapshot
 from ._asset_risk_snapshot import AssetRiskSnapshot  # noqa: F401 - AVA risk posture daily per-asset snapshot
+from ._65_db_health_models import DbHealthRun  # noqa: F401 - database health check runs
+from ._66_db_health_data_models import DbHealthMetric, DbHealthPlan, DbHealthQueryStat  # noqa: F401 - db health metrics, query samples, plans
+from ._67_db_health_ops_models import DbHealthSlo, DbHealthTemplate  # noqa: F401 - db health templates + SLOs
+from ._68_db_health_perf_models import DbHealthAlert, DbHealthPerf, DbHealthPerfExt, DbHealthQueryIo, DbHealthView  # noqa: F401 - db health perf samples, alert history, views, query I/O
 
 from ._60_helpdesk_native_models import *  # noqa: F401,F403 - AVA-native Help Desk engine models
 from ._61_helpdesk_mail_models import *  # noqa: F401,F403 - AVA-native Help Desk email model
@@ -65,3 +69,9 @@ from ._90_helpdesk_virtual_agent_models import *  # noqa: F401,F403 - HD virtual
 from ._90_helpdesk_ola_models import *  # noqa: F401,F403 - HD OLA targets + OLA/UC legs (r18)
 from ._90_helpdesk_kb_governance_models import *  # noqa: F401,F403 - HD KB version history (r18)
 from ..ai_gateway.models import AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log
+from ._91_netmon_models import NetAlarm, NetEvent, NetIfSample, NetMaintenance, NetMonSettings  # noqa: F401 - network monitoring
+from ._92_netcfg_models import NetConfigDevice, NetConfigVersion, NetDeviceState  # noqa: F401 - config backup, device state
+from ._93_netflow_models import NetFlowBucket, NetFlowSeen  # noqa: F401 - traffic analysis (NetFlow / IPFIX / sFlow)
+from ._94_netsvc_models import NetService, NetSite  # noqa: F401 - branch collectors, business services + SLA
+from ._95_netrollup_models import NetFlowRollup, NetIfRollup  # noqa: F401 - hourly / daily network history
+from ._96_netnotify_models import NetNotifyLog  # noqa: F401 - network alarm SMS / Telegram / WhatsApp send log

@@ -189,6 +189,17 @@ def _drop_orphan_relation_type(engine: Engine, table_name: str) -> bool:
         return False
 
 
+def create_all_batched(engine: Engine) -> None:
+    """create_all with each DDL statement committed on its own (autocommit). One transaction for all
+    ~460 tables holds a lock per table / index / sequence until the end and exceeds Postgres' default
+    lock table (max_locks_per_transaction=64) on a fresh database: "out of shared memory".
+    Same FK ordering (incl. cycles) as a plain create_all; a partial run is finished by checkfirst."""
+    from .models import Base as _Base
+
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        _Base.metadata.create_all(bind=conn, checkfirst=True)
+
+
 def safe_metadata_create_all(engine: Engine, *, slug: str, attempts: int = 3) -> None:
     """Race-tolerant ``Base.metadata.create_all`` for multi-worker startup.
 
@@ -200,7 +211,7 @@ def safe_metadata_create_all(engine: Engine, *, slug: str, attempts: int = 3) ->
     last_err: Optional[BaseException] = None
     for attempt in range(1, attempts + 1):
         try:
-            _Base.metadata.create_all(bind=engine, checkfirst=True)
+            create_all_batched(engine)
             return
         except Exception as e:
             last_err = e

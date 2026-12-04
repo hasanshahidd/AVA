@@ -246,6 +246,22 @@ app.include_router(report_scheduler_router)
 # Performance (exec) dashboard read-only aggregates — isolated module: grc/modules/exec_dashboard
 from grc.modules.exec_dashboard.router import router as exec_dashboard_router
 app.include_router(exec_dashboard_router)
+# Read-only scheduled health checks on saved database logins — grc/modules/db_health
+from grc.modules.db_health.router import router as db_health_router; app.include_router(db_health_router)
+from grc.modules.db_health.router_data import router as db_health_data_router; app.include_router(db_health_data_router)
+from grc.modules.db_health.router_ops import router as db_health_ops_router; app.include_router(db_health_ops_router)
+from grc.modules.db_health.router_perf import router as db_health_perf_router; app.include_router(db_health_perf_router)
+# Inventory network diagram — grc/modules/network_map
+from grc.modules.network_map.router import router as network_map_router; app.include_router(network_map_router)
+# Network monitoring: interface polling, traps / syslog, alarms, maintenance — grc/modules/netmon
+from grc.modules.netmon.router import router as netmon_router; app.include_router(netmon_router)
+# Network config backup, change detection & compliance — grc/modules/netcfg
+from grc.modules.netcfg.router import router as netcfg_router; app.include_router(netcfg_router)
+# Traffic analysis (NetFlow / IPFIX / sFlow) + path trace — grc/modules/netflow
+from grc.modules.netflow.router import router as netflow_router; app.include_router(netflow_router)
+# Business services + SLA, branch collectors (sites), network MCP — grc/modules/netsvc
+from grc.modules.netsvc.router import collector_router as netsvc_collector_router, router as netsvc_router; app.include_router(netsvc_router); app.include_router(netsvc_collector_router)
+from grc.modules.netsvc.assistant import router as netsvc_assistant_router; app.include_router(netsvc_assistant_router)  # "Ask about your network"
 # Interactive dashboards kit: saved views (grc_ui_saved_views) - isolated module: grc/modules/interactive
 from grc.modules.interactive.router import router as interactive_ui_router; app.include_router(interactive_ui_router)
 # IT Asset Inventory Overview estate composition (read-only) — isolated module: grc/modules/estate_overview

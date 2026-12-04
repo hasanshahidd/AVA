@@ -60,6 +60,7 @@ import NotesPanel from './_tabs/NotesPanel';
 import HistoryPanel from './_tabs/HistoryPanel';
 import RisksPanel from './_tabs/RisksPanel';
 import VulnerabilitiesPanel from './_tabs/VulnerabilitiesPanel';
+import DbHealthCard from './_db-health-card';
 import AdvisoriesPanel from './_tabs/AdvisoriesPanel';
 import AttachmentsPanel from './_tabs/AttachmentsPanel';
 import CompliancePanel from './_tabs/CompliancePanel';
@@ -923,6 +924,7 @@ export default function AssetDetailPage() {
                     only implied the passive scan was incomplete. Re-enable ONLY alongside a real
                     active-scan feature (which the backend requires be authorization-gated). */}
                 {false && overviewData.external && <ScopeAuthorizationCard asset={asset} canManage={canEdit} />}
+                <DbHealthCard assetId={Number(assetId)} />
                 {advCount > 0 && (
                   <button type="button" onClick={() => setActiveTab('advisories')}
                     className="mb-3 flex w-full items-center gap-3 rounded-xl border border-[#F3C0BE] bg-[#FCEDEC] px-4 py-3 text-left transition-colors hover:bg-[#FBE2E0]">
