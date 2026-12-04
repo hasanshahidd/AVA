@@ -8,17 +8,22 @@ from grc.modules.workflows.templates import TEMPLATES
 from grc.modules.workflows.triggers import EVENT_NAMES
 
 SETUP_FIELDS = {"Users", "Approvers", "Connection ID", "Connector ID", "Teams connection ID", "Channel ID",
-                "Campaign ID", "Credential profile ID", "Source key", "Report schedule ID"}
+                "Campaign ID", "Credential profile ID", "Source key", "Report schedule ID",
+                "Owner", "Configuration item ID", "KB article ID",
+                "Slack connection ID", "Ticketing connection ID"}
 
 
 def _setup_only(err: str) -> bool:
     m = re.search(r"'([^']+)' is required", err)
-    return bool(m and m.group(1) in SETUP_FIELDS) or "pick at least one approver" in err
+    return (bool(m and m.group(1) in SETUP_FIELDS) or "pick at least one approver" in err
+            or "pick the workflow to run" in err)
 
 
 def test_template_keys_unique_and_many():
     keys = [t["key"] for t in TEMPLATES]
     assert len(keys) == len(set(keys))
+    names = [t["name"].lower() for t in TEMPLATES]
+    assert len(names) == len(set(names)), sorted({n for n in names if names.count(n) > 1})
     assert len(keys) >= 60
 
 

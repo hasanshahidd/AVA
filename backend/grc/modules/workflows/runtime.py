@@ -16,12 +16,14 @@ import logging
 import os
 import threading
 import time
+from typing import Dict
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, update
 from sqlalchemy.orm import Session
 
 from . import engine
+from . import formulas as F
 from .hooks import emit
 from .models import WfApproval, WfEvent, WfRun, WfStep, WfWorkflow
 
@@ -60,9 +62,16 @@ def process_events(db: Session, limit: int = 100) -> int:
 
 
 def process_queued(db: Session, limit: int = 50) -> int:
-    ids = [r.id for r in db.query(WfRun.id).filter(WfRun.status == "queued").order_by(WfRun.id).limit(limit)]
+    rows = (db.query(WfRun.id, WfRun.workflow_id, WfRun.parent_run_id, WfRun.started_at)
+            .filter(WfRun.status == "queued").order_by(WfRun.id).limit(limit).all())
     n = 0
-    for rid in ids:
+    full: set = set()
+    for rid, wf_id, parent_id, started_at in rows:
+        if parent_id is None and started_at is None:  # a new top-level run: respect max_concurrent_runs
+            wf = db.get(WfWorkflow, wf_id)
+            if wf_id in full or (wf and engine.at_capacity(db, wf)):
+                full.add(wf_id)  # oldest first: later runs of a full workflow keep waiting their turn
+                continue
         if _claim(db, WfRun, rid, [WfRun.status == "queued"], {"status": "running"}):
             engine.advance(db, db.query(WfRun).filter(WfRun.id == rid).first())
             n += 1
@@ -97,6 +106,16 @@ def process_due_waits(db: Session, limit: int = 50) -> int:
     return n
 
 
+def process_joins(db: Session, limit: int = 200) -> int:
+    """Resume parallel / sub-workflow steps whose child runs have all finished."""
+    # ponytail: scans waiting runs in Python; add an indexed 'joining' flag if thousands wait at once
+    n = 0
+    for run in db.query(WfRun).filter(WfRun.status == "waiting", WfRun.resume_at.is_(None)).order_by(WfRun.id).limit(limit):
+        if (run.vars or {}).get("_join") and engine.finish_join(db, run):
+            n += 1
+    return n
+
+
 def process_schedules(db: Session) -> int:
     now = datetime.utcnow()
     due = (db.query(WfWorkflow).filter(WfWorkflow.enabled.is_(True), WfWorkflow.trigger_type == "schedule",
@@ -104,12 +123,15 @@ def process_schedules(db: Session) -> int:
     n = 0
     for wf in due:
         try:
-            nxt = engine.next_fire(wf.schedule_cron or "", now)
+            nxt = engine.next_fire(wf.schedule_cron or "", now, wf.timezone)
         except Exception:  # noqa: BLE001
             nxt = None
         if not _claim(db, WfWorkflow, wf.id, [WfWorkflow.next_run_at == wf.next_run_at], {"next_run_at": nxt}):
             continue
         db.refresh(wf)
+        bh = wf.business_hours or {}
+        if bh.get("schedule_only") and not F.in_business_hours(now, bh, wf.timezone):
+            continue  # outside business hours: skip this fire (next one is already set)
         engine.start_run(db, wf, trigger_type="schedule", payload={"fired_at": now.isoformat()})
         n += 1
     return n
@@ -154,13 +176,26 @@ def periodic_checks(db: Session, tenant_id: int) -> int:
     return n
 
 
+REMATCH_SECONDS = 300
+_last_rematch: Dict[int, float] = {}
+
+
 def tick_tenant(db: Session, tenant_id: int, periodic: bool) -> None:
     if periodic:
         periodic_checks(db, tenant_id)
+        if time.monotonic() - _last_rematch.get(tenant_id, 0.0) >= REMATCH_SECONDS:
+            _last_rematch[tenant_id] = time.monotonic()
+            try:
+                from .advisory_watch import rematch
+                rematch(db, tenant_id)
+            except Exception:  # noqa: BLE001 — advisories must never stop the workflow runtime
+                db.rollback()
+                logger.warning("workflows: advisory re-match failed for tenant %s", tenant_id, exc_info=True)
     process_schedules(db)
     process_events(db)
     process_queued(db)
     process_due_waits(db)
+    process_joins(db)
 
 
 def _loop() -> None:

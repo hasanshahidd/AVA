@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session
@@ -210,11 +210,79 @@ def _adv_insert(a):
     return [("advisory.created", _adv_payload(a))]
 
 
+def _adv_hits(a) -> List[tuple]:
+    """(CVE, asset id, endpoint name) for every OPEN register finding of this advisory's CVEs.
+    Read from the register (the same source and "open" rule recheck_advisory matches on); the
+    applicability rows are not written yet when this runs inside the flush."""
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import object_session
+    from grc.models import ITAsset, Vulnerability, VulnerabilityAssetLink
+    from grc.modules.advisories.applicability import _still_open
+    cves = sorted({c.cve_id.upper() for c in a.cves if c.cve_id})
+    if not cves:
+        return []
+    # ponytail: every asset with the finding, ignoring a narrowed manual match scope (rare)
+    q = (select(func.upper(Vulnerability.cve_id), ITAsset.id, func.coalesce(ITAsset.host_name, ITAsset.name))
+         .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
+         .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
+         .where(Vulnerability.tenant_id == a.tenant_id, func.upper(Vulnerability.cve_id).in_(cves),
+                VulnerabilityAssetLink.link_source != "advisory", _still_open()).distinct())
+    return list(object_session(a).connection().execute(q))
+
+
+def _adv_matches(a, hits: Optional[List[tuple]] = None, only: Optional[set] = None, prefix: str = "") -> dict:
+    """Payload fields naming the CVEs and endpoints, e.g. "CVE-2026-3055 on WEB-01, DB-02".
+    `only` limits it to some asset ids (the newly affected ones), under keys starting with `prefix`."""
+    hits = _adv_hits(a) if hits is None else hits
+    by_cve: Dict[str, set] = {}
+    ids, names = set(), set()
+    for cve, aid, host in hits:
+        if only is None or aid in only:
+            by_cve.setdefault(cve, set()).add(host)
+            ids.add(aid)
+            names.add(host)
+    out = {f"{prefix}asset_ids": sorted(ids), f"{prefix}affected_assets": ", ".join(sorted(names)),
+           f"{prefix}matches": "; ".join(f"{c} on {', '.join(sorted(hs))}" for c, hs in sorted(by_cve.items()))}
+    if not prefix:
+        out["cve_ids"] = ", ".join(sorted({c.cve_id.upper() for c in a.cves if c.cve_id}))
+    return out
+
+
+def _adv_alerted(a, key: str) -> set:
+    """Asset ids already alerted for this advisory since it last stopped affecting anything."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import object_session
+    q = (select(WfEvent.name, WfEvent.payload).where(WfEvent.tenant_id == a.tenant_id, WfEvent.dedupe_key == key,
+                                                     WfEvent.name.in_(ADV_EVENTS)).order_by(WfEvent.id))
+    told: set = set()
+    for name, payload in object_session(a).connection().execute(q):
+        if name == "advisory.assets_cleared":
+            told = set()
+        else:
+            told |= set((payload or {}).get("asset_ids") or [])
+    return told
+
+
+ADV_EVENTS = ("advisory.assets_affected", "advisory.assets_cleared")
+
+
 def _adv_update(a):
+    """Alert when an advisory starts affecting endpoints, AND again whenever more endpoints are
+    affected later (only the new ones are listed as new). When it no longer affects any endpoint,
+    send 'cleared'; if it comes back after that, every endpoint counts as new again."""
+    key = f"advisory:{a.id}"
     ch, old, new = _changed(a, "asset_affected_count")
-    if ch and (new or 0) > 0 and (old or 0) == 0:
-        return [("advisory.assets_affected", _adv_payload(a))]
-    return []
+    if ch and (old or 0) > 0 and not new:
+        return [("advisory.assets_cleared", {**_adv_payload(a), "previous_count": old}, key)]
+    if not (a.asset_affected_count or 0):
+        return []
+    hits = _adv_hits(a)
+    told = _adv_alerted(a, key)
+    fresh = {aid for _, aid, _ in hits} - told
+    if not fresh:
+        return []
+    return [("advisory.assets_affected", {**_adv_payload(a), **_adv_matches(a, hits),
+                                          **_adv_matches(a, hits, fresh, "new_"), "first_alert": not told}, key)]
 
 
 def _vuln_exception_update(v):
@@ -382,7 +450,7 @@ def _listen(model, on_insert=None, on_update=None) -> None:
     def make(builder):
         def handler(mapper, connection, target):
             try:
-                rows = [_row(n, getattr(target, "tenant_id", None), p) for n, p in builder(target)]
+                rows = [_row(n, getattr(target, "tenant_id", None), p, *k) for n, p, *k in builder(target)]
             except Exception:  # noqa: BLE001
                 logger.warning("workflows: event builder failed for %s", model.__name__, exc_info=True)
                 return

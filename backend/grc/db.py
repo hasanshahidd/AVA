@@ -284,6 +284,25 @@ def _ensure_vulnerability_exploit_class(engine: Engine) -> None:
         ))
 
 
+def _ensure_workflow_columns(engine: Engine) -> None:
+    """Additive nullable columns on the workflow tables (create_all only makes new tables)."""
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import inspect as sa_inspect
+    inspector = sa_inspect(engine)
+    cols = {
+        "wf_workflows": ["max_concurrent_runs INTEGER", "timezone VARCHAR(64)", "business_hours JSON",
+                         "access JSON"],
+        "wf_runs": ["dry_run BOOLEAN DEFAULT FALSE"],
+    }
+    with engine.begin() as conn:
+        for table, defs in cols.items():
+            if not inspector.has_table(table):
+                continue
+            for d in defs:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {d}"))
+
+
 def _ensure_pentest_run_columns(engine: Engine) -> None:
     """Additive nullable columns on grc_pentest_runs. create_all only makes tables, so an
     already-provisioned DB needs these added or the mapped-column SELECT on every run read 500s.
@@ -580,6 +599,10 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_vulnerability_exploit_class(engine)
         except Exception:
             logger.exception("vulnerability exploit_class ensure failed for slug=%s", slug)
+        try:
+            _ensure_workflow_columns(engine)
+        except Exception:
+            logger.exception("workflow columns ensure failed for slug=%s", slug)
         try:
             _ensure_pentest_run_columns(engine)
         except Exception:

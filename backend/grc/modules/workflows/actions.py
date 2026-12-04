@@ -7,8 +7,8 @@ param schema the builder UI renders as a form.
 Param types: string | text | number | bool | select | user | users | emails
 Values may contain {{templates}} (resolved by the engine before the call).
 
-No action calls an arbitrary URL (SSRF). Outbound chat (Slack/Teams) will go through
-an allowlisted Integrations connection, not a free-text URL.
+Outbound calls: chat and ITSM go through a configured Integrations connection; the HTTP step
+(integrations.py) only reaches hosts on the workspace allowlist, through the SSRF guard.
 """
 from __future__ import annotations
 
@@ -33,6 +33,8 @@ class ActionContext:
     tenant_id: int
     run_id: int
     workflow_name: str
+    raw: Optional[dict] = None     # the step's params before templates (integration steps fill secrets from it)
+    scope: Optional[dict] = None
 
 
 class ActionError(Exception):
@@ -511,7 +513,7 @@ def ctem_approve_plan(ctx: ActionContext, p: dict) -> dict:
         return {"ok": False}
     now = datetime.utcnow()
     if plan.approved_at is None:
-        uid = _ids(p.get("approved_by_id"))
+        uid = [i for i in _ids(p.get("approved_by_id")) if human_decision(ctx, i, "approved")]
         u = ctx.db.query(GRCUser).filter(GRCUser.id == uid[0]).first() if uid else None
         plan.approved_by_id = u.id if u else None
         plan.approved_by_name = (getattr(u, "display_name", None) or getattr(u, "email", None)) if u else None
@@ -803,6 +805,18 @@ def vuln_request_exception(ctx: ActionContext, p: dict) -> dict:
     return {"exception_status": v.exception_status}
 
 
+def human_decision(ctx: ActionContext, user_id: int, status: str) -> bool:
+    """True when `user_id` really decided (`status`: approved / rejected) an Approval step of this run
+    or a run it was started from. A workflow can't name someone else as the decider."""
+    from .models import WfApproval, WfRun
+    ids, rid = [], ctx.run_id
+    while rid and len(ids) < 10:
+        ids.append(rid)
+        rid = ctx.db.query(WfRun.parent_run_id).filter(WfRun.id == rid).scalar()
+    return ctx.db.query(WfApproval.id).filter(WfApproval.run_id.in_(ids), WfApproval.decided_by_id == user_id,
+                                              WfApproval.status == status).first() is not None
+
+
 @action("vulnerability.decide_exception", label="Approve / deny risk exception", module="Vulnerabilities",
         description="Record the decision on a requested exception (approver must differ from requester).",
         params=[P("vulnerability_id", "Vulnerability ID", "number", True),
@@ -813,8 +827,11 @@ def vuln_request_exception(ctx: ActionContext, p: dict) -> dict:
 def vuln_decide_exception(ctx: ActionContext, p: dict) -> dict:
     _require(p, "vulnerability_id", "decision", "decided_by")
     from grc.services.vuln_exception import approve_exception, deny_exception
-    v = _vuln(ctx, p["vulnerability_id"])
     actor = _int(p["decided_by"], "decided_by")
+    if not human_decision(ctx, actor, "approved" if p["decision"] == "approve" else "rejected"):
+        raise ActionError("'Decided by' must be the person who decided this run's Approval step "
+                          "(use {{vars.<approval step>.decided_by_id}})")
+    v = _vuln(ctx, p["vulnerability_id"])
     if p["decision"] == "approve":
         _exc_call(approve_exception, vuln=v, actor_id=actor, comment=p.get("comment"))
     else:
@@ -966,25 +983,37 @@ def helpdesk_link_kb(ctx: ActionContext, p: dict) -> dict:
                 P("link", "Link URL")],
         outputs=["message_id"])
 def notify_teams(ctx: ActionContext, p: dict) -> dict:
-    _require(p, "connection_id", "channel_id", "title", "message")
+    return collab_send(ctx, p, "msteams", "Microsoft Teams")
+
+
+def connection(ctx: ActionContext, connection_id, providers=None, category=None):
+    """A configured Integrations connection of this workspace, and its adapter."""
     from grc.models import IntegrationConnection
-    from grc.modules.connectors.base import CollabMessage
-    from grc.modules.connectors.registry import build_adapter
+    from grc.modules.connectors.registry import build_adapter, get_provider_meta
     from grc.services.connector_credentials import decrypt_credentials
     conn = ctx.db.query(IntegrationConnection).filter(
-        IntegrationConnection.id == _int(p["connection_id"], "connection_id"),
+        IntegrationConnection.id == _int(connection_id, "connection_id"),
         IntegrationConnection.tenant_id == ctx.tenant_id).first()
-    if not conn or conn.integration_type != "msteams":
-        raise ActionError("Pick a connected Microsoft Teams integration")
-    adapter = build_adapter(provider=conn.integration_type, console_url=conn.console_url,
-                            credentials=decrypt_credentials(conn.encrypted_credentials) or {},
-                            config=conn.provider_config or {}, oauth_tokens=decrypt_credentials(conn.oauth_tokens) or {})
+    meta = get_provider_meta(conn.integration_type) if conn else None
+    if not conn or (providers and conn.integration_type not in providers) or (category and (not meta or meta.category != category)):
+        return None, None
+    return conn, build_adapter(provider=conn.integration_type, console_url=conn.console_url,
+                               credentials=decrypt_credentials(conn.encrypted_credentials) or {},
+                               config=conn.provider_config or {}, oauth_tokens=decrypt_credentials(conn.oauth_tokens) or {})
+
+
+def collab_send(ctx: ActionContext, p: dict, provider: str, label: str) -> dict:
+    _require(p, "connection_id", "channel_id", "title", "message")
+    from grc.modules.connectors.base import CollabMessage
+    conn, adapter = connection(ctx, p["connection_id"], providers={provider})
+    if not conn:
+        raise ActionError(f"Pick a connected {label} integration")
     try:
         mid = adapter.send_message(str(p["channel_id"]), CollabMessage(
             title=str(p["title"]), body_markdown=str(p["message"]), severity=p.get("severity") or "info",
             link_url=p.get("link") or None))
     except Exception as e:  # noqa: BLE001
-        raise ActionError(f"Teams rejected the message: {e}")
+        raise ActionError(f"{label} rejected the message: {e}")
     return {"message_id": mid}
 
 
