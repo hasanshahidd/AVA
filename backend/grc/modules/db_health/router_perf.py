@@ -117,6 +117,8 @@ def fleet(db: Session = Depends(get_db), current_user: GRCUser = Depends(require
     items, attention = [], []
     tiles = {"servers": 0, "healthy": 0, "warning": 0, "critical": 0, "offline": 0, "blocking": 0, "deadlocks": 0}
     for c in _conns(db, _tids(db, current_user)):
+        if not c.is_active:   # revoked agent / switched-off login: not monitored (same as the dashboard tile)
+            continue
         run, p = service.last_run(db, c.id), perf.latest(db, c.id, with_raw=False)
         off = _offline(run)
         it = {"id": c.id, "name": c.connection_name, "engine": c.integration_type, "host": c.console_url,

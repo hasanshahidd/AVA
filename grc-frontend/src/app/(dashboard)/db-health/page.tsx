@@ -84,7 +84,7 @@ export default function DbHealthPage() {
           <div className="min-w-0 flex-1">
             <h1 className="m-0 !text-[20px] font-semibold tracking-[-0.01em] text-[#0F172A]">Database and device health</h1>
             <p className="m-0 mt-1 text-[12.5px] text-[#64748B]">
-              Read-only monitoring of {nfmt(all.length)} database{all.length === 1 ? '' : 's'}, devices and websites. Nothing is ever changed on a target.{' '}
+              Read-only monitoring of {nfmt(all.filter((c) => c.active).length)} database{all.filter((c) => c.active).length === 1 ? '' : 's'}, devices and websites. Nothing is ever changed on a target.{' '}
               <Link className="font-medium text-[#28578F] hover:underline" href="/asset-discovery?tab=connections">Add a login</Link>
             </p>
           </div>

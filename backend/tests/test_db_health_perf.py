@@ -29,6 +29,15 @@ def _app(db, monkeypatch, tids=(1,)):
     return TestClient(app)
 
 
+def _setup_one(db, tenant, name, itype):
+    from grc.models import IntegrationConnection
+    c = IntegrationConnection(tenant_id=tenant, connection_name=name, integration_type=itype, category="database",
+                              console_url=f"{name}-host", is_active=False)
+    db.add(c)
+    db.commit()
+    return c
+
+
 def _setup(db, *conns):
     from grc.models import IntegrationConnection, Tenant
     db.add_all([Tenant(id=1, name="t1", slug="t1"), Tenant(id=2, name="t2", slug="t2")])
@@ -173,6 +182,8 @@ def test_fleet_tiles_offline_and_collectors(monkeypatch):
         sql, pg, down, never, foreign = _setup(
             db, (1, "sql1", "mssql_sql", None), (1, "pg1", "postgres_sql", {"db_health": {"enabled": False}}),
             (1, "down", "mysql_sql", None), (1, "never", "redis_db", None), (2, "foreign", "postgres_sql", None))
+        revoked = _setup_one(db, 1, "revoked", "postgres_sql")
+        _run(db, revoked, "crit", [], error="could not connect: agent revoked")   # not monitored: not counted
         _run(db, sql, "crit", [_row("blocking", "crit", 12, "sessions", {"longest_wait_s": 400}),
                                _row("deadlocks", "crit", 276.0, "per day", {"count_7d": 1932}),
                                _row("connections", "ok", 40, "%"), _row("backup_full", "error", None)])
