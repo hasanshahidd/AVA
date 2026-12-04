@@ -707,6 +707,7 @@ func deepCollect(apiToken string) string {
 		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp)
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", tmp)
+		collectors.KillTreeOnTimeout(cmd)
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -995,6 +996,7 @@ func runMacChecks(apiToken string, jobs []cisJob) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(to)*time.Second)
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", j.Sh.Command)
+		collectors.KillTreeOnTimeout(cmd)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
