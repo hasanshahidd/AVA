@@ -151,6 +151,24 @@ class HandshakeIn(BaseModel):
     k8s_server: Optional[str] = None             # Kubernetes (alt: server+token+ca)
     k8s_token: Optional[str] = None              # Kubernetes
     k8s_ca_cert: Optional[str] = None            # Kubernetes
+    # SNMP: v2c uses agent_password as the community; v3 (USM) uses these.
+    snmp_version: Optional[str] = None           # 'v2c' (default) | 'v3'
+    snmp_user: Optional[str] = None
+    snmp_auth_proto: Optional[str] = None        # 'MD5' | 'SHA' | 'SHA256'
+    snmp_auth_pass: Optional[str] = None
+    snmp_priv_proto: Optional[str] = None        # 'AES' | 'none'
+    snmp_priv_pass: Optional[str] = None
+    snmp_context: Optional[str] = None
+
+
+def _snmp_v3(body: "HandshakeIn") -> Optional[dict]:
+    """SNMPv3 USM credential keys from the handshake (clear text; encrypted only when stored), or None for v2c."""
+    if (body.snmp_version or "").lower() != "v3":
+        return None
+    return {"snmp_version": "v3", "snmp_user": (body.snmp_user or "").strip(),
+            "snmp_auth_proto": (body.snmp_auth_proto or "SHA").upper(), "snmp_auth_pass": body.snmp_auth_pass or "",
+            "snmp_priv_proto": body.snmp_priv_proto or "none", "snmp_priv_pass": body.snmp_priv_pass or "",
+            "snmp_context": (body.snmp_context or "").strip()}
 
 
 # In-memory status store. Production would use Redis; for v1 this is fine
@@ -194,6 +212,7 @@ def issue_token(
     _allowed_platforms = {
         "windows", "linux", "aws", "digitalocean", "digitalocean_api", "cisco",
         "oracle", "mssql", "postgres", "mysql", "ad", "azure", "k8s", "snmp",
+        "mongodb", "redis", "proxysql",
     }
     if body.platform not in _allowed_platforms:
         raise HTTPException(
@@ -340,6 +359,9 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
         "azure": "azure_readonly",
         "k8s": "k8s_api",
         "snmp": "snmp_v2c",
+        "mongodb": "mongodb_db",
+        "redis": "redis_db",
+        "proxysql": "proxysql_db",
     }[platform]
     console_url = body.hostname
 
@@ -365,6 +387,12 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
         console_port = 443  # k8s API
     elif platform == "snmp":
         console_port = body.db_port or 161  # SNMPv2c UDP
+    elif platform == "mongodb":
+        console_port = body.db_port or 27017
+    elif platform == "redis":
+        console_port = body.db_port or 6379
+    elif platform == "proxysql":
+        console_port = body.db_port or 6032
     else:  # linux, digitalocean, cisco, oracle
         console_port = 22 if platform != "oracle" else 1521
 
@@ -442,6 +470,27 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                     "hint": _PREFLIGHT_HINTS.get(pf.code, _PREFLIGHT_HINTS["unknown"]),
                 },
             )
+    # ─── MongoDB / Redis: a real read-only login through the health-check engine ───
+    if platform in ("mongodb", "redis", "proxysql"):
+        from grc.modules.db_health.service import ENGINES
+        from grc.modules.db_health.netguard import check_host
+        try:
+            check_host(body.hostname or "", allow_private=True)      # never CAIVA's own Redis / metadata
+            ENGINES[integration_type].connect({
+                f"{platform}_host": body.hostname, f"{platform}_port": console_port,
+                f"{platform}_username": body.service_account or None,
+                f"{platform}_password": body.agent_password,
+                "mongodb_auth_db": body.database_name or "admin",
+                "redis_db": int(body.database_name) if (body.database_name or "").isdigit() else 0,
+                "timeout": 5,
+            }).close()
+        except Exception as _db_e:  # noqa: BLE001
+            msg = str(_db_e)
+            code = "auth_failed" if any(w in msg.lower() for w in ("auth", "password", "noperm", "wrongpass")) else "network_unreachable"
+            raise HTTPException(status_code=400, detail={
+                "preflight_failed": True, "code": code, "message": msg[:200],
+                "hint": _PREFLIGHT_HINTS.get(code, _PREFLIGHT_HINTS["unknown"])})
+
     # ─── SNMP: validate with a read-only SNMPv2c GET before persisting ───
     if platform == "snmp":
         from grc.modules.asset_discovery.services.platform_collectors import collect_platform
@@ -450,6 +499,7 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                 "snmp_host": body.hostname,
                 "snmp_port": console_port,
                 "snmp_community": body.agent_password or "public",
+                **(_snmp_v3(body) or {}),
             })
         except Exception as _snmp_e:  # noqa: BLE001
             raise HTTPException(
@@ -458,7 +508,9 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                     "preflight_failed": True,
                     "code": "network_unreachable",
                     "message": f"SNMP: no response from {body.hostname}:{console_port} — {str(_snmp_e)[:120]}",
-                    "hint": "Enable the SNMP agent on the device and confirm the read-only community string (SNMPv2c, UDP 161).",
+                    "hint": ("Enable the SNMP agent on the device and confirm the SNMPv3 user, auth / privacy protocols and passwords (UDP 161)."
+                             if _snmp_v3(body) else
+                             "Enable the SNMP agent on the device and confirm the read-only community string (SNMPv2c, UDP 161)."),
                 },
             )
 
@@ -755,6 +807,14 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
             f"{p}_password": encrypt_secret(body.agent_password),
             f"{p}_database": body.database_name or None,
         }
+    elif platform in ("mongodb", "redis", "proxysql"):
+        extra = {
+            f"{platform}_host": body.hostname,
+            f"{platform}_port": console_port,
+            f"{platform}_username": body.service_account or None,
+            f"{platform}_password": encrypt_secret(body.agent_password) if body.agent_password else None,
+            f"{platform}_database": body.database_name or None,
+        }
     elif platform == "oracle":
         # Oracle runner expects oracle_host/port/username/password and EITHER
         # oracle_service_name OR oracle_sid. Operator may supply either via
@@ -796,6 +856,10 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                 "k8s_token": encrypt_secret(body.k8s_token),
                 "k8s_ca_cert": body.k8s_ca_cert,
             }
+    elif platform == "snmp" and _snmp_v3(body):
+        v3 = _snmp_v3(body)
+        extra = {**v3, "snmp_auth_pass": encrypt_secret(v3["snmp_auth_pass"]) if v3["snmp_auth_pass"] else None,
+                 "snmp_priv_pass": encrypt_secret(v3["snmp_priv_pass"]) if v3["snmp_priv_pass"] else None}
     elif platform == "digitalocean_api":
         # Account-level DigitalOcean: a single read-only API token (typed into
         # the wizard's password field) enumerates the whole account.

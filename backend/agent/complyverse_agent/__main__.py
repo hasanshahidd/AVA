@@ -195,6 +195,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_netcollect(args: argparse.Namespace) -> int:
+    """Branch collector: receive traps / syslog / flows at this site and forward them to CAIVA."""
+    from . import netcollect
+    try:
+        netcollect.run()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="complyverse_agent",
                                 description="Compliverse compliance agent")
@@ -252,6 +262,9 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         s = svc_sub.add_parser(action, help=helptext)
         s.set_defaults(func=cmd_service)
+
+    nc = sub.add_parser("netcollect", help="Branch network collector: forward traps, syslog and flows to CAIVA")
+    nc.set_defaults(func=cmd_netcollect)
 
     st = sub.add_parser("status", help="Show enrollment status")
     st.set_defaults(func=cmd_status)

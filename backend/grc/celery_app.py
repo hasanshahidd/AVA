@@ -71,6 +71,9 @@ celery_app = Celery(
         "grc.tasks.cloud_sync",
         # External connector framework — Ticketing/SIEM/Pen-test/Collab/Transcribe.
         "grc.tasks.connectors",
+        "grc.tasks.netcfg",  # network config backup (grc/modules/netcfg)
+        # Traffic analysis retention + business-service SLA checks (grc/modules/netflow, netsvc).
+        "grc.tasks.netflow",
         # Async AI document drafting — moves the multi-stage pipeline off the
         # request thread so it can't time out at the HTTP layer.
         "grc.tasks.ai_drafting",
@@ -239,6 +242,44 @@ celery_app.conf.update(
         "connectors-hourly-sync": {
             "task": "connectors.sync_all_active",
             "schedule": 60 * 60,
+            "options": {"queue": "parsing"},
+        },
+        # Database health checks: ticks every 5 min; each login's own cron (default hourly) decides.
+        "db-health-run-due": {
+            "task": "db_health.run_due",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing"},
+        },
+        # Network monitoring: poll every SNMP device's interfaces, raise / clear alarms (grc/modules/netmon).
+        "netmon-poll": {
+            "task": "netmon.poll_all",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing"},
+        },
+        # Network config backup + compliance, daily (grc/modules/netcfg).
+        "netcfg-backup-daily": {
+            "task": "netcfg.backup_all",
+            "schedule": 24 * 60 * 60,
+            "options": {"queue": "parsing"},
+        },
+        "netmon-purge-daily": {
+            "task": "netmon.purge_all",
+            "schedule": 24 * 60 * 60,
+            "options": {"queue": "parsing"},
+        },
+        "netflow-purge-daily": {
+            "task": "netflow.purge_all",
+            "schedule": 24 * 60 * 60,
+            "options": {"queue": "parsing"},
+        },
+        "netmon-rollup": {
+            "task": "netmon.rollup_all",
+            "schedule": 15 * 60,
+            "options": {"queue": "parsing"},
+        },
+        "netsvc-sla": {
+            "task": "netsvc.sla_all",
+            "schedule": 15 * 60,
             "options": {"queue": "parsing"},
         },
         # Scheduled asset discovery. Ticks every 5 minutes; the per-campaign

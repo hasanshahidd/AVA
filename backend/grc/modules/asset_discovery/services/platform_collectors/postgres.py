@@ -27,26 +27,31 @@ _PG_SETTINGS = (
 _ROW_CAP = 500
 
 
-@register("postgres_sql")
-def collect_postgres(creds: Dict[str, Any]) -> Dict[str, Any]:
-    """Inventory a PostgreSQL instance over a read-only connection."""
+def connect(creds: Dict[str, Any]):
+    """Open a connection from the saved postgres_* credential keys (shared with db_health)."""
     try:
         import psycopg2  # type: ignore
     except ImportError:
         raise RuntimeError("psycopg2 not installed on this server")
-
     host = creds.get("postgres_host")
-    port = int(creds.get("postgres_port") or 5432)
     user = creds.get("postgres_username")
-    pw = creds.get("postgres_password")
-    db = creds.get("postgres_database") or "postgres"
     if not host or not user:
         raise RuntimeError("PostgreSQL host and username are required")
-
-    conn = psycopg2.connect(
-        host=host, port=port, user=user, password=pw, dbname=db,
+    return psycopg2.connect(
+        host=host, port=int(creds.get("postgres_port") or 5432), user=user,
+        password=creds.get("postgres_password"), dbname=creds.get("postgres_database") or "postgres",
         connect_timeout=int(creds.get("timeout") or 10),
+        # A dropped network mid-query must fail in seconds, not hang until TCP keepalive (~2 h).
+        keepalives=1, keepalives_idle=5, keepalives_interval=2, keepalives_count=2, tcp_user_timeout=15000,
     )
+
+
+@register("postgres_sql")
+def collect_postgres(creds: Dict[str, Any]) -> Dict[str, Any]:
+    """Inventory a PostgreSQL instance over a read-only connection."""
+    conn = connect(creds)
+    host = creds.get("postgres_host")
+    port = int(creds.get("postgres_port") or 5432)
     props: Dict[str, Any] = {"engine": "PostgreSQL", "host": host, "port": port}
     try:
         conn.set_session(readonly=True, autocommit=True)

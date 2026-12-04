@@ -95,6 +95,11 @@ pluggy==1.6.0
 preshed==3.0.12
 propcache==0.4.1
 psycopg2-binary==2.9.10
+# Database health checks (read-only) for SQL Server, MySQL, Oracle (thin mode, no Oracle client) and MongoDB
+pymssql==2.4.6
+PyMySQL==1.2.4
+oracledb==26.2.0
+pymongo==4.20.2
 pyasn1==0.6.1
 pycparser==2.23
 pydantic==2.10.3

@@ -139,11 +139,24 @@ def resolve_credentials_for_connection(
         host = env("SNMP_HOST") or (connection.console_url or "").replace("https://", "").replace("http://", "").rstrip("/")
         port = env("SNMP_PORT") or str(connection.console_port or 161)
         community = env("SNMP_COMMUNITY") or decrypt_secret(connection.password) or "public"
-        return {
+        out = {
             "snmp_host": host,
             "snmp_port": int(port) if str(port).isdigit() else 161,
             "snmp_community": community,
         }
+        # SNMPv3 (USM): user + protocols in clear, passphrases encrypted, in credentials_extra_json.
+        extra = getattr(connection, "credentials_extra_json", None) or {}
+        if str(extra.get("snmp_version") or "").lower() == "v3":
+            out.update(
+                snmp_version="v3",
+                snmp_user=extra.get("snmp_user") or "",
+                snmp_auth_proto=extra.get("snmp_auth_proto") or "SHA",
+                snmp_auth_pass=decrypt_secret(extra.get("snmp_auth_pass")) if extra.get("snmp_auth_pass") else "",
+                snmp_priv_proto=extra.get("snmp_priv_proto") or "none",
+                snmp_priv_pass=decrypt_secret(extra.get("snmp_priv_pass")) if extra.get("snmp_priv_pass") else "",
+                snmp_context=extra.get("snmp_context") or "",
+            )
+        return out
 
     if integration_type == "windows_winrm":
         # Endpoint can be supplied directly or assembled from host/port/scheme
@@ -298,6 +311,44 @@ def resolve_credentials_for_connection(
             "mysql_username": extra.get("mysql_username") or connection.username,
             "mysql_password": decrypt_secret(extra.get("mysql_password") or connection.password),
             "mysql_database": extra.get("mysql_database") or "information_schema",
+        }
+    if integration_type == "mongodb_db":
+        return {
+            "mongodb_host": _reachable(extra.get("mongodb_host") or connection.console_url, asset_ip),
+            "mongodb_port": extra.get("mongodb_port") or connection.console_port or 27017,
+            "mongodb_username": extra.get("mongodb_username") or None,   # MongoDB may run without auth
+            "mongodb_password": decrypt_secret(extra.get("mongodb_password") or connection.password),
+            "mongodb_auth_db": extra.get("mongodb_database") or "admin",
+            "mongodb_tls": bool(extra.get("mongodb_tls")),
+        }
+    if integration_type == "redis_db":
+        return {
+            "redis_host": _reachable(extra.get("redis_host") or connection.console_url, asset_ip),
+            "redis_port": extra.get("redis_port") or connection.console_port or 6379,
+            "redis_username": extra.get("redis_username") or None,
+            "redis_password": decrypt_secret(extra.get("redis_password") or connection.password),
+            "redis_db": int(extra["redis_database"]) if str(extra.get("redis_database") or "").isdigit() else 0,
+            "redis_tls": bool(extra.get("redis_tls")),
+        }
+    if integration_type == "endpoint_check":
+        # Availability check target (no secret): {"endpoint_kind": http|tcp|ping, "endpoint_url": ...}
+        return {
+            "endpoint_host": extra.get("endpoint_host") or connection.console_url,
+            "endpoint_port": extra.get("endpoint_port") or connection.console_port,
+            "endpoint_kind": extra.get("endpoint_kind") or "tcp",
+            "endpoint_url": extra.get("endpoint_url"),
+            "endpoint_expect_status": extra.get("endpoint_expect_status"),
+            # kind-specific options (ftp / modbus / ipmi / zabbix / munin / checkmk); only the IPMI password is secret
+            **{k: v for k, v in extra.items() if k.startswith("endpoint_") and k not in (
+                "endpoint_host", "endpoint_port", "endpoint_kind", "endpoint_url", "endpoint_expect_status", "endpoint_ipmi_pass")},
+            **({"endpoint_ipmi_pass": decrypt_secret(extra["endpoint_ipmi_pass"])} if extra.get("endpoint_ipmi_pass") else {}),
+        }
+    if integration_type == "proxysql_db":
+        return {
+            "proxysql_host": _reachable(extra.get("proxysql_host") or connection.console_url, asset_ip),
+            "proxysql_port": extra.get("proxysql_port") or connection.console_port or 6032,
+            "proxysql_username": extra.get("proxysql_username") or connection.username,
+            "proxysql_password": decrypt_secret(extra.get("proxysql_password") or connection.password),
         }
     if integration_type == "ldap_query":
         return {

@@ -386,6 +386,16 @@ L = [
         edges=[E("trigger", "c"), E("c", "end"), E("c", "fail", "error")],
         setup=["Pick the credential profile id", PEOPLE]),
 
+    tpl("health_critical_ticket", "Database / device critical: open a ticket", "DB & Device Health",
+        "When a database, network device or endpoint becomes critical, open an incident and alert the team.",
+        trigger_type="event", event="health.status_changed",
+        filter_rules=[("new_status", "eq", "crit")],
+        nodes=[T("Health became critical"),
+               ticket("t", "{{payload.connection_name}} is CRITICAL", "Engine {{payload.engine}} on {{payload.host}}. "
+                      "Failing checks: {{payload.problems}}. Open CAIVA > IT Asset > DB & Device Health.", "High", "High"),
+               bell("b", "{{payload.connection_name}} is critical", "{{payload.problems}}", "error", link="/db-health")],
+        edges=[E("trigger", "t"), E("t", "b")], setup=[PEOPLE]),
+
     tpl("discovery_failed", "Discovery run failed", "Discovery",
         "When a discovery run fails, open an IT-ops ticket and alert.",
         trigger_type="event", event="discovery.run_failed",

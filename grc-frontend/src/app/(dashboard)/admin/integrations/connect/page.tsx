@@ -12,7 +12,7 @@ import { SqlDbForm, type SqlPlatformId } from '@/components/integrations/SqlDbFo
 export type Platform =
   | 'windows' | 'linux'
   | 'cisco'
-  | 'oracle' | 'mssql' | 'postgres' | 'mysql'
+  | 'oracle' | 'mssql' | 'postgres' | 'mysql' | 'mongodb' | 'redis' | 'proxysql'
   | 'ad'
   | 'aws' | 'digitalocean' | 'digitalocean_api' | 'azure' | 'k8s'
   | 'snmp';
@@ -41,6 +41,9 @@ export const PLATFORMS: Array<{ id: Platform; label: string; logo: string; subti
   { id: 'mssql',        label: 'Microsoft SQL Server',    logo: '🟦', subtitle: 'TDS 1433 — read-only login. CIS MSSQL Benchmark.' },
   { id: 'postgres',     label: 'PostgreSQL',              logo: '🐘', subtitle: 'libpq 5432 — read-only user. CIS PostgreSQL Benchmark.' },
   { id: 'mysql',        label: 'MySQL / MariaDB',         logo: '🐬', subtitle: 'MySQL 3306 — read-only user. CIS MySQL Benchmark.' },
+  { id: 'mongodb',      label: 'MongoDB',                 logo: '🍃', subtitle: 'MongoDB 27017 — clusterMonitor role. Health checks.' },
+  { id: 'redis',        label: 'Redis',                   logo: '🟥', subtitle: 'Redis 6379 — read-only ACL user. Health checks.' },
+  { id: 'proxysql',     label: 'ProxySQL',                logo: '🔀', subtitle: 'Admin interface 6032 — stats user. Health checks.' },
   { id: 'ad',           label: 'Active Directory / LDAP', logo: '🗂️', subtitle: 'Bind once — bulk-discover every domain-joined computer + onboard with shared creds.' },
   { id: 'aws',          label: 'AWS Account',             logo: '☁️', subtitle: 'IAM read-only access key' },
   // A single DigitalOcean droplet is just a Linux host over SSH — connect it with
@@ -66,15 +69,15 @@ export const PLATFORM_GROUPS: Array<{ key: string; title: string; hint: string; 
     key: 'network',
     title: 'Network devices',
     hint:
-      "Cisco firewalls, switches, routers. No agent can run on these — SSH is the only scan path. Best paired with the collector agent on a Linux relay box (the bank's LAN reaches them, the public internet usually can't).",
-    ids: ['cisco'],
+      "Switches, routers, firewalls, printers, UPS. SNMP device: a read-only SNMP login, used for live network monitoring (health, alarms, network map links, port load). Cisco / Network device: a read-only SSH login, used for configuration backup and CIS checks.",
+    ids: ['snmp', 'cisco'],
   },
   {
     key: 'databases',
     title: 'Databases',
     hint:
       "Read-only audit user on each engine. Same pattern as the connect-wizard for hosts — one credential per engine type, but one credential row can scope to many DB instances.",
-    ids: ['oracle', 'mssql', 'postgres', 'mysql'],
+    ids: ['oracle', 'mssql', 'postgres', 'mysql', 'mongodb', 'redis', 'proxysql'],
   },
   {
     key: 'identity',
@@ -105,6 +108,9 @@ const DEFAULT_PORTS: Record<Platform, string> = {
   mssql: '1433',
   postgres: '5432',
   mysql: '3306',
+  mongodb: '27017',
+  redis: '6379',
+  proxysql: '6032',
   ad: '636',
   aws: '443',
   digitalocean: '22',
@@ -199,7 +205,7 @@ export default function ConnectWizardPage({
       if (ids.length > 0) setBulkAssetIds(ids);
     }
     const valid = ['windows', 'linux', 'cisco', 'oracle', 'mssql', 'postgres',
-                   'mysql', 'ad', 'aws', 'digitalocean', 'azure', 'k8s'] as const;
+                   'mysql', 'mongodb', 'redis', 'proxysql', 'ad', 'aws', 'digitalocean', 'digitalocean_api', 'azure', 'k8s', 'snmp'] as const;
     // Prefer explicit initialPlatform (embedded discovery popup) over URL.
     const boot = initialPlatform || p;
     if (boot && (valid as readonly string[]).includes(boot) && !picked) {
@@ -481,7 +487,7 @@ export default function ConnectWizardPage({
           />
         )}
 
-        {tokenData && status?.state !== 'ready' && picked && ['postgres', 'mssql', 'mysql', 'oracle'].includes(picked) && (
+        {tokenData && status?.state !== 'ready' && picked && ['postgres', 'mssql', 'mysql', 'oracle', 'mongodb', 'redis', 'proxysql'].includes(picked) && (
           <SqlDbForm
             platform={picked as SqlPlatformId}
             token={tokenData.token}
@@ -542,7 +548,7 @@ export default function ConnectWizardPage({
           />
         )}
 
-        {tokenData && status?.state !== 'ready' && picked && !['windows', 'linux', 'digitalocean', 'digitalocean_api', 'aws', 'postgres', 'mssql', 'mysql', 'oracle', 'snmp', 'k8s'].includes(picked) && (
+        {tokenData && status?.state !== 'ready' && picked && !['windows', 'linux', 'digitalocean', 'digitalocean_api', 'aws', 'postgres', 'mssql', 'mysql', 'oracle', 'mongodb', 'redis', 'proxysql', 'snmp', 'k8s'].includes(picked) && (
           <div className="bg-white rounded-xl shadow-md p-8 border border-amber-200 max-w-3xl mx-auto text-center">
             <div className="text-5xl mb-3">🚧</div>
             <h2 className="text-xl font-bold text-slate-900 mb-2">
@@ -1038,6 +1044,13 @@ function SnmpForm({ token, onCancel, initialHostname = '', initialLabel = '', as
   const [hostname, setHostname] = useState(initialHostname);
   const [port, setPort] = useState<number>(161);
   const [community, setCommunity] = useState('public');
+  const [version, setVersion] = useState<'v2c' | 'v3'>('v2c');
+  const [v3User, setV3User] = useState('');
+  const [authProto, setAuthProto] = useState<'MD5' | 'SHA' | 'SHA256'>('SHA');
+  const [authPass, setAuthPass] = useState('');
+  const [privProto, setPrivProto] = useState<'AES' | 'none'>('AES');
+  const [privPass, setPrivPass] = useState('');
+  const [context, setContext] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -1057,9 +1070,18 @@ function SnmpForm({ token, onCancel, initialHostname = '', initialLabel = '', as
         hostname: cleanHost,
         display_label: cleanLabel || cleanHost,
         os_name: 'SNMP device',
-        agent_password: cleanComm,   // community string rides in the secret field
+        agent_password: version === 'v2c' ? cleanComm : undefined,   // v2c community rides in the secret field
         db_port: port,               // handshake reads db_port for the SNMP UDP port
         asset_id: assetId ?? undefined,
+        ...(version === 'v3' ? {
+          snmp_version: 'v3',
+          snmp_user: v3User.trim(),
+          snmp_auth_proto: authProto,
+          snmp_auth_pass: authPass,
+          snmp_priv_proto: privProto,
+          snmp_priv_pass: privProto === 'none' ? undefined : privPass,
+          snmp_context: context.trim() || undefined,
+        } : {}),
       });
       if (r.status >= 200 && r.status < 300) setSuccess(true);
     } catch (e: any) {
@@ -1076,7 +1098,7 @@ function SnmpForm({ token, onCancel, initialHostname = '', initialLabel = '', as
       <div className="bg-white rounded-xl shadow-md p-8 border-2 border-emerald-300 text-center">
         <div className="text-5xl mb-3">✅</div>
         <h2 className="text-2xl font-bold text-slate-900 mb-2">SNMP device connected!</h2>
-        <p className="text-slate-600 mb-4"><strong className="text-slate-900">{hostname}</strong> answered SNMPv2c and is now in inventory.</p>
+        <p className="text-slate-600 mb-4"><strong className="text-slate-900">{hostname}</strong> answered SNMP{version} and is now in inventory.</p>
         <button onClick={() => window.location.href = '/assets'} className="mt-3 px-5 py-2 bg-primary-600 text-white rounded-lg text-sm font-medium hover:bg-primary-700">Go to inventory →</button>
       </div>
     );
@@ -1086,7 +1108,7 @@ function SnmpForm({ token, onCancel, initialHostname = '', initialLabel = '', as
     <form onSubmit={submit} className="bg-white rounded-xl shadow-md p-8 border border-slate-200 max-w-xl mx-auto">
       <div className="flex items-center gap-2 mb-1"><span className="text-2xl">📶</span>
         <h2 className="text-lg font-bold text-slate-900">Connect SNMP device</h2></div>
-      <p className="text-sm text-slate-500 mb-5">Read-only SNMPv2c over UDP 161 — routers, switches, firewalls, printers, UPS, NAS. Enter the device IP/host and its read community string.</p>
+      <p className="text-sm text-slate-500 mb-5">Read-only SNMP over UDP 161 — routers, switches, firewalls, printers, UPS, NAS. Enter the device IP/host and its read community string (v2c) or SNMPv3 user.</p>
       <label className="block text-xs font-medium text-slate-700 mb-1">Friendly label</label>
       <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="core-switch-01"
         className="w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
@@ -1102,9 +1124,63 @@ function SnmpForm({ token, onCancel, initialHostname = '', initialLabel = '', as
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
         </div>
       </div>
-      <label className="block text-xs font-medium text-slate-700 mb-1">Community string (read-only)</label>
-      <input type="password" value={community} onChange={(e) => setCommunity(e.target.value)} placeholder="public" required
-        className="w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+      <label className="block text-xs font-medium text-slate-700 mb-1">SNMP version</label>
+      <div role="radiogroup" aria-label="SNMP version" className="inline-flex mb-4 rounded-lg border border-slate-300 overflow-hidden">
+        {(['v2c', 'v3'] as const).map((v) => (
+          <button key={v} type="button" role="radio" aria-checked={version === v} onClick={() => setVersion(v)}
+            className={`px-4 py-1.5 text-sm ${version === v ? 'bg-primary-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+            {v === 'v2c' ? 'v2c (community)' : 'v3 (user + auth)'}
+          </button>
+        ))}
+      </div>
+      {version === 'v2c' ? (
+        <>
+          <label className="block text-xs font-medium text-slate-700 mb-1">Community string (read-only)</label>
+          <input type="password" value={community} onChange={(e) => setCommunity(e.target.value)} placeholder="public" required
+            className="w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+        </>
+      ) : (
+        <>
+          <label className="block text-xs font-medium text-slate-700 mb-1">SNMPv3 user</label>
+          <input value={v3User} onChange={(e) => setV3User(e.target.value)} placeholder="caiva-ro" required autoComplete="off"
+            className="w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+          <div className="grid grid-cols-3 gap-3 mb-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Auth protocol</label>
+              <select value={authProto} onChange={(e) => setAuthProto(e.target.value as 'MD5' | 'SHA' | 'SHA256')}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                <option value="SHA">SHA-1</option>
+                <option value="SHA256">SHA-256</option>
+                <option value="MD5">MD5</option>
+              </select>
+            </div>
+            <div className="col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">Auth password (min 8 characters)</label>
+              <input type="password" value={authPass} onChange={(e) => setAuthPass(e.target.value)} required minLength={8} autoComplete="new-password"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3 mb-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Privacy protocol</label>
+              <select value={privProto} onChange={(e) => setPrivProto(e.target.value as 'AES' | 'none')}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                <option value="AES">AES-128</option>
+                <option value="none">None (authNoPriv)</option>
+              </select>
+            </div>
+            <div className="col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">Privacy password (min 8 characters)</label>
+              <input type="password" value={privPass} onChange={(e) => setPrivPass(e.target.value)} disabled={privProto === 'none'}
+                required={privProto !== 'none'} minLength={8} autoComplete="new-password"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono disabled:bg-slate-100" />
+            </div>
+          </div>
+          <label className="block text-xs font-medium text-slate-700 mb-1">Context name (optional)</label>
+          <input value={context} onChange={(e) => setContext(e.target.value)} placeholder="usually empty"
+            className="w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+        </>
+      )}
       {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700 whitespace-pre-line">{error}</div>}
       <div className="flex gap-2">
         <button type="submit" disabled={submitting || !hostname.trim()}

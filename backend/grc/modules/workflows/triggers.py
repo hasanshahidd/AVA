@@ -38,6 +38,8 @@ TRIGGERS: List[Dict] = [
     {"event": "asset.lifecycle_changed", "module": "Inventory", "label": "Asset lifecycle changed", "fields": _A + ["old_lifecycle_state"]},
     {"event": "discovery.device_found", "module": "Discovery", "label": "Unknown device discovered", "fields": _O},
     {"event": "discovery.device_resolved", "module": "Discovery", "label": "Discovered device resolved", "fields": _O + ["old_resolution"]},
+    {"event": "health.status_changed", "module": "DB & Device Health", "label": "Database / device health changed",
+     "fields": ["connection_id", "connection_name", "engine", "host", "asset_id", "old_status", "new_status", "run_id", "problems"]},
     # Vulnerabilities
     {"event": "vulnerability.created", "module": "Vulnerabilities", "label": "Vulnerability found", "fields": _V},
     {"event": "vulnerability.status_changed", "module": "Vulnerabilities", "label": "Vulnerability status changed", "fields": _V + ["old_status", "new_status"]},

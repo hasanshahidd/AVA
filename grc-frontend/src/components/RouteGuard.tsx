@@ -12,6 +12,7 @@ const ROUTE_PERMS: { prefix: string; perms: string[] }[] = [
   { prefix: '/asset-discovery', perms: ['assets:asset_inventory:*'] },
   { prefix: '/assets', perms: ['assets:asset_inventory:*'] },
   { prefix: '/licenses', perms: ['assets:asset_inventory:*'] },
+  { prefix: '/db-health', perms: ['assets:asset_inventory:*'] },
   { prefix: '/risk-posture', perms: ['erm:risks:*'] },
   { prefix: '/vulnerabilities', perms: ['vulnerabilities:vulnerability_register:*'] },
   { prefix: '/advisories', perms: ['vulnerabilities:vulnerability_register:*'] },

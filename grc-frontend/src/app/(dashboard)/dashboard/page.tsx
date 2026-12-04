@@ -24,6 +24,8 @@ import { useScrollRestore } from '../helpdesk/_scroll';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { HealthConnection } from '@/lib/dbHealthApi';
+import { HealthLens } from './_components/HealthLens';
 import { Drill, FilterChips, LegendRows, StackBar as IxStackBar, TileMenu, usePageFilters, type Datum } from '@/components/interactive';
 import { cisBand, flattenCisAssets } from '@/lib/interactive/entities/cis';
 import type { Filters } from '@/lib/interactive/filters';
@@ -68,6 +70,7 @@ const KEYS = {
   easm: ['exec-dashboard.easm'],
   devices: ['disc-discovered-devices', 'all'],
   ctem: ['exec-dashboard.ctem'],
+  health: ['db-health', 'connections', 'dashboard'], // own key: the health page caches the items array
   licenses: ['licenses', 'summary'], // same key as the Licenses register's KPI strip
 };
 const ALL_KEYS = Object.values(KEYS);
@@ -129,6 +132,7 @@ export default function PerformancePage() {
   const easm = useQuery<Easm>({ queryKey: KEYS.easm, queryFn: async () => (await discoveryApi.easmScorecard()).data, retry: 1, ...shared });
   const devices = useQuery<Devices>({ queryKey: KEYS.devices, queryFn: async () => (await discoveryApi.discoveredDevices()).data, retry: 1, ...shared });
   const ctem = useQuery<Ctem>({ queryKey: KEYS.ctem, queryFn: get('/erm/ctem/scopes/portfolio'), retry: 1, ...shared });
+  const health = useQuery<{ items: HealthConnection[] }>({ queryKey: KEYS.health, queryFn: get('/db-health/connections'), retry: 1, ...shared });
   const licenses = useQuery<LicenseSummary>({ queryKey: KEYS.licenses, queryFn: get('/licenses/summary'), retry: 1, ...shared });
   // Same 30-day window as the Help Desk dashboard's default, so both show identical numbers.
   // Recomputed each render (cheap) so the window rolls over at midnight; the date-based key dedupes.
@@ -273,6 +277,7 @@ export default function PerformancePage() {
         <PenTest q={summary} />
         <CisCompliance q={cis} />
         <CtemProgramme q={ctem} />
+        <HealthLens q={health} />
         <HelpDeskKpisLens q={helpdesk} hideIfNoAccess className="md:col-span-2 xl:col-span-12" />
         <LicenseCompliance q={licenses} />
       </div>
