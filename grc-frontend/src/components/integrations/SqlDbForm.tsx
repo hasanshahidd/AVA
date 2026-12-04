@@ -530,7 +530,8 @@ export function SqlDbForm({
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                required={!cfg.credsOptional}
+                // a PostgreSQL Unix-socket host (/var/run/postgresql) logs in by peer auth: no password
+                required={!cfg.credsOptional && !(cfg.runner === 'postgres_sql' && hostname.trim().startsWith('/'))}
                 className={inputCls + " font-mono"}
               />
             </div>

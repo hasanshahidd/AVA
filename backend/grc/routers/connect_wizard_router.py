@@ -445,6 +445,14 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
         except Exception:
             return False
 
+    if platform == "postgres" and (body.hostname or "").startswith("/"):
+        # A Unix-socket login reaches the PostgreSQL on CAIVA's OWN server (peer auth as the backend's OS user), so
+        # only tenants the operator lists may add one: CAIVA_LOCAL_SOCKET_TENANTS="ava" (self-monitoring).
+        from ..models import Tenant
+        slug = (db.query(Tenant.slug).filter(Tenant.id == tenant_id).scalar() or "").lower()
+        allowed = {s.strip().lower() for s in os.environ.get("CAIVA_LOCAL_SOCKET_TENANTS", "").split(",") if s.strip()}
+        if slug not in allowed:
+            raise HTTPException(400, "A local socket path is not allowed here: enter the database server's host name or IP.")
     if platform in ("mssql", "postgres", "mysql"):
         prefix_map = {"mssql": "mssql", "postgres": "postgres", "mysql": "mysql"}
         p = prefix_map[platform]

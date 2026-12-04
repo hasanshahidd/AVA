@@ -234,10 +234,11 @@ def _preflight_postgres(creds: Dict[str, Any]) -> PreflightResult:
     user = creds.get("postgres_username")
     pw = creds.get("postgres_password")
     db = creds.get("postgres_database") or "postgres"
-    if not host or not user or not pw:
+    socket_dir = str(host or "").startswith("/")   # local Unix socket: peer auth, no password (connect wizard gates it)
+    if not host or not user or not (pw or socket_dir):
         return PreflightResult(False, "config_error",
             "postgres_host, postgres_username, and postgres_password are required")
-    unreachable = _tcp_open(host, port)
+    unreachable = None if socket_dir else _tcp_open(host, port)
     if unreachable:
         return unreachable
     try:
