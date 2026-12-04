@@ -313,9 +313,12 @@ def connection_rows(db: Session, tenant_ids: List[int]) -> List[Dict[str, Any]]:
     rows = []
     for c in conns:
         prev = last_run(db, c.id)
+        s = settings(c)
+        if not s.get("enabled") and prev is not None and (prev.error or "").startswith("could not connect"):
+            prev = None   # a paused login's old failed connect is not "offline" now (same rule as the fleet)
         rows.append({"id": c.id, "name": c.connection_name, "engine": c.integration_type, "host": c.console_url,
                      "active": bool(c.is_active), "supported": c.integration_type in ENGINES,
-                     "settings": public(settings(c)), "last_run": serialise(prev, with_results=False) if prev else None})
+                     "settings": public(s), "last_run": serialise(prev, with_results=False) if prev else None})
     return rows
 
 
