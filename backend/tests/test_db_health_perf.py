@@ -384,6 +384,7 @@ def test_host_metrics_local_only_when_allowed_and_loopback(monkeypatch):
     assert hostmetrics.collect(None, conn, {"postgres_host": "127.0.0.1"}) is None            # off by default
     monkeypatch.setenv("DB_HEALTH_LOCAL_HOST_METRICS", "1")
     assert hostmetrics.collect(None, conn, {"postgres_host": "127.0.0.1"})["source"] == "local"
+    assert hostmetrics.collect(None, conn, {"postgres_host": "/var/run/postgresql"})["source"] == "local"  # socket
     assert hostmetrics.collect(None, conn, {"postgres_host": "db.example.com"}) is None      # never for a remote host
 
 

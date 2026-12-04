@@ -132,6 +132,7 @@ def collect(db, conn, creds: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         out = _remote(db, conn, host)
     except Exception:  # noqa: BLE001
         out = None
-    if out is None and host in _LOOPBACK and local_allowed():
+    # a Unix-socket host ("/var/run/postgresql") is this server too
+    if out is None and (host in _LOOPBACK or host.startswith("/")) and local_allowed():
         out = _local()
     return out
