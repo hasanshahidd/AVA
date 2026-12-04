@@ -303,11 +303,12 @@ def serialise(run, with_results: bool = True) -> Dict[str, Any]:
 
 
 def connection_rows(db: Session, tenant_ids: List[int]) -> List[Dict[str, Any]]:
-    """Every saved database login with its settings and latest run (no results body)."""
+    """Every saved database login with its settings and latest run (no results body). A deleted / revoked login
+    (is_active false) is not monitored any more, so it is not listed."""
     from grc.models import IntegrationConnection
     from .alerts import public
     conns = db.query(IntegrationConnection).filter(
-        IntegrationConnection.tenant_id.in_(tenant_ids),
+        IntegrationConnection.tenant_id.in_(tenant_ids), IntegrationConnection.is_active.is_(True),
         IntegrationConnection.integration_type.in_(DB_ITYPES)).order_by(IntegrationConnection.id).all()
     rows = []
     for c in conns:

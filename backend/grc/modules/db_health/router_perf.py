@@ -36,7 +36,8 @@ def _tids(db: Session, user) -> List[int]:
 
 def _conns(db: Session, tids: List[int]):
     from grc.models import IntegrationConnection as C
-    return db.query(C).filter(C.tenant_id.in_(tids), C.integration_type.in_(service.DB_ITYPES)).order_by(C.id).all()
+    return db.query(C).filter(C.tenant_id.in_(tids), C.integration_type.in_(service.DB_ITYPES),
+                              C.is_active.is_(True)).order_by(C.id).all()   # deleted / revoked logins: not monitored
 
 
 def _connection(db: Session, tids: List[int], connection_id: int):

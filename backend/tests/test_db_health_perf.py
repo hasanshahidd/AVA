@@ -208,6 +208,7 @@ def test_fleet_tiles_offline_and_collectors(monkeypatch):
         assert set(items) == {"sql1", "pg1", "down", "never", "agent-pg"}
         assert items["agent-pg"]["paused"] and items["agent-pg"]["status"] == "none"   # agent-backed: opt-in, not offline
         assert "agent-pg" not in {a["name"] for a in out["attention"]}
+        assert "revoked" not in {r["name"] for r in service.connection_rows(db, [1])}   # deleted login: not listed
         t = items["sql1"]["tiles"]
         assert t["cpu"] == {"value": 80.0, "sql": 60.0, "other": 20.0, "status": "warn", "source": "engine"}
         assert t["threads"] == {"free": 62.0, "used": 450.0, "max": 512.0, "status": "warn"}
