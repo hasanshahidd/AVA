@@ -2830,11 +2830,17 @@ def get_asset_scan_logins(
         prof = db.query(CredentialProfile).filter(
             CredentialProfile.id == asset.credential_profile_id, CredentialProfile.tenant_id == asset.tenant_id,
         ).first()
+    # an agent-backed login (category "collector") has no endpoint of its own: the agent runs the checks on the host,
+    # with the login it keeps there (console_port is only the agent channel's placeholder)
+    via_agent = c is not None and getattr(c, "category", None) == "collector"
+    pp = asset.platform_properties if isinstance(asset.platform_properties, dict) else {}
+    agent_login = ((pp.get("connection") or {}).get("data") or {}).get("login") if isinstance(pp.get("connection"), dict) else None
     return {
         "asset_id": asset.id,
         "connection": {
-            "id": c.id, "name": c.connection_name, "type": c.integration_type, "host": c.console_url,
-            "port": c.console_port, "username": c.username, "status": c.status,
+            "id": c.id, "name": c.connection_name, "type": c.integration_type,
+            "host": None if via_agent else c.console_url, "port": None if via_agent else c.console_port,
+            "username": c.username, "status": c.status, "via_agent": via_agent, "agent_login": agent_login if via_agent else None,
         } if c else None,
         "credential_profile": {
             "id": prof.id, "name": prof.name, "kind": prof.kind, "username": prof.username,
@@ -5056,6 +5062,7 @@ def get_software_profile(
                     else f"{host.name}'s installed-software list" if entry.get("version")
                     else "set by hand" if manual.get("version") else None)
     attrs = entry.get("attributes") if isinstance(entry.get("attributes"), dict) else {}
+    agent_login = ((pp.get("connection") or {}).get("data") or {}).get("login") if isinstance(pp.get("connection"), dict) else None
     install_path = summ.get("install_path") or entry.get("install_location") or attrs.get("install_path") \
         or next(iter((swa or {}).get("config_paths") or []), None)
     return {
@@ -5072,7 +5079,10 @@ def get_software_profile(
                    "last_heartbeat_at": agent.last_heartbeat_at.isoformat() if agent.last_heartbeat_at else None}
                   if agent is not None else None),
         "login": ({"connection_id": conn.id, "name": conn.connection_name, "type": conn.integration_type, "via_host": via_host}
-                  if conn is not None else None),
+                  if conn is not None else
+                  # the agent's own login stays on the host (local.json); the agent reports which one it used
+                  {"connection_id": None, "name": f"{agent_login}, kept on {host.name} by its agent", "type": "agent",
+                   "via_host": False} if agent and agent_login else None),
         "awaiting_login": setup.get("state") == "awaiting_login",
         "scan": ({"status": scan.get("status"), "scanned_at": scan.get("scanned_at")} if scan else None),
         # once agent-backed: its CIS scan (started with N rules, or why not) and its vulnerability check

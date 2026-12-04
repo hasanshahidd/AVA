@@ -16,7 +16,7 @@ import { KeyRound, Pencil } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { DB_LOGIN_KINDS, EditDbLogin, type DbLogin } from './EditDbLogin';
 
-type Login = { id: number; name: string; type?: string; kind?: string; host?: string; port?: number | null; username?: string | null; status?: string | null; database?: string | null; domain?: string | null; secret_kind?: string | null };
+type Login = { id: number; name: string; type?: string; kind?: string; host?: string; port?: number | null; username?: string | null; status?: string | null; database?: string | null; domain?: string | null; secret_kind?: string | null; via_agent?: boolean; agent_login?: string | null };
 type ScanLoginsRes = { asset_id: number; connection: Login | null; credential_profile: Login | null };
 
 const TYPE: Record<string, string> = {
@@ -46,7 +46,9 @@ export function ScanLogins({ assetId, className = '' }: { assetId: number; class
       <div className="flex flex-col gap-2 px-3.5 py-2.5 text-[12px] text-[#334155]">
         <div data-scan-login="connection">
           <span className="font-semibold text-[#0F172A]">CIS scans use: </span>
-          {c ? (
+          {c?.via_agent ? (
+            <span>its CAIVA agent, on the host{c.agent_login ? ` with ${c.agent_login}` : ''} <span className="text-[#64748B]">· the login never leaves the host · “{c.name}”</span></span>
+          ) : c ? (
             <>
               <span>{TYPE[c.type ?? ''] ?? c.type}</span>{' '}
               <span className="font-mono text-[11.5px]">{[c.username, c.host].filter(Boolean).join(' @ ')}{c.port ? `:${c.port}` : ''}</span>

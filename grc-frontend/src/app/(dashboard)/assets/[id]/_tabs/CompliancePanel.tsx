@@ -698,7 +698,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   // Host's own detected software (not yet promoted to a sub-asset). hostBench =
   // recognised AND has a CIS benchmark with runnable rules (e.g. PostgreSQL);
   // hostRecognized = recognised but no benchmark in the library (e.g. Redis).
-  const hostSw: any[] = detectedSwQ.data?.inventory ?? [];
+  // a tracked software asset is not a host: it offers no "track" rows of its own
+  const hostSw: any[] = asset.asset_type === 'application' ? [] : detectedSwQ.data?.inventory ?? [];
   const hostBench = hostSw.filter((s: any) => s.benchmark_available && !s.promoted_asset_id);
   const hostRecognized = hostSw.filter((s: any) => !s.benchmark_available);
   const hostBenchRuleSum = hostBench.reduce((s: number, x: any) => s + (x.rule_count || 0), 0);
