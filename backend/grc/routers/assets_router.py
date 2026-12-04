@@ -691,11 +691,15 @@ def _purge_asset_references(db: Session, asset: "ITAsset") -> None:
     # raises a ForeignKeyViolation (grc_integration_connections
     # .assigned_collector_agent_id). Detach, not delete — the connection is a real
     # entity, and the host-pinned one is already deactivated further down.
-    db.execute(_sql(
-        "UPDATE grc_integration_connections SET assigned_collector_agent_id = NULL "
-        "WHERE assigned_collector_agent_id IN "
-        "(SELECT id FROM grc_compliance_agents WHERE asset_id = :aid)"),
-        {"aid": aid})
+    # Same for the other two FKs onto those agents: CIS runs they executed (evidence,
+    # kept) and agents spawned from them (e.g. a software agent from the host's OS agent).
+    for table, col in (("grc_integration_connections", "assigned_collector_agent_id"),
+                       ("grc_compliance_plugin_runs", "executed_by_agent_id"),
+                       ("grc_compliance_agents", "spawned_from_agent_id")):
+        db.execute(_sql(
+            f"UPDATE {table} SET {col} = NULL WHERE {col} IN "
+            "(SELECT id FROM grc_compliance_agents WHERE asset_id = :aid)"),
+            {"aid": aid})
     # PURGE — pure association rows that cannot exist without the asset.
     for table, col in (
         ("grc_vulnerability_asset_links", "asset_id"),
