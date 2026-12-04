@@ -85,6 +85,11 @@ def test_build_gateways_evidence_and_edge_cases():
         assert [u["name"] for u in m["unplaced"]] == [noip.name] and a(noip) not in nodes
         assert m["stats"]["down"] == 1 and m["stats"]["links"]["measured"] == 2
 
+        # no perimeter device at all (tenant 2): its subnet still hangs off the Internet, not an island
+        t2 = service.build(db, [2])
+        e2 = {frozenset((e["source"], e["target"])): e for e in t2["edges"]}
+        assert e2[frozenset(("s:10.0.1.0/24", "internet"))]["method"] == "gateway not in inventory"
+
         empty = service.build(db, [3])
         assert empty["nodes"] == [] and empty["edges"] == [] and empty["stats"]["assets"] == 0
 
@@ -100,6 +105,6 @@ def test_size_cap_keeps_network_gear(monkeypatch):
             _asset(db, f"pc-{i}", ip_address=f"10.9.0.{10 + i}", os_family="windows", os_version="Windows 11")
         db.commit()
         m = service.build(db, [1])
-        assert len(m["nodes"]) == 6 and m["stats"]["truncated"] == 5
+        assert len(m["nodes"]) == 6 and m["stats"]["truncated"] == 6   # + the Internet node the switch subnet routes to
         assert any(n.get("name") == "core-sw" for n in m["nodes"])
         assert all(e["source"] in {n["id"] for n in m["nodes"]} for e in m["edges"])

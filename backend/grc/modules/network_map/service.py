@@ -415,7 +415,11 @@ def build(db: Session, tenant_ids: List[int]) -> Dict[str, Any]:
 
     for s in subnets:
         a = s["anchor"]
-        if not top or a in top or linked_up(a):
+        if a in top or linked_up(a):
+            continue
+        if not top:   # no perimeter device known at all: the subnet still routes out, via a gateway we haven't found
+            all_nodes.setdefault("internet", {"id": "internet", "kind": "internet", "name": "Internet"})
+            edges.add(a, "internet", "inferred", "gateway not in inventory")
             continue
         net = ipaddress.ip_network(s["cidr"])
         best = max(top, key=lambda k: (closeness(k, net), -nodes[k]["asset_id"]))
