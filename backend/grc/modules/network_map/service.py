@@ -449,7 +449,8 @@ def build(db: Session, tenant_ids: List[int]) -> Dict[str, Any]:
         "hosts": [h for h in hosts_rel if h["host"] in all_nodes and h["vm"] in all_nodes],
         "vlans": vlans,
         "unplaced": unplaced[:500],
-        "stats": {"assets": sum(by_kind.values()), "by_kind": dict(by_kind), "excluded": excluded,
+        # assets = whole inventory: the unplaced were popped from all_nodes above, so add them back
+        "stats": {"assets": sum(by_kind.values()) + len(unplaced), "by_kind": dict(by_kind), "excluded": excluded,
                   "unplaced": len(unplaced), "truncated": truncated,
                   "links": {k: sum(1 for e in edge_list if e["kind"] == k) for k in _KIND_RANK},
                   "down": sum(1 for e in edge_list if e["status"] == "down"),
