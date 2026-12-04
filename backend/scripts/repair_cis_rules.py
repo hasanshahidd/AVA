@@ -8,6 +8,9 @@ PostgreSQL benchmark mappings; never deletes or rewrites run (results) history.
 2. NGINX / Apache httpd rules whose PDF-ingest grep took audit prose as the file ("grep -E 'load_module'
    Evaluation:"): grep the server's real configuration instead, and pass when grep finds the pattern.
 3. PostgreSQL 17 / 18 software keys map to their CIS benchmarks (inserted only when missing).
+4. NGINX rules whose config-dir lookup lost its path in ingest (`sed '...;s//nginx.conf//'` is a sed error, so
+   `find` got no directory and walked / from the agent's cwd): look the directory up from `nginx -V`'s
+   --conf-path (fallback /etc/nginx), and pass only when find lists nothing (exit_zero passed every host).
 
 usage: python scripts/repair_cis_rules.py --tenant ava [--dry-run]
 """
@@ -69,6 +72,24 @@ def repair_grep(benchmark: str, cd: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return out
 
 
+BROKEN_CONF_DIR = re.compile(r"\$\([^()]*s//nginx\.conf//[^()]*\)")
+NGINX_CONF_DIR = ("\"$(nginx -V 2>&1 | grep -o -- '--conf-path=[^ ]*' | sed 's/^--conf-path=//;s#/[^/]*$##'"
+                  " | grep . || echo /etc/nginx)\"")
+
+
+def repair_conf_dir(benchmark: str, cd: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The check with its nginx config-dir lookup fixed, or None when it does not have the `s//nginx.conf//` bug."""
+    cmd = str(cd.get("command") or "")
+    if not (benchmark or "").startswith("CIS_NGINX_") or not BROKEN_CONF_DIR.search(cmd):
+        return None
+    out = dict(cd)
+    out["command"] = BROKEN_CONF_DIR.sub(lambda _: NGINX_CONF_DIR, cmd)
+    if cmd.startswith("find ") and (cd.get("expect") or {}).get("kind") == "exit_zero":
+        out["expect"] = {"kind": "stdout_not_regex", "value": r"\S"}   # find lists offenders; none = compliant
+    out["_repaired"] = "nginx conf-dir lookup (repair_cis_rules)"
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tenant", required=True, help="tenant slug (TENANT_DB_URL_TEMPLATE {slug})")
@@ -87,7 +108,7 @@ def main() -> int:
     for pid, bench, rid, runner, cd in cur.fetchall():
         cd = cd if isinstance(cd, dict) else json.loads(cd or "{}")
         pg = repair_pg(bench, rid, cd)
-        new_runner, new_cd = pg if pg else (runner, repair_grep(bench, cd))
+        new_runner, new_cd = pg if pg else (runner, repair_grep(bench, cd) or repair_conf_dir(bench, cd))
         if new_cd is None:
             continue
         changed += 1

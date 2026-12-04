@@ -31,3 +31,20 @@ def test_prose_grep_reads_the_nginx_config():
     assert _is_command_safe(out["command"])[0]
     ap = repair.repair_grep("CIS_Apache_HTTP_Server_2.4_Benchmark_V2.3.0", {"command": "grep -E 'dav_[[:print:]]+module' Note:"})
     assert ap["command"].endswith("| grep -E 'dav_[[:print:]]+module'") and _is_command_safe(ap["command"])[0]
+
+
+def test_nginx_find_is_rooted_at_the_config_dir():
+    """CIS NGINX 2.3.1 (prod #9298): `s//nginx.conf//` is a sed error, so find got no path and walked /."""
+    broken = {"command": "find $(nginx -V 2>&1 | grep -- '--conf-path=' | sed 's/.*--conf-path=//;s//nginx.conf//')"
+                         " -name '*' \\( -not -user root -o -not -group root \\) -exec ls -ld {} \\;",
+              "expect": {"kind": "exit_zero", "value": "", "field": "", "expected": "0"}}
+    out = repair.repair_conf_dir("CIS_NGINX_Benchmark_v3.0.0", broken)
+    assert out["command"].startswith("find \"$(nginx -V 2>&1 | grep -o -- '--conf-path=[^ ]*'")
+    assert "|| echo /etc/nginx)\" -name '*'" in out["command"] and "s//nginx.conf//" not in out["command"]
+    assert out["expect"] == {"kind": "stdout_not_regex", "value": r"\S"}
+    assert repair.repair_conf_dir("CIS_NGINX_Benchmark_v3.0.0", out) is None                  # idempotent
+    assert repair.repair_grep("CIS_NGINX_Benchmark_v3.0.0", broken) is None                   # not a prose grep
+    assert repair.repair_conf_dir("CIS_Ubuntu_24.04", broken) is None
+    from grc.modules.compliance_plugins.runners.ssh_runner import _evaluate_ssh, _is_command_safe
+    assert _is_command_safe(out["command"])[0]
+    assert _evaluate_ssh("", 0, out["expect"])[0] and not _evaluate_ssh("drwxr-xr-x www /etc/nginx/x\n", 0, out["expect"])[0]

@@ -424,6 +424,7 @@ func runShell(timeout int, name string, args ...string) result {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	collectors.KillTreeOnTimeout(cmd)
 	var so, se bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &so, &se
 	rc := 0

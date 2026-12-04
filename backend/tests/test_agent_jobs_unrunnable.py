@@ -97,3 +97,26 @@ def test_deep_probe_lists_every_service_role_services_first():
     assert "-First 300" not in block and "-First 2000" in block
     assert block.index("$role") < block.index("Sort-Object") and all(s in block for s in ("W3SVC", "MSSQL", "postgresql", "NTDS"))
     assert max(len(b) for b in _win_deep_batches()) <= 2400   # still fits WinRM's command line on the agentless path
+
+
+def test_timed_out_or_missing_command_is_error_not_fail(monkeypatch):
+    """Exit -1 (timed out) / 127 (command not found) never evaluated the rule: grade "error", not "failed"."""
+    import grc.modules.compliance_plugins.services.run_service as rs
+    from grc.models import CompliancePlugin
+    agent = SimpleNamespace(id=7, tenant_id=1, os_family="linux")
+    plugin = SimpleNamespace(id=5, runner_type="linux_ssh", check_definition={
+        "command": "nginx -t", "expect": {"kind": "exit_zero"}})
+    runs = {i: SimpleNamespace(id=i, plugin_id=5, executed_by_agent_id=7, tenant_id=1, status="pending")
+            for i in (31, 32, 33)}
+    db = SimpleNamespace(get=lambda model, i: plugin if model is CompliancePlugin else runs.get(i), commit=lambda: None)
+    finals = {}
+    monkeypatch.setattr(ar, "_agent_by_api_token", lambda db, auth: agent)
+    monkeypatch.setattr(rs, "_finalize_run", lambda db, run, result, **k: finals.__setitem__(run.id, result.status))
+    body = ar.CisResultsIn(results=[
+        ar.CisResultIn(run_id=31, exit_status=-1, stdout=""),
+        ar.CisResultIn(run_id=32, exit_status=127, stderr="sh: nginx: not found"),
+        ar.CisResultIn(run_id=33, exit_status=1, stdout="syntax error"),   # a real non-zero exit still fails
+    ])
+    out = ar.agent_jobs_results(body, authorization="Bearer x", db=db)
+    assert out["applied"] == 3
+    assert finals == {31: "error", 32: "error", 33: "failed"}

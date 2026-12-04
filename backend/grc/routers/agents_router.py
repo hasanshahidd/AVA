@@ -940,6 +940,8 @@ class CisResultIn(BaseModel):
 
 
 _SQL_RUNNERS = ("postgres_sql", "mysql_sql", "mssql_sql")
+# agent shell exit codes that mean the check never produced a verdict (graded "error", not "failed")
+_UNEVALUABLE_EXIT = {-1: "the check timed out or could not start", 127: "the check command was not found"}
 
 
 def _score_agent_sql(plugin, r: "CisResultIn"):
@@ -1194,6 +1196,13 @@ def agent_jobs_results(body: CisResultsIn,
             # an older server shipped a check for the other OS family; the agent refused it
             result = RunnerResult(status="skipped", summary="Not applicable: " + (r.stderr or "")[:300],
                                   raw_output={"not_applicable": True})
+        elif r.exit_status in _UNEVALUABLE_EXIT:
+            # timed out / could not start (-1) or command not found (127): no evidence either way
+            result = RunnerResult(
+                status="error", summary=f"Could not evaluate: {_UNEVALUABLE_EXIT[r.exit_status]}.",
+                error_message=(r.stderr or "")[:500] or _UNEVALUABLE_EXIT[r.exit_status],
+                raw_output={"exit_status": r.exit_status, "stdout": (r.stdout or "")[:8192],
+                            "stderr": (r.stderr or "")[:2048]})
         elif r.exit_status is not None and (plugin.runner_type == "windows_winrm"
                                             or _windows_variant(plugin.check_definition, agent)):
             # Windows: score the agent's raw output server-side with the SAME
