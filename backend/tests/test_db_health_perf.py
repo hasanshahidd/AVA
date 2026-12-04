@@ -211,6 +211,14 @@ def test_fleet_tiles_offline_and_collectors(monkeypatch):
         rows = {r["name"]: r for r in service.connection_rows(db, [1])}
         assert "revoked" not in rows                                  # deleted login: not listed
         assert rows["agent-pg"]["last_run"] is None and rows["pg1"]["last_run"]["status"] == "ok"   # paused: no stale offline
+        from grc.models import DbHealthRun, ITAsset
+        host = ITAsset(tenant_id=1, name="host", asset_type="infrastructure", status="active")
+        db.add(host)
+        db.flush()
+        db.query(DbHealthRun).update({DbHealthRun.asset_id: host.id})
+        db.commit()
+        on_asset = {i["connection"]["name"] for i in service.for_asset(db, [1], host.id)}
+        assert on_asset == {"sql1", "pg1", "down"}   # no revoked login, no paused agent login's old connect failure
         t = items["sql1"]["tiles"]
         assert t["cpu"] == {"value": 80.0, "sql": 60.0, "other": 20.0, "status": "warn", "source": "engine"}
         assert t["threads"] == {"free": 62.0, "used": 450.0, "max": 512.0, "status": "warn"}

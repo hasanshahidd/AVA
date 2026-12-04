@@ -346,9 +346,12 @@ def for_asset(db: Session, tenant_ids: List[int], asset_id: int) -> List[Dict[st
     for cid in conn_ids:
         r = last_run(db, cid)
         c = db.get(IntegrationConnection, cid)
-        if r and c and r.asset_id == asset_id:
-            out.append({"connection": {"id": c.id, "name": c.connection_name, "engine": c.integration_type},
-                        "run": serialise(r)})
+        if not (r and c and r.asset_id == asset_id and c.is_active):
+            continue                                  # deleted / revoked login: not on the asset page
+        if not settings(c).get("enabled") and (r.error or "").startswith("could not connect"):
+            continue                                  # paused login: its old failed connect is not a live alarm
+        out.append({"connection": {"id": c.id, "name": c.connection_name, "engine": c.integration_type},
+                    "run": serialise(r)})
     return out
 
 
