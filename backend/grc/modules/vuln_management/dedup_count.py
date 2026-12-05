@@ -55,7 +55,7 @@ def fold_distinct_vulns(db: Session, vulns: List[Vulnerability], *, inventory_on
     (groups, exposed_ids): groups maps dedup_key -> {"rep": most-severe Vulnerability, "ids": [vuln_id…]};
     exposed_ids is the set of vuln ids linked to an internet-facing asset. REUSE this — do not re-fold.
     """
-    from grc.modules.pentest.dedup_tables import dedup_key
+    from grc.modules.pentest.dedup_tables import register_dedup_key
     from grc.modules.pentest.service import _SEV_RANK_DISTINCT
 
     _atype: Dict[int, str] = {}
@@ -81,11 +81,9 @@ def fold_distinct_vulns(db: Session, vulns: List[Vulnerability], *, inventory_on
         return _SEV_RANK_DISTINCT.get((v.severity or "info").strip().lower(), 5)
 
     for v in vulns:
-        kd = {"cve_id": v.cve_id, "title": v.title, "asset_type": _atype.get(v.id),
-              "affected_url": getattr(v, "affected_url", None),
-              "affected_component": getattr(v, "affected_component", None)}
         try:
-            k = dedup_key(kd)
+            k = register_dedup_key(v.cve_id, v.title, _atype.get(v.id), getattr(v, "affected_url", None),
+                                   getattr(v, "affected_component", None))
         except Exception:  # noqa: BLE001 — a bad key must never merge unrelated rows
             k = ("_id", v.id)
         g = groups.get(k)

@@ -45,14 +45,14 @@ def _register_open_counts(db: Session, tenant_ids: list, asset_ids: Optional[lis
     return _open_findings_by_asset(db, q.all(), tenant_ids)
 
 
-# The Vulnerability columns the classic dashboard panels (summary, threat intel, heat map) and the dedup fold read.
-# Loading only these skips decoding ~10 JSON columns per row (~1-2 s per panel on 8k rows); a column missed here is
-# still correct, just lazy-loaded.
-_PANEL_COLS = load_only(*(getattr(Vulnerability, c) for c in (
+# The Vulnerability columns the classic dashboard panels (summary, threat intel, heat map) and the dedup fold read,
+# selected as plain rows (attribute access like the model): ORM objects cost ~3x the load (a lazy loader per deferred
+# column per row) on ~3k rows in every panel. A panel reading a column missing here fails loudly (AttributeError).
+_PANEL_COLS = tuple(getattr(Vulnerability, c) for c in (
     "id", "tenant_id", "vuln_id", "cve_id", "title", "affected_url", "affected_component", "severity", "status",
     "assigned_to", "due_date", "discovered_at", "resolved_at", "kev_flag", "public_exploit_count", "exploitdb_count",
     "cwe_id", "cvss_vector", "cvss_score", "epss_score", "epss_percentile", "patch_references", "remediation_guidance",
-    "composite_priority", "nvd_last_synced_at", "public_exploit_synced_at")))
+    "composite_priority", "nvd_last_synced_at", "public_exploit_synced_at"))
 
 
 @lru_cache(maxsize=8192)
@@ -113,7 +113,7 @@ def get_dashboard(
     
     # The finding basis of the drawers (finding_basis.load_basis): advisory rows, false positives and retired-asset
     # closures are not findings, so total_vulnerabilities = the "distinct findings" drawer total.
-    query = db.query(Vulnerability).options(_PANEL_COLS).filter(
+    query = db.query(*_PANEL_COLS).filter(
         Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db), basis_findings_only(),
         *_facet_in(facets, db, user_tenants))
 
@@ -184,14 +184,17 @@ def get_dashboard(
         "90+ days": 0
     }
     
+    # rows carry assigned_to, not the assignee relationship: one name lookup for every assignee
+    _who = {v.assigned_to for v in vulns if v.assigned_to}
+    _names = dict(db.query(GRCUser.id, GRCUser.display_name).filter(GRCUser.id.in_(_who)).all()) if _who else {}
     for v in vulns:
         sev = v.severity or "unknown"
         by_severity[sev] = by_severity.get(sev, 0) + 1
-        
+
         stat = v.status or "open"
         by_status[stat] = by_status.get(stat, 0) + 1
-        
-        assignee_name = v.assignee.display_name if v.assignee else "Unassigned"
+
+        assignee_name = _names[v.assigned_to] if v.assigned_to in _names else "Unassigned"
         by_assignee[assignee_name] = by_assignee.get(assignee_name, 0) + 1
         
         if (_d := _due(v)) and _d < now and v.status not in RESOLVED_STATUSES:
@@ -312,7 +315,8 @@ def get_dashboard(
                 "vulnerability_count": count
             })
     
-    recent_vulns = db.query(Vulnerability).filter(
+    recent_vulns = db.query(Vulnerability.id, Vulnerability.vuln_id, Vulnerability.title, Vulnerability.status,
+                            Vulnerability.updated_at).filter(
         Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db)
     ).order_by(Vulnerability.updated_at.desc()).limit(5).all()
     
@@ -1371,14 +1375,13 @@ def get_dashboard_trends(
     # Discovered = DISTINCT findings (the register's dedup fold) whose FIRST detection falls in the
     # window — so "New" ties to the register's open count instead of counting one row per host.
     # Retired findings (asset deleted) and false positives were never new risk: excluded.
-    from sqlalchemy.orm import load_only as _lo
     from ..dedup_count import fold_distinct_vulns as _fold
     _fi = _facet_in(facets, db, filter_tenants)   # the page cross-filter (none = every finding)
-    _all = db.query(Vulnerability).options(_lo(
+    _all = db.query(   # plain rows: ORM objects cost ~3x the load on every row
         Vulnerability.id, Vulnerability.cve_id, Vulnerability.title, Vulnerability.affected_url,
         Vulnerability.affected_component, Vulnerability.severity, Vulnerability.status,
         Vulnerability.discovered_at, Vulnerability.created_at,
-    )).filter(
+    ).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db), *_fi,
         real_findings_only(),
@@ -2263,7 +2266,7 @@ def get_threat_intel_dashboard(
             "enrichment_coverage": {"total_open": 0, "enriched": 0, "kev_count": 0, "epss_count": 0},
         }
 
-    base_query = db.query(Vulnerability).options(_PANEL_COLS).filter(
+    base_query = db.query(*_PANEL_COLS).filter(
         Vulnerability.tenant_id.in_(user_tenants),
         exclude_adhoc(db), *_facet_in(facets, db, user_tenants),
         ~Vulnerability.status.in_(RESOLVED_STATUSES),
@@ -2466,7 +2469,7 @@ def get_asset_risk_heatmap(
     # rather than N+1. We group in Python because the pivot we need is
     # awkward in SQL across all dialects.
     open_vulns_q = (
-        db.query(Vulnerability).options(_PANEL_COLS)
+        db.query(*_PANEL_COLS)
         .filter(
             Vulnerability.tenant_id.in_(filter_tenants),
             exclude_adhoc(db), *_facet_in(facets, db, filter_tenants),

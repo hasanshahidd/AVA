@@ -65,3 +65,25 @@ def test_register_is_managed_inventory_only(db):
         v.id for v in db.query(Vulnerability).filter(exclude_adhoc(db)).all()
     }
     assert kept == {10, 50}, kept
+
+
+def test_dashboard_panel_rows_fold_like_orm_objects(db):
+    """The classic dashboard panels fold plain column rows (_PANEL_COLS) instead of ORM objects, through the memoised
+    register_dedup_key: the same distinct groups and the same most-severe representative."""
+    from grc.modules.pentest.dedup_tables import dedup_key, register_dedup_key
+    from grc.modules.vuln_management.dedup_count import fold_distinct_vulns
+    from grc.modules.vuln_management.routers.dashboard import _PANEL_COLS
+    # a second, more severe row of finding 10 on the same host: one distinct finding, represented by this row
+    db.add(Vulnerability(id=60, tenant_id=TENANT, vuln_id="V-60", title="managed", severity="critical", status="open"))
+    db.add(VulnerabilityAssetLink(vulnerability_id=60, asset_id=1))
+    db.commit()
+
+    def shape(groups):
+        return {k: (g["rep"].id, sorted(g["ids"])) for k, g in groups.items()}
+
+    orm, _ = fold_distinct_vulns(db, db.query(Vulnerability).filter(exclude_adhoc(db)).all())
+    rows, _ = fold_distinct_vulns(db, db.query(*_PANEL_COLS).filter(exclude_adhoc(db)).all())
+    assert shape(rows) == shape(orm)
+    assert (60, [10, 60]) in shape(rows).values()
+    row = {"cve_id": "CVE-2021-1", "title": "t", "asset_type": "server", "affected_url": None, "affected_component": None}
+    assert register_dedup_key(*row.values()) == dedup_key(row)
