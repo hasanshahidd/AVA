@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.3.3"
+const agentVersion = "1.3.4"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -157,6 +157,34 @@ func get(url, bearer string) ([]byte, int, error) {
 	defer resp.Body.Close()
 	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return rb, resp.StatusCode, nil
+}
+
+// getBinary downloads a whole agent binary. get() stops at 1 MiB, which made 1.3.2 swap in a truncated,
+// crashing binary; this reads up to 128 MiB and rejects a body shorter than the advertised Content-Length.
+func getBinary(url string) ([]byte, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if t := os.Getenv("AVA_TENANT"); t != "" {
+		req.Header.Set("X-Tenant-Slug", t)
+	}
+	resp, err := httpc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("download: HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.ContentLength >= 0 && int64(len(body)) != resp.ContentLength {
+		return nil, fmt.Errorf("download: got %d of %d bytes", len(body), resp.ContentLength)
+	}
+	return body, nil
 }
 
 // run executes a command best-effort; "" on any failure (never fatal).
@@ -766,8 +794,8 @@ func selfUpdate(target string) {
 	if err != nil {
 		return
 	}
-	body, code, err := get(base()+"/api/agents/installer/"+binOS()+"/bin", "")
-	if err != nil || code != 200 || len(body) < 1_000_000 { // a real binary is multi-MB
+	body, err := getBinary(base() + "/api/agents/installer/" + binOS() + "/bin")
+	if err != nil || len(body) < 1_000_000 { // a real binary is multi-MB
 		return
 	}
 	newp := exe + ".new"

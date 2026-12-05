@@ -44,6 +44,18 @@ STALE_AFTER = timedelta(minutes=10)
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
 AGENT_VERSION = "1.3.2"
+# First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
+# swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
+SAFE_UPDATER = (1, 3, 4)
+
+
+def _version_tuple(v: Optional[str]) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in (v or "").split("."))
+
+
+def offered_version(running: Optional[str]) -> str:
+    """The version a heartbeat advertises: the fleet version only to an agent that can self-update safely."""
+    return AGENT_VERSION if _version_tuple(running) >= SAFE_UPDATER else (running or "")
 ENROLLMENT_TTL = timedelta(hours=24)
 
 
@@ -917,7 +929,7 @@ def agent_heartbeat(authorization: Optional[str] = Header(default=None),
     db.commit()
     # Tell the agent whether a scan-now was requested, and the version it should be
     # running (it self-updates when this differs from its own).
-    return {"ok": True, "scan_now": bool(agent.pending_scan_at), "agent_version": AGENT_VERSION}
+    return {"ok": True, "scan_now": bool(agent.pending_scan_at), "agent_version": offered_version(agent.agent_version)}
 
 
 # ── Agent CIS jobs (local compliance execution) ─────────────────────────────
