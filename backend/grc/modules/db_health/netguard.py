@@ -45,3 +45,15 @@ def check_host(host: str, allow_private: bool, allow_loopback: bool = False) -> 
         if not allow_private and not mapped.is_global:
             raise BlockedAddress(f"{host} resolves to the non-public address {ip}; webhooks must be public https URLs")
     return ips
+
+
+def connect_any(ips: List[ipaddress._BaseAddress], port: int, timeout: float) -> socket.socket:
+    """Connect to the first checked address that answers, IPv4 first: a dual-stack name must still work
+    from a server with no IPv6 route ("Network is unreachable" on the AAAA address)."""
+    err: OSError = OSError("no address to connect to")
+    for ip in sorted(ips, key=lambda a: a.version):
+        try:
+            return socket.create_connection((str(ip), port), timeout=timeout)
+        except OSError as exc:
+            err = exc
+    raise err

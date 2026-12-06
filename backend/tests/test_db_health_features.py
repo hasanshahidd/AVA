@@ -81,8 +81,8 @@ def test_alert_transitions(monkeypatch):
     import ipaddress
 
     class Pinned:
-        def __init__(self, host, ip, port):
-            sent.append(SimpleNamespace(host=host, ip=ip))
+        def __init__(self, host, ips, port):
+            sent.append(SimpleNamespace(host=host, ips=[str(i) for i in ips]))
 
         def request(self, method, path, body, headers):
             sent[-1].data = body
@@ -97,7 +97,7 @@ def test_alert_transitions(monkeypatch):
     conn = SimpleNamespace(id=1, tenant_id=1, connection_name="pg", integration_type="postgres_sql", console_url="db")
     run = SimpleNamespace(id=9, status="crit", error=None, results=[{"key": "connections", "label": "Connections", "status": "crit", "value": 95, "unit": "%"}])
     assert alerts.notify_if_worse(None, conn, run, SimpleNamespace(status="ok"), {"webhook": "https://h.example/x"}) == "alert"
-    assert b"Connections" in sent[0].data and sent[0].ip == "93.184.216.34"     # pinned to the checked address
+    assert b"Connections" in sent[0].data and sent[0].ips == ["93.184.216.34"]     # pinned to the checked addresses
     assert alerts.notify_if_worse(None, conn, run, run, {"webhook": "https://h.example/x"}) is None    # nothing changed
     assert alerts.notify_if_worse(None, conn, run, None, None) is None
 
@@ -260,3 +260,23 @@ def test_alerts_are_per_check_not_per_login():
     down = SimpleNamespace(status="crit", error="could not connect: x", results=[])
     assert alerts.check_transition(base, down)[0] == "alert" and alerts.check_transition(down, down)[0] is None
     assert alerts.check_transition(down, run(connections="ok"))[0] == "recovered"
+
+
+def test_connect_any_falls_back_to_ipv4(monkeypatch):
+    """A dual-stack name from a server with no IPv6 route: IPv4 is tried first, and a failing address is skipped."""
+    import ipaddress
+    import socket
+    from grc.modules.db_health.netguard import connect_any
+    tried = []
+
+    def fake(addr, timeout):
+        tried.append(addr[0])
+        if ":" in addr[0] or addr[0] == "192.0.2.1":
+            raise OSError(101, "Network is unreachable")
+        return "sock:" + addr[0]
+    monkeypatch.setattr(socket, "create_connection", fake)
+    ips = [ipaddress.ip_address(a) for a in ("2001:db8::1", "192.0.2.1", "192.0.2.2")]
+    assert connect_any(ips, 443, 5) == "sock:192.0.2.2" and tried == ["192.0.2.1", "192.0.2.2"]
+    tried.clear()
+    with pytest.raises(OSError, match="unreachable"):
+        connect_any([ipaddress.ip_address("2001:db8::1")], 443, 5)

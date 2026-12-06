@@ -468,9 +468,8 @@ def tls_expiry(e: Endpoint, th) -> Result:
         return "n_a", None, {"note": "not a TLS endpoint"}
     host, port = parts.hostname, parts.port or 443
     try:
-        from .netguard import check_host
-        ip = str(check_host(host, allow_private=True)[0])          # connect to the checked address
-        with socket.create_connection((ip, port), timeout=e.timeout) as raw:
+        from .netguard import check_host, connect_any
+        with connect_any(check_host(host, allow_private=True), port, e.timeout) as raw:   # only checked addresses
             with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as s:
                 cert = s.getpeercert()
     except ssl.SSLCertVerificationError as exc:      # (also a ValueError: must come first)

@@ -14,7 +14,6 @@ import http.client
 import json
 import logging
 import re
-import socket
 import ssl
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -114,12 +113,13 @@ def message(conn, run, kind: str, new: Optional[List[Dict[str, Any]]] = None,
 class _Pinned(http.client.HTTPSConnection):
     """HTTPS to an already-checked IP, with the original host name for SNI, certificate check and Host."""
 
-    def __init__(self, host: str, ip: str, port: int):
+    def __init__(self, host: str, ips, port: int):
         super().__init__(host, port, timeout=5, context=ssl.create_default_context())
-        self._ip = ip
+        self._ips = ips
 
     def connect(self):
-        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        from .netguard import connect_any
+        sock = connect_any(self._ips, self.port, self.timeout)
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
@@ -127,8 +127,8 @@ def _post(url: str, payload: Dict[str, Any]) -> None:
     from urllib.parse import urlparse
     from .netguard import check_host
     u = urlparse(url)
-    ip = check_host(u.hostname or "", allow_private=False)[0]     # re-checked at send time, then pinned (DNS rebinding)
-    conn = _Pinned(u.hostname, str(ip), u.port or 443)
+    ips = check_host(u.hostname or "", allow_private=False)       # re-checked at send time, then pinned (DNS rebinding)
+    conn = _Pinned(u.hostname, ips, u.port or 443)
     try:   # http.client never follows redirects
         conn.request("POST", (u.path or "/") + (f"?{u.query}" if u.query else ""), body=json.dumps(payload).encode(),
                      headers={"Content-Type": "application/json", "User-Agent": "CAIVA-db-health"})
