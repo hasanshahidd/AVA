@@ -11,7 +11,7 @@ import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AiItemsTable } from '../../_ai/AiRegister';
 import { AiAssetPanel, HostAiServiceStatus } from '../../_ai/AiAssetPanel';
-import { aiByHost, aiByHostKey, categoryLabel } from '../../_ai/aiApi';
+import { aiByHost, aiByHostKey, catLabel } from '../../_ai/aiApi';
 import { RepoAiTools } from '../../_ai/RepoAiTools';
 
 /** isRepo: a code repository asset (§8.15) also gets the ML-BOM download and its GitHub push webhook. */
@@ -47,7 +47,7 @@ export default function AiPanel({ assetId, isRepo = false }: { assetId: number; 
         <p className="m-0 px-4 py-6 text-[12.5px] text-[#64748B]">{isRepo ? 'No AI libraries, models, keys or MCP servers have been found in this repository yet. A repository scan reads them.' : 'No AI tools, runtimes or models have been found on this host.'}</p>
       )}
       {picked && (
-        <RightSlidePanel isOpen onClose={() => setPick(null)} title={picked.name} subtitle={categoryLabel(picked.category)} width="w-full max-w-xl">
+        <RightSlidePanel isOpen onClose={() => setPick(null)} title={picked.name} subtitle={catLabel(picked)} width="w-full max-w-2xl">
           <AiAssetPanel r={picked} canEdit={canEdit} canTrack={canTrack} onTracked={refresh} />
         </RightSlidePanel>
       )}
