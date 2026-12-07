@@ -10,7 +10,7 @@ import { Loader2 } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AiItemsTable } from '../../_ai/AiRegister';
-import { AiAssetPanel } from '../../_ai/AiAssetPanel';
+import { AiAssetPanel, HostAiServiceStatus } from '../../_ai/AiAssetPanel';
 import { aiByHost, aiByHostKey, categoryLabel } from '../../_ai/aiApi';
 
 export default function AiPanel({ assetId }: { assetId: number }) {
@@ -30,6 +30,8 @@ export default function AiPanel({ assetId }: { assetId: number }) {
         <h3 className="m-0 text-[13px] font-bold text-[#0F172A]">AI on this host</h3>
         <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">What runs here, what it listens on, its models and whether it is approved. Track one to give it its own asset page.</p>
       </div>
+      {/* a cloud account: what its AI read could see, so "permission denied" never reads as "no AI here" */}
+      <div className="px-3.5 empty:hidden [&>section]:py-2.5"><HostAiServiceStatus hostId={assetId} /></div>
       {q.isLoading ? (
         <div className="flex items-center gap-2 px-4 py-6 text-[12.5px] text-[#64748B]"><Loader2 className="h-4 w-4 animate-spin" />Reading the AI found on this host…</div>
       ) : q.isError ? (

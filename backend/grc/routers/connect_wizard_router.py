@@ -97,6 +97,10 @@ _PREFLIGHT_HINTS = {
         "HTTPS (5986). Re-run the wizard installer to set up the HTTPS listener "
         "or switch the connection to HTTP."
     ),
+    "permission_denied": (
+        "The login works but lacks a read permission. The message names the missing permission and the "
+        "read-only role that grants it; grant that role and connect again."
+    ),
     "config_error": (
         "A required field was missing or the runtime is misconfigured. "
         "Check that hostname, username, and password are all filled in."
@@ -147,6 +151,9 @@ class HandshakeIn(BaseModel):
     azure_tenant_id: Optional[str] = None        # Azure
     azure_client_id: Optional[str] = None        # Azure
     azure_client_secret: Optional[str] = None    # Azure
+    gcp_service_account_json: Optional[str] = None  # GCP: the service-account key file (secret; stored encrypted)
+    gcp_project_id: Optional[str] = None            # GCP: default = the key's project_id
+    gcp_locations: Optional[str] = None             # GCP: Vertex locations, comma-separated (optional)
     kubeconfig: Optional[str] = None             # Kubernetes (YAML blob)
     k8s_server: Optional[str] = None             # Kubernetes (alt: server+token+ca)
     k8s_token: Optional[str] = None              # Kubernetes
@@ -211,7 +218,7 @@ def issue_token(
     # the credentials.py picker dispatches by integration_type.
     _allowed_platforms = {
         "windows", "linux", "aws", "digitalocean", "digitalocean_api", "cisco",
-        "oracle", "mssql", "postgres", "mysql", "ad", "azure", "k8s", "snmp",
+        "oracle", "mssql", "postgres", "mysql", "ad", "azure", "gcp", "k8s", "snmp",
         "mongodb", "redis", "proxysql",
     }
     if body.platform not in _allowed_platforms:
@@ -357,6 +364,7 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
         "mysql": "mysql_sql",
         "ad": "ldap_query",
         "azure": "azure_readonly",
+        "gcp": "gcp_readonly",
         "k8s": "k8s_api",
         "snmp": "snmp_v2c",
         "mongodb": "mongodb_db",
@@ -373,7 +381,7 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
     # the wrong reason ("Cannot reach <host>:22" even when the operator typed 2222).
     if platform == "windows":
         console_port = 5986
-    elif platform in ("aws", "azure", "digitalocean_api"):
+    elif platform in ("aws", "azure", "gcp", "digitalocean_api"):
         console_port = 443
     elif platform == "mssql":
         console_port = body.db_port or 1433
@@ -730,6 +738,14 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
             "aws_secret_access_key": body.agent_password,
             "aws_region": (body.os_name or "").replace("AWS Account · ", "").strip() or "us-east-1",
         }
+    elif platform == "gcp":
+        # GcpForm sends the service-account key file as text; it is used to mint a token here and is stored
+        # encrypted in credentials_extra_json below, never echoed back.
+        test_creds = {
+            "gcp_service_account_json": body.gcp_service_account_json or "",
+            "gcp_project_id": (body.gcp_project_id or "").strip() or None,
+            "gcp_locations": (body.gcp_locations or "").strip() or None,
+        }
     else:
         test_creds = None
 
@@ -854,6 +870,15 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
             "azure_tenant_id": body.azure_tenant_id,
             "azure_client_id": body.azure_client_id,
             "azure_client_secret": encrypt_secret(body.azure_client_secret or ""),
+        }
+    elif platform == "gcp":
+        from grc.modules.asset_discovery.services.cloud_ai import parse_service_account
+        _sa = parse_service_account(body.gcp_service_account_json)   # preflight already proved it parses
+        extra = {
+            "gcp_project_id": test_creds["gcp_project_id"] or _sa.get("project_id"),
+            "gcp_client_email": _sa.get("client_email"),                 # an identifier, not a secret
+            "gcp_locations": test_creds["gcp_locations"],
+            "gcp_service_account_json": encrypt_secret(body.gcp_service_account_json or ""),
         }
     elif platform == "k8s":
         if body.kubeconfig:
@@ -1087,7 +1112,7 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
     _CRED_KIND = {
         "windows_winrm": "winrm", "linux_ssh": "ssh", "netdev_ssh": "cisco",
         "postgres_sql": "postgres", "mysql_sql": "mysql", "mssql_sql": "mssql",
-        "oracle_sql": "oracle", "aws_readonly": "aws", "azure_readonly": "azure",
+        "oracle_sql": "oracle", "aws_readonly": "aws", "azure_readonly": "azure", "gcp_readonly": "gcp",
         "digitalocean_api": "digitalocean", "k8s_api": "k8s", "ldap_query": "ldap",
     }
     _HOST_SCOPED = {"winrm", "ssh", "cisco", "postgres", "mysql", "mssql", "oracle"}
@@ -1226,16 +1251,23 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                 from grc.modules.compliance_plugins.services.credentials import (
                     resolve_credentials_for_connection,
                 )
-                _pcreds = resolve_credentials_for_connection(conn)
+                from grc.modules.asset_discovery.services.cloud_ai import ingest_cloud_ai, with_ai_switch
+                from grc.modules.asset_discovery.services.deep_collect import _sync_ai_findings
+                _pcreds = with_ai_switch(db, tenant_id, integration_type, resolve_credentials_for_connection(conn))
                 db.commit()   # no open transaction (and its table locks) while the slow collect runs
                 _result = collect_platform(integration_type, _pcreds)
                 if _result:
                     from grc.services.software_track import keep_tracking
+                    _before = asset.platform_properties
                     asset.platform_kind = _result[0]
                     asset.platform_properties = keep_tracking(asset.platform_properties, _result[1])
+                    # Cloud AI (F14): ingest in its own savepoint (keeps the AI items the replace dropped)
+                    _ai_due = ingest_cloud_ai(db, asset, _before)
                     db.commit()
                     db.refresh(asset)
                     deep_collected = True
+                    if _ai_due:
+                        _sync_ai_findings(db, asset)   # AI findings only after the commit
         except Exception as exc:  # noqa: BLE001 — best-effort, cred lives on the conn
             db.rollback()
             logger.info("connect-wizard platform collect failed for %s",

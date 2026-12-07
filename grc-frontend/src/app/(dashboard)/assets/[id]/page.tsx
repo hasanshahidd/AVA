@@ -815,8 +815,9 @@ export default function AssetDetailPage() {
     // License status is derived from that same installed-software inventory, so it
     // is hidden for exactly the hosts the Software tab is hidden for.
     ...(showsSoftware ? [{ id: 'licenses' as TabType, label: 'Licenses', icon: KeyRound }] : []),
-    // AI found on this host; only when there is some, so other hosts get no empty tab
-    ...(aiCount > 0 ? [{ id: 'ai' as TabType, label: 'AI', icon: Sparkles }] : []),
+    // AI found on this host; only when there is some, so other hosts get no empty tab. A cloud account whose
+    // AI read ran (ai_services) always gets it, so a "permission denied" is visible, not an absent tab.
+    ...(aiCount > 0 || asset?.platform_properties?.ai_services ? [{ id: 'ai' as TabType, label: 'AI', icon: Sparkles }] : []),
     { id: 'relationships', label: 'Relationships', icon: Network },
     // A domain / outside-only asset has no procurement lifecycle (planned→disposed)
     // and no host CIS benchmark — hide both, the same way Software is hidden.

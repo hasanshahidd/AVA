@@ -288,8 +288,11 @@ app.include_router(tasks_router)
 app.include_router(vuln_management_router)
 app.include_router(advisory_automation_router)  # before advisories_router: its /{advisory_id} would 422 "automation"
 app.include_router(advisories_router)  # Advisory module (modules/advisories)
-from .modules.ai_inventory.router import router as ai_inventory_router  # noqa: E402 - AI Discovery & AI Inventory
+from .modules.ai_inventory.router import router as ai_inventory_router, saas_router as ai_saas_router  # noqa: E402 - AI Discovery & AI Inventory
 app.include_router(ai_inventory_router)
+from .modules.ai_inventory.repo_webhook import webhook_router as ai_repo_webhook_router  # noqa: E402 - public, HMAC-signed
+app.include_router(ai_repo_webhook_router)
+app.include_router(ai_saas_router)
 from .modules.ai_models.router import router as ai_models_router  # noqa: E402 - AI model connections (evaluations, gateway)
 app.include_router(ai_models_router)
 app.include_router(helpdesk_router)

@@ -6,7 +6,15 @@ Definitions:
   EXPOSED     high    an AI runtime listens on a non-loopback address
   UNAPPROVED  low     an AI tool nobody approved (rejected -> medium). Network / identity sightings: rejected only.
   MCP_SHELL   high    an MCP server that gives the AI client a shell or the file system
-Repo and cloud items have their own findings (F15 / F14) and get none here.
+Repo items (F15): UNAPPROVED-AI-SDK (repo_scan.sdk_finding_rows) is written here because it follows the
+approval; the scan-time repo findings (keys, pickles, MCP, model files) ride the repo arsenal's rows.
+Cloud resources (F14, source cloud:ai), one finding per resource, or per account / region when the setting
+lives there (scope_id), resource id in the evidence:
+  PUBLIC_ENDPOINT  high    the AI endpoint accepts traffic from the public internet
+  NO_GUARDRAIL     medium  a model deployment / agent with no content filter or guardrail
+  KEY_AUTH         medium  key (local) authentication is enabled next to Entra ID / IAM
+  LOGGING_OFF      low     prompts / invocations are not logged
+Only a measured value raises one (None = not measured, never a finding).
 """
 from __future__ import annotations
 
@@ -16,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from .catalogue import CATEGORIES, exposed_listens, mcp_is_shell
 
-AI_FINDING_SOURCES = ("agent:ai", "agentless:ai", "probe:ai", "netflow:ai", "identity:ai")
+AI_FINDING_SOURCES = ("agent:ai", "agentless:ai", "probe:ai", "netflow:ai", "identity:ai", "cloud:ai")
 _LABEL_ORDER = ("agent", "agentless", "probe", "netflow", "identity")
 _SAAS_ONLY = {"netflow", "identity"}
 # Categories that are tools someone chose to install or use (approval applies). Libraries, model files,
@@ -40,14 +48,16 @@ def approval_status(item: Dict[str, Any]) -> str:
 
 def finding_label(item: Dict[str, Any], host_pp: Dict[str, Any]) -> Optional[str]:
     """The source a finding is filed under: the strongest collector that saw the item. Derived-only items
-    take the host's collector (agent when it reports, else agentless). None = no findings from here."""
+    take the host's collector (agent when it reports, else agentless). Network / identity sightings label an
+    item only when no host collector saw it, so traffic to a tool that is also installed never turns its
+    host finding into a SaaS-only one. None = no findings from here."""
     srcs = set((item.get("sources") or {}).keys())
-    for s in _LABEL_ORDER:
+    for s in ("agent", "agentless", "probe"):
         if s in srcs:
             return s
     if "inventory" in srcs:
         return "agent" if isinstance(host_pp.get("agent"), dict) else "agentless"
-    return None
+    return next((s for s in _LABEL_ORDER if s in _SAAS_ONLY and s in srcs), None)
 
 
 def _row(host_id: int, host_label: str, item: Dict[str, Any], label: str, definition: str, severity: str,
@@ -72,7 +82,7 @@ def finding_rows(host_id: int, host_label: str, item: Dict[str, Any], label: str
     users = item.get("users") or []
     who = f" (users: {', '.join(users[:5])}{' and more' if len(users) > 5 else ''})" if users else ""
     rows: List[Dict[str, Any]] = []
-    saas_only = not (set((item.get("sources") or {}).keys()) - _SAAS_ONLY - {"inventory"}) and label in _SAAS_ONLY
+    saas_only = label in _SAAS_ONLY   # finding_label picks netflow / identity only when no host collector saw it
     if item.get("exposed") and not saas_only:
         open_ = exposed_listens(item["key"], item.get("listen"))
         port = open_[0]["port"] if open_ else None
@@ -106,15 +116,61 @@ def finding_rows(host_id: int, host_label: str, item: Dict[str, Any], label: str
     return rows
 
 
-def close_stale_ai_findings(db, tenant_id: int, host_id: int, keep: set) -> int:
+# definition, severity, resource field, value that raises it, scoped (account / region setting), title, fix
+_CLOUD_DEFS = (
+    ("PUBLIC_ENDPOINT", "high", "public_network_access", True, True, "Cloud AI endpoint open to the internet",
+     "Disable public network access and reach the service through a private endpoint / VPC (Azure: Networking > "
+     "Disabled + private endpoint; Vertex: private endpoint or Private Service Connect), or at least restrict it "
+     "to known networks."),
+    ("NO_GUARDRAIL", "medium", "guardrail_attached", False, False, "Cloud AI model without a content filter",
+     "Attach a guardrail / content filter that blocks harmful content and prompt attacks (Azure: a blocking "
+     "content filter policy on the deployment; Bedrock: a guardrail on the agent)."),
+    ("KEY_AUTH", "medium", "key_auth_enabled", True, True, "Cloud AI service accepts API keys",
+     "Disable key (local) authentication so every call is made with an Entra ID / IAM identity "
+     "(Azure: disableLocalAuth=true), and rotate the existing keys."),
+    ("LOGGING_OFF", "low", "logging_enabled", False, True, "Cloud AI calls are not logged",
+     "Turn on request logging (Azure: a diagnostic setting for the account; Bedrock: model invocation logging; "
+     "SageMaker: endpoint data capture; Vertex: request-response logging) so AI use can be investigated."),
+)
+
+
+def cloud_finding_rows(host_id: int, host_label: str, item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Rows for one cloud item's resources (pure, no DB)."""
+    if item.get("status") == "removed":
+        return []
+    groups: Dict[tuple, List[Dict[str, Any]]] = {}
+    for r in item.get("resources") or []:
+        for d in _CLOUD_DEFS:
+            if r.get(d[2]) is d[3]:
+                scope = (r.get("scope_id") if d[4] else None) or r.get("resource_id")
+                groups.setdefault((d, scope), []).append(r)
+    rows = []
+    for (d, scope), rs in groups.items():
+        r0 = rs[0]
+        label = (r0.get("scope_name") if d[4] and r0.get("scope_id") else None) or r0.get("name") or scope
+        where = f" ({r0['region']})" if r0.get("region") else ""
+        names = ", ".join(sorted({x.get("name") or x["resource_id"] for x in rs}))[:600]
+        evidence = (f"{item.get('name') or item['key']} on {host_label}: {label}{where}, resource {scope}. "
+                    f"{d[5]} ({d[2]} = {str(d[3]).lower()}). Affected: {names}.")
+        pseudo = {**item, "key": f"{item['key']}|{scope}", "name": f"{label}{where}"[:200], "version": None}
+        row = _row(host_id, host_label, pseudo, "cloud", d[0], d[1], f"{d[5]}: {label}{where}", evidence, d[6])
+        row["fields"]["affected_component"] = row["affected_component"] = (scope or "")[:255] or None
+        rows.append(row)
+    return rows
+
+
+def close_stale_ai_findings(db, tenant_id: int, host_id: int, keep: set, patterns: Optional[List[str]] = None,
+                            sources=AI_FINDING_SOURCES) -> int:
     """Close every open AI finding of this host whose vuln_id is not in `keep` (its condition is no longer
-    true on the host's latest stored state), including the host's last one. Decision states (accepted, false
-    positive, ...) are left alone; a later re-sight reopens through _upsert_vuln. Commits only when it closed
-    something. Returns the count closed."""
+    true on the host's latest stored state), including the host's last one. `patterns` = vuln_id LIKE patterns
+    (default: the host's AGENT-AI findings). Decision states (accepted, false positive, ...) are left alone; a
+    later re-sight reopens through _upsert_vuln. Commits only when it closed something. Returns the count closed."""
+    from sqlalchemy import or_
     from grc.models import Vulnerability as _V
     from grc.modules.pentest.service import _CLOSED_STATUSES
-    open_ = (db.query(_V).filter(_V.tenant_id == tenant_id, _V.vuln_id.like(f"AGENT-AI-{int(host_id)}-%"),
-                                 _V.source.in_(AI_FINDING_SOURCES), _V.status.notin_(tuple(_CLOSED_STATUSES)))
+    patterns = patterns or [f"AGENT-AI-{int(host_id)}-%"]
+    open_ = (db.query(_V).filter(_V.tenant_id == tenant_id, or_(*[_V.vuln_id.like(p) for p in patterns]),
+                                 _V.source.in_(tuple(sources)), _V.status.notin_(tuple(_CLOSED_STATUSES)))
              .all())
     stale = [v for v in open_ if v.vuln_id not in keep]
     now = datetime.utcnow()
@@ -135,14 +191,15 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
     """Write the current AI findings of one host, then close every one whose condition no longer holds
     (close_stale_ai_findings: runs even when no rows remain). May commit. Returns rows written."""
     from grc.modules.pentest import service as _pt
+    from .repo_scan import SOURCE as REPO_SOURCE, sdk_finding_rows, sdk_vid_pattern
     pp = host.platform_properties if isinstance(host.platform_properties, dict) else {}
     host_label = host.host_name or host.ip_address or host.name or f"asset-{host.id}"
     by_target: Dict[int, List[Dict[str, Any]]] = {}
     for it in items:
         label = finding_label(it, pp)
-        if label is None:
-            continue
-        rows = finding_rows(host.id, host_label, it, label)
+        rows = (finding_rows(host.id, host_label, it, label) if label else []) + sdk_finding_rows(host.id, host_label, it)
+        if "cloud" in (it.get("sources") or {}):
+            rows += cloud_finding_rows(host.id, host_label, it)
         if rows:
             by_target.setdefault(tracked.get(it["key"]) or host.id, []).extend(rows)
     written = 0
@@ -151,5 +208,6 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
         rows = _pt._dedup_findings(rows)
         keep.update(r["vid"] for r in rows)
         written += _pt._write_rows(db, tenant_id, target, rows)
-    close_stale_ai_findings(db, tenant_id, host.id, keep)
+    close_stale_ai_findings(db, tenant_id, host.id, keep, patterns=[f"AGENT-AI-{int(host.id)}-%", sdk_vid_pattern(host.id)],
+                            sources=AI_FINDING_SOURCES + (REPO_SOURCE,))
     return written

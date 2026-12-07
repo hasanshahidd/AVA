@@ -18,7 +18,7 @@ import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
-CATALOGUE_VERSION = "2026.12.1"
+CATALOGUE_VERSION = "2026.12.2"
 
 CATEGORIES: Dict[str, str] = {
     "local_model_server": "Local model server",
@@ -28,10 +28,13 @@ CATEGORIES: Dict[str, str] = {
     "ide_extension": "AI IDE extension",
     "browser_extension": "AI browser extension",
     "python_library": "AI Python library",
+    "js_library": "AI JavaScript library",
+    "go_library": "AI Go library",
     "model_file": "Model files",
     "mcp_config": "MCP agent tools",
     "gpu": "GPU",
     "cloud_ai_service": "Cloud AI service",
+    "cloud_ai_platform": "Cloud AI platform",
 }
 
 # Ports where an LLM / AI API listens by default. A non-loopback bind on one of these = exposed.
@@ -55,17 +58,20 @@ def _e(key: str, name: str, category: str, provider: str, deployment: str, data_
        match: Optional[str] = None, publisher: Optional[str] = None, needles=(), procs=(),
        paths: Optional[Dict[str, List[str]]] = None, packages=(), ports=(), fingerprints=(),
        ide_ext=(), browser_ext=(), pip=(), model_ext=(), model_dirs: Optional[Dict[str, List[str]]] = None,
-       mcp_paths: Optional[Dict[str, List[str]]] = None, domains=(), data_note: str = "") -> Dict[str, Any]:
+       mcp_paths: Optional[Dict[str, List[str]]] = None, domains=(), data_note: str = "",
+       npm=(), gomod=()) -> Dict[str, Any]:
     return {"key": key, "name": name, "category": category, "provider": provider, "deployment": deployment,
             "data_flow": data_flow, "match": match, "publisher": publisher, "needles": list(needles),
             "procs": list(procs), "paths": paths or {}, "packages": list(packages), "ports": list(ports),
             "fingerprints": list(fingerprints), "ide_ext": list(ide_ext), "browser_ext": list(browser_ext),
             "pip": list(pip), "model_ext": list(model_ext), "model_dirs": model_dirs or {},
-            "mcp_paths": mcp_paths or {}, "domains": tuple(d.lower() for d in domains), "data_note": data_note}
+            "mcp_paths": mcp_paths or {}, "domains": tuple(d.lower() for d in domains), "data_note": data_note,
+            "npm": list(npm), "gomod": list(gomod)}
 
 
 _LOCAL = "Prompts and models stay on the host unless the API is exposed."
 _CLOUD = "Prompts and pasted data are sent to the vendor's cloud."
+_TENANT = "Prompts and data are processed in the organisation's own cloud account, in the resource's region."
 
 
 def _fp(port: int, *paths: str) -> List[Dict[str, Any]]:
@@ -142,10 +148,12 @@ ENTRIES: List[Dict[str, Any]] = [
     _e("cursor", "Cursor", "coding_tool", "Anysphere", "cloud", _CLOUD,
        match=r"^cursor$|^cursor \(user\)|^cursor \d", publisher=r"^anysphere", procs=["cursor"],
        paths={"win": ["%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"], "mac": ["/Applications/Cursor.app"]},
-       mcp_paths=_HOME_MCP["cursor"]),
+       mcp_paths=_HOME_MCP["cursor"], domains=("cursor.com", "cursor.sh"),
+       data_note="Code context and prompts are processed by Cursor (Anysphere) and its model providers."),
     _e("windsurf", "Windsurf", "coding_tool", "Codeium", "cloud", _CLOUD,
        match=r"^windsurf\b", publisher=r"^codeium", needles=["windsurf"], procs=["windsurf"],
-       mcp_paths=_HOME_MCP["windsurf"]),
+       mcp_paths=_HOME_MCP["windsurf"], domains=("windsurf.com",),
+       data_note="Code context and prompts are processed by Windsurf (Codeium)."),
     _e("claude-code", "Claude Code", "coding_tool", "Anthropic", "cloud", _CLOUD,
        match=r"^claude[- ]code\b|^@anthropic-ai/claude-code", needles=["claude code", "claude-code"], procs=["claude"],
        ide_ext=["anthropic.claude-code"], mcp_paths=_HOME_MCP["claude-code"]),
@@ -156,9 +164,10 @@ ENTRIES: List[Dict[str, Any]] = [
        data_note="Code context is sent to GitHub Copilot."),
     _e("continue", "Continue", "ide_extension", "Continue", "hybrid", "Sends code to the model it is configured with (local or cloud).",
        ide_ext=["continue.continue"]),
-    _e("codeium", "Codeium", "ide_extension", "Codeium", "cloud", _CLOUD, needles=["codeium"], ide_ext=["codeium.codeium"]),
+    _e("codeium", "Codeium", "ide_extension", "Codeium", "cloud", _CLOUD, needles=["codeium"], ide_ext=["codeium.codeium"],
+       domains=("codeium.com",), data_note="Code context is sent to Codeium."),
     _e("tabnine", "Tabnine", "ide_extension", "Tabnine", "cloud", _CLOUD, match=r"^tabnine\b", needles=["tabnine"],
-       ide_ext=["tabnine.tabnine-vscode"]),
+       ide_ext=["tabnine.tabnine-vscode"], domains=("tabnine.com",), data_note="Code context is sent to Tabnine."),
     _e("cline", "Cline", "ide_extension", "Cline", "hybrid", "Sends code to the model it is configured with (local or cloud).",
        ide_ext=["saoudrizwan.claude-dev"]),
     _e("roo-code", "Roo Code", "ide_extension", "Roo Code", "hybrid", "Sends code to the model it is configured with (local or cloud).",
@@ -172,11 +181,11 @@ ENTRIES: List[Dict[str, Any]] = [
     _e("gemini", "Google Gemini", "cloud_ai_service", "Google", "cloud", _CLOUD, needles=["google gemini"],
        domains=("gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com"),
        data_note="Prompts and uploads are processed by Google."),
-    _e("perplexity", "Perplexity", "cloud_ai_service", "Perplexity AI", "cloud", _CLOUD, match=r"^perplexity",
+    _e("perplexity", "Perplexity", "cloud_ai_service", "Perplexity AI", "cloud", _CLOUD, match=r"^perplexity\b",
        needles=["perplexity"], domains=("perplexity.ai",), data_note="Prompts and uploads are processed by Perplexity."),
     _e("mistral", "Mistral AI", "cloud_ai_service", "Mistral AI", "cloud", _CLOUD, needles=["mistral ai"],
        domains=("mistral.ai",), data_note="Prompts and API calls are processed by Mistral AI."),
-    _e("deepseek", "DeepSeek", "cloud_ai_service", "DeepSeek", "cloud", _CLOUD, match=r"^deepseek", needles=["deepseek"],
+    _e("deepseek", "DeepSeek", "cloud_ai_service", "DeepSeek", "cloud", _CLOUD, match=r"^deepseek\b", needles=["deepseek"],
        domains=("deepseek.com",), data_note="Prompts and uploads are processed by DeepSeek (servers in China)."),
     _e("huggingface", "Hugging Face", "cloud_ai_service", "Hugging Face", "cloud",
        "Models and datasets are downloaded from, and may be uploaded to, Hugging Face.", needles=["hugging face"],
@@ -195,6 +204,16 @@ ENTRIES: List[Dict[str, Any]] = [
        "MCP servers give an AI client tools (files, shell, network) on this host.", mcp_paths=_HOME_MCP["vscode"]),
     # ── GPU ──
     _e("gpu", "GPU for AI", "gpu", "various", "local", "Hardware that runs local models.", procs=["nvidia-smi"]),
+    # ── Cloud AI platforms in the organisation's own accounts (F14: read by the cloud collectors) ──
+    _e("azure_openai.deployment", "Azure OpenAI / Foundry model deployments", "cloud_ai_platform", "Microsoft",
+       "cloud", _TENANT),
+    _e("azure_openai.assistant", "Azure OpenAI / Foundry assistants and agents", "cloud_ai_platform", "Microsoft",
+       "cloud", _TENANT),
+    _e("aws.bedrock.model", "Amazon Bedrock foundation models", "cloud_ai_platform", "Amazon", "cloud", _TENANT),
+    _e("aws.bedrock.agent", "Amazon Bedrock agents", "cloud_ai_platform", "Amazon", "cloud", _TENANT),
+    _e("aws.sagemaker.endpoint", "Amazon SageMaker endpoints", "cloud_ai_platform", "Amazon", "cloud", _TENANT),
+    _e("gcp.vertex.endpoint", "Vertex AI endpoints", "cloud_ai_platform", "Google", "cloud", _TENANT),
+    _e("gcp.vertex.model", "Vertex AI models", "cloud_ai_platform", "Google", "cloud", _TENANT),
 ]
 
 # AI Python libraries: one entry each, recognised only from pip lists (never from installed-program names).
@@ -204,9 +223,36 @@ _PIP = [("openai", "OpenAI SDK"), ("anthropic", "Anthropic SDK"), ("transformers
         ("sentence-transformers", "Sentence Transformers"), ("huggingface-hub", "Hugging Face Hub client"),
         ("diffusers", "Diffusers"), ("google-generativeai", "Google Generative AI SDK"), ("mistralai", "Mistral AI SDK"),
         ("cohere", "Cohere SDK"), ("litellm", "LiteLLM"), ("crewai", "CrewAI"), ("pyautogen", "AutoGen"),
-        ("mcp", "MCP Python SDK"), ("chromadb", "Chroma")]
+        ("mcp", "MCP Python SDK"), ("chromadb", "Chroma"), ("google-genai", "Google Gen AI SDK")]
 ENTRIES += [_e(f"py-{p}", n, "python_library", "various", "local", "Library used to build or call AI models.", pip=[p])
             for p, n in _PIP]
+
+# AI JavaScript / Go libraries: recognised only in code repositories (package.json, go.mod, imports), one package each
+# so the ML-BOM purl is exact. Key = "js-" / "go-" + the package path with "@" dropped and "/" and "." as "-".
+_NPM = [("openai", "OpenAI SDK"), ("@anthropic-ai/sdk", "Anthropic SDK"), ("@google/generative-ai", "Google Generative AI SDK"),
+        ("@google/genai", "Google Gen AI SDK"), ("@mistralai/mistralai", "Mistral AI SDK"), ("cohere-ai", "Cohere SDK"),
+        ("langchain", "LangChain"), ("llamaindex", "LlamaIndex"), ("ai", "Vercel AI SDK"),
+        ("@huggingface/inference", "Hugging Face Inference client"), ("@huggingface/transformers", "Transformers.js"),
+        ("@xenova/transformers", "Transformers.js (Xenova)"), ("ollama", "Ollama JavaScript client"),
+        ("@modelcontextprotocol/sdk", "MCP TypeScript SDK"), ("@tensorflow/tfjs", "TensorFlow.js"),
+        ("onnxruntime-node", "ONNX Runtime for Node"), ("replicate", "Replicate client"), ("groq-sdk", "Groq SDK")]
+_GOMOD = [("github.com/sashabaranov/go-openai", "go-openai (OpenAI client)"), ("github.com/openai/openai-go", "OpenAI Go SDK"),
+          ("github.com/anthropics/anthropic-sdk-go", "Anthropic Go SDK"),
+          ("github.com/google/generative-ai-go", "Google Generative AI Go SDK"), ("google.golang.org/genai", "Google Gen AI Go SDK"),
+          ("github.com/tmc/langchaingo", "LangChain Go"), ("github.com/ollama/ollama", "Ollama Go API"),
+          ("github.com/mark3labs/mcp-go", "MCP Go (mark3labs)"), ("github.com/modelcontextprotocol/go-sdk", "MCP Go SDK")]
+
+
+def _pkg_key(prefix: str, pkg: str) -> str:
+    path = pkg.lstrip("@")
+    if prefix == "go":   # drop the host: github.com/tmc/langchaingo -> tmc-langchaingo, google.golang.org/genai -> genai
+        path = path.split("/", 1)[1] if "/" in path else path
+    return f"{prefix}-" + re.sub(r"[/.]", "-", path).lower()
+
+
+_LIB = "Library used to build or call AI models."
+ENTRIES += [_e(_pkg_key("js", p), n, "js_library", "various", "local", _LIB, npm=[p]) for p, n in _NPM]
+ENTRIES += [_e(_pkg_key("go", p), n, "go_library", "various", "local", _LIB, gomod=[p]) for p, n in _GOMOD]
 
 _BY_KEY: Dict[str, Dict[str, Any]] = {e["key"]: e for e in ENTRIES}
 

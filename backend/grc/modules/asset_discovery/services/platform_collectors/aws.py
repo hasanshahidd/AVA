@@ -424,4 +424,9 @@ def collect_aws(creds: Dict[str, Any]) -> Dict[str, Any]:
         return {"count": total, "by_region": per_region}
     props["sns"] = collect_section(_sns)
 
+    # ── AI services (Bedrock, SageMaker): F14; skipped when the tenant switched AI discovery off ──
+    if creds.get("ai_discovery_enabled", True) is not False:
+        from ..cloud_ai import collect_aws_ai
+        props["ai_services"] = collect_aws_ai(session, sweep, account_id)
+
     return props
