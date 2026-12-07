@@ -14,7 +14,7 @@ import { TrackSoftware } from '@/components/assets/TrackSoftware';
 type Read = {
   key: string; name: string; software_key: string | null; version?: string | null; publisher?: string | null;
   install_path?: string | null; read_at?: string | null; read_version?: string | null;
-  needs_login: boolean; read_by: 'host_agent' | null; properties: Record<string, unknown>;
+  needs_login: boolean; read_by: 'host_agent' | 'credentialed_scan' | null; properties: Record<string, unknown>;
 };
 
 const FIRST = 15;
