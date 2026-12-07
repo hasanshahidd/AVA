@@ -32,6 +32,8 @@ import Link from 'next/link';
 import { Plus, X, ExternalLink } from 'lucide-react';
 import { assetsApi, entityExtrasApi } from '@/lib/api';
 import { GuideMarker, useGuide } from '@/components/guide';
+import { aiByHost, aiByHostKey, categoryLabel } from '../../_ai/aiApi';
+import { ApprovalChip } from '../../_ai/AiAssetPanel';
 
 /* ─── scoped styles — mint-teal tokens ported from the Relationships mock,
        trimmed to the content column (no topbar/rail/tabbar). ──────────────── */
@@ -194,6 +196,35 @@ function LinkRow({ href, children, right }: { href: string; children: React.Reac
       {children}
       {right && <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>{right}</span>}
     </Link>
+  );
+}
+
+/** F16: the AI tools found on this host (Inventory > AI), each opening its row in the AI view. */
+function AiOnHost({ assetId }: { assetId: number }) {
+  const q = useQuery({ queryKey: aiByHostKey(assetId), queryFn: () => aiByHost(assetId) });
+  const rows = (q.data ?? []).filter((r) => r.status !== 'removed');
+  return (
+    <Card>
+      <Head title="AI on this host" right={<span className="chip" style={{ background: '#EEF1F3', color: '#6B7787' }}>{rows.length}</span>} />
+      <div style={{ padding: '14px 16px 16px' }}>
+        {q.isLoading ? <Empty text="Loading AI tools…" />
+          : q.isError ? <Empty text="Couldn't load the AI tools on this host." />
+          : rows.length === 0 ? <Empty text="No AI tools found on this host." hint="Agents, agentless scans and the AI port probe report them to Inventory > AI." />
+          : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {rows.map((r) => (
+                <LinkRow key={r.id} href={`/assets?tab=ai&ai.pick=${encodeURIComponent(r.id)}`} right={<>
+                  <ApprovalChip status={r.approval?.status} conditions={r.approval?.conditions} />
+                  <ExternalLink size={12} style={{ color: 'var(--faint)' }} />
+                </>}>
+                  {r.name}
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--muted)' }}>{categoryLabel(r.category)}{r.exposed ? ' · exposed to the network' : ''}</span>
+                </LinkRow>
+              ))}
+            </div>
+          )}
+      </div>
+    </Card>
   );
 }
 
@@ -492,6 +523,8 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
           )}
         </div>
       </Card>
+
+      <AiOnHost assetId={assetId} />
 
       {/* ===== legacy scalar pointers ===== */}
       <Card>

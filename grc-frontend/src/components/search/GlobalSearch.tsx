@@ -37,9 +37,12 @@ const IN_RE = /(^|\s)in:(\S+)/i;
 const IN_ALIASES: Record<string, string[]> = {
   findings: ['vulnerabilities', 'vulns', 'vulnerability'], assets: ['inventory', 'systems'], hosts: ['discovery', 'hosts', 'devices'],
   packages: ['software'], pentest_runs: ['pentest', 'pentests'], cis_rules: ['cis', 'benchmarks'], tickets: ['helpdesk', 'tickets'],
+  ai_items: ['ai', 'ai tools', 'aitools'],
 };
-/** "Search inside": the module page whose own search bar takes the text (and the filters it can apply). */
-const INSIDE: Record<string, { kit?: string; name: string; reg?: 'findings' | 'assets' }> = {
+/** "Search inside": the module page whose own search bar takes the text (and the filters it can apply). A page
+ *  without a kit gives `href` (its search box's URL param); the global filters are not carried there. */
+const INSIDE: Record<string, { kit?: string; name: string; reg?: 'findings' | 'assets'; href?: (q: string) => string }> = {
+  ai_items: { name: 'Inventory > AI', href: (q) => `/assets?tab=ai${q ? `&c.aireg.q=${encodeURIComponent(q)}` : ''}` },
   assets: { kit: 'assets', name: 'Inventory', reg: 'assets' }, findings: { kit: 'findings', name: 'Vulnerabilities', reg: 'findings' }, cves: { kit: 'findings', name: 'Vulnerabilities' },
   advisories: { kit: 'advisories', name: 'Advisories' }, hosts: { kit: 'hosts', name: 'Discovery' }, agents: { kit: 'agents', name: 'Agents' },
   pentest_runs: { kit: 'pentestRuns', name: 'AI Pentest' }, pentest_findings: { kit: 'pentestFindings', name: 'AI Pentest' },
@@ -47,6 +50,7 @@ const INSIDE: Record<string, { kit?: string; name: string; reg?: 'findings' | 'a
 };
 export function insideLink(type: string, text: string, picks: Picks, cat: FilterCatalogue | undefined): { href: string; name: string; dropped: string[] } | null {
   const m = INSIDE[type], kit = m?.kit ? getEntity(m.kit) : undefined;
+  if (m?.href) return { href: m.href(text), name: m.name, dropped: Object.keys(picks.f).map((k) => cat?.filters.find((d) => d.key === k)?.label ?? k) };
   if (!m || !kit?.implemented) return null;
   const r = m.reg ? registerFilters(m.reg, picks.f, cat) : { filters: {}, dropped: Object.keys(picks.f).map((k) => cat?.filters.find((d) => d.key === k)?.label ?? k) };
   const kitHref = kit.toRegisterUrl(r.filters, { q: text || undefined });

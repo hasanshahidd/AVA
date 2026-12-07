@@ -18,7 +18,7 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +284,21 @@ class EndpointDevice:
     last_seen: Optional[datetime] = None
 
 
+@dataclass
+class AppGrant:
+    """A third-party app that a user (or an admin, for every user) granted access to the organisation's identity
+    or data: an OAuth consent, an app assignment or an issued token. Read by AI Discovery (plan §8.12)."""
+    app_name: str
+    app_id: Optional[str] = None
+    hosts: List[str] = field(default_factory=list)   # DNS names the app is known by (homepage, sign-in / reply URLs)
+    user: Optional[str] = None                       # sign-in name / email; None = granted for every user
+    scopes: List[str] = field(default_factory=list)
+
+
+# keep(app_name, hosts) -> bool: which apps are worth expanding to their users (saves one call per other app)
+AppFilter = Callable[[str, List[str]], bool]
+
+
 def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
     if dt is None:
         return None
@@ -321,6 +336,11 @@ class SiemAdapter(BaseConnectorAdapter):
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         """EDR device inventory (agent health + isolation). EDR adapters whose vendor API
         lists devices override this; SIEM / identity event feeds have no devices."""
+        return []
+
+    def fetch_app_grants(self, *, keep: Optional[AppFilter] = None) -> List[AppGrant]:
+        """Third-party apps people granted access to (identity providers that can list them override this).
+        `keep` limits the per-user expansion to the apps it accepts. Raises on an HTTP / permission error."""
         return []
 
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:

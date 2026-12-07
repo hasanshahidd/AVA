@@ -17,6 +17,7 @@ import { RowActionsMenu } from './_workspace/RowActionsMenu';
 import InventoryOverview from './_overview/InventoryOverview';
 import AssetHistoryFeed from './_overview/AssetHistoryFeed';
 import SoftwareRegister from './_software/SoftwareRegister';
+import AiRegister from './_ai/AiRegister';
 import { SmartImportWizard } from './_import/SmartImportWizard';
 import {
   Loader2,
@@ -35,6 +36,7 @@ import {
   History,
   Network,
   Package,
+  Sparkles,
 } from 'lucide-react';
 // CIS Benchmark now lives as a tab inside IT Asset Inventory (merged from the
 // former standalone /compliance-overview page). Render just the overview body —
@@ -63,13 +65,13 @@ export default function AssetsPage() {
   // browser Back/Forward walk the views. Switching view drops the previous view's filters.
   const tabParam = searchParams.get('tab');
   const hasRegisterFilters = Array.from(searchParams.keys()).some((k) => k.startsWith('f.') || k.startsWith('r.') || k === 'view' || k === 'scan_mode' || k === 'scan_depth');
-  const activeView: 'overview' | 'inventory' | 'network' | 'cis' | 'history' | 'software' =
-    tabParam === 'cis' || tabParam === 'inventory' || tabParam === 'network' || tabParam === 'history' || tabParam === 'overview' || tabParam === 'software' ? tabParam : hasRegisterFilters ? 'inventory' : 'overview';
+  const activeView: 'overview' | 'inventory' | 'network' | 'cis' | 'history' | 'software' | 'ai' =
+    tabParam === 'cis' || tabParam === 'inventory' || tabParam === 'network' || tabParam === 'history' || tabParam === 'overview' || tabParam === 'software' || tabParam === 'ai' ? tabParam : hasRegisterFilters ? 'inventory' : 'overview';
   // The view is always explicit in the URL (?tab=): a filter never decides which view Back returns to.
   // A legacy link without ?tab= is resolved once (above) and written back without a history entry.
   useEffect(() => { if (!tabParam) updateUrl((p) => { p.set('tab', activeView); }, 'replace'); }, [tabParam, activeView]);
-  const switchView = (v: 'overview' | 'inventory' | 'network' | 'cis' | 'history' | 'software') => updateUrl((p) => {
-    Array.from(p.keys()).filter((k) => /^(f|r|pf|d|h|sw)\./.test(k) || k.startsWith('c.swreg.') || ['drill', 'view', 'scan_mode', 'scan_depth', 'cis'].includes(k)).forEach((k) => p.delete(k));
+  const switchView = (v: 'overview' | 'inventory' | 'network' | 'cis' | 'history' | 'software' | 'ai') => updateUrl((p) => {
+    Array.from(p.keys()).filter((k) => /^(f|r|pf|d|h|sw|ai)\./.test(k) || k.startsWith('c.swreg.') || k.startsWith('c.aireg.') || ['drill', 'view', 'scan_mode', 'scan_depth', 'cis'].includes(k)).forEach((k) => p.delete(k));
     p.set('tab', v);
   });
   // CIS Benchmark sub-view — its Dashboard/Hierarchy toggle renders on the main
@@ -399,6 +401,7 @@ export default function AssetsPage() {
                 { key: 'network', label: 'Network map', icon: Network, onClick: () => switchView('network'), active: activeView === 'network' },
                 { key: 'cis', label: 'CIS Benchmark', icon: ShieldCheck, onClick: () => switchView('cis'), active: activeView === 'cis' },
                 { key: 'software', label: 'Software', icon: Package, onClick: () => switchView('software'), active: activeView === 'software' },
+                { key: 'ai', label: 'AI', icon: Sparkles, onClick: () => switchView('ai'), active: activeView === 'ai' },
                 { key: 'history', label: 'Asset history', icon: History, onClick: () => switchView('history'), active: activeView === 'history' },
                 { key: 'add', label: 'Add asset', icon: Plus, onClick: () => setIsModalOpen(true), hidden: !canCreate },
                 { key: 'import', label: 'Import assets', icon: Upload, onClick: () => setIsImportModalOpen(true), hidden: !canCreate },
@@ -426,6 +429,8 @@ export default function AssetsPage() {
         <OneWindow><AssetHistoryFeed /></OneWindow>
       ) : activeView === 'software' ? (
         <OneWindow><SoftwareRegister /></OneWindow>
+      ) : activeView === 'ai' ? (
+        <OneWindow><AiRegister /></OneWindow>
       ) : (
       <InventoryRedesign
         hideHead

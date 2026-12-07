@@ -41,7 +41,25 @@ DEFAULTS: Dict[str, Any] = {
     "flow_retention_days": 7,   # NetFlow / IPFIX / sFlow buckets (grc/modules/netflow)
     "hourly_retention_days": 90,    # hourly rollups of samples + flows (grc/modules/netmon/rollup.py)
     "daily_retention_days": 730,    # daily rollups
+    # web proxies whose syslog is an access log: only AI-service lines are kept, as per-user daily aggregates
+    # (AI Discovery, grc/modules/netflow/proxy_parse.py); every other access line is dropped, never stored
+    "proxy_sources": [],
 }
+MAX_PROXY_SOURCES = 50
+
+
+def _proxy_sources(db: Session, tid: int, v: Any) -> List[int]:
+    """Validated list of this tenant's asset ids flagged as proxy log sources."""
+    from grc.models import ITAsset
+    if not isinstance(v, list) or len(v) > MAX_PROXY_SOURCES:
+        raise ValueError(f"Proxy log sources must be a list of at most {MAX_PROXY_SOURCES} devices")
+    if any(isinstance(x, bool) or not str(x).strip().isdigit() for x in v):
+        raise ValueError("Proxy log sources must be device ids")
+    ids = sorted({int(x) for x in v})
+    found = {i for (i,) in db.query(ITAsset.id).filter(ITAsset.tenant_id == tid, ITAsset.id.in_(ids or [-1])).all()}
+    if set(ids) - found:
+        raise ValueError("A proxy log source is not a device in this workspace")
+    return ids
 
 
 _IF_PREFIX = [("tengigabitethernet", "te"), ("twentyfivegige", "twe"), ("fortygigabitethernet", "fo"),
@@ -80,6 +98,8 @@ def save_settings(db: Session, tid: int, new: Dict[str, Any], by: Optional[str])
               "sample_retention_days", "flow_retention_days", "hourly_retention_days", "daily_retention_days"):
         if k in new and new[k] is not None:
             merged[k] = new[k]
+    if new.get("proxy_sources") is not None:
+        merged["proxy_sources"] = _proxy_sources(db, tid, new["proxy_sources"])
     if "notify" in new and isinstance(new["notify"], dict):
         # masked webhook URLs sent back unchanged keep the stored secret
         merged["notify"] = {**cur["notify"], **channels.unmask(unmask(new["notify"], cur["notify"]), cur["notify"])}

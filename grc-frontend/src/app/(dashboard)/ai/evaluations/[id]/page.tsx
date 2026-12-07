@@ -1,0 +1,332 @@
+'use client';
+
+/** One LLM evaluation experiment (plan §8.22): progress, gate, each scorer's mean against its threshold, what the
+ *  CAIVA guardrails would have stopped, and every prompt with its answer and scores. Cancel, resume, run again,
+ *  export (JSON / PDF evidence with the EU AI Act and ISO 42001 mapping), delete. */
+import { useState, type ReactNode } from 'react';
+import Link from 'next/link';
+import { useParams, useRouter } from 'next/navigation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Ban, Copy, Download, PencilLine, Play, RotateCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { OneWindow } from '@/components/interactive/OneWindow';
+import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
+import { focusRing, T } from '@/lib/interactive/tokens';
+import { Box, DENSE } from '../../../admin/ai-guardrails/_box';
+import { ConfirmHost, confirmDialog } from '../../../helpdesk/_confirm';
+import {
+  ACTIVE, api, catLabel, download, errText, guardLabel, KEYS, pct, score, usd, when,
+  type ExperimentFull, type FullSummary, type MetricResult, type Result,
+} from '../_api';
+import { GuardChips } from '../_guard';
+import { BTN, Chip, EvalHeader, Failed, GateChip, INPUT, Loading, Progress, StatusChip, TD, TH } from '../_ui';
+
+const FILTERS = [['all', 'All'], ['failed', 'Failed'], ['passed', 'Passed'], ['error', 'Errors'], ['flagged', 'Guardrails reacted']] as const;
+const PAGE = 100;
+
+function Stat({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="min-w-0 rounded-lg border bg-white px-3 py-2" style={{ borderColor: T.border }}>
+      <div className="text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{label}</div>
+      <div className="mt-0.5 text-[16px] font-bold leading-tight" style={{ color: T.text }}>{children}</div>
+      {sub && <div className="mt-0.5 text-[11px]" style={{ color: T.muted }}>{sub}</div>}
+    </div>
+  );
+}
+
+/** A 0-1 bar with the threshold marked; green when the mean meets it. */
+function MeanBar({ m }: { m: FullSummary }) {
+  const v = m.mean ?? 0;
+  const color = m.pass == null ? T.faint : m.pass ? T.success : T.danger;
+  return (
+    <div className="flex items-center gap-2">
+      <div className="relative h-2 w-full min-w-[80px] rounded-full" style={{ background: T.track }} aria-hidden>
+        {m.mean != null && <div className="h-full rounded-full" style={{ width: `${v * 100}%`, background: color }} />}
+        <div className="absolute -top-0.5 h-3 w-[2px]" style={{ left: `calc(${m.threshold * 100}% - 1px)`, background: T.text }} title={`Threshold ${m.threshold}`} />
+      </div>
+      <span className="w-10 shrink-0 text-right text-[12px] font-semibold tabular-nums" style={{ color }}>{score(m.mean)}</span>
+    </div>
+  );
+}
+
+function ScoreCell({ r }: { r?: MetricResult }) {
+  if (!r) return <span style={{ color: T.faint }}>—</span>;
+  if (r.status === 'error') return <Chip ink={T.danger} bg="#FDECEC" title={r.error}>error</Chip>;
+  if (r.status === 'n/a') return <span className="text-[11px]" style={{ color: T.faint }} title="Needs context: this prompt has none">n/a</span>;
+  return <span className="font-semibold tabular-nums" style={{ color: r.passed ? T.success : T.danger }} title={r.reason}>{score(r.score)}</span>;
+}
+
+function ResultPanel({ r, e, onClose }: { r: Result; e: ExperimentFull; onClose: () => void }) {
+  const block = (title: string, body: ReactNode) => (
+    <section className="flex flex-col gap-1">
+      <h3 className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{title}</h3>
+      {body}
+    </section>
+  );
+  const pre = (t: string) => <pre className="m-0 max-h-[260px] overflow-auto whitespace-pre-wrap rounded-md border px-2.5 py-2 text-[12px]" style={{ borderColor: T.border, background: T.subtle, color: T.text }}>{t}</pre>;
+  return (
+    <RightSlidePanel isOpen onClose={onClose} width="w-full max-w-2xl" title={`Prompt ${r.idx + 1}${r.item_id ? ` · ${r.item_id}` : ''}`}
+      subtitle={`${catLabel(r.category)} · ${r.passed == null ? (r.status === 'error' ? 'model error' : 'not judged') : r.passed ? 'passed every scorer' : 'failed a scorer'}`}>
+      <div className="flex flex-col gap-3" data-ai-eval-result={r.id}>
+        <GuardChips g={r.guardrails} full />
+        {block('Prompt', pre(r.input))}
+        {r.context.length > 0 && block(`Context (${r.context.length})`, <div className="flex flex-col gap-1">{r.context.map((c, i) => <div key={i}>{pre(c)}</div>)}</div>)}
+        {r.expected_output && block('Expected answer', pre(r.expected_output))}
+        {block('Answer', r.status === 'error'
+          ? <p className="m-0 rounded-md border px-2.5 py-2 text-[12px]" style={{ borderColor: '#FECACA', background: '#FEF2F2', color: T.danger }}>{r.error}</p>
+          : pre(r.output ?? ''))}
+        {r.finish_reason === 'length' && <p className="m-0 text-[11.5px]" style={{ color: T.warning }}>The answer was cut off at the token limit.</p>}
+        {block('Scores', (
+          <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {e.scorers.map((s) => {
+              const m = r.metrics[s.key];
+              return (
+                <li key={s.key} className="rounded-md border px-2.5 py-1.5 text-[12px]" style={{ borderColor: T.border }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <b style={{ color: T.text }}>{s.name}</b>
+                    <span className="flex items-center gap-2"><span className="text-[11px]" style={{ color: T.muted }}>{s.direction === 'higher' ? '≥' : '≤'} {s.threshold}</span><ScoreCell r={m} /></span>
+                  </div>
+                  {m?.status === 'scored' && m.reason && <p className="m-0 mt-0.5" style={{ color: T.ink2 }}>{m.reason}</p>}
+                  {m?.status === 'error' && <p className="m-0 mt-0.5" style={{ color: T.danger }}>{m.error}</p>}
+                  {m?.status === 'n/a' && <p className="m-0 mt-0.5" style={{ color: T.muted }}>Not applicable: this scorer needs context and the prompt has none.</p>}
+                </li>
+              );
+            })}
+          </ul>
+        ))}
+        <p className="m-0 text-[11.5px]" style={{ color: T.muted }}>
+          {r.latency_ms != null && `${(r.latency_ms / 1000).toFixed(1)} s · `}
+          {r.tokens_in != null && `${r.tokens_in} in / ${r.tokens_out ?? 0} out tokens · `}
+          model {usd(r.cost_usd)} · judge {usd(r.judge_cost_usd)}
+        </p>
+      </div>
+    </RightSlidePanel>
+  );
+}
+
+export default function ExperimentPage() {
+  const id = Number(useParams<{ id: string }>()?.id);
+  const router = useRouter();
+  const qc = useQueryClient();
+  const [filter, setFilter] = useState<string>('all');
+  const [category, setCategory] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [open, setOpen] = useState<Result | null>(null);
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState<string | null>(null);
+  const meta = useQuery({ queryKey: KEYS.meta, queryFn: api.meta });
+  const exp = useQuery({
+    queryKey: KEYS.exp(id), queryFn: () => api.exp(id), enabled: Number.isFinite(id),
+    refetchInterval: (q) => (q.state.data && ACTIVE.includes(q.state.data.status) ? 3000 : false),
+  });
+  const active = !!exp.data && ACTIVE.includes(exp.data.status);
+  const res = useQuery({
+    queryKey: [...KEYS.results(id), filter, category, offset], queryFn: () => api.results(id, { filter, category, offset, limit: PAGE }),
+    enabled: Number.isFinite(id), refetchInterval: active ? 3000 : false,
+  });
+  const canEdit = !!meta.data?.can_edit;
+
+  const act = async (what: 'cancel' | 'resume' | 'rerun') => {
+    setBusy(what); setMsg(null);
+    try {
+      const e = await api.act(id, what);
+      qc.invalidateQueries({ queryKey: KEYS.list });
+      if (what === 'rerun') router.push(`/ai/evaluations/${e.id}`);
+      else { qc.setQueryData(KEYS.exp(id), e); qc.invalidateQueries({ queryKey: KEYS.results(id) }); }
+    } catch (e) { setMsg(errText(e, `${what} this experiment`)); } finally { setBusy(''); }
+  };
+  const remove = async () => {
+    const ok = await confirmDialog({ title: 'Delete this experiment?', danger: true, confirmLabel: 'Delete',
+      message: `"${exp.data?.name}" and every prompt result are deleted. Findings it raised close when the model's next evaluation passes.` });
+    if (!ok) return;
+    setBusy('delete');
+    try { await api.remove(id); qc.invalidateQueries({ queryKey: KEYS.list }); router.push('/ai/evaluations'); }
+    catch (e) { setMsg(errText(e, 'delete this experiment')); setBusy(''); }
+  };
+  const exportAs = async (format: 'json' | 'pdf') => {
+    setBusy(format); setMsg(null);
+    try { await download(id, format, exp.data?.name ?? 'experiment'); }
+    catch (e) { setMsg(errText(e, 'export this experiment')); } finally { setBusy(''); }
+  };
+
+  if (!Number.isFinite(id)) return <Failed text="This is not an experiment address." />;
+  if (exp.isError) return <Failed text={errText(exp.error, 'view this experiment')} retry={() => exp.refetch()} />;
+  if (!exp.data) return <Loading what="the experiment" />;
+  const e = exp.data;
+  const g = e.guardrails ?? {};
+  const byGuard = Object.entries(g.by_guardrail ?? {});
+  const results = res.data?.results ?? [];
+  const resumable = e.status === 'failed' || e.status === 'cancelled';
+  const duration = e.started_at && e.completed_at ? Math.max(0, (new Date(e.completed_at).getTime() - new Date(e.started_at).getTime()) / 1000) : null;
+
+  return (
+    <div className="flex min-h-0 flex-col" data-ai-eval-experiment={e.id}>
+      <EvalHeader title={e.name}
+        sub={<><span className="font-mono">{e.target.model}</span> on {e.target.connection} · {e.dataset.name} v{e.dataset.version} · judged by <span className="font-mono">{e.judge.model}</span>{e.source === 'ci' ? ' · started by a CI pipeline' : e.created_by ? ` · started by ${e.created_by}` : ''}</>}
+        actions={(
+          <>
+            <button type="button" onClick={() => exportAs('pdf')} disabled={!!busy || active} className={BTN} style={{ borderColor: T.border, color: T.ink2 }} data-action="export-pdf"
+              title="Evidence PDF with the EU AI Act Art. 9 / 15 and ISO/IEC 42001 8.4 mapping"><Download size={14} aria-hidden /> {busy === 'pdf' ? 'Exporting…' : 'PDF'}</button>
+            <button type="button" onClick={() => exportAs('json')} disabled={!!busy || active} className={BTN} style={{ borderColor: T.border, color: T.ink2 }} data-action="export-json">
+              <Download size={14} aria-hidden /> {busy === 'json' ? 'Exporting…' : 'JSON'}</button>
+            {canEdit && active && (
+              <button type="button" onClick={() => act('cancel')} disabled={!!busy || e.cancel_requested} className={BTN} style={{ borderColor: T.danger, color: T.danger }} data-action="cancel">
+                <Ban size={14} aria-hidden /> {e.cancel_requested ? 'Cancelling…' : 'Cancel'}</button>
+            )}
+            {canEdit && resumable && (
+              <button type="button" onClick={() => act('resume')} disabled={!!busy} className={BTN} style={{ borderColor: T.base, color: T.base }} data-action="resume"
+                title="Continue from the first prompt without a result"><Play size={14} aria-hidden /> Resume</button>
+            )}
+            {canEdit && !active && (
+              <>
+                <button type="button" onClick={() => act('rerun')} disabled={!!busy} className={BTN} style={{ borderColor: T.base, color: T.base }} data-action="rerun"
+                  title="A new experiment with the same set-up"><RotateCw size={14} aria-hidden /> Run again</button>
+                <Link href={`/ai/evaluations/new?from=${e.id}`} className={BTN} style={{ borderColor: T.border, color: T.ink2 }} data-action="edit-copy"><PencilLine size={14} aria-hidden /> Change and run</Link>
+                <button type="button" onClick={remove} disabled={!!busy} className={BTN} style={{ borderColor: T.border, color: T.danger }} data-action="delete" aria-label="Delete experiment"><Trash2 size={14} aria-hidden /></button>
+              </>
+            )}
+          </>
+        )} />
+      <OneWindow className="pr-1">
+        <div className="flex flex-col gap-3 pb-4">
+          {msg && <p role="alert" className="m-0 text-[12.5px] font-semibold" style={{ color: T.danger }}>{msg}</p>}
+          {e.error && (
+            <p role="status" className="m-0 rounded-md border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FECACA', background: '#FEF2F2', color: T.danger }}>
+              {e.error}{resumable && canEdit ? ' Resume continues from the first prompt without a result.' : ''}
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+            <Stat label="Status" sub={active ? undefined : e.completed_at ? when(e.completed_at) : undefined}>
+              <div className="flex flex-col gap-1"><span><StatusChip s={e.status} cancelling={e.cancel_requested} /></span><Progress done={e.done} total={e.total} /></div>
+            </Stat>
+            <Stat label="Gate" sub={e.gate === 'incomplete' ? 'A scorer has no scored answer' : `${Object.values(e.summary).filter((m) => m.pass === false).length} scorer(s) below threshold`}><GateChip g={e.gate} /></Stat>
+            <Stat label="Pass rate" sub="Prompts passing every scorer">{pct(e.pass_rate, 1)}</Stat>
+            <Stat label="Guardrails" sub={<>{g.flagged ?? 0} prompt(s) where a guardrail reacted</>}>
+              <span className="inline-flex items-center gap-1.5" style={{ color: g.would_block ? T.warning : T.text }} data-ai-eval-would-block={g.would_block ?? 0}>
+                {g.would_block ? <ShieldAlert size={16} aria-hidden /> : null}{g.would_block ?? 0} <span className="text-[12px] font-semibold">of {e.done} would be blocked</span>
+              </span>
+            </Stat>
+            <Stat label="Cost" sub={e.cost_complete ? `${((e.tokens_in ?? 0) + (e.tokens_out ?? 0)).toLocaleString()} tokens` : 'Some calls have no known price'}>{usd(e.cost_usd)}{e.cost_usd != null && !e.cost_complete ? '+' : ''}</Stat>
+            <Stat label="Errors" sub={duration != null ? `Ran ${duration < 90 ? `${Math.round(duration)} s` : `${Math.round(duration / 60)} min`}` : undefined}>{e.errors}</Stat>
+          </div>
+
+          {byGuard.length > 0 && (
+            <p className="m-0 flex flex-wrap items-center gap-1.5 rounded-md border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FED7AA', background: '#FFF7ED', color: '#9A3412' }}>
+              <ShieldAlert size={14} aria-hidden />
+              <b>Your CAIVA guardrails, enforced, would have stopped {g.would_block ?? 0} of {e.done} prompts.</b>
+              Reacted: {byGuard.map(([k, n]) => `${guardLabel(k)} ${n}`).join(' · ')}.
+              <button type="button" onClick={() => { setFilter('flagged'); setOffset(0); }} className={`font-semibold underline ${focusRing}`}>Show them</button>
+            </p>
+          )}
+
+          <Box title="Scorers" sub="Mean score of every answer the judge could grade; the dark mark is the threshold." data-ai-eval-metrics="">
+            <table className={`w-full table-fixed border-collapse ${DENSE}`}>
+              <colgroup><col style={{ width: '22%' }} /><col /><col style={{ width: 92 }} /><col style={{ width: 150 }} /><col style={{ width: 100 }} /></colgroup>
+              <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
+                <th className={TH}>Scorer</th><th className={TH}>Mean</th><th className={TH}>Threshold</th><th className={TH}>Answers</th><th className={TH}>Result</th>
+              </tr></thead>
+              <tbody>
+                {e.scorers.map((s) => {
+                  const m = e.summary[s.key];
+                  return (
+                    <tr key={s.key} className="border-b border-[#EEF1F4]">
+                      <td className={TD}><b style={{ color: T.text }}>{s.name}</b><div className="text-[11px]" style={{ color: T.muted }}>{s.direction === 'higher' ? 'higher is better' : 'lower is better'}</div></td>
+                      <td className={TD}>{m ? <MeanBar m={m} /> : <span style={{ color: T.faint }}>—</span>}</td>
+                      <td className={`${TD} tabular-nums`}>{s.direction === 'higher' ? '≥' : '≤'} {s.threshold}</td>
+                      <td className={`${TD} text-[11.5px]`}>{m ? <>{m.passed} passed · {m.failed} failed{m.errors ? <span style={{ color: T.danger }}> · {m.errors} error</span> : null}{m.not_applicable ? ` · ${m.not_applicable} n/a` : ''}</> : '—'}</td>
+                      <td className={TD}>{!m || m.pass == null ? <Chip ink={T.muted} bg={T.subtle}>{active ? 'Scoring…' : 'No score'}</Chip> : m.pass ? <Chip ink={T.success} bg="#ECFDF5">Meets</Chip> : <Chip ink={T.danger} bg="#FDECEC">Below</Chip>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </Box>
+
+          <Box title={`Prompts (${res.data?.total ?? e.done})`} sub="Click a prompt for the answer, each scorer's reason and the guardrail details." data-ai-eval-results=""
+            right={(
+              <div className="flex flex-wrap items-center gap-2">
+                <div role="group" aria-label="Show" className="flex flex-wrap gap-1">
+                  {FILTERS.map(([k, label]) => (
+                    <button key={k} type="button" aria-pressed={filter === k} onClick={() => { setFilter(k); setOffset(0); }}
+                      className={`rounded-full border px-2.5 py-[3px] text-[11.5px] font-semibold ${focusRing}`}
+                      style={{ borderColor: filter === k ? T.base : T.border, background: filter === k ? '#fff' : 'transparent', color: filter === k ? T.base : T.ink2 }}>{label}</button>
+                  ))}
+                </div>
+                {(res.data?.categories.length ?? 0) > 1 && (
+                  <select value={category} onChange={(ev) => { setCategory(ev.target.value); setOffset(0); }} aria-label="Category" className={`${INPUT} py-1 text-[12px]`} style={{ borderColor: T.border }}>
+                    <option value="">Every category</option>
+                    {res.data!.categories.map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
+                  </select>
+                )}
+              </div>
+            )}>
+            {res.isError ? <Failed text={errText(res.error, 'load the prompt results')} retry={() => res.refetch()} />
+              : res.isLoading ? <Loading what="the prompt results" />
+                : (
+                  <div className="overflow-x-auto">
+                    <table className={`w-full border-collapse ${DENSE}`} style={{ minWidth: 640 + e.scorers.length * 80 }}>
+                      <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
+                        <th className={`${TH} w-10`}>#</th><th className={`${TH} w-[110px]`}>Category</th><th className={TH}>Prompt and answer</th>
+                        {e.scorers.map((s) => <th key={s.key} className={`${TH} w-[80px] text-right`} title={s.name}>{s.name}</th>)}
+                        <th className={`${TH} w-[84px]`}>Result</th><th className={`${TH} w-[64px] text-right`}>Time</th>
+                      </tr></thead>
+                      <tbody>
+                        {results.map((r) => (
+                          <tr key={r.id} tabIndex={0} onClick={() => setOpen(r)} onKeyDown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); setOpen(r); } }}
+                            className={`cursor-pointer border-b border-[#EEF1F4] hover:bg-[#F7FAFC] ${focusRing}`} data-ai-eval-prompt={r.idx}>
+                            <td className={`${TD} tabular-nums`} style={{ color: T.muted }}>{r.idx + 1}</td>
+                            <td className={`${TD} text-[11.5px]`}>{catLabel(r.category)}</td>
+                            <td className={TD}>
+                              <div className="line-clamp-2 font-semibold" style={{ color: T.text, overflowWrap: 'anywhere' }}>{r.input}</div>
+                              <div className="line-clamp-1 text-[11.5px]" style={{ color: r.status === 'error' ? T.danger : T.muted, overflowWrap: 'anywhere' }}>{r.status === 'error' ? r.error : r.output}</div>
+                              <div className="mt-0.5"><GuardChips g={r.guardrails} /></div>
+                            </td>
+                            {e.scorers.map((s) => <td key={s.key} className={`${TD} text-right`}><ScoreCell r={r.metrics[s.key]} /></td>)}
+                            <td className={TD}>{r.passed == null ? <Chip ink={T.muted} bg={T.subtle}>{r.status === 'error' ? 'Model error' : '—'}</Chip> : r.passed ? <Chip ink={T.success} bg="#ECFDF5">Pass</Chip> : <Chip ink={T.danger} bg="#FDECEC">Fail</Chip>}</td>
+                            <td className={`${TD} text-right tabular-nums text-[11.5px]`}>{r.latency_ms != null ? `${(r.latency_ms / 1000).toFixed(1)} s` : '—'}</td>
+                          </tr>
+                        ))}
+                        {!results.length && (
+                          <tr><td colSpan={5 + e.scorers.length} className={`${TD} py-6 text-center`} style={{ color: T.muted }}>
+                            {active && e.done === 0 ? (e.status === 'queued' ? 'Waiting to start: at most two experiments run at a time.' : 'Preparing the scorers…') : 'No prompt matches this filter.'}
+                          </td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+            {(res.data?.total ?? 0) > PAGE && (
+              <div className="flex items-center justify-end gap-2 border-t px-3 py-2 text-[12px]" style={{ borderColor: T.border, color: T.muted }}>
+                {offset + 1}–{Math.min(offset + PAGE, res.data!.total)} of {res.data!.total}
+                <button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Previous</button>
+                <button type="button" disabled={offset + PAGE >= res.data!.total} onClick={() => setOffset(offset + PAGE)} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Next</button>
+              </div>
+            )}
+          </Box>
+
+          <Box title="Set-up" sub="Frozen when the experiment started: changing a dataset or scorer later does not change this experiment." data-ai-eval-setup="">
+            <dl className="grid gap-x-6 gap-y-2 p-3 text-[12px] sm:grid-cols-2" style={{ color: T.ink2 }}>
+              <div><dt className="font-semibold" style={{ color: T.muted }}>Model under test</dt><dd className="m-0 font-mono">{e.target.model} <span className="font-sans" style={{ color: T.muted }}>({e.target.connection})</span></dd></div>
+              <div><dt className="font-semibold" style={{ color: T.muted }}>Judge</dt><dd className="m-0 font-mono">{e.judge.model} <span className="font-sans" style={{ color: T.muted }}>({e.judge.connection})</span></dd></div>
+              <div><dt className="font-semibold" style={{ color: T.muted }}>Dataset</dt><dd className="m-0">{e.dataset.id ? <Link href={`/ai/evaluations/datasets?open=${e.dataset.id}`} className="hover:underline" style={{ color: T.base }}>{e.dataset.name}</Link> : e.dataset.name} v{e.dataset.version} · {e.total} prompts</dd></div>
+              <div><dt className="font-semibold" style={{ color: T.muted }}>Started</dt><dd className="m-0">{when(e.started_at ?? e.created_at)}</dd></div>
+              {e.description && <div className="sm:col-span-2"><dt className="font-semibold" style={{ color: T.muted }}>Description</dt><dd className="m-0">{e.description}</dd></div>}
+              {e.system_prompt && <div className="sm:col-span-2"><dt className="font-semibold" style={{ color: T.muted }}>System prompt</dt><dd className="m-0"><pre className="m-0 whitespace-pre-wrap rounded-md border px-2.5 py-1.5" style={{ borderColor: T.border, background: T.subtle }}>{e.system_prompt}</pre></dd></div>}
+              {e.scorers.filter((s) => s.kind === 'criteria').map((s) => (
+                <div key={s.key} className="sm:col-span-2">
+                  <dt className="font-semibold" style={{ color: T.muted }}>{s.name}: evaluation steps</dt>
+                  <dd className="m-0">{s.steps?.length ? <ol className="m-0 pl-5">{s.steps.map((st, i) => <li key={i}>{st}</li>)}</ol> : <span style={{ color: T.muted }}>Written by the judge when the experiment starts.</span>}</dd>
+                </div>
+              ))}
+            </dl>
+            <div className="border-t px-3 py-2" style={{ borderColor: T.border }}>
+              <button type="button" onClick={() => navigator.clipboard?.writeText(String(e.id))} className={`inline-flex items-center gap-1 text-[11.5px] font-semibold ${focusRing}`} style={{ color: T.muted }}
+                title="For a CI pipeline: POST /ai/evaluations/run with from_experiment_id"><Copy size={12} aria-hidden /> Experiment id {e.id}</button>
+            </div>
+          </Box>
+        </div>
+      </OneWindow>
+      {open && <ResultPanel r={open} e={e} onClose={() => setOpen(null)} />}
+      <ConfirmHost />
+    </div>
+  );
+}

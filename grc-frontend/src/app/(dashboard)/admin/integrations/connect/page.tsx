@@ -14,7 +14,7 @@ export type Platform =
   | 'cisco'
   | 'oracle' | 'mssql' | 'postgres' | 'mysql' | 'mongodb' | 'redis' | 'proxysql'
   | 'ad'
-  | 'aws' | 'digitalocean' | 'digitalocean_api' | 'azure' | 'k8s'
+  | 'aws' | 'digitalocean' | 'digitalocean_api' | 'azure' | 'gcp' | 'k8s'
   | 'snmp';
 type ConnectMode = 'installer' | 'manual';
 
@@ -49,7 +49,8 @@ export const PLATFORMS: Array<{ id: Platform; label: string; logo: string; subti
   // A single DigitalOcean droplet is just a Linux host over SSH — connect it with
   // the "Linux Server" card. Only the account (API token) needs its own entry.
   { id: 'digitalocean_api', label: 'DigitalOcean', logo: '🌊', subtitle: 'Read-only API token — all droplets, volumes, VPCs, DBs, K8s' },
-  { id: 'azure',        label: 'Azure subscription',      logo: '🟦', subtitle: 'Service principal with Reader role + Entra ID.' },
+  { id: 'azure',        label: 'Azure subscription',      logo: '🟦', subtitle: 'Service principal with Reader (+ Cognitive Services User) roles. Resources and AI inventory.' },
+  { id: 'gcp',          label: 'Google Cloud project',    logo: '🟨', subtitle: 'Service-account key with Viewer + Vertex AI Viewer roles. Identity and AI inventory.' },
   { id: 'k8s',          label: 'Kubernetes cluster',      logo: '☸️', subtitle: 'Any K8s 1.24+ — kubeconfig or server+token.' },
   { id: 'snmp',         label: 'SNMP device',             logo: '📶', subtitle: 'SNMPv2c UDP 161 — read-only community. Routers, switches, printers, UPS, NAS.' },
 ];
@@ -91,7 +92,7 @@ export const PLATFORM_GROUPS: Array<{ key: string; title: string; hint: string; 
     title: 'Cloud accounts',
     hint:
       "Public-internet provider APIs, no on-prem reachability concern. Cloud agentless (this page) is the only sensible path — no agent goes on an AWS account.",
-    ids: ['aws', 'digitalocean_api', 'azure', 'k8s'],
+    ids: ['aws', 'digitalocean_api', 'azure', 'gcp', 'k8s'],
   },
 ];
 
@@ -116,6 +117,7 @@ const DEFAULT_PORTS: Record<Platform, string> = {
   digitalocean: '22',
   digitalocean_api: '443',
   azure: '443',
+  gcp: '443',
   snmp: '161',
   k8s: '443',
 };
@@ -205,7 +207,7 @@ export default function ConnectWizardPage({
       if (ids.length > 0) setBulkAssetIds(ids);
     }
     const valid = ['windows', 'linux', 'cisco', 'oracle', 'mssql', 'postgres',
-                   'mysql', 'mongodb', 'redis', 'proxysql', 'ad', 'aws', 'digitalocean', 'digitalocean_api', 'azure', 'k8s', 'snmp'] as const;
+                   'mysql', 'mongodb', 'redis', 'proxysql', 'ad', 'aws', 'digitalocean', 'digitalocean_api', 'azure', 'gcp', 'k8s', 'snmp'] as const;
     // Prefer explicit initialPlatform (embedded discovery popup) over URL.
     const boot = initialPlatform || p;
     if (boot && (valid as readonly string[]).includes(boot) && !picked) {
@@ -487,6 +489,20 @@ export default function ConnectWizardPage({
           />
         )}
 
+        {tokenData && status?.state !== 'ready' && picked === 'gcp' && (
+          <GcpProjectForm
+            token={tokenData.token}
+            onCancel={() => { setTokenData(null); setPicked(null); setStatus(null); }}
+          />
+        )}
+
+        {tokenData && status?.state !== 'ready' && picked === 'azure' && (
+          <AzureSubscriptionForm
+            token={tokenData.token}
+            onCancel={() => { setTokenData(null); setPicked(null); setStatus(null); }}
+          />
+        )}
+
         {tokenData && status?.state !== 'ready' && picked && ['postgres', 'mssql', 'mysql', 'oracle', 'mongodb', 'redis', 'proxysql'].includes(picked) && (
           <SqlDbForm
             platform={picked as SqlPlatformId}
@@ -548,7 +564,7 @@ export default function ConnectWizardPage({
           />
         )}
 
-        {tokenData && status?.state !== 'ready' && picked && !['windows', 'linux', 'digitalocean', 'digitalocean_api', 'aws', 'postgres', 'mssql', 'mysql', 'oracle', 'mongodb', 'redis', 'proxysql', 'snmp', 'k8s'].includes(picked) && (
+        {tokenData && status?.state !== 'ready' && picked && !['windows', 'linux', 'digitalocean', 'digitalocean_api', 'gcp', 'azure', 'aws', 'postgres', 'mssql', 'mysql', 'oracle', 'mongodb', 'redis', 'proxysql', 'snmp', 'k8s'].includes(picked) && (
           <div className="bg-white rounded-xl shadow-md p-8 border border-amber-200 max-w-3xl mx-auto text-center">
             <div className="text-5xl mb-3">🚧</div>
             <h2 className="text-xl font-bold text-slate-900 mb-2">
@@ -558,7 +574,6 @@ export default function ConnectWizardPage({
               The backend runner for this platform is ready. The per-platform credential form
               (e.g. {picked === 'cisco' ? 'enable secret + SSH user' :
                 picked === 'ad' ? 'bind DN + base DN' :
-                picked === 'azure' ? 'tenant_id + client_id + secret' :
                 picked === 'k8s' ? 'kubeconfig file or server + token' :
                 'platform-specific credentials'}) is in the next drop.
             </p>
@@ -1028,6 +1043,202 @@ function DoAccountForm({ token, onCancel }: { token: string; onCancel: () => voi
         <button type="submit" disabled={submitting || !apiToken.trim()}
           className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50">
           {submitting ? 'Connecting…' : 'Connect account'}
+        </button>
+        <button type="button" onClick={onCancel} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-600">Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+
+// Google Cloud project: a service-account JSON key (pasted or picked from a file). The backend mints a token,
+// reads the project and lists one Vertex AI page before saving; the key is stored encrypted and never shown again.
+function GcpProjectForm({ token, onCancel }: { token: string; onCancel: () => void }) {
+  const [label, setLabel] = useState('');
+  const [projectId, setProjectId] = useState('');
+  const [locations, setLocations] = useState('');
+  const [keyJson, setKeyJson] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
+
+  const keyInfo = useMemo(() => {
+    try {
+      const k = JSON.parse(keyJson);
+      return k && k.type === 'service_account' ? { email: String(k.client_email || ''), project: String(k.project_id || '') } : null;
+    } catch { return null; }
+  }, [keyJson]);
+
+  async function pickFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    if (f) setKeyJson(await f.text());
+    e.target.value = '';
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const project = projectId.trim() || keyInfo?.project || '';
+      const r = await apiClient.post('/connect-wizard/handshake', {
+        tenant_token: token,
+        hostname: label.trim() || project || 'gcp-project',
+        os_name: 'GCP Project',
+        service_account: keyInfo?.email || undefined,
+        gcp_service_account_json: keyJson,
+        gcp_project_id: projectId.trim() || undefined,
+        gcp_locations: locations.trim() || undefined,
+      });
+      if (r.status >= 200 && r.status < 300) { setSuccess(true); setKeyJson(''); }
+    } catch (e: any) {
+      const d = e?.response?.data?.detail;
+      setError(typeof d === 'string' ? d : (d?.message || e?.message || 'Failed to connect the Google Cloud project'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (success) {
+    return (
+      <div className="bg-white rounded-xl shadow-md p-8 border-2 border-emerald-300 text-center">
+        <div className="text-5xl mb-3">✅</div>
+        <h2 className="text-2xl font-bold text-slate-900 mb-2">Google Cloud project connected!</h2>
+        <p className="text-slate-600 mb-4">CAIVA read the project and its Vertex AI endpoints and models. Open the asset&apos;s AI tab to see them.</p>
+        <button onClick={() => window.location.href = '/assets'}
+          className="mt-3 px-5 py-2 bg-primary-600 text-white rounded-lg text-sm font-medium hover:bg-primary-700">
+          Go to inventory →
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={submit} className="bg-white rounded-xl shadow-md p-8 border border-slate-200 max-w-xl mx-auto">
+      <div className="flex items-center gap-2 mb-1"><span className="text-2xl">🟨</span>
+        <h2 className="text-lg font-bold text-slate-900">Connect Google Cloud project</h2></div>
+      <p className="text-sm text-slate-500 mb-5">
+        Create a service account with the read-only roles <span className="font-mono">Viewer</span> and{' '}
+        <span className="font-mono">Vertex AI Viewer</span>, add a JSON key, and paste it here. The key is stored
+        encrypted and is never shown again.
+      </p>
+      <label className="block text-xs font-medium text-slate-700 mb-1">Project label</label>
+      <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Production GCP"
+        className="w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Service-account key (JSON)</label>
+      <textarea value={keyJson} onChange={(e) => setKeyJson(e.target.value)} required rows={6} spellCheck={false}
+        autoComplete="off" placeholder='{"type": "service_account", "project_id": "…", "private_key": "…", "client_email": "…"}'
+        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono" />
+      <div className="flex items-center justify-between mt-1 mb-4 text-xs">
+        <label className="text-primary-600 hover:underline cursor-pointer">
+          Choose key file…
+          <input type="file" accept="application/json,.json" onChange={pickFile} className="sr-only" />
+        </label>
+        <span className={keyJson && !keyInfo ? 'text-red-600' : 'text-slate-500'}>
+          {!keyJson ? '' : keyInfo ? `Service account ${keyInfo.email}` : 'Not a service-account JSON key'}
+        </span>
+      </div>
+      <label className="block text-xs font-medium text-slate-700 mb-1">Project id (optional)</label>
+      <input value={projectId} onChange={(e) => setProjectId(e.target.value)} placeholder={keyInfo?.project || 'from the key file'}
+        className="w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Vertex AI locations (optional, comma-separated, up to 10)</label>
+      <input value={locations} onChange={(e) => setLocations(e.target.value)} placeholder="us-central1, europe-west4 (default: the 10 main regions)"
+        className="w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+      {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700 whitespace-pre-line break-words">{error}</div>}
+      <div className="flex gap-2">
+        <button type="submit" disabled={submitting || !keyInfo}
+          className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50">
+          {submitting ? 'Connecting…' : 'Connect project'}
+        </button>
+        <button type="button" onClick={onCancel} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-600">Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+
+// Azure subscription: a service principal (tenant id + client id + client secret) and the subscription it reads.
+// The backend gets an Entra ID token, lists one resource-group page and one Azure AI account page before saving;
+// the secret is stored encrypted and never shown again. One subscription per connection (connect again for more).
+function AzureSubscriptionForm({ token, onCancel }: { token: string; onCancel: () => void }) {
+  const [label, setLabel] = useState('');
+  const [tenantId, setTenantId] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [secret, setSecret] = useState('');
+  const [subscriptionId, setSubscriptionId] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
+  const ready = !!(tenantId.trim() && clientId.trim() && secret && subscriptionId.trim());
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const r = await apiClient.post('/connect-wizard/handshake', {
+        tenant_token: token,
+        hostname: label.trim() || subscriptionId.trim(),
+        os_name: 'Azure Subscription',
+        service_account: clientId.trim(),
+        azure_tenant_id: tenantId.trim(),
+        azure_client_id: clientId.trim(),
+        azure_client_secret: secret,
+        azure_subscription_id: subscriptionId.trim(),
+      });
+      if (r.status >= 200 && r.status < 300) { setSuccess(true); setSecret(''); }
+    } catch (e: any) {
+      const d = e?.response?.data?.detail;
+      setError(typeof d === 'string' ? d : (d?.message || e?.message || 'Failed to connect the Azure subscription'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (success) {
+    return (
+      <div className="bg-white rounded-xl shadow-md p-8 border-2 border-emerald-300 text-center">
+        <div className="text-5xl mb-3">✅</div>
+        <h2 className="text-2xl font-bold text-slate-900 mb-2">Azure subscription connected!</h2>
+        <p className="text-slate-600 mb-4">CAIVA read the subscription&apos;s resources and its Azure OpenAI / AI Services accounts. Open the asset&apos;s AI tab to see them.</p>
+        <button onClick={() => window.location.href = '/assets'}
+          className="mt-3 px-5 py-2 bg-primary-600 text-white rounded-lg text-sm font-medium hover:bg-primary-700">
+          Go to inventory →
+        </button>
+      </div>
+    );
+  }
+
+  const field = 'w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm';
+  return (
+    <form onSubmit={submit} className="bg-white rounded-xl shadow-md p-8 border border-slate-200 max-w-xl mx-auto">
+      <div className="flex items-center gap-2 mb-1"><span className="text-2xl">🟦</span>
+        <h2 className="text-lg font-bold text-slate-900">Connect Azure subscription</h2></div>
+      <p className="text-sm text-slate-500 mb-5">
+        Register an app in Entra ID, add a client secret, and give it the read-only <span className="font-mono">Reader</span> role
+        on the subscription (<span className="font-mono">Cognitive Services User</span> also works for the AI accounts). To list
+        Azure OpenAI assistants, also grant <span className="font-mono">Cognitive Services OpenAI User</span> on each OpenAI
+        account. The secret is stored encrypted and is never shown again.
+      </p>
+      <label className="block text-xs font-medium text-slate-700 mb-1">Subscription label</label>
+      <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Production Azure" className={field} />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Directory (tenant) id</label>
+      <input value={tenantId} onChange={(e) => setTenantId(e.target.value)} required autoComplete="off" spellCheck={false}
+        placeholder="00000000-0000-0000-0000-000000000000" className={`${field} font-mono`} />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Application (client) id</label>
+      <input value={clientId} onChange={(e) => setClientId(e.target.value)} required autoComplete="off" spellCheck={false}
+        placeholder="00000000-0000-0000-0000-000000000000" className={`${field} font-mono`} />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Client secret (value)</label>
+      <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} required autoComplete="new-password"
+        className={`${field} font-mono`} />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Subscription id</label>
+      <input value={subscriptionId} onChange={(e) => setSubscriptionId(e.target.value)} required autoComplete="off" spellCheck={false}
+        placeholder="00000000-0000-0000-0000-000000000000" className={`${field} font-mono`} />
+      {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700 whitespace-pre-line break-words">{error}</div>}
+      <div className="flex gap-2">
+        <button type="submit" disabled={submitting || !ready}
+          className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50">
+          {submitting ? 'Connecting…' : 'Connect subscription'}
         </button>
         <button type="button" onClick={onCancel} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-600">Cancel</button>
       </div>

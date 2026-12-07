@@ -1436,7 +1436,7 @@ def connect_discovered_service(
     kind's OWN credential, and promote it to a TYPED asset carrying the kind's
     deep inventory. Live port check first, so an unreachable service fails fast."""
     from grc.modules.asset_discovery.services.deep_collect import (
-        promote_observation_typed, typed_credentials_dict, live_port_open,
+        promote_observation_typed, typed_credentials_dict, live_port_open, _sync_ai_findings,
         SERVICE_SUGGESTIONS,
     )
     tid = get_user_primary_tenant(current_user, db)
@@ -1527,6 +1527,7 @@ def connect_discovered_service(
     try:
         asset = promote_observation_typed(db, obs, kind, itype, creds, credential_profile_id=prof.id)
         db.commit()
+        _sync_ai_findings(db, asset)   # AI findings after the commit (cloud AI items; no-op without them)
         result.update({"collected": True, "asset_id": asset.id, "platform_kind": asset.platform_kind})
     except Exception as exc:  # noqa: BLE001
         db.rollback()

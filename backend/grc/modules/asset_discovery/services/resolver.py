@@ -316,7 +316,7 @@ def _apply_surface(asset: ITAsset, raw: Dict[str, Any]) -> None:
     # service+version, TLS certs, SNMP installed-software). Merged flat so the
     # inventory 'surface' view finds each field predictably.
     enrich = fp.get("surface_scan") if isinstance(fp.get("surface_scan"), dict) else {}
-    for k in ("services", "smb", "tls_certs", "snmp_host_resources", "provenance"):
+    for k in ("services", "smb", "tls_certs", "snmp_host_resources", "ai_services", "provenance"):
         if enrich.get(k):
             surface[k] = enrich[k]
     surface = {k: v for k, v in surface.items() if v is not None}
@@ -577,6 +577,35 @@ def manual_ignore(db: Session, obs: DiscoveryObservation) -> None:
     obs.resolution_note = "operator dismissed"
 
 
+def _ingest_probed_ai(db: Session, obs: DiscoveryObservation) -> Optional[ITAsset]:
+    """Hand the sweep's AI probe items (surface_scan.ai_services) to ai_inventory for
+    the asset this observation resolved to. Best-effort, own savepoint; re-checks
+    the tenant switch so a run started before it was turned off ingests nothing.
+    Returns the asset when it ingested, so the caller syncs findings after its commit."""
+    fp = _obj(obs).get("fingerprint")
+    se = fp.get("surface_scan") if isinstance(fp, dict) else None
+    items = se.get("ai_services") if isinstance(se, dict) else None
+    if not items:
+        return None
+    try:
+        from grc.modules.ai_inventory.service import ingest_ai_items
+    except ImportError:
+        return None
+    try:
+        from .ai_probe import ai_discovery_on
+        if not ai_discovery_on(db, obs.tenant_id):
+            return None
+        asset = db.get(ITAsset, obs.resolved_asset_id)
+        if asset is None:
+            return None
+        with db.begin_nested():
+            ingest_ai_items(db, asset, items, "probe")
+        return asset
+    except Exception:  # noqa: BLE001 — AI ingest must never fail the resolve
+        logger.info("resolver: AI probe ingest failed for observation %s", obs.id, exc_info=True)
+        return None
+
+
 def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
     """Resolve every pending observation for a run. Confident matches are
     applied automatically; ambiguous ones are left in 'review'. Updates the
@@ -591,6 +620,7 @@ def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
     ).order_by(DiscoveryObservation.id).all()
 
     created = updated = review = ignored = unclaimed = 0
+    ai_hosts: Dict[int, ITAsset] = {}
     for obs in pending:
         try:
             # Savepoint per observation: a failure resolving one host rolls back
@@ -601,6 +631,10 @@ def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
         except Exception:
             logger.exception("resolver: observation %s failed", obs.id)
             continue
+        if obs.resolved_asset_id:
+            ai_host = _ingest_probed_ai(db, obs)
+            if ai_host is not None:
+                ai_hosts[ai_host.id] = ai_host
         action = decision["action"]
         if action == "created":
             created += 1
@@ -623,5 +657,8 @@ def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
     run.assets_new = (run.assets_new or 0) + created
     run.assets_updated = (run.assets_updated or 0) + updated
     db.commit()
+    if ai_hosts:  # findings may commit, so they run only after the run's own commit
+        from grc.modules.ai_inventory.service import sync_after_commit
+        sync_after_commit(db, ai_hosts.values())
     return {"created": created, "updated": updated, "review": review,
             "ignored": ignored, "unclaimed": unclaimed}

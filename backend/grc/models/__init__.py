@@ -53,6 +53,9 @@ from ._67_helpdesk_location_fields_models import *  # noqa: F401,F403 - HD locat
 # Advisory module tables live in their own feature folder (modules/advisories)
 # to stay isolated from other work; register them here so create_all builds them.
 from ..modules.advisories.models import *  # noqa: F401,F403 - Advisory ingestion/applicability tables
+from ..modules.ai_inventory.models import *  # noqa: F401,F403 - AI inventory approvals (grc_ai_approvals)
+from ..modules.ai_models.models import *  # noqa: F401,F403 - AI model connections (grc_ai_model_connections)
+from ..modules.ai_evaluations.models import *  # noqa: F401,F403 - LLM evaluations (grc_ai_eval_*)
 from ._71_helpdesk_rca_models import *  # noqa: F401,F403 - HD AI root cause analysis (ported from Avacom)
 from ._76_helpdesk_routing_release_models import *  # noqa: F401,F403 - HD skills routing, cluster suggestions, releases (night-e)
 from ._73_helpdesk_mail_notify_models import *  # noqa: F401,F403 - HD mailbox rules, notification prefs/digest, collab posts (night-b)
@@ -69,6 +72,7 @@ from ._90_helpdesk_virtual_agent_models import *  # noqa: F401,F403 - HD virtual
 from ._90_helpdesk_ola_models import *  # noqa: F401,F403 - HD OLA targets + OLA/UC legs (r18)
 from ._90_helpdesk_kb_governance_models import *  # noqa: F401,F403 - HD KB version history (r18)
 from ..ai_gateway.models import AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log
+from ..ai_gateway.customer.models import *  # noqa: F401,F403 - customer AI gateway keys, routes, request log
 from ._91_netmon_models import NetAlarm, NetEvent, NetIfSample, NetMaintenance, NetMonSettings  # noqa: F401 - network monitoring
 from ._92_netcfg_models import NetConfigDevice, NetConfigVersion, NetDeviceState  # noqa: F401 - config backup, device state
 from ._93_netflow_models import NetFlowBucket, NetFlowSeen  # noqa: F401 - traffic analysis (NetFlow / IPFIX / sFlow)

@@ -45,6 +45,8 @@ API_OBJECTS: Dict[str, Dict[str, str]] = {
     "cmdb": {"read": "helpdesk:settings:view", "write": "helpdesk:settings:manage"},
     "catalogue": {"read": "helpdesk:tickets:view"},
     "users": {"read": "helpdesk:tickets:view"},
+    # LLM evaluations CI gate (ai_evaluations/router.py: POST /ai/evaluations/run, GET /ai/evaluations/run/{id})
+    "ai_evaluations": {"read": "assets:ai_governance:view", "write": "admin:settings:edit"},
 }
 
 

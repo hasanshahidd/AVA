@@ -5,7 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity, Check, ChevronDown, ClipboardCheck, Crosshair, Database, KeyRound, Landmark,
-  LifeBuoy, Package, Radar, ScanLine, Server, Shield, ShieldAlert, Target, type LucideIcon,
+  LifeBuoy, Package, Radar, ScanLine, Server, Shield, ShieldAlert, Sparkles, Target, type LucideIcon,
 } from 'lucide-react';
 
 const DATASET_ICONS: Record<string, LucideIcon> = {
@@ -23,6 +23,9 @@ const DATASET_ICONS: Record<string, LucideIcon> = {
   risk_posture: Activity,
   licenses: KeyRound,
   advisories: ShieldAlert,
+  ai_inventory: Sparkles,
+  ai_usage_exposure: Sparkles,
+  llm_evaluations: Sparkles,
 };
 
 export interface DatasetOption {
