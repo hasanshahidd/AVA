@@ -100,7 +100,7 @@ def test_identity_grant_sync_records_ai_apps_and_isolates_failures(db):
               AppGrant("Perplexity", "a4", [], None, ["openid"])]
     adapters = {1: _Fake(grants), 2: _Fake(error="Okta credentials lack the permission needed (403).")}
     out = su.sync_identity_grants(db, 1, adapter_for=lambda c: adapters[c.id])
-    assert out == {"1": {"status": "ok", "grants": 2}, "2": {"status": "error", "error": "Okta credentials lack the permission needed (403)."}}
+    assert out == {"1": {"status": "ok", "grants": 2, "findings": "no asset for this connector"}, "2": {"status": "error", "error": "Okta credentials lack the permission needed (403)."}}
     got = {(r.catalogue_key, r.source, r.user_ref == "*") for r in db.query(AiSaasUsage).all()}
     assert got == {("chatgpt", "identity:entra", False), ("perplexity", "identity:entra", True)}
     db.add(Tenant(id=1, name="Bank", slug="bank", settings={"ai_discovery_enabled": False}))
@@ -121,13 +121,14 @@ def test_governance_permission_gates():
     from grc.modules.ai_inventory.router import saas_router
     from grc.permissions import PERMISSION_MATRIX
     sub = next(s for m in PERMISSION_MATRIX if m["module"] == "assets" for s in m["submodules"] if s["name"] == "ai_governance")
-    assert sub["actions"] == ["view", "view_users", "approve"]
+    assert sub["actions"] == ["view", "view_users"]
     gates = {}
     for r in saas_router.routes:
         dep = r.dependant.dependencies[0].call
         gates[r.path] = dep.__closure__[0].cell_contents
     assert gates == {"/ai-inventory/saas": "assets:ai_governance:view",
-                     "/ai-inventory/saas/users": "assets:ai_governance:view_users"}
+                     "/ai-inventory/saas/users": "assets:ai_governance:view_users",
+                     "/ai-inventory/settings": "admin:settings:edit"}
 
 
 def test_per_user_list_is_refused_without_view_users(monkeypatch):
@@ -151,6 +152,7 @@ def test_per_user_list_is_refused_without_view_users(monkeypatch):
     app.dependency_overrides[get_db] = lambda: None
     monkeypatch.setattr(su, "tenant_list", lambda db, tid, days: [])
     monkeypatch.setattr(su, "user_list", lambda db, tid, key, days: [])
+    monkeypatch.setattr(su, "identity_connectors", lambda db, tid: [])
     app.dependency_overrides[r.require_auth] = lambda: type("U", (), {"id": 1})()
     monkeypatch.setattr(r, "get_user_primary_tenant", lambda u, db: 1)
     c = TestClient(app)

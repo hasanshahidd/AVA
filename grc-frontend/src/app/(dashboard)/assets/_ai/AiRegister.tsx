@@ -18,6 +18,7 @@ import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef, type ListSear
 import { Mark } from '@/lib/interactive/mark';
 import { useUrlState } from '@/lib/interactive/nav';
 import { AiApprovalButtons, AiAssetPanel, AiTrack, ApprovalChip, ExposureCell } from './AiAssetPanel';
+import { AiSettingsCard } from './AiSettings';
 import { aiItems, aiItemsKey, APPROVAL_LABEL, categoryLabel, isApproved, usersLabel, type AiItem } from './aiApi';
 
 export const AI_DEF: ListDef<AiItem> = {
@@ -116,6 +117,7 @@ export default function AiRegister() {
   const { hasPermission } = usePermissions();
   const canEdit = hasPermission('assets:asset_inventory:edit');
   const canTrack = hasPermission('assets:asset_inventory:create');
+  const canSettings = hasPermission('admin:settings:edit');
   const [removed, setRemoved] = useUrlState<string>('ai.removed', '');  // '1': also list what is no longer seen
   const scope = removed === '1' ? 'all' : 'present';
   const q = useQuery({ queryKey: [...aiItemsKey, scope], queryFn: () => aiItems(scope) });
@@ -193,6 +195,8 @@ export default function AiRegister() {
           </div>
         )}
       </div>
+
+      {canSettings && <AiSettingsCard />}
 
       {picked && (
         <RightSlidePanel isOpen onClose={() => setPick(null)} title={picked.name} subtitle={`${categoryLabel(picked.category)} on ${picked.host_name}`} width="w-full max-w-xl">

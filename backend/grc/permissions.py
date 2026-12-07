@@ -217,7 +217,7 @@ PERMISSION_MATRIX = [
                 # cloud-AI usage list is personal data, so seeing the service list never implies seeing people.
                 "name": "ai_governance",
                 "display_name": "AI Governance",
-                "actions": ["view", "view_users", "approve"]
+                "actions": ["view", "view_users"]
             }
         ]
     },

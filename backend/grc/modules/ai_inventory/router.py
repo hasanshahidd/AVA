@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.orm import Session
 
 from ...models import GRCUser, ITAsset, get_db
@@ -212,8 +212,10 @@ saas_router = APIRouter(prefix="/ai-inventory", tags=["AI Inventory"])
 def saas_services(days: int = Query(30, ge=1, le=30), db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     """Cloud AI services people use (identity-provider grants, proxy logs): one row per service. Groups smaller
     than the minimum show no user count or volume."""
-    from .saas_usage import MIN_GROUP, RETENTION_DAYS, tenant_list
-    return {"rows": tenant_list(db, _tenant(db, user), days), "min_group": MIN_GROUP, "retention_days": RETENTION_DAYS}
+    from .saas_usage import MIN_GROUP, RETENTION_DAYS, identity_connectors, tenant_list
+    tid = _tenant(db, user)
+    return {"rows": tenant_list(db, tid, days), "min_group": MIN_GROUP, "retention_days": RETENTION_DAYS,
+            "connectors": identity_connectors(db, tid)}
 
 
 @saas_router.get("/saas/users", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view_users"))])
@@ -222,4 +224,54 @@ def saas_users(key: Optional[str] = Query(None, max_length=64), days: int = Quer
     """Per user and service. Users are pseudonyms unless the tenant opted in to names."""
     from .saas_usage import user_list
     return {"rows": user_list(db, _tenant(db, user), key, days)}
+
+
+# ─── AI discovery settings (Tenant.settings; changed like every tenant setting, with admin:settings:edit) ───
+_settings_edit = require_tenant_permission("admin:settings:edit")
+
+
+class SettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ai_discovery_enabled: Optional[StrictBool] = None   # omitted = keep
+    ai_saas_named_users: Optional[StrictBool] = None
+
+
+def _settings_view(t) -> Dict[str, bool]:
+    s = t.settings or {}
+    return {"ai_discovery_enabled": s.get("ai_discovery_enabled", True) is not False,   # same reads as the jobs
+            "ai_saas_named_users": s.get("ai_saas_named_users") is True}
+
+
+def _tenant_row(db: Session, user: GRCUser):
+    from ...models import Tenant
+    t = db.query(Tenant).filter(Tenant.id == _tenant(db, user)).first()
+    if t is None:
+        raise HTTPException(404, "Tenant not found")
+    return t
+
+
+@saas_router.get("/settings", dependencies=[Depends(_settings_edit)])
+def get_settings(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """AI discovery on / off, and whether cloud-AI use is stored under people's names (default: pseudonyms)."""
+    return _settings_view(_tenant_row(db, user))
+
+
+@saas_router.put("/settings", dependencies=[Depends(_settings_edit)])
+def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Change either switch (omitted ones keep their value); every change is audited."""
+    t = _tenant_row(db, user)
+    before = _settings_view(t)
+    after = {**before, **{k: v for k, v in body.model_dump().items() if v is not None}}
+    if after == before:
+        return after
+    t.settings = {**(t.settings or {}), **after}   # a new dict: the JSON column saves only on reassignment
+    from grc.rich_audit import write_rich_audit_log
+    request.state.audit_explicit = True   # this row replaces the generic middleware row
+    write_rich_audit_log(db=db, tenant_id=t.id, user_id=user.id, action="update", resource_type="ai_discovery_settings",
+                         resource_name="AI discovery settings", resource_url="/assets?tab=ai",
+                         summary="Changed the AI discovery settings", before=before, after=after,
+                         ip_address=request.client.host if request.client else None)
+    db.commit()
+    return after
 
