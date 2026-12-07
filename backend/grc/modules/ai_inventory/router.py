@@ -13,6 +13,7 @@ from ...routers.auth_router import get_user_primary_tenant, require_auth, requir
 from .approval import approval_for
 from .catalogue import entry, get_catalogue
 from .findings import TOOL_CATEGORIES, approval_status
+from ..ai_models.service import offerable
 from .service import _weighted, ai_discovery_enabled, category_label, hosts_with_ai, row_id, software_keys, tracked_children
 
 _view = require_tenant_permission("assets:asset_inventory:view")
@@ -43,6 +44,7 @@ def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Opti
         "last_seen": max((s.get("last_seen") for s in srcs.values() if s.get("last_seen")), default=None),
         "factor_scores": fs, "risk": round(_weighted(fs), 1), "scored_at": it.get("scored_at"),
         "provider": e.get("provider"), "deployment": e.get("deployment"), "data_flow": e.get("data_flow"),
+        "model_connection": offerable(it),   # a model server: "Create model connection" (ai_models)
         **{k: it[k] for k in ("bytes", "confidence", "repo_path", "gpus") if k in it},
     }
 

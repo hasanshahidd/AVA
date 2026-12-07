@@ -18,6 +18,8 @@ export type AiItem = {
   source_detail?: Partial<Record<AiSource, { first_seen?: string | null; last_seen?: string | null }>>;
   /** the host's detected-software row behind this item, when the API names it (else read from the host) */
   software_key?: string | null;
+  /** a running model server (or cloud model deployment) an AI model connection can be made from */
+  model_connection?: boolean;
   status: 'present' | 'removed'; first_seen: string | null; last_seen: string | null;
 };
 export type AiCounts = { total: number; hosts: number; running: number; exposed: number; unapproved: number; tracked: number;

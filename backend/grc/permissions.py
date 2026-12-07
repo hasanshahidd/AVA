@@ -189,6 +189,15 @@ PERMISSION_MATRIX = [
         ]
     },
     {
+        # AI governance (plan §8.20-8.23): model connections, LLM evaluations, the customer AI gateway.
+        # Changing a model connection stays admin:settings:edit.
+        "module": "ai_governance",
+        "display_name": "AI Governance",
+        "submodules": [
+            {"name": "workspace", "display_name": "AI model connections, evaluations and gateway", "actions": ["view"]},
+        ]
+    },
+    {
         "module": "assets",
         "display_name": "Asset Management",
         "submodules": [
