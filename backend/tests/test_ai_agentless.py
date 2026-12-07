@@ -202,9 +202,8 @@ def _fake_service(monkeypatch, enabled=True, ingest_raises=False):
 
     svc.ingest_ai_items = ingest_ai_items
     svc.ai_discovery_enabled = lambda db, tenant_id: enabled
-    pkg = types.ModuleType("grc.modules.ai_inventory")
-    pkg.service = svc
-    monkeypatch.setitem(sys.modules, "grc.modules.ai_inventory", pkg)
+    import grc.modules.ai_inventory as pkg   # the real package: the software normaliser imports its catalogue
+    monkeypatch.setattr(pkg, "service", svc, raising=False)
     monkeypatch.setitem(sys.modules, "grc.modules.ai_inventory.service", svc)
     return calls
 

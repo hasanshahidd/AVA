@@ -396,6 +396,21 @@ def software_keys(host) -> Dict[str, str]:
     return out
 
 
+
+def ai_item_for(host, software_key: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The AI item behind one installed program of this host (software pages, /assets/<host>/software/<key>):
+    the item whose detected_software row carries ``software_key``, else the item whose catalogue key it is.
+    A copy with ``row_id`` added (GET /ai-inventory/items/{row_id} has the full detail + findings); None if not AI."""
+    if not software_key:
+        return None
+    items = {i["key"]: i for i in _items_of(host) if i.get("status") != "removed"}
+    key = next((k for k, sk in software_keys(host).items() if sk == software_key), None)
+    if key not in items:
+        e = entry(software_key)
+        key = e["key"] if e else None
+    it = items.get(key) if key else None
+    return {**it, "row_id": row_id(host.id, it)} if it else None
+
 # ─── merge ───────────────────────────────────────────────────────────────────
 
 def _collect(items: Iterable[Any], source: str, gpu: Any) -> Dict[str, Dict[str, Any]]:

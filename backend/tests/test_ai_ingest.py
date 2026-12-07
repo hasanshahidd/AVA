@@ -272,3 +272,14 @@ def test_ai_browser_extensions_from_the_host_agents_browser_reads(db):
     # no installed-software list at all: extensions alone still count
     b = host(db, name="ws02", host_name="ws02", ip_address="10.0.0.6", platform_properties={"software_facts": facts})
     assert _run(db, b, None)["ids"] == [f"{b.id}:browser-ai-assistant"]
+
+
+def test_ai_item_for_finds_the_item_behind_an_installed_program(db):
+    from grc.modules.ai_inventory.service import ai_item_for
+    a = host(db, detected_software_json=[{"name": "Ollama", "version": "0.4.0"}, {"name": "7-Zip", "version": "23"}])
+    _run(db, a, None)
+    sw = {s["name"]: s for s in a.detected_software_json}
+    it = ai_item_for(a, sw["Ollama"]["software_key"])
+    assert it["key"] == "ollama" and it["row_id"] == f"{a.id}:ollama"
+    assert ai_item_for(a, "ollama")["key"] == "ollama"          # a catalogue key works too
+    assert ai_item_for(a, sw["7-Zip"].get("software_key")) is None and ai_item_for(a, None) is None
