@@ -741,6 +741,29 @@ def _fill_columns_from_deep(asset: ITAsset, sections: Dict[str, Any]) -> None:
                 _set(col, v[:255])
 
 
+def _collect_ai(db: Session, asset: ITAsset, creds: Dict[str, Any], transport: str) -> None:
+    """Agentless AI discovery → ai_inventory ingest. Best-effort in its own savepoint:
+    an AI failure never touches the host collect. Skipped when the tenant turned
+    ai_discovery_enabled off, or when the ai_inventory module is not installed."""
+    try:
+        from grc.modules.ai_inventory.service import ingest_ai_items
+    except ImportError:
+        return
+    try:
+        try:
+            from grc.modules.ai_inventory.service import ai_discovery_enabled
+        except ImportError:
+            ai_discovery_enabled = None
+        if ai_discovery_enabled is not None and not ai_discovery_enabled(db, asset.tenant_id):
+            return
+        from grc.modules.compliance_plugins.services.ai_agentless import collect_ai
+        result = collect_ai(creds, transport)
+        with db.begin_nested():
+            ingest_ai_items(db, asset, result["ai_items"], "agentless", gpu=result["gpu"])
+    except Exception:  # noqa: BLE001 — AI discovery must never fail the collect
+        logger.info("deep_collect: AI discovery failed for %s", asset.ip_address, exc_info=True)
+
+
 @change_source("discovery")
 def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
                  transport: str) -> Dict[str, Any]:
@@ -902,6 +925,9 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
         props.update(deep_sections)  # merge/refresh sections; keep unrelated keys
         asset.platform_properties = props
         _fill_columns_from_deep(asset, deep_sections)
+    # AI discovery (F3) over the same credential. WMI has no shell.
+    if transport != "wmi":
+        _collect_ai(db, asset, creds, transport)
     # After the deep merge: the posture reads THIS run's defender/security_products.
     apply_posture(asset)
     # platform_kind stays "server" for an agentless OS host (the UI routes the

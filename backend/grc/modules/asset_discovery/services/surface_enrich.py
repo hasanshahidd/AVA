@@ -380,6 +380,14 @@ def enrich_surface(ip: str, open_ports: List[int], timeout: float = 1.5,
             pass
     if certs:
         out["tls_certs"] = certs
+    try:
+        from .ai_probe import AI_PORTS, probe_ai_ports
+        if ports & AI_PORTS:
+            ai = probe_ai_ports(ip, sorted(ports), max(timeout, 2.0))
+            if ai:
+                out["ai_services"] = ai
+    except Exception:
+        pass
     if 161 in ports or not ports:  # SNMP is UDP — not in the TCP open_ports list
         try:
             hr = snmp_host_resources(ip, timeout)
