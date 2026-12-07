@@ -391,6 +391,15 @@ def test_a_failed_gate_raises_a_finding_event_and_factor_that_a_pass_closes(db, 
     assert db.query(WfEvent).filter(WfEvent.name == "ai.evaluation_failed").count() == 1
 
 
+def test_the_ai_item_lists_each_models_latest_evaluation():
+    from grc.modules.ai_inventory.router import _models
+    rec = {"experiment_id": 7, "gate": "fail", "failed_names": ["Bias"]}
+    out = _models({"models": [{"name": TARGET, "size_bytes": 1}, {"name": "other", "size_bytes": None}],
+                   "evaluations": {TARGET: rec}})
+    assert out == [{"name": TARGET, "size_bytes": 1, "latest_evaluation": rec},
+                   {"name": "other", "size_bytes": None, "latest_evaluation": None}]
+
+
 def test_other_metric_failures_are_medium_and_unlinked_connections_raise_no_finding(db, script, run_inline):
     from grc.modules.workflows.models import WfEvent
     api = client(db)

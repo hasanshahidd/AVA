@@ -191,8 +191,7 @@ def eval_finding_rows(host_id: int, host_label: str, item: Dict[str, Any]) -> Li
                "Open the experiment in AI Governance > LLM Evaluations and review the failing prompts. Fix the model, "
                "its system prompt or its guardrails (or stop using it), then run the evaluation again: the finding "
                "closes when the next evaluation of the model passes.")
-    row["fields"]["plugin_family"] = "LLM Evaluations"
-    return [row]
+    return [row]   # family "AI Discovery" like the item's other findings, so the AI item drawer counts it
 
 
 def identity_row(asset_id: int, asset_label: str, key: str, name: str, directory: str, org_wide: bool) -> Dict[str, Any]:

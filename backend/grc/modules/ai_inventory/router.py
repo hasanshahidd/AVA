@@ -27,6 +27,13 @@ _SORTS = {"name": lambda r: (r["name"] or "").lower(), "host": lambda r: (r["hos
           "category": lambda r: r["category"] or "", "approval": lambda r: r["approval"]["status"]}
 
 
+def _models(it: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The item's models, each with its latest LLM evaluation gate (ai_evaluations: set_evaluation), or None."""
+    evals = it.get("evaluations") or {}
+    return [{**m, "latest_evaluation": evals.get(m.get("name"))} if isinstance(m, dict) else m
+            for m in it.get("models") or []]
+
+
 def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Optional[str] = None) -> Dict[str, Any]:
     e = entry(it["key"]) or {}
     srcs = it.get("sources") or {}
@@ -37,7 +44,7 @@ def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Opti
         "key": it["key"], "category": it.get("category"),
         "category_label": category_label(it.get("category")), "name": it.get("name"), "version": it.get("version"),
         "users": it.get("users") or [], "running": it.get("running"), "exposed": bool(it.get("exposed")),
-        "listen": it.get("listen") or [], "models": it.get("models") or [], "model_count": len(it.get("models") or []),
+        "listen": it.get("listen") or [], "models": _models(it), "model_count": len(it.get("models") or []),
         "mcp_servers": it.get("mcp_servers") or [], "approval": {"status": approval_status(it), "conditions": (it.get("approval") or {}).get("conditions")
                                                     if isinstance(it.get("approval"), dict) else None},
         "needs_approval": it.get("category") in TOOL_CATEGORIES, "sources": sorted(srcs), "source_detail": srcs,
