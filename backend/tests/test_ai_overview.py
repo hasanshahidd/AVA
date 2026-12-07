@@ -1,0 +1,161 @@
+"""AI & LLM Overview + an AI item's activity (plan §8.26): the counting rule (AI items only, never assets),
+breakdowns, tenant isolation, the assets:ai_governance:view gate, and no prompt / reply / experiment text."""
+import json
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest, AiGatewayRoute
+from grc.models import ITAsset, get_db
+from grc.modules.ai_evaluations.models import AiEvalExperiment
+from grc.modules.ai_inventory import overview as ov
+from grc.modules.ai_inventory import router as r
+from grc.modules.ai_models.models import AiModelConnection
+from grc.modules.workflows.models import WfEvent
+from tests.ai_inventory_db import make_db
+
+NOW = datetime.utcnow()
+SEEN = {"first_seen": (NOW - timedelta(days=3)).isoformat(), "last_seen": NOW.isoformat()}
+SECRETS = ("SYSTEM-PROMPT-TEXT", "EXPERIMENT-ERROR-TEXT", "PROMPT-BODY-TEXT", "REPLY-BODY-TEXT", "alice.user")
+
+
+def item(key, name, category, sources=None, **kw):
+    return {"key": key, "name": name, "category": category, "sources": sources or {"agent": SEEN}, "status": "present", **kw}
+
+
+def asset(db, tenant, name, os_family=None, items=None, pp=None, **kw):
+    a = ITAsset(tenant_id=tenant, name=name, host_name=name, asset_type="server", ip_address="10.0.0.9", os_family=os_family,
+                platform_properties={"ai_items": items} if items else (pp or {}), **kw)
+    db.add(a)
+    db.commit()
+    return a
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    db = make_db(threaded=True)
+    ITAsset.__table__.metadata.create_all(db.get_bind(), tables=[
+        AiModelConnection.__table__, AiEvalExperiment.__table__, AiGatewayKey.__table__, AiGatewayRoute.__table__,
+        AiGatewayRequest.__table__, AiGatewayPayload.__table__])
+    ws = asset(db, 1, "ws01", "windows", [
+        item("ollama", "Ollama", "local_model_server", exposed=True, running=True, approval={"status": "rejected"},
+             listen=[{"port": 11434, "bind": "0.0.0.0"}], models=[{"name": "llama3:8b"}, {"name": "nomic-embed-text"}],
+             factor_scores={"exposure": 1.0, "approval": 1.0, "secrets_exposure": 1.0}),
+        item("cursor", "Cursor", "coding_tool", approval={"status": "approved"}, users=["alice.user"])])
+    asset(db, 1, "srv02", "linux", [
+        item("transformers", "transformers", "python_library", models=[{"name": "mistral-7b.gguf"}]),
+        item("lmstudio", "LM Studio", "local_model_server", status="removed", removed_at=NOW.isoformat())])
+    asset(db, 1, "azure-sub", None, [item("azure_openai.deployment", "Azure OpenAI", "cloud_ai_service", sources={"cloud": SEEN})])
+    asset(db, 1, "ollama-child", "windows", parent_asset_id=ws.id, pp={"ai": {"key": "ollama"}})   # tracked: not counted again
+    asset(db, 1, "plain", "linux")                                                                   # no AI: never counted
+    asset(db, 2, "other-tenant", "linux", [item("chatgpt", "ChatGPT", "desktop_app", exposed=True)])
+    ref = f"{ws.id}:ollama"
+    conn = AiModelConnection(tenant_id=1, name="Ollama on ws01", provider="ollama", base_url="http://10.0.0.9:11434",
+                             models=["llama3:8b"], source="ai_inventory", ai_item_ref=ref)
+    other = AiModelConnection(tenant_id=2, name="Theirs", provider="ollama", base_url="http://10.9.9.9:11434", ai_item_ref=ref)
+    db.add_all([conn, other])
+    db.commit()
+    route = AiGatewayRoute(tenant_id=1, name="chat-local", connection_id=conn.id, model="llama3:8b")
+    db.add_all([route, AiGatewayRoute(tenant_id=2, name="chat-local", connection_id=other.id, model="x")])
+    for tid, outcome, err in [(1, "ok", None)] * 3 + [(1, "error", "upstream_500"), (2, "ok", None), (2, "ok", None)]:
+        db.add(AiGatewayRequest(tenant_id=tid, request_id="r", endpoint="chat", route_name="chat-local", provider="ollama",
+                                model="llama3:8b", status_code=200 if outcome == "ok" else 502, outcome=outcome,
+                                error_class=err, tokens_in=10, tokens_out=5, cost_usd=0.01, latency_ms=200,
+                                created_at=NOW - timedelta(minutes=5)))
+    db.flush()
+    db.add(AiGatewayPayload(tenant_id=1, request_pk=1, request_json='{"m": "PROMPT-BODY-TEXT"}', reply_json='"REPLY-BODY-TEXT"'))
+    summary = {"bias": {"name": "Bias", "mean": 0.7, "threshold": 0.5, "direction": "lower", "pass": False}}
+    for tid, gate, age in ((1, "pass", 5), (1, "fail", 1), (2, "pass", 0)):
+        db.add(AiEvalExperiment(tenant_id=tid, name=f"run {gate}", status="completed", target_connection_id=conn.id,
+                                target_connection_name=conn.name, target_provider="ollama", target_model="llama3:8b",
+                                ai_item_ref=ref, judge_model="j", gate=gate, summary=summary if gate == "fail" else {},
+                                system_prompt="SYSTEM-PROMPT-TEXT", error="EXPERIMENT-ERROR-TEXT", description="d",
+                                completed_at=NOW - timedelta(days=age), created_at=NOW - timedelta(days=age)))
+    db.add_all([WfEvent(tenant_id=1, name="ai.tool_detected", payload={"host_asset_id": ws.id, "host_name": "ws01",
+                                                                       "key": "ollama", "name": "Ollama", "users": ["alice.user"]}),
+                WfEvent(tenant_id=2, name="ai.tool_detected", payload={"name": "ChatGPT"}),
+                WfEvent(tenant_id=1, name="helpdesk.ticket_created", payload={"name": "not AI"})])
+    db.commit()
+
+    app = FastAPI()
+    app.include_router(r.saas_router)
+    state = {"tenant": 1, "granted": {"assets:ai_governance:view"}, "db": db, "ws": ws, "conn": conn, "route": route}
+    for rt in r.saas_router.routes:
+        dep = rt.dependant.dependencies[0].call
+        perm = dep.__closure__[0].cell_contents
+
+        def check(perm=perm):
+            if perm not in state["granted"]:
+                raise HTTPException(403, "Permission denied")
+            return True
+        app.dependency_overrides[dep] = check
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[r.require_auth] = lambda: type("U", (), {"id": 1})()
+    monkeypatch.setattr(r, "get_user_primary_tenant", lambda u, d: state["tenant"])
+    state["api"] = TestClient(app)
+    yield state
+    db.close()
+
+
+def test_overview_counts_ai_items_only_and_breaks_them_down(env):
+    d = env["api"].get("/ai-inventory/overview").json()
+    k = d["kpis"]
+    # 4 items on hosts + 1 gateway route; the removed one, the tracked child, the plain host and tenant 2 never count
+    assert (k["items"], k["hosts"], k["removed"], k["gateway_routes"]) == (5, 3, 1, 1)
+    assert (k["exposed"], k["unapproved"], k["high_risk"], k["cloud"]) == (1, 2, 1, 1)   # Ollama rejected + Azure unreviewed
+    assert k["models"] == 3 and k["tools"] == 3                                           # llama3:8b counted once
+    assert not [x for x in k if "asset" in x]                                             # never an asset total
+    assert {h["host_name"] for h in d["hosts"]} == {"ws01", "srv02", "azure-sub"} and d["hosts"][0]["host_name"] == "ws01"
+    assert {(x["key"], x["count"]) for x in d["by_platform"]} == {("Windows", 2), ("Linux", 1), ("Cloud account", 1), ("AI gateway", 1)}
+    assert {x["key"]: x["count"] for x in d["by_family"]} == {"Llama": 1, "Embedding": 1, "Mistral": 1}
+    assert {x["key"]: x["count"] for x in d["by_source"]} == {"agent": 3, "cloud": 1, "gateway": 1}
+    assert next(x for x in d["by_category"] if x["key"] == "local_model_server")["label"] == "Local model server"
+    assert d["trend"][-1]["present"] == 5 and sum(w["found"] for w in d["trend"]) == 6   # + LM Studio, since removed
+    assert sum(w["removed"] for w in d["trend"]) == 1
+    assert [e["event"] for e in d["events"]] == ["ai.tool_detected"] and d["events"][0]["item_id"].endswith(":ollama")
+    assert (d["evaluations"]["models"], d["evaluations"]["fail"], d["evaluations"]["pass"]) == (1, 1, 0)
+    assert d["gateway"]["totals"]["requests"] == 4 and d["gateway"]["totals"]["errors"] == 1
+    assert [x["label"] for x in d["gateway"]["routes"]] == ["chat-local"]
+    text = json.dumps(d)
+    assert not [s for s in SECRETS if s in text]
+
+
+def test_item_activity_joins_connection_evaluations_and_gateway(env):
+    ref = f"{env['ws'].id}:ollama"
+    a = env["api"].get(f"/ai-inventory/items/{ref}/activity").json()
+    assert [c["name"] for c in a["connections"]] == ["Ollama on ws01"]
+    assert not {"api_key_enc", "api_key_hint", "base_url"} & set(a["connections"][0])
+    (e,) = a["evaluations"]
+    assert (e["gate"], e["failed"], e["model"]) == ("fail", ["Bias"], "llama3:8b")   # the latest, not the older pass
+    (rt,) = a["routes"]
+    assert (rt["name"], rt["last_24h"]["requests"], rt["last_24h"]["errors"]) == ("chat-local", 4, 1)
+    assert rt["health"]["status"] == "down" and a["traffic"]["7d"]["tokens_in"] == 40    # 1 of 4 failed: >= 25 %
+    assert not [s for s in SECRETS if s in json.dumps(a)]
+    gw = env["api"].get(f"/ai-inventory/items/gateway:{env['route'].id}/activity").json()
+    assert [c["id"] for c in gw["connections"]] == [env["conn"].id] and [x["name"] for x in gw["routes"]] == ["chat-local"]
+    bare = env["api"].get(f"/ai-inventory/items/{env['ws'].id}:cursor/activity").json()
+    assert (bare["connections"], bare["evaluations"], bare["routes"], bare["traffic"]) == ([], [], [], None)
+
+
+def test_tenant_isolation_and_permission(env):
+    ref = f"{env['ws'].id}:ollama"
+    assert env["api"].get(f"/ai-inventory/items/{ref}/activity").status_code == 200
+    assert env["api"].get("/ai-inventory/items/nonsense/activity").status_code == 400
+    env["tenant"] = 2
+    assert env["api"].get(f"/ai-inventory/items/{ref}/activity").status_code == 404      # tenant 1's host
+    d = env["api"].get("/ai-inventory/overview").json()
+    assert d["kpis"]["items"] == 2 and [h["host_name"] for h in d["hosts"]] == ["other-tenant"]   # + its own route
+    assert d["gateway"]["totals"]["requests"] == 2 and d["evaluations"]["pass"] == 1
+    env["granted"] = set()
+    assert env["api"].get("/ai-inventory/overview").status_code == 403
+    assert env["api"].get(f"/ai-inventory/items/{ref}/activity").status_code == 403
+
+
+def test_model_family_and_unapproved_rules():
+    assert [ov.family(m) for m in ("llama3:8b", "text-embedding-3-small", "gpt-4o-mini", "claude-3-5-sonnet", "phi3:mini",
+                                   "qwen2.5-coder", "something-new")] == \
+        ["Llama", "Embedding", "GPT (OpenAI)", "Claude", "Phi", "Qwen", "Other"]
+    row = {"needs_approval": False, "sources": ["repo"], "category": "python_library", "approval": {"status": "unreviewed"}}
+    assert ov.unapproved(row) and not ov.unapproved({**row, "category": "model_file"})       # as aiApi.ts isUnapproved
