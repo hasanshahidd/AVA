@@ -386,6 +386,21 @@ def collect_windows_wmi(credentials: dict, timeout: int = 60) -> tuple[list[dict
 def collect_linux(credentials: dict, timeout: int = 30) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run the Linux inventory probe over SSH. Returns (software, hardware),
     or raises RuntimeError on connection/auth failure."""
+    client = _ssh_client(credentials, timeout)
+    try:
+        _in, out, _err = client.exec_command(_LINUX_PROBE_SH, timeout=timeout)
+        stdout = out.read().decode("utf-8", errors="replace")
+    finally:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return _parse_linux(stdout), _parse_hardware_linux(stdout)
+
+
+def _ssh_client(credentials: dict, timeout: int = 30):
+    """A connected paramiko client for the host's SSH login (caller closes it). Raises RuntimeError when paramiko
+    or the credentials are missing; connect/auth failures propagate."""
     if not PARAMIKO_AVAILABLE:
         raise RuntimeError("paramiko is not installed on this server")
     host = credentials.get("ssh_host")
@@ -423,14 +438,10 @@ def collect_linux(credentials: dict, timeout: int = 30) -> tuple[list[dict[str, 
         else:
             kwargs["password"] = password
         client.connect(**kwargs)
-        _in, out, _err = client.exec_command(_LINUX_PROBE_SH, timeout=timeout)
-        stdout = out.read().decode("utf-8", errors="replace")
-    finally:
-        try:
-            client.close()
-        except Exception:  # noqa: BLE001
-            pass
-    return _parse_linux(stdout), _parse_hardware_linux(stdout)
+    except Exception:
+        client.close()
+        raise
+    return client
 
 
 # ─────────────────────────────────────────────────────────────────────────────

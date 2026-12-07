@@ -43,8 +43,8 @@ router = APIRouter(prefix="/agents/software-agents", tags=["Software Agents"])
 SW_AGENT_VERSION = "1.0.1"   # bump with swagent/main.go swVersion
 
 _OS_STEPS = {
-    "linux": "On the server, open a terminal as root (sudo).",
-    "windows": "On the server, open Windows PowerShell as Administrator (not Command Prompt).",
+    "linux": "On that machine, open a terminal as root (sudo).",
+    "windows": "On that machine, open Windows PowerShell as Administrator (not Command Prompt).",
 }
 
 # ── The library: every agent CAIVA lists. built=False entries never get a command. ──
@@ -239,7 +239,7 @@ def _install(request: Request, key: str, token: str, tenant: str, reach: Optiona
             f"No login needed: the agent reads {e['name']}'s install, services, processes and settings as "
             f"{'LocalSystem' if os_name == 'windows' else 'root'}, read-only.")
         out[os_name] = {"command": cmd, "service": svc, "state_dir": _state_dir(key, os_name), "steps": [
-            f"{_OS_STEPS[os_name]} Use the server where {e['name']} runs.",
+            f"{_OS_STEPS[os_name]} It must be the machine where {e['name']} runs.",
             f"Paste the command and press Enter. It installs the CAIVA {e['name']} agent as the "
             f"{'Windows service' if os_name == 'windows' else 'systemd service'} {svc}.",
             (_PROMPT_STEP[os_name] if prompt else _SAVED_STEP if login == "saved" and key in LOGIN_ENGINE else how),
@@ -281,6 +281,31 @@ def _tenant_asset(db: Session, tenant_id: int, asset_id: Optional[int], what: st
     return a
 
 
+# Owner rule 2026-12-07: software that needs no login (browsers, apps, web servers…) gets no agent of its own; the
+# host's OS agent reads it. Only software with its own users (databases) keeps a separate agent.
+_HOST_READS_WHY = ("{name} needs no login, so it has no separate agent: the host's own CAIVA agent (Windows / Linux) reads it "
+                   "once it is tracked as an asset.")
+
+
+def _host_reads(e: Dict[str, Any]) -> bool:
+    from grc.services.software_track import host_reads
+    return host_reads(None, e["key"]) == e["key"]
+
+
+# Products whose deep settings sit behind their own admin login even though they are not databases (owner 2026-12-07).
+_OWN_LOGIN = {"sharepoint", "exchange"}
+
+
+def _read_by(e: Dict[str, Any]) -> str:
+    """'host': no login, the host's agent reads it (or will, once its recipe is built); 'own': it has its own login."""
+    from grc.services.software_track import software_kind
+    if e["category"] == "os":
+        return "own"
+    if _host_reads(e):
+        return "host"
+    return "own" if e["key"] in _OWN_LOGIN or software_kind(None, e["key"])["needs_login"] else "host"
+
+
 def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
            host_asset_id: Optional[int], child_asset_id: Optional[int], reach: Optional[str],
            login: Optional[str] = None) -> Dict[str, Any]:
@@ -289,6 +314,8 @@ def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
         raise HTTPException(404, "Unknown software agent")
     if not e.get("built"):
         raise HTTPException(409, f"The {e['name']} agent is not built yet")
+    if _host_reads(e):
+        raise HTTPException(409, _HOST_READS_WHY.format(name=e["name"]))
     tenant_id = get_user_primary_tenant(current_user, db)
     host = _tenant_asset(db, tenant_id, host_asset_id, "Host asset")
     child = _tenant_asset(db, tenant_id, child_asset_id, "Software asset")
@@ -317,7 +344,8 @@ def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
 @router.get("/library")
 def library(current_user: GRCUser = Depends(require_auth)):
     """Every agent CAIVA lists (OS + software), built or not, with binaries present."""
-    return {"agents": [_public_entry(e) for e in LIBRARY], "os_agent_version": AGENT_VERSION,
+    return {"agents": [{**_public_entry(e), "read_by": _read_by(e)}
+                       for e in LIBRARY], "os_agent_version": AGENT_VERSION,
             "software_agent_version": SW_AGENT_VERSION}
 
 
@@ -356,6 +384,8 @@ def for_software(request: Request, software_key: str, host_asset_id: Optional[in
     if not e.get("built"):
         return {"available": False, "agent": agent_meta, "install": None,
                 "reason": f"The {e['name']} agent is not built yet."}
+    if _host_reads(e):
+        return {"available": False, "agent": {**agent_meta, "read_by": "host"}, "install": None, "reason": _HOST_READS_WHY.format(name=e["name"])}
     if not issue:   # preview (before the software asset exists): what would be installed, no token minted
         return {"available": True, "agent": agent_meta, "install": None, "reason": None}
     out = _issue(db, request, current_user, e["key"], host_asset_id=host_asset_id,

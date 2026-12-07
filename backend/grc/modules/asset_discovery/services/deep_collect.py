@@ -937,6 +937,42 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
         props.update(deep_sections)  # merge/refresh sections; keep unrelated keys
         asset.platform_properties = props
         _fill_columns_from_deep(asset, deep_sections)
+    # Every no-login product on the host, read with the same recipe the CAIVA agent runs (owner rule 2026-12-07):
+    # kept on the host (shown under it, counted only once tracked); tracked ones take the fresh read.
+    if transport == "windows":
+        try:
+            import winrm  # type: ignore
+            from grc.services.agentless_apps import read_windows_apps
+            from grc.services.software_track import refresh_tracked_from_host
+            sess = winrm.Session(creds["winrm_endpoint"], auth=(creds["winrm_username"], creds["winrm_password"]),
+                                 transport=(creds.get("winrm_transport") or "ntlm").lower(),
+                                 server_cert_validation=(creds.get("winrm_server_cert_validation") or "validate").lower(),
+                                 read_timeout_sec=130, operation_timeout_sec=120)
+            if read_windows_apps(sess, asset):
+                refresh_tracked_from_host(db, asset, "the credentialed scan")
+        except Exception:  # noqa: BLE001 — app reads must never fail the collect
+            logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
+    elif transport != "wmi":
+        try:
+            from grc.modules.compliance_plugins.runners.ssh_runner import _is_command_safe
+            from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client
+            from grc.services.agentless_apps import read_linux_apps
+            from grc.services.software_track import refresh_tracked_from_host
+            client = _ssh_client(creds, 30)   # one login for every product; full output (the check runner keeps 8 KB)
+
+            def _ssh(script: str) -> str:
+                safe, why = _is_command_safe(script)   # the same read-only gate every SSH check passes
+                if not safe:
+                    raise RuntimeError(why)
+                _in, out, _err = client.exec_command(script, timeout=120)
+                return out.read().decode("utf-8", errors="replace")
+            try:
+                if read_linux_apps(_ssh, asset):
+                    refresh_tracked_from_host(db, asset, "the credentialed scan")
+            finally:
+                client.close()
+        except Exception:  # noqa: BLE001 — app reads must never fail the collect
+            logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
     # AI discovery (F3) over the same credential. WMI has no shell.
     if transport != "wmi":
         _collect_ai(db, asset, creds, transport)

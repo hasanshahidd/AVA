@@ -53,6 +53,8 @@ import ManualChecksPanel from './ManualChecksPanel';
 import { TrackSoftware, toSetupEntry } from '@/components/assets/TrackSoftware';
 import { ScanLogins } from '@/components/assets/ScanLogins';
 import { usePermissions } from '@/hooks/usePermissions';
+import { NewTicketDialog } from '../../../helpdesk/_newticket';
+import type { CiLite } from '../../../helpdesk/_ci';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -171,7 +173,8 @@ function splitBenchmark(name: string | null): { title: string; version: string |
 // Per-rule "why" detail — click any scan-result row to see the reasoning behind
 // its verdict (plain-English meaning, evidence, error cause, remediation). All
 // data is already on the run row from _run_to_dict; this just surfaces it.
-function ScanDetailModal({ run, benchmark, onClose }: { run: any; benchmark: string | null; onClose: () => void }) {
+function ScanDetailModal({ run, benchmark, onClose, onTicket }: { run: any; benchmark: string | null; onClose: () => void; onTicket?: () => Promise<void> }) {
+  const [opening, setOpening] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', onKey);
@@ -255,11 +258,37 @@ function ScanDetailModal({ run, benchmark, onClose }: { run: any; benchmark: str
             <span>Duration <b className={MONO + ' text-[#3A4653]'}>{dur}</b></span>
             {started && <span>Ran <b className="text-[#3A4653]">{started}</b></span>}
             {run.connection_name && <span>Via <b className="text-[#3A4653] [overflow-wrap:anywhere]">{run.connection_name}</b></span>}
+            {onTicket && st === 'failed' && (
+              <button type="button" disabled={opening} onClick={() => { setOpening(true); onTicket().finally(() => setOpening(false)); }}
+                className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-[#D7DCE3] bg-white px-2.5 py-1 text-[12px] font-medium text-[#005B96] hover:bg-[#F5F9FD] disabled:opacity-60">
+                {opening && <Loader2 className="h-3 w-3 animate-spin" />}Create Help Desk ticket
+              </button>
+            )}
           </div>
         </div>
       </div>
     </div>
   );
+}
+
+const escHtml = (v: unknown) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
+
+/** Subject + description (rich text) for a Help Desk ticket raised from a failed CIS rule. */
+export function cisTicketPrefill(run: any, benchmark: string | null, asset: any, ci: CiLite | null) {
+  const ro = (run.raw_output && typeof run.raw_output === 'object') ? run.raw_output : {};
+  const rule = run.plugin_title || run.plugin_name || run.plugin_key || `CIS rule #${run.plugin_id}`;
+  const host = asset.name || asset.host_name || asset.ip_address || `asset ${asset.id}`;
+  const facts: [string, unknown][] = [
+    ['Host', asset.ip_address && asset.ip_address !== host ? `${host} (${asset.ip_address})` : host],
+    ['Benchmark', benchmark], ['Rule', ro.rule_id || run.plugin_key], ['Checked', run.started_at ? parseTs(run.started_at).toLocaleString() : null],
+  ];
+  const para = (title: string, text: unknown) => text ? `<p><strong>${title}</strong><br>${escHtml(text).replace(/\n/g, '<br>')}</p>` : '';
+  const description = '<p>A CIS benchmark check failed on this host.</p>'
+    + `<p>${facts.filter(([, v]) => v).map(([k, v]) => `<strong>${k}:</strong> ${escHtml(v)}`).join('<br>')}</p>`
+    + para('What was found', run.result_detail || run.result_summary)
+    + para('How to fix', run.remediation_shown)
+    + `<p>Raised from IT Asset Inventory → ${escHtml(host)} → Compliance.</p>`;
+  return { key: `cis:${run.id ?? `${asset.id}-${run.plugin_id}`}`, subject: `[CIS] ${rule} on ${host}`.slice(0, 140), description, ci };
 }
 
 // Loading indicator for the software / benchmark sections, which populate after
@@ -330,6 +359,22 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   const [openSessions, setOpenSessions] = useState<Set<string>>(new Set());
   const [hasInteracted, setHasInteracted] = useState(false);
   const [detailRun, setDetailRun] = useState<any>(null);  // scan-result row → "why" modal
+  const canTicket = usePermissions().hasPermission('helpdesk:tickets:view');
+  const [ticketFor, setTicketFor] = useState<{ run: any; ci: CiLite | null } | null>(null);
+  // A failed rule → the Help Desk new-ticket form, filled in and linked to this host's CMDB item when it has one.
+  const openTicket = async (run: any) => {
+    let ci: CiLite | null = null;
+    try {
+      for (const top of [true, false]) {
+        const r = await apiClient.get(`/helpdesk/admin/cmdb/cis?top_level=${top}`);
+        const list: CiLite[] = Array.isArray(r.data) ? r.data : (r.data?.cis || r.data?.items || []);
+        ci = list.find((c) => c.ava_asset_id === asset.id) || null;
+        if (ci) break;
+      }
+    } catch { /* no CMDB access: the agent can still pick the item in the form */ }
+    setDetailRun(null);
+    setTicketFor({ run, ci });
+  };
 
   // Room-scan selection from the shared context (filled by HostApplicationsPanel
   // as the user ticks peer checkboxes).
@@ -918,7 +963,10 @@ export default function CompliancePanel({ asset }: { asset: any }) {
       )}
 
       {/* ── Per-rule "why" detail modal ── */}
-      {detailRun && <ScanDetailModal run={detailRun} benchmark={benchmark} onClose={() => setDetailRun(null)} />}
+      {detailRun && <ScanDetailModal run={detailRun} benchmark={benchmark} onClose={() => setDetailRun(null)}
+        onTicket={canTicket ? () => openTicket(detailRun) : undefined} />}
+      {ticketFor && <NewTicketDialog open prefill={cisTicketPrefill(ticketFor.run, benchmark, asset, ticketFor.ci)}
+        onClose={() => setTicketFor(null)} onCreated={() => setTicketFor(null)} />}
 
       {/* ══ HEADER CARD ══ */}
       <article className={CARD}>

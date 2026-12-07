@@ -165,6 +165,9 @@ export function plainNote(note: string, p: SoftwareProfile): string {
 
 function HowToGet({ how, p, onLogin, onAgent }: { how: Section['empty']; p: SoftwareProfile; onLogin: () => void; onAgent: () => void }) {
   const btn = 'ml-1 font-semibold text-[#005B96] hover:underline';
+  if (!p.asset_id) {   // not tracked yet (its page before it is an asset): nothing to set up from here
+    return <span data-software-why="untracked">{p.needs_login ? 'Needs its own login: track it as an asset to add one.' : `${p.runs_on.name}’s CAIVA agent reads this within the hour, without a login.`}</span>;
+  }
   if (how === 'login') {
     // its CAIVA agent is connected and reads the database with its own local login: that login is what lacks the rights
     if (p.agent && (p.agent.status === 'active' || p.agent.reported_at)) {
@@ -175,7 +178,8 @@ function HowToGet({ how, p, onLogin, onAgent }: { how: Section['empty']; p: Soft
   }
   if (how === 'agent') {
     if (p.agent) return <span>Its CAIVA agent reports this; it has not yet{p.agent.reported_at ? ' sent this part' : ' reported'}.</span>;
-    return <span>Collected by its CAIVA agent. <button type="button" className={btn} onClick={onAgent} data-software-get="agent">Install its agent</button>.</span>;
+    // no-login software has no agent of its own (owner rule 2026-12-07): the host's agent, or its credentialed scan, reads it
+    return <span data-software-why="host-reads">{p.runs_on?.name ?? 'The host'}’s CAIVA agent reads this hourly, without a login; a host without the agent gets it from its credentialed scan.</span>;
   }
   return null;
 }

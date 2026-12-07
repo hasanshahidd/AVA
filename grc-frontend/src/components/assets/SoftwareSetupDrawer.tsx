@@ -122,8 +122,9 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
 
   useEffect(() => {
     if (!S) return;
-    setRoute((r) => r ?? (S.reach.mode === 'agent' ? 'agent' : 'agentless'));
-    setPath((p) => p ?? (S.software_kind?.needs_login ? 'login' : 'none'));
+    const own = !!S.software_kind?.needs_login;   // only software with its own users (databases) asks how and which login
+    setRoute((r) => r ?? (own && S.reach.mode === 'agent' ? 'agent' : 'agentless'));
+    setPath((p) => p ?? (own ? 'login' : 'none'));
     setAgentKey((k) => k ?? S.software_kind?.library?.key ?? null);
     const saved = S.credential.saved_logins ?? [];
     setPick((x) => x || (S.agent_path?.host_agent && S.credential.host_login && !S.kind ? 'host'   // an agent host: its agent first
@@ -190,6 +191,9 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
   const CARD = (on: boolean) => `flex w-full cursor-pointer gap-3 rounded-lg border px-3.5 py-2.5 text-left ${on ? 'border-[#005B96] bg-[#EFF5FA]' : 'border-slate-200 bg-white hover:bg-slate-50'}`;
   const wide = (!!waitingChild && !done) || (route === 'agent' && tracked == null && !done);
   const kindInfo = S?.software_kind;
+  // owner rule 2026-12-07: no login needed -> no questions: the host's agent (or its software list) covers it
+  const noLogin = !!S && !kindInfo?.needs_login;
+  const hostReads = noLogin && !!S?.agent_path?.host_agent && !!kindInfo?.library?.built;
 
   const title = entry.name || entry.software_key || 'Software';
   const subtitle = [entry.version, entry.publisher].filter(Boolean).join(' · ') || undefined;
@@ -220,7 +224,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           <div className="space-y-2.5" data-setup-done>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
               Now its own asset: <Link href={`/assets/${done.asset_id}`} className="font-semibold text-[#005B96] hover:underline" data-created-asset={done.asset_id}>Asset #{done.asset_id}</Link>, running on {host}.{' '}
-              {done.how === 'track' ? ''
+              {done.how === 'track' ? (hostReads ? `${host}’s CAIVA agent reads it; its details fill in within a few minutes.` : '')
                 : done.how === 'agent' ? (agentUp ? '' : S?.agent_path.host_agent ? `The host’s CAIVA agent has been asked to read it; its own agent below reads it in depth.` : `It shows "Waiting for the agent" until the agent below reports.`)
                 : <>{done.how === 'host' ? 'It is scanned through the host’s login.' : <>Its login is in <Link href={SAVED_LOGINS_HREF} className="font-semibold text-[#005B96] hover:underline">Saved logins</Link>.</>}{' '}
                   {done.scan === 'started' ? 'Its CIS scan has started.' : done.scan === 'failed' ? 'Its CIS scan could not start; run it from the asset’s Compliance tab.' : ''}</>}
@@ -232,7 +236,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           </div>
         )}
 
-        {S && tracked == null && !done && !waitingChild && (
+        {S && !noLogin && tracked == null && !done && !waitingChild && (
           <div className="space-y-2" data-setup-route>
             <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">1</span>How should CAIVA reach it?</p>
             <div className="grid grid-cols-2 gap-2">
@@ -250,7 +254,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           </div>
         )}
 
-        {S && route === 'agentless' && tracked == null && !done && !waitingChild && (
+        {S && !noLogin && route === 'agentless' && tracked == null && !done && !waitingChild && (
           <div className="space-y-2" data-setup-step="login">
             <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">2</span>Does {entry.name} need a login to be checked?</p>
             <div className="grid grid-cols-2 gap-2">
@@ -273,7 +277,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           </div>
         )}
 
-        {S && route === 'agent' && tracked == null && !done && !waitingChild && (
+        {S && !noLogin && route === 'agent' && tracked == null && !done && !waitingChild && (
           <div className="space-y-2.5" data-setup-agent>
             <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">2</span>Which CAIVA agent reads it?</p>
             <p className="m-0 text-[12.5px] text-slate-600">
@@ -298,7 +302,11 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
                 <ShieldCheck className="h-4 w-4 shrink-0" /><span><b>{S.rule_count}</b> CIS rules can check {entry.name} ({S.benchmark_name}) once it has a login.</span>
               </div>
             )}
-            {path === 'none' && <p className="m-0 text-[12.5px] leading-snug text-slate-600" data-setup-none-why>{S.non_credential.why}</p>}
+            {path === 'none' && <p className="m-0 text-[12.5px] leading-snug text-slate-600" data-setup-none-why>
+              {!noLogin ? S.non_credential.why
+                : hostReads ? <>{entry.name} needs no login, so nothing is installed for it. {host}’s CAIVA agent already reads it: version, publisher, install path, services and settings{kindInfo?.kind === 'browser' ? ', policies and extensions' : ''}. They show on its asset page once it is tracked.</>
+                : <>{entry.name} needs no login. It is tracked from {host}’s software list; its version is checked for vulnerabilities. With the CAIVA agent on {host}, its settings are read too.</>}
+            </p>}
             {path === 'login' && <p className="m-0 text-[12.5px] leading-snug text-slate-600">{S.credential.why}</p>}
 
             {error && <div className="whitespace-pre-line rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-setup-error>{error}</div>}

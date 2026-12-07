@@ -17,6 +17,7 @@ import apiClient, { entityExtrasApi } from '@/lib/api';
 import { SCORECARD_QUERY_KEYS } from '@/components/dashboard/scorecard-query-keys';
 import InventoryScorecard from '@/components/dashboard/InventoryScorecard';
 import { RowActionsMenu } from './RowActionsMenu';
+import { UntrackedSoftwareRows } from './UntrackedSoftwareRows';
 import { FilterSelect } from './FilterSelect';
 import type { ITAsset } from '@/types';
 import { Search, Download, Plus, AlertTriangle, Eye, Pencil, Trash2, Plug, X } from 'lucide-react';
@@ -290,6 +291,8 @@ export default function InventoryRedesign(p: Props) {
         if (openApex.has(g)) for (const k of kids.get(g)!) display.push(k);
         else if (!g.startsWith('host:')) hidden += kids.get(g)!.length;
       }
+      // software on the host that is not an asset yet: listed under it at once, never counted (owner 2026-12-07)
+      if (openApex.has(`host:${a.id}`) && ((a as any).software_untracked ?? 0) > 0) display.push({ __untracked: a });
     }
     return { orderedRows: display, subCount: counts, childApexOf: childOf, hiddenSubs: hidden };
   }, [rows, openApex]);
@@ -468,13 +471,16 @@ export default function InventoryRedesign(p: Props) {
                     ) : rows.length === 0 ? (
                       <tr><td colSpan={13} style={{ ...td, textAlign: 'center', color: '#78838F', padding: 26 }}>No assets match this view.</td></tr>
                     ) : orderedRows.map((a) => {
+                      if (a.__untracked) return <UntrackedSoftwareRows key={`untracked-${a.__untracked.id}`} host={a.__untracked} cols={13} canTrack={!!p.canCreate} />;
                       const tl = TILE[typeKey(a)] || { bg: '#E4E9ED', fg: '#78838F' };
                       const ck = CRIT[critOf(a)];
                       const st = (a.status || '').toLowerCase();
                       const stMap: Record<string, { c: string; l: string }> = { active: { c: '#005B96', l: 'Active' }, inactive: { c: '#AEB6BF', l: 'Inactive' }, decommissioned: { c: '#C2542E', l: 'Decommissioned' } };
                       const gKey = subCount.has(dnsName(a)) ? dnsName(a) : `host:${a.id}`;
-                      const nSubs = subCount.get(gKey) || 0;
+                      const nTracked = subCount.get(gKey) || 0;
                       const isHost = gKey.startsWith('host:');
+                      const nUntracked = isHost ? ((a as any).software_untracked ?? 0) : 0;
+                      const nSubs = nTracked + nUntracked;
                       const isChild = childApexOf.has(a.id);
                       const apexOpen = openApex.has(gKey);
                       return (
@@ -483,8 +489,8 @@ export default function InventoryRedesign(p: Props) {
                           <td style={td}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 11, paddingLeft: isChild ? 24 : 0 }}>
                               {nSubs > 0 ? (
-                                <button type="button" title={(apexOpen ? 'Collapse' : 'Expand') + (isHost ? ' the software tracked from this host' : ' subdomains')}
-                                  aria-label={(apexOpen ? 'Collapse' : 'Expand') + (isHost ? ` the software tracked from ${a.name}` : ` the subdomains of ${a.name}`)} aria-expanded={apexOpen} data-group-toggle={gKey}
+                                <button type="button" title={(apexOpen ? 'Collapse' : 'Expand') + (isHost ? ' the software on this host' : ' subdomains')}
+                                  aria-label={(apexOpen ? 'Collapse' : 'Expand') + (isHost ? ` the software on ${a.name}` : ` the subdomains of ${a.name}`)} aria-expanded={apexOpen} data-group-toggle={gKey}
                                   onClick={(e) => { e.stopPropagation(); setOpenApex((s) => { const n = new Set(s); if (n.has(gKey)) n.delete(gKey); else n.add(gKey); return n; }); }}
                                   style={{ width: 18, height: 18, flex: 'none', border: 'none', background: 'transparent', cursor: 'pointer', color: '#78838F', fontSize: 12, lineHeight: 1, transform: apexOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s' }}>▸</button>
                               ) : <span aria-hidden style={{ width: 18, flex: 'none', color: '#C4CCD3', textAlign: 'center' }}>{isChild ? '└' : ''}</span>}{/* every row keeps the arrow slot, so icons and names line up in one column */}
@@ -494,8 +500,8 @@ export default function InventoryRedesign(p: Props) {
                                 <span style={{ display: 'flex', flexWrap: 'nowrap', gap: 4, marginTop: 3 }}>
                                   {(a as any).software_way
                                     // tracked software: how it is read itself, not the host's way
-                                    ? ((a as any).software_way === 'agent'
-                                      ? <span title="Its own CAIVA software agent reports it" style={chip('#CFF2E7', '#0B6B4F')} data-software-way="agent">Agent</span>
+                                    ? ((a as any).software_way === 'agent' || (a as any).software_way === 'host_agent'
+                                      ? <span title={(a as any).software_way === 'host_agent' ? "Read by its host's CAIVA agent (no login, nothing installed for it)" : 'Its own CAIVA software agent reports it'} style={chip('#CFF2E7', '#0B6B4F')} data-software-way={(a as any).software_way}>Agent</span>
                                       : <span title={(a as any).software_way === 'agentless' ? 'Read without an agent, with its own saved login' : "Tracked without an agent or a login: its version goes through the installed-software CVE matcher, and the host's scans"}
                                           style={chip('#EEF1F3', '#6B7787')} data-software-way={(a as any).software_way}>{(a as any).software_way === 'agentless' ? 'Agentless' : 'Agentless · no login'}</span>)
                                     : agentManaged(a)
@@ -503,7 +509,8 @@ export default function InventoryRedesign(p: Props) {
                                     : (a.scan_depth ?? 'credentialed') === 'surface'
                                       ? <span title="Found by network discovery — no credentials" style={chip('#EEF1F3', '#6B7787')}>Agentless</span>
                                       : <span title="Credentialed remote scan (deep)" style={chip('#E7F0F8', '#28578F')}>Credentialed</span>}
-                                  {nSubs > 0 ? <span style={chip('#E4EDF6', '#3A5A80')} data-group-count={gKey}>{isHost ? `${nSubs} software` : `${nSubs} sub${nSubs > 1 ? 's' : ''}`}</span> : null}
+                                  {nTracked > 0 ? <span style={chip('#E4EDF6', '#3A5A80')} data-group-count={gKey} title={isHost ? 'Software tracked as its own asset' : undefined}>{isHost ? `${nTracked} software` : `${nTracked} sub${nTracked > 1 ? 's' : ''}`}</span> : null}
+                                  {nUntracked > 0 ? <span style={chip('#EEF1F3', '#6B7787')} data-untracked-count={a.id} title="Software on this host that is not an asset yet: open the arrow to see it. Not counted until tracked.">{nUntracked} not tracked</span> : null}
                                   {a.internet_facing ? <span title="Internet-facing" style={chip('#DBE8FA', '#28578F')}>Internet</span> : null}
                                   {a.cde_environment ? <span title="In PCI scope" style={chip('#F7D8D8', '#A32B2B')}>PCI</span> : null}
                                   {(a.open_findings ?? 0) > 0 ? (

@@ -212,7 +212,7 @@ export default function AssetRecordShell({
         {/* ── MAIN ── */}
         <div style={{ minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           {search}
-          <div style={{ ...CARD, display: 'flex', flexWrap: 'wrap', gap: 2, padding: '0 8px', marginBottom: 12 }}>{/* tabs wrap to a second row: never a sideways scroll */}
+          <div style={{ ...CARD, display: 'flex', flexWrap: 'nowrap', overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'thin', gap: 2, padding: '0 8px', marginBottom: 12 }}>{/* owner 2026-12-07: one line; the rest scrolls sideways */}
             {(sections || []).map((s: any) => {
               const active = activeTab === s.id;
               const count = tabCounts?.[s.id];

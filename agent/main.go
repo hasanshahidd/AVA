@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.3.4"
+const agentVersion = "1.3.5"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -260,85 +260,6 @@ func detectDomain() (string, bool) {
 		return "", false
 	}
 	return "", false
-}
-
-type sw struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
-func software() []sw {
-	var list []sw
-	if runtime.GOOS == "windows" {
-		// Installed programs from the uninstall registry keys.
-		out := run("powershell", "-NoProfile", "-Command",
-			`Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*,`+
-				`HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* `+
-				`| Where-Object {$_.DisplayName} | Select-Object DisplayName,DisplayVersion `+
-				`| ForEach-Object {"$($_.DisplayName)|$($_.DisplayVersion)"}`)
-		for _, line := range strings.Split(out, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			p := strings.SplitN(line, "|", 2)
-			s := sw{Name: p[0]}
-			if len(p) == 2 {
-				s.Version = p[1]
-			}
-			list = append(list, s)
-		}
-		return list
-	}
-	if runtime.GOOS == "darwin" {
-		// Best-effort: Homebrew formulae+casks. No brew → empty list (inventory
-		// still reports OS/hardware/network); macOS app enumeration is heavier
-		// and left for later.
-		if out := run("brew", "list", "--versions"); out != "" {
-			for _, line := range strings.Split(out, "\n") {
-				line = strings.TrimSpace(line)
-				if line == "" {
-					continue
-				}
-				p := strings.SplitN(line, " ", 2)
-				s := sw{Name: p[0]}
-				if len(p) == 2 {
-					s.Version = strings.TrimSpace(p[1])
-				}
-				list = append(list, s)
-			}
-		}
-		return list
-	}
-	// Linux: dpkg then rpm.
-	if out := run("dpkg-query", "-W", "-f=${Package}\t${Version}\n"); out != "" {
-		for _, line := range strings.Split(out, "\n") {
-			p := strings.SplitN(line, "\t", 2)
-			if p[0] == "" {
-				continue
-			}
-			s := sw{Name: p[0]}
-			if len(p) == 2 {
-				s.Version = p[1]
-			}
-			list = append(list, s)
-		}
-		return list
-	}
-	if out := run("rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}\n"); out != "" {
-		for _, line := range strings.Split(out, "\n") {
-			p := strings.SplitN(line, "\t", 2)
-			if p[0] == "" {
-				continue
-			}
-			s := sw{Name: p[0]}
-			if len(p) == 2 {
-				s.Version = p[1]
-			}
-			list = append(list, s)
-		}
-	}
-	return list
 }
 
 // netInfo returns the host's primary IPv4 plus all MACs seen. Primary = the source
@@ -698,6 +619,7 @@ func report(apiToken string) error {
 	if code != 200 {
 		return fmt.Errorf("report failed (%d): %s", code, string(rb))
 	}
+	appsRun(apiToken) // then read every no-login product on the list just sent
 	return nil
 }
 
@@ -1279,12 +1201,48 @@ func swLocalConfig(key string) collectors.Config {
 	return c
 }
 
+// appsBudget caps one hourly self-read of all the host's software, so a slow product never stalls the agent.
+const appsBudget = 5 * time.Minute
+
+// appsRun: after each inventory the agent itself reads every no-login product on this host (browsers, office,
+// chat, AI apps, VPN, remote access, security tools, web servers...) with the server's recipe for it. The server
+// lists what is installed and readable; products with their own login (databases) are skipped and only logged.
+// One product failing never stops the next.
+func appsRun(apiToken string) {
+	rb, code, err := get(base()+"/api/agents/app-specs", apiToken)
+	if err != nil || code != 200 {
+		return // an older server: the job poll still carries the reads
+	}
+	var r struct {
+		Software   []swReq  `json:"software"`
+		NeedsLogin []string `json:"needs_login"`
+	}
+	if json.Unmarshal(rb, &r) != nil {
+		return
+	}
+	for _, n := range r.NeedsLogin {
+		fmt.Printf("software %s: skipped, it needs its own login (track it as an asset to add one)\n", n)
+	}
+	deadline := time.Now().Add(appsBudget)
+	softwareRunUntil(apiToken, r.Software, deadline)
+}
+
 func softwareRun(apiToken string, reqs []swReq) {
-	for _, r := range reqs {
+	softwareRunUntil(apiToken, reqs, time.Time{})
+}
+
+func softwareRunUntil(apiToken string, reqs []swReq, deadline time.Time) {
+	for i, r := range reqs {
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			fmt.Printf("software: read time spent, %d of %d left for the next round\n", len(reqs)-i, len(reqs))
+			return
+		}
 		var col *collectors.Collector
 		switch {
 		case r.LibraryKey == "":
 			continue // no collector for it: the asset keeps waiting for a software agent
+		case r.Level == "app" && runtime.GOOS == "darwin":
+			continue // shortcut: the app recipe has Windows and Linux forms only; add a macOS form (bundle Info.plist, launchd, profiles) next
 		case r.Level == "app" && r.Spec != nil:
 			collectors.CurrentApp = r.Spec
 			col = collectors.Get("app")
