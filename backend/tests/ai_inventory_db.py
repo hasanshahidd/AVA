@@ -1,13 +1,16 @@
 """Shared sqlite session + pentest-writer stubs for the AI inventory tests (not a test module)."""
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from grc.models import AuditLog, ITAsset, Tenant, Vulnerability, VulnerabilityAssetLink
 from grc.modules.ai_inventory.models import AiApproval
 
 
-def make_db():
-    eng = create_engine("sqlite://")
+def make_db(threaded: bool = False):
+    # threaded: one shared connection usable from TestClient's worker thread (an in-memory DB is per connection)
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool) if threaded \
+        else create_engine("sqlite://")
 
     # pysqlite's own BEGIN handling breaks SAVEPOINT; let SQLAlchemy emit BEGIN (documented SQLAlchemy recipe)
     @event.listens_for(eng, "connect")
