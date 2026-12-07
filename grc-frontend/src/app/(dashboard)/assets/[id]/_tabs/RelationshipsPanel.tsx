@@ -111,6 +111,11 @@ const REL_LABEL: Record<string, [string, string]> = {
   member_of:     ['is a member of', 'has member'],
   subdomain_of:  ['is a subdomain of', 'has subdomain'],
 };
+// SVG text never wraps: cut a name to the room its box has (≈0.6 × font size per character), full name on hover
+const fit = (text: string, room: number, font: number) => {
+  const max = Math.max(4, Math.floor(room / (font * 0.6)));
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+};
 const relPhrase = (type: string, dir: 'outgoing' | 'incoming') => {
   const pair = REL_LABEL[type] ?? [type.replace(/_/g, ' '), `is ${type.replace(/_/g, ' ')} by`];
   return dir === 'outgoing' ? pair[0] : pair[1];
@@ -320,7 +325,8 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
                   const arrowEnd: [number, number] = outgoing ? [b[0] - dx * pull, b[1] - dy * pull] : [a[0] + dx * pull, a[1] + dy * pull];
                   const arrowStart: [number, number] = outgoing ? a : b;
                   const rt = REL_TONE[r.relationship_type] ?? 'blue';
-                  const label = relPhrase(r.relationship_type, r.direction);
+                  // the arrow always runs source → target, so it reads in the active voice: "Edge —runs on→ PC"
+                  const label = relPhrase(r.relationship_type, 'outgoing');
                   const midX = (arrowStart[0] + arrowEnd[0]) / 2, midY = (arrowStart[1] + arrowEnd[1]) / 2;
                   const pillW = Math.max(46, 16 + label.length * 6.2);
                   return (
@@ -340,7 +346,7 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
                       <rect className="node-box center" x={CENTER.x} y={CENTER.y} width={CENTER.w} height={CENTER.h} rx={14} />
                       <rect className="icon-tile center" x={c.tileX} y={c.tileY} width={30} height={30} rx={9} />
                       <text x={c.letterX} y={c.letterY} textAnchor="middle" style={{ fontSize: 12, fontWeight: 700, fill: 'var(--ac-strong)' }}>{initial}</text>
-                      <text className="node-title center" x={c.textX} y={c.titleY}>{asset.name}</text>
+                      <text className="node-title center" x={c.textX} y={c.titleY}><title>{asset.name}</title>{fit(asset.name || '', CENTER.x + CENTER.w - c.textX - 8, 11)}</text>
                       <text className="node-sub center" x={c.textX} y={c.subY}>THIS ASSET</text>
                     </g>
                   );
@@ -349,14 +355,15 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
                 {graphItems.map((r: any, i: number) => {
                   const [bx, by] = SLOTS[i];
                   const n = nodeLayout(bx, by, NODE_W, NODE_H, 28);
-                  const name = r.other_asset_name || `Asset #${r.other_asset_id}`;
+                  // "Microsoft Edge @ PC" next to PC itself: the host part is the centre node already
+                  const name = String(r.other_asset_name || `Asset #${r.other_asset_id}`).replace(` @ ${asset.name}`, '');
                   const sub = r.other_asset_criticality ? `${cap(r.other_asset_criticality)} criticality` : (r.direction === 'incoming' ? 'Inbound' : 'Outbound');
                   return (
                     <g key={r.id}>
                       <rect className="node-box" x={bx} y={by} width={NODE_W} height={NODE_H} rx={12} />
                       <rect className="icon-tile" x={n.tileX} y={n.tileY} width={28} height={28} rx={8} />
                       <text x={n.letterX} y={n.letterY} textAnchor="middle" style={{ fontSize: 11.5, fontWeight: 700, fill: 'var(--sec)' }}>{name.charAt(0).toUpperCase()}</text>
-                      <text className="node-title" x={n.textX} y={n.titleY}>{name}</text>
+                      <text className="node-title" x={n.textX} y={n.titleY}><title>{r.other_asset_name || name}</title>{fit(name, bx + NODE_W - n.textX - 8, 12)}</text>
                       <text className="node-sub" x={n.textX} y={n.subY}>{sub}</text>
                     </g>
                   );

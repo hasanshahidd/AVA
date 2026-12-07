@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
+from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -250,7 +251,9 @@ KIND_OF_CATEGORY = {
     "communication": "app", "ai": "app", "remote": "app", "vpn": "app", "office": "app", "security": "app",
     "transfer": "app", "monitoring": "app", "developer": "developer", "utilities": "generic",
 }
-NEEDS_LOGIN_KINDS = ("database", "web")
+# owner 2026-12-07: only software with its own users (databases) needs a login; web servers, browsers and apps are
+# read by the host's own CAIVA agent (root / LocalSystem reads their files), so they need no login and no agent of their own
+NEEDS_LOGIN_KINDS = ("database",)
 KIND_LABEL = {"database": "Database", "web": "Web / app server", "browser": "Browser",
               "app": "Desktop app", "developer": "Developer tool / runtime", "generic": "Application"}
 CATEGORY_LABEL = {"mail": "Mail server", "directory": "Directory service", "collaboration": "Collaboration server",
@@ -282,3 +285,99 @@ def software_kind(name: Optional[str], key: Optional[str] = None) -> Dict[str, A
                 else "web" if p and p[3] else "generic")
     label = CATEGORY_LABEL.get((lib or {}).get("category") or "", KIND_LABEL[kind])
     return {"kind": kind, "label": label, "needs_login": kind in NEEDS_LOGIN_KINDS, "library": lib}
+
+
+# ─────────────────────────── read by the host's agent ───────────────────────────
+# Owner rule 2026-12-07: everything that needs no login is read by the host's own CAIVA agent, hourly, for every such
+# product installed on the host. Untracked products land hidden in the host's "software_facts"; tracking one makes
+# it an asset at once (its facts are copied in) and the host keeps it current. Agents >= 1.3.3 run these reads
+# (main.go softwareRun) with the same collectors a software agent uses, so no new agent build is needed.
+HOST_READ_EVERY = timedelta(hours=1)
+WAITING_RETRY = timedelta(minutes=10)
+ISSUED = "host_read_issued_at"     # per-asset stamps of the last read asked (volatile: never journalled)
+FACTS = "software_facts"           # host: {library_key: last read}, hidden until that software is tracked
+
+
+@lru_cache(maxsize=8192)
+def host_reads(name: Optional[str], key: Optional[str] = None) -> Optional[str]:
+    """The library key when the host's own agent reads this software without a login (a built product that is
+    neither the OS nor a database); None otherwise."""
+    k = software_kind(name, key)
+    lib = k["library"]
+    if not lib or not lib["built"] or lib["category"] == "os" or k["needs_login"]:
+        return None
+    return lib["key"]
+
+
+def _due(stamp: Any, every: timedelta, now: datetime) -> bool:
+    try:
+        return not stamp or now - datetime.fromisoformat(str(stamp)) >= every
+    except ValueError:
+        return True
+
+
+def host_agent_requests(agent, host, children, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """The software the host's agent reads this round: tracked software waiting for it (retried every 10 min until
+    it answers), tracked no-login software (re-read hourly), and installed no-login software nobody tracked yet
+    (read hourly into the host, asset_id 0). Every ask is stamped, so a read that never answers is not re-run on
+    each 15 s poll. Mutates the stamps on the assets; the caller commits."""
+    now = now or datetime.utcnow()
+    entries = [e for e in (host.detected_software_json or []) if isinstance(e, dict)]
+    by_child = {e.get("promoted_asset_id"): e for e in entries if e.get("promoted_asset_id")}
+    out: List[Dict[str, Any]] = []
+    tracked = set()
+    for a in children:
+        pp = dict(a.platform_properties) if isinstance(a.platform_properties, dict) else {}
+        req = pp.get("agent_software_scan") if isinstance(pp.get("agent_software_scan"), dict) else None
+        e = by_child.get(a.id) or {}
+        key = host_reads(e.get("name") or (a.name or "").split(" @ ")[0], e.get("software_key") or (req or {}).get("software_key"))
+        if key:
+            tracked.add(key)
+        if req and req.get("status") == "waiting" and req.get("agent_id") == agent.id:
+            due = _due(pp.get(ISSUED), WAITING_RETRY, now)
+        elif key:
+            due = (_due((pp.get("software_agent") or {}).get("reported_at"), HOST_READ_EVERY, now)
+                   and _due(pp.get(ISSUED), HOST_READ_EVERY, now))
+            if due and not (req and req.get("agent_id") == agent.id):
+                # tracked without the host's agent (or by a retired software agent): the host's agent takes it over
+                req = {"status": "waiting", "requested_at": now.isoformat(), "agent_id": agent.id,
+                       "software_key": e.get("software_key") or key, "name": e.get("name"), "version": e.get("version")}
+                pp["agent_software_scan"] = req
+        else:
+            continue
+        if not due:
+            continue
+        pp[ISSUED] = now.isoformat()
+        a.platform_properties = pp
+        out.append({"asset_id": a.id, "software_key": req.get("software_key"), "name": req.get("name"),
+                    "version": req.get("version")})
+    hp = dict(host.platform_properties) if isinstance(host.platform_properties, dict) else {}
+    issued = dict(hp.get(ISSUED) or {}) if isinstance(hp.get(ISSUED), dict) else {}
+    asked = False
+    for e in entries:
+        key = None if e.get("promoted_asset_id") else host_reads(e.get("name"), e.get("software_key"))
+        if not key or key in tracked or not _due(issued.get(key), HOST_READ_EVERY, now):
+            continue
+        tracked.add(key)                   # one read per product, however many rows name it
+        issued[key] = now.isoformat()
+        asked = True
+        out.append({"asset_id": 0, "software_key": key, "name": e.get("name"), "version": e.get("version")})
+    if asked:
+        hp[ISSUED] = issued
+        host.platform_properties = hp
+    return out
+
+
+def store_host_facts(host, key: str, result: Dict[str, Any], now: Optional[datetime] = None) -> None:
+    """Keep the host agent's read of an untracked product on the host, hidden until it is tracked."""
+    hp = dict(host.platform_properties) if isinstance(host.platform_properties, dict) else {}
+    facts = dict(hp.get(FACTS) or {}) if isinstance(hp.get(FACTS), dict) else {}
+    facts[key] = {**{k: result.get(k) for k in ("product", "version", "edition", "ports", "config_paths", "properties")},
+                  "software_key": key, "read_at": (now or datetime.utcnow()).isoformat()}
+    hp[FACTS] = facts
+    host.platform_properties = hp
+
+
+def host_facts(host, key: Optional[str]) -> Optional[Dict[str, Any]]:
+    facts = (host.platform_properties or {}).get(FACTS) if isinstance(host.platform_properties, dict) else None
+    return facts.get(key) if isinstance(facts, dict) and key else None

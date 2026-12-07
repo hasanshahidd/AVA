@@ -105,7 +105,8 @@ def category_for(section: Optional[str], field: str, default: Optional[str]) -> 
     return default
 
 
-_VOLATILE_SECTIONS = {"processes", "running_processes", "connections", "netstat", "sessions"}
+_VOLATILE_SECTIONS = {"processes", "running_processes", "connections", "netstat", "sessions",
+                      "software_facts"}   # the host agent's reads of untracked software: hidden until tracked
 _VOLATILE_KEYS = {"timestamp", "boot_time", "last_boot_time", "last_boot_up_time", "uptime", "uptime_hours",
                   "uptime_seconds", "current_clock_mhz", "current_clock_speed", "duration_ms",
                   "speed_bps", "speed_mbps", "link_speed", "rssi", "signal", "signal_strength", "signal_quality"}

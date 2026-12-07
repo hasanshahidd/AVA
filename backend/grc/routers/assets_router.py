@@ -4658,7 +4658,9 @@ def setup_software(
     from ..services.software_track import inherit_from_host, link_findings_in_software, queue_agent_scan, record_tracking
     inherit_from_host(child, asset)
     db.flush()
-    way = {"scan": "its own login", "host_connection": "the host's login", "track": "inventory only",
+    from ..services.software_track import host_reads, host_facts
+    _hr_key = host_reads(entry.get("name"), body.software_key) if mode == "track" and host_agent is not None else None
+    way = {"scan": "its own login", "host_connection": "the host's login", "track": "the host's CAIVA agent (no login)" if _hr_key else "inventory only",
            "agent": "the host's CAIVA agent" if host_agent is not None else "a CAIVA software agent (waiting to be installed)",
            "awaiting_login": "a login added in the connection wizard"}[mode]
     record_tracking(db, child, asset, way, current_user)
@@ -4669,6 +4671,15 @@ def setup_software(
         bind_login(db.query(IntegrationConnection).get(connection_id), child)
     if mode == "agent":
         queue_agent_scan(db, child, host_agent, entry)
+    if _hr_key:
+        # no-login software on an agent host: its host's agent reads it (owner rule 2026-12-07). What the agent
+        # already read while it was untracked lands now; the agent keeps it current from here.
+        queue_agent_scan(db, child, host_agent, entry)
+        _facts = host_facts(asset, _hr_key)
+        if _facts and _facts.get("product") is not None and isinstance(_facts.get("properties"), dict):
+            from .software_agents_router import land_host_agent_result
+            land_host_agent_result(db, host_agent, child, _facts)
+        child.last_seen_source = "agent"
     if mode == "awaiting_login":
         pp = dict(child.platform_properties or {})
         pp["software_setup"] = {"state": "awaiting_login", "at": datetime.utcnow().isoformat()}
