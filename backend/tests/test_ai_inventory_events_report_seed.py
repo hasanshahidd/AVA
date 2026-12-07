@@ -14,8 +14,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import grc.modules.workflows  # noqa: F401  (registers triggers/actions/templates)
-from grc.models import (HDApprovalChain, HDCustomField, HDRequestItem, HDServiceCategory, HDTicket, ITAsset,
-                        ReportDefinition)
+from grc.models import (HDApprovalChain, HDCustomField, HDIncidentCategory, HDRequestItem, HDServiceCategory, HDTicket,
+                        ITAsset, ReportDefinition)
 from grc.modules.workflows import actions as A
 from grc.modules.workflows import engine as E
 from grc.modules.workflows.models import WfWorkflow
@@ -30,7 +30,7 @@ def db():
     eng = create_engine("sqlite://")
     ITAsset.__table__.metadata.create_all(eng, tables=[m.__table__ for m in (
         ITAsset, HDServiceCategory, HDRequestItem, HDCustomField, HDApprovalChain, HDTicket, WfWorkflow,
-        ReportDefinition)])
+        ReportDefinition, HDIncidentCategory)])
     s = sessionmaker(bind=eng, autoflush=False)()
     yield s
     s.close()
@@ -250,7 +250,7 @@ def test_seed_is_idempotent_and_keeps_admin_edits(db):
     db.commit()
     again = seed_ai_request(db, T)
     assert not any(again[k] for k in ("item_created", "chain_created", "workflow_created", "report_created"))
-    assert db.query(WfWorkflow).count() == 1 and db.query(ReportDefinition).count() == 1
+    assert db.query(WfWorkflow).count() == 2 and db.query(ReportDefinition).count() == 1  # tool + use-case
     assert db.query(HDServiceCategory).filter_by(tenant_id=T, name=CATEGORY).count() == 1
     assert db.query(HDRequestItem).filter_by(tenant_id=T, code=ITEM_CODE).count() == 1
     assert db.query(HDCustomField).filter_by(request_item_id=ri.id).count() == 4

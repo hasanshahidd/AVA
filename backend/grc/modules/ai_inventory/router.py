@@ -13,7 +13,8 @@ from ...routers.auth_router import get_user_primary_tenant, require_auth, requir
 from .approval import approval_for
 from .catalogue import entry, get_catalogue
 from .findings import TOOL_CATEGORIES, approval_status
-from .service import _weighted, ai_discovery_enabled, category_label, hosts_with_ai, row_id, software_keys, tracked_children
+from .service import (_weighted, ai_discovery_enabled, category_label, contracts_for_provider, hosts_with_ai, row_id,
+                      software_keys, tracked_children)
 
 _view = require_tenant_permission("assets:asset_inventory:view")
 _edit = require_tenant_permission("assets:asset_inventory:edit")
@@ -43,7 +44,7 @@ def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Opti
         "last_seen": max((s.get("last_seen") for s in srcs.values() if s.get("last_seen")), default=None),
         "factor_scores": fs, "risk": round(_weighted(fs), 1), "scored_at": it.get("scored_at"),
         "provider": e.get("provider"), "deployment": e.get("deployment"), "data_flow": e.get("data_flow"),
-        **{k: it[k] for k in ("bytes", "confidence", "repo_path", "gpus") if k in it},
+        **{k: it[k] for k in ("bytes", "confidence", "repo_path", "gpus", "assessment", "use_cases") if k in it},
     }
 
 
@@ -123,8 +124,10 @@ def get_item(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depend
     row = next((r for r in _rows(db, hosts) if r["id"] == item_id), None)
     if row is None:
         raise HTTPException(404, "AI item not found")
+    e = entry(row["key"]) or {}
     return {**row, "approval_detail": approval_for(db, tid, row["key"], row["host_asset_id"]),
-            "catalogue": entry(row["key"])}
+            "catalogue": entry(row["key"]), "data_handling": e.get("data_handling"),
+            "contracts": contracts_for_provider(db, tid, row["key"])}   # provider is already on the row
 
 
 @router.get("/by-host/{asset_id}")

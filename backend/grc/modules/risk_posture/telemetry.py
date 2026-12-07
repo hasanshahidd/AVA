@@ -72,6 +72,8 @@ CATALOG: Dict[str, Dict[str, Any]] = {
                              "points": "community / hub model = full, other local models = half"},
         "secrets_exposure": {"label": "Data leaving through AI", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.secrets_exposure",
                              "points": "unauthenticated AI API on the network = full, cloud AI app = half"},
+        "assessment":       {"label": "AI system criticality (approved assessment)", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.assessment",
+                             "points": "mission-critical = full · high 75% · moderate 50% · low 25% · not assessed = not measured"},
     }},
     # Off by default: the outside-in model already scores TLS and transport for external assets, so
     # switching this on counts them a second time. The tenant may still choose to.

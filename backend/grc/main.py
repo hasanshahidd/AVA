@@ -290,6 +290,8 @@ app.include_router(advisory_automation_router)  # before advisories_router: its 
 app.include_router(advisories_router)  # Advisory module (modules/advisories)
 from .modules.ai_inventory.router import router as ai_inventory_router  # noqa: E402 - AI Discovery & AI Inventory
 app.include_router(ai_inventory_router)
+from .modules.ai_inventory.criticality import router as ai_criticality_router  # noqa: E402 - "ai" kind of Criticality Assessments
+app.include_router(ai_criticality_router)
 app.include_router(helpdesk_router)
 app.include_router(chatbot_router)
 # Business Continuity Management — unique /bcm prefix, order-independent.

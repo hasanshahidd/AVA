@@ -31,7 +31,10 @@ MAX_ITEMS = 200                  # per host
 MAX_USERS = 50                   # user names kept per item
 MISSES_TO_DROP = 3               # full collections in a row a source may miss an item before it stops counting
 _MAX_LISTEN, _MAX_MODELS, _MAX_MCP, _MAX_GPU = 32, 100, 50, 8
-FACTOR_WEIGHTS = {"exposure": 30, "approval": 25, "mcp_capability": 15, "model_source": 15, "secrets_exposure": 15}
+FACTOR_WEIGHTS = {"exposure": 30, "approval": 25, "mcp_capability": 15, "model_source": 15, "secrets_exposure": 15,
+                  "assessment": 15}
+# The CISO-approved AI criticality assessment's band (criticality.py) -> the item's "assessment" factor
+ASSESSMENT_SCORE = {"mission_critical": 1.0, "high": 0.75, "moderate": 0.5, "low": 0.25}
 APPROVAL_SCORE = {"approved": 0.0, "approved_with_conditions": 0.3, "unreviewed": 0.6, "rejected": 1.0}
 # Local runtimes that serve their API with no authentication by default: exposed = anyone can use / pull / delete.
 _NO_AUTH = {"ollama", "lmstudio", "localai", "llama-cpp", "vllm", "text-generation-webui", "comfyui", "gpt4all", "jan"}
@@ -424,6 +427,9 @@ def factor_scores(item: Dict[str, Any]) -> Dict[str, float]:
         out["secrets_exposure"] = 1.0    # an unauthenticated API on the network: models and prompts readable by anyone
     elif e.get("deployment") == "cloud":
         out["secrets_exposure"] = 0.5    # prompts and pasted data leave the estate
+    level = item["assessment"].get("level") if isinstance(item.get("assessment"), dict) else None
+    if level in ASSESSMENT_SCORE:
+        out["assessment"] = ASSESSMENT_SCORE[level]
     return out
 
 
@@ -610,3 +616,85 @@ def refresh_hosts(db: Session, tenant_id: int, key: str, *, host_id: Optional[in
 
 def category_label(cat: Optional[str]) -> str:
     return CATEGORIES.get(cat or "", cat or "")
+
+
+# ─── governance on live modules (F16) ────────────────────────────────────────
+
+def _change_item(host, key: str, change) -> bool:
+    """Apply change(item) to a copy of the host's AI item `key` and store the list again (new dicts, so the change
+    journal sees it). False when the host has no such item. Never commits; the caller rescores."""
+    items = _items_of(host)
+    hit = next((i for i in items if i["key"] == key), None)
+    if hit is None:
+        return False
+    change(hit)
+    host.platform_properties = {**host.platform_properties, "ai_items": items}
+    return True
+
+
+def set_assessment(db: Session, host, key: str, assessment: Optional[Dict[str, Any]]) -> bool:
+    """Write (with None: clear) the CISO-approved criticality assessment {level, total, assessed_at, ...} on a
+    host's AI item and rescore the host (the "assessment" factor). Never commits. False when the item is gone."""
+    def change(it):
+        if assessment is None:
+            it.pop("assessment", None)
+        else:
+            it["assessment"] = dict(assessment)
+    if not _change_item(host, key, change):
+        return False
+    rescore(db, host)
+    return True
+
+
+MAX_USE_CASES = 50   # per item
+
+
+def link_usecase(db: Session, tenant_id: int, keys: Iterable[Any], use_case: Dict[str, Any]) -> Dict[str, Any]:
+    """Record an approved AI use case {ticket, owner, purpose, approved_at} on the AI item of every host that carries
+    one of `keys`. Keys the catalogue does not know, or no host carries, are ignored. Linking the same ticket again
+    replaces its entry. Never commits. Returns {keys: [the keys linked], hosts: hosts changed}."""
+    from grc.services.asset_change_log import mark_source
+    wanted = {entry(k)["key"] for k in keys if isinstance(k, str) and entry(k)}
+    uc = {"ticket": use_case.get("ticket"), "owner": _s(use_case.get("owner"), 255),
+          "purpose": _s(use_case.get("purpose"), 1000), "approved_at": _s(use_case.get("approved_at"), 40)}
+
+    def change(it):
+        rest = [u for u in it.get("use_cases") or [] if isinstance(u, dict) and u.get("ticket") != uc["ticket"]]
+        it["use_cases"] = (rest + [dict(uc)])[-MAX_USE_CASES:]
+
+    linked, hosts = set(), 0
+    for host in hosts_with_ai(db, tenant_id) if wanted else []:
+        hit = {k for k in wanted if _change_item(host, k, change)}
+        if hit:
+            linked |= hit
+            hosts += 1
+            mark_source(host, "system")
+            _write_children(tracked_children(db, host, hit), _items_of(host), host.id)
+    db.flush()
+    return {"keys": sorted(linked), "hosts": hosts}
+
+
+_LEGAL = re.compile(r"\b(incorporated|inc|llc|l l c|ltd|limited|pbc|corp|corporation|co|company|gmbh|sas|sa|plc|bv|ag|opco)\b")
+
+
+def supplier_norm(name: Any) -> str:
+    """A company name for matching: lower case, punctuation and legal-form words (Inc, LLC, PBC...) dropped."""
+    t = re.sub(r"[^a-z0-9]+", " ", str(name or "").lower())
+    return " ".join(_LEGAL.sub(" ", t).split())
+
+
+def contracts_for_provider(db: Session, tenant_id: int, key: str) -> List[Dict[str, Any]]:
+    """This tenant's Help Desk contracts whose supplier is the AI item's provider: supplier_name equal (ignoring case,
+    punctuation and legal form) to the catalogue provider or one of its supplier_aliases. A provider of "various"
+    (a family of products from many vendors) matches nothing."""
+    e = entry(key) or {}
+    names = {supplier_norm(n) for n in [e.get("provider")] + list(e.get("supplier_aliases") or [])
+             if n and n != "various"} - {""}
+    if not names:
+        return []
+    from grc.modules.contracts.models import Contract
+    from grc.modules.contracts.service import effective_status
+    rows = (db.query(Contract).filter(Contract.tenant_id == tenant_id, Contract.supplier_name.isnot(None))
+            .order_by(Contract.id).all())
+    return [{"id": c.id, "reference": c.reference, "title": c.title, "status": effective_status(c),
+             "matched_name": c.supplier_name} for c in rows if supplier_norm(c.supplier_name) in names]

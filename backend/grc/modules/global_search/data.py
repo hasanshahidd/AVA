@@ -442,10 +442,37 @@ def _tickets(ctx: Ctx) -> List[Row]:
     } for t in q.all()]
 
 
+def _ai_items(ctx: Ctx) -> List[Row]:
+    """AI tools found on hosts (platform_properties.ai_items), one row per (host, catalogue key) exactly as the AI view
+    lists them (present ones); a hit opens that row in the AI view."""
+    from grc.modules.ai_inventory.catalogue import entry
+    from grc.modules.ai_inventory.findings import approval_status
+    from grc.modules.ai_inventory.service import category_label, hosts_with_ai, row_id
+
+    out = []
+    for tid in ctx.tids:
+        for h in hosts_with_ai(ctx.db, tid):
+            host = _s(h.host_name) or _s(h.name) or _s(h.ip_address)
+            for it in h.platform_properties.get("ai_items") or []:
+                if not it.get("key") or it.get("status") == "removed":
+                    continue
+                rid, e = row_id(h.id, it), entry(it["key"]) or {}
+                cat, appr = category_label(it.get("category")), approval_status(it)
+                out.append({
+                    "id": rid, "title": _s(it.get("name")) or _s(e.get("name")) or it["key"], "subtitle": " · ".join(_vals(host, cat)),
+                    "href": f"/assets?tab=ai&ai.pick={quote(rid)}", "name": _vals(it.get("name"), e.get("name"), it["key"]),
+                    "category": cat, "approval": appr, "reachable": bool(it.get("exposed")), "running": bool(it.get("running")),
+                    "provider": _s(e.get("provider")), "user": _vals(it.get("users") or []),
+                    "model": _vals([m.get("name") for m in it.get("models") or [] if isinstance(m, dict)]), "asset_ids": {h.id},
+                    "cells": {"category": cat, "host": host, "approval": appr.replace("_", " "), "reachable": "Yes" if it.get("exposed") else "No"},
+                })
+    return out
+
+
 LOADERS: Dict[str, Callable[[Ctx], List[Row]]] = {
     "assets": _assets, "findings": _findings, "cves": _cves, "advisories": _advisories, "hosts": _hosts,
     "packages": _packages, "services": _services, "agents": _agents, "pentest_runs": _pentest_runs,
-    "pentest_findings": _pentest_findings, "tickets": _tickets,
+    "pentest_findings": _pentest_findings, "tickets": _tickets, "ai_items": _ai_items,
 }
 
 
@@ -636,6 +663,7 @@ EDGES: Dict[Tuple[str, str], Callable[[Ctx], Edge]] = {
     ("findings", "tickets"): _findings_tickets,
     ("cves", "tickets"): _cves_tickets,
     ("pentest_runs", "pentest_findings"): lambda c: _from_rows(c, "pentest_findings", "run_id"),
+    ("assets", "ai_items"): lambda c: _from_rows(c, "ai_items", "asset_ids"),
 }
 
 
@@ -657,6 +685,7 @@ TEXT_FIELDS: Dict[str, Tuple[str, ...]] = {
     "findings": ("cve", "vuln", "host", "component"), "advisories": ("cve", "ref", "product"),
     "hosts": ("name", "ip", "mac", "vendor"), "packages": ("publisher",), "services": ("service",),
     "agents": ("name", "ip"), "pentest_runs": ("by",), "pentest_findings": ("cve",), "tickets": ("ref",), "cves": (),
+    "ai_items": ("name", "provider", "user", "model"),
 }
 
 
