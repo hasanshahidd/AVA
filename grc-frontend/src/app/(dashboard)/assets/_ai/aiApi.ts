@@ -40,12 +40,17 @@ export type AiServiceSection = {
   count?: number; note?: string; truncated?: boolean;
   failed?: { region?: string; account?: string; status: string; note?: string }[];
 };
+/** A model's latest LLM evaluation gate (F17, ai_evaluations; backend ai_inventory/router.py _models). */
+export type AiModelEvaluation = {
+  experiment_id: number; name: string; gate: 'pass' | 'fail'; failed_names?: string[]; pass_rate?: number | null;
+  evaluated_at?: string | null;
+};
 export type AiItem = {
   /** a gateway route (source "gateway") has no host: host fields may be 0 / empty */
   id: string; host_asset_id: number; host_name: string; host_ip?: string | null; tracked_asset_id: number | null;
   key: string; name: string; category: string; category_label?: string | null; version: string | null; users: string[];
   running: boolean | null; listen: { port: number; bind: string }[]; exposed: boolean;
-  models: { name: string; size_bytes: number | null; root_label?: string | null }[];
+  models: { name: string; size_bytes: number | null; root_label?: string | null; latest_evaluation?: AiModelEvaluation | null }[];
   /** MCP servers configured for this tool: name and the command it starts (env and args values are never kept) */
   mcp_servers?: { name: string | null; command: string | null }[];
   approval: { status: AiApprovalStatus; conditions?: string | null };
@@ -85,15 +90,16 @@ export const AI_STATUSES: AiApprovalStatus[] = ['approved', 'approved_with_condi
 export const APPROVAL_LABEL: Record<AiApprovalStatus, string> = {
   approved: 'Approved', approved_with_conditions: 'Approved with conditions', rejected: 'Rejected', unreviewed: 'Not reviewed',
 };
-export type AiFactor = 'exposure' | 'approval' | 'mcp_capability' | 'model_source' | 'secrets_exposure' | 'assessment';
+export type AiFactor = 'exposure' | 'approval' | 'mcp_capability' | 'model_source' | 'secrets_exposure' | 'assessment' | 'evaluation';
 /** Mirrors backend ai_inventory/service.py FACTOR_WEIGHTS (sum 100). */
 export const FACTORS: { key: AiFactor; label: string; weight: number; help: string }[] = [
-  { key: 'exposure', label: 'Network exposure', weight: 25, help: 'Its API listens on a network interface other machines can reach (or a cloud resource allows public access).' },
-  { key: 'approval', label: 'Approval', weight: 20, help: 'Rejected scores highest, then not reviewed, then approved with conditions; approved scores 0.' },
-  { key: 'mcp_capability', label: 'MCP agent tools', weight: 15, help: 'MCP servers let the AI run tools. A shell or file-system server scores highest.' },
-  { key: 'model_source', label: 'Model source', weight: 10, help: 'Models pulled from a public hub or community source score higher than curated library models.' },
-  { key: 'secrets_exposure', label: 'Data exposure', weight: 15, help: 'An unauthenticated API on the network (models and prompts readable by anyone), or prompts that leave the estate to a cloud service.' },
-  { key: 'assessment', label: 'Criticality assessment', weight: 15, help: 'The CISO-approved AI criticality assessment band.' },
+  { key: 'exposure', label: 'Network exposure', weight: 23, help: 'Its API listens on a network interface other machines can reach (or a cloud resource allows public access).' },
+  { key: 'approval', label: 'Approval', weight: 18, help: 'Rejected scores highest, then not reviewed, then approved with conditions; approved scores 0.' },
+  { key: 'mcp_capability', label: 'MCP agent tools', weight: 13, help: 'MCP servers let the AI run tools. A shell or file-system server scores highest.' },
+  { key: 'model_source', label: 'Model source', weight: 9, help: 'Models pulled from a public hub or community source score higher than curated library models.' },
+  { key: 'secrets_exposure', label: 'Data exposure', weight: 13, help: 'An unauthenticated API on the network (models and prompts readable by anyone), or prompts that leave the estate to a cloud service.' },
+  { key: 'assessment', label: 'Criticality assessment', weight: 14, help: 'The CISO-approved AI criticality assessment band.' },
+  { key: 'evaluation', label: 'LLM evaluation', weight: 10, help: 'The latest LLM evaluation of each model: a failed bias or toxicity gate scores full, another failed gate 60%, a passed gate 0. Never evaluated = not measured.' },
 ];
 /** Risk Posture's bands (backend risk_posture/service.py RISK_BANDS), so an AI score reads like every other risk score. */
 export function riskBand(score?: number | null): { key: string; label: string; ink: string; bg: string; bar: string } {
