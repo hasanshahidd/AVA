@@ -902,6 +902,21 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
         props.update(deep_sections)  # merge/refresh sections; keep unrelated keys
         asset.platform_properties = props
         _fill_columns_from_deep(asset, deep_sections)
+    # Every no-login product on the host, read with the same recipe the CAIVA agent runs (owner rule 2026-12-07):
+    # kept on the host (shown under it, counted only once tracked); tracked ones take the fresh read.
+    if transport == "windows":
+        try:
+            import winrm  # type: ignore
+            from grc.services.agentless_apps import read_windows_apps
+            from grc.services.software_track import refresh_tracked_from_host
+            sess = winrm.Session(creds["winrm_endpoint"], auth=(creds["winrm_username"], creds["winrm_password"]),
+                                 transport=(creds.get("winrm_transport") or "ntlm").lower(),
+                                 server_cert_validation=(creds.get("winrm_server_cert_validation") or "validate").lower(),
+                                 read_timeout_sec=130, operation_timeout_sec=120)
+            if read_windows_apps(sess, asset):
+                refresh_tracked_from_host(db, asset, "the credentialed scan")
+        except Exception:  # noqa: BLE001 — app reads must never fail the collect
+            logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
     # After the deep merge: the posture reads THIS run's defender/security_products.
     apply_posture(asset)
     # platform_kind stays "server" for an agentless OS host (the UI routes the

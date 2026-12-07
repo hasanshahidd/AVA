@@ -368,12 +368,12 @@ def host_agent_requests(agent, host, children, now: Optional[datetime] = None) -
     return out
 
 
-def store_host_facts(host, key: str, result: Dict[str, Any], now: Optional[datetime] = None) -> None:
+def store_host_facts(host, key: str, result: Dict[str, Any], now: Optional[datetime] = None, via: str = "host_agent") -> None:
     """Keep the host agent's read of an untracked product on the host, hidden until it is tracked."""
     hp = dict(host.platform_properties) if isinstance(host.platform_properties, dict) else {}
     facts = dict(hp.get(FACTS) or {}) if isinstance(hp.get(FACTS), dict) else {}
     facts[key] = {**{k: result.get(k) for k in ("product", "version", "edition", "ports", "config_paths", "properties")},
-                  "software_key": key, "read_at": (now or datetime.utcnow()).isoformat()}
+                  "software_key": key, "read_at": (now or datetime.utcnow()).isoformat(), "via": via}
     hp[FACTS] = facts
     host.platform_properties = hp
 
@@ -414,5 +414,34 @@ def untracked_software(host) -> List[Dict[str, Any]]:
                     "install_path": ((f or {}).get("config_paths") or [None])[0] or e.get("install_location"),
                     "read_at": (f or {}).get("read_at"), "read_version": (f or {}).get("version"),
                     "needs_login": _needs_login(name, e.get("software_key")),
-                    "read_by": "host_agent" if f else None, "properties": props})
+                    "read_by": (f.get("via") or "host_agent") if f else None, "properties": props})
     return sorted(out, key=lambda r: (r["read_by"] is None, not r["needs_login"], r["name"].lower()))
+
+
+_RESERVED = {"software_agent", "agent_software_scan", "software_setup", "software_scan", "inherited_from", ISSUED, FACTS}
+
+
+def copy_facts_to_child(child, facts: Dict[str, Any], via: str) -> None:
+    """A read made on the host (its agent or its credentialed scan) onto the tracked software asset: the same sections a
+    software agent's report fills, so its pages show them."""
+    props = facts.get("properties") if isinstance(facts.get("properties"), dict) else {}
+    pp = dict(child.platform_properties) if isinstance(child.platform_properties, dict) else {}
+    for k, v in props.items():
+        if isinstance(k, str) and 0 < len(k) <= 64 and k not in _RESERVED:
+            pp[k] = v
+    pp["host_read"] = {"via": via, "version": facts.get("version"), "read_at": facts.get("read_at")}
+    child.platform_properties = pp
+
+
+def refresh_tracked_from_host(db, host, via: str) -> int:
+    """Tracked no-login software on this host takes the host's latest reads (credentialed scan path)."""
+    from grc.models import ITAsset
+    entries = {e.get("promoted_asset_id"): e for e in (host.detected_software_json or []) if isinstance(e, dict) and e.get("promoted_asset_id")}
+    n = 0
+    for child in db.query(ITAsset).filter(ITAsset.parent_asset_id == host.id, ITAsset.tenant_id == host.tenant_id).all():
+        e = entries.get(child.id) or {}
+        f = host_facts(host, host_reads(e.get("name") or (child.name or "").split(" @ ")[0], e.get("software_key")))
+        if f:
+            copy_facts_to_child(child, f, via)
+            n += 1
+    return n

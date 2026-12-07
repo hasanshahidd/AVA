@@ -43,13 +43,13 @@ export default function UntrackedSoftwarePage() {
           <h1 className="m-0 text-[18px] font-semibold text-[#0f1f2b]">{item.name}</h1>
           {p.version && <span className="text-[13px] text-[#6b7787]">{p.version}</span>}
           <span className="rounded-full bg-[#EEF1F3] px-2 py-0.5 text-[11px] font-semibold text-[#6B7787]">Not tracked</span>
-          {item.read_by ? <span className="rounded-full bg-[#CFF2E7] px-2 py-0.5 text-[11px] font-semibold text-[#0B6B4F]">Read by agent</span>
+          {item.read_by ? <span className="rounded-full bg-[#CFF2E7] px-2 py-0.5 text-[11px] font-semibold text-[#0B6B4F]">{item.read_by === 'credentialed_scan' ? 'Read by scan' : 'Read by agent'}</span>
             : item.needs_login ? <span className="rounded-full bg-[#F6E7C2] px-2 py-0.5 text-[11px] font-semibold text-[#8A5A0C]">Needs login</span> : null}
           <span className="ml-auto"><TrackSoftware canTrack t={{ hostId, hostName: p.runs_on.name, hostIp: p.runs_on.ip ?? undefined, softwareKey: item.software_key, name: item.name, version: item.version ?? undefined }} /></span>
         </div>
         <p className="m-0 mt-1.5 text-[12px] text-[#6b7787]">
           {p.label} on {p.runs_on.name}. Shown here, but not counted in the inventory, dashboards or risk until it is tracked as an asset.
-          {item.read_at ? ` Last read by ${p.runs_on.name}’s CAIVA agent ${new Date(`${item.read_at}Z`).toLocaleString()}.` : ''}
+          {item.read_at ? ` Last read by ${p.runs_on.name}’s ${item.read_by === 'credentialed_scan' ? 'credentialed scan' : 'CAIVA agent'} ${new Date(`${item.read_at}Z`).toLocaleString()}.` : ''}
         </p>
       </div>
       {item.needs_login ? (

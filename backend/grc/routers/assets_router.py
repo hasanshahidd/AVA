@@ -4678,6 +4678,12 @@ def setup_software(
         bind_login(db.query(IntegrationConnection).get(connection_id), child)
     if mode == "agent":
         queue_agent_scan(db, child, host_agent, entry)
+    if mode == "track" and _hr_key is None:
+        # no agent on the host: what its credentialed scan read lands now (agentless_apps)
+        _cf = host_facts(asset, host_reads(entry.get("name"), body.software_key))
+        if _cf:
+            from ..services.software_track import copy_facts_to_child
+            copy_facts_to_child(child, _cf, "the credentialed scan")
     if _hr_key:
         # no-login software on an agent host: its host's agent reads it (owner rule 2026-12-07). What the agent
         # already read while it was untracked lands now; the agent keeps it current from here.
@@ -4931,14 +4937,15 @@ def get_software_read(asset_id: int, key: str, db: Session = Depends(get_db), cu
     r = next((x for x in untracked_software(host) if x["key"] == key), None)
     if r is None:
         raise HTTPException(404, "That software is not on this host, or it is already tracked as an asset.")
-    read = r["read_by"] == "host_agent"
+    read = r["read_by"] is not None
     summ = ((r["properties"].get("summary") or {}).get("data") or {}) if isinstance(r["properties"].get("summary"), dict) else {}
     profile = {
         "is_software": True, "asset_id": 0, "name": r["name"], **software_kind(r["name"], r["software_key"]),
         "software_key": r["software_key"], "benchmark": None,
         "runs_on": {"id": host.id, "name": host.name or host.host_name, "ip": host.ip_address, "os": host.os_version or host.os_family},
         "version": r["read_version"] or r["version"],
-        "version_from": f"{host.name}'s CAIVA agent" if read and r["read_version"] else f"{host.name}'s installed-software list",
+        "version_from": (f"{host.name}'s CAIVA agent" if r["read_by"] == "host_agent" else f"{host.name}'s credentialed scan")
+        if read and r["read_version"] else f"{host.name}'s installed-software list",
         "publisher": summ.get("publisher") or r["publisher"], "install_path": summ.get("install_path") or r["install_path"],
         "agent": None, "login": None, "awaiting_login": False, "scan": None, "checks": None, "inventory": {},
     }

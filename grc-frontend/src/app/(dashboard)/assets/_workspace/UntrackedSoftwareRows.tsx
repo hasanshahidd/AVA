@@ -57,7 +57,7 @@ export function UntrackedSoftwareRows({ host, cols, canTrack }: { host: { id: nu
                   <span style={{ fontWeight: 600, color: '#3A4653' }}>{r.name}</span>
                   <span style={{ display: 'flex', gap: 4, marginTop: 3 }}>
                     <span style={chip('#EEF1F3', '#6B7787')}>Not tracked</span>
-                    {r.read_by ? <span style={chip('#CFF2E7', '#0B6B4F')} title={`${host.name}’s CAIVA agent read it (no login)`}>Read by agent</span>
+                    {r.read_by ? <span style={chip('#CFF2E7', '#0B6B4F')} title={r.read_by === 'credentialed_scan' ? `${host.name}’s credentialed scan read it (no login)` : `${host.name}’s CAIVA agent read it (no login)`}>{r.read_by === 'credentialed_scan' ? 'Read by scan' : 'Read by agent'}</span>
                       : r.needs_login ? <span style={chip('#F6E7C2', '#8A5A0C')} title="It has its own users: it needs its own login or agent">Needs login</span> : null}
                   </span>
                 </div>
