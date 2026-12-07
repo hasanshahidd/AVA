@@ -1,5 +1,5 @@
 """Shared sqlite session + pentest-writer stubs for the AI inventory tests (not a test module)."""
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from grc.models import AuditLog, ITAsset, Tenant, Vulnerability, VulnerabilityAssetLink
@@ -8,9 +8,20 @@ from grc.modules.ai_inventory.models import AiApproval
 
 def make_db():
     eng = create_engine("sqlite://")
+
+    # pysqlite's own BEGIN handling breaks SAVEPOINT; let SQLAlchemy emit BEGIN (documented SQLAlchemy recipe)
+    @event.listens_for(eng, "connect")
+    def _connect(dbapi_conn, _rec):
+        dbapi_conn.isolation_level = None
+
+    @event.listens_for(eng, "begin")
+    def _begin(conn):
+        conn.exec_driver_sql("BEGIN")
+
+    from grc.modules.workflows.models import WfEvent
     ITAsset.__table__.metadata.create_all(eng, tables=[
         ITAsset.__table__, AuditLog.__table__, Vulnerability.__table__, VulnerabilityAssetLink.__table__,
-        AiApproval.__table__, Tenant.__table__])
+        AiApproval.__table__, Tenant.__table__, WfEvent.__table__])
     return sessionmaker(bind=eng, autoflush=False, future=True)()
 
 
@@ -27,3 +38,13 @@ def host(db, **kw):
     db.add(a)
     db.commit()
     return a
+
+
+def collect(db, a, items, source="agent", **kw):
+    """What a collector does: ingest (no commit), commit its own transaction, then sync findings at top level."""
+    from grc.modules.ai_inventory.service import ingest_ai_items, sync_ai_findings
+    out = ingest_ai_items(db, a, items, source, **kw)
+    db.commit()
+    if out["findings_due"]:
+        sync_ai_findings(db, a)
+    return out

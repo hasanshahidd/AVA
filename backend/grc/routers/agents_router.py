@@ -892,12 +892,15 @@ def agent_report(body: ReportIn, authorization: Optional[str] = Header(default=N
             db.rollback()
     # AI Discovery: the agent's AI items (+ AI read off its installed software). Isolated: never fails the report.
     try:
-        from grc.modules.ai_inventory.service import ai_discovery_enabled, ingest_ai_items
+        from grc.modules.ai_inventory.service import ai_discovery_enabled, ingest_ai_items, sync_ai_findings
         _a3 = db.get(ITAsset, asset_id)
         if _a3 is not None and ai_discovery_enabled(db, agent.tenant_id):
             _ai = body.ai if isinstance(body.ai, dict) else None
-            ingest_ai_items(db, _a3, (_ai.get("ai_items") or []) if _ai is not None else None, "agent",
-                            gpu=_ai.get("gpu") if _ai is not None else None)
+            _ar = ingest_ai_items(db, _a3, (_ai.get("ai_items") or []) if _ai is not None else None, "agent",
+                                  gpu=_ai.get("gpu") if _ai is not None else None)
+            db.commit()
+            if _ar.get("findings_due"):
+                sync_ai_findings(db, _a3)
     except Exception:
         db.rollback()
         import logging

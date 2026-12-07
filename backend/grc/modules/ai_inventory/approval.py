@@ -3,6 +3,7 @@ estate-wide or as a per-host override. Lookup: host override -> estate-wide -> u
 A change is applied retroactively to every host carrying that key (items, risk, findings) and audit-logged."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
@@ -77,8 +78,9 @@ def set_approval(db: Session, tenant_id: int, user_id: Optional[int], catalogue_
         db.add(row)
     row.status, row.conditions, row.decided_by, row.decided_at, row.updated_at = status, conditions, user_id, now, now
     db.flush()
-    from .service import refresh_hosts
-    refreshed = refresh_hosts(db, tenant_id, key, host_id=host_id, user_id=user_id)
+    from .service import refresh_hosts, sync_ai_findings
+    hosts = refresh_hosts(db, tenant_id, key, host_id=host_id, user_id=user_id)
+    refreshed = len(hosts)
     from grc.rich_audit import write_rich_audit_log
     scope = f"host #{host_id}" if host_id else "estate-wide"
     write_rich_audit_log(db=db, tenant_id=tenant_id, user_id=user_id, action="ai_inventory.approval_set",
@@ -87,5 +89,15 @@ def set_approval(db: Session, tenant_id: int, user_id: Optional[int], catalogue_
                          before=before, after={"status": status, "conditions": conditions},
                          snapshot={"catalogue_key": key, "asset_id": host_id, "hosts_refreshed": refreshed})
     db.commit()
-    return {"id": row.id, "catalogue_key": key, "asset_id": host_id, **_view(row, "asset" if host_id else "estate"),
-            "hosts_refreshed": refreshed}
+    out = {"id": row.id, "catalogue_key": key, "asset_id": host_id, **_view(row, "asset" if host_id else "estate"),
+           "hosts_refreshed": refreshed}
+    # Findings after the decision is committed; a failure here leaves the decision in place and the next
+    # ingest of that host re-syncs its findings.
+    for host in hosts:
+        try:
+            sync_ai_findings(db, host)
+        except Exception:
+            db.rollback()
+            logging.getLogger(__name__).warning("AI findings sync failed for asset %s (non-fatal)", host.id,
+                                                exc_info=True)
+    return out

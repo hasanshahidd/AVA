@@ -13,7 +13,7 @@ from ...routers.auth_router import get_user_primary_tenant, require_auth, requir
 from .approval import approval_for
 from .catalogue import entry, get_catalogue
 from .findings import TOOL_CATEGORIES, approval_status
-from .service import _weighted, ai_discovery_enabled, category_label, hosts_with_ai, row_id, tracked_children
+from .service import _weighted, ai_discovery_enabled, category_label, hosts_with_ai, row_id, software_keys, tracked_children
 
 _view = require_tenant_permission("assets:asset_inventory:view")
 _edit = require_tenant_permission("assets:asset_inventory:edit")
@@ -24,13 +24,14 @@ _SORTS = {"name": lambda r: (r["name"] or "").lower(), "host": lambda r: (r["hos
           "category": lambda r: r["category"] or "", "approval": lambda r: r["approval"]["status"]}
 
 
-def _row(host, it: Dict[str, Any], tracked_id: Optional[int]) -> Dict[str, Any]:
+def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Optional[str] = None) -> Dict[str, Any]:
     e = entry(it["key"]) or {}
     srcs = it.get("sources") or {}
     fs = it.get("factor_scores") or {}
     return {
         "id": row_id(host.id, it), "host_asset_id": host.id, "host_name": host.host_name or host.name,
-        "host_ip": host.ip_address, "tracked_asset_id": tracked_id, "key": it["key"], "category": it.get("category"),
+        "host_ip": host.ip_address, "tracked_asset_id": tracked_id, "software_key": software_key,
+        "key": it["key"], "category": it.get("category"),
         "category_label": category_label(it.get("category")), "name": it.get("name"), "version": it.get("version"),
         "users": it.get("users") or [], "running": it.get("running"), "exposed": bool(it.get("exposed")),
         "listen": it.get("listen") or [], "models": it.get("models") or [], "model_count": len(it.get("models") or []),
@@ -56,7 +57,9 @@ def _rows(db: Session, hosts: list) -> List[Dict[str, Any]]:
     for h in hosts:
         items = h.platform_properties.get("ai_items") or []
         tracked = tracked_children(db, h, {i.get("key") for i in items}, kids=kids_by.get(h.id, []))
-        out += [_row(h, i, tracked[i["key"]].id if i.get("key") in tracked else None) for i in items if i.get("key")]
+        sw = software_keys(h)
+        out += [_row(h, i, tracked[i["key"]].id if i.get("key") in tracked else None, sw.get(i["key"]))
+                for i in items if i.get("key")]
     return out
 
 

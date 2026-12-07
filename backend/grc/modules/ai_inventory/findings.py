@@ -106,11 +106,34 @@ def finding_rows(host_id: int, host_label: str, item: Dict[str, Any], label: str
     return rows
 
 
+def close_stale_ai_findings(db, tenant_id: int, host_id: int, keep: set) -> int:
+    """Close every open AI finding of this host whose vuln_id is not in `keep` (its condition is no longer
+    true on the host's latest stored state), including the host's last one. Decision states (accepted, false
+    positive, ...) are left alone; a later re-sight reopens through _upsert_vuln. Commits only when it closed
+    something. Returns the count closed."""
+    from grc.models import Vulnerability as _V
+    from grc.modules.pentest.service import _CLOSED_STATUSES
+    open_ = (db.query(_V).filter(_V.tenant_id == tenant_id, _V.vuln_id.like(f"AGENT-AI-{int(host_id)}-%"),
+                                 _V.source.in_(AI_FINDING_SOURCES), _V.status.notin_(tuple(_CLOSED_STATUSES)))
+             .all())
+    stale = [v for v in open_ if v.vuln_id not in keep]
+    now = datetime.utcnow()
+    for v in stale:
+        v.status = "auto_closed_fixed"
+        v.scanner_status = "not-detected"
+        v.closed_at = now
+        v.resolved_at = now
+        v.closed_by = "AI_DISCOVERY"
+        v.closure_evidence = {"basis": "ai_condition_no_longer_true", "asset_id": host_id,
+                              "closed_at": now.isoformat() + "Z"}
+    if stale:
+        db.commit()
+    return len(stale)
+
+
 def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked: Dict[str, int]) -> int:
-    """Write the current AI findings of one host and close those no longer true. Returns rows written.
-    Closing reuses _close_fixed_agent_findings with an AI-only source filter; like every agent matcher it only
-    closes when the asset re-stamped at least one AI finding in this pass (its "matcher ran" guard)."""
-    from grc.models import Vulnerability
+    """Write the current AI findings of one host, then close every one whose condition no longer holds
+    (close_stale_ai_findings: runs even when no rows remain). May commit. Returns rows written."""
     from grc.modules.pentest import service as _pt
     pp = host.platform_properties if isinstance(host.platform_properties, dict) else {}
     host_label = host.host_name or host.ip_address or host.name or f"asset-{host.id}"
@@ -123,10 +146,10 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
         if rows:
             by_target.setdefault(tracked.get(it["key"]) or host.id, []).extend(rows)
     written = 0
+    keep = set()
     for target, rows in by_target.items():
-        start = datetime.utcnow()
-        written += _pt._write_rows(db, tenant_id, target, _pt._dedup_findings(rows))
-        _pt._close_fixed_agent_findings(db, tenant_id, target, start,
-                                        _src_filter=Vulnerability.source.in_(AI_FINDING_SOURCES),
-                                        _closed_by="AI_DISCOVERY", _basis="ai_item_not_detected")
+        rows = _pt._dedup_findings(rows)
+        keep.update(r["vid"] for r in rows)
+        written += _pt._write_rows(db, tenant_id, target, rows)
+    close_stale_ai_findings(db, tenant_id, host.id, keep)
     return written

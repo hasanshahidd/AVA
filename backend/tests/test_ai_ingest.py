@@ -35,7 +35,7 @@ OLLAMA = {"key": "ollama", "name": "Ollama", "version": "0.5.7", "running": True
 
 def test_host_without_ai_is_left_untouched(db):
     a = host(db, detected_software_json=[{"name": "Google Chrome", "version": "120"}])
-    assert _run(db, a, None) == {"created": 0, "updated": 0, "removed": 0, "ids": []}
+    assert _run(db, a, None) == {"created": 0, "updated": 0, "removed": 0, "ids": [], "findings_due": False}
     assert "ai_items" not in (a.platform_properties or {})
 
 
@@ -200,6 +200,23 @@ def test_api_rows_filters_counts_and_item_lookup(db, monkeypatch):
     assert row["users"] == ["alice"] and row["approval"] == {"status": "unreviewed", "conditions": None}
     assert row["tracked_asset_id"] is None and row["approval_detail"]["status"] == "unreviewed"
     assert len(r.by_host(a.id, db=db, user=None)["rows"]) == 2
+    assert all(x["software_key"] is None for x in out["rows"])                # agent items, no software entry
+
+
+def test_api_rows_carry_the_software_entry_key(db, monkeypatch):
+    from grc.modules.ai_inventory import router as r
+    monkeypatch.setattr(r, "get_user_primary_tenant", lambda u, d: 1)
+    a = host(db, detected_software_json=[{"name": "Cursor", "version": "0.45"},                  # raw agent row
+                                         {"name": "Ollama", "version": "0.5.7", "software_key": "ollama-app"}])
+    _run(db, a, [{"key": "chatgpt", "user": "alice"}], source="netflow")                         # network-only item
+    rows = {x["key"]: x for x in r.by_host(a.id, db=db, user=None)["rows"]}
+    assert rows["cursor"]["software_key"] == "cursor"          # tagged keyless row got the catalogue key
+    assert rows["ollama"]["software_key"] == "ollama-app"      # an entry's own key is kept and returned
+    assert rows["chatgpt"]["software_key"] is None
+    assert {x["key"]: x["software_key"] for x in r.list_items(
+        q=None, category=None, approval=None, running=None, exposed=None, host_asset_id=None, status="present",
+        page=1, limit=50, sort="-risk", db=db, user=None)["rows"]} == {"cursor": "cursor", "ollama": "ollama-app",
+                                                                        "chatgpt": None}
 
 
 def test_tenant_switch_defaults_on(db):

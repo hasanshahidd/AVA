@@ -4,8 +4,7 @@ import pytest
 from grc.models import AuditLog, ITAsset
 from grc.modules.ai_inventory.approval import approval_for, set_approval
 from grc.modules.ai_inventory.models import AiApproval
-from grc.modules.ai_inventory.service import ingest_ai_items
-from tests.ai_inventory_db import host, make_db, stub_pentest
+from tests.ai_inventory_db import collect, host, make_db, stub_pentest
 
 
 @pytest.fixture()
@@ -38,7 +37,7 @@ def test_lookup_order_asset_then_estate_then_unreviewed(db):
 def test_estate_decision_applies_retroactively_and_is_audited(db):
     a, b = host(db, name="ws01"), host(db, name="ws02", host_name="ws02")
     for h in (a, b):
-        ingest_ai_items(db, h, [{"key": "cursor", "user": "alice"}], "agent")
+        collect(db, h, [{"key": "cursor", "user": "alice"}], "agent")
     assert _item(a)["approval"] == {"status": "unreviewed", "conditions": None}
     assert _item(a)["factor_scores"]["approval"] == 0.6
     out = set_approval(db, 1, 7, "cursor", "approved_with_conditions", "Business plan only, no client code")
@@ -67,7 +66,7 @@ def test_tracked_child_id_resolves_to_its_host_and_child_is_refreshed(db):
     child = ITAsset(tenant_id=1, name="Ollama @ ws01", asset_type="application", parent_asset_id=a.id, os_normalized="ollama")
     db.add(child)
     db.commit()
-    ingest_ai_items(db, a, [{"key": "ollama", "listen": [{"port": 11434, "bind": "127.0.0.1"}]}], "agent")
+    collect(db, a, [{"key": "ollama", "listen": [{"port": 11434, "bind": "127.0.0.1"}]}], "agent")
     out = set_approval(db, 1, 3, "ollama", "rejected", asset_id=child.id)
     assert out["asset_id"] == a.id
     db.refresh(child)

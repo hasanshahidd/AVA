@@ -1,7 +1,7 @@
 """AI inventory ingest (F5), scoring (F9) and the approval refresh (F7).
 
 One entry for every collector: ingest_ai_items(db, host_asset, items, source, gpu=...).
-AI items live ON THE HOST (plan §8.8): platform_properties["ai_items"] = one dict per (key, user), plus the
+AI items live ON THE HOST (plan §8.8): platform_properties["ai_items"] = one dict per catalogue key (with its users), plus the
 host roll-up in ["ai_rollup"]. Matching detected_software_json entries get ai_key / ai_category (AI badge in
 the Software list). An item the operator already tracked as a child asset ("Track as asset") also gets the
 child's platform_properties["ai"]. No child asset is ever created here.
@@ -12,6 +12,7 @@ MCP env / args values, user paths (model names from a file scan keep only the fi
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import re
 from datetime import datetime
@@ -50,18 +51,54 @@ def ai_discovery_enabled(db: Session, tenant_id: Optional[int]) -> bool:
         return True
 
 
-def _emit(db: Session, tenant_id: Optional[int], event: str, payload: Dict[str, Any],
-          dedupe_key: Optional[str] = None) -> bool:
-    """Hook point for workflow events (F11 wires the calls). No-op when the workflows module is unavailable."""
+def _dedupe(key: str) -> str:
+    """wf_events.dedupe_key is String(200): long keys (a long model name) keep a prefix + digest."""
+    return key if len(key) <= 200 else f"{key[:150]}#{hashlib.sha1(key.encode('utf-8', 'replace')).hexdigest()}"
+
+
+def _emit(db: Session, tenant_id: Optional[int], events: List[Tuple[str, Dict[str, Any], str]]) -> int:
+    """Record workflow events (name, payload, dedupe key) in the wf_events outbox. workflows.hooks.emit only
+    adds rows (the caller owns the commit), so this never commits; it runs in a SAVEPOINT so a failure (table
+    missing, ...) never poisons the caller's transaction. No-op without the workflows module. Returns recorded."""
+    if not events:
+        return 0
     try:
         from grc.modules.workflows.hooks import emit
     except Exception:  # noqa: BLE001
-        return False
+        return 0
     try:
-        return bool(emit(db, tenant_id, event, payload, dedupe_key=dedupe_key))
+        with db.begin_nested():
+            return sum(bool(emit(db, tenant_id, n, p, dedupe_key=_dedupe(k))) for n, p, k in events)
     except Exception:  # noqa: BLE001 - an event must never fail an ingest
-        logger.debug("ai_inventory: event %s not recorded", event, exc_info=True)
-        return False
+        logger.warning("ai_inventory: events %s not recorded", [e[0] for e in events], exc_info=True)
+        return 0
+
+
+def _port(it: Dict[str, Any]) -> Optional[int]:
+    open_ = exposed_listens(it["key"], it.get("listen")) or it.get("listen") or []
+    return open_[0].get("port") if open_ else None
+
+
+def _events(host, before: Dict[str, Dict[str, Any]], items: List[Dict[str, Any]]) -> list:
+    """ai.tool_detected (first sighting on the host), ai.runtime_exposed (exposed false -> true, once per
+    exposure episode), ai.model_added (a model name not on the item before). Names and facts only."""
+    out = []
+    host_name = host.host_name or host.name or host.ip_address
+    for it in items:
+        if it.get("status") == "removed":
+            continue
+        key, prev = it["key"], before.get(it["key"])
+        p = {"host_asset_id": host.id, "host_name": host_name, "key": key, "name": it.get("name"),
+             "category": it.get("category"), "version": it.get("version"), "exposed": bool(it.get("exposed")),
+             "port": _port(it), "users": list(it.get("users") or [])}
+        if prev is None:
+            out.append(("ai.tool_detected", p, f"{host.id}:{key}"))
+        if it.get("exposed") and not (prev or {}).get("exposed"):
+            out.append(("ai.runtime_exposed", p, f"{host.id}:{key}:exposed:{it.get('first_exposed_at')}"))
+        seen = (prev or {}).get("models") or set()
+        for m in sorted({m["name"] for m in it.get("models") or [] if m.get("name")} - seen):
+            out.append(("ai.model_added", {**p, "model": m}, f"{host.id}:{key}:{m}"))
+    return out
 
 
 # ─── payload allow-list ──────────────────────────────────────────────────────
@@ -270,6 +307,17 @@ def tag_software(detected_software: Any) -> Tuple[Any, bool]:
     return out, changed
 
 
+def software_keys(host) -> Dict[str, str]:
+    """ai_key -> software_key of the host's detected_software entry carrying it (the tracked one first, else
+    the first listed). Keys with no such entry (probe / network-only items) are absent."""
+    out: Dict[str, str] = {}
+    rows = [sw for sw in host.detected_software_json or []
+            if isinstance(sw, dict) and sw.get("ai_key") and sw.get("software_key")]
+    for sw in sorted(rows, key=lambda sw: not sw.get("promoted_asset_id")):   # stable: tracked first
+        out.setdefault(sw["ai_key"], sw["software_key"])
+    return out
+
+
 # ─── merge ───────────────────────────────────────────────────────────────────
 
 def _collect(items: Iterable[Any], source: str, gpu: Any) -> Dict[str, Dict[str, Any]]:
@@ -399,6 +447,10 @@ def _score(items: List[Dict[str, Any]], tenant_id: int, host_id: int, amap, iso:
         a = approval_for(None, tenant_id, it["key"], host_id, _map=amap)
         it["approval"] = {"status": a["status"], "conditions": a["conditions"]}
         it["exposed"] = bool(exposed_listens(it["key"], it.get("listen"))) and it.get("status") != "removed"
+        if it["exposed"]:
+            it["first_exposed_at"] = it.get("first_exposed_at") or iso   # start of this exposure episode
+        else:
+            it.pop("first_exposed_at", None)
         it["factor_scores"] = factor_scores(it) if it.get("status") != "removed" else {}
         it["scored_at"] = iso
 
@@ -448,7 +500,7 @@ def _items_of(host) -> List[Dict[str, Any]]:
 
 
 def _store(db: Session, host, items: List[Dict[str, Any]], amap, now: datetime) -> Dict[str, Any]:
-    """Score, write host (+ tags, + tracked children), sync findings. Returns the tracked map."""
+    """Score, write host (+ tags, + tracked children), flush. Returns the tracked map."""
     iso = now.isoformat()
     _score(items, host.tenant_id, host.id, amap, iso)
     pp = host.platform_properties if isinstance(host.platform_properties, dict) else {}
@@ -460,8 +512,6 @@ def _store(db: Session, host, items: List[Dict[str, Any]], amap, now: datetime) 
     children = tracked_children(db, host, {i["key"] for i in items})
     _write_children(children, items, host.id)
     db.flush()
-    from .findings import sync_findings
-    sync_findings(db, host.tenant_id, host, items, {k: c.id for k, c in children.items()})
     return children
 
 
@@ -469,7 +519,9 @@ def ingest_ai_items(db: Session, host_asset, items: Optional[List[Any]], source:
                     now: Optional[datetime] = None) -> Dict[str, Any]:
     """Merge one collection into the host's AI items. `items=None` = this source did not collect (nothing is
     counted missing); a list (even empty) = a full collection. Derived items from the host's installed
-    software are refreshed on every call. Commits. Returns {created, updated, removed, ids}."""
+    software are refreshed on every call. NEVER commits (flush only), so it is safe inside a caller's
+    begin_nested(); the caller commits, then runs sync_ai_findings(db, host) at a top-level point when
+    findings_due. Returns {created, updated, removed, ids, findings_due}."""
     if source not in SOURCES:
         raise ValueError(f"unknown AI source {source!r}")
     from grc.services.asset_change_log import change_source
@@ -479,6 +531,9 @@ def ingest_ai_items(db: Session, host_asset, items: Optional[List[Any]], source:
     stats = {"created": 0, "updated": 0, "removed": 0}
     existing = _items_of(host_asset)
     by = {i["key"]: i for i in existing}
+    before = {i["key"]: {"exposed": bool(i.get("exposed")),
+                         "models": {m.get("name") for m in i.get("models") or [] if isinstance(m, dict)}}
+              for i in existing}
     collected = None if items is None else _collect(items if isinstance(items, list) else [], source, gpu)
     derived = derive_items(host_asset.detected_software_json)
     with change_source(_CHANGE_SOURCE[source]):
@@ -487,15 +542,25 @@ def ingest_ai_items(db: Session, host_asset, items: Optional[List[Any]], source:
         if derived is not None:
             _merge(by, derived, DERIVED, iso, stats)
         if not by:
-            return {**stats, "ids": []}
+            return {**stats, "ids": [], "findings_due": False}
         merged = list(by.values())
         _store(db, host_asset, merged, approval_map(db, host_asset.tenant_id), now)
-        db.commit()
-    return {**stats, "ids": [row_id(host_asset.id, i) for i in merged]}
+        _emit(db, host_asset.tenant_id, _events(host_asset, before, merged))
+    return {**stats, "ids": [row_id(host_asset.id, i) for i in merged], "findings_due": True}
+
+
+def sync_ai_findings(db: Session, host) -> int:
+    """Write the host's current AI findings and close the ones whose condition no longer holds. May commit:
+    call it at a top-level point after the caller's own transaction is committed. Returns rows written."""
+    from .findings import sync_findings
+    items = _items_of(host)
+    children = tracked_children(db, host, {i["key"] for i in items}) if items else {}
+    return sync_findings(db, host.tenant_id, host, items, {k: c.id for k, c in children.items()})
 
 
 def rescore(db: Session, host, *, now: Optional[datetime] = None, amap=None) -> None:
-    """Re-apply approvals and scores to a host's items (+ tracked children, + findings). Caller commits."""
+    """Re-apply approvals and scores to a host's items (+ tracked children). Never commits; findings are
+    synced separately with sync_ai_findings after the caller commits."""
     from .approval import approval_map
     items = _items_of(host)
     if items:
@@ -513,18 +578,19 @@ def hosts_with_ai(db: Session, tenant_id: int, host_ids: Optional[Iterable[int]]
 
 
 def refresh_hosts(db: Session, tenant_id: int, key: str, *, host_id: Optional[int] = None,
-                  user_id: Optional[int] = None) -> int:
-    """Retroactive approval change: rescore every host carrying `key` (or just `host_id`). Returns hosts touched."""
+                  user_id: Optional[int] = None) -> list:
+    """Retroactive approval change: rescore every host carrying `key` (or just `host_id`). Never commits.
+    Returns the hosts touched (caller commits, then runs sync_ai_findings on each)."""
     from grc.services.asset_change_log import mark_source
     from .approval import approval_map
     amap = approval_map(db, tenant_id)
-    n = 0
+    touched = []
     for host in hosts_with_ai(db, tenant_id, [host_id] if host_id else None):
         if any(i.get("key") == key for i in host.platform_properties.get("ai_items") or []):
             mark_source(host, "manual", user_id=user_id)
             rescore(db, host, amap=amap)
-            n += 1
-    return n
+            touched.append(host)
+    return touched
 
 
 def category_label(cat: Optional[str]) -> str:
