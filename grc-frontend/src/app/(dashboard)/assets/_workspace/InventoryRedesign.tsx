@@ -417,14 +417,15 @@ export default function InventoryRedesign(p: Props) {
               ]} />
             <button type="button" className={'fchip' + (f.bool('internet_facing') ? ' on' : '')} onClick={() => f.set('internet_facing', f.bool('internet_facing') ? null : '1')} title="Internet-facing only">Internet-facing ({c.internet})</button>
             <button type="button" className={'fchip' + (f.bool('pci') ? ' on' : '')} onClick={() => f.set('pci', f.bool('pci') ? null : '1')} title="PCI scope only">PCI scope ({c.cde})</button>
-            <SavedViews scope="assets.register" current={{ f: f.filters, r: r.filters }}
-              onApply={(v) => updateUrl((u) => { writeNs(u, 'f', (v.f ?? {}) as Filters); writeNs(u, 'r', (v.r ?? {}) as Filters); })} />
           </div>
 
           {/* compare mode lives in the URL (?r.compare=<ids>), so a copied link reopens the same comparison */}
           {r.list('compare').length >= 2 && <AssetCompare assets={r.list('compare').map((id) => all.find((a) => String(a.id) === id)).filter((a): a is typeof all[number] => !!a)} onClose={() => r.set('compare', null)} />}
           <FilterChips entity="assets" label="Page filtered by" floating />
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '-6px 0 8px', minHeight: 22, fontSize: 12, color: 'var(--muted)' }}>
+            {/* Views sits on the count line: on its own it wrapped to a line of its own and left a gap above the table */}
+            <SavedViews scope="assets.register" current={{ f: f.filters, r: r.filters }}
+              onApply={(v) => updateUrl((u) => { writeNs(u, 'f', (v.f ?? {}) as Filters); writeNs(u, 'r', (v.r ?? {}) as Filters); })} />
             <FilterChips entity="assets" filters={Object.fromEntries(Object.entries(f.filters).filter(([k]) => !notAppliedKeys('assets', f.filters).includes(k)))} onRemove={(k) => f.set(k, null)} onClear={() => f.clear()} />
             <NotApplied entity="assets" filters={f.filters} onRemove={(k) => f.set(k, null)} />
             <span style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}>
