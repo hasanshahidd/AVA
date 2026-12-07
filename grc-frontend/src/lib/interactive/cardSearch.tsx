@@ -16,8 +16,9 @@
  * `data-list-scope` attribute, so a search bar can never be mistaken for another list's.
  * The count on the bar (`data-list-count`) is the number of rows rendered: both come from `list.rows`.
  */
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, MoreHorizontal } from 'lucide-react';
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowDown, ArrowUp, MoreHorizontal, Search } from 'lucide-react';
 import { SmartSearch, applySmartSearch, localCounter, useUrlSmartSearch, EMPTY_SEARCH, type SmartSearchState } from '@/components/interactive/SmartSearch';
 import { useOverlays } from '@/components/interactive/overlays';
 import { SavedViews } from '@/components/interactive/SavedViews';
@@ -71,6 +72,10 @@ export function exportRows(title: string, columns: string[], rows: string[][], k
   void dataFile(kind, { title: title.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()), entity, filters: context.filters ?? {}, query: { q: context.q || undefined } });
 }
 
+/** A card's header slot. Inside it a list's bar folds to a search icon until it is opened or filtered, so small
+ *  telemetry cards stay clean (owner, 7 Dec 2026). Pages without a CardSlot keep the bar always open. */
+export const CardSlot = createContext<HTMLElement | null>(null);
+
 export type SortState = { key: string; dir: 1 | -1 } | null;
 const cmp = (a: unknown, b: unknown) => (typeof a === 'number' && typeof b === 'number' ? a - b : cell(a).localeCompare(cell(b), undefined, { numeric: true, sensitivity: 'base' }));
 
@@ -106,6 +111,14 @@ export type ListSearch<R = any> = ReturnType<typeof useListSearch<R>>;
 /** The bar: search, Match on, Filter, the "N of M" count and a "⋯" menu (export the filtered rows, copy link, clear). */
 export function ListBar<R>({ def, list, className = '', slash = false, views, sortMenu = false, children }: { def: ListDef<R>; list: ListSearch<R>; className?: string; slash?: boolean; /** lists that are not a table (cards, chips): a "Sort" button listing the fields */ sortMenu?: boolean; /** saved-views scope: lets the user save this search + filters by name */ views?: string; children?: ReactNode }) {
   const overlays = useOverlays();
+  const slot = useContext(CardSlot);
+  const [open, setOpen] = useState(false);
+  if (slot && !open && !list.active && !list.sort) {
+    return createPortal(
+      <button type="button" onClick={() => setOpen(true)} data-list-open={def.key} aria-label={`Search ${def.scope}`} title={`Search, filter, sort or export ${def.scope}`}
+        className="grid h-[22px] w-[22px] shrink-0 cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent text-[#8a95a1] hover:bg-[#F3F7FA] hover:text-[#005B96] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]"><Search size={13} /></button>,
+      slot);
+  }
   // one export behaviour in the whole product: the rows on screen through the kit (exportRows -> agent F's data file)
   const exportList = (kind: 'csv' | 'xlsx') => exportRows(def.scope, def.fields.map((f) => f.label), list.rows.map((r) => def.fields.map((f) => cell(f.get(r)))), kind, { filters: list.s.filters, facets: list.facets, q: list.q.trim() });
   const menu = (e: React.MouseEvent) => {
@@ -154,7 +167,8 @@ export function ListBar<R>({ def, list, className = '', slash = false, views, so
 
 /** Honest empty state for a filtered list. Renders nothing while rows are shown. */
 export function ListEmpty<R>({ def, list }: { def: ListDef<R>; list: ListSearch<R> }) {
-  if (!list.total) return <p className="m-0 py-1 text-[11px] text-[#94A3B8]" data-list-hint={def.key}>Nothing to search yet: once there are {def.scope}, a search with filters appears here.</p>;
+  const inCard = !!useContext(CardSlot);
+  if (!list.total) return inCard ? null :  <p className="m-0 py-1 text-[11px] text-[#94A3B8]" data-list-hint={def.key}>Nothing to search yet: once there are {def.scope}, a search with filters appears here.</p>;
   if (list.rows.length) return null;
   return (
     <div className="flex items-center justify-center gap-2 py-4 text-[12px] text-[#64748B]" data-list-empty={def.key}>

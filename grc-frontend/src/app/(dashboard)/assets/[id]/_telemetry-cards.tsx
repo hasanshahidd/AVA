@@ -12,7 +12,7 @@ import Link from 'next/link';
 
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { toItems, blocksFor, isLinux } from './_overview-map';
-import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { CardSlot, ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useUrlSmartSearch } from '@/components/interactive/SmartSearch';
 import { Mark, matches } from '@/lib/interactive/mark';
@@ -49,13 +49,17 @@ export function useCardFocus(key?: string) {
 
 export function Card({ title, meta, warn, span, children, className = '', card }: { title: React.ReactNode; meta?: React.ReactNode; warn?: boolean; span?: 2 | 3; children: React.ReactNode; className?: string; /** list key (LISTS) this card holds */ card?: string }) {
   const cls = (warn ? 'bg-[#fffaf0] border border-[#f0d9a8] rounded-xl overflow-hidden ' + SHADOW : CARD) + useCardFocus(card);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);   // the card's list bar folds to an icon here
   return (
     <section data-card={card} className={cls + (span === 2 ? ' lg:col-span-2' : span === 3 ? ' lg:col-span-3' : '') + ' flex flex-col ' + className}>
-      <div className={'mb-2 flex items-baseline justify-between gap-3 border-b px-3.5 py-2 ' + (warn ? 'border-[#f0d9a8] bg-[#fdf1d8]' : 'border-[#DCE5EE] bg-[#F3F7FA]')}>
+      <div className="flex items-center justify-between gap-3 px-3.5 pt-2.5 pb-1.5">
         <h4 className="text-[13px] font-bold text-[#0f1f2b] m-0">{title}</h4>
-        {meta != null && <span className={'text-[10.5px] whitespace-nowrap ' + (warn ? 'font-semibold text-[#b45309]' : 'text-[#8a95a1]')}>{meta}</span>}
+        <span className="flex items-center gap-1.5 min-w-0">
+          {meta != null && <span className={'text-[10.5px] whitespace-nowrap ' + (warn ? 'font-semibold text-[#b45309]' : 'text-[#8a95a1]')}>{meta}</span>}
+          <span ref={setSlot} className="flex items-center empty:hidden" />
+        </span>
       </div>
-      <div className="px-3.5 pb-3 flex-1 min-w-0">{children}</div>
+      <div className="px-3.5 pb-3 flex-1 min-w-0"><CardSlot.Provider value={slot}>{children}</CardSlot.Provider></div>
     </section>
   );
 }
@@ -463,6 +467,7 @@ export function SoftwareCards({ A }: { A: any }) {
   const sources = Array.from(new Set(sw.map((p) => p.source).filter((s) => s && s !== '—')));
   const virtKeys = ['virtualization', 'virt', 'docker', 'podman'].filter((k) => sec(pp, k));
   const [panel, setPanel] = useState<'packages' | 'services' | 'shares' | 'tasks'>(sw.length ? 'packages' : 'services');
+  const [panelSlot, setPanelSlot] = useState<HTMLElement | null>(null);   // the panel's list bar folds to an icon here
   const aq = useContext(AssetQ);
   const running = svcs.filter(isRunning).length;
   // "N findings mention it": the findings of this asset whose title / CVE / component contains the package
@@ -538,8 +543,9 @@ export function SoftwareCards({ A }: { A: any }) {
               {label}
             </button>
           ))}
+          <span ref={setPanelSlot} className="flex items-center empty:hidden" />
         </div>
-        <div className="px-3.5 pb-2.5">
+        <div className="px-3.5 pb-2.5"><CardSlot.Provider value={panelSlot}>
           {panel === 'packages' && (
             <>
               <ListBar def={pkgDef} list={pkgL} className="mb-2" views="asset.packages" />
@@ -593,7 +599,7 @@ export function SoftwareCards({ A }: { A: any }) {
           )}
           {panel === 'shares' && <GenericTable name="Shares" headers={['Share', 'Path', 'Description', 'Type']} rows={shareList.map((s) => [s.name || '—', s.path || '—', s.description || '—', s.type || '—'])} />}
           {panel === 'tasks' && (isObj(tasks) ? <div className="max-w-sm"><Rest data={tasks} used={[]} /></div> : <Muted>Scheduled tasks not collected</Muted>)}
-        </div>
+        </CardSlot.Provider></div>
       </section>
 
       <Card title="Virtualization & containers" span={2}>
