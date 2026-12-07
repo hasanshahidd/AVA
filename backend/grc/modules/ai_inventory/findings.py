@@ -6,6 +6,7 @@ Definitions:
   EXPOSED     high    an AI runtime listens on a non-loopback address
   UNAPPROVED  low     an AI tool nobody approved (rejected -> medium). Network / identity sightings: rejected only.
   MCP_SHELL   high    an MCP server that gives the AI client a shell or the file system
+  IDENTITY_UNAPPROVED  medium  a rejected AI app granted in an identity directory (on the connector's asset)
 Repo and cloud items have their own findings (F15 / F14) and get none here.
 """
 from __future__ import annotations
@@ -17,6 +18,9 @@ from typing import Any, Dict, List, Optional
 from .catalogue import CATEGORIES, exposed_listens, mcp_is_shell
 
 AI_FINDING_SOURCES = ("agent:ai", "agentless:ai", "probe:ai", "netflow:ai", "identity:ai")
+# identity:ai findings sit on an identity connector's asset and are synced from the directory, not the host
+HOST_FINDING_SOURCES = tuple(s for s in AI_FINDING_SOURCES if s != "identity:ai")
+IDENTITY_DEF = "IDENTITY_UNAPPROVED"
 _LABEL_ORDER = ("agent", "agentless", "probe", "netflow", "identity")
 _SAAS_ONLY = {"netflow", "identity"}
 # Categories that are tools someone chose to install or use (approval applies). Libraries, model files,
@@ -108,17 +112,31 @@ def finding_rows(host_id: int, host_label: str, item: Dict[str, Any], label: str
     return rows
 
 
-def close_stale_ai_findings(db, tenant_id: int, host_id: int, keep: set) -> int:
+def identity_row(asset_id: int, asset_label: str, key: str, name: str, directory: str, org_wide: bool) -> Dict[str, Any]:
+    """The finding for a rejected AI app that people were granted in an identity directory, filed on the
+    directory connector's asset. Its own definition, so it never shares a vuln_id with a host finding."""
+    item = {"key": key, "name": name}
+    who = "An administrator consented for every user." if org_wide else "People signed in to it with company accounts."
+    return _row(asset_id, asset_label, item, "identity", IDENTITY_DEF, "medium",
+                f"Rejected AI app granted in {directory}: {name}",
+                f"{name} has access to accounts in {directory}. {who} Its approval in AI inventory is rejected.",
+                f"Revoke the app's access in {directory} (remove its consent grants / user assignments), or change "
+                f"its approval in AI inventory.", None)
+
+
+def close_stale_ai_findings(db, tenant_id: int, host_id: int, keep: set, sources: tuple = AI_FINDING_SOURCES,
+                            only: Optional[set] = None) -> int:
     """Close every open AI finding of this host whose vuln_id is not in `keep` (its condition is no longer
-    true on the host's latest stored state), including the host's last one. Decision states (accepted, false
-    positive, ...) are left alone; a later re-sight reopens through _upsert_vuln. Commits only when it closed
-    something. Returns the count closed."""
+    true on the host's latest stored state), including the host's last one. `sources` limits it to the findings
+    one collector owns; `only` limits it to those vuln_ids. Decision states (accepted, false positive, ...) are
+    left alone; a later re-sight reopens through _upsert_vuln. Commits only when it closed something. Returns
+    the count closed."""
     from grc.models import Vulnerability as _V
     from grc.modules.pentest.service import _CLOSED_STATUSES
     open_ = (db.query(_V).filter(_V.tenant_id == tenant_id, _V.vuln_id.like(f"AGENT-AI-{int(host_id)}-%"),
-                                 _V.source.in_(AI_FINDING_SOURCES), _V.status.notin_(tuple(_CLOSED_STATUSES)))
+                                 _V.source.in_(sources), _V.status.notin_(tuple(_CLOSED_STATUSES)))
              .all())
-    stale = [v for v in open_ if v.vuln_id not in keep]
+    stale = [v for v in open_ if v.vuln_id not in keep and (only is None or v.vuln_id in only)]
     now = datetime.utcnow()
     for v in stale:
         v.status = "auto_closed_fixed"
@@ -153,5 +171,5 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
         rows = _pt._dedup_findings(rows)
         keep.update(r["vid"] for r in rows)
         written += _pt._write_rows(db, tenant_id, target, rows)
-    close_stale_ai_findings(db, tenant_id, host.id, keep)
+    close_stale_ai_findings(db, tenant_id, host.id, keep, HOST_FINDING_SOURCES)
     return written

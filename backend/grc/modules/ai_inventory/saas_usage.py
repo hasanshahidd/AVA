@@ -17,7 +17,9 @@ import hmac
 import logging
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional
+from urllib.parse import urlsplit
 
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .catalogue import entry, match_domain, match_software
@@ -139,33 +141,158 @@ def _adapter(conn) -> Any:
                          oauth_tokens=decrypt_credentials(conn.oauth_tokens) or {})
 
 
+def _identity_connections(db: Session, tenant_id: int) -> list:
+    from grc.models import IntegrationConnection
+    return (db.query(IntegrationConnection)
+            .filter(IntegrationConnection.tenant_id == tenant_id,
+                    IntegrationConnection.integration_type.in_(IDENTITY_PROVIDERS),
+                    IntegrationConnection.is_active.is_(True))
+            .order_by(IntegrationConnection.id).all())
+
+
+def connector_asset(db: Session, tenant_id: int, conn) -> Optional[Any]:
+    """The inventory asset that stands for an identity connector, or None. Never invented: the asset the
+    connection was saved for (credentials_extra_json["asset_id"], the connection-matcher binding), else the one
+    asset whose host name / IP is exactly the connector's console host (an Okta org URL). Several matches = None."""
+    from grc.models import ITAsset
+    from grc.modules.compliance_plugins.services.connection_matcher import bound_asset_id
+    live = (ITAsset.tenant_id == tenant_id, ITAsset.status != "decommissioned")
+    bound = bound_asset_id(conn)
+    if bound is not None:
+        return db.query(ITAsset).filter(ITAsset.id == bound, *live).first()
+    cu = (conn.console_url or "").strip()
+    host = (urlsplit(cu if "://" in cu else f"//{cu}").hostname or "") if cu else ""
+    if not host:
+        return None
+    hits = db.query(ITAsset).filter(or_(func.lower(ITAsset.host_name) == host, ITAsset.ip_address == host), *live).limit(2).all()
+    return hits[0] if len(hits) == 1 else None
+
+
+def _directory(conn) -> str:
+    from grc.modules.connectors.registry import get_provider_meta
+    meta = get_provider_meta(conn.integration_type)
+    return f"{meta.label if meta else conn.integration_type} ({conn.connection_name})"
+
+
+def _asset_label(a) -> str:
+    return a.host_name or a.ip_address or a.name or f"asset-{a.id}"
+
+
+def _write_identity(db: Session, tenant_id: int, asset, conn, keys: Dict[str, tuple], amap) -> set:
+    """Write the finding of every rejected key in `keys` ({key: (org-wide consent, app name in the directory)})
+    on the connector's asset. Returns the vuln_ids written (the keep set)."""
+    from grc.modules.pentest import service as _pt
+    from .approval import approval_for
+    from .findings import identity_row
+    rows = [identity_row(asset.id, _asset_label(asset), k, app or (entry(k) or {}).get("name") or k, _directory(conn), org)
+            for k, (org, app) in sorted(keys.items())
+            if approval_for(db, tenant_id, k, asset.id, _map=amap)["status"] == "rejected"]
+    if rows:
+        _pt._write_rows(db, tenant_id, asset.id, rows)
+    return {r["vid"] for r in rows}
+
+
+def identity_findings(db: Session, tenant_id: int, seen: Dict[int, Any], failed_assets: Iterable[int] = ()) -> Dict[int, int]:
+    """Daily, after the grants are committed. `seen` = {connection id: (conn, asset, {key: (org-wide, app)})} for every
+    connection fetched successfully; it is the whole truth for those assets, so their identity findings that are
+    no longer rejected or no longer granted close. Identity findings on an asset that is no longer an active
+    connector's asset close too; assets of a connection that failed today are left as they are."""
+    from grc.models import Vulnerability as _V
+    from grc.modules.pentest.service import _CLOSED_STATUSES
+    from .approval import approval_map
+    from .findings import close_stale_ai_findings
+    amap = approval_map(db, tenant_id)
+    keep: Dict[int, set] = {}
+    for conn, asset, keys in seen.values():
+        keep.setdefault(asset.id, set()).update(_write_identity(db, tenant_id, asset, conn, keys, amap))
+    closed = {aid: close_stale_ai_findings(db, tenant_id, aid, vids, ("identity:ai",))
+              for aid, vids in keep.items() if aid not in set(failed_assets)}
+    active = {a.id for a in (connector_asset(db, tenant_id, c) for c in _identity_connections(db, tenant_id)) if a}
+    orphans = {int(v.vuln_id.split("-")[2]) for v in db.query(_V.vuln_id).filter(
+        _V.tenant_id == tenant_id, _V.source == "identity:ai", _V.vuln_id.like("AGENT-AI-%"),
+        _V.status.notin_(tuple(_CLOSED_STATUSES)))} - active
+    for aid in orphans:
+        closed[aid] = close_stale_ai_findings(db, tenant_id, aid, set(), ("identity:ai",))
+    return closed
+
+
+def identity_findings_for_key(db: Session, tenant_id: int, key: str, now: Optional[datetime] = None) -> None:
+    """After an approval change of `key`: no longer rejected -> its identity findings close now; rejected -> a
+    finding opens on every connector asset whose directory granted it in today's fetch. A directory not yet read
+    today is left to the daily run (unseen today is not proof the grant is gone). May commit."""
+    from .approval import approval_for, approval_map
+    from .findings import IDENTITY_DEF, close_stale_ai_findings, vuln_id
+    today = (now or datetime.utcnow()).date()
+    amap = approval_map(db, tenant_id)
+    rows = db.query(AiSaasUsage).filter(AiSaasUsage.tenant_id == tenant_id, AiSaasUsage.catalogue_key == key,
+                                        AiSaasUsage.day == today, AiSaasUsage.source.like("identity:%")).all()
+    for conn in _identity_connections(db, tenant_id):
+        asset = connector_asset(db, tenant_id, conn)
+        if asset is None:
+            continue
+        if approval_for(db, tenant_id, key, asset.id, _map=amap)["status"] != "rejected":
+            close_stale_ai_findings(db, tenant_id, asset.id, set(), ("identity:ai",), only={vuln_id(asset.id, IDENTITY_DEF, key)})
+            continue
+        mine = [r for r in rows if r.source == f"identity:{conn.integration_type}"
+                and asset.id in ((r.evidence or {}).get("assets") or [])]
+        if mine:
+            app = next(((r.evidence or {}).get("app") for r in mine if (r.evidence or {}).get("app")), None)
+            _write_identity(db, tenant_id, asset, conn, {key: (any(r.user_ref == ALL_USERS for r in mine), app)}, amap)
+
+
+def identity_connectors(db: Session, tenant_id: int) -> List[Dict[str, Any]]:
+    """Active identity connectors and where their findings go (shown with the /saas list)."""
+    out = []
+    for c in _identity_connections(db, tenant_id):
+        a = connector_asset(db, tenant_id, c)
+        out.append({"id": c.id, "name": c.connection_name, "provider": c.integration_type,
+                    "asset_id": a.id if a else None, "asset_name": _asset_label(a) if a else None,
+                    "findings": "on the connector's asset" if a else "no asset for this connector"})
+    return out
+
+
 def sync_identity_grants(db: Session, tenant_id: int, *, now: Optional[datetime] = None,
                          adapter_for: Optional[Callable[[Any], Any]] = None) -> Dict[str, Any]:
     """Daily: every active Entra / Okta / Google Workspace identity connection lists the AI apps people granted
     access to; one row per (app key, user) for today. A connection that fails (missing permission or scope)
-    is reported in the result and never stops the others. Commits."""
-    from grc.models import IntegrationConnection
+    is reported in the result and never stops the others. Then the identity findings of the connectors that
+    have an asset (rejected apps only). Commits."""
     from .service import ai_discovery_enabled
     if not ai_discovery_enabled(db, tenant_id):
         return {"skipped": "ai_discovery_disabled"}
     day = (now or datetime.utcnow()).date()
     named = named_users(db, tenant_id)
     out: Dict[str, Any] = {}
-    conns = db.query(IntegrationConnection).filter(IntegrationConnection.tenant_id == tenant_id,
-                                                   IntegrationConnection.integration_type.in_(IDENTITY_PROVIDERS),
-                                                   IntegrationConnection.is_active.is_(True)).all()
-    for c in conns:
+    seen: Dict[int, Any] = {}
+    failed: set = set()
+    for c in _identity_connections(db, tenant_id):
+        asset = connector_asset(db, tenant_id, c)
         try:
             grants = (adapter_for or _adapter)(c).fetch_app_grants(keep=lambda n, h: ai_key_for_app(n, h) is not None)
             rows = [{"key": ai_key_for_app(g.app_name, g.hosts), "source": f"identity:{c.integration_type}",
-                     "user": g.user, "day": day, "app": g.app_name, "scopes": g.scopes} for g in grants]
+                     "user": g.user, "day": day, "app": g.app_name, "scopes": g.scopes,
+                     "assets": [asset.id] if asset else []} for g in grants]
             n = record_usage(db, tenant_id, rows, named=named)
             db.commit()
-            out[str(c.id)] = {"status": "ok", "grants": n}
+            out[str(c.id)] = {"status": "ok", "grants": n,
+                              "findings": "on the connector's asset" if asset else "no asset for this connector"}
+            if asset is not None:
+                keys: Dict[str, tuple] = {}
+                for r in rows:
+                    org, app = keys.get(r["key"], (False, None))
+                    keys[r["key"]] = (org or not r["user"], app or r["app"])
+                seen[c.id] = (c, asset, keys)
         except Exception as exc:  # noqa: BLE001 - one connection's permission gap never stops the rest
             db.rollback()
             logger.warning("ai_inventory: AI app grants from connection %s failed: %s", c.id, exc)
             out[str(c.id)] = {"status": "error", "error": str(exc)[:300]}
+            if asset is not None:
+                failed.add(asset.id)
+    try:
+        identity_findings(db, tenant_id, seen, failed)
+    except Exception:  # noqa: BLE001 - the grants are saved; the next run syncs the findings again
+        db.rollback()
+        logger.warning("ai_inventory: identity findings sync failed for tenant %s", tenant_id, exc_info=True)
     return out
 
 

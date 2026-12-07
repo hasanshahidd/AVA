@@ -100,4 +100,10 @@ def set_approval(db: Session, tenant_id: int, user_id: Optional[int], catalogue_
             db.rollback()
             logging.getLogger(__name__).warning("AI findings sync failed for asset %s (non-fatal)", host.id,
                                                 exc_info=True)
+    try:
+        from .saas_usage import identity_findings_for_key
+        identity_findings_for_key(db, tenant_id, key)
+    except Exception:
+        db.rollback()
+        logging.getLogger(__name__).warning("AI identity findings sync failed for %s (non-fatal)", key, exc_info=True)
     return out

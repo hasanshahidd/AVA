@@ -77,6 +77,12 @@ export function aiTrackEntry(r: AiItem, inventory?: any[] | null): { softwareKey
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
+/** Tenant switches (admin:settings:edit): AI discovery on / off, and cloud-AI use under people's names (default: pseudonyms). */
+export type AiSettings = { ai_discovery_enabled: boolean; ai_saas_named_users: boolean };
+export const aiSettingsKey = ['ai-inventory', 'settings'] as const;
+export const aiSettings = async () => (await apiClient.get<AiSettings>('/ai-inventory/settings')).data;
+export const saveAiSettings = async (body: Partial<AiSettings>) => (await apiClient.put<AiSettings>('/ai-inventory/settings', body)).data;
+
 export async function setAiApproval(body: { catalogue_key: string; status: AiApprovalStatus; conditions?: string | null; asset_id?: number | null }) {
   return (await apiClient.post('/ai-inventory/approvals', body)).data;
 }
