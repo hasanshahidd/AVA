@@ -175,6 +175,9 @@ def software_way(child, bound_login: bool) -> Optional[str]:
     if str(getattr(child, "asset_type", "") or "").lower() != "application" or not getattr(child, "parent_asset_id", None):
         return None
     pp = child.platform_properties if isinstance(getattr(child, "platform_properties", None), dict) else {}
-    if pp.get("software_agent"):
+    sa, req = pp.get("software_agent"), pp.get("agent_software_scan")
+    if isinstance(sa, dict) and isinstance(req, dict) and req.get("agent_id") == sa.get("agent_id"):
+        return "host_agent"            # read by the host's own CAIVA agent (no login, nothing installed for it)
+    if sa:
         return "agent"
     return "agentless" if (bound_login or getattr(child, "credential_profile_id", None)) else "agentless_nologin"

@@ -1034,6 +1034,8 @@ class ITAssetResponse(BaseModel):
     parent_asset_id: Optional[int] = None
     # transient, tracked software only: agent | agentless | agentless_nologin (services/software_setup.software_way)
     software_way: Optional[str] = None
+    # transient, hosts only: software read on it that is not an asset yet (services/software_track.untracked_software)
+    software_untracked: Optional[int] = None
     owner_id: Optional[int]
     owner_name: Optional[str] = None
     custodian: Optional[str] = None

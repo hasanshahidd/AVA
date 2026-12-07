@@ -135,7 +135,7 @@ export default function AssetOverview({ A, surface, riskProfile, software }: { A
     <AssetQ.Provider value={assetQ}>
     <div className="inv2" style={{ fontSize: 13.5 }} data-asset-overview>
       {/* toggle pages */}
-      <div className="flex gap-5 border-b border-[#e8ecee] mb-2.5 overflow-x-auto overflow-y-hidden px-0.5">
+      <div className="flex flex-wrap gap-x-5 border-b border-[#e8ecee] mb-2.5 px-0.5">{/* fixed: never scrolls (owner 2026-12-07) */}
         {tabs.map((t) => (
           <button key={t.key} type="button" title={t.sub} onClick={() => setTab(t.key)}
             className={'text-[12.5px] whitespace-nowrap pb-1.5 -mb-px border-b-2 ' + (active === t.key ? 'font-semibold text-[#014A81] border-[#005B96]' : 'font-medium text-[#6b7787] border-transparent hover:text-[#0f1f2b]')}>

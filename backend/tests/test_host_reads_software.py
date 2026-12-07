@@ -35,3 +35,33 @@ def test_untracked_read_is_kept_hidden_on_the_host():
     assert f["version"] == "131" and f["software_key"] == "edge" and "junk" not in f
     assert set(host.platform_properties) == {"cpu", FACTS}
     assert ISSUED.endswith("_at")       # volatile section: the history never journals the stamps
+
+
+def test_untracked_software_lists_reads_and_databases_but_not_tracked_ones():
+    from grc.services.software_track import untracked_software
+    host = NS(detected_software_json=[
+        {"name": "Microsoft Edge", "version": "131"}, {"name": "Google Chrome", "version": "130", "promoted_asset_id": 7},
+        {"name": "PostgreSQL 16", "version": "16.2"}, {"name": "7-Zip 23.01", "version": "23.01"}],
+        platform_properties={FACTS: {
+            "edge": {"product": "Microsoft Edge", "version": "131.0", "edition": "Microsoft Corporation", "config_paths": ["C:\Edge"],
+                     "properties": {"extensions": {"data": []}}, "read_at": "2026-12-07T10:00:00"},
+            "chrome": {"product": "Google Chrome", "version": "130", "properties": {}}}})
+    rows = {r["name"]: r for r in untracked_software(host)}
+    assert list(rows) == ["Microsoft Edge", "PostgreSQL 16", "7-Zip 23.01"]   # read first, then databases, then the rest
+    assert rows["7-Zip 23.01"]["read_by"] is None                             # Chrome is an asset: not listed
+    assert rows["Microsoft Edge"]["publisher"] == "Microsoft Corporation" and rows["Microsoft Edge"]["install_path"] == "C:\Edge"
+    assert rows["PostgreSQL 16"]["needs_login"] is True
+
+
+def test_untracked_software_page_has_the_tracked_profile_shape():
+    from grc.routers.assets_router import get_software_read
+    from unittest.mock import patch
+    host = NS(id=5, name="PC", host_name="PC", ip_address="10.0.0.5", os_version="Windows 11", os_family="windows",
+              detected_software_json=[{"name": "Microsoft Edge", "version": "131", "software_key": "edge"}],
+              platform_properties={FACTS: {"edge": {"product": "Microsoft Edge", "version": "131.0.1", "properties": {
+                  "summary": {"status": "discovered", "data": {"publisher": "Microsoft Corporation"}}}}}})
+    with patch("grc.routers.assets_router._tenant_asset_or_404", return_value=host):
+        out = get_software_read(5, "edge", db=None, current_user=None)
+    p = out["profile"]
+    assert p["asset_id"] == 0 and p["kind"] == "browser" and p["version"] == "131.0.1" and p["publisher"] == "Microsoft Corporation"
+    assert p["version_from"] == "PC's CAIVA agent" and "summary" in out["pp"]

@@ -553,6 +553,13 @@ def list_assets(
     except Exception as e:  # noqa: BLE001 — a chip must never break the register
         logger.warning("software_way not computed: %s", e)
     try:
+        from ..services.software_track import untracked_software
+        for a in assets:
+            if str(a.asset_type or "").lower() != "application" and (a.detected_software_json or (a.platform_properties or {}).get("software_facts")):
+                a.software_untracked = len(untracked_software(a))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("software_untracked not computed: %s", e)
+    try:
         counts = _open_findings_by_asset(db, assets, user_tenants)
         for a in assets:
             a.open_findings = counts.get(a.id, 0)
@@ -4905,6 +4912,37 @@ def _save_software_login(db: Session, asset: ITAsset, kind: str, itype: str, lab
             setattr(prof, k, v)
     db.flush()
     return prof
+
+
+@router.get("/{asset_id}/software-reads")
+def get_software_reads(asset_id: int, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """Software on this host that is not an asset yet, with what the host's agent read for it (register dropdown).
+    Not counted anywhere until it is tracked as an asset."""
+    from ..services.software_track import untracked_software
+    return {"items": untracked_software(_tenant_asset_or_404(db, current_user, asset_id))}
+
+
+@router.get("/{asset_id}/software-reads/{key}")
+def get_software_read(asset_id: int, key: str, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """One software on this host that is not an asset yet, as its own page (owner 2026-12-07): the same profile shape
+    a tracked software asset has (GET /{id}/software-profile, asset_id 0 = not tracked) and what the agent read."""
+    from ..services.software_track import software_kind, untracked_software
+    host = _tenant_asset_or_404(db, current_user, asset_id)
+    r = next((x for x in untracked_software(host) if x["key"] == key), None)
+    if r is None:
+        raise HTTPException(404, "That software is not on this host, or it is already tracked as an asset.")
+    read = r["read_by"] == "host_agent"
+    summ = ((r["properties"].get("summary") or {}).get("data") or {}) if isinstance(r["properties"].get("summary"), dict) else {}
+    profile = {
+        "is_software": True, "asset_id": 0, "name": r["name"], **software_kind(r["name"], r["software_key"]),
+        "software_key": r["software_key"], "benchmark": None,
+        "runs_on": {"id": host.id, "name": host.name or host.host_name, "ip": host.ip_address, "os": host.os_version or host.os_family},
+        "version": r["read_version"] or r["version"],
+        "version_from": f"{host.name}'s CAIVA agent" if read and r["read_version"] else f"{host.name}'s installed-software list",
+        "publisher": summ.get("publisher") or r["publisher"], "install_path": summ.get("install_path") or r["install_path"],
+        "agent": None, "login": None, "awaiting_login": False, "scan": None, "checks": None, "inventory": {},
+    }
+    return {"item": {k: v for k, v in r.items() if k != "properties"}, "profile": profile, "pp": r["properties"]}
 
 
 @router.get("/{asset_id}/software-setup")

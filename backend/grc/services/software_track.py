@@ -381,3 +381,38 @@ def store_host_facts(host, key: str, result: Dict[str, Any], now: Optional[datet
 def host_facts(host, key: Optional[str]) -> Optional[Dict[str, Any]]:
     facts = (host.platform_properties or {}).get(FACTS) if isinstance(host.platform_properties, dict) else None
     return facts.get(key) if isinstance(facts, dict) and key else None
+
+
+@lru_cache(maxsize=8192)
+def _needs_login(name: Optional[str], key: Optional[str]) -> bool:
+    return bool(software_kind(name, key)["needs_login"])
+
+
+def untracked_software(host) -> List[Dict[str, Any]]:
+    """Every software on this host that is not an asset yet, shown under the host in the register at once (owner
+    2026-12-07), with what the host's agent read for it when it has: no-login products the agent read first, then
+    databases (they need a login), then the rest of the installed list. Never counted in the inventory, dashboards or
+    risk posture until it is tracked as an asset."""
+    entries = [e for e in (host.detected_software_json or []) if isinstance(e, dict)]
+    tracked = {host_reads(e.get("name"), e.get("software_key")) or e.get("software_key")
+               for e in entries if e.get("promoted_asset_id")}
+    pp = host.platform_properties if isinstance(host.platform_properties, dict) else {}
+    facts = pp.get(FACTS) if isinstance(pp.get(FACTS), dict) else {}
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for e in entries:
+        name = str(e.get("name") or "").strip()
+        rk = host_reads(name, e.get("software_key"))
+        ident = rk or e.get("software_key") or name.lower()
+        if not name or e.get("promoted_asset_id") or ident in seen or ident in tracked:
+            continue
+        seen.add(ident)
+        f = facts.get(rk) if rk and isinstance(facts.get(rk), dict) else None
+        props = (f or {}).get("properties") if isinstance((f or {}).get("properties"), dict) else {}
+        out.append({"key": ident, "name": name, "software_key": e.get("software_key"), "version": e.get("version"),
+                    "publisher": (f or {}).get("edition") or e.get("publisher"),
+                    "install_path": ((f or {}).get("config_paths") or [None])[0] or e.get("install_location"),
+                    "read_at": (f or {}).get("read_at"), "read_version": (f or {}).get("version"),
+                    "needs_login": _needs_login(name, e.get("software_key")),
+                    "read_by": "host_agent" if f else None, "properties": props})
+    return sorted(out, key=lambda r: (r["read_by"] is None, not r["needs_login"], r["name"].lower()))
