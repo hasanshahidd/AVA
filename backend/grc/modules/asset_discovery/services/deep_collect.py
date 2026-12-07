@@ -915,6 +915,10 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
                                  read_timeout_sec=130, operation_timeout_sec=120)
             if read_windows_apps(sess, asset):
                 refresh_tracked_from_host(db, asset, "the credentialed scan")
+            # and every program in depth: the same file agent 1.3.6 runs (agent/details/windows.ps1)
+            from grc.services.agentless_apps import run_ps_stdin
+            from grc.services.software_details import read_agentless
+            read_agentless(lambda s: run_ps_stdin(sess, s, timeout=110), asset, "windows")
         except Exception:  # noqa: BLE001 — app reads must never fail the collect
             logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
     elif transport != "wmi":
@@ -934,6 +938,10 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
             try:
                 if read_linux_apps(_ssh, asset):
                     refresh_tracked_from_host(db, asset, "the credentialed scan")
+                # and every program in depth: the same file agent 1.3.6 runs (agent/details/linux.sh / macos.sh)
+                from grc.services.software_details import read_agentless
+                _os = "darwin" if "darwin" in str(asset.os_family or "").lower() or "mac" in str(asset.os_family or "").lower() else "linux"
+                read_agentless(_ssh, asset, _os)
             finally:
                 client.close()
         except Exception:  # noqa: BLE001 — app reads must never fail the collect

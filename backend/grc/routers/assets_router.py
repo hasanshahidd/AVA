@@ -556,7 +556,7 @@ def list_assets(
         from ..services.software_track import untracked_software
         for a in assets:
             if str(a.asset_type or "").lower() != "application" and (a.detected_software_json or (a.platform_properties or {}).get("software_facts")):
-                a.software_untracked = len(untracked_software(a))
+                a.software_untracked = len(untracked_software(a, rich=False))
     except Exception as e:  # noqa: BLE001
         logger.warning("software_untracked not computed: %s", e)
     try:
@@ -4932,6 +4932,7 @@ def get_software_reads(asset_id: int, db: Session = Depends(get_db), current_use
 def get_software_read(asset_id: int, key: str, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     """One software on this host that is not an asset yet, as its own page (owner 2026-12-07): the same profile shape
     a tracked software asset has (GET /{id}/software-profile, asset_id 0 = not tracked) and what the agent read."""
+    from ..services.software_details import profile_deep
     from ..services.software_track import software_kind, untracked_software
     host = _tenant_asset_or_404(db, current_user, asset_id)
     r = next((x for x in untracked_software(host) if x["key"] == key), None)
@@ -4948,6 +4949,7 @@ def get_software_read(asset_id: int, key: str, db: Session = Depends(get_db), cu
         if read and r["read_version"] else f"{host.name}'s installed-software list",
         "publisher": summ.get("publisher") or r["publisher"], "install_path": summ.get("install_path") or r["install_path"],
         "agent": None, "login": None, "awaiting_login": False, "scan": None, "checks": None, "inventory": {},
+        "deep": profile_deep(host, r["name"], r["software_key"]),
     }
     return {"item": {k: v for k, v in r.items() if k != "properties"}, "profile": profile, "pp": r["properties"]}
 
@@ -5068,6 +5070,11 @@ def _software_checks(db: Session, child: ITAsset) -> Dict[str, Any]:
     return {"cis": pp.get("agent_first_scan"), "vuln": vuln}
 
 
+def _profile_deep(host, name, software_key):
+    from ..services.software_details import profile_deep
+    return profile_deep(host, name, software_key)
+
+
 @router.get("/{asset_id}/software-profile")
 def get_software_profile(
     asset_id: int,
@@ -5145,6 +5152,8 @@ def get_software_profile(
         "checks": _software_checks(db, child),
         # what the host's inventory knows about it (service name / state / account, listen port…)
         "inventory": {k: v for k, v in attrs.items() if not str(k).startswith("_") and k != "install_path"},
+        # the host's in-depth read of this program (agent 1.3.6+ / credentialed scan) and what AI Discovery found
+        "deep": _profile_deep(host, entry.get("name") or name, entry.get("software_key") or child.os_normalized),
     }
 
 

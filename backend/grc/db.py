@@ -408,6 +408,10 @@ def _ensure_asset_dns_aliases(engine: Engine) -> None:
         conn.execute(text(
             "ALTER TABLE grc_it_assets ADD COLUMN IF NOT EXISTS dns_aliases JSON"
         ))
+        # agent >= 1.3.6 / credentialed scan: an in-depth read of every installed program (kept out of list responses)
+        conn.execute(text(
+            "ALTER TABLE grc_it_assets ADD COLUMN IF NOT EXISTS software_details_json JSON"
+        ))
 
 
 def _ensure_hosted_scan_columns(engine: Engine) -> None:

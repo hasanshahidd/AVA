@@ -384,10 +384,10 @@ export default function AssetsPage() {
           toggle below it — so the page name appears once and the toggle sits
           left, styled like the mock (grey track, white pill, green active). */}
       <div className="inv2 as-fadeup" style={{ marginBottom: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-          <div>
-            <h1 style={{ fontSize: 19, letterSpacing: '-.025em' }}>IT Asset Inventory</h1>
-          </div>
+        {/* one row: title, then the level search bar (LevelSearch portals it into data-level-slot), Menu in the corner */}
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
+          <h1 style={{ fontSize: 19, letterSpacing: '-.025em', whiteSpace: 'nowrap', lineHeight: '30px', margin: 0 }}>IT Asset Inventory</h1>
+          <div data-level-slot style={{ flex: 1, minWidth: 0, display: 'flex', marginLeft: 24 }} />
           {/* View switch (Overview / Inventory / CIS) + Add/Import folded into one
               labeled top-right menu (owner request — "a clickable word" box). */}
           <div style={{ display: 'flex', gap: 9, alignItems: 'center' }}>

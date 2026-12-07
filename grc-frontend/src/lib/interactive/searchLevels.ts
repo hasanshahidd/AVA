@@ -26,6 +26,7 @@ export type Level = {
   chips?: boolean;                         // the bar shows the page filter's chips (the page has no floating chips of its own)
   pfBase?: Record<string, string>;         // the basis the cards count on (merged into the bar's count and drawer), e.g. every inventory row
   textOnly?: boolean;                      // the page applies the search text only (no record filters reach its numbers): no Filters, no count
+  noCount?: boolean;                       // the bar shows no count (the page's own header carries the bar in one row)
 };
 
 // V3 F3: each bar states what it counts; `scope` must name the record type of `types` (no "on this page" for another type)
@@ -60,7 +61,7 @@ export const LEVELS: Level[] = [
   L('inv-history', 'Inventory', 'History', /^\/assets$/, { when: { tab: ['history'] }, scope: 'assets (open one for its change history)', noun: 'assets', types: ['assets'] }),
   own('inv-software', 'Inventory', 'Software', /^\/assets$/, 'software installed on your assets', { tab: ['software'] }),
   L('inv-agents', 'Inventory', 'Agents', /^\/assets$/, { when: { tab: ['agents'] }, scope: 'agents listed here', noun: 'agents', types: ['agents'] }),
-  L('inv-overview', 'Inventory', 'Overview', /^\/assets$/, { mode: 'records', pf: 'assets', pfBase: { scope: 'all' }, chips: true, scope: 'the inventory: assets, their software, services and agents', types: ['assets', 'packages', 'services', 'agents'] }),
+  L('inv-overview', 'Inventory', 'Overview', /^\/assets$/, { mode: 'records', pf: 'assets', pfBase: { scope: 'all' }, chips: true, noCount: true, scope: 'the inventory: assets, their software, services and agents', types: ['assets', 'packages', 'services', 'agents'] }),
   own('asset-detail', 'Inventory', 'Asset detail (tabs and cards)', /^\/assets\/\d+$/, 'this asset, each tab and each card'),
   L('asset-history', 'Inventory', 'Asset history', /^\/assets\/\d+\/history$/, { scope: "this asset's change history" }),
   L('crit-assessments', 'Inventory', 'Criticality assessments', /^\/assets\/criticality-assessments$/, { scope: 'criticality assessments listed here', noun: 'assets', types: ['assets'] }),

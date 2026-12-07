@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.3.5"
+AGENT_VERSION = "1.3.6"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -1163,6 +1163,34 @@ def agent_app_specs(authorization: Optional[str] = Header(default=None), db: Ses
     host = db.get(ITAsset, agent.asset_id) if agent.asset_id else None
     needs_login = sorted({r["name"] for r in untracked_software(host) if r["needs_login"]}) if host is not None else []
     return {"software": software, "needs_login": needs_login}
+
+
+class SoftwareDetailsIn(BaseModel):
+    os: str
+    raw: str
+
+
+@router.post("/software-details")
+def agent_software_details(body: SoftwareDetailsIn, authorization: Optional[str] = Header(default=None),
+                           db: Session = Depends(get_db)):
+    """Agent 1.3.6+: the in-depth read of every program on its host (agent/details/*), kept on the host; the
+    software pages under the host and the tracked software assets show it."""
+    from grc.models import ITAsset
+    from grc.services.software_details import store
+    from grc.services.software_track import refresh_tracked_from_host
+    agent = _agent_by_api_token(db, authorization)
+    host = db.get(ITAsset, agent.asset_id) if agent.asset_id else None
+    if host is None or host.tenant_id != agent.tenant_id:
+        raise HTTPException(404, "This agent has no host asset yet")
+    if body.os not in ("windows", "linux", "darwin") or len(body.raw) > 20_000_000:
+        raise HTTPException(422, "Unsupported os or output too large")
+    try:
+        n = store(host, body.os, body.raw, "host_agent")
+    except ValueError as e:              # malformed JSON from the Windows read: keep the last good read
+        raise HTTPException(422, f"Could not read the output: {e}") from e
+    refresh_tracked_from_host(db, host, "the host agent")
+    db.commit()
+    return {"programs": n}
 
 
 class SoftwareResultIn(BaseModel):
