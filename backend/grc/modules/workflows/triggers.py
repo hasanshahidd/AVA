@@ -69,6 +69,9 @@ TRIGGERS: List[Dict] = [
     {"event": "ai.tool_detected", "module": "AI Inventory", "label": "AI tool found on a host", "fields": _AI},
     {"event": "ai.runtime_exposed", "module": "AI Inventory", "label": "AI runtime reachable from the network", "fields": _AI},
     {"event": "ai.model_added", "module": "AI Inventory", "label": "New AI model found on a host", "fields": _AI + ["model"]},
+    {"event": "ai.gateway_budget", "module": "AI Inventory", "label": "AI gateway key reached 80% / 100% of its budget",
+     "fields": ["key_id", "key_name", "app_tag", "owner", "threshold", "percent_used", "tokens_used", "cost_used_usd",
+                "budget_tokens", "budget_usd", "budget_mode", "month"]},
     # Help Desk
     {"event": "ticket.created", "module": "Help Desk", "label": "Ticket created", "fields": _T},
     {"event": "ticket.status_changed", "module": "Help Desk", "label": "Ticket status changed", "fields": _T + ["old_status_category"]},

@@ -17,6 +17,8 @@ Two wire families, httpx only (no litellm, no vendor SDK):
     {"type": "tool_call", "index": int, "id": str|None, "name": str|None, "arguments_delta": str}
     {"type": "done", <every key of the result above>, "ttft_ms": int|None}   (always last)
 ``list_models(conn, *, timeout=15) -> [model ids]``.
+``embed(conn, inputs, *, model, dimensions=None, timeout=60) -> {vectors, usage, latency_ms, raw_model}`` (OpenAI
+family and Azure OpenAI only; the customer AI gateway's /v1/embeddings).
 Both raise ModelCallError (kind, status, retry_after; the message is safe to show and never holds the key).
 
 Every connection goes through the Help Desk AI egress check (rca.ai.egress): link-local / metadata / unspecified
@@ -99,8 +101,11 @@ def _azure_new(conn: Any) -> bool:
     return (conn.api_version or "") >= _AZURE_NEW_API
 
 
+_PATHS = {"chat": "chat/completions", "models": "models", "embeddings": "embeddings"}
+
+
 def _endpoint(conn: Any, what: str, model: Optional[str] = None):
-    """(url, headers, params) for "chat" or "models"."""
+    """(url, headers, params) for "chat", "models" or "embeddings" (OpenAI family only)."""
     key, base, p = _key(conn), conn.base_url.rstrip("/"), conn.provider
     if not key and p not in SELF_HOSTED:     # e.g. its key was removed: never send a blank one
         raise ModelCallError("auth", "This connection has no API key saved: enter one.")
@@ -108,10 +113,9 @@ def _endpoint(conn: Any, what: str, model: Optional[str] = None):
         return (f"{base}/v1/messages" if what == "chat" else f"{base}/v1/models",
                 {"x-api-key": key or "", "anthropic-version": ANTHROPIC_VERSION}, {})
     if p == "azure_openai":
-        url = f"{base}/openai/deployments/{quote(model or '', safe='')}/chat/completions" if what == "chat" else ""
+        url = f"{base}/openai/deployments/{quote(model or '', safe='')}/{_PATHS[what]}" if what != "models" else ""
         return url, {"api-key": key or ""}, {"api-version": conn.api_version}
-    return (f"{base}/chat/completions" if what == "chat" else f"{base}/models",
-            {"Authorization": f"Bearer {key}"} if key else {}, {})
+    return f"{base}/{_PATHS[what]}", {"Authorization": f"Bearer {key}"} if key else {}, {}
 
 
 # ─── errors and retries ──────────────────────────────────────────────────────
@@ -476,6 +480,42 @@ def chat(conn: Any, messages: List[dict], *, model: str, temperature: Optional[f
         data = _json(_send(lambda: client.post(url, headers=headers, params=params, json=body), key))
     result = _anthropic_result(data) if conn.provider == "anthropic" else _openai_result(data)
     return {**result, "latency_ms": round((time.monotonic() - started) * 1000)}
+
+
+def embed(conn: Any, inputs: List[str], *, model: str, dimensions: Optional[int] = None,
+          timeout: float = DEFAULT_TIMEOUT_S) -> dict:
+    """Embeddings, OpenAI family only (not Anthropic, which has no embeddings API). Always asks for floats.
+    -> {"vectors": [[float, ...], ...] in input order, "usage": {"input": int|None, "output": None},
+        "latency_ms": int, "raw_model": str|None}. Raises ModelCallError."""
+    if conn.provider not in PROVIDERS:
+        raise ModelCallError("unsupported", "This connection's provider is not supported.")
+    if conn.provider == "anthropic":
+        raise ModelCallError("unsupported", "Anthropic has no embeddings API: route embeddings to an OpenAI-family model.")
+    if not isinstance(model, str) or not model.strip():
+        raise ModelCallError("bad_request", "Choose a model.")
+    if not isinstance(inputs, list) or not inputs or not all(isinstance(t, str) for t in inputs):
+        raise ModelCallError("bad_request", "Embeddings input is a text or a list of texts.")
+    url, headers, params = _endpoint(conn, "embeddings", model)
+    body: Dict[str, Any] = {"input": inputs, "encoding_format": "float"}
+    if conn.provider != "azure_openai":
+        body["model"] = model
+    if dimensions is not None:
+        body["dimensions"] = dimensions
+    key = _key(conn)
+    started = time.monotonic()
+    with _client(conn, timeout) as client:
+        data = _json(_send(lambda: client.post(url, headers=headers, params=params, json=body), key))
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or len(rows) != len(inputs):
+        raise ModelCallError("bad_response", GENERIC)
+    ordered = sorted(rows, key=lambda r: r.get("index", 0) if isinstance(r, dict) else 0)
+    vectors = [r.get("embedding") for r in ordered if isinstance(r, dict)]
+    if len(vectors) != len(inputs) or not all(isinstance(v, list) and all(isinstance(x, (int, float)) for x in v)
+                                              for v in vectors):
+        raise ModelCallError("bad_response", GENERIC)
+    u = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    return {"vectors": vectors, "usage": {"input": _int(u.get("prompt_tokens")), "output": None},
+            "latency_ms": round((time.monotonic() - started) * 1000), "raw_model": data.get("model")}
 
 
 def list_models(conn: Any, *, timeout: float = 15.0) -> List[str]:
