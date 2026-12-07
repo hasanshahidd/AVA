@@ -55,6 +55,7 @@ class ExperimentIn(BaseModel):
     dataset_id: int
     dataset_version: Optional[int] = Field(None, ge=1)
     scorers: List[ScorerPick] = Field(..., min_length=1, max_length=service.MAX_SCORERS)
+    confirm_over_limit: bool = False      # run although the estimate is above the per-experiment cost limit
 
 
 class CiRunIn(BaseModel):
@@ -70,6 +71,7 @@ class CiRunIn(BaseModel):
     dataset_id: Optional[int] = None
     dataset_version: Optional[int] = Field(None, ge=1)
     scorers: Optional[List[ScorerPick]] = Field(None, max_length=service.MAX_SCORERS)
+    confirm_over_limit: bool = False
 
 
 class ItemIn(BaseModel):
@@ -173,7 +175,9 @@ def _start(db: Session, e: AiEvalExperiment, slug: Optional[str]) -> None:
 def _create(request: Request, db: Session, user, tid: int, body: Dict[str, Any], source: str) -> AiEvalExperiment:
     try:
         checked = service.checked_experiment(db, tid, body)
-        e = service.new_experiment(db, tid, user, checked, source)
+        est = service.estimate(db, tid, checked)
+        service.check_budget(db, tid, est, bool(body.get("confirm_over_limit")))
+        e = service.new_experiment(db, tid, user, checked, source, est)
     except service.Invalid as exc:
         raise _invalid(db, exc)
     _audit(request, db, user, tid, "create", "ai_evaluation", e.id, e.name,
@@ -201,16 +205,40 @@ def meta(db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     service.ensure_builtin(db, tid)
     db.commit()
-    datasets = db.query(AiEvalDataset).filter(AiEvalDataset.tenant_id == tid).order_by(
-        AiEvalDataset.builtin.desc(), AiEvalDataset.name).all()
     return {"connections": [{k: v for k, v in conn_service.view(c).items()
                              if k in ("id", "name", "provider", "provider_label", "models", "ai_item_ref", "source")}
                             for c in conn_service.listed(db, tid)],
             "scorers": service.all_scorers(db, tid),
-            "datasets": [service.dataset_view(db, d) for d in datasets],
+            "datasets": service.dataset_list(db, tid),
+            "settings": service.eval_settings(db, tid),
             "can_edit": check_permission(user, db, EDIT),
             "limits": {"max_running": runner.MAX_RUNNING_PER_TENANT, "max_items": service.MAX_ITEMS,
                        "max_scorers": service.MAX_SCORERS}}
+
+
+class SettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_experiment_usd: float = Field(..., gt=0, le=100_000)
+
+
+@router.get("/settings", description="The per-experiment cost limit")
+def get_settings(db: Session = Depends(get_db), user=Depends(require_view)):
+    return service.eval_settings(db, _tenant(db))
+
+
+@router.put("/settings")
+def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    before = service.eval_settings(db, tid)
+    try:
+        out = service.set_eval_settings(db, tid, body.max_experiment_usd)
+    except service.Invalid as exc:
+        raise _invalid(db, exc)
+    _audit(request, db, user, tid, "update", "ai_evaluation_settings", tid, "LLM evaluation settings",
+           f"Set the LLM evaluation cost limit to ${out['max_experiment_usd']:,.2f} per experiment "
+           f"(was ${before['max_experiment_usd']:,.2f})", out)
+    db.commit()
+    return out
 
 
 @router.get("/experiments")
@@ -282,13 +310,18 @@ def results(exp_id: int, filter: str = Query("all", max_length=12), category: Op
     q = db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id)
     if category:
         q = q.filter(AiEvalResult.category == category)
-    rows = [service.result_view(r) for r in q.order_by(AiEvalResult.idx).all()]
-    pick = {"failed": lambda r: r["passed"] is False, "passed": lambda r: r["passed"] is True,
-            "error": lambda r: r["status"] == "error" or any(m.get("status") == "error" for m in r["metrics"].values()),
+    if filter in ("failed", "passed"):
+        q = q.filter(AiEvalResult.passed.is_(filter == "passed"))
+    q = q.order_by(AiEvalResult.idx)
+    cats = sorted({c for (c,) in db.query(AiEvalResult.category).filter(AiEvalResult.experiment_id == e.id).distinct() if c})
+    pick = {"error": lambda r: r["status"] == "error" or any(m.get("status") == "error" for m in r["metrics"].values()),
             "flagged": lambda r: any(h.get("action") == "observed" for s in ("prompt", "answer")
                                      for h in r["guardrails"].get(s) or [])}.get(filter)
-    rows = [r for r in rows if pick(r)] if pick else rows
-    cats = sorted({c for (c,) in db.query(AiEvalResult.category).filter(AiEvalResult.experiment_id == e.id).distinct() if c})
+    if pick is None:                        # all / failed / passed: filtered and paged in SQL
+        return {"total": q.count(), "results": [service.result_view(r) for r in q.offset(offset).limit(limit)],
+                "categories": cats}
+    # errors inside metrics and observed guardrail hits live in JSON columns: filtered here (one experiment, <= 500 rows)
+    rows = [v for v in (service.result_view(r) for r in q) if pick(v)]
     return {"total": len(rows), "results": rows[offset:offset + limit], "categories": cats}
 
 
@@ -312,8 +345,16 @@ def resume(exp_id: int, request: Request, db: Session = Depends(get_db), user=De
     tid = _tenant(db)
     e = _experiment(db, tid, exp_id)
     stale = e.status == "running" and (e.heartbeat_at is None or datetime.utcnow() - e.heartbeat_at > runner.STALE_AFTER)
-    if e.status not in ("failed", "cancelled") and not stale:
-        raise HTTPException(409, "Only a failed, cancelled or stalled experiment can be resumed.")
+    retry = e.status == "completed" and (e.errors or 0) > 0
+    if e.status not in ("failed", "cancelled") and not stale and not retry:
+        raise HTTPException(409, "Only a failed, cancelled or stalled experiment, or one with errored prompts, can be "
+                                 "resumed.")
+    if not stale:
+        try:
+            service.check_queue(db, tid)
+        except service.Invalid as exc:
+            raise _invalid(db, exc)
+    service.forget_errors(db, e)           # errored prompts run again
     e.status, e.cancel_requested, e.error, e.completed_at, e.gate = "queued", False, None, None, None
     _audit(request, db, user, tid, "update", "ai_evaluation", e.id, e.name, f"Resumed the LLM evaluation {e.name}")
     db.commit()
@@ -366,9 +407,7 @@ def list_datasets(db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     service.ensure_builtin(db, tid)
     db.commit()
-    rows = db.query(AiEvalDataset).filter(AiEvalDataset.tenant_id == tid).order_by(
-        AiEvalDataset.builtin.desc(), AiEvalDataset.name).all()
-    return {"datasets": [service.dataset_view(db, d) for d in rows], "can_edit": check_permission(user, db, EDIT)}
+    return {"datasets": service.dataset_list(db, tid), "can_edit": check_permission(user, db, EDIT)}
 
 
 @router.get("/datasets/{ds_id}")
@@ -542,7 +581,7 @@ def _ci_view(e: AiEvalExperiment) -> Dict[str, Any]:
             "metrics": {m["name"]: {"mean": m["mean"], "threshold": m["threshold"], "direction": m["direction"],
                                     "pass": m["pass"]} for m in (e.summary or {}).values()},
             "pass_rate": e.pass_rate, "cost_usd": e.cost_usd, "error": e.error,
-            "status_url": f"/api{URL}/run/{e.id}", "page": f"{URL}?experiment={e.id}"}
+            "status_url": f"/api{URL}/run/{e.id}", "page": f"{URL}/{e.id}"}
 
 
 @router.post("/run", status_code=202, description="CI gate: start an evaluation; poll GET /run/{id} for pass / fail")

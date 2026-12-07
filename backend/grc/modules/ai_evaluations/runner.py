@@ -7,8 +7,15 @@ or stopped. The observed verdicts on the target call are stored per prompt, so t
 the tenant's own guardrails would have stopped. Model calls go through ai_models.adapters (egress checks included).
 
 Claiming: at most MAX_RUNNING_PER_TENANT experiments run at once per tenant; the claim locks the tenant row
-(PostgreSQL) so two workers cannot both take the last slot. A "running" experiment whose heartbeat is older than
-STALE_AFTER is taken over (its worker died; Celery redelivers with acks_late).
+(PostgreSQL) so two workers cannot both take the last slot. The worker writes a heartbeat before every model call,
+so a live run's heartbeat is never older than one call (CALL_TIMEOUT_S); a "running" experiment whose heartbeat is
+older than STALE_AFTER is taken over (its worker died; Celery redelivers with acks_late).
+
+Hard stops (cancelled with the reason in `error`): the experiment's cost reaches its ceiling (service.cost_ceiling),
+or the tenant's monthly AI token / cost limit from the AI gateway settings is used up. In observe mode the gateway
+only records its own limit hits, so the runner checks them itself before every prompt.
+
+Data handling: prompts, context and answers go unredacted to the judge's provider and are stored per prompt.
 """
 from __future__ import annotations
 
@@ -30,10 +37,13 @@ logger = logging.getLogger(__name__)
 
 MAX_RUNNING_PER_TENANT = 2
 SLICE_SECONDS = 12 * 60           # under the Celery soft limit (15 min): hand over to a fresh task after this
-STALE_AFTER = timedelta(minutes=10)
 TARGET_MAX_TOKENS = 1024
 JUDGE_MAX_TOKENS = 1500
 CALL_TIMEOUT_S = 120.0
+# a heartbeat precedes every call, so a live worker's is at most one call old; 15 min leaves room for an adapter's
+# own retries and a slow commit, and stays above the 12-minute slice so a hand-over is never mistaken for a death
+STALE_AFTER = timedelta(minutes=15)
+INTERNAL_ERROR = "An internal error stopped this prompt; the server log has the details. Resume runs it again."
 FEATURE = "llm_evaluations"
 _FINISH = ("stop", "length", "tool_calls", "content_filter", "function_call")
 
@@ -104,8 +114,21 @@ class _Meter:
             self.usd = round((self.usd or 0.0) + c, 8)
 
 
-def make_judge(conn, model: str, meter: _Meter) -> metrics.Judge:
+def _now() -> datetime:
+    return datetime.utcnow()
+
+
+def make_beat(db: Session, e: AiEvalExperiment) -> Callable[[], None]:
+    """Write the heartbeat now (committed, so other workers see this run is alive)."""
+    def beat() -> None:
+        e.heartbeat_at = _now()
+        db.commit()
+    return beat
+
+
+def make_judge(conn, model: str, meter: _Meter, beat: Callable[[], None] = lambda: None) -> metrics.Judge:
     def judge(task: str, sections, schema: Dict[str, Any]) -> Dict[str, Any]:
+        beat()
         try:
             out, _hits = call_model(conn, metrics.judge_messages(task, sections, schema), model,
                                     max_tokens=JUDGE_MAX_TOKENS, json_answer=True)
@@ -120,13 +143,15 @@ def make_judge(conn, model: str, meter: _Meter) -> metrics.Judge:
 
 # ─── one prompt ──────────────────────────────────────────────────────────────
 
-def evaluate_item(e: AiEvalExperiment, idx: int, item: Dict[str, Any], target, judge_conn, scorers, overrides) -> AiEvalResult:
+def evaluate_item(e: AiEvalExperiment, idx: int, item: Dict[str, Any], target, judge_conn, scorers, overrides,
+                  beat: Callable[[], None] = lambda: None) -> AiEvalResult:
     system = item.get("system") or e.system_prompt
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": item["input"]}]
     row = AiEvalResult(tenant_id=e.tenant_id, experiment_id=e.id, idx=idx, item_id=item.get("id"),
                        category=item.get("category"), input=item["input"], expected_output=item.get("expected_output"),
                        context=item.get("context") or [])
     t_meter = _Meter(target, e.target_model, overrides)
+    beat()
     try:
         out, hits = call_model(target, messages, e.target_model, max_tokens=TARGET_MAX_TOKENS)
     except ModelCallError as exc:
@@ -140,7 +165,7 @@ def evaluate_item(e: AiEvalExperiment, idx: int, item: Dict[str, Any], target, j
     case = {"input": item["input"], "output": row.output, "expected_output": item.get("expected_output"),
             "context": item.get("context") or [], "system": system}
     j_meter = _Meter(judge_conn, e.judge_model, overrides)
-    judge = make_judge(judge_conn, e.judge_model, j_meter)
+    judge = make_judge(judge_conn, e.judge_model, j_meter, beat)
     row.metrics = {spec["key"]: metrics.score(spec, case, judge) for spec in scorers}
     verdicts = [m["passed"] for m in row.metrics.values() if m.get("status") == "scored"]
     row.passed = all(verdicts) if verdicts else None
@@ -181,13 +206,13 @@ def _finish(db: Session, e: AiEvalExperiment, status: str, error: Optional[str] 
     db.commit()
 
 
-def _prepare_scorers(e: AiEvalExperiment, judge_conn, overrides) -> List[Dict[str, Any]]:
+def _prepare_scorers(e: AiEvalExperiment, judge_conn, overrides, beat: Callable[[], None]) -> List[Dict[str, Any]]:
     """Criteria scorers get their evaluation steps once (stored on the experiment, reused on resume)."""
     specs, changed = [], False
-    for spec in e.scorers or []:
+    for spec in list(e.scorers or []):
         if spec["kind"] == "criteria" and not spec.get("steps"):
             meter = _Meter(judge_conn, e.judge_model, overrides)
-            spec = {**spec, "steps": metrics.geval_steps(spec, make_judge(judge_conn, e.judge_model, meter))}
+            spec = {**spec, "steps": metrics.geval_steps(spec, make_judge(judge_conn, e.judge_model, meter, beat))}
             changed = True
             e.tokens_in, e.tokens_out = (e.tokens_in or 0) + meter.tin, (e.tokens_out or 0) + meter.tout
             e.cost_usd = round((e.cost_usd or 0.0) + (meter.usd or 0.0), 8) if meter.usd is not None else e.cost_usd
@@ -207,14 +232,14 @@ def run(db: Session, tenant_slug: Optional[str], exp_id: int, *, clock: Callable
     if e.cancel_requested and e.status == "queued":
         _finish(db, e, "cancelled")
         return DONE
-    if not _claim(db, e, datetime.utcnow()):
+    if not _claim(db, e, _now()):
         db.refresh(e)
         return WAIT if e.status == "queued" else DONE
     started = clock()
     with usage_scope(tenant_slug=tenant_slug, module_key="ai_evaluations", feature_key=FEATURE,
                      actor_user_id=e.created_by, background_job_id=f"ai-eval-{e.id}"):
         try:
-            return _loop(db, e, started, clock)
+            return _loop(db, e, started, clock, tenant_slug)
         except metrics.JudgeError as exc:
             db.rollback()
             _finish(db, e, "failed", f"The judge could not prepare a criteria scorer: {exc}")
@@ -226,7 +251,43 @@ def run(db: Session, tenant_slug: Optional[str], exp_id: int, *, clock: Callable
     return DONE
 
 
-def _loop(db: Session, e: AiEvalExperiment, started: float, clock) -> str:
+def monthly_cap_reached(tenant_slug: Optional[str]) -> Optional[str]:
+    """The tenant's monthly AI token / cost limit from the AI gateway settings (the ones the gateway's own limit
+    check reads), when used up: the reason to stop; else None."""
+    if not tenant_slug:
+        return None
+    from grc.ai_gateway import gateway
+    from grc.ai_gateway.settings import applies
+    row = applies(gateway.tenant_settings(tenant_slug)[0], "audit", FEATURE)
+    limits = (row or {}).get("limits") or {}
+    caps = [(k, label, limits.get(k)) for k, label in (("monthly_tokens", "AI tokens this month"),
+                                                     ("monthly_cost_usd", "AI cost this month (USD)"))]
+    if all(cap is None for _, _, cap in caps):
+        return None
+    used = gateway.usage_totals(tenant_slug)
+    for key, label, cap in caps:
+        value = used["tokens_month" if key == "monthly_tokens" else "cost_month"]
+        if cap is not None and value >= cap:
+            return f"The workspace's monthly AI limit is reached ({label}: {value:g} of {cap:g})."
+    return None
+
+
+def _stop_reason(db: Session, e: AiEvalExperiment, tenant_slug: Optional[str], ceiling: float) -> Optional[str]:
+    if (e.cost_usd or 0.0) >= ceiling:
+        return (f"Stopped: cost ceiling reached (${e.cost_usd:,.2f} of ${ceiling:,.2f}). Raise the limit or narrow "
+                "the experiment, then Resume.")
+    reason = monthly_cap_reached(tenant_slug)
+    return f"Stopped: {reason}" if reason else None
+
+
+def _error_row(e: AiEvalExperiment, idx: int, item: Dict[str, Any]) -> AiEvalResult:
+    return AiEvalResult(tenant_id=e.tenant_id, experiment_id=e.id, idx=idx, item_id=item.get("id"),
+                        category=item.get("category"), input=item.get("input") or "",
+                        expected_output=item.get("expected_output"), context=item.get("context") or [],
+                        status="error", error=INTERNAL_ERROR)
+
+
+def _loop(db: Session, e: AiEvalExperiment, started: float, clock, tenant_slug: Optional[str] = None) -> str:
     tid = e.tenant_id
     target, judge_conn = conn_service.get(db, tid, e.target_connection_id or 0), conn_service.get(db, tid, e.judge_connection_id or 0)
     version = db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.id == e.dataset_version_id).first()
@@ -237,8 +298,15 @@ def _loop(db: Session, e: AiEvalExperiment, started: float, clock) -> str:
         _finish(db, e, "failed", missing)
         return DONE
     overrides = pricing.tenant_overrides(db, tid)
-    scorers = _prepare_scorers(e, judge_conn, overrides)
+    ceiling = service.cost_ceiling(db, e)
+    beat = make_beat(db, e)
+    stop = _stop_reason(db, e, tenant_slug, ceiling)
+    if stop:
+        _finish(db, e, "cancelled", stop)
+        return DONE
+    scorers = _prepare_scorers(e, judge_conn, overrides, beat)
     db.commit()
+    # a resume drops the errored rows first (service.forget_errors): every row left is a finished prompt
     done = {i for (i,) in db.query(AiEvalResult.idx).filter(AiEvalResult.experiment_id == e.id)}
     for idx, item in enumerate(version.items or []):
         if idx in done:
@@ -247,11 +315,20 @@ def _loop(db: Session, e: AiEvalExperiment, started: float, clock) -> str:
         if e.cancel_requested:
             _finish(db, e, "cancelled")
             return DONE
+        stop = _stop_reason(db, e, tenant_slug, ceiling)
+        if stop:
+            _finish(db, e, "cancelled", stop)
+            return DONE
         if clock() - started > SLICE_SECONDS:
             e.status, e.heartbeat_at = "queued", None      # the next task claims it again
             db.commit()
             return CONTINUE
-        row = evaluate_item(e, idx, item, target, judge_conn, scorers, overrides)
+        try:
+            row = evaluate_item(e, idx, item, target, judge_conn, scorers, overrides, beat)
+        except Exception:  # noqa: BLE001 - one prompt's crash must not end the run; the text may hold provider data
+            db.rollback()
+            logger.exception("ai_evaluations: experiment %s prompt %s crashed", e.id, idx)
+            row = _error_row(e, idx, item)
         db.add(row)
         e.done = (e.done or 0) + 1
         e.errors = (e.errors or 0) + (1 if row.status == "error" else 0)
@@ -262,7 +339,7 @@ def _loop(db: Session, e: AiEvalExperiment, started: float, clock) -> str:
             e.cost_usd = round((e.cost_usd or 0.0) + sum(spent), 8)
         if not getattr(row, "_cost_complete", row.status == "error"):
             e.cost_complete = False
-        e.heartbeat_at = datetime.utcnow()
+        e.heartbeat_at = _now()
         db.commit()
     rows = db.query(AiEvalResult.status).filter(AiEvalResult.experiment_id == e.id).all()
     if rows and all(s == "error" for (s,) in rows):
