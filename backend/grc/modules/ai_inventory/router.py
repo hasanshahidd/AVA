@@ -43,7 +43,7 @@ def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Opti
         "last_seen": max((s.get("last_seen") for s in srcs.values() if s.get("last_seen")), default=None),
         "factor_scores": fs, "risk": round(_weighted(fs), 1), "scored_at": it.get("scored_at"),
         "provider": e.get("provider"), "deployment": e.get("deployment"), "data_flow": e.get("data_flow"),
-        **{k: it[k] for k in ("bytes", "confidence", "repo_path", "gpus") if k in it},
+        **{k: it[k] for k in ("bytes", "confidence", "repo_path", "gpus", "resources") if k in it},
     }
 
 

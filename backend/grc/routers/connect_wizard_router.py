@@ -1087,7 +1087,7 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
     _CRED_KIND = {
         "windows_winrm": "winrm", "linux_ssh": "ssh", "netdev_ssh": "cisco",
         "postgres_sql": "postgres", "mysql_sql": "mysql", "mssql_sql": "mssql",
-        "oracle_sql": "oracle", "aws_readonly": "aws", "azure_readonly": "azure",
+        "oracle_sql": "oracle", "aws_readonly": "aws", "azure_readonly": "azure", "gcp_readonly": "gcp",
         "digitalocean_api": "digitalocean", "k8s_api": "k8s", "ldap_query": "ldap",
     }
     _HOST_SCOPED = {"winrm", "ssh", "cisco", "postgres", "mysql", "mssql", "oracle"}
@@ -1226,16 +1226,23 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                 from grc.modules.compliance_plugins.services.credentials import (
                     resolve_credentials_for_connection,
                 )
-                _pcreds = resolve_credentials_for_connection(conn)
+                from grc.modules.asset_discovery.services.cloud_ai import ingest_cloud_ai, with_ai_switch
+                from grc.modules.asset_discovery.services.deep_collect import _sync_ai_findings
+                _pcreds = with_ai_switch(db, tenant_id, integration_type, resolve_credentials_for_connection(conn))
                 db.commit()   # no open transaction (and its table locks) while the slow collect runs
                 _result = collect_platform(integration_type, _pcreds)
                 if _result:
                     from grc.services.software_track import keep_tracking
+                    _before = asset.platform_properties
                     asset.platform_kind = _result[0]
                     asset.platform_properties = keep_tracking(asset.platform_properties, _result[1])
+                    # Cloud AI (F14): ingest in its own savepoint (keeps the AI items the replace dropped)
+                    _ai_due = ingest_cloud_ai(db, asset, _before)
                     db.commit()
                     db.refresh(asset)
                     deep_collected = True
+                    if _ai_due:
+                        _sync_ai_findings(db, asset)   # AI findings only after the commit
         except Exception as exc:  # noqa: BLE001 — best-effort, cred lives on the conn
             db.rollback()
             logger.info("connect-wizard platform collect failed for %s",

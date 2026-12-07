@@ -6,7 +6,15 @@ Definitions:
   EXPOSED     high    an AI runtime listens on a non-loopback address
   UNAPPROVED  low     an AI tool nobody approved (rejected -> medium). Network / identity sightings: rejected only.
   MCP_SHELL   high    an MCP server that gives the AI client a shell or the file system
-Repo and cloud items have their own findings (F15 / F14) and get none here.
+Repo items have their own findings (F15) and get none here.
+
+Cloud resources (F14, source cloud:ai), one finding per resource, or per account / region when the setting
+lives there (scope_id), resource id in the evidence:
+  PUBLIC_ENDPOINT  high    the AI endpoint accepts traffic from the public internet
+  NO_GUARDRAIL     medium  a model deployment / agent with no content filter or guardrail
+  KEY_AUTH         medium  key (local) authentication is enabled next to Entra ID / IAM
+  LOGGING_OFF      low     prompts / invocations are not logged
+Only a measured value raises one (None = not measured, never a finding).
 """
 from __future__ import annotations
 
@@ -16,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from .catalogue import CATEGORIES, exposed_listens, mcp_is_shell
 
-AI_FINDING_SOURCES = ("agent:ai", "agentless:ai", "probe:ai", "netflow:ai", "identity:ai")
+AI_FINDING_SOURCES = ("agent:ai", "agentless:ai", "probe:ai", "netflow:ai", "identity:ai", "cloud:ai")
 _LABEL_ORDER = ("agent", "agentless", "probe", "netflow", "identity")
 _SAAS_ONLY = {"netflow", "identity"}
 # Categories that are tools someone chose to install or use (approval applies). Libraries, model files,
@@ -106,6 +114,49 @@ def finding_rows(host_id: int, host_label: str, item: Dict[str, Any], label: str
     return rows
 
 
+# definition, severity, resource field, value that raises it, scoped (account / region setting), title, fix
+_CLOUD_DEFS = (
+    ("PUBLIC_ENDPOINT", "high", "public_network_access", True, True, "Cloud AI endpoint open to the internet",
+     "Disable public network access and reach the service through a private endpoint / VPC (Azure: Networking > "
+     "Disabled + private endpoint; Vertex: private endpoint or Private Service Connect), or at least restrict it "
+     "to known networks."),
+    ("NO_GUARDRAIL", "medium", "guardrail_attached", False, False, "Cloud AI model without a content filter",
+     "Attach a guardrail / content filter that blocks harmful content and prompt attacks (Azure: a blocking "
+     "content filter policy on the deployment; Bedrock: a guardrail on the agent)."),
+    ("KEY_AUTH", "medium", "key_auth_enabled", True, True, "Cloud AI service accepts API keys",
+     "Disable key (local) authentication so every call is made with an Entra ID / IAM identity "
+     "(Azure: disableLocalAuth=true), and rotate the existing keys."),
+    ("LOGGING_OFF", "low", "logging_enabled", False, True, "Cloud AI calls are not logged",
+     "Turn on request logging (Azure: a diagnostic setting for the account; Bedrock: model invocation logging; "
+     "SageMaker: endpoint data capture; Vertex: request-response logging) so AI use can be investigated."),
+)
+
+
+def cloud_finding_rows(host_id: int, host_label: str, item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Rows for one cloud item's resources (pure, no DB)."""
+    if item.get("status") == "removed":
+        return []
+    groups: Dict[tuple, List[Dict[str, Any]]] = {}
+    for r in item.get("resources") or []:
+        for d in _CLOUD_DEFS:
+            if r.get(d[2]) is d[3]:
+                scope = (r.get("scope_id") if d[4] else None) or r.get("resource_id")
+                groups.setdefault((d, scope), []).append(r)
+    rows = []
+    for (d, scope), rs in groups.items():
+        r0 = rs[0]
+        label = (r0.get("scope_name") if d[4] and r0.get("scope_id") else None) or r0.get("name") or scope
+        where = f" ({r0['region']})" if r0.get("region") else ""
+        names = ", ".join(sorted({x.get("name") or x["resource_id"] for x in rs}))[:600]
+        evidence = (f"{item.get('name') or item['key']} on {host_label}: {label}{where}, resource {scope}. "
+                    f"{d[5]} ({d[2]} = {str(d[3]).lower()}). Affected: {names}.")
+        pseudo = {**item, "key": f"{item['key']}|{scope}", "name": f"{label}{where}"[:200], "version": None}
+        row = _row(host_id, host_label, pseudo, "cloud", d[0], d[1], f"{d[5]}: {label}{where}", evidence, d[6])
+        row["fields"]["affected_component"] = row["affected_component"] = (scope or "")[:255] or None
+        rows.append(row)
+    return rows
+
+
 def close_stale_ai_findings(db, tenant_id: int, host_id: int, keep: set) -> int:
     """Close every open AI finding of this host whose vuln_id is not in `keep` (its condition is no longer
     true on the host's latest stored state), including the host's last one. Decision states (accepted, false
@@ -140,9 +191,9 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
     by_target: Dict[int, List[Dict[str, Any]]] = {}
     for it in items:
         label = finding_label(it, pp)
-        if label is None:
-            continue
-        rows = finding_rows(host.id, host_label, it, label)
+        rows = finding_rows(host.id, host_label, it, label) if label else []
+        if "cloud" in (it.get("sources") or {}):
+            rows += cloud_finding_rows(host.id, host_label, it)
         if rows:
             by_target.setdefault(tracked.get(it["key"]) or host.id, []).extend(rows)
     written = 0
