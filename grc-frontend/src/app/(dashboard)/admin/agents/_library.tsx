@@ -1,12 +1,11 @@
 'use client';
 
 /**
- * Agent library: every CAIVA agent as a card, grouped like the Connectors page —
- * OS agents, dedicated software agents (Full agent: own collector + CIS), the
- * generic App agent (version, install path, auto-update, signed publisher,
- * running / boot / ports; browsers add policies + extensions) and what is not
- * built yet. A built card opens the install panel; a "Not built yet" card never
- * shows a command. Installed counts drill into the agents behind them.
+ * Agent library, like the Connectors page: a card per agent you actually install — the Windows, Linux and macOS
+ * agents, and an agent per product that has its own login (databases). Owner rule 2026-12-07: everything without a
+ * login (browsers, office, chat, AI apps, VPN, remote access, security tools, web servers…) has no agent of its own;
+ * the host's agent reads it, so it is listed once, under "Read by the host agent". A card opens its page: Install,
+ * Dashboard and List. A "Not built yet" card never shows a command.
  *
  * Embedded (Track as asset -> Agent): `embed` opens the library on one software's
  * category with its card highlighted; picking a card hands it to the drawer, which
@@ -23,7 +22,11 @@ import { Drill } from '@/components/interactive';
 import SoftwareAgentInstall from '@/components/agents/SoftwareAgentInstall';
 import { softwareAgentsApi, LEVEL_LABEL, type LibraryAgent, type AgentLevel } from '@/lib/interactive/softwareAgents';
 import type { useToast } from '@/components/ui/ToastProvider';
+import type { AgentRow } from '@/lib/interactive/cData';
 import { InstallAgent } from './_install-os';
+
+// no login: read by the Windows / Linux / macOS agent already on the machine, no agent of its own
+const hostRead = (a: LibraryAgent) => a.read_by === 'host';
 
 const CATEGORIES: { key: string; label: string; icon: typeof Globe }[] = [
   { key: 'os', label: 'Operating systems', icon: Cpu },
@@ -88,7 +91,7 @@ type Props = {
   canManage?: boolean;
   toast?: ReturnType<typeof useToast>;
   /** installed agents for a library card, counted with the agents entity's own matcher */
-  installed?: (key: string) => { n: number; lastSeen: string | null };
+  installed?: (key: string) => { n: number; lastSeen: string | null; rows?: AgentRow[] };
   /** inside the Track-as-asset drawer: open on this category, highlight this card, a click picks it */
   embed?: { category?: string | null; highlight?: string | null; picked?: string | null; onPick: (a: LibraryAgent) => void };
 };
@@ -102,23 +105,23 @@ function ago(iso: string | null): string {
 export default function AgentLibrary({ canManage = false, toast, installed, embed }: Props) {
   const lib = useQuery({ queryKey: ['agent-library'], queryFn: softwareAgentsApi.library, staleTime: 60000 });
   const [q, setQ] = useState('');
-  const [level, setLevel] = useState<AgentLevel | 'all'>('all');
+  const [level, setLevel] = useState<'all' | 'built' | 'planned'>('all');
   const [open, setOpen] = useState<(LibraryAgent & { hint?: string }) | null>(null);
   const [onlyCat, setOnlyCat] = useState<string | null>(embed?.category ?? null);
-  const all = useMemo(() => (embed ? (lib.data?.agents ?? []).filter((a) => a.category !== 'os')
-    : [...(lib.data?.agents ?? []), ...(lib.data ? CLOUD : [])]), [lib.data, embed]);
-  const lv = (a: LibraryAgent) => (a.level === 'os' ? 'full' : a.level);
-  const shown = all.filter((a) => (level === 'all' || lv(a) === level) && (!onlyCat || a.category === onlyCat) &&
-    (!q || `${a.name} ${a.key} ${CAT_LABEL[a.category] ?? ''} ${a.collects.join(' ')}`.toLowerCase().includes(q.toLowerCase())));
+  const all = useMemo(() => (embed ? (lib.data?.agents ?? []).filter((a) => a.category !== 'os' && !hostRead(a))
+    : [...(lib.data?.agents ?? []).filter((a) => !hostRead(a)), ...(lib.data ? CLOUD : [])]), [lib.data, embed]);
+  const matches = (a: LibraryAgent) => !q || `${a.name} ${a.key} ${CAT_LABEL[a.category] ?? ''} ${a.collects.join(' ')}`.toLowerCase().includes(q.toLowerCase());
+  const shown = all.filter((a) => (level === 'all' || (level === 'planned' ? !a.built : a.built)) && (!onlyCat || a.category === onlyCat) && matches(a));
+  const byHost = (lib.data?.agents ?? []).filter((a) => hostRead(a) && a.built && matches(a));
   const hi = embed?.picked ?? embed?.highlight ?? null;
   useEffect(() => {   // bring the highlighted card into view once the library has loaded
     if (!embed?.highlight || !lib.data) return;
     const t = window.setTimeout(() => document.querySelector(`[data-agent-card="${embed.highlight}"]`)?.scrollIntoView({ block: 'nearest' }), 150);
     return () => window.clearTimeout(t);
   }, [embed?.highlight, lib.data]);
-  // counts are the library's products; the cloud cards are the Linux agent, not products of their own
-  const libAll = lib.data?.agents ?? [];
-  const countLevel = (l: AgentLevel) => libAll.filter((a) => lv(a) === l).length;
+  // counts are the library's agents; the cloud cards are the Linux agent, not agents of their own
+  const libAll = (lib.data?.agents ?? []).filter((a) => !hostRead(a));
+  const nHost = (lib.data?.agents ?? []).filter((a) => hostRead(a) && a.built).length;
   const cats = CATEGORIES.filter((c) => shown.some((a) => a.category === c.key));
 
   useEffect(() => {
@@ -132,12 +135,18 @@ export default function AgentLibrary({ canManage = false, toast, installed, embe
     <section className="space-y-3" data-agent-library>
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
         <h2 className="mr-1 text-sm font-bold text-slate-900">Agent library</h2>
-        {([['all', `${libAll.length} products`, 'text-slate-900'], ['full', `${countLevel('full')} Full agents`, 'text-emerald-700'],
-          ['app', `${countLevel('app')} App agents`, 'text-sky-700'], ['planned', `${countLevel('planned')} Not built yet`, 'text-slate-500']] as const).map(([k, l, tone]) => (
-          <button key={k} type="button" onClick={() => setLevel(k as AgentLevel | 'all')} aria-pressed={level === k} data-library-level={k}
-            title={k === 'all' ? 'Show every product in the library' : `Show only ${l}`}
+        {([['all', `${libAll.length} agents`, 'text-slate-900'], ['built', `${libAll.filter((a) => a.built).length} ready to install`, 'text-emerald-700'],
+          ['planned', `${libAll.filter((a) => !a.built).length} not built yet`, 'text-slate-500']] as const).map(([k, l, tone]) => (
+          <button key={k} type="button" onClick={() => setLevel(k)} aria-pressed={level === k} data-library-level={k}
+            title={k === 'all' ? 'Show every agent' : `Show only the agents ${l}`}
             className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition ${level === k ? 'border-[#005B96] bg-[#E6F0F7]' : 'border-slate-200 hover:border-[#005B96]'} ${tone}`}>{l}</button>
         ))}
+        {!embed && nHost > 0 && (
+          <button type="button" className="text-xs font-semibold text-sky-700 hover:underline" data-library-host-count={nHost}
+            onClick={() => document.querySelector('[data-library-host-read]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+            + {nHost} products read by the host agent
+          </button>
+        )}
         {embed ? (
           onlyCat ? (
             <span className="text-xs text-slate-600" data-library-only={onlyCat}>Showing {CAT_LABEL[onlyCat] ?? onlyCat} ·{' '}
@@ -171,45 +180,89 @@ export default function AgentLibrary({ canManage = false, toast, installed, embe
           </div>
         );
       })}
-      {open && !embed && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-sm" onClick={() => setOpen(null)} data-agent-panel={open.key}>
-          <aside className="flex h-full w-[540px] max-w-full flex-col overflow-y-auto bg-white shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`${open.name} agent`}>
-            <div className="flex items-start gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
-              <Logo a={open} size={44} />
-              <div className="min-w-0 flex-1">
-                <div className="text-base font-bold text-slate-900">{open.name} agent</div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                  <span className={`rounded-full border px-1.5 py-0.5 font-semibold ${LEVEL_TONE[open.level]}`}>{LEVEL_LABEL[open.level]}</span>
-                  <span>{CAT_LABEL[open.category]}</span>
-                  {open.version && <span>· v{open.version}</span>}
-                </div>
-              </div>
-              <button type="button" onClick={() => setOpen(null)} aria-label="Close" className="rounded p-1 text-slate-500 hover:bg-slate-200"><X className="h-4 w-4" /></button>
+      {!embed && byHost.length > 0 && (level !== 'planned') && !onlyCat && (
+        <div className="space-y-2 rounded-xl border border-sky-100 bg-sky-50/40 p-3" data-library-host-read>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">Read by the host agent</h3>
+            <span className="text-xs text-slate-400">{byHost.length}</span>
+            <p className="m-0 basis-full text-[11.5px] text-slate-600">
+              No login and no agent of their own: the Windows, Linux or macOS agent already on the machine reads each of these every hour
+              (and the credentialed scan reads them the same way). They show under their host in the inventory, and count only once tracked as an asset.
+            </p>
+          </div>
+          {CATEGORIES.filter((c) => byHost.some((a) => a.category === c.key)).map((c) => (
+            <div key={c.key} className="flex flex-wrap items-center gap-1.5" data-host-read-category={c.key}>
+              <span className="w-44 shrink-0 text-[11px] font-semibold text-slate-500">{c.label}</span>
+              {byHost.filter((a) => a.category === c.key).map((a) => (
+                <button key={a.key} type="button" onClick={() => setOpen(a)} data-host-read={a.key}
+                  className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:border-[#005B96] hover:text-[#005B96]">{a.name}</button>
+              ))}
             </div>
-            <div className="space-y-4 px-5 py-4">
+          ))}
+        </div>
+      )}
+      {open && !embed && (
+        <AgentPanel a={open} onClose={() => setOpen(null)} canManage={canManage} toast={toast} installed={installed} />
+      )}
+    </section>
+  );
+}
+
+const TABS = [['install', 'Install'], ['dashboard', 'Dashboard'], ['list', 'List']] as const;
+
+/** One agent's own page, like a connector's: Install, Dashboard (how many, online, versions) and List (each one). A
+ * product read by the host agent has no install of its own: its page says what the host agent reads for it. */
+function AgentPanel({ a: open, onClose, canManage, toast, installed }: { a: LibraryAgent & { hint?: string }; onClose: () => void } & Pick<Props, 'canManage' | 'toast' | 'installed'>) {
+  const [tab, setTab] = useState<(typeof TABS)[number][0]>('install');
+  const host = hostRead(open);
+  const cloud = CLOUD.some((c) => c.key === open.key);
+  const inst = !host && !cloud && installed ? installed(open.key) : null;
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-sm" onClick={onClose} data-agent-panel={open.key}>
+      <aside className="flex h-full w-[600px] max-w-full flex-col overflow-y-auto bg-white shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={host ? open.name : `${open.name} agent`}>
+        <div className="flex items-start gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
+          <Logo a={open} size={44} />
+          <div className="min-w-0 flex-1">
+            <div className="text-base font-bold text-slate-900">{host ? open.name : `${open.name} agent`}</div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+              <span className={`rounded-full border px-1.5 py-0.5 font-semibold ${LEVEL_TONE[open.level]}`}>{LEVEL_LABEL[open.level]}</span>
+              <span>{CAT_LABEL[open.category]}</span>
+              {open.version && !host && <span>· v{open.version}</span>}
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded p-1 text-slate-500 hover:bg-slate-200"><X className="h-4 w-4" /></button>
+        </div>
+        {inst && (
+          <div className="flex gap-5 border-b border-slate-200 px-5" role="tablist">
+            {TABS.map(([k, l]) => (
+              <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-agent-tab={k}
+                className={`-mb-px border-b-2 py-2 text-[12.5px] ${tab === k ? 'border-[#005B96] font-semibold text-[#014A81]' : 'border-transparent font-medium text-slate-500 hover:text-slate-900'}`}>
+                {l}{k === 'list' ? ` (${inst.n})` : ''}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="space-y-4 px-5 py-4">
+          {(!inst || tab === 'install') && (
+            <>
               <div className="rounded-lg border border-slate-200 p-3">
-                <div className="mb-1.5 text-xs font-bold text-slate-900">What it collects</div>
+                <div className="mb-1.5 text-xs font-bold text-slate-900">{host ? 'What the host agent reads for it' : 'What it collects'}</div>
                 <ul className="list-disc space-y-1 pl-4 text-xs text-slate-700">{open.collects.map((x) => <li key={x}>{x}</li>)}</ul>
                 {open.cis && <div className="mt-2 text-[11px] text-slate-500">CIS: {open.cis}</div>}
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-lg border border-slate-200 p-3">
-                  <div className="text-xs font-bold text-slate-900">Runs on</div>
-                  <div className="mt-1 text-xs text-slate-700">{open.os.map((o) => `${OS_LABEL[o] ?? o} (${(open.arch?.[o] ?? ['amd64']).join(', ')})`).join(' · ')}</div>
-                </div>
-                <div className="rounded-lg border border-slate-200 p-3">
-                  <div className="text-xs font-bold text-slate-900">Installed</div>
-                  <InstalledCount a={open} installed={installed} big />
-                </div>
-              </div>
               <div className="rounded-lg border border-slate-200 p-3">
                 <div className="mb-2 text-xs font-bold text-slate-900">Install</div>
-                {!open.built ? (
+                {host ? (
+                  <p className="text-xs text-slate-600" data-install-host>
+                    Nothing to install: {open.name} needs no login, so the {open.os.map((o) => OS_LABEL[o] ?? o).join(' or ')} agent already on that machine reads it every hour,
+                    and the credentialed scan reads it on machines without the agent. It shows under its host in the inventory; use Track as asset there to count it.
+                  </p>
+                ) : !open.built ? (
                   <p className="text-xs text-slate-600" data-install-none>This agent is not built yet, so there is no install command. Track the software agentless (credentials) for now.</p>
                 ) : open.category === 'os' ? (
                   <>
                     {open.hint && <p className="mb-2 text-xs text-slate-600">{open.hint}</p>}
-                    <InstallAgent os={open.os[0] as 'windows' | 'linux' | 'macos'} enrollName={CLOUD.some((c) => c.key === open.key) ? `${open.key} agent` : undefined} canManage={canManage} toast={toast!} />
+                    <InstallAgent os={open.os[0] as 'windows' | 'linux' | 'macos'} enrollName={cloud ? `${open.key} agent` : undefined} canManage={!!canManage} toast={toast!} />
                   </>
                 ) : !canManage || !toast ? (
                   <p className="text-xs text-amber-800">You need the compliance:agents:manage permission to install agents.</p>
@@ -217,11 +270,69 @@ export default function AgentLibrary({ canManage = false, toast, installed, embe
                   <SoftwareAgentInstall softwareKey={open.key} />
                 )}
               </div>
-            </div>
-          </aside>
+            </>
+          )}
+          {inst && tab === 'dashboard' && <AgentDashboard a={open} rows={inst.rows ?? []} />}
+          {inst && tab === 'list' && <AgentList rows={inst.rows ?? []} />}
         </div>
-      )}
-    </section>
+      </aside>
+    </div>
+  );
+}
+
+function AgentDashboard({ a, rows }: { a: LibraryAgent; rows: AgentRow[] }) {
+  const tile = (l: string, n: number, f: Record<string, string>, tone = 'text-slate-900') => (
+    <Drill key={l} as="div" entity="agents" filters={{ library: a.key, installed: '1', ...f }} count={n} label={`${a.name}: ${l}`} variant="cell"
+      className="cursor-pointer rounded-lg border border-slate-200 px-3 py-2 hover:border-[#005B96]">
+      <div className={`text-lg font-semibold leading-none tabular-nums ${tone}`}>{n}</div>
+      <div className="mt-1 text-[10.5px] font-medium text-slate-500">{l}</div>
+    </Drill>
+  );
+  const versions = Array.from(new Set(rows.map((r) => r.agent_version || 'not reported'))).sort().reverse();
+  const os = Array.from(new Set(rows.map((r) => r.os_family || 'not reported'))).sort();
+  return (
+    <div className="space-y-3" data-agent-dashboard={a.key}>
+      <div className="grid grid-cols-4 gap-2">
+        {tile('Installed', rows.length, {})}
+        {tile('Online', rows.filter((r) => r.state === 'active').length, { state: 'active' }, 'text-emerald-700')}
+        {tile('Stale', rows.filter((r) => r.state === 'stale').length, { state: 'stale' }, 'text-amber-700')}
+        {tile('Never reported', rows.filter((r) => r.never_reported).length, { never_reported: '1' }, 'text-rose-700')}
+      </div>
+      <div className="grid grid-cols-2 gap-2 text-xs">
+        <div className="rounded-lg border border-slate-200 p-3">
+          <div className="mb-1.5 font-bold text-slate-900">By version</div>
+          {versions.length ? versions.map((v) => <div key={v} className="flex justify-between py-0.5"><span className="text-slate-600">{v === 'not reported' ? v : `v${v}`}{v === a.version ? ' (current)' : ''}</span><span className="font-semibold tabular-nums">{rows.filter((r) => (r.agent_version || 'not reported') === v).length}</span></div>) : <span className="text-slate-400">None installed yet.</span>}
+        </div>
+        <div className="rounded-lg border border-slate-200 p-3">
+          <div className="mb-1.5 font-bold text-slate-900">By operating system</div>
+          {os.length ? os.map((o) => <div key={o} className="flex justify-between py-0.5"><span className="text-slate-600">{OS_LABEL[o] ?? o}</span><span className="font-semibold tabular-nums">{rows.filter((r) => (r.os_family || 'not reported') === o).length}</span></div>) : <span className="text-slate-400">None installed yet.</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AgentList({ rows }: { rows: AgentRow[] }) {
+  if (!rows.length) return <p className="text-xs text-slate-500" data-agent-list-empty>None installed yet. Use the Install tab.</p>;
+  return (
+    <table className="w-full text-xs" data-agent-list>
+      <thead className="text-left text-[10.5px] uppercase tracking-wide text-slate-500">
+        <tr><th className="py-1.5">Host</th><th>Version</th><th>Status</th><th>Last heartbeat</th></tr>
+      </thead>
+      <tbody className="divide-y divide-slate-100">
+        {rows.map((r) => (
+          <tr key={r.id}>
+            <td className="py-1.5 pr-2">
+              {r.asset_id ? <a href={`/assets/${r.asset_id}`} className="font-semibold text-[#005B96] hover:underline">{r.hostname || r.agent_name}</a> : <span className="font-semibold">{r.hostname || r.agent_name}</span>}
+              {r.ip_address && <span className="ml-1 text-slate-400">{r.ip_address}</span>}
+            </td>
+            <td>{r.agent_version ? `v${r.agent_version}` : '—'}</td>
+            <td className={r.state === 'active' ? 'text-emerald-700' : r.state === 'stale' ? 'text-amber-700' : 'text-slate-500'}>{r.state}</td>
+            <td className="text-slate-500">{ago(r.last_heartbeat_at)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 

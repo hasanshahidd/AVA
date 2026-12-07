@@ -131,11 +131,12 @@ export default function AgentsAdminPage() {
         </div>
       )}
 
-      {/* The library: OS, software (Full agent) and application (App agent) agents, by category. */}
+      {/* The library: the Windows / Linux / macOS agents and the agents of products with their own login; everything
+          without a login is listed once as read by the host agent. Each agent opens as Install / Dashboard / List. */}
       <AgentLibrary canManage={canManageAgents} toast={toast} installed={(key) => {
         const rs = under({ library: key, installed: '1' });
         const lastSeen = rs.reduce<string | null>((m, r) => (r.last_heartbeat_at && (!m || r.last_heartbeat_at > m) ? r.last_heartbeat_at : m), null);
-        return { n: rs.length, lastSeen };
+        return { n: rs.length, lastSeen, rows: rs };
       }} />
 
       <h2 className="pt-1 text-sm font-bold text-slate-900">Installed agents</h2>

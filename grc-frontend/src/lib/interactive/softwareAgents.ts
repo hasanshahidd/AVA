@@ -9,6 +9,8 @@ export type LibraryAgent = {
   key: string; name: string; category: string; level: AgentLevel; built: boolean; os: string[];
   arch?: Record<string, string[]>; version: string | null; collects: string[]; cis?: string | null;
   mode: string | null; binaries: Record<string, boolean>; kind?: string;
+  /** 'host': no login, the Windows / Linux / macOS agent reads it (no agent of its own); 'own': it has its own login */
+  read_by?: 'host' | 'own';
 };
 export type AgentLoginMode = 'prompt' | 'saved' | 'none';
 export type InstallOs = { command: string; steps: string[]; service: string; state_dir: string } | null;
@@ -39,4 +41,4 @@ export const softwareAgentsApi = {
   status: async (agentId: number) => (await apiClient.get(`/agents/software-agents/status/${agentId}`)).data as SwAgentStatus,
 };
 
-export const LEVEL_LABEL: Record<AgentLevel, string> = { os: 'Full agent', full: 'Full agent', app: 'App agent', planned: 'Not built yet' };
+export const LEVEL_LABEL: Record<AgentLevel, string> = { os: 'Agent', full: 'Agent', app: 'Read by the host agent', planned: 'Not built yet' };
