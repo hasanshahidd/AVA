@@ -9,6 +9,7 @@ APScheduler==3.10.4
 asgiref==3.11.0
 attrs==25.4.0
 azure-identity==1.25.3
+azure-mgmt-cognitiveservices==15.0.0
 azure-mgmt-resource==26.0.0
 azure-mgmt-security==7.0.0
 babel==2.18.0
@@ -41,6 +42,7 @@ et_xmlfile==2.0.0
 fastapi==0.131.0
 feedparser==6.0.11
 frozenlist==1.8.0
+google-cloud-aiplatform==1.165.1
 google-cloud-securitycenter==1.46.0
 greenlet==3.3.0
 gunicorn==23.0.0

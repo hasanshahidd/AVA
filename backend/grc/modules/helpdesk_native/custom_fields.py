@@ -42,7 +42,7 @@ from .common import (
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
 
 TYPES = ("text", "number", "select", "date", "checkbox")
-FORM_TYPES = ("text", "textarea", "number", "date", "select", "multiselect", "yesno", "user", "ci")
+FORM_TYPES = ("text", "textarea", "number", "date", "select", "multiselect", "yesno", "user", "ci", "aitool")
 CHOICE_TYPES = ("select", "multiselect")
 SHOW_IF_SOURCES = ("select", "multiselect", "yesno")
 TEXT_MAX = 2000
@@ -52,19 +52,37 @@ PEOPLE_MAX = 20
 PROCESS = Literal["incident", "problem", "change", "service_request", "question"]
 # r18: pydantic does the per-type check of a form answer (strict: no "1" for 1, no 1 for True)
 _ADAPTERS = {"textarea": TypeAdapter(StrictStr), "user": TypeAdapter(StrictStr), "yesno": TypeAdapter(StrictBool),
-             "ci": TypeAdapter(StrictInt), "multiselect": TypeAdapter(List[StrictStr])}
+             "ci": TypeAdapter(StrictInt), "multiselect": TypeAdapter(List[StrictStr]),
+             "aitool": TypeAdapter(List[StrictStr])}  # F16: catalogue keys of AI tools (ai_inventory.catalogue)
 _TYPE_WORDS = {"textarea": "text", "multiselect": "list of options", "yesno": "yes or no",
-               "user": "person from the directory", "ci": "configuration item"}
+               "user": "person from the directory", "ci": "configuration item", "aitool": "list of AI tools"}
+AITOOL_MAX = 20
 
 
-def _defs(db: Session, tid: int, process: Optional[str]) -> List[HDCustomField]:
-    """Enabled global definitions that apply to `process` (null process = every process)."""
+def category_key(db: Session, tid: int, category_id) -> Optional[str]:
+    """F16: the key of a ticket's incident category (this tenant's), e.g. 'ai/data_leak'; None when unset/unknown."""
+    if not isinstance(category_id, int) or isinstance(category_id, bool):
+        return None
+    from ...models import HDIncidentCategory
+    row = (db.query(HDIncidentCategory.key)
+           .filter(HDIncidentCategory.id == category_id, HDIncidentCategory.tenant_id == tid).first())
+    return row.key if row else None
+
+
+def in_category(scope: Optional[str], key: Optional[str]) -> bool:
+    """A field scoped to `scope` applies to a ticket in that category or one under it; unscoped fields always do."""
+    return not scope or (bool(key) and (key == scope or key.startswith(scope + "/")))
+
+
+def _defs(db: Session, tid: int, process: Optional[str], category: Optional[str] = None) -> List[HDCustomField]:
+    """Enabled global definitions that apply to `process` (null process = every process) and, for a field scoped
+    to an incident category (category_key), to a ticket in that category (`category` = the ticket's key)."""
     rows = (db.query(HDCustomField)
             .filter(HDCustomField.tenant_id == tid, HDCustomField.enabled == True,  # noqa: E712
                     HDCustomField.request_item_id.is_(None))
             .order_by(HDCustomField.sort_order.asc(), HDCustomField.id.asc()).all())
     proc = process or "incident"
-    return [d for d in rows if d.process in (None, proc)]
+    return [d for d in rows if d.process in (None, proc) and in_category(d.category_key, category)]
 
 
 def _item_defs(db: Session, tid: int, item_id: Optional[int]) -> List[HDCustomField]:
@@ -118,6 +136,17 @@ def _form_value(d: HDCustomField, v, db: Optional[Session], tid: Optional[int], 
                                                          GRCUser.is_active.is_(True)).first():
             raise HTTPException(status_code=400, detail=f"'{d.label}': pick a person from the directory")
         return email
+    if d.field_type == "aitool":  # F16: AI tools from the live catalogue, by key
+        from grc.modules.ai_inventory.catalogue import is_tool_key
+        out = []
+        for k in v:
+            if not is_tool_key(k):
+                raise HTTPException(status_code=400, detail=f"'{d.label}': pick AI tools from the list")
+            if k not in out:
+                out.append(k)
+        if len(out) > AITOOL_MAX:
+            raise HTTPException(status_code=400, detail=f"'{d.label}': at most {AITOOL_MAX} AI tools")
+        return out or None
     ci = (db.query(HDConfigurationItem.status)  # ci: a live CI of this tenant
           .filter(HDConfigurationItem.id == v, HDConfigurationItem.tenant_id == tid).first()) if db is not None else None
     if ci is None or (ci.status or "").strip().lower() == "retired":
@@ -223,7 +252,7 @@ def _clean(db: Session, tid: int, defs: List[HDCustomField], values, enforce_req
 
 
 def clean_values(db: Session, tid: int, process: Optional[str], values, *,
-                 enforce_required: bool = False) -> dict:
+                 enforce_required: bool = False, category_id=None) -> dict:
     """Validate `values` ({field id: value}) for a ticket of `process`. Returns only the
     non-empty values keyed by str(id). 400 on unknown ids, bad types/options, and (with
     enforce_required) any applicable required field left empty."""
@@ -233,7 +262,8 @@ def clean_values(db: Session, tid: int, process: Optional[str], values, *,
         raise HTTPException(status_code=400, detail="custom_fields must be an object of {field id: value}")
     if not values and not enforce_required:
         return {}  # nothing to check: intake paths (portal, email) skip the lookup
-    return _clean(db, tid, _defs(db, tid, process), values, enforce_required)
+    category = category_key(db, tid, category_id) if process in (None, "incident") else None
+    return _clean(db, tid, _defs(db, tid, process, category), values, enforce_required)
 
 
 def clean_form_answers(db: Session, tid: int, item_id: Optional[int], answers, *,
@@ -266,18 +296,27 @@ def loads(raw: Optional[str]) -> dict:
 def field_row(d: HDCustomField) -> dict:
     return {"id": d.id, "label": d.label, "field_type": d.field_type, "options": d.options or [],
             "required": bool(d.required), "process": d.process, "sort_order": d.sort_order,
-            "enabled": bool(d.enabled), "help_text": d.help_text, "show_if": d.show_if}
+            "enabled": bool(d.enabled), "help_text": d.help_text, "show_if": d.show_if,
+            "category_key": d.category_key}
 
 
 def detail_block(db: Session, tid: int, t: HDTicket) -> dict:
     """The global fields that apply to this ticket + its stored values (detail API)."""
-    return {"fields": [field_row(d) for d in _defs(db, tid, t.process)], "values": loads(t.custom_fields)}
+    return {"fields": [field_row(d) for d in _defs(db, tid, t.process, _ticket_category(db, tid, t))],
+            "values": loads(t.custom_fields)}
+
+
+def _ticket_category(db: Session, tid: int, t: HDTicket) -> Optional[str]:
+    return category_key(db, tid, t.incident_category_id) if (t.process or "incident") == "incident" else None
 
 
 def _shown_value(d: HDCustomField, v, people: dict, cis: dict) -> dict:
     """One answer as it reads: `text`, plus the link target for a person or a CI."""
     if isinstance(v, bool):
         return {"text": "Yes" if v else "No"}
+    if d.field_type == "aitool" and isinstance(v, list):
+        from grc.modules.ai_inventory.catalogue import entry
+        return {"text": ", ".join((entry(k) or {}).get("name") or str(k) for k in v)}
     if isinstance(v, list):
         return {"text": ", ".join(str(x) for x in v)}
     if d.field_type == "user" and isinstance(v, str):
@@ -334,10 +373,11 @@ def merge_answers(db: Session, tid: int, t: HDTicket, values, defs: List[HDCusto
 # ─── definitions CRUD (Settings → Custom fields) ─────────────────────────────
 class FieldIn(BaseModel):
     label: str = Field(..., min_length=1, max_length=120)
-    field_type: Literal["text", "number", "select", "date", "checkbox"]
+    field_type: Literal["text", "number", "select", "date", "checkbox", "yesno", "aitool"]
     options: List[str] = Field(default_factory=list, max_length=100)
     required: bool = False
     process: Optional[PROCESS] = None
+    category_key: Optional[str] = Field(None, max_length=255)   # F16: incident category scope (key)
     sort_order: int = Field(0, ge=0, le=100000)
     enabled: bool = True
 
@@ -363,7 +403,7 @@ def _clean_def(body: FieldIn) -> dict:
         if not opts:
             raise HTTPException(status_code=400, detail="A select field needs at least one option")
     data = body.model_dump()
-    data.update(label=label, options=opts or None)
+    data.update(label=label, options=opts or None, category_key=(body.category_key or "").strip() or None)
     return data
 
 
@@ -377,12 +417,14 @@ def _get(db: Session, tid: int, fid: int) -> HDCustomField:
 
 
 @router.get("/custom-fields")
-def list_fields(process: Optional[str] = None, db: Session = Depends(get_db),
-                _: bool = Depends(require_masterdata_view)):
-    """All global definitions (admin), or with ?process= only the enabled ones for that form."""
+def list_fields(process: Optional[str] = None, incident_category_id: Optional[int] = None,
+                db: Session = Depends(get_db), _: bool = Depends(require_masterdata_view)):
+    """All global definitions (admin), or with ?process= only the enabled ones for that form (with
+    ?incident_category_id= also the incident fields scoped to that category)."""
     tid = tenant_id(db)
     if process:
-        return {"fields": [field_row(d) for d in _defs(db, tid, process)]}
+        cat = category_key(db, tid, incident_category_id) if process == "incident" else None
+        return {"fields": [field_row(d) for d in _defs(db, tid, process, cat)]}
     rows = (db.query(HDCustomField).filter(HDCustomField.tenant_id == tid, HDCustomField.request_item_id.is_(None))
             .order_by(HDCustomField.sort_order.asc(), HDCustomField.id.asc()).all())
     return {"fields": [field_row(d) for d in rows]}
@@ -438,7 +480,7 @@ class ShowIfIn(BaseModel):
 class QuestionIn(BaseModel):
     id: Optional[int] = None                          # an existing question of this item (keeps its answers)
     label: str = Field(..., min_length=1, max_length=120)
-    field_type: Literal["text", "textarea", "number", "date", "select", "multiselect", "yesno", "user", "ci"]
+    field_type: Literal["text", "textarea", "number", "date", "select", "multiselect", "yesno", "user", "ci", "aitool"]
     options: List[str] = Field(default_factory=list, max_length=100)
     required: bool = False
     help_text: Optional[str] = Field(None, max_length=500)
@@ -553,6 +595,13 @@ def r_form_people(q: Optional[str] = None, db: Session = Depends(get_db),
     return {"people": search_people(db, q)}
 
 
+@router.get("/form-ai-tools")
+def r_form_ai_tools(_: bool = Depends(_require_any("helpdesk:requests:view_own", "helpdesk:tickets:view"))):
+    """F16: the AI tools an 'aitool' question offers: the live AI catalogue (names only, no inventory data)."""
+    from grc.modules.ai_inventory.catalogue import tool_choices
+    return {"tools": tool_choices()}
+
+
 # ─── per-ticket values (detail page) ─────────────────────────────────────────
 class TicketValuesIn(BaseModel):
     values: dict = Field(default_factory=dict)
@@ -568,7 +617,8 @@ def set_ticket_values(name: str, body: TicketValuesIn, db: Session = Depends(get
     t = tickets._get_ticket(db, tid, name)
     if not t:
         raise HTTPException(status_code=404, detail="Ticket not found")
-    sent = merge_answers(db, tid, t, body.values, _defs(db, tid, t.process) + _item_defs(db, tid, t.request_item_id))
+    sent = merge_answers(db, tid, t, body.values,
+                         _defs(db, tid, t.process, _ticket_category(db, tid, t)) + _item_defs(db, tid, t.request_item_id))
     # values may be free text → audit the field ids only
     hd_audit(db, tenant_id=tid, actor_email=user.email, action="ticket.update", entity="ticket",
              entity_id=t.id, after={"custom_fields_set": sent})

@@ -625,6 +625,7 @@ def promote_observation_typed(db: Session, obs: DiscoveryObservation,
     inventory (platform_kind + platform_properties). Same gate as the host path:
     a failed connect deletes the speculative row — nothing half-born."""
     from grc.modules.asset_discovery.services.platform_collectors import collect_platform
+    from grc.modules.asset_discovery.services.cloud_ai import ingest_cloud_ai, with_ai_switch
 
     asset, created = _resolve_or_create_asset(db, obs)
     if created:
@@ -639,7 +640,7 @@ def promote_observation_typed(db: Session, obs: DiscoveryObservation,
                 asset.is_internet_facing = exposed
     db.flush()
     try:
-        result = collect_platform(integration_type, creds)
+        result = collect_platform(integration_type, with_ai_switch(db, asset.tenant_id, integration_type, creds))
         if result is None:
             raise RuntimeError(f"no collector registered for {integration_type}")
         platform_kind, props = result
@@ -648,6 +649,8 @@ def promote_observation_typed(db: Session, obs: DiscoveryObservation,
         merged = dict(asset.platform_properties or {})
         merged.update(props or {})
         asset.platform_properties = merged
+        # Cloud AI (F14): own savepoint, never fails the connect; findings sync after the caller commits.
+        ingest_cloud_ai(db, asset)
         asset.last_seen_at = datetime.utcnow()
         asset.last_seen_source = "agentless"
         # Credentialed typed connect — same upgrade flip as collect_host: managed
@@ -739,6 +742,38 @@ def _fill_columns_from_deep(asset: ITAsset, sections: Dict[str, Any]) -> None:
             v = str(idn.get(key) or "").strip()
             if v:
                 _set(col, v[:255])
+
+
+def _sync_ai_findings(db: Session, asset: ITAsset) -> None:
+    """After the host's collect is committed: write/close its AI findings (that step may commit)."""
+    try:
+        from grc.modules.ai_inventory.service import sync_after_commit
+    except ImportError:
+        return
+    sync_after_commit(db, [asset])
+
+
+def _collect_ai(db: Session, asset: ITAsset, creds: Dict[str, Any], transport: str) -> None:
+    """Agentless AI discovery → ai_inventory ingest. Best-effort in its own savepoint:
+    an AI failure never touches the host collect. Skipped when the tenant turned
+    ai_discovery_enabled off, or when the ai_inventory module is not installed."""
+    try:
+        from grc.modules.ai_inventory.service import ingest_ai_items
+    except ImportError:
+        return
+    try:
+        try:
+            from grc.modules.ai_inventory.service import ai_discovery_enabled
+        except ImportError:
+            ai_discovery_enabled = None
+        if ai_discovery_enabled is not None and not ai_discovery_enabled(db, asset.tenant_id):
+            return
+        from grc.modules.compliance_plugins.services.ai_agentless import collect_ai
+        result = collect_ai(creds, transport)
+        with db.begin_nested():
+            ingest_ai_items(db, asset, result["ai_items"], "agentless", gpu=result["gpu"])
+    except Exception:  # noqa: BLE001 — AI discovery must never fail the collect
+        logger.info("deep_collect: AI discovery failed for %s", asset.ip_address, exc_info=True)
 
 
 @change_source("discovery")
@@ -946,6 +981,9 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
                 client.close()
         except Exception:  # noqa: BLE001 — app reads must never fail the collect
             logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
+    # AI discovery (F3) over the same credential. WMI has no shell.
+    if transport != "wmi":
+        _collect_ai(db, asset, creds, transport)
     # After the deep merge: the posture reads THIS run's defender/security_products.
     apply_posture(asset)
     # platform_kind stays "server" for an agentless OS host (the UI routes the
@@ -1029,6 +1067,7 @@ def deep_collect_run(db: Session, run_id: int) -> Dict[str, int]:
                 collect_host(db, asset, profile, transport)
             db.commit()
             collected += 1
+            _sync_ai_findings(db, asset)
         except Exception as exc:  # noqa: BLE001
             db.rollback()
             failed += 1

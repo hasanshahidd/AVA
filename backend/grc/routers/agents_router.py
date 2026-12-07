@@ -278,6 +278,7 @@ class ReportIn(BaseModel):
     inventory: Optional[Dict[str, Any]] = None         # hardware/os/network block
     deep: Optional[str] = None                         # raw stdout of the deep probe (JSON on win, sectioned on linux)
     recon: Optional[Dict[str, Any]] = None             # {open_ports:[{port,proto,service,version,evidence}], packages:[{name,version}], collected_at}
+    ai: Optional[Dict[str, Any]] = None                # {ai_items:[...], gpu:[...]} (AI Discovery; omitted when the collector did not run)
 
 
 def _agent_by_api_token(db: Session, authorization: Optional[str]) -> ComplianceAgent:
@@ -893,11 +894,39 @@ def agent_report(body: ReportIn, authorization: Optional[str] = Header(default=N
             _ingest_recon_findings(db, agent.tenant_id, asset_id, _rh, body.recon)
         except Exception:
             db.rollback()
+    # AI Discovery: the agent's AI items (+ AI read off its installed software). Isolated: never fails the report.
+    try:
+        from grc.modules.ai_inventory.service import ai_discovery_enabled, ingest_ai_items, sync_ai_findings
+        _a3 = db.get(ITAsset, asset_id)
+        if _a3 is not None and ai_discovery_enabled(db, agent.tenant_id):
+            _ai = body.ai if isinstance(body.ai, dict) else None
+            _ar = ingest_ai_items(db, _a3, (_ai.get("ai_items") or []) if _ai is not None else None, "agent",
+                                  gpu=_ai.get("gpu") if _ai is not None else None)
+            db.commit()
+            if _ar.get("findings_due"):
+                sync_ai_findings(db, _a3)
+    except Exception:
+        db.rollback()
+        import logging
+        logging.getLogger(__name__).warning("AI inventory ingest failed for asset %s (non-fatal)", asset_id, exc_info=True)
     # Fresh install → auto-run CIS + VULN once, no click needed (guards inside).
     if first_report and asset_id:
         _auto_cis_first_scan(db.get_bind(), agent.tenant_id, asset_id)
         _auto_vuln_first_scan(db.get_bind(), agent.tenant_id, asset_id)
     return {"ok": True, "asset_id": asset_id}
+
+
+@router.get("/ai-catalogue")
+def agent_ai_catalogue(authorization: Optional[str] = Header(default=None), db: Session = Depends(get_db)):
+    """The AI catalogue the agent's AI collector matches against (versioned; the agent caches it). Agent token
+    auth. AI Discovery switched off for the tenant -> an empty catalogue, so the agent collects nothing."""
+    agent = _agent_by_api_token(db, authorization)
+    from grc.modules.ai_inventory.catalogue import get_catalogue
+    from grc.modules.ai_inventory.service import ai_discovery_enabled
+    cat = get_catalogue()
+    if not ai_discovery_enabled(db, agent.tenant_id):
+        return {**cat, "enabled": False, "entries": []}
+    return {**cat, "enabled": True}
 
 
 @router.get("/collect-script/{os_family}", response_class=PlainTextResponse)

@@ -9,6 +9,7 @@
 
 import Link from 'next/link';
 import { BackLink } from '@/components/interactive/BackLink';
+import { AiApprovalButtons, ApprovalChip, ExposureCell } from '../_ai/AiAssetPanel';
 import '../inventory-redesign.css'; // .inv2 tokens (Poppins, mint-teal)
 
 type Sig = { label?: string; value?: string; text?: string; tone?: string };
@@ -95,6 +96,8 @@ export default function AssetRecordShell({
   const crit = (asset?.criticality || '').toString();
   const critBadge = criticalityBadge(asset);
   const idline = overviewData?.header?.idline || asset?.description || asset?.ip_address || '';
+  // a tracked AI item: its facts are written to platform_properties.ai only once it is tracked
+  const ai = asset?.platform_properties?.ai;
 
   return (
     <div className="inv2" data-one-window style={{ margin: '-16px', background: '#F4F6F7', height: 'calc(100vh - 48px)', overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>
@@ -148,6 +151,24 @@ export default function AssetRecordShell({
                 {software.runs_on.ip && <div style={KV}><span style={{ color: '#8A95A1' }}>Host IP</span><b style={{ fontWeight: 600, fontFamily: 'ui-monospace,Consolas,monospace' }}>{software.runs_on.ip}</b></div>}
                 {software.runs_on.os && <div style={KV}><span style={{ color: '#8A95A1' }}>Host OS</span><b style={{ fontWeight: 600, textAlign: 'right' }}>{software.runs_on.os}</b></div>}
                 <p style={{ fontSize: 11, color: '#8A95A1', margin: '6px 0 0' }}>The host’s hardware and security telemetry are on its page.</p>
+              </div>
+            </div>
+          )}
+
+          {ai && (
+            <div style={{ ...CARD, flexShrink: 0 }} data-ai-child={ai.key}>
+              <div style={CHEAD}><h4 style={{ fontSize: 12, fontWeight: 600, margin: 0 }}>AI approval and exposure</h4></div>
+              <div style={{ padding: '5px 14px 10px' }}>
+                <div style={KV}><span style={{ color: '#8A95A1' }}>Approval</span><ApprovalChip status={ai.approval?.status} conditions={ai.approval?.conditions} /></div>
+                {ai.approval?.conditions && <div style={KV}><span style={{ color: '#8A95A1' }}>Conditions</span><b style={{ fontWeight: 600, textAlign: 'right' }}>{ai.approval.conditions}</b></div>}
+                <div style={KV}><span style={{ color: '#8A95A1' }}>Running</span><b style={{ fontWeight: 600 }}>{ai.running ? 'Yes' : 'No'}</b></div>
+                <div style={KV}><span style={{ color: '#8A95A1' }}>Listening on</span><span style={{ textAlign: 'right' }}><ExposureCell r={{ listen: ai.listen ?? [], exposed: !!ai.exposed }} /></span></div>
+                <div style={{ ...KV, borderBottom: 0 }}><span style={{ color: '#8A95A1' }}>Models</span><b style={{ fontWeight: 600 }}>{Array.isArray(ai.models) ? ai.models.length : 0}</b></div>
+                {canEdit && ai.key && (
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    <AiApprovalButtons canEdit={canEdit} r={{ key: ai.key, name: ai.name || displayName, host_asset_id: asset?.parent_asset_id, host_name: software?.runs_on?.name, approval: ai.approval }} />
+                  </div>
+                )}
               </div>
             </div>
           )}

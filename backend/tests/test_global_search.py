@@ -149,7 +149,7 @@ def ctx(monkeypatch):
     monkeypatch.setitem(data.LOADERS, "findings", lambda c: [dict(r) for r in FINDINGS])
     for pair in list(data.EDGES):                 # no database: only the asset <-> finding links exist
         monkeypatch.setitem(data.EDGES, pair, (lambda c: LINKS) if pair == ("assets", "findings") else (lambda c: {}))
-    for other in ("cves", "advisories", "packages", "services", "agents", "hosts", "pentest_findings", "pentest_runs", "tickets"):
+    for other in ("cves", "advisories", "packages", "services", "agents", "hosts", "pentest_findings", "pentest_runs", "tickets", "ai_items"):
         monkeypatch.setitem(data.LOADERS, other, lambda c: [])
     c = Ctx(None, [1], Grants(True, set()))
     from grc.modules.vuln_management.finding_basis import Basis

@@ -17,8 +17,14 @@ export interface FlowSummary {
   internet_talkers: { asset: FlowAsset | null; ips: string[]; bytes: number }[];
 }
 export interface NewDestination { src_ip: string; asset: FlowAsset | null; dst_ip: string; bytes: number; first_seen: string; last_seen: string; learning: boolean }
+export interface AiService {
+  key: string; name: string | null; provider: string | null; data_note: string | null; bytes: number; last_seen: string | null;
+  devices: { asset: FlowAsset | null; ip: string }[];
+}
+export interface AiTraffic { enabled: boolean; services: AiService[] }
 export interface FlowStatus {
   last_bucket: string | null; retention_days: number; ports: { netflow: number; sflow: number };
+  proxy_sources: { asset_id: number; name: string | null }[];
   exporters: { asset_id: number | null; name: string | null; ip: string | null; last: string }[];
 }
 export interface TraceHop {
@@ -38,6 +44,10 @@ export const netflowApi = {
   summary: (p: FlowFilters & { limit?: number }) => apiClient.get<FlowSummary>('/netflow/summary', { params: p }),
   newDestinations: (hours = 24) => apiClient.get<{ items: NewDestination[] }>('/netflow/new-destinations', { params: { hours } }),
   status: () => apiClient.get<FlowStatus>('/netflow/status'),
+  /** cloud AI services devices talked to (AI Discovery) */
+  ai: (hours = 24) => apiClient.get<AiTraffic>('/netflow/ai', { params: { hours } }),
+  /** devices whose syslog is a web-proxy access log (only AI-service use is kept); lives in the network monitoring settings */
+  saveProxySources: (ids: number[]) => apiClient.put('/netmon/settings', { proxy_sources: ids }),
   trace: (from: string, to: string) => apiClient.get<Trace>('/netflow/trace', { params: { from, to } }),
   /** retention lives in the network monitoring settings */
   saveRetention: (days: number) => apiClient.put('/netmon/settings', { flow_retention_days: days }),

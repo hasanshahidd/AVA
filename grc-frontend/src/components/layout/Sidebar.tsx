@@ -28,6 +28,7 @@ import {
   Calendar,
   CheckCircle,
   Bot,
+  Cpu,
   FolderKanban,
   ListTodo,
   ShieldCheck,
@@ -52,6 +53,9 @@ import {
   FileSignature,
   Search,
   MapPin,
+  BrainCircuit,
+  FlaskConical,
+  Network,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { clsx } from "clsx";
@@ -130,6 +134,16 @@ const navigation: NavEntry[] = [
       { name: 'Vulnerabilities',           href: '/vulnerabilities',               icon: Bug,           requiredPermissions: ['vulnerabilities:vulnerability_register:*'], requiredModules: ['vulnerabilities'] },
       { name: 'Advisories',                href: '/advisories',                    icon: AlertCircle,   requiredPermissions: ['vulnerabilities:vulnerability_register:*'], requiredModules: ['vulnerabilities'] },
       { name: 'AI Pentest',                href: '/pentest',                       icon: Bot,           activeMatch: '/pentest', requiredPermissions: ['pentest:workspace:view'] },
+    ],
+  },
+  {
+    // AI Governance (plan §8.20): evaluations of the models the AI inventory found, and the
+    // customer AI gateway with request monitoring. The AI register itself lives in IT Asset Inventory.
+    name: 'AI Governance',
+    icon: BrainCircuit,
+    items: [
+      { name: 'LLM Evaluations',           href: '/ai/evaluations',                icon: FlaskConical,  requiredPermissions: ['assets:ai_governance:view'] },
+      { name: 'AI Gateway',                href: '/ai/gateway',                    icon: Network,       requiredPermissions: ['assets:ai_governance:view'] },
     ],
   },
   {
@@ -478,6 +492,8 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   { id: 'ai-guardrails',    label: 'AI Guardrails',         icon: ShieldAlert, href: '/admin/ai-guardrails' },
   // r16: the tenant's AI service, model and API key (Help Desk AI features); server env when nothing is saved.
   { id: 'ai-provider',      label: 'AI Provider',           icon: Bot,         href: '/admin/ai-provider' },
+  // F17a: the model providers LLM evaluations and the customer AI gateway call (not CAIVA's own AI).
+  { id: 'ai-models',        label: 'AI Model Connections',  icon: Cpu,         href: '/admin/ai-models' },
   // How often advisory feeds are fetched and advisories re-checked against the estate.
   { id: 'advisory-automation', label: 'Advisory Automation', icon: RefreshCw, href: '/admin/advisory-automation' },
 ];

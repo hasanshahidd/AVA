@@ -59,7 +59,7 @@ def ctx(monkeypatch):
             monkeypatch.setitem(data.EDGES, pair, lambda c: LINKS)
         elif pair not in (("assets", "packages"), ("packages", "findings")):      # the two software edges run for real
             monkeypatch.setitem(data.EDGES, pair, lambda c: {})
-    for other in ("cves", "advisories", "services", "agents", "hosts", "pentest_findings", "pentest_runs", "tickets"):
+    for other in ("cves", "advisories", "services", "agents", "hosts", "pentest_findings", "pentest_runs", "tickets", "ai_items"):
         monkeypatch.setitem(data.LOADERS, other, lambda c: [])
     c = Ctx(None, [1], Grants(True, set()))
     from grc.modules.vuln_management.finding_basis import Basis

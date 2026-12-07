@@ -8,6 +8,10 @@ IP to an inventory device; messages from unknown senders are dropped (counted). 
 shared with the poller, so a linkDown trap, a %LINK-3-UPDOWN syslog line and the next poll all speak about the
 same alarm.
 
+A device flagged as a web-proxy log source (netmon setting proxy_sources) sends its access log here: each line
+is reduced to (user, AI service, day) aggregates when the destination is a cloud AI service and dropped
+otherwise; access lines are never stored as events (grc/modules/netflow/proxy_parse.py).
+
 SNMPv3 traps and informs are verified (HMAC) and decrypted (AES) with the device's v3 login (netmon/snmpv3.py);
 v2c and v3 INFORMs are acknowledged with a Response so the device stops resending.
 ponytail: SNMPv1/v2c traps are not authenticated (UDP, community string in clear) - a device's configured
@@ -29,26 +33,31 @@ from . import alarms
 from .parse import inform_ack, parse_syslog, parse_trap, trap_from_pdu
 from .snmpv3 import V3, users_from_creds
 from grc.modules.asset_discovery.services.platform_collectors.snmp import _read_tlv
+from grc.modules.netflow.proxy_parse import ProxyAggregator, ai_hit
+from grc.modules.netflow.proxy_parse import flush as flush_proxy_usage
 
 logger = logging.getLogger("grc.netmon.receiver")
 
 MAX_PER_SOURCE_PER_SEC = 50
+PROXY_MAX_PER_SOURCE_PER_SEC = 5000    # a busy proxy logs thousands of requests a second
+PROXY_FLUSH_SECONDS = 60
 REFRESH_SECONDS = 300
 _EVENT_SEV = {0: "critical", 1: "critical", 2: "major", 3: "minor", 4: "warning"}
 
 
 class Target:
-    __slots__ = ("slug", "tenant_id", "asset_id", "name", "communities", "v3_users")
+    __slots__ = ("slug", "tenant_id", "asset_id", "name", "communities", "v3_users", "proxy")
 
     def __init__(self, slug: str, tenant_id: int, asset_id: int, name: str):
         self.slug, self.tenant_id, self.asset_id, self.name = slug, tenant_id, asset_id, name
+        self.proxy = False                             # flagged as a web-proxy log source
         self.communities: List[str] = []
         self.v3_users: List[Dict[str, Any]] = []      # in memory only, never logged
 
 
 def build_directory(slugs: List[str], open_session) -> Tuple[Dict[str, List[Target]], int]:
     """Sender IP -> devices across every tenant (inventory addresses + SNMP logins). Returns (map, ambiguous IPs)."""
-    from grc.models import IntegrationConnection, ITAsset
+    from grc.models import IntegrationConnection, ITAsset, NetMonSettings
     from grc.modules.compliance_plugins.services.credentials import resolve_credentials_for_connection
     from grc.modules.db_health.service import _asset_for, target_host
     out: Dict[str, List[Target]] = {}
@@ -61,6 +70,11 @@ def build_directory(slugs: List[str], open_session) -> Tuple[Dict[str, List[Targ
                 for ip in {a.ip_address, *(a.known_ips or [])}:
                     if ip:
                         out.setdefault(str(ip).split("/")[0].strip(), []).append(t)
+            for row in db.query(NetMonSettings).all():
+                for aid in (row.data or {}).get("proxy_sources") or []:
+                    t = by_asset.get((row.tenant_id, aid))
+                    if t is not None:
+                        t.proxy = True
             for c in db.query(IntegrationConnection).filter(IntegrationConnection.integration_type == "snmp_v2c",
                                                             IntegrationConnection.is_active.is_(True)).all():
                 try:
@@ -213,7 +227,9 @@ class Receiver:
         self.buckets: Dict[str, List[float]] = {}
         self.v3 = V3()
         self.send = lambda data, addr: None          # set by _serve: reply on the trap socket (inform acks, v3 reports)
-        self.stats = {"received": 0, "unknown_sender": 0, "ambiguous": 0, "bad": 0, "rate_limited": 0, "bad_community": 0, "stored": 0,
+        self.proxy = ProxyAggregator()
+        self.proxy_flushed = time.time()
+        self.stats = {"proxy_ai": 0, "proxy_dropped": 0, "received": 0, "unknown_sender": 0, "ambiguous": 0, "bad": 0, "rate_limited": 0, "bad_community": 0, "stored": 0,
                       "v3_unknown_user": 0, "v3_bad_auth": 0, "v3_time_window": 0, "v3_decrypt": 0, "discovery": 0, "acked": 0}
 
     def slugs(self) -> List[str]:
@@ -233,10 +249,10 @@ class Receiver:
         self.refreshed = time.time()
         logger.info("netmon receiver: %d sender addresses known (%d ambiguous across tenants)", len(self.directory), amb)
 
-    def allowed(self, ip: str) -> bool:
+    def allowed(self, ip: str, limit: int = MAX_PER_SOURCE_PER_SEC) -> bool:
         now = time.time()
         b = [x for x in self.buckets.get(ip, []) if x > now - 1]
-        if len(b) >= MAX_PER_SOURCE_PER_SEC:
+        if len(b) >= limit:
             self.buckets[ip] = b
             return False
         b.append(now)
@@ -245,7 +261,8 @@ class Receiver:
 
     def offer(self, kind: str, data: bytes, ip: str, port: int = 0) -> None:
         self.stats["received"] += 1
-        if not self.allowed(ip):
+        t = route(self.directory, ip, self.pinned) if kind == "syslog" else None
+        if not self.allowed(ip, PROXY_MAX_PER_SOURCE_PER_SEC if t is not None and t.proxy else MAX_PER_SOURCE_PER_SEC):
             self.stats["rate_limited"] += 1
             return
         try:
@@ -255,13 +272,38 @@ class Receiver:
 
     def work(self) -> None:
         while True:
-            kind, data, ip, port = self.q.get()
+            try:
+                kind, data, ip, port = self.q.get(timeout=5)
+            except queue.Empty:
+                kind, data, ip, port = None, b"", "", 0     # idle: still flush the proxy sums on time
             try:
                 if time.time() - self.refreshed > REFRESH_SECONDS:
                     self.refresh()
-                self.handle(kind, data, ip, port)
+                if kind is not None:
+                    self.handle(kind, data, ip, port)
+                if time.time() - self.proxy_flushed > PROXY_FLUSH_SECONDS:
+                    self.flush_proxy()
             except Exception:  # noqa: BLE001
                 logger.exception("netmon receiver: failed to process a %s from %s", kind, ip)
+
+    def flush_proxy(self) -> None:
+        self.proxy_flushed = time.time()
+        flush_proxy_usage(self.proxy, self.open_session)
+
+    def take_proxy_line(self, t: Target, text: str) -> bool:
+        """A proxy source's access-log line: AI -> summed for the next flush, anything else -> dropped. False when
+        the line is not an access-log line (then it is an ordinary device message)."""
+        rec, key = ai_hit(text)
+        if rec is None:
+            return False
+        if key is None:
+            self.stats["proxy_dropped"] += 1
+            return True
+        client = route(self.directory, rec["src"], self.pinned) if rec.get("src") else None
+        same = client is not None and (client.slug, client.tenant_id) == (t.slug, t.tenant_id)
+        self.proxy.add(t.slug, t.tenant_id, rec, key, client.asset_id if same else None)
+        self.stats["proxy_ai"] += 1
+        return True
 
     def handle(self, kind: str, data: bytes, ip: str, port: int = 0) -> None:
         t = route(self.directory, ip, self.pinned)
@@ -280,6 +322,9 @@ class Receiver:
                 return
             if t is None:
                 self.stats["unknown_sender"] += 1
+                return
+            # CEF lines are read whole (the event message is cut at 4000 characters); a Squid line is the message
+            if t.proxy and self.take_proxy_line(t, data.decode("utf-8", "replace") if b"CEF:" in data else parsed["message"]):
                 return
         db = self.open_session(t.slug)
         try:

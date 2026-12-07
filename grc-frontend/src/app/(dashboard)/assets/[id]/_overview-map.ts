@@ -1057,6 +1057,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
         source: s.source || '—',
         tracked: s.promoted_asset_id ? `Asset #${s.promoted_asset_id}` : '—',
         tracked_id: s.promoted_asset_id ?? null,
+        ai_key: s.ai_key ?? null,   // recognised by the AI catalogue (backend-set): shows an "AI" badge
         // any software can be tracked (an entry no scan identified is sent by name + version)
         onClick: o.onSoftwareClick ? () => o.onSoftwareClick!(s) : undefined,
       })),
