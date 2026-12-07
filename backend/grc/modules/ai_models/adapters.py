@@ -102,6 +102,8 @@ def _azure_new(conn: Any) -> bool:
 def _endpoint(conn: Any, what: str, model: Optional[str] = None):
     """(url, headers, params) for "chat" or "models"."""
     key, base, p = _key(conn), conn.base_url.rstrip("/"), conn.provider
+    if not key and p not in SELF_HOSTED:     # e.g. its key was removed: never send a blank one
+        raise ModelCallError("auth", "This connection has no API key saved: enter one.")
     if p == "anthropic":
         return (f"{base}/v1/messages" if what == "chat" else f"{base}/v1/models",
                 {"x-api-key": key or "", "anthropic-version": ANTHROPIC_VERSION}, {})

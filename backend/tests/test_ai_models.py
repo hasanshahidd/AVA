@@ -381,17 +381,25 @@ def test_addresses_are_checked_when_saved():
 def test_pricing_never_guesses():
     u = {"input": 1_000_000, "output": 1_000_000}
     assert pricing.cost_usd("openai", "gpt-4o", u) == 12.5
-    assert pricing.cost_usd("openai", "gpt-4o-2024-08-06", u) == 12.5           # dated id -> its alias
-    assert pricing.cost_usd("openai", "gpt-4o-2024-05-13", u) == 20.0           # listed with its own price
+    assert pricing.cost_usd("openai", "gpt-4o-2024-05-13", u) is None           # a snapshot can cost something else
+    # the service answers with the dated snapshot: unknown, so the configured alias prices it
+    assert pricing.cost_usd("openai", "gpt-4o", u, raw_model="gpt-4o-2024-08-06") == 12.5
     assert pricing.cost_usd("anthropic", "claude-sonnet-4-20250514", {"input": 1000, "output": 100}) == 0.0045
-    assert pricing.cost_usd("anthropic", "claude-sonnet-4", {"input": 300_000, "output": 0}) == 1.8   # long prompt
+    assert pricing.cost_usd("anthropic", "claude-haiku-5-5", {"input": 100_000, "output": 0}) == 0.01
+    assert pricing.cost_usd("anthropic", "claude-haiku-5-5", {"input": 100_001, "output": 0}) == 0.0500005  # long prompt
+    assert pricing.cost_usd("xai", "grok-4.3", {"input": 199_999, "output": 0}) == 0.24999875
+    assert pricing.cost_usd("xai", "grok-4.3", {"input": 200_000, "output": 0}) == 0.5          # from 200k: higher
     assert pricing.cost_usd("ollama", "qwen2:0.5b", u) is None
-    assert pricing.cost_usd("mistral", "mistral-large-latest", u) is None        # a moving alias: unknown
+    assert pricing.cost_usd("mistral", "mistral-large-2411", u) is None          # no per-model price on its page
     assert pricing.cost_usd("openai", "gpt-4o", {"input": None, "output": 3}) is None
     assert pricing.cost_usd("azure_openai", "my-deployment", u, raw_model="gpt-4o-2024-08-06") is None
     over = {"azure_openai:gpt-4o-2024-08-06": {"input": 3.0, "output": 11.0}}
     assert pricing.cost_usd("azure_openai", "my-deployment", u, over, raw_model="gpt-4o-2024-08-06") == 14.0
-    assert pricing.price("openai", "gpt-4o", {"openai:gpt-4o": {"input": 1, "output": 2}})["source"] == "tenant"
+    assert pricing.price("openai", "gpt-4o", {"openai:gpt-4o": {"input": 1, "output": 2}})["set_by"] == "tenant"
+    for provider, rows in pricing.PRICES.items():        # every list price names its official page and the day
+        assert provider not in ("ollama", "openai_compatible", "huggingface_tgi", "azure_openai", "mistral")
+        for row in rows.values():
+            assert row["source"].startswith("https://") and row["as_of"] == pricing.CHECKED
 
 
 # ─── API: storage, key, audit, permissions, inventory prefill ────────────────
@@ -402,7 +410,10 @@ ADMIN = "admin@bank.local"
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, ITAsset):
+    from grc.modules.ai_inventory.models import AiApproval
+    from grc.modules.workflows.models import WfEvent
+    for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, ITAsset,
+              AiApproval, WfEvent):
         m.__table__.create(engine, checkfirst=True)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="Bank A", slug="bank-a", primary_contact_email=ADMIN, settings={}))
@@ -472,6 +483,20 @@ def test_a_key_belongs_to_its_provider_and_address(db):
     assert c.api_key_enc is None and c.secret() is None
 
 
+def test_remove_saved_key_is_audited_and_no_blank_key_is_ever_sent(db, service_answers):
+    api = client(db)
+    cid = _create(api).json()["id"]
+    r = api.put(f"/ai-models/connections/{cid}", json={"name": "OpenAI prod", "provider": "openai",
+                                                       "models": ["gpt-4o-mini"], "api_key": ""})
+    assert r.status_code == 200 and r.json()["api_key_set"] is False and r.json()["api_key_hint"] is None
+    assert db.get(AiModelConnection, cid).api_key_enc is None
+    log = db.query(AuditLog).filter(AuditLog.action == "update").one()
+    assert "Removed the saved API key" in str(log.__dict__) and KEY not in str(log.__dict__)
+    service_answers["handler"] = lambda req: httpx.Response(200, json=OPENAI_ANSWER)
+    t = api.post(f"/ai-models/connections/{cid}/test").json()
+    assert t["ok"] is False and "no API key" in t["message"] and service_answers["seen"] == []
+
+
 def test_names_are_unique_per_tenant_and_validation_is_422(db):
     api = client(db)
     assert _create(api).status_code == 201
@@ -491,7 +516,7 @@ def test_without_the_permissions_reading_and_changing_are_refused(db):
     assert api.get("/ai-models/connections").status_code == 403
     assert _create(api).status_code == 403
     assert api.get("/ai-models/prices").status_code == 403
-    perm = Permission(name=ai_router.VIEW, resource="ai_governance", action="view")
+    perm = Permission(name=ai_router.VIEW, resource="assets", action="view")
     role = Role(name="AI viewer")
     db.add_all([perm, role])
     db.flush()
@@ -560,15 +585,32 @@ def test_prefill_lmstudio_skips_model_files_and_loopback_only_is_explained(db):
     assert d["base_url"] is None and "only on the host itself" in d["notes"][0]
 
 
-def test_prefill_from_an_azure_openai_deployment_item(db):
-    az = {"key": "azure_openai.deployment", "name": "Azure OpenAI / Foundry model deployments", "running": None,
-          "resources": [{"resource_id": "/subscriptions/s/…/deployments/gpt4o-prod", "name": "gpt4o-prod",
-                         "model": "gpt-4o", "scope_name": "bank-aoai", "provider": "azure"},
-                        {"resource_id": "/subscriptions/s/…/deployments/mini", "name": "mini", "scope_name": "bank-aoai"}]}
-    a = _host(db, [az], ip=None)
+def test_prefill_from_a_real_cloud_ingest_of_azure_openai_deployments(db):
+    """The F14 shape end to end: cloud_ai.item() -> ingest_ai_items(source "cloud") -> the stored item (models = the
+    underlying models, resources[].name = the deployments) -> prefill offers the deployment names."""
+    from grc.modules.ai_inventory.service import ingest_ai_items
+    from grc.modules.asset_discovery.services import cloud_ai
+    acct = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.CognitiveServices/accounts/bank-aoai"
+    a = ITAsset(tenant_id=1, name="azure-sub-s1", host_name=None, asset_type="cloud_account", platform_properties={})
+    db.add(a)
+    db.commit()
+    items = [cloud_ai.item("azure_openai.deployment", provider="azure", region="westeurope", scope_id=acct,
+                           scope_name="bank-aoai", resource_id=f"{acct}/deployments/{dep}", name=dep, model=model,
+                           model_version="2024-08-06", public_network_access=True, key_auth_enabled=True)
+             for dep, model in (("gpt4o-prod", "gpt-4o"), ("mini", "gpt-4o-mini"))]
+    items.append(cloud_ai.item("aws.bedrock.model", provider="aws", region="us-east-1", resource_id="arn:aws:bedrock:m1",
+                               name="claude", model="anthropic.claude-3-haiku"))
+    ingest_ai_items(db, a, items, "cloud")
+    db.commit()
+    stored = {i["key"]: i for i in a.platform_properties["ai_items"]}
+    az = stored["azure_openai.deployment"]
+    assert {m["name"] for m in az["models"]} == {"gpt-4o", "gpt-4o-mini"} and len(az["resources"]) == 2
+    assert service.offerable(az) and not service.offerable(stored["aws.bedrock.model"])   # no Bedrock adapter
     d = service.prefill(db, 1, f"{a.id}:azure_openai.deployment")
     assert d["provider"] == "azure_openai" and d["base_url"] is None and d["models"] == ["gpt4o-prod", "mini"]
-    assert d["name"] == "Azure OpenAI bank-aoai" and "endpoint" in d["notes"][0]
+    assert d["name"] == "Azure OpenAI bank-aoai" and "endpoint" in d["notes"][0] and "bank-aoai" in d["notes"][0]
+    with pytest.raises(ValueError):
+        service.prefill(db, 1, f"{a.id}:aws.bedrock.model")
 
 
 def test_only_running_model_servers_are_offered(db):

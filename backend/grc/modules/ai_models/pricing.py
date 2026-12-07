@@ -1,13 +1,16 @@
 """What a model call cost (plan §8.21): USD per 1M input / output tokens.
 
-PRICES is the providers' public list price, dated per entry (``as_of``); it changes with releases. A tenant
-can override any (provider, model) price, including models not listed here (stored in Tenant.settings
-["ai_model_prices"], set on the AI model connections page). An unknown model, a self-hosted model and every
-Azure OpenAI deployment (regional prices differ) cost ``None`` unless the tenant priced it: a cost is never guessed.
+PRICES is the providers' public list price for standard (not batch, cached, regional or fast-mode) text calls, each
+row with the official page it was read from (``source``) and the day it was checked there (``as_of``). A model whose
+price that page does not state is not listed: a cost is never guessed. A tenant can price any (provider, model),
+including models not listed here (stored in Tenant.settings["ai_model_prices"], set on the AI model connections
+page). Self-hosted models, Mistral (its pricing page gives no per-model price) and every Azure OpenAI deployment
+(regional prices differ) cost ``None`` unless the tenant priced them.
 
-Matching: the exact model id, then the id without a release date (claude-sonnet-4-20250514 -> claude-sonnet-4,
-gpt-4o-2024-08-06 -> gpt-4o) unless that dated id is listed itself (gpt-4o-2024-05-13 has its own price).
-``above``: (prompt tokens, input, output) for providers that charge more for a long prompt.
+Matching: the exact model id; for Anthropic also the id without its release date (claude-sonnet-4-20250514 ->
+claude-sonnet-4: the docs say the alias resolves to that dated id). Other providers' dated snapshots can cost
+something else than the alias (gpt-4o-2024-05-13), so they are not mapped. ``above``: (prompt tokens, input,
+output) for a model that charges more, on the whole call, when the prompt is longer than that.
 """
 from __future__ import annotations
 
@@ -21,41 +24,48 @@ MAX_PRICE = 10_000.0
 _P = Dict[str, Any]
 
 
-def _p(inp: float, out: float, as_of: str, above: Optional[Tuple[int, float, float]] = None) -> _P:
-    return {"input": inp, "output": out, "as_of": as_of, **({"above": above} if above else {})}
+CHECKED = "2026-12-07"
+_OPENAI = "https://developers.openai.com/api/docs/pricing"
+_ANTHROPIC = "https://platform.claude.com/docs/en/about-claude/pricing"
+_GEMINI = "https://aistudio.google.com/docs/pricing"          # the text / image / video input price
+_XAI = "https://docs.grok.com/docs/models"
+_XAI_LONG = 200_000 - 1    # xAI charges more from 200k prompt tokens; ``above`` means "more than"
+
+
+def _p(inp: float, out: float, source: str, above: Optional[Tuple[int, float, float]] = None) -> _P:
+    return {"input": inp, "output": out, "source": source, "as_of": CHECKED, **({"above": above} if above else {})}
 
 
 PRICES: Dict[str, Dict[str, _P]] = {
     "openai": {
-        "gpt-4o": _p(2.50, 10.00, "2024-10-01"), "gpt-4o-2024-05-13": _p(5.00, 15.00, "2024-05-13"),
-        "gpt-4o-mini": _p(0.15, 0.60, "2024-07-18"),
-        "gpt-4.1": _p(2.00, 8.00, "2025-04-14"), "gpt-4.1-mini": _p(0.40, 1.60, "2025-04-14"),
-        "gpt-4.1-nano": _p(0.10, 0.40, "2025-04-14"),
-        "o3": _p(2.00, 8.00, "2025-06-10"), "o3-mini": _p(1.10, 4.40, "2025-01-31"), "o4-mini": _p(1.10, 4.40, "2025-04-16"),
-        "gpt-5": _p(1.25, 10.00, "2025-08-07"), "gpt-5-mini": _p(0.25, 2.00, "2025-08-07"),
-        "gpt-5-nano": _p(0.05, 0.40, "2025-08-07"),
+        "gpt-4o": _p(2.50, 10.00, _OPENAI), "gpt-4o-mini": _p(0.15, 0.60, _OPENAI),
+        "gpt-4.1": _p(2.00, 8.00, _OPENAI), "gpt-4.1-mini": _p(0.40, 1.60, _OPENAI), "o3": _p(2.00, 8.00, _OPENAI),
+        "gpt-5": _p(1.25, 10.00, _OPENAI), "gpt-5-mini": _p(0.25, 2.00, _OPENAI), "gpt-5-nano": _p(0.05, 0.40, _OPENAI),
+        "gpt-5.1": _p(1.25, 10.00, _OPENAI), "gpt-5.2": _p(1.75, 14.00, _OPENAI),
+        "gpt-5.4": _p(2.50, 15.00, _OPENAI, (272_000, 5.00, 22.50)),
+        "gpt-5.4-mini": _p(0.75, 4.50, _OPENAI), "gpt-5.4-nano": _p(0.20, 1.25, _OPENAI),
+        "gpt-5.5": _p(5.00, 30.00, _OPENAI, (272_000, 10.00, 45.00)),
     },
     "anthropic": {
-        "claude-opus-4-5": _p(5.00, 25.00, "2025-11-24"), "claude-opus-4-1": _p(15.00, 75.00, "2025-08-05"),
-        "claude-opus-4": _p(15.00, 75.00, "2025-05-22"),
-        "claude-sonnet-4-5": _p(3.00, 15.00, "2025-09-29", (200_000, 6.00, 22.50)),
-        "claude-sonnet-4": _p(3.00, 15.00, "2025-05-22", (200_000, 6.00, 22.50)),
-        "claude-3-7-sonnet": _p(3.00, 15.00, "2025-02-24"),
-        "claude-haiku-4-5": _p(1.00, 5.00, "2025-10-15"), "claude-3-5-haiku": _p(0.80, 4.00, "2024-10-22"),
+        "claude-fable-5-2": _p(8.00, 40.00, _ANTHROPIC), "claude-opus-5-5": _p(4.00, 20.00, _ANTHROPIC),
+        "claude-sonnet-5-5": _p(2.00, 10.00, _ANTHROPIC),
+        "claude-haiku-5-5": _p(0.10, 0.50, _ANTHROPIC, (100_000, 0.50, 2.50)),
+        "claude-opus-4-5": _p(5.00, 25.00, _ANTHROPIC), "claude-opus-4-1": _p(15.00, 75.00, _ANTHROPIC),
+        "claude-opus-4": _p(15.00, 75.00, _ANTHROPIC), "claude-sonnet-4-5": _p(3.00, 15.00, _ANTHROPIC),
+        "claude-sonnet-4": _p(3.00, 15.00, _ANTHROPIC), "claude-haiku-4-5": _p(1.00, 5.00, _ANTHROPIC),
     },
     "gemini": {
-        "gemini-2.5-pro": _p(1.25, 10.00, "2025-06-17", (200_000, 2.50, 15.00)),
-        "gemini-2.5-flash": _p(0.30, 2.50, "2025-06-17"), "gemini-2.5-flash-lite": _p(0.10, 0.40, "2025-07-22"),
-        "gemini-2.0-flash": _p(0.10, 0.40, "2025-02-05"),
-    },
-    "mistral": {
-        # versioned ids only: the "-latest" aliases move to newer models with other prices
-        "mistral-large-2411": _p(2.00, 6.00, "2024-11-18"), "mistral-medium-2505": _p(0.40, 2.00, "2025-05-07"),
-        "mistral-small-2503": _p(0.10, 0.30, "2025-03-17"), "codestral-2501": _p(0.30, 0.90, "2025-01-13"),
+        "gemini-4-carbon": _p(4.00, 20.00, _GEMINI), "gemini-4-neon": _p(3.00, 15.00, _GEMINI),
+        "gemini-4-hydrogen": _p(1.50, 7.50, _GEMINI),
+        "gemini-3.1-pro-preview": _p(2.00, 12.00, _GEMINI, (200_000, 4.00, 18.00)),
+        "gemini-3.5-flash-lite": _p(0.30, 2.50, _GEMINI), "gemini-3.1-flash-lite": _p(0.25, 1.50, _GEMINI),
+        "gemini-2.5-flash-lite": _p(0.10, 0.40, _GEMINI),
     },
     "xai": {
-        "grok-4-0709": _p(3.00, 15.00, "2025-07-09"), "grok-3": _p(3.00, 15.00, "2025-04-09"),
-        "grok-3-mini": _p(0.30, 0.50, "2025-04-09"),
+        "grok-4.7": _p(2.00, 6.00, _XAI, (_XAI_LONG, 4.00, 12.00)),
+        "grok-4.6": _p(2.00, 6.00, _XAI, (_XAI_LONG, 4.00, 12.00)),
+        "grok-4.5": _p(2.00, 6.00, _XAI, (_XAI_LONG, 4.00, 12.00)),
+        "grok-4.3": _p(1.25, 2.50, _XAI, (_XAI_LONG, 2.50, 5.00)),
     },
 }
 
@@ -67,15 +77,15 @@ def override_key(provider: str, model: str) -> str:
 
 
 def price(provider: str, model: Optional[str], overrides: Optional[Dict[str, _P]] = None) -> Optional[_P]:
-    """The price of a model (with "source": "tenant" | "list"), or None when it is not known."""
+    """The price of a model (with "set_by": "tenant" | "list"), or None when it is not known."""
     if not model:
         return None
     hit = (overrides or {}).get(override_key(provider, model))
     if hit:
-        return {**hit, "source": "tenant"}
+        return {**hit, "set_by": "tenant"}
     table = PRICES.get(provider, {})
-    found = table.get(model) or table.get(_DATED.sub("", model))
-    return {**found, "source": "list"} if found else None
+    found = table.get(model) or (table.get(_DATED.sub("", model)) if provider == "anthropic" else None)
+    return {**found, "set_by": "list"} if found else None
 
 
 def cost_usd(provider: str, model: Optional[str], usage: Optional[Dict[str, Optional[int]]],

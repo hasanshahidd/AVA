@@ -1,4 +1,4 @@
-"""AI model connections API (/ai-models, plan §8.21): list and read with ai_governance:workspace:view; add, change,
+"""AI model connections API (/ai-models, plan §8.21): list and read with assets:ai_governance:view; add, change,
 delete, Test, price and "from AI inventory" with admin:settings:edit. Keys are never answered, logged or audited."""
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from . import pricing, service
 from .adapters import DEFAULT_URLS, PROVIDERS, SELF_HOSTED
 from .models import KeyUnreadable
 
-VIEW = "ai_governance:workspace:view"
+VIEW = "assets:ai_governance:view"
 EDIT = "admin:settings:edit"
 router = APIRouter(prefix="/ai-models", tags=["AI model connections"])
 require_view = require_permission(VIEW)
@@ -152,8 +152,9 @@ def update_connection(conn_id: int, body: ConnectionIn, request: Request, db: Se
     except KeyUnreadable as exc:
         db.rollback()
         raise HTTPException(409, str(exc))
-    _audit(request, db, user, tid, "update", c, f"Changed the AI model connection {c.name}", before,
-           service.audited(c), changed)
+    removed = body.api_key is not None and not body.api_key.strip() and before["api_key_set"]
+    _audit(request, db, user, tid, "update", c, f"Removed the saved API key of the AI model connection {c.name}"
+           if removed else f"Changed the AI model connection {c.name}", before, service.audited(c), changed)
     _commit(db)
     return service.view(c)
 

@@ -176,12 +176,13 @@ def create(db: Session, tenant_id: int, user_id: Optional[int], fields: Dict[str
 
 def update(db: Session, c: AiModelConnection, fields: Dict[str, Any], api_key: Optional[str]) -> bool:
     """Change a connection. ``api_key``: None keeps the saved key when provider and address stay the same (else it
-    is dropped), "" removes it, anything else replaces it. Never commits. Returns whether the key changed.
+    is dropped), "" removes it (allowed for every provider: revoking a leaked key; calls then fail until a key is
+    entered), anything else replaces it. Never commits. Returns whether the key changed.
     Raises InvalidSettings, NameTaken."""
     key = checked_key(api_key)
     same_service = (fields["provider"], fields["base_url"]) == (c.provider, c.base_url)
     keep = key is None and same_service and bool(c.api_key_enc)
-    if _needs_key(fields["provider"]) and not (key or keep):
+    if _needs_key(fields["provider"]) and not (key or keep or key == ""):
         raise InvalidSettings(f"Enter the API key for {PROVIDERS[fields['provider']]}."
                               + ("" if same_service or not c.api_key_enc else
                                  " The saved key was entered for another provider or address."))

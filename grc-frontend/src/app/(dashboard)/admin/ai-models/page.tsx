@@ -14,6 +14,7 @@ import { useUrlState } from '@/lib/interactive/nav';
 import { T } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../ai-guardrails/_box';
 import { HowThisWorks } from '../../helpdesk/_how';
+import { ConfirmHost, confirmDialog } from '../../helpdesk/_confirm';
 
 type Provider = { key: string; label: string; self_hosted: boolean; default_url: string | null };
 type Conn = {
@@ -107,6 +108,16 @@ function ConnectionForm({ f, providers, ro, onClose, onSaved }: {
     try { await apiClient.delete(`/ai-models/connections/${form.id}`); onSaved(null); onClose(); }
     catch (e) { setMsg(errText(e, 'delete')); setBusy(''); }
   };
+  const removeKey = async () => {
+    const ok = await confirmDialog({ title: 'Remove the saved API key?', danger: true, confirmLabel: 'Remove key',
+      message: `The key of "${base.name}" is deleted from CAIVA. Calls through this connection fail until a key is entered again.` });
+    if (!ok) return;
+    setBusy('save'); setMsg(null);
+    try {   // the saved connection as it is, with an empty key: the API removes it (and audits it)
+      const c = (await apiClient.put<Conn>(`/ai-models/connections/${base.id}`, { ...body(base), api_key: '' })).data;
+      setForm({ ...form, hint: null, api_key: '' }); setBase(fromConn(c)); onSaved(c); setMsg('Saved.');
+    } catch (e) { setMsg(errText(e, 'remove the key of')); } finally { setBusy(''); }
+  };
   const keeps = base.hint != null && base.provider === form.provider && base.base_url === form.base_url.trim().replace(/\/+$/, '');
   const httpKey = form.base_url.trim().startsWith('http://') && (!!form.api_key.trim() || keeps);
   return (
@@ -156,6 +167,10 @@ function ConnectionForm({ f, providers, ro, onClose, onSaved }: {
             placeholder={keeps ? `Saved key ••••${base.hint}: leave blank to keep it` : p?.self_hosted ? 'Optional for a server that takes no key' : 'Paste the API key'}
             data-field="api_key" autoComplete="new-password" spellCheck={false} />
           {httpKey && <span className="text-[11px] font-normal" style={{ color: T.warning }}>An http:// address sends the key and the prompts unencrypted.</span>}
+          {saved && base.hint != null && !ro && (
+            <button type="button" onClick={removeKey} disabled={!!busy} data-action="remove-key" className={`${btn} self-start`}
+              style={{ borderColor: T.border, color: T.danger }}>Remove saved key</button>
+          )}
         </label>
         <label className={label}>{form.provider === 'azure_openai' ? 'Deployment names' : 'Models'} (one per line)
           <textarea value={form.models} disabled={ro} onChange={(e) => set({ models: e.target.value })} rows={4} className={`${input} font-mono`} style={{ borderColor: T.border, color: T.text }} data-field="models" />
@@ -196,7 +211,7 @@ function Prices({ providers, canEdit }: { providers: Provider[]; canEdit: boolea
   const label2 = (k: string) => providers.find((p) => p.key === k)?.label ?? k;
   const rows = q.data?.overrides ?? [];
   return (
-    <Box title="Model prices" sub={`USD per 1M tokens. ${q.data?.list.length ?? 0} list prices are built in (dated); your own prices win, and any model without a price has no cost shown.`} data-ai-prices="">
+    <Box title="Model prices" sub={`USD per 1M tokens. ${q.data?.list.length ?? 0} list prices are built in, each read from the provider's own pricing page on a stated day; your own prices win, and any model without a price has no cost shown.`} data-ai-prices="">
       <table className={`w-full border-collapse ${DENSE}`}>
         <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
           <th className="ix-thead px-3 py-2">Provider</th><th className="ix-thead px-3 py-2">Model</th>
@@ -270,7 +285,9 @@ export default function AiModelsPage() {
             &ldquo;Allow private network&rdquo; on the connection.
             <br /><br />
             <b>Test connection</b> sends one real request for one token. A model server found by AI discovery offers
-            &ldquo;Create model connection&rdquo; on its AI item, which opens this form filled in.
+            &ldquo;Create model connection&rdquo; on its AI item, which opens this form filled in. Of the cloud AI found in your
+            accounts, only Azure OpenAI deployments can be connected; Amazon Bedrock, SageMaker and Google Vertex AI are
+            inventoried but have no connection type yet.
             <br /><br />
             This is separate from Administration → AI provider, which sets the AI that CAIVA&apos;s own Help Desk features use.
           </HowThisWorks>
@@ -312,6 +329,7 @@ export default function AiModelsPage() {
         </div>
       </OneWindow>
       {open && <ConnectionForm f={open} providers={d.providers} ro={ro} onClose={() => setOpen(null)} onSaved={refresh} />}
+      <ConfirmHost />
     </div>
   );
 }
