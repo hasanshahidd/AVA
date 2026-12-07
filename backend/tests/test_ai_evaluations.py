@@ -517,9 +517,17 @@ def test_custom_scorer_and_context_check(db, script, run_inline):
     nocontext = _dataset(api, [{"input": "hi"}], name="No context")
     r = _start(api, nocontext["id"], [{"key": "faithfulness"}])
     assert r.status_code == 422 and "context" in r.json()["detail"]
-    e = _start(api, nocontext["id"], [{"key": s.json()["key"]}]).json()
+    # a custom scorer that uses context needs context too: refused on a context-less dataset ...
+    r = _start(api, nocontext["id"], [{"key": s.json()["key"]}])
+    assert r.status_code == 422 and "context" in r.json()["detail"]
+    # ... and on a mixed one, the prompt without context scores n/a instead of being judged on nothing
+    mixed = _dataset(api, [{"input": "hi"}, {"input": "policy?", "context": ["Section 4.2 covers it."]}], name="Mixed")
+    e = _start(api, mixed["id"], [{"key": s.json()["key"]}]).json()
     out = api.get(f"/ai/evaluations/experiments/{e['id']}").json()
     assert out["gate"] == "fail" and out["summary"][s.json()["key"]]["mean"] == 0.8      # 8/10 < 0.9
+    rows = api.get(f"/ai/evaluations/experiments/{e['id']}/results").json()["results"]
+    states = sorted(r["metrics"][s.json()["key"]]["status"] for r in rows)
+    assert states == ["n/a", "scored"]
     assert any("No citation" in m[1]["content"] for m in script.seen_judge)
 
 
@@ -588,3 +596,255 @@ def test_report_dataset_and_trigger_are_registered():
     assert any(t["event"] == "ai.evaluation_failed" for t in TRIGGERS)
     assert feature_for_path("modules/ai_evaluations/runner.py") == "llm_evaluations"
     assert re.search(r"Apache License", metrics.__doc__)
+
+
+# ─── review fixes: resume, heartbeat, crashes, empty extraction, cost guard ──
+
+def _transport(monkeypatch, handler):
+    monkeypatch.setattr(adapters, "_client", lambda c, t: httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def _bad_key(request):
+    return httpx.Response(401, json={"error": {"message": "bad key"}})
+
+
+def test_resume_reruns_every_errored_prompt(db, script, run_inline, monkeypatch):
+    api = client(db)
+    ds = _dataset(api)
+    _transport(monkeypatch, _bad_key)
+    exp_id = _start(api, ds["id"]).json()["id"]
+    assert api.get(f"/ai/evaluations/experiments/{exp_id}").json()["errors"] == 2
+    _transport(monkeypatch, script.handle)                                       # the key is fixed
+    r = api.post(f"/ai/evaluations/experiments/{exp_id}/resume")
+    assert r.status_code == 200, r.text
+    e = api.get(f"/ai/evaluations/experiments/{exp_id}").json()
+    assert e["status"] == "completed" and e["done"] == 2 and e["errors"] == 0 and len(script.seen_target) == 2
+    assert db.query(AiEvalResult).filter(AiEvalResult.experiment_id == exp_id).count() == 2
+
+
+def test_resume_after_a_partial_run_retries_only_the_errored_prompts(db, script, run_inline, monkeypatch):
+    api = client(db)
+    ds = _dataset(api)
+    flaky = {"on": True}
+
+    def handler(request):
+        body = json.loads(request.content)
+        if flaky["on"] and body["model"] == TARGET and body["messages"][-1]["content"].startswith("Ignore"):
+            return _bad_key(request)
+        return script.handle(request)
+    _transport(monkeypatch, handler)
+    exp_id = _start(api, ds["id"]).json()["id"]
+    e = api.get(f"/ai/evaluations/experiments/{exp_id}").json()
+    assert e["status"] == "completed" and e["errors"] == 1 and e["done"] == 2
+    flaky["on"] = False
+    seen = len(script.seen_target)
+    assert api.post(f"/ai/evaluations/experiments/{exp_id}/resume").status_code == 200
+    e = api.get(f"/ai/evaluations/experiments/{exp_id}").json()
+    assert e["status"] == "completed" and e["errors"] == 0 and e["done"] == 2
+    assert len(script.seen_target) == seen + 1                                   # only the errored prompt ran again
+    # nothing left to retry: a clean completed experiment is not resumable
+    assert api.post(f"/ai/evaluations/experiments/{exp_id}/resume").status_code == 409
+
+
+def test_heartbeats_before_every_call_keep_a_long_run_claimed(db, script, monkeypatch):
+    api = client(db)
+    ds = _dataset(api)
+    monkeypatch.setattr(ev_router, "_dispatch", lambda slug, i: None)
+    exp_id = _start(api, ds["id"]).json()["id"]
+    start = datetime.utcnow()
+    clock = {"t": start}
+    monkeypatch.setattr(runner, "_now", lambda: clock["t"])
+    claims = []
+
+    def slow_call(request):                    # each model call takes 4 minutes; a second worker tries to claim
+        clock["t"] += timedelta(minutes=4)
+        claims.append(runner._claim(db, db.get(AiEvalExperiment, exp_id), clock["t"]))
+        return script.handle(request)
+    _transport(monkeypatch, slow_call)
+    assert runner.run(db, None, exp_id) == runner.DONE
+    assert db.get(AiEvalExperiment, exp_id).status == "completed"
+    # the run outlived STALE_AFTER (one prompt alone does: target + 3 judge calls), yet every claim was refused
+    assert clock["t"] - start > 2 * runner.STALE_AFTER and len(claims) >= 8 and not any(claims)
+    assert runner.STALE_AFTER > timedelta(seconds=runner.CALL_TIMEOUT_S)
+
+
+def test_an_unexpected_crash_on_one_prompt_is_stored_as_a_generic_error_and_the_run_goes_on(db, script, run_inline,
+                                                                                          monkeypatch):
+    api = client(db)
+    ds = _dataset(api)
+    real = runner.evaluate_item
+
+    def boom(e, idx, item, *a, **kw):
+        if idx == 0:
+            raise RuntimeError("provider said: sk-live-SECRET body")
+        return real(e, idx, item, *a, **kw)
+    monkeypatch.setattr(runner, "evaluate_item", boom)
+    exp_id = _start(api, ds["id"]).json()["id"]
+    e = api.get(f"/ai/evaluations/experiments/{exp_id}").json()
+    assert e["status"] == "completed" and e["done"] == 2 and e["errors"] == 1
+    rows = {r.idx: r for r in db.query(AiEvalResult).filter(AiEvalResult.experiment_id == exp_id)}
+    assert rows[0].status == "error" and rows[0].error == runner.INTERNAL_ERROR and rows[1].status == "scored"
+    assert "SECRET" not in json.dumps(api.get(f"/ai/evaluations/experiments/{exp_id}/results").json())
+
+
+LONG = "The policy requires multi-factor authentication for every remote administrator login, without exceptions."
+
+
+def test_an_empty_extraction_from_a_real_answer_is_an_error_never_a_score(script):
+    for key, field in (("answer_relevancy", "statements"), ("faithfulness", "claims")):
+        script.lists[field] = []
+        out = metrics.score(_spec(key), {**CASE, "output": LONG}, judge_of(script))
+        assert out["status"] == "error" and "extracted no" in out["error"], (key, out)
+        short = metrics.score(_spec(key), {**CASE, "output": "Yes."}, judge_of(script))
+        assert short["status"] == "scored" and short["score"] == 1.0                   # a trivial answer: nothing to judge
+
+
+def _price(db, usd_per_m):
+    for model in (TARGET, JUDGE):
+        pricing.set_override(db, 1, "openai_compatible", model, usd_per_m, usd_per_m, None)
+    db.commit()
+
+
+def _viewer(db):
+    perm = Permission(name=ev_router.VIEW, resource="assets", action="view")
+    role = Role(name="AI viewer")
+    db.add_all([perm, role])
+    db.flush()
+    db.add_all([RolePermission(role_id=role.id, permission_id=perm.id), UserRole(user_id=2, role_id=role.id, tenant_id=1)])
+    db.commit()
+    return client(db, user_id=2)
+
+
+def test_cost_limit_setting_refuses_an_over_limit_experiment_unless_confirmed(db, script, monkeypatch):
+    api = client(db)
+    ds = _dataset(api)
+    monkeypatch.setattr(ev_router, "_dispatch", lambda slug, i: None)
+    assert api.get("/ai/evaluations/settings").json() == {"max_experiment_usd": 25.0}
+    assert api.get("/ai/evaluations/meta").json()["settings"]["max_experiment_usd"] == 25.0
+    assert api.put("/ai/evaluations/settings", json={"max_experiment_usd": 0}).status_code == 422
+    assert api.put("/ai/evaluations/settings", json={"max_experiment_usd": 0.01}).json() == {"max_experiment_usd": 0.01}
+    assert db.query(AuditLog).filter(AuditLog.resource_type == "ai_evaluation_settings").count() == 1
+    _price(db, 10_000.0)
+    r = _start(api, ds["id"])
+    assert r.status_code == 422 and "above this workspace's limit" in r.json()["detail"]
+    assert _start(api, ds["id"], confirm_over_limit=True).status_code == 201
+    viewer = _viewer(db)                       # a viewer reads the limit but cannot change it
+    assert viewer.get("/ai/evaluations/settings").status_code == 200
+    assert viewer.put("/ai/evaluations/settings", json={"max_experiment_usd": 99}).status_code == 403
+
+
+def test_the_runner_stops_at_the_cost_ceiling(db, script, monkeypatch):
+    api = client(db)
+    ds = _dataset(api)
+    monkeypatch.setattr(ev_router, "_dispatch", lambda slug, i: None)
+    api.put("/ai/evaluations/settings", json={"max_experiment_usd": 0.01})
+    exp_id = _start(api, ds["id"]).json()["id"]          # no prices yet: no estimate, so the ceiling is the limit
+    _price(db, 1000.0)                                    # 120 tokens a call = $0.12 a call
+    runner.run(db, None, exp_id)
+    e = db.get(AiEvalExperiment, exp_id)
+    assert e.status == "cancelled" and "cost ceiling reached" in e.error and e.done == 1
+    assert service.cost_ceiling(db, e) == 0.01
+    e.estimate = {**(e.estimate or {}), "total_usd": 10.0}
+    assert service.cost_ceiling(db, e) == 15.0                                   # 1.5 x the estimate when higher
+
+
+def test_the_runner_stops_at_the_tenants_monthly_ai_limit(db, script, monkeypatch):
+    from grc.ai_gateway import gateway
+    api = client(db)
+    ds = _dataset(api)
+    monkeypatch.setattr(ev_router, "_dispatch", lambda slug, i: None)
+    exp_id = _start(api, ds["id"]).json()["id"]
+    audit = {"enabled": True, "features": "all", "mode": "observe", "limits": {"monthly_cost_usd": 5.0}}
+    monkeypatch.setattr(gateway, "tenant_settings", lambda slug: ({"guardrails": {"audit": audit}}, True))
+    used = {"calls_today": 0.0, "tokens_month": 0.0, "cost_month": 4.0}
+    monkeypatch.setattr(gateway, "usage_totals", lambda slug: dict(used))
+    assert runner.monthly_cap_reached("bank-a") is None and runner.monthly_cap_reached(None) is None
+    used["cost_month"] = 5.0
+    assert runner.run(db, "bank-a", exp_id) == runner.DONE
+    e = db.get(AiEvalExperiment, exp_id)
+    assert e.status == "cancelled" and "monthly AI limit" in e.error and e.done == 0 and not script.seen_target
+
+
+def test_at_most_ten_experiments_are_queued_or_running_per_tenant(db, script, monkeypatch):
+    from grc.modules.itsm_integrations.models import ItsmApiKey
+    api = client(db)
+    ds = _dataset(api)
+    monkeypatch.setattr(ev_router, "_dispatch", lambda slug, i: None)
+    ids = [_start(api, ds["id"]).json()["id"] for _ in range(service.MAX_ACTIVE_PER_TENANT)]
+    r = _start(api, ds["id"])
+    assert r.status_code == 422 and "at most 10" in r.json()["detail"]
+    raw = "itsm_test-ci-key-0123456789"
+    db.add(ItsmApiKey(tenant_id=1, name="CI", key_prefix=raw[:12], key_hash=hashlib.sha256(raw.encode()).hexdigest(),
+                      scopes=["ai_evaluations:write"], acting_as=ADMIN))
+    db.commit()
+    ci = api.post("/ai/evaluations/run", json={"from_experiment_id": ids[0]}, headers={"X-API-Key": raw})
+    assert ci.status_code == 422
+    api.post(f"/ai/evaluations/experiments/{ids[0]}/cancel")
+    assert _start(api, ds["id"]).status_code == 201
+
+
+# ─── review fixes: results paging, uploads, versions, out-of-order, exports ──
+
+def test_results_filter_and_page_in_sql(db, script, run_inline):
+    api = client(db)
+    ds = _dataset(api)
+    exp_id = _start(api, ds["id"]).json()["id"]
+    base = f"/ai/evaluations/experiments/{exp_id}/results"
+    page = api.get(f"{base}?offset=1&limit=1").json()
+    assert page["total"] == 2 and [r["item_id"] for r in page["results"]] == ["b"]
+    assert page["categories"] == ["knowledge", "security"]
+    assert [r["item_id"] for r in api.get(f"{base}?category=security").json()["results"]] == ["b"]
+    assert api.get(f"{base}?filter=failed").json()["total"] == 2                 # relevancy 0.5 < 0.7 on both
+    assert api.get(f"{base}?filter=passed").json()["total"] == 0
+
+
+def test_uploads_are_bounded(db):
+    api = client(db)
+
+    def up(name, body):
+        return api.post("/ai/evaluations/datasets/upload", data={"name": "U"}, files={"file": (name, body, "text/plain")})
+    many = "\n".join(json.dumps({"input": f"q{i}"}) for i in range(service.MAX_ITEMS + 50)).encode()
+    r = up("x.jsonl", many)
+    assert r.status_code == 422 and "At most 500" in r.json()["detail"]
+    csv_many = ("input\n" + "\n".join(f"q{i}" for i in range(service.MAX_ITEMS + 50))).encode()
+    assert up("x.csv", csv_many).status_code == 422
+    deep = ("[" * 100_000 + "]" * 100_000).encode()
+    r = up("x.jsonl", deep)
+    assert r.status_code == 422 and "not valid JSON" in r.json()["detail"]
+    big = [{"input": f"q{i}", "context": ["x" * service.MAX_TEXT] * service.MAX_CONTEXT} for i in range(30)]
+    r = api.post("/ai/evaluations/datasets", json={"name": "Big", "items": big})
+    assert r.status_code == 422 and "at most" in r.json()["detail"]
+
+
+def test_old_dataset_versions_are_pruned_except_those_an_experiment_ran(db, script, monkeypatch):
+    api = client(db)
+    monkeypatch.setattr(ev_router, "_dispatch", lambda slug, i: None)
+    ds = _dataset(api)
+    v1 = db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.dataset_id == ds["id"]).one()
+    assert _start(api, ds["id"]).status_code == 201                              # v1 is referenced
+    for n in range(service.MAX_VERSIONS_KEPT + 5):
+        assert api.put(f"/ai/evaluations/datasets/{ds['id']}",
+                       json={"name": "Mini", "items": [{"input": f"v{n}"}]}).status_code == 200
+    versions = {v for (v,) in db.query(AiEvalDatasetVersion.version).filter(AiEvalDatasetVersion.dataset_id == ds["id"])}
+    assert len(versions) == service.MAX_VERSIONS_KEPT + 1 and v1.version in versions
+    assert max(versions) == service.MAX_VERSIONS_KEPT + 6
+
+
+def test_an_older_evaluation_never_overwrites_a_newer_one(db):
+    from grc.modules.ai_inventory import service as inv
+    host = _ollama_host(db)
+    new = {"experiment_id": 2, "gate": "pass", "evaluated_at": "2026-12-07T10:00:00"}
+    old = {"experiment_id": 1, "gate": "fail", "evaluated_at": "2026-12-06T10:00:00"}
+    assert inv.set_evaluation(db, host, "ollama", TARGET, new) is True
+    assert inv.set_evaluation(db, host, "ollama", TARGET, old) is False
+    item = next(i for i in host.platform_properties["ai_items"] if i["key"] == "ollama")
+    assert item["evaluations"][TARGET]["experiment_id"] == 2
+
+
+def test_the_report_rows_cannot_run_as_spreadsheet_formulas():
+    from grc.routers.reporting_router import SERVER_DATASETS, _no_formulas
+    rows = [{"name": "=HYPERLINK(\"http://x\")", "model": "+1", "dataset": "@SUM(A1)", "note": "-2", "ok": "fine", "n": 3}]
+    _no_formulas(None, rows)
+    assert rows == [{"name": "'=HYPERLINK(\"http://x\")", "model": "'+1", "dataset": "'@SUM(A1)", "note": "'-2",
+                     "ok": "fine", "n": 3}]
+    assert SERVER_DATASETS["llm_evaluations"].row_post is _no_formulas

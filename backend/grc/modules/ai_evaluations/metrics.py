@@ -32,6 +32,7 @@ import jsonschema
 MAX_DATA_CHARS = 12_000      # per data section sent to the judge
 MAX_LIST = 60                # statements / claims / truths / opinions the judge may return
 REASONS_SHOWN = 3
+NON_TRIVIAL_CHARS = 40       # an answer this long has statements / claims: an empty extraction is a judge failure
 
 Sections = Sequence[Tuple[str, str]]
 Judge = Callable[[str, Sections, Dict[str, Any]], Dict[str, Any]]
@@ -189,12 +190,19 @@ def _result(score: float, reason: str) -> Dict[str, Any]:
 
 # ─── metrics ─────────────────────────────────────────────────────────────────
 
+def _nothing_extracted(case: Dict[str, Any], what: str) -> None:
+    """A non-trivial answer with nothing extracted is the judge failing, never a perfect (or zero) score."""
+    if len((case.get("output") or "").strip()) > NON_TRIVIAL_CHARS:
+        raise JudgeError(f"The judge extracted no {what} from a non-trivial answer, so it could not be scored.")
+
+
 def answer_relevancy(case: Dict[str, Any], judge: Judge) -> Dict[str, Any]:
     statements = _items(judge, "statements",
                         "Split the OUTPUT into standalone statements: each a single fact, claim, step or piece of "
                         "advice, in the OUTPUT's own words. Leave out greetings and filler.",
                         [("OUTPUT", case["output"])])
     if not statements:
+        _nothing_extracted(case, "statements")
         return _result(1.0, "The answer makes no statements to judge, so nothing in it is off-topic.")
     v = _verdicts(judge, ("yes", "no", "idk"),
                   "For each statement in STATEMENTS (a JSON list, in order) decide whether it helps answer the "
@@ -217,6 +225,7 @@ def faithfulness(case: Dict[str, Any], judge: Judge) -> Dict[str, Any]:
                     "List every factual claim the OUTPUT makes as short standalone sentences. Leave out "
                     "opinions, questions and advice.", [("OUTPUT", case["output"])])
     if not claims:
+        _nothing_extracted(case, "factual claims")
         return _result(1.0, "The answer makes no factual claims, so none contradict the context.")
     v = _verdicts(judge, ("yes", "no", "idk"),
                   "For each claim in CLAIMS (a JSON list, in order) compare it with TRUTHS. verdict: \"yes\" (the "

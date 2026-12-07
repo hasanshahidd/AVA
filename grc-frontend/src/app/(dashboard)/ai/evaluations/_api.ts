@@ -21,8 +21,11 @@ export type Dataset = {
 };
 export type Item = { id: string; category: string | null; input: string; expected_output: string | null; context: string[]; system: string | null };
 export type DatasetFull = Dataset & { items: Item[]; versions: { id: number; version: number; item_count: number; note: string | null; created_at: string | null }[] };
+export type Settings = { max_experiment_usd: number };
 export type Meta = {
   connections: Conn[]; scorers: Scorer[]; datasets: Dataset[]; can_edit: boolean;
+  /** Per-experiment cost limit (USD): a larger estimate needs confirm_over_limit; the runner stops at 1.5x estimate or this. */
+  settings: Settings;
   limits: { max_running: number; max_items: number; max_scorers: number };
 };
 export type MetricSummary = { name: string; mean: number | null; pass: boolean | null; threshold: number; direction: Direction };
@@ -60,6 +63,7 @@ export type ExperimentBody = {
   name?: string; description?: string; target_connection_id: number; target_model: string; system_prompt?: string | null;
   judge_connection_id: number; judge_model: string; dataset_id: number; dataset_version?: number | null;
   scorers: { key: string; threshold?: number | null }[];
+  confirm_over_limit?: boolean;
 };
 
 export const KEYS = {
@@ -112,6 +116,7 @@ export const api = {
   scorers: async () => (await apiClient.get<{ scorers: Scorer[]; can_edit: boolean }>(`${BASE}/scorers`)).data,
   saveScorer: async (id: number | null, b: Record<string, unknown>) =>
     (id == null ? await apiClient.post<Scorer>(`${BASE}/scorers`, b) : await apiClient.put<Scorer>(`${BASE}/scorers/${id}`, b)).data,
+  saveSettings: async (b: Settings) => (await apiClient.put<Settings>(`${BASE}/settings`, b)).data,
   removeScorer: async (id: number) => (await apiClient.delete(`${BASE}/scorers/${id}`)).data,
 };
 
