@@ -15,6 +15,7 @@ if "local" in email_validator.SPECIAL_USE_DOMAIN_NAMES:
 from .models import init_master_db
 from .audit_logger import should_audit_request, parse_request_payload, write_audit_log
 from . import audit_capture  # noqa: F401 — registers the before_flush field-diff listener at startup
+from .services import child_follows_host  # noqa: F401 — tracked software follows its host's IP / host name
 from .routers import (
     auth_router,
     tenants_router,

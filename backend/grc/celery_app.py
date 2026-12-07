@@ -474,3 +474,5 @@ class DumbShelveScheduler(_PersistentScheduler):
 
 celery_app.conf.beat_scheduler = "grc.celery_app:DumbShelveScheduler"
 celery_app.conf.beat_schedule_filename = "celerybeat-schedule-v2"
+
+from .services import child_follows_host  # noqa: E402,F401  tracked software follows its host's IP in worker writes too
