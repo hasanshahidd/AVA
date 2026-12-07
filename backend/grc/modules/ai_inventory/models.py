@@ -1,7 +1,10 @@
 """AI inventory tables (registered by one star-import in grc/models/__init__.py; create_all builds them)."""
-from ...models._00_base import Base, Column, DateTime, ForeignKey, Index, Integer, String, Text, datetime
+from sqlalchemy import BigInteger
 
-__all__ = ["AiApproval"]
+from ...models._00_base import (JSON, Base, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text,
+                                UniqueConstraint, datetime)
+
+__all__ = ["AiApproval", "AiSaasUsage"]
 
 
 class AiApproval(Base):
@@ -22,3 +25,25 @@ class AiApproval(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     __table_args__ = (Index("ix_ai_approval_tenant_key", "tenant_id", "catalogue_key"),)
+
+
+class AiSaasUsage(Base):
+    """Cloud AI use per (catalogue key, source, user, day), from identity-provider app grants and proxy logs
+    (plan §8.12). Aggregates only: never a URL, a prompt or a raw log line. user_ref is a keyed pseudonym
+    unless the tenant opted in to names ("*" = granted for every user by an admin). Kept 30 days."""
+
+    __tablename__ = "grc_ai_saas_usage"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
+    catalogue_key = Column(String(64), nullable=False)
+    source = Column(String(48), nullable=False)        # identity:entra | identity:okta | identity:google_workspace | proxy:<vendor>
+    user_ref = Column(String(160), nullable=False)
+    day = Column(Date, nullable=False)
+    bytes = Column(BigInteger, nullable=True)          # proxy only; grants carry no volume
+    evidence = Column(JSON, nullable=True)             # app name, scopes, request count, inventory asset ids
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "catalogue_key", "source", "user_ref", "day", name="uq_ai_saas_usage"),
+                      Index("ix_ai_saas_usage_tenant_day", "tenant_id", "day"))

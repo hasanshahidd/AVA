@@ -18,7 +18,7 @@ import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
-CATALOGUE_VERSION = "2026.12.1"
+CATALOGUE_VERSION = "2026.12.2"
 
 CATEGORIES: Dict[str, str] = {
     "local_model_server": "Local model server",
@@ -142,10 +142,12 @@ ENTRIES: List[Dict[str, Any]] = [
     _e("cursor", "Cursor", "coding_tool", "Anysphere", "cloud", _CLOUD,
        match=r"^cursor$|^cursor \(user\)|^cursor \d", publisher=r"^anysphere", procs=["cursor"],
        paths={"win": ["%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"], "mac": ["/Applications/Cursor.app"]},
-       mcp_paths=_HOME_MCP["cursor"]),
+       mcp_paths=_HOME_MCP["cursor"], domains=("cursor.com", "cursor.sh"),
+       data_note="Code context and prompts are processed by Cursor (Anysphere) and its model providers."),
     _e("windsurf", "Windsurf", "coding_tool", "Codeium", "cloud", _CLOUD,
        match=r"^windsurf\b", publisher=r"^codeium", needles=["windsurf"], procs=["windsurf"],
-       mcp_paths=_HOME_MCP["windsurf"]),
+       mcp_paths=_HOME_MCP["windsurf"], domains=("windsurf.com",),
+       data_note="Code context and prompts are processed by Windsurf (Codeium)."),
     _e("claude-code", "Claude Code", "coding_tool", "Anthropic", "cloud", _CLOUD,
        match=r"^claude[- ]code\b|^@anthropic-ai/claude-code", needles=["claude code", "claude-code"], procs=["claude"],
        ide_ext=["anthropic.claude-code"], mcp_paths=_HOME_MCP["claude-code"]),
@@ -156,9 +158,10 @@ ENTRIES: List[Dict[str, Any]] = [
        data_note="Code context is sent to GitHub Copilot."),
     _e("continue", "Continue", "ide_extension", "Continue", "hybrid", "Sends code to the model it is configured with (local or cloud).",
        ide_ext=["continue.continue"]),
-    _e("codeium", "Codeium", "ide_extension", "Codeium", "cloud", _CLOUD, needles=["codeium"], ide_ext=["codeium.codeium"]),
+    _e("codeium", "Codeium", "ide_extension", "Codeium", "cloud", _CLOUD, needles=["codeium"], ide_ext=["codeium.codeium"],
+       domains=("codeium.com",), data_note="Code context is sent to Codeium."),
     _e("tabnine", "Tabnine", "ide_extension", "Tabnine", "cloud", _CLOUD, match=r"^tabnine\b", needles=["tabnine"],
-       ide_ext=["tabnine.tabnine-vscode"]),
+       ide_ext=["tabnine.tabnine-vscode"], domains=("tabnine.com",), data_note="Code context is sent to Tabnine."),
     _e("cline", "Cline", "ide_extension", "Cline", "hybrid", "Sends code to the model it is configured with (local or cloud).",
        ide_ext=["saoudrizwan.claude-dev"]),
     _e("roo-code", "Roo Code", "ide_extension", "Roo Code", "hybrid", "Sends code to the model it is configured with (local or cloud).",
@@ -172,11 +175,11 @@ ENTRIES: List[Dict[str, Any]] = [
     _e("gemini", "Google Gemini", "cloud_ai_service", "Google", "cloud", _CLOUD, needles=["google gemini"],
        domains=("gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com"),
        data_note="Prompts and uploads are processed by Google."),
-    _e("perplexity", "Perplexity", "cloud_ai_service", "Perplexity AI", "cloud", _CLOUD, match=r"^perplexity",
+    _e("perplexity", "Perplexity", "cloud_ai_service", "Perplexity AI", "cloud", _CLOUD, match=r"^perplexity\b",
        needles=["perplexity"], domains=("perplexity.ai",), data_note="Prompts and uploads are processed by Perplexity."),
     _e("mistral", "Mistral AI", "cloud_ai_service", "Mistral AI", "cloud", _CLOUD, needles=["mistral ai"],
        domains=("mistral.ai",), data_note="Prompts and API calls are processed by Mistral AI."),
-    _e("deepseek", "DeepSeek", "cloud_ai_service", "DeepSeek", "cloud", _CLOUD, match=r"^deepseek", needles=["deepseek"],
+    _e("deepseek", "DeepSeek", "cloud_ai_service", "DeepSeek", "cloud", _CLOUD, match=r"^deepseek\b", needles=["deepseek"],
        domains=("deepseek.com",), data_note="Prompts and uploads are processed by DeepSeek (servers in China)."),
     _e("huggingface", "Hugging Face", "cloud_ai_service", "Hugging Face", "cloud",
        "Models and datasets are downloaded from, and may be uploaded to, Hugging Face.", needles=["hugging face"],
