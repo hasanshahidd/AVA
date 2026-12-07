@@ -105,3 +105,10 @@ def test_untracked_software_page_has_the_tracked_profile_shape():
     p = out["profile"]
     assert p["asset_id"] == 0 and p["kind"] == "browser" and p["version"] == "131.0.1" and p["publisher"] == "Microsoft Corporation"
     assert p["version_from"] == "PC's CAIVA agent" and "summary" in out["pp"]
+
+
+def test_library_lists_only_login_products_as_their_own_agents():
+    from grc.routers.software_agents_router import LIB, _read_by
+    by = {k: _read_by(e) for k, e in LIB.items()}
+    assert by["windows"] == by["postgresql"] == by["oracle"] == by["sharepoint"] == "own"     # OS, databases, SharePoint admin
+    assert by["chrome"] == by["nginx"] == by["safari"] == by["websphere"] == "host"            # no login, built or not

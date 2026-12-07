@@ -112,7 +112,7 @@ export default function AgentLibrary({ canManage = false, toast, installed, embe
     : [...(lib.data?.agents ?? []).filter((a) => !hostRead(a)), ...(lib.data ? CLOUD : [])]), [lib.data, embed]);
   const matches = (a: LibraryAgent) => !q || `${a.name} ${a.key} ${CAT_LABEL[a.category] ?? ''} ${a.collects.join(' ')}`.toLowerCase().includes(q.toLowerCase());
   const shown = all.filter((a) => (level === 'all' || (level === 'planned' ? !a.built : a.built)) && (!onlyCat || a.category === onlyCat) && matches(a));
-  const byHost = (lib.data?.agents ?? []).filter((a) => hostRead(a) && a.built && matches(a));
+  const byHost = (lib.data?.agents ?? []).filter((a) => hostRead(a) && matches(a));
   const hi = embed?.picked ?? embed?.highlight ?? null;
   useEffect(() => {   // bring the highlighted card into view once the library has loaded
     if (!embed?.highlight || !lib.data) return;
@@ -121,7 +121,7 @@ export default function AgentLibrary({ canManage = false, toast, installed, embe
   }, [embed?.highlight, lib.data]);
   // counts are the library's agents; the cloud cards are the Linux agent, not agents of their own
   const libAll = (lib.data?.agents ?? []).filter((a) => !hostRead(a));
-  const nHost = (lib.data?.agents ?? []).filter((a) => hostRead(a) && a.built).length;
+  const nHost = (lib.data?.agents ?? []).filter((a) => hostRead(a)).length;
   const cats = CATEGORIES.filter((c) => shown.some((a) => a.category === c.key));
 
   useEffect(() => {
@@ -194,8 +194,9 @@ export default function AgentLibrary({ canManage = false, toast, installed, embe
             <div key={c.key} className="flex flex-wrap items-center gap-1.5" data-host-read-category={c.key}>
               <span className="w-44 shrink-0 text-[11px] font-semibold text-slate-500">{c.label}</span>
               {byHost.filter((a) => a.category === c.key).map((a) => (
-                <button key={a.key} type="button" onClick={() => setOpen(a)} data-host-read={a.key}
-                  className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:border-[#005B96] hover:text-[#005B96]">{a.name}</button>
+                <button key={a.key} type="button" onClick={() => setOpen(a)} data-host-read={a.key} title={a.built ? `What the host agent reads for ${a.name}` : `${a.name}: the host agent's recipe for it is not built yet`}
+                  className={`rounded-full border px-2 py-0.5 text-[11px] font-medium hover:border-[#005B96] hover:text-[#005B96] ${a.built ? 'border-slate-200 bg-white text-slate-700' : 'border-dashed border-slate-300 bg-slate-50 text-slate-400'}`}>
+                  {a.name}{a.built ? '' : ' · not built yet'}</button>
               ))}
             </div>
           ))}
@@ -252,7 +253,11 @@ function AgentPanel({ a: open, onClose, canManage, toast, installed }: { a: Libr
               </div>
               <div className="rounded-lg border border-slate-200 p-3">
                 <div className="mb-2 text-xs font-bold text-slate-900">Install</div>
-                {host ? (
+                {host && !open.built ? (
+                  <p className="text-xs text-slate-600" data-install-host-planned>
+                    Nothing to install: {open.name} needs no login, so the {open.os.map((o) => OS_LABEL[o] ?? o).join(' or ')} agent on that machine will read it. Its recipe is not built yet, so for now only its name and version show, from the host&apos;s installed-software list.
+                  </p>
+                ) : host ? (
                   <p className="text-xs text-slate-600" data-install-host>
                     Nothing to install: {open.name} needs no login, so the {open.os.map((o) => OS_LABEL[o] ?? o).join(' or ')} agent already on that machine reads it every hour,
                     and the credentialed scan reads it on machines without the agent. It shows under its host in the inventory; use Track as asset there to count it.

@@ -292,6 +292,20 @@ def _host_reads(e: Dict[str, Any]) -> bool:
     return host_reads(None, e["key"]) == e["key"]
 
 
+# Products whose deep settings sit behind their own admin login even though they are not databases (owner 2026-12-07).
+_OWN_LOGIN = {"sharepoint", "exchange"}
+
+
+def _read_by(e: Dict[str, Any]) -> str:
+    """'host': no login, the host's agent reads it (or will, once its recipe is built); 'own': it has its own login."""
+    from grc.services.software_track import software_kind
+    if e["category"] == "os":
+        return "own"
+    if _host_reads(e):
+        return "host"
+    return "own" if e["key"] in _OWN_LOGIN or software_kind(None, e["key"])["needs_login"] else "host"
+
+
 def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
            host_asset_id: Optional[int], child_asset_id: Optional[int], reach: Optional[str],
            login: Optional[str] = None) -> Dict[str, Any]:
@@ -330,7 +344,7 @@ def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
 @router.get("/library")
 def library(current_user: GRCUser = Depends(require_auth)):
     """Every agent CAIVA lists (OS + software), built or not, with binaries present."""
-    return {"agents": [{**_public_entry(e), "read_by": "host" if e["category"] != "os" and _host_reads(e) else "own"}
+    return {"agents": [{**_public_entry(e), "read_by": _read_by(e)}
                        for e in LIBRARY], "os_agent_version": AGENT_VERSION,
             "software_agent_version": SW_AGENT_VERSION}
 
