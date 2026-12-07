@@ -97,6 +97,10 @@ _PREFLIGHT_HINTS = {
         "HTTPS (5986). Re-run the wizard installer to set up the HTTPS listener "
         "or switch the connection to HTTP."
     ),
+    "permission_denied": (
+        "The login works but lacks a read permission. The message names the missing permission and the "
+        "read-only role that grants it; grant that role and connect again."
+    ),
     "config_error": (
         "A required field was missing or the runtime is misconfigured. "
         "Check that hostname, username, and password are all filled in."
@@ -147,6 +151,9 @@ class HandshakeIn(BaseModel):
     azure_tenant_id: Optional[str] = None        # Azure
     azure_client_id: Optional[str] = None        # Azure
     azure_client_secret: Optional[str] = None    # Azure
+    gcp_service_account_json: Optional[str] = None  # GCP: the service-account key file (secret; stored encrypted)
+    gcp_project_id: Optional[str] = None            # GCP: default = the key's project_id
+    gcp_locations: Optional[str] = None             # GCP: Vertex locations, comma-separated (optional)
     kubeconfig: Optional[str] = None             # Kubernetes (YAML blob)
     k8s_server: Optional[str] = None             # Kubernetes (alt: server+token+ca)
     k8s_token: Optional[str] = None              # Kubernetes
@@ -211,7 +218,7 @@ def issue_token(
     # the credentials.py picker dispatches by integration_type.
     _allowed_platforms = {
         "windows", "linux", "aws", "digitalocean", "digitalocean_api", "cisco",
-        "oracle", "mssql", "postgres", "mysql", "ad", "azure", "k8s", "snmp",
+        "oracle", "mssql", "postgres", "mysql", "ad", "azure", "gcp", "k8s", "snmp",
         "mongodb", "redis", "proxysql",
     }
     if body.platform not in _allowed_platforms:
@@ -357,6 +364,7 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
         "mysql": "mysql_sql",
         "ad": "ldap_query",
         "azure": "azure_readonly",
+        "gcp": "gcp_readonly",
         "k8s": "k8s_api",
         "snmp": "snmp_v2c",
         "mongodb": "mongodb_db",
@@ -373,7 +381,7 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
     # the wrong reason ("Cannot reach <host>:22" even when the operator typed 2222).
     if platform == "windows":
         console_port = 5986
-    elif platform in ("aws", "azure", "digitalocean_api"):
+    elif platform in ("aws", "azure", "gcp", "digitalocean_api"):
         console_port = 443
     elif platform == "mssql":
         console_port = body.db_port or 1433
@@ -730,6 +738,14 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
             "aws_secret_access_key": body.agent_password,
             "aws_region": (body.os_name or "").replace("AWS Account · ", "").strip() or "us-east-1",
         }
+    elif platform == "gcp":
+        # GcpForm sends the service-account key file as text; it is used to mint a token here and is stored
+        # encrypted in credentials_extra_json below, never echoed back.
+        test_creds = {
+            "gcp_service_account_json": body.gcp_service_account_json or "",
+            "gcp_project_id": (body.gcp_project_id or "").strip() or None,
+            "gcp_locations": (body.gcp_locations or "").strip() or None,
+        }
     else:
         test_creds = None
 
@@ -854,6 +870,15 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
             "azure_tenant_id": body.azure_tenant_id,
             "azure_client_id": body.azure_client_id,
             "azure_client_secret": encrypt_secret(body.azure_client_secret or ""),
+        }
+    elif platform == "gcp":
+        from grc.modules.asset_discovery.services.cloud_ai import parse_service_account
+        _sa = parse_service_account(body.gcp_service_account_json)   # preflight already proved it parses
+        extra = {
+            "gcp_project_id": test_creds["gcp_project_id"] or _sa.get("project_id"),
+            "gcp_client_email": _sa.get("client_email"),                 # an identifier, not a secret
+            "gcp_locations": test_creds["gcp_locations"],
+            "gcp_service_account_json": encrypt_secret(body.gcp_service_account_json or ""),
         }
     elif platform == "k8s":
         if body.kubeconfig:

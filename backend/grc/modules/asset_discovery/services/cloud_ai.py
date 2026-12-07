@@ -12,6 +12,9 @@ not measured), scope_id / scope_name (the account / region a setting belongs to)
 
 After the collector's properties are merged onto the account asset, ingest_cloud_ai() pops the items, hands
 them to ai_inventory (source "cloud") and keeps only the sub-section statuses on the asset.
+
+The requirements.txt pins (azure-mgmt-cognitiveservices, google-cloud-aiplatform) are UNVERIFIED against
+google-cloud-securitycenter and must be resolved in a throwaway venv at deploy.
 """
 from __future__ import annotations
 
