@@ -13,10 +13,17 @@ import { AI_STATUSES, APPROVAL_LABEL, setAiApproval, type AiApprovalStatus } fro
 export type AiApprovalTarget = { key: string; name: string; host_asset_id?: number | null; host_name?: string | null; status?: AiApprovalStatus; conditions?: string | null };
 
 const BTN = 'inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-60';
+/** What each decision does (backend findings.py / repo_scan.py). */
+const EFFECT: Record<AiApprovalStatus, string> = {
+  approved: 'Allowed. No "unapproved" finding is raised for it.',
+  approved_with_conditions: 'Allowed on the conditions you write. Counts as approved.',
+  rejected: 'Not allowed. Raises a medium finding wherever it is found.',
+  unreviewed: 'No decision. A tool on a host, or an SDK in code, raises a low finding.',
+};
 
 export function AiApprovalDialog({ target, initial, onClose }: { target: AiApprovalTarget; initial?: AiApprovalStatus; onClose: () => void }) {
   const qc = useQueryClient();
-  const [status, setStatus] = useState<AiApprovalStatus>(initial ?? target.status ?? 'approved');
+  const [status, setStatus] = useState<AiApprovalStatus>(initial ?? (target.status && target.status !== 'unreviewed' ? target.status : 'approved'));
   const [conditions, setConditions] = useState(target.conditions ?? '');
   const [hostOnly, setHostOnly] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -53,12 +60,15 @@ export function AiApprovalDialog({ target, initial, onClose }: { target: AiAppro
         </div>
       )}>
       <div className="flex flex-col gap-3 text-[12.5px] text-[#334155]" data-ai-approval={target.key}>
-        <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0">
-          <legend className="mb-1 text-[11.5px] font-semibold text-[#64748B]">Decision</legend>
+        <fieldset className="m-0 flex flex-col gap-1 border-0 p-0">
+          <legend className="mb-1 text-[11.5px] font-semibold text-[#64748B]">
+            Decision{target.status && target.status !== 'unreviewed' ? <span className="font-normal"> (now: {APPROVAL_LABEL[target.status]})</span> : null}
+          </legend>
           {AI_STATUSES.map((s) => (
-            <label key={s} className="flex cursor-pointer items-center gap-2">
-              <input type="radio" name="ai-approval" value={s} checked={status === s} onChange={() => setStatus(s)} />
-              {APPROVAL_LABEL[s]}
+            <label key={s} className={`flex cursor-pointer items-start gap-2 rounded-[8px] border px-2.5 py-1.5 ${status === s ? 'border-[#005B96] bg-[#EFF5FA]' : 'border-[#E2E5EC] hover:bg-[#F8FAFC]'}`}>
+              <input type="radio" name="ai-approval" value={s} checked={status === s} onChange={() => setStatus(s)} className="mt-[3px] accent-[#005B96]" />
+              <span><b className="font-semibold text-[#0F172A]">{APPROVAL_LABEL[s]}</b>
+                <span className="block text-[11.5px] text-[#64748B]">{EFFECT[s]}</span></span>
             </label>
           ))}
         </fieldset>
@@ -72,7 +82,7 @@ export function AiApprovalDialog({ target, initial, onClose }: { target: AiAppro
         )}
         {target.host_asset_id && (
           <label className="flex cursor-pointer items-center gap-2">
-            <input type="checkbox" checked={hostOnly} onChange={(e) => setHostOnly(e.target.checked)} />
+            <input type="checkbox" checked={hostOnly} onChange={(e) => setHostOnly(e.target.checked)} className="accent-[#005B96]" />
             Only on {target.host_name || `asset #${target.host_asset_id}`}
           </label>
         )}
