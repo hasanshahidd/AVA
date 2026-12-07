@@ -839,7 +839,8 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
     ext = _extension_kwargs(payload)
     location_id = locations.validate_location(db, tid, payload.get("location_id"))  # wave-e
     cf_values = custom_fields.clean_values(db, tid, process, payload.get("custom_fields"),  # wave-e
-                                           enforce_required=enforce_required_fields)
+                                           enforce_required=enforce_required_fields,
+                                           category_id=ext.get("incident_category_id"))  # F16: AI incident fields
     if process == "change" and not ext.get("approval_state"):
         ext["approval_state"] = "draft"  # §2: change tickets start in draft
 

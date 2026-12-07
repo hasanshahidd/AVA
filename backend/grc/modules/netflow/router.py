@@ -38,6 +38,19 @@ def new_destinations(hours: int = Query(24, ge=1, le=24 * 30), db: Session = Dep
     return {"items": analysis.new_destinations(db, _tids(db, current_user), hours)}
 
 
+@router.get("/ai")
+def ai_services(hours: int = Query(24, ge=1, le=24 * 90), db: Session = Depends(get_db),
+                current_user: GRCUser = Depends(require_auth)):
+    """Cloud AI services your devices talked to (plan §8.12): per service and per device. Empty when the
+    tenant switched AI discovery off."""
+    from grc.modules.ai_inventory.service import ai_discovery_enabled
+    from .ai_dest import ai_traffic, services
+    tids = _tids(db, current_user)
+    if not ai_discovery_enabled(db, tids[0]):
+        return {"enabled": False, "services": [], "items": []}
+    rows = [{k: v for k, v in r.items() if k != "tenant_id"} for r in ai_traffic(db, tids, hours)]
+    return {"enabled": True, "services": services(rows), "items": rows}
+
 @router.get("/status")
 def status(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     return analysis.status(db, _tids(db, current_user))

@@ -62,6 +62,7 @@ import RisksPanel from './_tabs/RisksPanel';
 import VulnerabilitiesPanel from './_tabs/VulnerabilitiesPanel';
 import DbHealthCard from './_db-health-card';
 import AdvisoriesPanel from './_tabs/AdvisoriesPanel';
+import AiPanel from './_tabs/AiPanel';
 import AttachmentsPanel from './_tabs/AttachmentsPanel';
 import CompliancePanel from './_tabs/CompliancePanel';
 import ScopeAuthorizationCard from './_ScopeAuthorizationCard';
@@ -113,7 +114,9 @@ type TabType = 'overview' | 'details' | 'compliance' | 'controls' | 'evidence' |
   // endpoints (Notes + History) and a derived feed (Alerts).
   | 'alerts' | 'notes' | 'history' | 'sbp'
   // Software license status per installed product (reads /licenses/asset/{id}).
-  | 'licenses';
+  | 'licenses'
+  // AI tools / runtimes / models found on the host (platform_properties.ai_items)
+  | 'ai';
 
 interface LinkedControl {
   id: number;
@@ -367,7 +370,7 @@ export default function AssetDetailPage() {
     'overview', 'details', 'compliance', 'controls', 'evidence', 'risks',
     'vulnerabilities', 'criticality', 'trajectory', 'mapping-recommendations',
     'software', 'relationships', 'discovery', 'lifecycle', 'assignments',
-    'activity', 'alerts', 'notes', 'history', 'sbp', 'licenses', 'advisories',
+    'activity', 'alerts', 'notes', 'history', 'sbp', 'licenses', 'advisories', 'ai',
   ]);
   // The asset-wide search and the specification menus switch tabs by event (the tab is local state here).
   useEffect(() => {
@@ -782,6 +785,7 @@ export default function AssetDetailPage() {
   // a software asset has no installed-software list or licences of its own: those are the host's
   const showsSoftware = !isNetworkDevice && !isCloud && !outsideOnly && !isSoftwareAsset;
   const software = Array.isArray(asset?.detected_software_json) ? asset!.detected_software_json! : [];
+  const aiCount = Array.isArray(asset?.platform_properties?.ai_items) ? asset!.platform_properties.ai_items.length : 0;
   const posture = asset?.security_posture || null;
 
   const tabCounts: Partial<Record<TabType, number>> = {
@@ -795,6 +799,7 @@ export default function AssetDetailPage() {
     // the same list the tab's "All relationships" table shows (co-located IP peers are not relationships)
     relationships: Array.isArray(blastRels) ? blastRels.length : 0,
     evidence: asset?.linked_evidence?.length ?? 0,
+    ai: aiCount,
   };
 
   const sections: { id: TabType; label: string; icon: React.ElementType }[] = [
@@ -810,6 +815,10 @@ export default function AssetDetailPage() {
     // License status is derived from that same installed-software inventory, so it
     // is hidden for exactly the hosts the Software tab is hidden for.
     ...(showsSoftware ? [{ id: 'licenses' as TabType, label: 'Licenses', icon: KeyRound }] : []),
+    // AI found on this host; only when there is some, so other hosts get no empty tab. A cloud account whose
+    // AI read ran (ai_services) always gets it, so a "permission denied" is visible, not an absent tab. A code
+    // repository always gets it too: its ML-BOM download and push-webhook set-up live there.
+    ...(aiCount > 0 || asset?.platform_properties?.ai_services || _type === 'repository' ? [{ id: 'ai' as TabType, label: 'AI', icon: Sparkles }] : []),
     { id: 'relationships', label: 'Relationships', icon: Network },
     // A domain / outside-only asset has no procurement lifecycle (planned→disposed)
     // and no host CIS benchmark — hide both, the same way Software is hidden.
@@ -964,6 +973,7 @@ export default function AssetDetailPage() {
               />
             )}
             {activeTab === 'licenses' && <LicensesPanel assetId={assetId} />}
+            {activeTab === 'ai' && <AiPanel assetId={assetId} isRepo={_type === 'repository'} />}
             {activeTab === 'relationships' && (
               <RelationshipsPanel asset={asset} assetId={assetId} ipPeers={ipPeers} canEdit={canEdit} />
             )}

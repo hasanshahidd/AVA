@@ -1137,7 +1137,14 @@ def delete_iaca_item(
 # evidence / approval / promote / export / follow-up) all use the same
 # little resolver to load whichever item the URL points at.
 
-AssessmentKind = Literal["isca", "iaca"]
+# "ai" = AI systems (F16): its CRUD lives in modules/ai_inventory/criticality.py; the shared flow below
+# reaches it through these switches (lazy imports: that module imports this one).
+AssessmentKind = Literal["isca", "iaca", "ai"]
+
+
+def _ai():
+    from ..modules.ai_inventory import criticality
+    return criticality
 
 
 def _resolve_item(kind: AssessmentKind, item_id: int, tenant_id: int, db: Session):
@@ -1145,12 +1152,16 @@ def _resolve_item(kind: AssessmentKind, item_id: int, tenant_id: int, db: Sessio
         return _isca_or_404(item_id, tenant_id, db)
     if kind == "iaca":
         return _iaca_or_404(item_id, tenant_id, db)
-    raise HTTPException(status_code=400, detail="kind must be 'isca' or 'iaca'")
+    if kind == "ai":
+        return _ai().get_or_404(item_id, tenant_id, db)
+    raise HTTPException(status_code=400, detail="kind must be 'isca', 'iaca' or 'ai'")
 
 
 def _item_response(item: Any, kind: AssessmentKind, db: Session) -> Any:
     if kind == "isca":
         return _isca_to_response(item, db=db)
+    if kind == "ai":
+        return _ai().to_response(item, db=db)
     return _iaca_to_response(item, db=db)
 
 
@@ -1531,8 +1542,8 @@ def _resolve_assessor_user_id(item: Any) -> Optional[int]:
 
 def _resolve_business_owner_user_id(item: Any, kind: AssessmentKind) -> Optional[int]:
     """Tier-2 actor depends on the assessment family — Business Owner on
-    ISCA, Custodian on IACA per the bank-provided templates."""
-    if kind == "isca":
+    ISCA (and AI systems), Custodian on IACA per the bank-provided templates."""
+    if kind in ("isca", "ai"):
         return getattr(item, "business_owner_user_id", None)
     return getattr(item, "custodian_user_id", None)
 
@@ -1562,6 +1573,8 @@ def submit_for_review(
             status_code=403,
             detail="Only the assessor can submit this assessment",
         )
+    if kind == "ai":
+        _ai().assert_complete(item)
     item.approval_status = "business_owner_review"
     item.current_approval_tier = 2
     item.submitted_at = datetime.utcnow()
@@ -1650,6 +1663,8 @@ def approve_ciso(
         user_id=current_user.id, type_="approved",
         payload={"tier": 3, "to_state": "approved", "notes": body.notes},
     )
+    if kind == "ai":  # the approved result goes onto the AI item (and its risk factor), same transaction
+        _ai().record_on_item(db, item, current_user.id)
     db.commit()
     return _item_response(_resolve_item(kind, item_id, tenant_id, db), kind, db)
 
@@ -1729,6 +1744,8 @@ def promote_to_risk(
     Risk Register entry. Returns the existing linkage when called twice.
     Requires the assessment to be approved AND at high/mission_critical.
     """
+    if kind == "ai":
+        raise HTTPException(status_code=400, detail="AI system assessments are not promoted to the Risk Register")
     tenant_id = _tenant_id_or_403(current_user, db)
     item = _resolve_item(kind, item_id, tenant_id, db)
 
@@ -1783,6 +1800,7 @@ def promote_to_risk(
 class ByAssetResponse(BaseModel):
     isca: List[ISCAResponse]
     iaca: List[IACAResponse]
+    ai: List[Dict[str, Any]] = []   # AI systems on this host (criticality.AIResponse)
 
 
 @router.get(
@@ -1839,6 +1857,7 @@ def list_by_asset(
     return ByAssetResponse(
         isca=[_isca_to_response(i) for i in iscas],
         iaca=[_iaca_to_response(i) for i in iacas],
+        ai=[r.model_dump() for r in _ai().list_for_host(db, tenant_id, asset_id)],
     )
 
 
@@ -1891,7 +1910,7 @@ def coverage_stats(
         assessed_asset_ids.add(row[0])
 
     by_band: Dict[str, int] = {"mission_critical": 0, "high": 0, "moderate": 0, "low": 0}
-    by_kind: Dict[str, int] = {"isca": 0, "iaca": 0}
+    by_kind: Dict[str, int] = {"isca": 0, "iaca": 0, "ai": 0}
     by_status: Dict[str, int] = {"draft": 0, "submitted": 0, "business_owner_review": 0,
                                   "ciso_review": 0, "approved": 0, "rejected": 0, "returned": 0}
 
@@ -1931,6 +1950,12 @@ def coverage_stats(
     )
     _tally(isca_rows, "isca")
     _tally(iaca_rows, "iaca")
+    # AI systems count in the band / kind / status tallies, NOT in assessed_assets: an AI assessment rates the AI
+    # system on a host, not the host's own criticality.
+    AiItem = _ai().AiCriticalityItem
+    _tally(db.query(AiItem.criticality_level, AiItem.approval_status, func.count(AiItem.id))
+           .filter(AiItem.tenant_id == tenant_id)
+           .group_by(AiItem.criticality_level, AiItem.approval_status).all(), "ai")
 
     return CoverageResponse(
         total_assets=int(total_assets),
@@ -1955,6 +1980,8 @@ def _render_excel(kind: AssessmentKind, item: Any) -> bytes:
     """
     import openpyxl
 
+    if kind == "ai":
+        return _ai().render_excel(item)
     docs_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.dirname(__file__))),  # …/backend/grc/routers → …/backend
         "docs",
@@ -2111,6 +2138,8 @@ async def bulk_import(
     than duplicates."""
     import openpyxl
 
+    if kind == "ai":  # no bank template for AI systems: they are assessed from the AI item, in the app
+        raise HTTPException(status_code=400, detail="AI system assessments are created in the app, not imported")
     tenant_id = _tenant_id_or_403(current_user, db)
     raw = await file.read()
     if not raw:

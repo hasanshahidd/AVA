@@ -14,6 +14,12 @@ admin.directory.user.readonly for the Directory import).
 
 Reports API: GET https://admin.googleapis.com/admin/reports/v1/activity/users/all/applications/login
 Docs: https://developers.google.com/admin-sdk/reports/reference/rest/v1/activities/list
+
+AI Discovery (optional, fetch_app_grants): the OAuth tokens each user issued to third-party apps
+(Directory API tokens.list per user, after users.list). It needs two more scopes on the same domain-wide
+delegation entry: admin.directory.user.readonly and admin.directory.user.security. Existing installs must add
+them in Admin console -> Security -> API controls -> Domain-wide delegation (re-consent); until then only the
+AI app list fails (the token request is refused) and the sign-in feed keeps working.
 """
 from __future__ import annotations
 
@@ -25,7 +31,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import AppFilter, AppGrant, ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, iso_z, ok, parse_ts, probe
 
@@ -36,6 +42,7 @@ TOKEN_URI = "https://oauth2.googleapis.com/token"
 ADMIN_BASE = "https://admin.googleapis.com/admin"
 REPORTS_SCOPE = "https://www.googleapis.com/auth/admin.reports.audit.readonly"
 DIRECTORY_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.readonly"
+TOKENS_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.security"   # optional: AI Discovery only
 
 _HIGH = {"suspicious_login", "suspicious_login_less_secure_app", "suspicious_programmatic_login",
          "gov_attack_warning", "account_disabled_password_leak", "account_disabled_hijacked"}
@@ -46,6 +53,7 @@ _SECOND_FACTORS = {"backup_code", "google_authenticator", "google_prompt", "idv_
                    "idv_preregistered_phone", "internal_two_factor", "offline_otp", "security_key",
                    "security_key_otp", "sms", "totp"}
 _MAX_PAGES = 50
+_MAX_USER_PAGES = 200   # 500 users a page: 100 000 users
 
 
 class GoogleWorkspaceAdapter(SiemAdapter):
@@ -66,14 +74,14 @@ class GoogleWorkspaceAdapter(SiemAdapter):
             raise ValueError("Service account key JSON must contain client_email and private_key")
         return sa
 
-    def _fetch_token(self):
+    def _fetch_token(self, scope: Optional[str] = None):
         import jwt  # PyJWT (+cryptography for RS256) — already a backend dependency
         sa = self._service_account()
         admin = (self.config.get("admin_email") or "").strip()
         if not admin:
             raise ValueError("Admin email to impersonate is missing")
         now = int(time.time())
-        assertion = jwt.encode({"iss": sa["client_email"], "sub": admin, "scope": self.scope,
+        assertion = jwt.encode({"iss": sa["client_email"], "sub": admin, "scope": scope or self.scope,
                                 "aud": TOKEN_URI, "iat": now, "exp": now + 3600},
                                sa["private_key"], algorithm="RS256")
         resp = requests.post(TOKEN_URI, data={"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -82,10 +90,10 @@ class GoogleWorkspaceAdapter(SiemAdapter):
         body = ok(VENDOR, resp, "token request").json()
         return body.get("access_token"), body.get("expires_in", 3600)
 
-    def _get(self, url: str, params: Optional[Dict[str, Any]] = None) -> requests.Response:
+    def _get(self, url: str, params: Optional[Dict[str, Any]] = None, tokens: Optional[CachedToken] = None) -> requests.Response:
         for force in (False, True):
             resp = requests.get(url, params=params, verify=self.verify_ssl, timeout=FETCH_TIMEOUT,
-                                headers={"Authorization": f"Bearer {self._tokens.get(force=force)}"})
+                                headers={"Authorization": f"Bearer {(tokens or self._tokens).get(force=force)}"})
             if resp.status_code != 401:
                 break
         return resp
@@ -113,6 +121,32 @@ class GoogleWorkspaceAdapter(SiemAdapter):
                 break
             params = {**params, "pageToken": token}
         return events
+
+    def fetch_app_grants(self, *, keep: Optional[AppFilter] = None) -> List[AppGrant]:
+        """One grant per (user, app token). Google tokens name the app (displayText) but carry no URL, so the
+        app is matched by name. Suspended / archived users are skipped. Needs the two optional scopes above."""
+        tokens = CachedToken(lambda: self._fetch_token(f"{DIRECTORY_SCOPE} {TOKENS_SCOPE}"))
+        out: List[AppGrant] = []
+        params: Dict[str, Any] = {"customer": "my_customer", "maxResults": 500,
+                                  "fields": "users(id,primaryEmail,suspended,archived),nextPageToken"}
+        for _ in range(_MAX_USER_PAGES):
+            body = ok(VENDOR, self._get(f"{ADMIN_BASE}/directory/v1/users", params, tokens), "user list").json()
+            for u in body.get("users") or []:
+                if u.get("suspended") or u.get("archived") or not u.get("id"):
+                    continue
+                resp = self._get(f"{ADMIN_BASE}/directory/v1/users/{u['id']}/tokens", None, tokens)
+                if resp.status_code == 404:
+                    continue   # user deleted since the list was read
+                items = ok(VENDOR, resp, "token list (admin.directory.user.security)").json().get("items") or []
+                for t in items:
+                    name = t.get("displayText") or t.get("clientId") or ""
+                    if name and (keep is None or keep(name, [])):
+                        out.append(AppGrant(name, t.get("clientId"), [], u.get("primaryEmail"), list(t.get("scopes") or [])))
+            token = body.get("nextPageToken")
+            if not token:
+                break
+            params = {**params, "pageToken": token}
+        return out
 
 
 def _params(ev: Dict[str, Any]) -> Dict[str, Any]:
@@ -167,7 +201,9 @@ META = ProviderMeta(
     label="Google Workspace",
     category="identity",
     description="Pull Google Workspace sign-in audit events (failed, suspicious and leaked-password "
-                "sign-ins) from the Admin SDK Reports API as identity-risk evidence.",
+                "sign-ins) from the Admin SDK Reports API as identity-risk evidence. Optional: add the "
+                "admin.directory.user.readonly and admin.directory.user.security scopes to the delegation so "
+                "AI Discovery can list the AI apps people granted access to.",
     auth_method="client_credentials",
     fields=GOOGLE_FIELDS,
     adapter_cls=GoogleWorkspaceAdapter,

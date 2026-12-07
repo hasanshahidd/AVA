@@ -18,18 +18,23 @@ request. The token's admin role must have read access to the System Log
 System Log API: GET {console_url}/api/v1/logs?limit=&since=<iso8601>, paged by the
 `Link: <...>; rel="next"` header (polling: an empty page ends the run).
 Docs: https://developer.okta.com/docs/reference/api/system-log/
+
+AI Discovery (optional, fetch_app_grants): the org's active app integrations (GET /api/v1/apps) are matched to
+the AI catalogue by label and by the URLs in their settings; for an AI app, its assigned users
+(GET /api/v1/apps/{id}/users, direct and group assignments) are the people who can use it. The token's admin
+role needs read access to applications (a read-only admin has it).
 """
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import AppFilter, AppGrant, ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, ok, parse_ts, probe, require_http_url, same_origin
+from ._adapter_kit import aware, host_of, ok, parse_ts, probe, require_http_url, same_origin
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +100,49 @@ class OktaAdapter(SiemAdapter):
             resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=60)
         return events[:limit]
 
+    # ─── fetch_app_grants (AI Discovery) ────────────────────────────
+
+    def _pages(self, path: str, params: Dict[str, Any], action: str) -> Iterator[Dict[str, Any]]:
+        base = require_http_url(self.console_url, "Okta org URL")
+        resp = self._get(path, params=params)
+        for _ in range(_MAX_PAGES):
+            rows = ok(VENDOR, resp, action).json()
+            rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+            yield from rows
+            nxt = (resp.links.get("next") or {}).get("url")
+            if not rows or not nxt or not same_origin(nxt, base):
+                return
+            resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=60)
+
+    def fetch_app_grants(self, *, keep: Optional[AppFilter] = None) -> List[AppGrant]:
+        """One grant per (active app, assigned user)."""
+        out: List[AppGrant] = []
+        for app in self._pages("/api/v1/apps", {"limit": 200, "filter": 'status eq "ACTIVE"'}, "app list"):
+            name = app.get("label") or app.get("name") or str(app.get("id"))
+            hosts = _app_hosts(app.get("settings"))
+            if not app.get("id") or (keep is not None and not keep(name, hosts)):
+                continue
+            for u in self._pages(f"/api/v1/apps/{app['id']}/users", {"limit": 500}, "app user list"):
+                who = (u.get("credentials") or {}).get("userName") or (u.get("profile") or {}).get("email")
+                if who:
+                    out.append(AppGrant(name, str(app["id"]), hosts, who, []))
+        return out
+
+
+def _app_hosts(settings: Any, depth: int = 0) -> List[str]:
+    """DNS names in an app's settings (SWA login URL, SAML ACS / audience, OIDC redirect URIs ...)."""
+    found: set = set()
+    if depth > 4:
+        return []
+    for v in (settings.values() if isinstance(settings, dict) else settings if isinstance(settings, list) else []):
+        if isinstance(v, str) and "://" in v:
+            h = host_of(v)
+            if h:
+                found.add(h.lower())
+        elif isinstance(v, (dict, list)):
+            found.update(_app_hosts(v, depth + 1))
+    return sorted(found)
+
 
 # Okta event types whose outcome says whether MFA was satisfied.
 _MFA_EVENTS = {"user.authentication.auth_via_mfa"}
@@ -128,7 +176,7 @@ META = ProviderMeta(
     provider="okta",
     label="Okta",
     category="identity",
-    description="Pull Okta System Log events (sign-ins, MFA, policy and lifecycle changes) as identity evidence. Suspicious sign-in and admin-change signals enrich the security event stream.",
+    description="Pull Okta System Log events (sign-ins, MFA, policy and lifecycle changes) as identity evidence. Suspicious sign-in and admin-change signals enrich the security event stream. AI Discovery also reads which AI apps are assigned to whom (application read access).",
     auth_method="token",
     fields=[
         ProviderField(key="console_url", label="Okta Org URL", kind="url",

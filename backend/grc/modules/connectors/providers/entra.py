@@ -15,19 +15,23 @@ mirroring the crowdstrike.py token cache.
 The Azure AD app registration must have the **AuditLog.Read.All** APPLICATION
 permission (admin-consented), and the tenant needs an Entra ID P1/P2 licence,
 otherwise the sign-in log endpoint returns 403.
+
+AI Discovery (optional) also lists the OAuth consents people gave to third-party apps
+(fetch_app_grants: oauth2PermissionGrants + servicePrincipals + the consenting user's UPN);
+that needs **Directory.Read.All** (application). Without it only the AI app list fails.
 """
 from __future__ import annotations
 
 import logging
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import AppFilter, AppGrant, ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, ok, probe, same_origin
+from ._adapter_kit import aware, host_of, ok, probe, same_origin
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +150,58 @@ class EntraAdapter(SiemAdapter):
                 break
         return events[:limit]
 
+    # ─── fetch_app_grants (AI Discovery) ────────────────────────────
+
+    def _pages(self, url: str, params: Optional[Dict[str, Any]], action: str) -> Iterator[Dict[str, Any]]:
+        for _ in range(_MAX_PAGES):
+            body = ok(VENDOR, self._get(url, params=params), action).json()
+            yield from (r for r in body.get("value") or [] if isinstance(r, dict))
+            url, params = body.get("@odata.nextLink"), None
+            if not url or not same_origin(url, _GRAPH_BASE):
+                return
+
+    def fetch_app_grants(self, *, keep: Optional[AppFilter] = None) -> List[AppGrant]:
+        """Delegated OAuth consents: one grant per (app, user); an admin consent for the whole organisation
+        (consentType AllPrincipals) is one grant with user None. Needs Directory.Read.All."""
+        by_app: Dict[str, List[Dict[str, Any]]] = {}
+        for g in self._pages("/oauth2PermissionGrants", None, "OAuth consent list (Directory.Read.All)"):
+            if g.get("clientId"):
+                by_app.setdefault(str(g["clientId"]), []).append(g)
+        upn: Dict[str, Optional[str]] = {}
+        out: List[AppGrant] = []
+        for sp_id, grants in by_app.items():
+            resp = self._get(f"/servicePrincipals/{sp_id}", params={"$select": _SP_SELECT})
+            if resp.status_code == 404:
+                continue   # app deleted since the consent was listed
+            sp = ok(VENDOR, resp, "service principal read").json()
+            name = sp.get("displayName") or sp_id
+            hosts = _sp_hosts(sp)
+            if keep is not None and not keep(name, hosts):
+                continue
+            for g in grants:
+                scopes = [s for s in str(g.get("scope") or "").split() if s]
+                if g.get("consentType") == "AllPrincipals" or not g.get("principalId"):
+                    out.append(AppGrant(name, sp.get("appId"), hosts, None, scopes))
+                    continue
+                pid = str(g["principalId"])
+                if pid not in upn:
+                    r = self._get(f"/users/{pid}", params={"$select": "userPrincipalName"})
+                    upn[pid] = ok(VENDOR, r, "user read").json().get("userPrincipalName") if r.status_code != 404 else None
+                if upn[pid]:
+                    out.append(AppGrant(name, sp.get("appId"), hosts, upn[pid], scopes))
+        return out
+
+
+_SP_SELECT = "id,appId,displayName,homepage,loginUrl,replyUrls,info"
+
+
+def _sp_hosts(sp: Dict[str, Any]) -> List[str]:
+    """DNS names a service principal is known by: homepage, sign-in, reply and info (marketing / privacy / terms)
+    URLs. Microsoft's own sign-in hosts are kept: they match no AI vendor domain."""
+    info = sp.get("info") if isinstance(sp.get("info"), dict) else {}
+    urls = [sp.get("homepage"), sp.get("loginUrl"), *(sp.get("replyUrls") or []), *info.values()]
+    return sorted({h.lower() for h in (host_of(u) for u in urls if isinstance(u, str) and "." in u) if h})
+
 
 def _parse_ts(value: Any) -> datetime:
     if isinstance(value, str) and value:
@@ -211,7 +267,8 @@ META = ProviderMeta(
     category="identity",
     description="Pull Entra ID (Azure AD) sign-in and risk telemetry from Microsoft Graph. "
                 "Risky and failed sign-ins surface as identity-risk evidence. Requires the "
-                "AuditLog.Read.All application permission and an Entra ID P1/P2 licence.",
+                "AuditLog.Read.All application permission and an Entra ID P1/P2 licence. Optional: "
+                "Directory.Read.All lets AI Discovery list the AI apps people consented to.",
     auth_method="client_credentials",
     fields=[
         ProviderField(key="tenant_id", label="Azure AD tenant id",

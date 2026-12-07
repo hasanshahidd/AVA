@@ -157,3 +157,32 @@ export function iacaBand(total: number | null): CriticalityBand | null {
   if (total >= 2.0) return 'moderate';
   return 'low';
 }
+
+// ─── AI systems (F16) ────────────────────────────────────────────────────
+// Not a bank template: CAIVA's own five criteria for one AI tool on one host. Mirrors
+// backend ai_inventory/criticality.py (CRITERIA, level); the server stores the total.
+
+const aiScale = (labels: [string, string, string, string]): ScoreOption[] =>
+  labels.map((l, i) => ({ value: i + 1, label: `${i + 1} — ${l}` }));
+
+export const AI_CRITERIA: ScoringCriterion[] = [
+  { field: 'data_sensitivity', label: 'Data it handles', options: aiScale(['Public', 'Internal', 'Confidential or personal', 'Restricted or special category']) },
+  { field: 'autonomy', label: 'Autonomy', options: aiScale(['Suggests only', 'Drafts for a person to send', 'Acts after approval', 'Acts on its own']) },
+  { field: 'human_oversight', label: 'Human oversight', options: aiScale(['Every output reviewed', 'Sampled review', 'Reviewed on exception', 'No review']) },
+  { field: 'external_exposure', label: 'Who it reaches', options: aiScale(['Internal staff', 'Partners or suppliers', 'Customers', 'The public']) },
+  { field: 'model_source', label: 'Model source', options: aiScale(['Self-hosted, vetted', 'Major vendor under contract', 'Vendor without a contract', 'Community or unvetted model']) },
+];
+
+/** 5-20, only when all five criteria are scored (a partial sum would understate the system). */
+export function aiTotal(item: Partial<Record<string, number | null | undefined>>): number | null {
+  const vals = AI_CRITERIA.map((c) => item[c.field]);
+  return vals.every((v) => typeof v === 'number') ? (vals as number[]).reduce((s, v) => s + v, 0) : null;
+}
+
+export function aiBand(total: number | null): CriticalityBand | null {
+  if (total === null) return null;
+  if (total >= 17) return 'mission_critical';
+  if (total >= 13) return 'high';
+  if (total >= 9) return 'moderate';
+  return 'low';
+}

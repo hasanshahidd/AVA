@@ -6,7 +6,7 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { ArrowDown, ArrowUp, ChevronDown, Globe, RefreshCw, Sparkles, Waypoints } from 'lucide-react';
+import { ArrowDown, ArrowUp, Bot, ChevronDown, Globe, RefreshCw, Sparkles, Waypoints, X } from 'lucide-react';
 import { fmtBytes, netflowApi, type FlowFilters, type FlowHost, type FlowSummary } from '@/lib/netflowApi';
 import { networkMapApi } from '@/lib/networkMapApi';
 import { fmtBps } from '@/lib/netmonApi';
@@ -94,7 +94,8 @@ export default function Traffic() {
               <Empty icon={<Waypoints size={18} />} title="No traffic in this window" body={filtered ? 'Nothing matches these filters. Widen the time window or clear the filters.' : 'Your devices sent no flow data in this time window. Pick a longer window, or check that they still export to CAIVA.'} /></div>
           : s && <Report s={s} limit={limit} setLimit={setLimit} />}
       </>)}
-      <Advanced ports={status.data?.ports} days={status.data?.retention_days} />
+      <Advanced ports={status.data?.ports} days={status.data?.retention_days} proxies={status.data?.proxy_sources ?? []}
+        assets={assets.map((a) => ({ id: a.asset_id!, name: `${a.name}${a.ip ? ` (${a.ip})` : ''}` }))} />
     </div>
   );
 }
@@ -169,6 +170,7 @@ function Report({ s, limit, setLimit }: { s: FlowSummary; limit: number; setLimi
       </div>
     </section>
     <NewDestinations hours={s.hours} />
+    <AiServices hours={s.hours} />
   </>);
 }
 
@@ -222,6 +224,22 @@ function NewDestinations({ hours }: { hours: number }) {
     </Card>);
 }
 
+function AiServices({ hours }: { hours: number }) {
+  const q = useQuery({ queryKey: ['netflow', 'ai', hours], queryFn: () => netflowApi.ai(Math.min(Math.max(hours, 24), 2160)).then((r) => r.data) });
+  if (q.data && !q.data.enabled) return null;
+  const rows = q.data?.services ?? [];
+  const total = rows.reduce((n, r) => n + r.bytes, 0);
+  return (
+    <Card title="AI services" sub="Cloud AI services your devices talked to, matched by the addresses those services use. Shared cloud addresses make each match likely, not certain; a web-proxy log confirms it. Approve or reject them in AI inventory.">
+      {q.isLoading ? <Loading rows={2} /> : q.isError ? <p role="alert" className="m-0 text-[12px] text-[#991B1B]">{errText(q.error)}</p>
+        : <Table rows={rows.map((r) => {
+          const names = r.devices.map((d) => d.asset?.name ?? d.ip);
+          return { name: `${r.name ?? r.key}${r.provider ? ` · ${r.provider}` : ''}`, href: '/assets?tab=ai', bytes: r.bytes,
+            sub: `${r.devices.length} device${r.devices.length === 1 ? '' : 's'}: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}${r.last_seen ? ` · last ${ago(r.last_seen)}` : ''}` };
+        })} total={total} empty="No device talked to a known cloud AI service in this window." />}
+    </Card>);
+}
+
 function SetupHelp({ ports }: { ports: { netflow: number; sflow: number } }) {
   return (
     <section className={`rounded-[14px] bg-white p-6 ${CARD_SHADOW}`}>
@@ -244,10 +262,13 @@ interface GigabitEthernet0/0
     </section>);
 }
 
-function Advanced({ ports, days }: { ports?: { netflow: number; sflow: number }; days?: number }) {
+function Advanced({ ports, days, proxies, assets }: { ports?: { netflow: number; sflow: number }; days?: number;
+  proxies: { asset_id: number; name: string | null }[]; assets: { id: number; name: string }[] }) {
   const qc = useQueryClient();
   const [v, setV] = useState<number | null>(null);
   const save = useMutation({ mutationFn: (d: number) => netflowApi.saveRetention(d), onSuccess: () => qc.invalidateQueries({ queryKey: ['netflow'] }) });
+  const saveProxies = useMutation({ mutationFn: (ids: number[]) => netflowApi.saveProxySources(ids), onSuccess: () => qc.invalidateQueries({ queryKey: ['netflow'] }) });
+  const ids = proxies.map((p) => p.asset_id);
   return (
     <details className={`rounded-[14px] bg-white px-4 py-3 ${CARD_SHADOW}`}>
       <summary className="cursor-pointer text-[12.5px] font-semibold text-[#334155]">Settings and how to send traffic data</summary>
@@ -259,6 +280,21 @@ function Advanced({ ports, days }: { ports?: { netflow: number; sflow: number };
           className="h-9 rounded-[10px] bg-[#28578F] px-3.5 text-[12.5px] font-semibold hover:bg-[#1F4673] disabled:opacity-60">{save.isPending ? 'Saving…' : 'Save'}</button>
         {save.isSuccess && <span role="status" className="text-[#166534]">Saved.</span>}
         {save.isError && <span role="alert" className="text-[#991B1B]">{errText(save.error)}</span>}
+      </div>
+      <div className="mt-3 flex flex-col gap-1.5 text-[12.5px]">
+        <span className="flex items-center gap-1.5 font-medium text-[#334155]"><Bot size={14} aria-hidden />Web proxies that send their access log (syslog)</span>
+        <span className="text-[12px] text-[#64748B]">Zscaler, Netskope (CEF) or Squid. CAIVA keeps only visits to cloud AI services, as a daily count per person and service; every other line is dropped and no web address is stored.</span>
+        <div className="flex flex-wrap items-end gap-2">
+          {proxies.map((p) => (
+            <span key={p.asset_id} className="inline-flex h-8 items-center gap-1 rounded-full bg-[#F1F5F9] pl-3 pr-1 text-[12px] text-[#0F172A]">{p.name ?? `#${p.asset_id}`}
+              <button type="button" aria-label={`Stop reading ${p.name ?? 'this device'} as a proxy`} disabled={saveProxies.isPending}
+                onClick={() => saveProxies.mutate(ids.filter((i) => i !== p.asset_id))} className="rounded-full p-1 text-[#64748B] hover:bg-white"><X size={12} aria-hidden /></button></span>))}
+          <select value="" aria-label="Add a web proxy" disabled={saveProxies.isPending}
+            onChange={(e) => { const id = Number(e.target.value); if (id && !ids.includes(id)) saveProxies.mutate([...ids, id]); }}
+            className="h-8 max-w-[260px] rounded-[9px] border border-[#D7DCE3] bg-white px-2 text-[12.5px]">
+            <option value="">Add a proxy…</option>{assets.filter((a) => !ids.includes(a.id)).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+        </div>
+        {saveProxies.isError && <span role="alert" className="text-[#991B1B]">{errText(saveProxies.error)}</span>}
       </div>
       {ports && <p className="m-0 mt-2 text-[12px] text-[#64748B]">Devices send NetFlow v5 / v9 and IPFIX to UDP {ports.netflow} and sFlow v5 to UDP {ports.sflow} on the CAIVA server.
         Devices at a branch can send to the CAIVA agent there instead (Sites tab).</p>}

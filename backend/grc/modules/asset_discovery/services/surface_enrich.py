@@ -344,10 +344,11 @@ def _bytes_to_oid(b: bytes) -> str:
 
 # ─────────────────────────── orchestrator ───────────────────────────
 def enrich_surface(ip: str, open_ports: List[int], timeout: float = 1.5,
-                   http_server=None) -> Dict[str, Any]:
+                   http_server=None, ai_probe: bool = True) -> Dict[str, Any]:
     """Run every credential-free probe that the open ports justify, and return a
     single surface-scan block (provenance='surface'). Only non-empty probes are
-    included. Never raises — the sweep must not break on a probe failure."""
+    included. Never raises — the sweep must not break on a probe failure.
+    ai_probe=False (tenant switched AI discovery off) sends no AI probe at all."""
     ports = set(open_ports or [])
     out: Dict[str, Any] = {"provenance": "surface"}
     if http_server is None:
@@ -380,6 +381,14 @@ def enrich_surface(ip: str, open_ports: List[int], timeout: float = 1.5,
             pass
     if certs:
         out["tls_certs"] = certs
+    try:
+        from .ai_probe import AI_PORTS, probe_ai_ports
+        if ai_probe and ports & AI_PORTS:
+            ai = probe_ai_ports(ip, sorted(ports), max(timeout, 2.0))
+            if ai:
+                out["ai_services"] = ai
+    except Exception:
+        pass
     if 161 in ports or not ports:  # SNMP is UDP — not in the TCP open_ports list
         try:
             hr = snmp_host_resources(ip, timeout)

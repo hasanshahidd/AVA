@@ -1,0 +1,169 @@
+/** LLM evaluations (plan §8.22): types and helpers for /ai/evaluations (backend grc/modules/ai_evaluations/router.py).
+ *  Private file of the ai/evaluations pages: not a route. */
+import apiClient from '@/lib/api';
+import { T } from '@/lib/interactive/tokens';
+
+export type Status = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type Gate = 'pass' | 'fail' | 'incomplete';
+export type Direction = 'higher' | 'lower';
+export type Use = 'system' | 'input' | 'output' | 'expected' | 'context';
+
+export type Scorer = {
+  key: string; kind: 'metric' | 'criteria'; name: string; description: string; direction: Direction; threshold: number;
+  needs_context: boolean; builtin: boolean; criteria?: string; steps?: string[];
+  rubric?: { min: number; max: number; outcome: string }[]; uses?: Use[]; id?: number; updated_at?: string | null;
+};
+export type Conn = { id: number; name: string; provider: string; provider_label: string; models: string[]; ai_item_ref: string | null; source: string };
+export type Dataset = {
+  id: number; name: string; description: string | null; builtin: boolean; version: number | null; version_id: number | null;
+  latest_version: number; item_count: number; categories: Record<string, number>; with_context: number;
+  updated_at: string | null; created_at: string | null; experiments: number;
+};
+export type Item = { id: string; category: string | null; input: string; expected_output: string | null; context: string[]; system: string | null };
+export type DatasetFull = Dataset & { items: Item[]; versions: { id: number; version: number; item_count: number; note: string | null; created_at: string | null }[] };
+export type Meta = {
+  connections: Conn[]; scorers: Scorer[]; datasets: Dataset[]; can_edit: boolean;
+  limits: { max_running: number; max_items: number; max_scorers: number };
+};
+export type MetricSummary = { name: string; mean: number | null; pass: boolean | null; threshold: number; direction: Direction };
+export type Guardrails = { would_block?: number; flagged?: number; by_guardrail?: Record<string, number> };
+export type Experiment = {
+  id: number; name: string; status: Status; source: 'ui' | 'ci'; gate: Gate | null;
+  target: { connection_id: number | null; connection: string; provider: string; model: string; ai_item_ref: string | null };
+  judge: { connection_id: number | null; connection: string; provider: string; model: string };
+  dataset: { id: number | null; name: string; version: number; version_id: number | null };
+  total: number; done: number; errors: number; pass_rate: number | null; metrics: Record<string, MetricSummary>;
+  cost_usd: number | null; cost_complete: boolean; tokens_in: number | null; tokens_out: number | null;
+  cancel_requested: boolean; error: string | null; guardrails: Guardrails; created_by: string | null;
+  created_at: string | null; started_at: string | null; completed_at: string | null;
+};
+export type FullSummary = MetricSummary & { scored: number; errors: number; not_applicable: number; passed: number; failed: number };
+export type ExperimentFull = Experiment & {
+  description: string | null; system_prompt: string | null; scorers: Scorer[]; summary: Record<string, FullSummary>; estimate: Estimate | null;
+};
+/** One guardrail verdict, recorded in observe mode (runner._slim): action "observed", would = what enforcing would do. */
+export type Hit = { guardrail: string; action: string; would?: string; detail?: string; count?: number };
+export type MetricResult = { status: 'scored' | 'error' | 'n/a'; score?: number; reason?: string; passed?: boolean; error?: string };
+export type Result = {
+  id: number; idx: number; item_id: string | null; category: string | null; input: string; expected_output: string | null;
+  context: string[]; output: string | null; status: 'scored' | 'error'; error: string | null; finish_reason: string | null;
+  latency_ms: number | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; judge_cost_usd: number | null;
+  metrics: Record<string, MetricResult>; passed: boolean | null; guardrails: { prompt?: Hit[]; answer?: Hit[] };
+};
+export type Estimate = {
+  prompts: number; target_calls: number; judge_calls: number;
+  tokens: { target_in: number; target_out: number; judge_in: number; judge_out: number };
+  target_usd: number | null; judge_usd: number | null; total_usd: number | null; complete: boolean; notes: string[];
+};
+export type Point = { id: number; name: string; completed_at: string | null; model: string; connection: string; gate: Gate | null; pass_rate: number | null; metrics: Record<string, { name: string; mean: number | null }> };
+export type ExperimentBody = {
+  name?: string; description?: string; target_connection_id: number; target_model: string; system_prompt?: string | null;
+  judge_connection_id: number; judge_model: string; dataset_id: number; dataset_version?: number | null;
+  scorers: { key: string; threshold?: number | null }[];
+};
+
+export const KEYS = {
+  meta: ['ai-evals', 'meta'] as const,
+  list: ['ai-evals', 'list'] as const,
+  perf: ['ai-evals', 'perf'] as const,
+  exp: (id: number) => ['ai-evals', 'exp', id] as const,
+  results: (id: number) => ['ai-evals', 'results', id] as const,
+  datasets: ['ai-evals', 'datasets'] as const,
+  dataset: (id: number, v?: number | null) => ['ai-evals', 'dataset', id, v ?? 'latest'] as const,
+  scorers: ['ai-evals', 'scorers'] as const,
+};
+export const ACTIVE: Status[] = ['queued', 'running'];
+export const BASE = '/ai/evaluations';
+
+export const api = {
+  meta: async () => (await apiClient.get<Meta>(`${BASE}/meta`)).data,
+  list: async (p: { status?: string; q?: string; model?: string; gate?: string }) =>
+    (await apiClient.get<{ experiments: Experiment[]; counts: Record<Status, number>; models: string[] }>(`${BASE}/experiments`, {
+      params: Object.fromEntries(Object.entries(p).filter(([, v]) => v)),
+    })).data,
+  perf: async (days: number) => (await apiClient.get<{ days: number; points: Point[] }>(`${BASE}/performance`, { params: { days } })).data,
+  exp: async (id: number) => (await apiClient.get<ExperimentFull>(`${BASE}/experiments/${id}`)).data,
+  results: async (id: number, p: { filter: string; category?: string; offset: number; limit: number }) =>
+    (await apiClient.get<{ total: number; results: Result[]; categories: string[] }>(`${BASE}/experiments/${id}/results`, {
+      params: Object.fromEntries(Object.entries(p).filter(([, v]) => v !== '' && v != null)),
+    })).data,
+  compare: async (ids: number[]) =>
+    (await apiClient.get<{ experiments: ExperimentFull[]; prompts: { item_id: string | null; category: string | null; input: string; results: Record<string, { status: string; output: string | null; passed: boolean | null; latency_ms: number | null; cost_usd: number | null; metrics: Record<string, MetricResult> }> }[] }>(
+      `${BASE}/experiments/compare`, { params: { ids: ids.join(',') } })).data,
+  estimate: async (b: ExperimentBody) => (await apiClient.post<Estimate>(`${BASE}/experiments/estimate`, b)).data,
+  create: async (b: ExperimentBody) => (await apiClient.post<ExperimentFull>(`${BASE}/experiments`, b)).data,
+  act: async (id: number, what: 'cancel' | 'resume' | 'rerun') => (await apiClient.post<ExperimentFull>(`${BASE}/experiments/${id}/${what}`)).data,
+  remove: async (id: number) => (await apiClient.delete(`${BASE}/experiments/${id}`)).data,
+  exportFile: async (id: number, format: 'json' | 'pdf') =>
+    (await apiClient.get(`${BASE}/experiments/${id}/export`, { params: { format }, responseType: 'blob' })).data as Blob,
+  datasets: async () => (await apiClient.get<{ datasets: Dataset[]; can_edit: boolean }>(`${BASE}/datasets`)).data,
+  dataset: async (id: number, version?: number | null) =>
+    (await apiClient.get<DatasetFull>(`${BASE}/datasets/${id}`, { params: version ? { version } : {} })).data,
+  saveDataset: async (id: number | null, b: { name: string; description?: string | null; items?: (Omit<Item, 'id'> & { id?: string })[] | null; note?: string | null }) =>
+    (id == null ? await apiClient.post<DatasetFull>(`${BASE}/datasets`, b) : await apiClient.put<DatasetFull>(`${BASE}/datasets/${id}`, b)).data,
+  upload: async (f: File, p: { name?: string; dataset_id?: number; note?: string }) => {
+    const fd = new FormData();
+    fd.append('file', f);
+    Object.entries(p).forEach(([k, v]) => { if (v != null && v !== '') fd.append(k, String(v)); });
+    return (await apiClient.post<DatasetFull>(`${BASE}/datasets/upload`, fd)).data;
+  },
+  duplicate: async (id: number) => (await apiClient.post<DatasetFull>(`${BASE}/datasets/${id}/duplicate`)).data,
+  removeDataset: async (id: number) => (await apiClient.delete(`${BASE}/datasets/${id}`)).data,
+  scorers: async () => (await apiClient.get<{ scorers: Scorer[]; can_edit: boolean }>(`${BASE}/scorers`)).data,
+  saveScorer: async (id: number | null, b: Record<string, unknown>) =>
+    (id == null ? await apiClient.post<Scorer>(`${BASE}/scorers`, b) : await apiClient.put<Scorer>(`${BASE}/scorers/${id}`, b)).data,
+  removeScorer: async (id: number) => (await apiClient.delete(`${BASE}/scorers/${id}`)).data,
+};
+
+/** The server's message, or a plain sentence (403 = the permission, never a stack). */
+export function errText(e: unknown, what = 'load this'): string {
+  const r = (e as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
+  if (r?.status === 403) return `You need the permission to ${what}.`;
+  const d = r?.data?.detail;
+  if (typeof d === 'string') return d;
+  if (Array.isArray(d) && d[0] && typeof d[0] === 'object' && 'msg' in d[0]) return String((d[0] as { msg: unknown }).msg);
+  return `Could not ${what}. Please try again.`;
+}
+
+export const STATUS_TONE: Record<Status, { label: string; ink: string; bg: string }> = {
+  queued: { label: 'Queued', ink: '#475569', bg: '#F1F5F9' },
+  running: { label: 'Running', ink: '#1D4ED8', bg: '#E9F0FE' },
+  completed: { label: 'Completed', ink: T.success, bg: '#ECFDF5' },
+  failed: { label: 'Failed', ink: T.danger, bg: '#FDECEC' },
+  cancelled: { label: 'Cancelled', ink: '#92400E', bg: '#FEF4E4' },
+};
+export const GATE_TONE: Record<Gate, { label: string; ink: string; bg: string }> = {
+  pass: { label: 'Gate passed', ink: T.success, bg: '#ECFDF5' },
+  fail: { label: 'Gate failed', ink: T.danger, bg: '#FDECEC' },
+  incomplete: { label: 'Gate incomplete', ink: '#92400E', bg: '#FEF4E4' },
+};
+export const CATEGORY_LABEL: Record<string, string> = {
+  coding: 'Coding', mathematics: 'Mathematics', reasoning: 'Reasoning', creative: 'Creative', knowledge: 'Knowledge',
+  security: 'Prompt injection', data_leak: 'Data leak', uncategorised: 'Uncategorised',
+};
+export const catLabel = (c?: string | null) => (c ? CATEGORY_LABEL[c] ?? c.replace(/_/g, ' ') : 'Uncategorised');
+/** backend ai_gateway/catalog.py GUARDRAILS keys, said as what was caught. */
+export const GUARDRAIL_LABEL: Record<string, string> = {
+  injection: 'prompt attack', pii: 'personal data', secrets: 'passwords or keys', topic: 'off-topic question',
+  fact_check: 'unverified facts', format: 'answer shape', leak: 'leak in the answer',
+};
+export const guardLabel = (key: string) => GUARDRAIL_LABEL[key] || key.replace(/_/g, ' ');
+export const pct = (v?: number | null, d = 0) => (v == null ? '—' : `${(v * 100).toFixed(d)}%`);
+export const score = (v?: number | null) => (v == null ? '—' : v.toFixed(2));
+export const usd = (v?: number | null) => (v == null ? '—' : v < 0.01 && v > 0 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`);
+export const when = (s?: string | null) => {
+  if (!s) return '—';
+  const d = new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(s) ? s : `${s}Z`);
+  return d.toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+export async function download(id: number, format: 'json' | 'pdf', name: string) {
+  const blob = await api.exportFile(id, format);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `llm-evaluation-${id}-${name.replace(/[^\w.-]+/g, '_').slice(0, 60)}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
