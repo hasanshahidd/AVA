@@ -541,6 +541,8 @@ function AdvisoryExposureCard({ className }: { className: string }) {
   );
 }
 
+const WORST_SHOWN = 5;   // a longer list only stretched the card and left empty space beside it
+
 function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: string }) {
   const f = inv.data?.fleet_cis;
   const total = f ? f.scanned + f.unscanned : 0;
@@ -622,7 +624,7 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
             <p className="m-0 text-[12px] text-[#64748B]">No scored assets yet.</p>
           ) : (
             <ul className="m-0 flex flex-1 list-none flex-col p-0">
-              {f.worst.map((w) => {
+              {f.worst.slice(0, WORST_SHOWN).map((w) => {
                 const cov = cisCoverage(w.assessed ?? 0, w.rules ?? 0);
                 const b = cov.low ? { bg: '#F1F5F9', ink: '#64748B' } : BAND[w.band];   // provisional: grey, never a coloured band
                 return (
@@ -638,6 +640,13 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
                   </li>
                 );
               })}
+              {f.worst.length > WORST_SHOWN && (
+                <li className="pt-1.5 text-[11.5px] text-[#64748B]">
+                  <Ids ids={f.worst.map((w) => w.id)} n={f.worst.length} label="Lowest-scoring assets" title="Lowest-scoring assets" className="font-semibold text-[#005B96]">
+                    View all {f.worst.length} lowest-scoring
+                  </Ids>
+                </li>
+              )}
             </ul>
           )}
         </div>
