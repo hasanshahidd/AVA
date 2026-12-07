@@ -94,7 +94,7 @@ function ScorerRow({ s, on, threshold, disabled, why, toggle, setThreshold }: {
   );
 }
 
-function EstimateBox({ e, loading, err }: { e?: Estimate; loading: boolean; err: string | null }) {
+function EstimateBox({ e, loading, err, limit }: { e?: Estimate; loading: boolean; err: string | null; limit: number }) {
   return (
     <Box title="Cost estimate" sub="Before the experiment starts. Token counts are estimated from the prompt lengths." data-ai-eval-estimate="">
       <div className="p-3 text-[12.5px]" style={{ color: T.ink2 }}>
@@ -107,6 +107,9 @@ function EstimateBox({ e, loading, err }: { e?: Estimate; loading: boolean; err:
               <div><div className="text-[11px]" style={{ color: T.muted }}>Total (about)</div><b className="tabular-nums" style={{ color: T.text }}>{e.total_usd == null ? 'No price known' : `${usd(e.total_usd)}${e.complete ? '' : ' +'}`}</b></div>
             </div>
             <p className="m-0 mt-1.5 text-[11.5px]" style={{ color: T.muted }}>Model under test {usd(e.target_usd)} · judge {usd(e.judge_usd)}</p>
+            <p className="m-0 mt-1.5 text-[11.5px]" style={{ color: T.muted }} data-ai-eval-limit={limit}>
+              This workspace&apos;s limit is {usd(limit)} per experiment. A running experiment stops at 1.5 times its estimate or at the limit, whichever is higher, and at the workspace&apos;s monthly AI limit.
+            </p>
             {e.notes.map((n) => <p key={n} className="m-0 mt-1.5 rounded-md border px-2 py-1 text-[11.5px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: T.warning }}>{n}</p>)}
           </>
         )}
@@ -177,13 +180,17 @@ export default function NewExperimentPage() {
     queryKey: ['ai-evals', 'estimate', bodyKey], enabled: step === 3 && !!body, retry: false, staleTime: 60_000,
     queryFn: () => api.estimate(body!),
   });
+  const limit = meta.data?.settings?.max_experiment_usd ?? 25;
+  const over = est.data?.total_usd != null && est.data.total_usd > limit;
+  const [overOk, setOverOk] = useState<string | null>(null);     // the set-up confirmed over the limit
+  const confirmed = overOk === bodyKey;
   const sameModel = f.target === f.judge && f.targetModel === f.judgeModel && !!f.judgeModel;
 
   const start = async () => {
     if (!body) return;
     setBusy(true); setMsg(null);
     try {
-      const e = await api.create(body);
+      const e = await api.create(over && confirmed ? { ...body, confirm_over_limit: true } : body);
       qc.invalidateQueries({ queryKey: KEYS.list });
       router.push(`/ai/evaluations/${e.id}`);
     } catch (e) { setMsg(errText(e, 'start an experiment')); setBusy(false); }
@@ -294,12 +301,19 @@ export default function NewExperimentPage() {
                   })}
                 </ul>
               </Box>
-              <EstimateBox e={est.data} loading={est.isFetching} err={est.isError ? errText(est.error, 'estimate the cost') : null} />
+              <EstimateBox e={est.data} loading={est.isFetching} err={est.isError ? errText(est.error, 'estimate the cost') : null} limit={limit} />
+              {over && (
+                <label className="flex items-start gap-2 rounded-md border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FECACA', background: '#FEF2F2', color: T.danger }} data-ai-eval-over-limit="">
+                  <input type="checkbox" checked={confirmed} onChange={(ev) => setOverOk(ev.target.checked ? bodyKey : null)} className="mt-0.5" />
+                  <span>The estimate ({usd(est.data?.total_usd)}) is above this workspace&apos;s limit of {usd(limit)} per experiment. Run it anyway over the limit.</span>
+                </label>
+              )}
               <div className="flex flex-wrap gap-1.5 text-[11.5px]" style={{ color: T.muted }}>
                 <span>Testing <b className="font-mono" style={{ color: T.text }}>{f.targetModel}</b></span>
                 <span>on <b style={{ color: T.text }}>{ds?.name}</b> {version ? `v${version.version}` : `v${ds?.latest_version}`}</span>
                 <span>judged by <b className="font-mono" style={{ color: T.text }}>{f.judgeModel}</b>.</span>
                 <span>Guardrails observe every prompt and answer; nothing is blocked during the test.</span>
+                <span>Prompts, context and answers are sent unredacted to the judge&apos;s provider and stored with the experiment, readable by anyone with AI governance view access.</span>
               </div>
             </>
           )}
@@ -314,7 +328,7 @@ export default function NewExperimentPage() {
                 Next <ArrowRight size={14} aria-hidden />
               </button>
             ) : (
-              <button type="button" disabled={!body || busy || est.isError} onClick={start} className={PRIMARY} style={{ background: T.base }} data-action="start">
+              <button type="button" disabled={!body || busy || est.isError || (over && !confirmed)} onClick={start} className={PRIMARY} style={{ background: T.base }} data-action="start">
                 <Play size={14} aria-hidden /> {busy ? 'Starting…' : 'Start experiment'}
               </button>
             )}

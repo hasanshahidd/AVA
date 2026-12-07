@@ -155,7 +155,8 @@ export default function ExperimentPage() {
   const g = e.guardrails ?? {};
   const byGuard = Object.entries(g.by_guardrail ?? {});
   const results = res.data?.results ?? [];
-  const resumable = e.status === 'failed' || e.status === 'cancelled';
+  // a completed run with errored prompts resumes too: Resume runs just those prompts again
+  const resumable = e.status === 'failed' || e.status === 'cancelled' || (e.status === 'completed' && e.errors > 0);
   const duration = e.started_at && e.completed_at ? Math.max(0, (new Date(e.completed_at).getTime() - new Date(e.started_at).getTime()) / 1000) : null;
 
   return (
@@ -164,6 +165,10 @@ export default function ExperimentPage() {
         sub={<><span className="font-mono">{e.target.model}</span> on {e.target.connection} · {e.dataset.name} v{e.dataset.version} · judged by <span className="font-mono">{e.judge.model}</span>{e.source === 'ci' ? ' · started by a CI pipeline' : e.created_by ? ` · started by ${e.created_by}` : ''}</>}
         actions={(
           <>
+            {meta.isError && (
+              <button type="button" onClick={() => meta.refetch()} className={BTN} style={{ borderColor: T.danger, color: T.danger }} data-action="retry-meta"
+                title={errText(meta.error, 'check your permissions')}><RotateCw size={14} aria-hidden /> Could not load your permissions: retry</button>
+            )}
             <button type="button" onClick={() => exportAs('pdf')} disabled={!!busy || active} className={BTN} style={{ borderColor: T.border, color: T.ink2 }} data-action="export-pdf"
               title="Evidence PDF with the EU AI Act Art. 9 / 15 and ISO/IEC 42001 8.4 mapping"><Download size={14} aria-hidden /> {busy === 'pdf' ? 'Exporting…' : 'PDF'}</button>
             <button type="button" onClick={() => exportAs('json')} disabled={!!busy || active} className={BTN} style={{ borderColor: T.border, color: T.ink2 }} data-action="export-json">
@@ -174,7 +179,7 @@ export default function ExperimentPage() {
             )}
             {canEdit && resumable && (
               <button type="button" onClick={() => act('resume')} disabled={!!busy} className={BTN} style={{ borderColor: T.base, color: T.base }} data-action="resume"
-                title="Continue from the first prompt without a result"><Play size={14} aria-hidden /> Resume</button>
+                title="Run the prompts without a result, and the ones that errored, again"><Play size={14} aria-hidden /> Resume</button>
             )}
             {canEdit && !active && (
               <>
@@ -191,7 +196,7 @@ export default function ExperimentPage() {
           {msg && <p role="alert" className="m-0 text-[12.5px] font-semibold" style={{ color: T.danger }}>{msg}</p>}
           {e.error && (
             <p role="status" className="m-0 rounded-md border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FECACA', background: '#FEF2F2', color: T.danger }}>
-              {e.error}{resumable && canEdit ? ' Resume continues from the first prompt without a result.' : ''}
+              {e.error}{resumable && canEdit ? ' Resume runs the prompts without a result, and the ones that errored, again.' : ''}
             </p>
           )}
           <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
@@ -318,6 +323,9 @@ export default function ExperimentPage() {
                 </div>
               ))}
             </dl>
+            <p className="m-0 border-t px-3 py-2 text-[11.5px]" style={{ borderColor: T.border, color: T.muted }} data-ai-eval-data-handling="">
+              Data handling: every prompt, its context and the model's answer were sent unredacted to the judge's provider (the guardrails only observe) and are stored with this experiment. Anyone with AI governance view access can read them.
+            </p>
             <div className="border-t px-3 py-2" style={{ borderColor: T.border }}>
               <button type="button" onClick={() => navigator.clipboard?.writeText(String(e.id))} className={`inline-flex items-center gap-1 text-[11.5px] font-semibold ${focusRing}`} style={{ color: T.muted }}
                 title="For a CI pipeline: POST /ai/evaluations/run with from_experiment_id"><Copy size={12} aria-hidden /> Experiment id {e.id}</button>

@@ -430,7 +430,7 @@ def set_eval_settings(db: Session, tid: int, max_experiment_usd: Any) -> Dict[st
         raise Invalid("The cost limit is a number of US dollars above 0 and at most 100,000.")
     t = db.query(Tenant).filter(Tenant.id == tid).first()
     settings = dict(t.settings or {})
-    settings["ai_evaluations"] = {**(settings.get("ai_evaluations") or {}), "max_experiment_usd": round(float(max_experiment_usd), 2)}
+    settings["ai_evaluations"] = {**(settings.get("ai_evaluations") or {}), "max_experiment_usd": float(max_experiment_usd)}
     t.settings = settings                  # a new dict: JSON columns track reassignment
     db.flush()
     return eval_settings(db, tid)
