@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, String, and_, func, or_
+from sqlalchemy import Boolean, String, and_, cast, func, or_
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -120,6 +120,14 @@ class DatasetSpec:
         # that isn't an integer FK (the Help Desk agent's name from the email it is stored as).
         self.row_post = row_post
 
+
+# AI Inventory report columns (key, header); keys never equal an ITAsset column, so a grouped
+# breakdown can't silently group by the host's column of the same name.
+_AI_FIELDS = (("host", "Host"), ("tool", "AI tool"), ("category", "Category"), ("version", "Version"),
+              ("user", "User"), ("running", "Running"), ("exposed", "Exposed to the network"),
+              ("ports", "Listening on"), ("models", "Models"), ("approval", "Approval"),
+              ("tracked_asset_id", "Tracked as asset"), ("ai_status", "Status"), ("sources", "Seen by"),
+              ("first_seen", "First seen"), ("last_seen", "Last seen"))
 
 # Registry — key MUST match the frontend dataset key so the grid can address it.
 _ASSET_HW_KEYS = ("cpu_cores", "memory_gb", "storage_gb", "os_edition", "primary_mac",
@@ -845,6 +853,23 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
                     "asset_total_count": "number", "published_at": "date", "created_at": "date"},
         default_order=("published_at", "desc"),
     ),
+    "ai_inventory": DatasetSpec(
+        ITAsset,
+        permissions=["assets:asset_inventory:*"],  # same gate as Inventory > AI
+        # One row per AI item (host x tool x user) from the hosts' platform_properties["ai_items"]: what runs where,
+        # who runs it, what it listens on (exposed = reachable from the network), its models and its approval.
+        # Names, versions, ports and counts only; never model contents or config values. Filters, search and
+        # the asset categories apply to the HOSTS (real columns); every item of a matching host is listed.
+        fields=[k for k, _ in _AI_FIELDS],
+        labels=dict(_AI_FIELDS),
+        search=["name", "host_name", "ip_address"],
+        sortable=["name", "host_name", "ip_address", "last_seen_at"],
+        filterable={"name": "text", "host_name": "text", "ip_address": "text", "os_family": "badge",
+                    "environment": "badge", "last_seen_at": "date"},
+        default_order=("name", "asc"),
+        # a host carries many items: build them all, then page the items (not the hosts)
+        summary_builder=lambda db, rows: _ai_rows(db, rows),
+    ),
 }
 
 
@@ -868,6 +893,7 @@ DATASET_LABELS: Dict[str, str] = {
     "risk_posture": "Assets Risk Posture",
     "licenses": "Licenses",
     "advisories": "Security Advisories",
+    "ai_inventory": "AI Inventory",
 }
 DATASET_LABELS.update({k: v[0] for k, v in (*_HD_STD.items(), *_HD_LIB.items())})  # r5-ops + library
 
@@ -1348,7 +1374,7 @@ def _resolve_ref_fields(spec: DatasetSpec, rows: List[Any], serialized: List[Dic
 AVA_DATASET_ALLOWLIST = [
     "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "helpdesk_tat", "sbp_inventory",
     "discovery", "pentest_findings", "software_inventory", "pentest_scans", "ctem_scopes",
-    "risk_posture", "licenses", "advisories", *_HD_STD, *_HD_LIB,
+    "risk_posture", "licenses", "advisories", "ai_inventory", *_HD_STD, *_HD_LIB,
 ]
 
 
@@ -1534,6 +1560,9 @@ def _default_scope(q, model: Any, body: Any):
             "and not (coalesce(a.origin_source,'') = 'network_sweep' and coalesce(a.discovery_state,'') <> 'managed') "
             "order by s.asset_id, s.snapshot_date desc, s.computed_at desc nulls last, s.id desc"))]
         return q.filter(model.id.in_(ids or [-1]))
+    if ds == "ai_inventory":
+        # shortcut: a text match on the JSON, portable across Postgres and sqlite; a JSONB ? index if it gets slow
+        return q.filter(cast(ITAsset.platform_properties, String).like('%"ai_items"%'))
     if ds == "pentest_findings":
         # Exploit page: results that belong to an engagement that still exists.
         return q.filter(model.run_id.in_(db.query(PentestRun.id)))
@@ -1551,6 +1580,48 @@ def _sbp_rows(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
     """One SBP return row per asset, keyed by the template field keys."""
     from ..modules.sbp_inventory import service as sbp  # lazy: pulls vendor feeds
     return [{f["key"]: f["value"] for f in sbp.build_row(db, a.tenant_id, a)} for a in rows]
+
+
+def _ai_items_of(host: Any) -> List[Dict[str, Any]]:
+    v = (getattr(host, "platform_properties", None) or {}).get("ai_items") or []
+    v = v.values() if isinstance(v, dict) else v
+    return [i for i in v if isinstance(i, dict)]
+
+
+def _ai_seen(item: Dict[str, Any], key: str, pick) -> Optional[str]:
+    """The item's own first/last seen, else the earliest/latest over its collectors (agent, agentless, probe)."""
+    if item.get(key):
+        return item[key]
+    vals = [s.get(key) for s in (item.get("sources") or {}).values() if isinstance(s, dict) and s.get(key)]
+    return pick(vals) if vals else None
+
+
+def _ai_rows(db: Session, hosts: List[Any]) -> List[Dict[str, Any]]:
+    """AI Inventory report rows: one per item on each host, ordered by host then tool."""
+    out = []
+    for h in hosts:
+        host = h.host_name or h.name
+        for it in _ai_items_of(h):
+            appr = it.get("approval")
+            appr_status = (appr.get("status") if isinstance(appr, dict) else appr) or "unreviewed"
+            listen = [l for l in (it.get("listen") or []) if isinstance(l, dict)]
+            out.append({
+                "id": f"{h.id}:{it.get('key') or ''}:{it.get('user') or ''}",
+                "host": host, "host_asset_id": h.id,
+                "tool": it.get("name") or it.get("key"), "key": it.get("key"),
+                "category": (it.get("category") or "").replace("_", " ") or None,
+                "version": it.get("version"), "user": it.get("user"),
+                "running": "Yes" if it.get("running") else "No",
+                "exposed": "Yes" if it.get("exposed") else "No",
+                "ports": ", ".join(f"{l.get('bind')}:{l.get('port')}" for l in listen) or None,
+                "models": len(it.get("models") or []),
+                "approval": appr_status.replace("_", " ").capitalize(),
+                "tracked_asset_id": it.get("tracked_asset_id"),
+                "ai_status": "No longer seen" if it.get("status") == "removed" else "Present",
+                "sources": ", ".join(sorted((it.get("sources") or {}).keys())) or None,
+                "first_seen": _ai_seen(it, "first_seen", min), "last_seen": _ai_seen(it, "last_seen", max),
+            })
+    return sorted(out, key=lambda r: ((r["host"] or "").lower(), (r["tool"] or "").lower(), r["user"] or ""))
 
 
 def _serialize_rows(spec: DatasetSpec, rows: List[Any], db: Session) -> List[Dict[str, Any]]:

@@ -498,6 +498,40 @@ def asset_set_owner(ctx: ActionContext, p: dict) -> dict:
     return {"ok": True}
 
 
+# ── AI Inventory ───────────────────────────────────────────────────────────
+
+AI_APPROVAL_STATUSES = ["approved", "approved_with_conditions", "rejected", "unreviewed"]
+
+
+@action("ai_inventory.set_status", label="Set AI tool approval", module="AI Inventory",
+        description="Approve, approve with conditions, reject or reset an AI tool (by its catalogue key) on every "
+                    "host. Audit-logged; every matching item is re-scored.",
+        params=[P("catalogue_key", "AI tool (catalogue key, e.g. ollama)", required=True),
+                P("status", "Decision", "select", True, options=AI_APPROVAL_STATUSES, default="approved"),
+                P("conditions", "Conditions (for 'approved with conditions')", "text")],
+        outputs=["ok", "catalogue_key", "status"])
+def ai_inventory_set_status(ctx: ActionContext, p: dict) -> dict:
+    _require(p, "catalogue_key", "status")
+    status = str(p["status"]).strip().lower()
+    if status not in AI_APPROVAL_STATUSES:
+        raise ActionError(f"Unknown AI approval status '{p['status']}' (use one of: {', '.join(AI_APPROVAL_STATUSES)})")
+    conditions = str(p.get("conditions") or "").strip() or None
+    if status == "approved_with_conditions" and not conditions:
+        raise ActionError("Give the conditions for 'approved with conditions'")
+    key = str(p["catalogue_key"]).strip().lower()
+    from grc.modules.ai_inventory.approval import set_approval  # lazy: the AI module is optional at import time
+    try:
+        # a workflow decided this, not a CAIVA user: user_id None
+        set_approval(ctx.db, ctx.tenant_id, None, key, status, conditions=conditions)
+    except (ValueError, LookupError) as e:
+        raise _http(e)
+    except Exception as e:  # noqa: BLE001 — HTTPException from the service's own validation
+        if getattr(e, "detail", None) is None:
+            raise
+        raise _http(e)
+    return {"ok": True, "catalogue_key": key, "status": status}
+
+
 # ── CTEM (built-in workflow only) ──────────────────────────────────────────
 
 @action("ctem.approve_plan", label="Approve CTEM remediation plan", module="CTEM", hidden=True,

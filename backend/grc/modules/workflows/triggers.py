@@ -30,6 +30,8 @@ _DR = ["discovery_run_id", "campaign_id", "status", "hosts_seen", "observations"
 _X = ["exploit_result_id", "asset_id", "pentest_run_id", "cve_id", "severity", "tool", "access_proven", "exploit_class", "outcome"]
 _PF = ["pentest_run_id", "asset_id", "vulnerability_id", "severity", "cve_id", "title", "cvss", "exploit_status", "assigned_tool"]
 _D = ["advisory_id", "title", "severity", "external_id", "url", "status", "asset_affected_count"]
+# AI items (emitted by ai_inventory ingest): names and ports only, never model contents or config values
+_AI = ["host_asset_id", "host_name", "user", "key", "name", "category", "version", "exposed", "port"]
 
 TRIGGERS: List[Dict] = [
     # Inventory / Discovery
@@ -63,6 +65,10 @@ TRIGGERS: List[Dict] = [
                      "new_matches", "first_alert"]},
     {"event": "advisory.assets_cleared", "module": "Advisories", "label": "Advisory no longer affects any asset",
      "fields": _D + ["previous_count"]},
+    # AI Inventory
+    {"event": "ai.tool_detected", "module": "AI Inventory", "label": "AI tool found on a host", "fields": _AI},
+    {"event": "ai.runtime_exposed", "module": "AI Inventory", "label": "AI runtime reachable from the network", "fields": _AI},
+    {"event": "ai.model_added", "module": "AI Inventory", "label": "New AI model found on a host", "fields": _AI + ["model"]},
     # Help Desk
     {"event": "ticket.created", "module": "Help Desk", "label": "Ticket created", "fields": _T},
     {"event": "ticket.status_changed", "module": "Help Desk", "label": "Ticket status changed", "fields": _T + ["old_status_category"]},
