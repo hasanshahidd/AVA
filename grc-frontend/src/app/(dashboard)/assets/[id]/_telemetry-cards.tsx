@@ -16,6 +16,7 @@ import { CardSlot, ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } fr
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useUrlSmartSearch } from '@/components/interactive/SmartSearch';
 import { Mark, matches } from '@/lib/interactive/mark';
+import { AiBadge } from '../_ai/AiAssetPanel';
 import { isObj, has, sec, dataOf, list, MEM_TYPE, nicStatus, nicName, isWanMiniport, isRunning, serviceRows, telemetryRows, distinctFindings, mentionCounts, jumpInAsset, LISTS, Hl, Spec, AssetQ, type SpecRef } from './_card-defs';
 
 export { isObj, sec, dataOf };
@@ -553,7 +554,7 @@ export function SoftwareCards({ A }: { A: any }) {
                   const n = mentions.get(p.name) ?? 0;
                   return (
                   <tr key={i} className="hover:bg-[#fafbfc]">
-                    <td className={TD + ' font-semibold text-[#0f1f2b]'}><Spec spec={{ kind: 'pkg', value: p.name, version: p.version && p.version !== '—' ? p.version : undefined }}><Mark text={p.name} q={pkgL.q || aq} /></Spec></td>
+                    <td className={TD + ' font-semibold text-[#0f1f2b]'}><Spec spec={{ kind: 'pkg', value: p.name, version: p.version && p.version !== '—' ? p.version : undefined }}><Mark text={p.name} q={pkgL.q || aq} /></Spec>{p.ai_key && <AiBadge />}</td>
                     <td className={TD + ' text-[#3a4653] text-[11.5px] ' + MONO}><Mark text={p.version} q={pkgL.q || aq} /></td>
                     <td className={TD + ' text-[#6b7787]'}><Mark text={p.source === 'registry' ? 'Registry' : p.source} q={pkgL.q || aq} /></td>
                     <td className={TD}>{n > 0
