@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -156,6 +157,32 @@ def post_approval(body: ApprovalIn, db: Session = Depends(get_db), user: GRCUser
     tid = _tenant(db, user)
     try:
         return set_approval(db, tid, user.id, body.catalogue_key, body.status, body.conditions, body.asset_id)
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(400, str(e))
+
+
+@router.get("/ml-bom/{asset_id}")
+def ml_bom(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """The asset's AI items as a CycloneDX 1.6 ML-BOM download (F15)."""
+    from .mlbom import build_mlbom
+    tid = _tenant(db, user)
+    asset = db.query(ITAsset).filter(ITAsset.id == asset_id, ITAsset.tenant_id == tid).first()
+    if asset is None:
+        raise HTTPException(404, "Asset not found")
+    return JSONResponse(build_mlbom(asset), media_type="application/vnd.cyclonedx+json",
+                        headers={"Content-Disposition": f'attachment; filename="ml-bom-asset-{asset_id}.cdx.json"'})
+
+
+@router.post("/repo-webhooks/{asset_id}", dependencies=[Depends(require_tenant_permission("pentest:scan:execute"))])
+def repo_webhook_setup(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Create or rotate the repository's GitHub push webhook; the URL path and secret are returned once (F15)."""
+    from .repo_webhook import setup
+    tid = _tenant(db, user)
+    try:
+        return setup(db, tid, asset_id, user.id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
     except ValueError as e:
         db.rollback()
         raise HTTPException(400, str(e))

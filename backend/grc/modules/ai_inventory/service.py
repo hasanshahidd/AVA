@@ -162,19 +162,29 @@ def _clean_models(v: Any) -> List[Dict[str, Any]]:
 
 
 _PKG = re.compile(r"^@?[\w.-]+(/[\w.-]+)?(@[\w.^~=<>-]+)?$")
+_SHELLS = {"bash", "sh", "zsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}
+_BOOL_FLAGS = {"-y", "--yes", "-q", "--quiet", "--silent", "-i", "-t", "-it", "--rm", "--no-install", "--offline",
+               "--refresh", "--isolated"}
 
 
 def _mcp_command(command: Any, args: Any) -> Optional[str]:
     """Executable name + the package it launches (e.g. "npx @modelcontextprotocol/server-filesystem").
-    Every other argument is dropped: args carry paths, URLs and sometimes tokens."""
+    Every other argument is dropped: args carry paths, URLs and sometimes tokens. The value after a flag
+    ("--token s3cr3t") is never taken for the package, and a shell's arguments are a command line, not one."""
     toks = str(command or "").split() if not isinstance(command, (list, dict)) else []
     if isinstance(args, list):
         toks += [str(a) for a in args if isinstance(a, (str, int))]
     if not toks:
         return None
     exe = re.split(r"[\\/]", toks[0].strip("\"'"))[-1][:64]
-    pkg = next((t for t in toks[1:] if not t.startswith("-") and _PKG.match(t) and not _ABS_PATH.match(t)
-                and "=" not in t.split("@")[0]), None)
+    pkg, prev = None, ""
+    for t in toks[1:] if exe.lower() not in _SHELLS else []:
+        flag_value = prev.startswith("-") and "=" not in prev and prev not in _BOOL_FLAGS
+        if not t.startswith("-") and not flag_value and _PKG.match(t) and not _ABS_PATH.match(t) \
+                and "=" not in t.split("@")[0]:
+            pkg = t
+            break
+        prev = t
     return f"{exe} {pkg[:120]}" if pkg else exe or None
 
 
