@@ -741,6 +741,15 @@ def _fill_columns_from_deep(asset: ITAsset, sections: Dict[str, Any]) -> None:
                 _set(col, v[:255])
 
 
+def _sync_ai_findings(db: Session, asset: ITAsset) -> None:
+    """After the host's collect is committed: write/close its AI findings (that step may commit)."""
+    try:
+        from grc.modules.ai_inventory.service import sync_after_commit
+    except ImportError:
+        return
+    sync_after_commit(db, [asset])
+
+
 def _collect_ai(db: Session, asset: ITAsset, creds: Dict[str, Any], transport: str) -> None:
     """Agentless AI discovery → ai_inventory ingest. Best-effort in its own savepoint:
     an AI failure never touches the host collect. Skipped when the tenant turned
@@ -1011,6 +1020,7 @@ def deep_collect_run(db: Session, run_id: int) -> Dict[str, int]:
                 collect_host(db, asset, profile, transport)
             db.commit()
             collected += 1
+            _sync_ai_findings(db, asset)
         except Exception as exc:  # noqa: BLE001
             db.rollback()
             failed += 1

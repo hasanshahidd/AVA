@@ -95,8 +95,9 @@ def _events(host, before: Dict[str, Dict[str, Any]], items: List[Dict[str, Any]]
             out.append(("ai.tool_detected", p, f"{host.id}:{key}"))
         if it.get("exposed") and not (prev or {}).get("exposed"):
             out.append(("ai.runtime_exposed", p, f"{host.id}:{key}:exposed:{it.get('first_exposed_at')}"))
-        seen = (prev or {}).get("models") or set()
-        for m in sorted({m["name"] for m in it.get("models") or [] if m.get("name")} - seen):
+        if prev is None:  # models present at first sighting are part of ai.tool_detected, not "added"
+            continue
+        for m in sorted({m["name"] for m in it.get("models") or [] if m.get("name")} - prev["models"]):
             out.append(("ai.model_added", {**p, "model": m}, f"{host.id}:{key}:{m}"))
     return out
 
@@ -556,6 +557,20 @@ def sync_ai_findings(db: Session, host) -> int:
     items = _items_of(host)
     children = tracked_children(db, host, {i["key"] for i in items}) if items else {}
     return sync_findings(db, host.tenant_id, host, items, {k: c.id for k, c in children.items()})
+
+
+def sync_after_commit(db: Session, hosts: Iterable[Any]) -> None:
+    """Post-commit findings step for callers that ingested inside their own transaction (agentless collect,
+    probe resolve). Hosts without AI items are skipped; one host's failure is rolled back and logged and the
+    rest still sync (its next ingest syncs again)."""
+    for host in hosts:
+        if host is None or not _items_of(host):
+            continue
+        try:
+            sync_ai_findings(db, host)
+        except Exception:  # noqa: BLE001 — findings must never fail the caller's run
+            db.rollback()
+            logger.warning("ai_inventory: findings sync failed for asset %s", getattr(host, "id", None), exc_info=True)
 
 
 def rescore(db: Session, host, *, now: Optional[datetime] = None, amap=None) -> None:

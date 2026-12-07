@@ -577,30 +577,33 @@ def manual_ignore(db: Session, obs: DiscoveryObservation) -> None:
     obs.resolution_note = "operator dismissed"
 
 
-def _ingest_probed_ai(db: Session, obs: DiscoveryObservation) -> None:
+def _ingest_probed_ai(db: Session, obs: DiscoveryObservation) -> Optional[ITAsset]:
     """Hand the sweep's AI probe items (surface_scan.ai_services) to ai_inventory for
     the asset this observation resolved to. Best-effort, own savepoint; re-checks
-    the tenant switch so a run started before it was turned off ingests nothing."""
+    the tenant switch so a run started before it was turned off ingests nothing.
+    Returns the asset when it ingested, so the caller syncs findings after its commit."""
     fp = _obj(obs).get("fingerprint")
     se = fp.get("surface_scan") if isinstance(fp, dict) else None
     items = se.get("ai_services") if isinstance(se, dict) else None
     if not items:
-        return
+        return None
     try:
         from grc.modules.ai_inventory.service import ingest_ai_items
     except ImportError:
-        return
+        return None
     try:
         from .ai_probe import ai_discovery_on
         if not ai_discovery_on(db, obs.tenant_id):
-            return
+            return None
         asset = db.get(ITAsset, obs.resolved_asset_id)
         if asset is None:
-            return
+            return None
         with db.begin_nested():
             ingest_ai_items(db, asset, items, "probe")
+        return asset
     except Exception:  # noqa: BLE001 — AI ingest must never fail the resolve
         logger.info("resolver: AI probe ingest failed for observation %s", obs.id, exc_info=True)
+        return None
 
 
 def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
@@ -617,6 +620,7 @@ def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
     ).order_by(DiscoveryObservation.id).all()
 
     created = updated = review = ignored = unclaimed = 0
+    ai_hosts: Dict[int, ITAsset] = {}
     for obs in pending:
         try:
             # Savepoint per observation: a failure resolving one host rolls back
@@ -628,7 +632,9 @@ def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
             logger.exception("resolver: observation %s failed", obs.id)
             continue
         if obs.resolved_asset_id:
-            _ingest_probed_ai(db, obs)
+            ai_host = _ingest_probed_ai(db, obs)
+            if ai_host is not None:
+                ai_hosts[ai_host.id] = ai_host
         action = decision["action"]
         if action == "created":
             created += 1
@@ -651,5 +657,8 @@ def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
     run.assets_new = (run.assets_new or 0) + created
     run.assets_updated = (run.assets_updated or 0) + updated
     db.commit()
+    if ai_hosts:  # findings may commit, so they run only after the run's own commit
+        from grc.modules.ai_inventory.service import sync_after_commit
+        sync_after_commit(db, ai_hosts.values())
     return {"created": created, "updated": updated, "review": review,
             "ignored": ignored, "unclaimed": unclaimed}

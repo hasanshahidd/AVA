@@ -194,3 +194,53 @@ def test_other_hosts_ai_findings_are_untouched(db):
         collect(db, a, [], now=T0 + timedelta(hours=n))
     assert _open(db, a.id)["Unapproved AI tool: Ollama"].status == "auto_closed_fixed"
     assert _open(db, b.id)["Unapproved AI tool: Ollama"].status == "open"
+
+
+# ─── integration: agentless/probe callers ingest inside their transaction, then sync after commit ───
+def test_sync_after_commit_writes_findings_skips_hosts_without_ai_and_survives_a_failing_host(monkeypatch):
+    from grc.modules.ai_inventory import service
+    stub_pentest(monkeypatch)
+    db = make_db()
+    a, b, c = host(db), host(db, name="ws02", host_name="ws02", ip_address="10.0.0.6"), \
+        host(db, name="ws03", host_name="ws03", ip_address="10.0.0.7")
+    with db.begin_nested():                      # what deep_collect / resolver do: ingest inside their own savepoint
+        ingest_ai_items(db, a, [{"key": "ollama", "listen": [{"port": 11434, "bind": "0.0.0.0"}]}], "agentless", now=T0)
+        ingest_ai_items(db, c, [{"key": "ollama", "listen": [{"port": 11434, "bind": "0.0.0.0"}]}], "probe", now=T0)
+    db.commit()
+    real = service.sync_ai_findings
+
+    def flaky(db_, h):
+        if h.id == c.id:
+            raise RuntimeError("one host's sync fails")
+        return real(db_, h)
+
+    monkeypatch.setattr(service, "sync_ai_findings", flaky)
+    service.sync_after_commit(db, [a, b, c, None])          # b has no AI items: skipped; c fails: logged, others kept
+    titles = {v.title.split(":")[0] for v in db.query(Vulnerability).all()}
+    assert "AI runtime exposed on the network" in titles
+    linked = {l.asset_id for l in db.query(VulnerabilityAssetLink).all()}
+    assert a.id in linked and b.id not in linked and c.id not in linked
+
+
+def test_resolver_returns_the_ingested_host_for_the_post_commit_sync(monkeypatch):
+    import types
+    from contextlib import contextmanager
+    from grc.modules.asset_discovery.services import resolver
+    from grc.modules.asset_discovery.services import ai_probe
+    from grc.modules.ai_inventory import service
+    monkeypatch.setattr(ai_probe, "ai_discovery_on", lambda db, t: True)
+    monkeypatch.setattr(service, "ingest_ai_items", lambda *a, **k: {"findings_due": True})
+
+    class DB:
+        def get(self, model, id_):
+            return types.SimpleNamespace(id=id_)
+
+        @contextmanager
+        def begin_nested(self):
+            yield
+
+    obs = types.SimpleNamespace(id=5, tenant_id=1, resolved_asset_id=42,
+                                raw={"fingerprint": {"surface_scan": {"ai_services": [{"key": "ollama"}]}}})
+    assert resolver._ingest_probed_ai(DB(), obs).id == 42
+    obs.raw = {"fingerprint": {"surface_scan": {"ai_services": []}}}
+    assert resolver._ingest_probed_ai(DB(), obs) is None

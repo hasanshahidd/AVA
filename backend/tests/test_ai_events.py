@@ -38,22 +38,20 @@ def test_first_sighting_fires_each_event_once(db):
     ev = _events(db)
     assert [(n, k) for n, k, _ in ev] == [
         ("ai.tool_detected", f"{a.id}:ollama"),
-        ("ai.runtime_exposed", f"{a.id}:ollama:exposed:{_at(0).isoformat()}"),
-        ("ai.model_added", f"{a.id}:ollama:llama3:8b")]
+        ("ai.runtime_exposed", f"{a.id}:ollama:exposed:{_at(0).isoformat()}")]   # models seen at first sighting: no model_added
     p = ev[0][2]
     assert p == {"host_asset_id": a.id, "host_name": "ws01", "key": "ollama", "name": "Ollama", "category":
                  "local_model_server", "version": None, "exposed": True, "port": 11434, "users": ["alice"]}
-    assert ev[2][2]["model"] == "llama3:8b"
     # re-ingesting the same state adds nothing
     collect(db, a, [EXPOSED], now=_at(1))
     collect(db, a, [EXPOSED], now=_at(2))
-    assert len(_events(db)) == 3
+    assert len(_events(db)) == 2
 
 
 def test_runtime_exposed_fires_again_only_for_a_new_exposure_episode(db):
     a = host(db)
     collect(db, a, [LOOPBACK], now=_at(0))
-    assert [n for n, _, _ in _events(db)] == ["ai.tool_detected", "ai.model_added"]
+    assert [n for n, _, _ in _events(db)] == ["ai.tool_detected"]
     collect(db, a, [EXPOSED], now=_at(1))                       # false -> true
     collect(db, a, [EXPOSED], now=_at(2))                       # still exposed: nothing
     collect(db, a, [LOOPBACK], now=_at(3))                      # closed again
@@ -69,11 +67,11 @@ def test_model_added_names_only_the_new_model(db):
     collect(db, a, [{**LOOPBACK, "models": [{"name": "llama3:8b"}, {"name": "qwen2.5:7b", "size_bytes": 4}]}],
             now=_at(1))
     added = [p["model"] for n, _, p in _events(db) if n == "ai.model_added"]
-    assert added == ["llama3:8b", "qwen2.5:7b"]
+    assert added == ["qwen2.5:7b"]                               # llama3 was there at first sighting
     # a model that leaves and comes back is not "new" again
     collect(db, a, [LOOPBACK], now=_at(2))
     collect(db, a, [{**LOOPBACK, "models": [{"name": "llama3:8b"}, {"name": "qwen2.5:7b"}]}], now=_at(3))
-    assert len([1 for n, _, _ in _events(db) if n == "ai.model_added"]) == 2
+    assert len([1 for n, _, _ in _events(db) if n == "ai.model_added"]) == 1
 
 
 def test_events_are_per_host_and_hold_no_config_values(db):
@@ -92,12 +90,12 @@ def test_events_ride_the_callers_transaction(db):
     with pytest.raises(RuntimeError):
         with db.begin_nested():
             ingest_ai_items(db, a, [EXPOSED], "agent", now=_at(0))
-            assert len(_events(db)) == 3                        # recorded, not committed
+            assert len(_events(db)) == 2                        # recorded, not committed
             raise RuntimeError("caller's batch failed")
     db.commit()
     assert _events(db) == []                                    # rolled back with the caller's savepoint
     collect(db, a, [EXPOSED], now=_at(1))
-    assert len(_events(db)) == 3                                # and fire when the collection really lands
+    assert len(_events(db)) == 2                                # and fire when the collection really lands
 
 
 def test_missing_outbox_never_breaks_ingest(db):
