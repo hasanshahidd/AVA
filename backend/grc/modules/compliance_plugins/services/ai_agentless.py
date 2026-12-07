@@ -333,38 +333,9 @@ def _ssh_exec(credentials: dict, script: str, timeout: int = 90) -> str:
     safe, reason = _is_command_safe(script)
     if not safe:
         raise RuntimeError(reason)
-    import paramiko  # type: ignore
-
-    host, user = credentials.get("ssh_host"), credentials.get("ssh_username")
-    password, pkey_pem = credentials.get("ssh_password"), credentials.get("ssh_private_key")
-    if not host or not user or not (password or pkey_pem):
-        raise RuntimeError("SSH credentials missing (host/username/secret)")
-    client = paramiko.SSHClient()
+    from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client
+    client = _ssh_client(credentials, min(timeout, 30))   # the house SSH login (host-key policy, keys)
     try:
-        client.load_system_host_keys()
-    except Exception:  # noqa: BLE001
-        pass
-    if credentials.get("ssh_known_hosts"):
-        try:
-            client.get_host_keys().load(io.StringIO(credentials["ssh_known_hosts"]))
-        except Exception:  # noqa: BLE001
-            pass
-    accept_unknown = str(credentials.get("ssh_accept_unknown_hosts", "")).lower() in ("1", "true", "yes")
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy() if accept_unknown else paramiko.RejectPolicy())
-    connect_timeout = min(timeout, 30)
-    kwargs: Dict[str, Any] = dict(
-        hostname=host, port=int(credentials.get("ssh_port") or 22), username=user,
-        timeout=connect_timeout, banner_timeout=connect_timeout, auth_timeout=connect_timeout,
-        look_for_keys=False, allow_agent=False)
-    if pkey_pem:
-        try:
-            kwargs["pkey"] = paramiko.RSAKey.from_private_key(io.StringIO(pkey_pem))
-        except paramiko.SSHException:
-            kwargs["pkey"] = paramiko.Ed25519Key.from_private_key(io.StringIO(pkey_pem))
-    else:
-        kwargs["password"] = password
-    try:
-        client.connect(**kwargs)
         _in, out, _err = client.exec_command(script, timeout=timeout)
         return out.read().decode("utf-8", errors="replace")
     finally:
