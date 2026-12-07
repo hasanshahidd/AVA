@@ -317,6 +317,13 @@ def test_webhook_setup_stores_hash_and_encrypted_secret(hook):
     hook["db"].commit()
     with pytest.raises(ValueError):
         hook["mod"].setup(hook["db"], 1, upload.id, user_id=9)
+    st = hook["mod"].status(hook["db"], 1, hook["asset"].id)          # the UI card's read: never the secrets
+    assert st["supported"] and st["configured"] and st["last_delivery_at"] is None
+    assert hook["token"] not in json.dumps(st) and hook["secret"] not in json.dumps(st)
+    assert hook["mod"].status(hook["db"], 1, upload.id) == {**hook["mod"].status(hook["db"], 1, upload.id),
+                                                            "supported": False, "configured": False}
+    with pytest.raises(LookupError):
+        hook["mod"].status(hook["db"], 2, hook["asset"].id)            # another tenant's asset
 
 
 def test_webhook_signature_events_and_queue(hook):
@@ -404,3 +411,50 @@ def test_repo_ai_sink_honours_the_tenant_switch(db):
     db.query(Tenant).filter(Tenant.id == 1).update({"settings": {}})
     db.commit()
     assert svc._repo_ai_sink(db, 1, "repos") == {}
+
+
+# ─── one register row per leaked secret (AI key vs gitleaks / trufflehog) ────
+
+def _scanner_out(path_gl: str, path_th: str, line: int):
+    gl = json.dumps([{"RuleID": "openai-api-key", "File": path_gl, "StartLine": line, "Secret": OPENAI_KEY}])
+    th = json.dumps({"DetectorName": "OpenAI", "Verified": False, "Raw": OPENAI_KEY,
+                     "SourceMetadata": {"Data": {"Filesystem": {"file": path_th, "line": line}}}})
+    return gl, th
+
+
+def test_merge_secret_rows_enriches_the_scanner_row_instead_of_a_second_row(repo):
+    from grc.modules.pentest.repo_scan_tools import _parse_gitleaks, _parse_trufflehog
+    rows, _ = scan_tree(str(repo), asset_id=7, target=REPO_URL, url=REPO_URL)
+    assert {k["secret_location"]["path"] for k in _by(rows, "KEY")} == {"app.py", ".env"}
+    gl, th = _scanner_out("/work/app.py", "./app.py", 4)        # container paths: absolute and "./"
+    scanners = _parse_gitleaks(gl, REPO_URL, 7, REPO_URL) + _parse_trufflehog(th, REPO_URL, 7, REPO_URL)
+    out = repo_scan.merge_secret_rows(scanners, rows)
+    # app.py:4 is covered by both scanners -> no AI-KEY row; .env has no scanner row -> AI-KEY-IN-CODE stands
+    assert [k["affected_component"] for k in _by(out, "KEY")] == [".env"]
+    assert all("AI provider: OpenAI" in s["fields"]["evidence"] for s in scanners)
+    assert OPENAI_KEY not in json.dumps(scanners)
+    assert all("secret_location" not in r for r in out)
+    assert len(out) == len(rows) - 1                               # every other class untouched
+    # a different line is a different secret: nothing merged, nothing enriched
+    gl2, _ = _scanner_out("/work/app.py", "app.py", 5)
+    other = _parse_gitleaks(gl2, REPO_URL, 7, REPO_URL)
+    rows2, _ = scan_tree(str(repo), asset_id=7, target=REPO_URL, url=REPO_URL)
+    assert len(repo_scan.merge_secret_rows(other, rows2)) == len(rows2)
+    assert "AI provider" not in other[0]["fields"]["evidence"]
+
+
+def test_arsenal_hook_emits_one_row_per_secret(arsenal, monkeypatch):
+    svc, _ = arsenal
+    gl, th = _scanner_out("/work/app.py", "app.py", 4)
+
+    def run(lane, argv, *a, **k):
+        cmd = " ".join(map(str, argv))
+        return {"stdout": gl if "gitleaks detect" in cmd else th if "trufflehog filesystem" in cmd else "", "error": ""}
+    monkeypatch.setattr(svc, "_lane_container_run", run)
+    sink = {}
+    rows = svc._lane_scan_arsenal_rows("internal", "repos", REPO_URL, 7, REPO_URL, sink=sink)
+    app_py = [r for r in rows if "app.py:4" in (r.get("fields") or {}).get("evidence", "")]
+    assert {r["fields"]["source"] for r in app_py} == {"ai-pentest:gitleaks", "ai-pentest:trufflehog"}
+    assert all("AI provider: OpenAI" in r["fields"]["evidence"] for r in app_py)
+    assert [r["affected_component"] for r in _by(rows, "KEY")] == [".env"]
+    assert sink["ai_vids"] == [r["vid"] for r in rows if r["vid"].startswith("AIPT-REPO-AI-")]
