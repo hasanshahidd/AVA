@@ -24,6 +24,7 @@ const DATASET_ICONS: Record<string, LucideIcon> = {
   licenses: KeyRound,
   advisories: ShieldAlert,
   ai_inventory: Sparkles,
+  ai_usage_exposure: Sparkles,
 };
 
 export interface DatasetOption {

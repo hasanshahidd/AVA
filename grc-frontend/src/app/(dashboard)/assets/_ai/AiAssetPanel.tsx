@@ -9,7 +9,9 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { TrackSoftware } from '@/components/assets/TrackSoftware';
 import { AiApprovalDialog } from './AiApprovalDialog';
-import { APPROVAL_LABEL, categoryLabel, isLoopback, type AiApprovalStatus, type AiItem } from './aiApi';
+import { useQuery } from '@tanstack/react-query';
+import { Loader2 } from 'lucide-react';
+import { aiTrackEntry, APPROVAL_LABEL, categoryLabel, hostSoftware, hostSoftwareKey, isLoopback, type AiApprovalStatus, type AiItem } from './aiApi';
 
 const CHIP = 'inline-flex items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[10.5px] font-semibold';
 const TONE: Record<AiApprovalStatus, string> = {
@@ -69,15 +71,26 @@ export function AiApprovalButtons({ r, canEdit }: { r: { key: string; name: stri
   );
 }
 
+/** "Track as asset" for an AI item: the existing TrackSoftware flow, sent the host's own software row (aiTrackEntry).
+ * When the item doesn't name that row, the host's detected software is read (only for an untracked item the
+ * user may track; cached per host). */
+export function AiTrack({ r, canTrack, onTracked }: { r: AiItem; canTrack: boolean; onTracked?: () => void }) {
+  const need = !r.tracked_asset_id && canTrack && r.software_key === undefined;
+  const sw = useQuery({ queryKey: hostSoftwareKey(r.host_asset_id), queryFn: () => hostSoftware(r.host_asset_id), enabled: need, staleTime: 60_000 });
+  if (need && sw.isLoading) return <Loader2 className="h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Reading the host's software" />;
+  const e = aiTrackEntry(r, sw.data?.inventory);
+  return <TrackSoftware t={{ hostId: r.host_asset_id, hostName: r.host_name, ...e, trackedAssetId: r.tracked_asset_id }} canTrack={canTrack} onDone={onTracked} />;
+}
+
 export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; canEdit: boolean; canTrack: boolean; onTracked?: () => void }) {
-  const sources = Object.entries(r.sources ?? {});
+  const sources = Object.entries(r.source_detail ?? {});
   return (
     <div className="flex flex-col gap-3" data-ai-item={r.id}>
       <div>
         <KV k="Host"><Link href={`/assets/${r.host_asset_id}`} className="text-[#005B96] hover:underline">{r.host_name}</Link></KV>
         <KV k="Category">{categoryLabel(r.category)}</KV>
         <KV k="Version"><span className="font-mono">{r.version || 'not recorded'}</span></KV>
-        <KV k="User">{r.user || 'All users'}</KV>
+        <KV k={r.users?.length > 1 ? `Users (${r.users.length})` : 'User'}>{r.users?.length ? r.users.join(', ') : 'All users'}</KV>
         <KV k="Running">{r.running ? 'Yes' : 'No'}</KV>
         <KV k="Listening on"><ExposureCell r={r} /></KV>
         <KV k="Status">{r.status === 'removed' ? 'No longer seen' : 'Present'}</KV>
@@ -113,8 +126,7 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
       </section>
       <section>
         <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Tracked as asset</h3>
-        <TrackSoftware t={{ hostId: r.host_asset_id, hostName: r.host_name, softwareKey: r.key, name: r.name, version: r.version ?? undefined, trackedAssetId: r.tracked_asset_id }}
-          canTrack={canTrack} onDone={onTracked} />
+        <AiTrack r={r} canTrack={canTrack} onTracked={onTracked} />
       </section>
     </div>
   );

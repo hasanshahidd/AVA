@@ -3,7 +3,7 @@
 /*
  * Inventory -> AI (/assets?tab=ai): every AI tool, runtime and model found on the hosts of the inventory.
  *
- * Data: GET /ai-inventory/items (aiApi.ts), one row per (host, tool, user). Search and filters live in the URL
+ * Data: GET /ai-inventory/items (aiApi.ts), one row per (host, tool) with its users. Search and filters live in the URL
  * (?c.aireg.*), the open item too (?ai.pick=<id>), so Back from a host returns to the same list.
  * The cards and category chips count the rows below and filter them on click, so a number always equals its list.
  * "Track as asset" is the existing TrackSoftware flow; approval is AiApprovalDialog (assets:asset_inventory:edit).
@@ -13,13 +13,12 @@ import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
-import { TrackSoftware } from '@/components/assets/TrackSoftware';
 import { usePermissions } from '@/hooks/usePermissions';
 import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef, type ListSearch } from '@/lib/interactive/cardSearch';
 import { Mark } from '@/lib/interactive/mark';
 import { useUrlState } from '@/lib/interactive/nav';
-import { AiApprovalButtons, AiAssetPanel, ApprovalChip, ExposureCell } from './AiAssetPanel';
-import { aiItems, aiItemsKey, APPROVAL_LABEL, categoryLabel, isApproved, type AiItem } from './aiApi';
+import { AiApprovalButtons, AiAssetPanel, AiTrack, ApprovalChip, ExposureCell } from './AiAssetPanel';
+import { aiItems, aiItemsKey, APPROVAL_LABEL, categoryLabel, isApproved, usersLabel, type AiItem } from './aiApi';
 
 export const AI_DEF: ListDef<AiItem> = {
   key: 'aireg', scope: 'AI tools found on your assets',
@@ -27,7 +26,7 @@ export const AI_DEF: ListDef<AiItem> = {
     { key: 'name', label: 'Tool', get: (r) => r.name },
     { key: 'version', label: 'Version', get: (r) => r.version },
     { key: 'host', label: 'Host', get: (r) => r.host_name },
-    { key: 'user', label: 'User', get: (r) => r.user },
+    { key: 'users', label: 'Users', get: (r) => r.users },
     { key: 'models', label: 'Models', get: (r) => r.models?.map((m) => m.name) },
     { key: 'ports', label: 'Listening on', get: (r) => r.listen?.map((l) => `${l.bind}:${l.port}`) },
   ],
@@ -63,7 +62,7 @@ export function AiItemsTable({ rows, list, q = '', showHost = true, canEdit, can
       </colgroup>
       <thead>
         <tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
-          {th('name', 'Tool')}{th('version', 'Version')}{showHost && th('host', 'Host')}{th('user', 'User')}
+          {th('name', 'Tool')}{th('version', 'Version')}{showHost && th('host', 'Host')}{th('users', 'Users')}
           {th('running', 'Running')}<th className="ix-thead px-3 py-2">Listening on</th>{th('model_count', 'Models', 'text-right')}
           {th('approval', 'Approval')}<th className="ix-thead px-3 py-2">Tracked as asset</th>
         </tr>
@@ -83,7 +82,7 @@ export function AiItemsTable({ rows, list, q = '', showHost = true, canEdit, can
                 <Link href={`/assets/${r.host_asset_id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-[#005B96] hover:underline"><Mark text={r.host_name} q={q} /></Link>
               </td>
             )}
-            <td className={TD} style={{ overflowWrap: 'anywhere' }}>{r.user ? <Mark text={r.user} q={q} /> : <span className="text-[#94A3B8]">all users</span>}</td>
+            <td className={TD} style={{ overflowWrap: 'anywhere' }} title={r.users?.length > 2 ? r.users.join(', ') : undefined}>{r.users?.length ? <Mark text={usersLabel(r.users)} q={q} /> : <span className="text-[#94A3B8]">all users</span>}</td>
             <td className={TD}>{r.running ? <span className="font-semibold text-[#1F7A54]">Running</span> : <span className="text-[#94A3B8]">No</span>}</td>
             <td className={TD}><ExposureCell r={r} /></td>
             <td className={`${TD} text-right tabular-nums`} title={r.models?.map((m) => m.name).join(', ') || undefined}>{r.models?.length ?? 0}</td>
@@ -93,8 +92,7 @@ export function AiItemsTable({ rows, list, q = '', showHost = true, canEdit, can
                 {r.status !== 'removed' && <AiApprovalButtons r={r} canEdit={canEdit} />}</span>
             </td>
             <td className={TD} onClick={(e) => e.stopPropagation()}>
-              <TrackSoftware t={{ hostId: r.host_asset_id, hostName: r.host_name, softwareKey: r.key, name: r.name, version: r.version ?? undefined, trackedAssetId: r.tracked_asset_id }}
-                canTrack={canTrack} onDone={onTracked} />
+              <AiTrack r={r} canTrack={canTrack} onTracked={onTracked} />
             </td>
           </tr>
         ))}
@@ -118,7 +116,9 @@ export default function AiRegister() {
   const { hasPermission } = usePermissions();
   const canEdit = hasPermission('assets:asset_inventory:edit');
   const canTrack = hasPermission('assets:asset_inventory:create');
-  const q = useQuery({ queryKey: aiItemsKey, queryFn: aiItems });
+  const [removed, setRemoved] = useUrlState<string>('ai.removed', '');  // '1': also list what is no longer seen
+  const scope = removed === '1' ? 'all' : 'present';
+  const q = useQuery({ queryKey: [...aiItemsKey, scope], queryFn: () => aiItems(scope) });
   const all = useMemo(() => q.data?.rows ?? [], [q.data]);
   const L = useListSearch(AI_DEF, all);
   const [pick, setPick] = useUrlState<string>('ai.pick', '');
@@ -161,7 +161,13 @@ export default function AiRegister() {
           ))}
         </div>
       )}
-      <ListBar def={AI_DEF} list={L} views="inventory.ai" />
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1"><ListBar def={AI_DEF} list={L} views="inventory.ai" /></div>
+        <label className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11.5px] text-[#475569]" title="Also list AI that was found before but is no longer seen">
+          <input type="checkbox" checked={removed === '1'} onChange={(e) => { setRemoved(e.target.checked ? '1' : null); setPage(null); }} className="accent-[#005B96]" />
+          Show removed
+        </label>
+      </div>
 
       <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white">
         <div className="border-b border-[#EEF1F4] bg-white px-3.5 py-2.5">
