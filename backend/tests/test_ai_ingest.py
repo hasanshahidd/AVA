@@ -229,3 +229,26 @@ def test_tenant_switch_defaults_on(db):
     db.get(Tenant, 1).settings = {"ai_discovery_enabled": False}
     db.commit()
     assert ai_discovery_enabled(db, 1) is False
+
+
+def test_same_model_from_two_endpoints_is_one_row_with_its_size():
+    from grc.modules.ai_inventory.service import clean_item
+    # live WSL run: /api/tags gives the size, /v1/models repeats the name without one
+    it = clean_item({"key": "ollama", "models": [{"name": "qwen2:0.5b", "size_bytes": None},
+                                                {"name": "qwen2:0.5b", "size_bytes": 352164041},
+                                                {"name": "llama3:8b"}]}, "agentless")
+    assert it["models"] == [{"name": "qwen2:0.5b", "size_bytes": 352164041, "root_label": None},
+                            {"name": "llama3:8b", "size_bytes": None, "root_label": None}]
+
+
+@pytest.mark.parametrize("command,args,expected", [
+    ("npx", ["-y", "@modelcontextprotocol/server-filesystem", "/home/a"], "npx @modelcontextprotocol/server-filesystem"),
+    ("python", ["--api-key", "live-123"], "python"),                 # value of a secret-named flag
+    ("node", ["sk-abcdef123", "srv"], "node srv"),                   # token-shaped argument
+    (r"C:\Program Files\nodejs\npx.cmd", ["mcp-server-git"], "npx.cmd mcp-server-git"),
+    ("uvx mcp-server-fetch", None, "uvx mcp-server-fetch"),
+    ("/usr/bin/docker", ["run", "-e", "TOKEN=x", "ghcr.io/x/y"], "docker run"),
+])
+def test_mcp_command_keeps_no_secret_and_whole_windows_paths(command, args, expected):
+    from grc.modules.ai_inventory.service import _mcp_command
+    assert _mcp_command(command, args) == expected

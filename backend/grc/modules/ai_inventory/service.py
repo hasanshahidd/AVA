@@ -150,31 +150,47 @@ def _clean_listen(v: Any, source: str) -> List[Dict[str, Any]]:
 
 
 def _clean_models(v: Any) -> List[Dict[str, Any]]:
-    out = []
+    # one row per model name: /api/tags and /v1/models report the same model, only one with a size
+    by_name: Dict[str, Dict[str, Any]] = {}
     for m in v if isinstance(v, list) else []:
         if not isinstance(m, dict):
             continue
         name = _no_path(_s(m.get("name"), 200))
-        if name:
-            out.append({"name": name, "size_bytes": _int(m.get("size_bytes"), 0, 10 ** 15),
-                        "root_label": _no_path(_s(m.get("root_label"), 64))})
-    return out[:_MAX_MODELS]
+        if not name:
+            continue
+        row = {"name": name, "size_bytes": _int(m.get("size_bytes"), 0, 10 ** 15),
+               "root_label": _no_path(_s(m.get("root_label"), 64))}
+        prev = by_name.get(name)
+        by_name[name] = row if prev is None else {
+            "name": name, "size_bytes": prev["size_bytes"] if prev["size_bytes"] is not None else row["size_bytes"],
+            "root_label": prev["root_label"] or row["root_label"]}
+    return list(by_name.values())[:_MAX_MODELS]
 
 
 _PKG = re.compile(r"^@?[\w.-]+(/[\w.-]+)?(@[\w.^~=<>-]+)?$")
+# same rules as the Go agent (agent/collectors/ai_parse.go MCPCommand): never keep the value of a
+# secret-named flag or a token-shaped argument as the "package"
+_SECRET_FLAG = re.compile(r"^-.*(key|token|secret|passw|pwd|auth|cred|bearer)", re.I)
+_SECRET_TOK = re.compile(r"^(sk-|sk_|pk_|rk_|ghp_|gho_|ghu_|ghs_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|hf_|AIza|ya29\.|eyJ)")
 
 
 def _mcp_command(command: Any, args: Any) -> Optional[str]:
     """Executable name + the package it launches (e.g. "npx @modelcontextprotocol/server-filesystem").
     Every other argument is dropped: args carry paths, URLs and sometimes tokens."""
-    toks = str(command or "").split() if not isinstance(command, (list, dict)) else []
+    toks: List[str] = []
+    if isinstance(command, (str, int)) and not isinstance(command, bool):
+        c = str(command)
+        u = c.strip().strip("\"'")
+        # one absolute path whose folders hold spaces ("C:\Program Files\nodejs\npx.cmd")
+        toks = [u] if _ABS_PATH.match(u) and not re.search(r"\s", re.split(r"[\\/]", u)[-1]) else c.split()
     if isinstance(args, list):
-        toks += [str(a) for a in args if isinstance(a, (str, int))]
+        toks += [str(a) for a in args if isinstance(a, (str, int)) and not isinstance(a, bool)]
     if not toks:
         return None
     exe = re.split(r"[\\/]", toks[0].strip("\"'"))[-1][:64]
-    pkg = next((t for t in toks[1:] if not t.startswith("-") and _PKG.match(t) and not _ABS_PATH.match(t)
-                and "=" not in t.split("@")[0]), None)
+    pkg = next((t for i, t in enumerate(toks) if i and not t.startswith("-") and _PKG.match(t)
+                and not _ABS_PATH.match(t) and "=" not in t.split("@")[0] and not _SECRET_TOK.match(t)
+                and not _SECRET_FLAG.match(toks[i - 1])), None)
     return f"{exe} {pkg[:120]}" if pkg else exe or None
 
 
