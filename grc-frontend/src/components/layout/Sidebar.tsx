@@ -28,6 +28,7 @@ import {
   Calendar,
   CheckCircle,
   Bot,
+  Cpu,
   FolderKanban,
   ListTodo,
   ShieldCheck,
@@ -478,6 +479,8 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   { id: 'ai-guardrails',    label: 'AI Guardrails',         icon: ShieldAlert, href: '/admin/ai-guardrails' },
   // r16: the tenant's AI service, model and API key (Help Desk AI features); server env when nothing is saved.
   { id: 'ai-provider',      label: 'AI Provider',           icon: Bot,         href: '/admin/ai-provider' },
+  // F17a: the model providers LLM evaluations and the customer AI gateway call (not CAIVA's own AI).
+  { id: 'ai-models',        label: 'AI Model Connections',  icon: Cpu,         href: '/admin/ai-models' },
   // How often advisory feeds are fetched and advisories re-checked against the estate.
   { id: 'advisory-automation', label: 'Advisory Automation', icon: RefreshCw, href: '/admin/advisory-automation' },
 ];

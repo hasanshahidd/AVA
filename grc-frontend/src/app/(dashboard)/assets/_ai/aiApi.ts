@@ -38,6 +38,8 @@ export type AiItem = {
   software_key?: string | null;
   /** cloud items only: the account's resources of this kind */
   resources?: AiCloudResource[];
+  /** a running model server (or cloud model deployment) an AI model connection can be made from */
+  model_connection?: boolean;
   status: 'present' | 'removed'; first_seen: string | null; last_seen: string | null;
   provider?: string | null;
   /** the CISO-approved criticality assessment (Assets > Criticality assessments > AI systems) */

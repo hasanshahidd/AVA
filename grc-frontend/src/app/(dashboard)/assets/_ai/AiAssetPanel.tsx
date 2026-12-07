@@ -11,6 +11,7 @@ import { TrackSoftware } from '@/components/assets/TrackSoftware';
 import { AiApprovalDialog } from './AiApprovalDialog';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
+import { usePermissions } from '@/hooks/usePermissions';
 import { assetsApi } from '@/lib/api';
 import { aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, categoryLabel, hostSoftware, hostSoftwareKey, isLoopback, SOURCE_LABEL, type AiApprovalStatus, type AiCloudResource, type AiItem, type AiServiceSection, type AiSource } from './aiApi';
 
@@ -233,6 +234,7 @@ export function HostAiServiceStatus({ hostId }: { hostId: number }) {
 
 export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; canEdit: boolean; canTrack: boolean; onTracked?: () => void }) {
   const sources = Object.entries(r.source_detail ?? {});
+  const canConnect = usePermissions().hasPermission('admin:settings:edit');
   return (
     <div className="flex flex-col gap-3" data-ai-item={r.id}>
       <div>
@@ -306,6 +308,16 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
         <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Tracked as asset</h3>
         <AiTrack r={r} canTrack={canTrack} onTracked={onTracked} />
       </section>
+      {r.model_connection && canConnect && (
+        <section>
+          <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Model connection</h3>
+          <Link href={`/admin/ai-models?from_item=${encodeURIComponent(r.id)}`} data-ai-create-connection={r.id}
+            className="inline-flex items-center rounded-[7px] border border-[#9cc0dd] bg-white px-2 py-[3px] text-[11.5px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]">
+            Create model connection
+          </Link>
+          <p className="m-0 mt-1 text-[11.5px] text-[#64748B]">Opens Administration → AI model connections filled in from this server, for LLM evaluations and the AI gateway.</p>
+        </section>
+      )}
     </div>
   );
 }
