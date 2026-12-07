@@ -16,9 +16,10 @@ import { Input, Select, Textarea } from "./_admin";
 import { HowThisWorks } from "./_how";
 import { AffectedCiPicker } from "./_ci";
 import { AssetPicker } from "./portal/_asset_picker";
+import { AiToolPicker } from "./_aitool";
 import { Question } from "./portal/_portal_ui";
 
-export type QType = "text" | "textarea" | "number" | "date" | "select" | "multiselect" | "yesno" | "user" | "ci";
+export type QType = "text" | "textarea" | "number" | "date" | "select" | "multiselect" | "yesno" | "user" | "ci" | "aitool";
 export type FormQuestion = {
   id: number; label: string; field_type: QType; options: string[]; required: boolean;
   help_text?: string | null; show_if?: { field_id: number; equals: string } | null;
@@ -33,6 +34,7 @@ export type RequestFormBlock = {
 export const TYPE_LABEL: Record<QType, string> = {
   text: "Short text", textarea: "Long text", number: "Number", date: "Date", select: "Single choice",
   multiselect: "Multiple choice", yesno: "Yes or no", user: "Person", ci: "Configuration item",
+  aitool: "AI tools",
 };
 
 const isEmpty = (v: any) => v == null || v === "" || (Array.isArray(v) && v.length === 0);
@@ -92,7 +94,7 @@ export function FormFields({ questions, answers, onChange, showErrors, ci }: {
   return (
     <div className="grid gap-4 md:grid-cols-2">
       {shownQuestions(questions, answers).map((q) => (
-        <div key={q.id} className={q.field_type === "textarea" || q.field_type === "multiselect" ? "md:col-span-2" : ""}>
+        <div key={q.id} className={q.field_type === "textarea" || q.field_type === "multiselect" || q.field_type === "aitool" ? "md:col-span-2" : ""}>
           <Question label={q.label} required={q.required}
             tag={q.help_text ? <HowThisWorks compact>{q.help_text}</HowThisWorks> : undefined}
             error={showErrors && q.required && isEmpty(answers[String(q.id)]) ? "Please answer this." : null}>
@@ -150,6 +152,8 @@ function QuestionControl({ q, value, onChange, ci }: { q: FormQuestion; value: a
       return ci === "portal"
         ? <AssetPicker value={value ?? null} onChange={onChange} />
         : <AffectedCiPicker value={value ?? null} onChange={(c) => onChange(c ? { id: c.id, name: c.name || c.code || `CI ${c.id}` } : null)} />;
+    case "aitool":
+      return <AiToolPicker label={q.label} value={value} onChange={onChange} />;
     default:
       return <Input aria-label={q.label} maxLength={2000} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />;
   }

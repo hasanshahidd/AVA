@@ -17,9 +17,10 @@ import {
   type CriticalityKind,
   type IscaItem,
   type IacaItem,
+  type AiCritItem,
 } from '@/lib/api';
 
-export type ApprovalCapableItem = (IscaItem | IacaItem) & { id: number };
+export type ApprovalCapableItem = (IscaItem | IacaItem | AiCritItem) & { id: number };
 
 const STATUS_LABEL: Record<string, string> = {
   draft: 'Draft',
@@ -70,6 +71,8 @@ export function ApprovalBar({
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['criticality.isca.list'] });
     qc.invalidateQueries({ queryKey: ['criticality.iaca.list'] });
+    qc.invalidateQueries({ queryKey: ['criticality.ai.list'] });
+    qc.invalidateQueries({ queryKey: ['criticality.ai.detail', item.id] });
     qc.invalidateQueries({ queryKey: ['criticality.activity', kind, item.id] });
   };
 
@@ -100,11 +103,11 @@ export function ApprovalBar({
   // Tier-1 actor: explicit assessor → fallback to creator. Server keeps
   // the same fallback, so this matches.
   const tier1ActorId = item.assessor_user_id ?? null;
-  // Tier-2 actor: Business Owner on ISCA, Custodian on IACA.
+  // Tier-2 actor: Business Owner on ISCA and AI systems, Custodian on IACA.
   const tier2ActorId =
-    kind === 'isca'
-      ? (item as IscaItem).business_owner_user_id ?? null
-      : (item as IacaItem).custodian_user_id ?? null;
+    kind === 'iaca'
+      ? (item as IacaItem).custodian_user_id ?? null
+      : (item as IscaItem | AiCritItem).business_owner_user_id ?? null;
 
   const isAssessor = currentUserId !== null && (tier1ActorId === null || tier1ActorId === currentUserId);
   const isBusinessOwner = currentUserId !== null && (tier2ActorId === null || tier2ActorId === currentUserId);

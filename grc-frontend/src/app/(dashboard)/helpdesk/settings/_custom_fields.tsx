@@ -13,6 +13,7 @@ import { HowThisWorks } from "../_how";
 const R = "/helpdesk/custom-fields";
 const TYPES: [CustomFieldDef["field_type"], string][] = [
   ["text", "Text"], ["number", "Number"], ["select", "Dropdown"], ["date", "Date"], ["checkbox", "Checkbox"],
+  ["yesno", "Yes or no"], ["aitool", "AI tools"],
 ];
 const PROCESSES: [string, string][] = [
   ["incident", "Incident"], ["service_request", "Service request"], ["problem", "Problem"], ["change", "Change"], ["question", "Question"],
@@ -47,7 +48,9 @@ export function CustomFieldsSection() {
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">
                   {TYPES.find((t) => t[0] === f.field_type)?.[1]}{f.field_type === "select" ? ` (${f.options.length})` : ""}
                 </td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{PROCESSES.find((p) => p[0] === f.process)?.[1] || "All tickets"}</td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">
+                  {PROCESSES.find((p) => p[0] === f.process)?.[1] || "All tickets"}{f.category_key ? ` (category ${f.category_key})` : ""}
+                </td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{f.required ? "Yes" : "No"}</td>
                 <td className="px-4 py-2.5"><Chip value={f.enabled ? "Enabled" : "Disabled"} map={{ enabled: "bg-emerald-50 text-emerald-700", disabled: "bg-slate-100 text-slate-500" }} /></td>
                 <td className="px-4 py-2.5">
@@ -79,7 +82,8 @@ function FieldEditor({ def, onClose, onSaved }: { def: Def; onClose: () => void;
     const options = f.field_type === "select" ? opts.split("\n").map((o) => o.trim()).filter(Boolean) : [];
     if (f.field_type === "select" && !options.length) { setErr("Add at least one option."); return; }
     setBusy(true); setErr(null);
-    const body = { label: f.label.trim(), field_type: f.field_type, options, required: f.required, process: f.process, sort_order: Number(f.sort_order) || 0, enabled: f.enabled };
+    const body = { label: f.label.trim(), field_type: f.field_type, options, required: f.required, process: f.process, sort_order: Number(f.sort_order) || 0, enabled: f.enabled,
+      category_key: f.process === "incident" ? f.category_key || null : null };
     const r = def.id ? await hdCall("put", `${R}/${def.id}`, body) : await hdCall("post", R, body);
     setBusy(false);
     if (r.ok) onSaved(); else setErr(r.error || "Save failed.");
@@ -104,6 +108,11 @@ function FieldEditor({ def, onClose, onSaved }: { def: Def; onClose: () => void;
             </Select>
           </Field>
         </div>
+        {f.process === "incident" && (
+          <Field label="Incident category" hint="Optional. A category key, e.g. ai: the field then shows only for incidents in that category or one under it.">
+            <Input value={f.category_key || ""} maxLength={255} onChange={(e) => set({ category_key: e.target.value || null })} />
+          </Field>
+        )}
         {f.field_type === "select" && (
           <Field label="Options" required hint="One per line.">
             <Textarea value={opts} onChange={(e) => setOpts(e.target.value)} />
