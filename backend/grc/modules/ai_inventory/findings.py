@@ -16,6 +16,9 @@ lives there (scope_id), resource id in the evidence:
   KEY_AUTH         medium  key (local) authentication is enabled next to Entra ID / IAM
   LOGGING_OFF      low     prompts / invocations are not logged
 Only a measured value raises one (None = not measured, never a finding).
+LLM evaluations (F17, source eval:ai), one finding per item:
+  EVAL_GATE  medium  a model on the item failed its latest evaluation gate (bias / toxicity failed -> high);
+                     closed when every model's latest evaluation passes
 """
 from __future__ import annotations
 
@@ -25,10 +28,11 @@ from typing import Any, Dict, List, Optional
 
 from .catalogue import CATEGORIES, exposed_listens, mcp_is_shell
 
-AI_FINDING_SOURCES = ("agent:ai", "agentless:ai", "probe:ai", "netflow:ai", "identity:ai", "cloud:ai")
+AI_FINDING_SOURCES = ("agent:ai", "agentless:ai", "probe:ai", "netflow:ai", "identity:ai", "cloud:ai", "eval:ai")
 # identity:ai findings sit on an identity connector's asset and are synced from the directory, not the host
 HOST_FINDING_SOURCES = tuple(s for s in AI_FINDING_SOURCES if s != "identity:ai")
 IDENTITY_DEF = "IDENTITY_UNAPPROVED"
+EVAL_DEF = "EVAL_GATE"
 _LABEL_ORDER = ("agent", "agentless", "probe", "netflow", "identity")
 _SAAS_ONLY = {"netflow", "identity"}
 # Categories that are tools someone chose to install or use (approval applies). Libraries, model files,
@@ -163,6 +167,34 @@ def cloud_finding_rows(host_id: int, host_label: str, item: Dict[str, Any]) -> L
     return rows
 
 
+def _limit(direction: str, threshold: Any) -> str:
+    return f"{'at most' if direction == 'lower' else 'at least'} {threshold}"
+
+
+def eval_finding_rows(host_id: int, host_label: str, item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The gate finding for an item whose models failed their latest LLM evaluation (pure, no DB)."""
+    if item.get("status") == "removed":
+        return []
+    failing = {m: r for m, r in (item.get("evaluations") or {}).items() if isinstance(r, dict) and r.get("gate") == "fail"}
+    if not failing:
+        return []
+    name = item.get("name") or item["key"]
+    sev = "high" if any(r.get("severity") == "high" for r in failing.values()) else "medium"
+    lines = []
+    for model, r in sorted(failing.items()):
+        th, means = r.get("thresholds") or {}, r.get("means") or {}
+        parts = [f"{n} {means.get(n)} (needs {_limit(*(th.get(n) or ['higher', '?']))})" for n in r.get("failed_names") or []]
+        lines.append(f"{model}: experiment \"{r.get('name')}\" (#{r.get('experiment_id')}, {r.get('evaluated_at')}) "
+                     f"failed on {', '.join(parts) or 'its thresholds'}.")
+    row = _row(host_id, host_label, item, "eval", EVAL_DEF, sev, f"LLM failed evaluation gate: {name}",
+               f"{name} on {host_label}: " + " ".join(lines),
+               "Open the experiment in AI Governance > LLM Evaluations and review the failing prompts. Fix the model, "
+               "its system prompt or its guardrails (or stop using it), then run the evaluation again: the finding "
+               "closes when the next evaluation of the model passes.")
+    row["fields"]["plugin_family"] = "LLM Evaluations"
+    return [row]
+
+
 def identity_row(asset_id: int, asset_label: str, key: str, name: str, directory: str, org_wide: bool) -> Dict[str, Any]:
     """The finding for a rejected AI app that people were granted in an identity directory, filed on the
     directory connector's asset. Its own definition, so it never shares a vuln_id with a host finding."""
@@ -217,6 +249,7 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
         rows = (finding_rows(host.id, host_label, it, label) if label else []) + sdk_finding_rows(host.id, host_label, it)
         if "cloud" in (it.get("sources") or {}):
             rows += cloud_finding_rows(host.id, host_label, it)
+        rows += eval_finding_rows(host.id, host_label, it)
         if rows:
             by_target.setdefault(tracked.get(it["key"]) or host.id, []).extend(rows)
     written = 0

@@ -31,10 +31,13 @@ MAX_ITEMS = 200                  # per host
 MAX_USERS = 50                   # user names kept per item
 MISSES_TO_DROP = 3               # full collections in a row a source may miss an item before it stops counting
 _MAX_LISTEN, _MAX_MODELS, _MAX_MCP, _MAX_GPU = 32, 100, 50, 8
-FACTOR_WEIGHTS = {"exposure": 25, "approval": 20, "mcp_capability": 15, "model_source": 10, "secrets_exposure": 15,
-                  "assessment": 15}  # sums to 100; equal to risk_posture CATALOG["ai"]
+FACTOR_WEIGHTS = {"exposure": 23, "approval": 18, "mcp_capability": 13, "model_source": 9, "secrets_exposure": 13,
+                  "assessment": 14, "evaluation": 10}  # sums to 100; equal to risk_posture CATALOG["ai"]
 # The CISO-approved AI criticality assessment's band (criticality.py) -> the item's "assessment" factor
 ASSESSMENT_SCORE = {"mission_critical": 1.0, "high": 0.75, "moderate": 0.5, "low": 0.25}
+# The latest LLM evaluation of each model on the item (ai_evaluations): a failed gate on bias / toxicity is high
+EVALUATION_SCORE = {"high": 1.0, "medium": 0.6}
+MAX_EVALUATIONS = 50   # models per item
 APPROVAL_SCORE = {"approved": 0.0, "approved_with_conditions": 0.3, "unreviewed": 0.6, "rejected": 1.0}
 # Local runtimes that serve their API with no authentication by default: exposed = anyone can use / pull / delete.
 _NO_AUTH = {"ollama", "lmstudio", "localai", "llama-cpp", "vllm", "text-generation-webui", "comfyui", "gpt4all", "jan"}
@@ -491,6 +494,9 @@ def factor_scores(item: Dict[str, Any]) -> Dict[str, float]:
     from .findings import TOOL_CATEGORIES, approval_status
     e = entry(item["key"]) or {}
     out: Dict[str, float] = {}
+    evals = [r for r in (item.get("evaluations") or {}).values() if isinstance(r, dict) and r.get("gate") in ("pass", "fail")]
+    if evals:
+        out["evaluation"] = max(EVALUATION_SCORE.get(r.get("severity"), 0.6) if r["gate"] == "fail" else 0.0 for r in evals)
     if "resources" in item:     # cloud resources: the same booleans the cloud findings use
         for factor, field in (("exposure", "public_network_access"), ("secrets_exposure", "key_auth_enabled")):
             seen = [r[field] for r in item["resources"] if isinstance(r.get(field), bool)]
@@ -728,6 +734,20 @@ def set_assessment(db: Session, host, key: str, assessment: Optional[Dict[str, A
             it.pop("assessment", None)
         else:
             it["assessment"] = dict(assessment)
+    if not _change_item(host, key, change):
+        return False
+    rescore(db, host)
+    return True
+
+
+def set_evaluation(db: Session, host, key: str, model: str, record: Dict[str, Any]) -> bool:
+    """Store the latest LLM evaluation gate of `model` on the host's AI item `key` (ai_evaluations) and rescore
+    the host (the "evaluation" factor; sync_ai_findings then raises or closes the gate finding). Never commits.
+    False when the item is gone."""
+    def change(it):
+        evals = {k: v for k, v in (it.get("evaluations") or {}).items() if k != model}
+        keep = sorted(evals.items(), key=lambda kv: kv[1].get("evaluated_at") or "")[-(MAX_EVALUATIONS - 1):]
+        it["evaluations"] = {**dict(keep), model: dict(record)}
     if not _change_item(host, key, change):
         return False
     rescore(db, host)

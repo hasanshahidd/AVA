@@ -98,6 +98,7 @@ FEATURES: List[Tuple[str, str, Tuple[str, ...]]] = [
       "routers/ai_risk_assessment_router.py", "services/agenda_parser.py")),
     ("helpdesk", "Help Desk assistant", ("modules/helpdesk_native/",)),
     ("network_assistant", "Network assistant (Ask about your network)", ("modules/netsvc/",)),
+    ("llm_evaluations", "LLM evaluations (observed, not enforced)", ("modules/ai_evaluations/",)),
     ("guardrail_test", "Guardrail test (Administration)", ()),
     ("guardrail_self_check", "Guardrail self-check (optional)", ()),
     ("other", "Other AI use", ()),
