@@ -211,6 +211,13 @@ PERMISSION_MATRIX = [
                 "name": "criticality_assessments",
                 "display_name": "Criticality Assessments",
                 "actions": ["view", "create", "edit", "delete", "approve_ciso"]
+            },
+            {
+                # AI governance (AI Discovery, plan §8.12). `view_users` is separate from `view`: the per-user
+                # cloud-AI usage list is personal data, so seeing the service list never implies seeing people.
+                "name": "ai_governance",
+                "display_name": "AI Governance",
+                "actions": ["view", "view_users", "approve"]
             }
         ]
     },

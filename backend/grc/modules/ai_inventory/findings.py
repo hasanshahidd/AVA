@@ -48,14 +48,16 @@ def approval_status(item: Dict[str, Any]) -> str:
 
 def finding_label(item: Dict[str, Any], host_pp: Dict[str, Any]) -> Optional[str]:
     """The source a finding is filed under: the strongest collector that saw the item. Derived-only items
-    take the host's collector (agent when it reports, else agentless). None = no findings from here."""
+    take the host's collector (agent when it reports, else agentless). Network / identity sightings label an
+    item only when no host collector saw it, so traffic to a tool that is also installed never turns its
+    host finding into a SaaS-only one. None = no findings from here."""
     srcs = set((item.get("sources") or {}).keys())
-    for s in _LABEL_ORDER:
+    for s in ("agent", "agentless", "probe"):
         if s in srcs:
             return s
     if "inventory" in srcs:
         return "agent" if isinstance(host_pp.get("agent"), dict) else "agentless"
-    return None
+    return next((s for s in _LABEL_ORDER if s in _SAAS_ONLY and s in srcs), None)
 
 
 def _row(host_id: int, host_label: str, item: Dict[str, Any], label: str, definition: str, severity: str,
@@ -80,7 +82,7 @@ def finding_rows(host_id: int, host_label: str, item: Dict[str, Any], label: str
     users = item.get("users") or []
     who = f" (users: {', '.join(users[:5])}{' and more' if len(users) > 5 else ''})" if users else ""
     rows: List[Dict[str, Any]] = []
-    saas_only = not (set((item.get("sources") or {}).keys()) - _SAAS_ONLY - {"inventory"}) and label in _SAAS_ONLY
+    saas_only = label in _SAAS_ONLY   # finding_label picks netflow / identity only when no host collector saw it
     if item.get("exposed") and not saas_only:
         open_ = exposed_listens(item["key"], item.get("listen"))
         port = open_[0]["port"] if open_ else None

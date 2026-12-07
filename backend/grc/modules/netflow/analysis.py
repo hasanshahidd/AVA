@@ -199,7 +199,12 @@ def status(db: Session, tids: List[int]) -> Dict[str, Any]:
     exp_names = {r["id"]: r["name"] for r in names.values()}
     exporters = (db.query(B.exporter_asset_id, B.exporter_ip, func.max(B.ts)).filter(
         B.tenant_id.in_(tids), B.ts >= datetime.utcnow() - timedelta(days=1)).group_by(B.exporter_asset_id, B.exporter_ip).all())
+    cfg = settings(db, tids[0])
+    from grc.models import ITAsset
+    proxies = dict(db.query(ITAsset.id, ITAsset.name).filter(ITAsset.tenant_id == tids[0],
+                                                             ITAsset.id.in_(cfg.get("proxy_sources") or [-1])).all())
     return {"last_bucket": last.isoformat() + "Z" if last else None,
             "exporters": [{"asset_id": a, "name": exp_names.get(a) or ip, "ip": ip, "last": t.isoformat() + "Z"} for a, ip, t in exporters],
-            "retention_days": int(settings(db, tids[0]).get("flow_retention_days") or 7),
+            "retention_days": int(cfg.get("flow_retention_days") or 7),
+            "proxy_sources": [{"asset_id": i, "name": proxies.get(i)} for i in cfg.get("proxy_sources") or [] if i in proxies],
             "ports": {"netflow": 2055, "sflow": 6343}}

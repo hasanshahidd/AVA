@@ -187,3 +187,25 @@ def repo_webhook_setup(asset_id: int, db: Session = Depends(get_db), user: GRCUs
         db.rollback()
         raise HTTPException(400, str(e))
 
+
+# ─── cloud AI use by people (plan §8.12) ─────────────────────────────────────
+# Own router: these sit behind AI governance permissions, not asset inventory. The service list needs
+# assets:ai_governance:view; the per-user list is personal data and needs :view_users.
+saas_router = APIRouter(prefix="/ai-inventory", tags=["AI Inventory"])
+
+
+@saas_router.get("/saas", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view"))])
+def saas_services(days: int = Query(30, ge=1, le=30), db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Cloud AI services people use (identity-provider grants, proxy logs): one row per service. Groups smaller
+    than the minimum show no user count or volume."""
+    from .saas_usage import MIN_GROUP, RETENTION_DAYS, tenant_list
+    return {"rows": tenant_list(db, _tenant(db, user), days), "min_group": MIN_GROUP, "retention_days": RETENTION_DAYS}
+
+
+@saas_router.get("/saas/users", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view_users"))])
+def saas_users(key: Optional[str] = Query(None, max_length=64), days: int = Query(30, ge=1, le=30),
+               db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Per user and service. Users are pseudonyms unless the tenant opted in to names."""
+    from .saas_usage import user_list
+    return {"rows": user_list(db, _tenant(db, user), key, days)}
+
