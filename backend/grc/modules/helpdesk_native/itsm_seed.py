@@ -1386,6 +1386,12 @@ def seed_itsm(db: Session, tid: int) -> dict:
     slas_created = _ensure_slas(db, tid, pri_ids)
     depts = _ensure_departments(db, tid)
     catalog = _ensure_service_catalog(db, tid)   # grc_hd_service_category + grc_hd_request_item
+    try:  # AI Discovery: "Request an AI tool" item + its write-back workflow + saved report; optional module
+        from grc.modules.ai_inventory.seed import seed_ai_request
+        seed_ai_request(db, tid)
+    except Exception:  # the catalogue above is already committed, so only the AI seed is undone
+        db.rollback()
+        logger.warning("AI tool request seed failed for tenant %s", tid, exc_info=True)
     governance_created = ensure_governance_baseline(db, tid)  # change types / risk / incident / feedback
     templates_created = seed_request_templates(db, tid)
     backfill = backfill_process(db, tid)

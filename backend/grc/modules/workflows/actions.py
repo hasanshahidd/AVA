@@ -504,32 +504,69 @@ AI_APPROVAL_STATUSES = ["approved", "approved_with_conditions", "rejected", "unr
 
 
 @action("ai_inventory.set_status", label="Set AI tool approval", module="AI Inventory",
-        description="Approve, approve with conditions, reject or reset an AI tool (by its catalogue key) on every "
-                    "host. Audit-logged; every matching item is re-scored.",
-        params=[P("catalogue_key", "AI tool (catalogue key, e.g. ollama)", required=True),
+        description="Approve, approve with conditions, reject or reset an AI tool on every host. Name the tool by its "
+                    "catalogue key, or give a 'Request an AI tool' ticket and the tool is read from its answer "
+                    "(an unmatched answer changes nothing and leaves an internal note). Audit-logged.",
+        params=[P("catalogue_key", "AI tool (catalogue key, e.g. ollama)"),
+                P("ticket_id", "Or: 'Request an AI tool' ticket ID", "number"),
                 P("status", "Decision", "select", True, options=AI_APPROVAL_STATUSES, default="approved"),
                 P("conditions", "Conditions (for 'approved with conditions')", "text")],
-        outputs=["ok", "catalogue_key", "status"])
+        outputs=["ok", "catalogue_key", "status", "matched"])
 def ai_inventory_set_status(ctx: ActionContext, p: dict) -> dict:
-    _require(p, "catalogue_key", "status")
+    _require(p, "status")
     status = str(p["status"]).strip().lower()
     if status not in AI_APPROVAL_STATUSES:
         raise ActionError(f"Unknown AI approval status '{p['status']}' (use one of: {', '.join(AI_APPROVAL_STATUSES)})")
     conditions = str(p.get("conditions") or "").strip() or None
     if status == "approved_with_conditions" and not conditions:
         raise ActionError("Give the conditions for 'approved with conditions'")
-    key = str(p["catalogue_key"]).strip().lower()
+    key = str(p.get("catalogue_key") or "").strip().lower()
+    if not key and p.get("ticket_id") in (None, ""):
+        raise ActionError("Give the AI tool's catalogue key or the request ticket")
+    if not key:
+        tid = _int(p["ticket_id"], "ticket_id")
+        is_request, answer, key = _ai_request_tool(ctx, tid)
+        if not is_request:
+            return {"ok": True, "catalogue_key": None, "status": status, "matched": False}
+        if not key:  # never guess: record why nothing changed, for the agent on the ticket
+            res = _hd().reply(ctx.db, ctx.tenant_id, str(tid), {"internal": True, "content": (
+                f"AI Inventory: the requested tool “{answer or '(no answer)'}” could not be matched to a known AI "
+                f"tool, so its approval ({status}) was not recorded. Set it in Inventory > AI.")},
+                sender=WORKFLOW_ACTOR)
+            if not res.get("ok", True):
+                raise ActionError(res.get("error") or "Could not add the note")
+            return {"ok": True, "catalogue_key": None, "status": status, "matched": False}
     from grc.modules.ai_inventory.approval import set_approval  # lazy: the AI module is optional at import time
     try:
         # a workflow decided this, not a CAIVA user: user_id None
         set_approval(ctx.db, ctx.tenant_id, None, key, status, conditions=conditions)
-    except (ValueError, LookupError) as e:
+    except ValueError as e:
         raise _http(e)
-    except Exception as e:  # noqa: BLE001 — HTTPException from the service's own validation
-        if getattr(e, "detail", None) is None:
-            raise
-        raise _http(e)
-    return {"ok": True, "catalogue_key": key, "status": status}
+    return {"ok": True, "catalogue_key": key, "status": status, "matched": True}
+
+
+def _ai_request_tool(ctx: ActionContext, ticket_id: int) -> tuple:
+    """(is a 'Request an AI tool' ticket, its tool answer, catalogue key or None). The answer is a catalogue key
+    (an 'aitool' question) or free text matched by the catalogue; no single match -> None."""
+    from grc.models import HDCustomField, HDRequestItem, HDTicket
+    from grc.modules.ai_inventory import catalogue
+    from grc.modules.ai_inventory.seed import ITEM_CODE, TOOL_QUESTION
+    from grc.modules.helpdesk_native.custom_fields import loads
+    t = ctx.db.query(HDTicket).filter(HDTicket.id == ticket_id, HDTicket.tenant_id == ctx.tenant_id).first()
+    if not t:
+        raise ActionError(f"Ticket {ticket_id} not found")
+    item = (ctx.db.query(HDRequestItem).filter(HDRequestItem.id == t.request_item_id,
+                                               HDRequestItem.tenant_id == ctx.tenant_id).first()
+            if t.request_item_id else None)
+    if item is None or item.code != ITEM_CODE:
+        return False, None, None
+    defs = ctx.db.query(HDCustomField).filter(HDCustomField.tenant_id == ctx.tenant_id,
+                                              HDCustomField.request_item_id == item.id).all()
+    q = next((d for d in defs if d.field_type == "aitool"), None) or next((d for d in defs if d.label == TOOL_QUESTION), None)
+    answer = str(loads(t.custom_fields).get(str(q.id)) or "").strip() if q else ""
+    if not answer:
+        return True, answer, None
+    return True, answer, (answer.lower() if catalogue.entry(answer) else catalogue.match_software(answer))
 
 
 # ── CTEM (built-in workflow only) ──────────────────────────────────────────
