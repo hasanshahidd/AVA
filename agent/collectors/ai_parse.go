@@ -523,7 +523,9 @@ func RootLabel(root, home string) string {
 var pipSep = regexp.MustCompile(`[-_.]+`)
 
 // PipName normalises a distribution name (PEP 503): lower case, runs of -_. become "-".
-func PipName(s string) string { return pipSep.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "-") }
+func PipName(s string) string {
+	return pipSep.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "-")
+}
 
 // ParseDistInfo reads "llama_cpp_python-0.2.20.dist-info" / "foo-1.0-py3.8.egg-info" -> (name, version).
 func ParseDistInfo(dir string) (string, string, bool) {
