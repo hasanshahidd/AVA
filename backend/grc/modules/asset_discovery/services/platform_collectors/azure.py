@@ -465,4 +465,9 @@ def collect_azure(creds: Dict[str, Any]) -> Dict[str, Any]:
         return {"count": len(items), "items": items}
     props["container_instances"] = _wrap_extra(_container_instances)
 
+    # ── AI services (Azure OpenAI / Foundry): F14; skipped when the tenant switched AI discovery off ──
+    if creds.get("ai_discovery_enabled", True) is not False:
+        from ..cloud_ai import collect_azure_ai
+        props["ai_services"] = collect_azure_ai(cred, sub)
+
     return props

@@ -40,6 +40,7 @@ PLATFORM_KINDS: Dict[str, str] = {
     "netdev_ssh": "network",
     "aws_readonly": "cloud",
     "azure_readonly": "cloud",
+    "gcp_readonly": "cloud",        # project-level (service-account key): identity + AI only
     "digitalocean_api": "cloud",   # account-level (API token) — droplet SSH stays "server"
     "k8s_api": "cluster",
     "ldap_query": "identity",
@@ -94,7 +95,7 @@ def safe_cursor(cur, conn):
 # Defensive: a single module that fails to import (e.g. a syntax error mid-edit)
 # must not take down the whole registry — log it and keep the rest working.
 _MODULES = ("postgres", "mysql", "mssql", "oracle", "cisco", "aws", "azure",
-            "digitalocean", "k8s", "ad", "snmp")
+            "digitalocean", "k8s", "ad", "snmp", "gcp")
 for _m in _MODULES:
     try:
         importlib.import_module(f"{__name__}.{_m}")

@@ -18,7 +18,7 @@ import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
-CATALOGUE_VERSION = "2026.12.1"
+CATALOGUE_VERSION = "2026.12.2"
 
 CATEGORIES: Dict[str, str] = {
     "local_model_server": "Local model server",
@@ -32,6 +32,7 @@ CATEGORIES: Dict[str, str] = {
     "mcp_config": "MCP agent tools",
     "gpu": "GPU",
     "cloud_ai_service": "Cloud AI service",
+    "cloud_ai_platform": "Cloud AI platform",
 }
 
 # Ports where an LLM / AI API listens by default. A non-loopback bind on one of these = exposed.
@@ -66,6 +67,7 @@ def _e(key: str, name: str, category: str, provider: str, deployment: str, data_
 
 _LOCAL = "Prompts and models stay on the host unless the API is exposed."
 _CLOUD = "Prompts and pasted data are sent to the vendor's cloud."
+_TENANT = "Prompts and data are processed in the organisation's own cloud account, in the resource's region."
 
 
 def _fp(port: int, *paths: str) -> List[Dict[str, Any]]:
@@ -195,6 +197,16 @@ ENTRIES: List[Dict[str, Any]] = [
        "MCP servers give an AI client tools (files, shell, network) on this host.", mcp_paths=_HOME_MCP["vscode"]),
     # ── GPU ──
     _e("gpu", "GPU for AI", "gpu", "various", "local", "Hardware that runs local models.", procs=["nvidia-smi"]),
+    # ── Cloud AI platforms in the organisation's own accounts (F14: read by the cloud collectors) ──
+    _e("azure_openai.deployment", "Azure OpenAI / Foundry model deployments", "cloud_ai_platform", "Microsoft",
+       "cloud", _TENANT),
+    _e("azure_openai.assistant", "Azure OpenAI / Foundry assistants and agents", "cloud_ai_platform", "Microsoft",
+       "cloud", _TENANT),
+    _e("aws.bedrock.model", "Amazon Bedrock foundation models", "cloud_ai_platform", "Amazon", "cloud", _TENANT),
+    _e("aws.bedrock.agent", "Amazon Bedrock agents", "cloud_ai_platform", "Amazon", "cloud", _TENANT),
+    _e("aws.sagemaker.endpoint", "Amazon SageMaker endpoints", "cloud_ai_platform", "Amazon", "cloud", _TENANT),
+    _e("gcp.vertex.endpoint", "Vertex AI endpoints", "cloud_ai_platform", "Google", "cloud", _TENANT),
+    _e("gcp.vertex.model", "Vertex AI models", "cloud_ai_platform", "Google", "cloud", _TENANT),
 ]
 
 # AI Python libraries: one entry each, recognised only from pip lists (never from installed-program names).
