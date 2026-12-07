@@ -917,6 +917,27 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
                 refresh_tracked_from_host(db, asset, "the credentialed scan")
         except Exception:  # noqa: BLE001 — app reads must never fail the collect
             logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
+    elif transport != "wmi":
+        try:
+            from grc.modules.compliance_plugins.runners.ssh_runner import _is_command_safe
+            from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client
+            from grc.services.agentless_apps import read_linux_apps
+            from grc.services.software_track import refresh_tracked_from_host
+            client = _ssh_client(creds, 30)   # one login for every product; full output (the check runner keeps 8 KB)
+
+            def _ssh(script: str) -> str:
+                safe, why = _is_command_safe(script)   # the same read-only gate every SSH check passes
+                if not safe:
+                    raise RuntimeError(why)
+                _in, out, _err = client.exec_command(script, timeout=120)
+                return out.read().decode("utf-8", errors="replace")
+            try:
+                if read_linux_apps(_ssh, asset):
+                    refresh_tracked_from_host(db, asset, "the credentialed scan")
+            finally:
+                client.close()
+        except Exception:  # noqa: BLE001 — app reads must never fail the collect
+            logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
     # After the deep merge: the posture reads THIS run's defender/security_products.
     apply_posture(asset)
     # platform_kind stays "server" for an agentless OS host (the UI routes the

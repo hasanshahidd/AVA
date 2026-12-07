@@ -28,6 +28,46 @@ def test_host_agent_reads_untracked_hourly_and_tracked_children():
     assert {r["software_key"] for r in host_agent_requests(agent, host, [chrome], later)} == {"chrome", "edge"}
 
 
+def test_an_agent_that_reads_itself_gets_only_just_tracked_software_on_the_poll():
+    now = datetime(2026, 12, 7, 12, 0)
+    agent = NS(id=62)
+    host = NS(platform_properties={}, detected_software_json=[
+        {"name": "Microsoft Edge", "version": "131"}, {"name": "PostgreSQL 16"}, {"name": "Google Chrome", "promoted_asset_id": 7}])
+    chrome = NS(id=7, name="Google Chrome @ PC", platform_properties={"agent_software_scan": {
+        "status": "waiting", "agent_id": 62, "software_key": "chrome", "name": "Google Chrome"}})
+    assert [r["asset_id"] for r in host_agent_requests(agent, host, [chrome], now, mode="waiting")] == [7]  # no Edge: it self-reads that
+    # the hourly self-read: everything readable, never throttled by the poll's stamps, still no database
+    for _ in range(2):
+        reqs = host_agent_requests(agent, host, [chrome], now + timedelta(minutes=1), mode="self")
+        assert [(r["asset_id"], r["software_key"]) for r in reqs] == [(7, "chrome"), (0, "edge")]
+    chrome.platform_properties["agent_software_scan"]["status"] = "landed"
+    assert host_agent_requests(agent, host, [chrome], now + timedelta(hours=3), mode="waiting") == []
+
+
+def test_app_specs_endpoint_sends_recipes_and_names_what_needs_a_login(monkeypatch):
+    from grc.routers import agents_router as ar
+    agent = NS(id=62, asset_id=5, tenant_id=1, agent_version="1.3.5")
+    host = NS(id=5, tenant_id=1, platform_properties={}, detected_software_json=[
+        {"name": "Microsoft Edge", "version": "131"}, {"name": "PostgreSQL 16"}])
+
+    class Q:
+        def filter(self, *a): return self
+        def all(self): return []
+
+    class DB:
+        def get(self, _m, i): return host if i == 5 else None
+        def query(self, *_a): return Q()
+        def commit(self): pass
+
+    monkeypatch.setattr(ar, "_agent_by_api_token", lambda db, auth: agent)
+    out = ar.agent_app_specs("Bearer x", DB())
+    assert [(r["asset_id"], r["library_key"], r["level"]) for r in out["software"]] == [(0, "edge", "app")]
+    assert out["software"][0]["spec"]["win"]["display"]                    # the recipe the agent runs
+    assert out["needs_login"] == ["PostgreSQL 16"]
+    assert ar._software_requests(DB(), agent) == []                       # 1.3.5 polls carry only just-tracked software
+    assert len(ar._software_requests(DB(), NS(**{**vars(agent), "agent_version": "1.3.4"}))) == 0   # stamped by the self-read
+
+
 def test_untracked_read_is_kept_hidden_on_the_host():
     host = NS(platform_properties={"cpu": {}})
     store_host_facts(host, "edge", {"product": "Microsoft Edge", "version": "131", "properties": {"extensions": []}, "junk": 1})

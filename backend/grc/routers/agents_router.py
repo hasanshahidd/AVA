@@ -44,10 +44,13 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.3.2"
+AGENT_VERSION = "1.3.5"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
+# First agent that reads every no-login product on its host itself, right after each hourly inventory
+# (GET /agents/app-specs); the job poll then only carries software a user just tracked.
+SELF_READS = (1, 3, 5)
 
 
 def _version_tuple(v: Optional[str]) -> tuple:
@@ -1129,9 +1132,10 @@ def _finalize_unrunnable(db: Session, run, plugin, tenant_id: int) -> None:
                   plugin=plugin, tenant_id=tenant_id, user_id=None, triggered_by="agent")
 
 
-def _software_requests(db: Session, agent) -> list:
+def _software_requests(db: Session, agent, mode: Optional[str] = None) -> list:
     """What the host's agent reads this round (services/software_track.host_agent_requests): tracked software waiting
-    for it, tracked no-login software (hourly), and untracked no-login software into the host (asset_id 0)."""
+    for it, tracked no-login software (hourly), and untracked no-login software into the host (asset_id 0).
+    An agent >= 1.3.5 reads the hourly ones itself (/app-specs), so its job poll only carries just-tracked ones."""
     from grc.models import ITAsset
     from grc.routers.software_agents_router import host_agent_request
     from grc.services.software_track import host_agent_requests
@@ -1139,11 +1143,26 @@ def _software_requests(db: Session, agent) -> list:
     if host is None or host.tenant_id != agent.tenant_id:
         return []
     children = db.query(ITAsset).filter(ITAsset.tenant_id == agent.tenant_id, ITAsset.parent_asset_id == host.id).all()
-    reqs = host_agent_requests(agent, host, children)
+    mode = mode or ("waiting" if _version_tuple(agent.agent_version) >= SELF_READS else "poll")
+    reqs = host_agent_requests(agent, host, children, mode=mode)
     if reqs:
         db.commit()                     # the ask stamps: a read that never answers is not re-run every poll
     by_id = {a.id: a for a in children}
     return [{**r, **host_agent_request(by_id.get(r["asset_id"], host), r)} for r in reqs]
+
+
+@router.get("/app-specs")
+def agent_app_specs(authorization: Optional[str] = Header(default=None), db: Session = Depends(get_db)):
+    """The host agent's hourly self-read (agent >= 1.3.5): how to read every no-login product installed on its host
+    (library key + AppSpec recipe; asset_id of the tracked asset, or 0 = kept on the host until tracked), and the
+    installed products it must skip because they have their own login (databases)."""
+    from grc.models import ITAsset
+    from grc.services.software_track import untracked_software
+    agent = _agent_by_api_token(db, authorization)
+    software = _software_requests(db, agent, mode="self")
+    host = db.get(ITAsset, agent.asset_id) if agent.asset_id else None
+    needs_login = sorted({r["name"] for r in untracked_software(host) if r["needs_login"]}) if host is not None else []
+    return {"software": software, "needs_login": needs_login}
 
 
 class SoftwareResultIn(BaseModel):

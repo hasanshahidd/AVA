@@ -316,12 +316,16 @@ def _due(stamp: Any, every: timedelta, now: datetime) -> bool:
         return True
 
 
-def host_agent_requests(agent, host, children, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+def host_agent_requests(agent, host, children, now: Optional[datetime] = None, mode: str = "poll") -> List[Dict[str, Any]]:
     """The software the host's agent reads this round: tracked software waiting for it (retried every 10 min until
     it answers), tracked no-login software (re-read hourly), and installed no-login software nobody tracked yet
     (read hourly into the host, asset_id 0). Every ask is stamped, so a read that never answers is not re-run on
-    each 15 s poll. Mutates the stamps on the assets; the caller commits."""
+    each 15 s poll. Mutates the stamps on the assets; the caller commits.
+    mode "poll": the 15 s job poll of an agent < 1.3.5, everything on the throttle above.
+    mode "waiting": the job poll of an agent >= 1.3.5, only software just tracked and waiting for it (it reads the
+    rest itself after each hourly inventory). mode "self": that hourly self-read, everything, no throttle."""
     now = now or datetime.utcnow()
+    force = mode == "self"
     entries = [e for e in (host.detected_software_json or []) if isinstance(e, dict)]
     by_child = {e.get("promoted_asset_id"): e for e in entries if e.get("promoted_asset_id")}
     out: List[Dict[str, Any]] = []
@@ -334,10 +338,10 @@ def host_agent_requests(agent, host, children, now: Optional[datetime] = None) -
         if key:
             tracked.add(key)
         if req and req.get("status") == "waiting" and req.get("agent_id") == agent.id:
-            due = _due(pp.get(ISSUED), WAITING_RETRY, now)
-        elif key:
-            due = (_due((pp.get("software_agent") or {}).get("reported_at"), HOST_READ_EVERY, now)
-                   and _due(pp.get(ISSUED), HOST_READ_EVERY, now))
+            due = force or _due(pp.get(ISSUED), WAITING_RETRY, now)
+        elif key and mode != "waiting":
+            due = force or (_due((pp.get("software_agent") or {}).get("reported_at"), HOST_READ_EVERY, now)
+                    and _due(pp.get(ISSUED), HOST_READ_EVERY, now))
             if due and not (req and req.get("agent_id") == agent.id):
                 # tracked without the host's agent (or by a retired software agent): the host's agent takes it over
                 req = {"status": "waiting", "requested_at": now.isoformat(), "agent_id": agent.id,
@@ -351,12 +355,14 @@ def host_agent_requests(agent, host, children, now: Optional[datetime] = None) -
         a.platform_properties = pp
         out.append({"asset_id": a.id, "software_key": req.get("software_key"), "name": req.get("name"),
                     "version": req.get("version")})
+    if mode == "waiting":
+        return out
     hp = dict(host.platform_properties) if isinstance(host.platform_properties, dict) else {}
     issued = dict(hp.get(ISSUED) or {}) if isinstance(hp.get(ISSUED), dict) else {}
     asked = False
     for e in entries:
         key = None if e.get("promoted_asset_id") else host_reads(e.get("name"), e.get("software_key"))
-        if not key or key in tracked or not _due(issued.get(key), HOST_READ_EVERY, now):
+        if not key or key in tracked or not (force or _due(issued.get(key), HOST_READ_EVERY, now)):
             continue
         tracked.add(key)                   # one read per product, however many rows name it
         issued[key] = now.isoformat()
