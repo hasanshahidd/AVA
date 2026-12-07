@@ -1,5 +1,5 @@
 from ._13_governance_document_management_enhanced import *  # noqa: F401,F403
-from sqlalchemy.orm import validates as _validates
+from sqlalchemy.orm import deferred as _deferred, validates as _validates
 
 def _strip_nul(v):
     """Scan banners can carry NUL bytes (0x00). Postgres rejects \\u0000 when a JSON value is read
@@ -151,6 +151,8 @@ class ITAsset(Base):
     # parent_asset_id links a promoted application asset back to the host that
     # detected it.
     detected_software_json = Column(JSON, default=list, nullable=True)
+    # {program name (lower): in-depth read} from the host agent (>= 1.3.6) or credentialed scan; not in list responses
+    software_details_json = _deferred(Column(JSON, nullable=True))   # large (agent/details/*): loaded only when read
     asset_role = Column(String(50), nullable=True)     # 'host' | 'application' | None
     parent_asset_id = Column(Integer, ForeignKey("grc_it_assets.id"), nullable=True, index=True)
     # Software-specific properties for an application asset, e.g. for

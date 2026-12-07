@@ -394,7 +394,14 @@ def _needs_login(name: Optional[str], key: Optional[str]) -> bool:
     return bool(software_kind(name, key)["needs_login"])
 
 
-def untracked_software(host) -> List[Dict[str, Any]]:
+def _rich(host, name: str, key: Optional[str]) -> Dict[str, Any]:
+    """What a register row adds from the host's in-depth read: the kind, a summary and the program's own icon."""
+    from grc.services.software_details import details_for, icon_src, summary
+    d = details_for(host, name)
+    return {"kind_label": software_kind(name, key)["label"], "detail": summary(d), "icon": icon_src(d)}
+
+
+def untracked_software(host, rich: bool = True) -> List[Dict[str, Any]]:
     """Every software on this host that is not an asset yet, shown under the host in the register at once (owner
     2026-12-07), with what the host's agent read for it when it has: no-login products the agent read first, then
     databases (they need a login), then the rest of the installed list. Never counted in the inventory, dashboards or
@@ -420,7 +427,8 @@ def untracked_software(host) -> List[Dict[str, Any]]:
                     "install_path": ((f or {}).get("config_paths") or [None])[0] or e.get("install_location"),
                     "read_at": (f or {}).get("read_at"), "read_version": (f or {}).get("version"),
                     "needs_login": _needs_login(name, e.get("software_key")),
-                    "read_by": (f.get("via") or "host_agent") if f else None, "properties": props})
+                    "read_by": (f.get("via") or "host_agent") if f else None, "properties": props,
+                    **(_rich(host, name, e.get("software_key")) if rich else {})})
     return sorted(out, key=lambda r: (r["read_by"] is None, not r["needs_login"], r["name"].lower()))
 
 

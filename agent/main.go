@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.3.5"
+const agentVersion = "1.3.6"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -620,6 +620,7 @@ func report(apiToken string) error {
 		return fmt.Errorf("report failed (%d): %s", code, string(rb))
 	}
 	appsRun(apiToken) // then read every no-login product on the list just sent
+	detailsRun(apiToken) // and every program in depth (at most every 6 hours)
 	return nil
 }
 

@@ -16,6 +16,7 @@
  * rows in the DOM; a list that needs server-side search across pages should get the kit's SmartSearch instead.
  */
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check, Globe, LayoutGrid, Loader2, Search, X } from 'lucide-react';
@@ -43,7 +44,7 @@ const link = 'inline-flex max-w-full cursor-pointer items-center gap-1 border-0 
 const count = 'shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]';
 const countBtn = `${count} cursor-pointer rounded border-0 bg-transparent px-0.5 py-0 underline-offset-2 hover:text-[#005B96] hover:underline outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]`;
 
-type Dom = { kit: boolean; foreign: HTMLInputElement | null; rows: number };
+type Dom = { kit: boolean; foreign: HTMLInputElement | null; rows: number; slot: HTMLElement | null };
 /** What the rendered page already has: a kit search bar, a plain search box of its own, a list of rows. */
 function look(main: Element, level: Level): Dom {
   // a full bar has its own count / filters; a bare box merely labelled as a list (data-list around an input) is adopted,
@@ -52,7 +53,8 @@ function look(main: Element, level: Level): Dom {
   const kit = Array.from(main.querySelectorAll(KIT_BAR)).some((e) => !e.closest(SELF) && visible(e) && full(e));
   const foreign = Array.from(main.querySelectorAll<HTMLInputElement>('input[type="search"],input[placeholder*="earch" i]'))
     .find((e) => { const bar = e.closest(KIT_BAR); return !e.closest(SELF) && !(bar && full(bar)) && !e.closest('[role="dialog"],td,th') && visible(e); }) ?? null;
-  return { kit, foreign, rows: listRows(main, level.rows).length };
+  // a page may offer a spot in its own header row for the bar (data-level-slot)
+  return { kit, foreign, rows: listRows(main, level.rows).length, slot: main.querySelector<HTMLElement>('[data-level-slot]') };
 }
 /** The rows of the page's list: the level's selector, or the body rows of the largest table on screen. */
 function listRows(main: Element, sel?: string): HTMLElement[] {
@@ -86,7 +88,7 @@ function Host({ children }: { children: ReactNode }) {
     let t = 0;
     const run = () => {
       const d = look(main, level);
-      setDom((cur) => (cur && cur.kit === d.kit && cur.foreign === d.foreign && cur.rows === d.rows ? cur : d));
+      setDom((cur) => (cur && cur.kit === d.kit && cur.foreign === d.foreign && cur.rows === d.rows && cur.slot === d.slot ? cur : d));
       setTick((n) => n + 1);
     };
     const later = () => { window.clearTimeout(t); t = window.setTimeout(run, 300); };
@@ -102,14 +104,16 @@ function Host({ children }: { children: ReactNode }) {
   const base = found && level?.base ? level.base(found.m) : '';
   // a page whose cards cannot apply the applied search says so on every tile (a pf page marks its own tiles)
   const unfiltered = !!mode && !!level && !level.pf && !!new URLSearchParams(key).get('ls.a');
+  const slot = dom?.slot?.isConnected ? dom.slot : null;
+  const bar = mode && level ? (
+        <div data-level-search={level.id} data-level-mode={mode} data-level-module={level.module} data-level-sub={level.sub} role="search" aria-label={`Search ${level.scope}`} className={`relative z-[30] shrink-0 ${slot ? 'min-w-0 flex-1' : 'mb-2'}`}>
+          {mode === 'records' && facetBar(level) ? <PageSmartBar key={level.id} level={level} /> : mode === 'records' ? <RecordsBar key={level.id} level={level} base={base} /> : <RowsBar key={`${level.id}|${mode}`} level={level} foreign={mode === 'adopt' ? dom!.foreign : null} tick={tick} />}
+        </div>
+  ) : null;
   return (
     <div ref={wrap} className={mode ? 'flex h-full min-h-0 flex-col' : 'contents'}>
       <style>{`[${HIDE}]{display:none !important}::highlight(${HL}){background:#FDE68A;color:inherit}[data-ls-unfiltered] [data-tile]{position:relative}[data-ls-unfiltered] [data-tile]::after{content:'not filtered by search';position:absolute;top:6px;right:50%;transform:translateX(50%);z-index:3;padding:0 8px;border:1px dashed #CBD5E1;border-radius:999px;background:#fff;font-size:10.5px;font-weight:500;line-height:18px;color:#64748B;pointer-events:none;white-space:nowrap}`}</style>
-      {mode && level && (
-        <div data-level-search={level.id} data-level-mode={mode} data-level-module={level.module} data-level-sub={level.sub} role="search" aria-label={`Search ${level.scope}`} className="relative z-[30] mb-2 shrink-0">
-          {mode === 'records' && facetBar(level) ? <PageSmartBar key={level.id} level={level} /> : mode === 'records' ? <RecordsBar key={level.id} level={level} base={base} /> : <RowsBar key={`${level.id}|${mode}`} level={level} foreign={mode === 'adopt' ? dom!.foreign : null} tick={tick} />}
-        </div>
-      )}
+      {bar && (slot ? createPortal(bar, slot) : bar)}
       <div className={mode ? 'min-h-0 flex-1' : 'contents'} data-ls-unfiltered={unfiltered || undefined}>{children}</div>
     </div>
   );
@@ -200,10 +204,10 @@ function PageSmartBar({ level }: { level: Level }) {
   return (
     <div ref={box} className="flex min-w-0 flex-col gap-1.5">
       <SmartSearch entity={e as EntityKey} value={s} onChange={setS} chips={false} placeholder={`Search ${level.scope}…`} className="min-w-0">
-        <button type="button" className={countBtn} aria-live="polite" data-level-count={n.data ?? ''} data-level-total={all.data ?? ''} data-level-drill="drawer" data-level-page={e}
+        {!level.noCount && <button type="button" className={countBtn} aria-live="polite" data-level-count={n.data ?? ''} data-level-total={all.data ?? ''} data-level-drill="drawer" data-level-page={e}
           onClick={() => drill.open({ entity: e, filters: f })} title={`Open the ${(n.data ?? 0).toLocaleString()} ${nounOf(e)} the cards count`}>
           {n.data != null ? <><b className="font-semibold text-[#0F172A]">{n.data.toLocaleString()}</b>{page.active && all.data != null ? ` of ${all.data.toLocaleString()}` : ''}</> : '…'} {nounOf(e)}
-        </button>
+        </button>}
       </SmartSearch>
       {level.chips && <PageChips entity={e as EntityKey} label="Every card filtered by" />}
     </div>
@@ -345,7 +349,7 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
           {text && <button type="button" aria-label="Clear search" onClick={() => (applied ? applyText('') : setText(''))} className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 cursor-pointer place-items-center rounded border-0 bg-transparent text-[#94A3B8] hover:text-[#0F172A]"><X size={13} /></button>}
         </label>
         {!level.textOnly && <FilterButton open={panel} n={pickCount(picks)} onClick={() => setPanel((o) => !o)} />}
-        {level.textOnly ? null : pfE ? (
+        {level.textOnly || level.noCount ? null : pfE ? (
           <button type="button" className={countBtn} aria-live="polite" data-level-count={pageN.data ?? ''} data-level-total={pageAll.data ?? ''} data-level-drill="drawer" data-level-page={pfE}
             onClick={() => drill.open({ entity: pfE, filters: pageF, title: `${nounOf(pfE)[0].toUpperCase()}${nounOf(pfE).slice(1)}${page.active ? ' under the page search and filters' : ''}` })}
             title={`Open the ${(pageN.data ?? 0).toLocaleString()} ${nounOf(pfE)} the cards count${page.active ? ', under the page search and filters' : ''}`}>
