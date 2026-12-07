@@ -70,6 +70,25 @@ export function CustomFieldsSection() {
   );
 }
 
+type IncidentCategory = { id: number; key: string; name: string; parent_id: number | null; enabled: boolean };
+
+/** F16: an incident category, by key, from Governance > Incident categories. A stored key that is no longer in the
+ *  list (retired or renamed) stays selectable so saving the field doesn't drop it. */
+function CategoryPicker({ value, onChange }: { value: string | null; onChange: (key: string | null) => void }) {
+  const { data, loading } = useHd<{ categories: IncidentCategory[] }>("/helpdesk/admin/governance/incident-categories");
+  const cats = data?.categories || [];
+  const byId = new Map(cats.map((c) => [c.id, c]));
+  const label = (c: IncidentCategory) => (c.parent_id && byId.get(c.parent_id) ? `${byId.get(c.parent_id)!.name} › ${c.name}` : c.name);
+  const shown = cats.filter((c) => c.enabled || c.key === value).sort((a, b) => label(a).localeCompare(label(b)));
+  return (
+    <Select value={value || ""} onChange={(e) => onChange(e.target.value || null)}>
+      <option value="">{loading ? "Loading categories…" : "Every incident"}</option>
+      {value && !shown.some((c) => c.key === value) && <option value={value}>{value}</option>}
+      {shown.map((c) => <option key={c.id} value={c.key}>{label(c)}{c.enabled ? "" : " (retired)"}</option>)}
+    </Select>
+  );
+}
+
 function FieldEditor({ def, onClose, onSaved }: { def: Def; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState<Def>(def);
   const [opts, setOpts] = useState((def.options || []).join("\n"));
@@ -109,8 +128,8 @@ function FieldEditor({ def, onClose, onSaved }: { def: Def; onClose: () => void;
           </Field>
         </div>
         {f.process === "incident" && (
-          <Field label="Incident category" hint="Optional. A category key, e.g. ai: the field then shows only for incidents in that category or one under it.">
-            <Input value={f.category_key || ""} maxLength={255} onChange={(e) => set({ category_key: e.target.value || null })} />
+          <Field label="Incident category" hint="Optional: the field then shows only for incidents in that category or one under it.">
+            <CategoryPicker value={f.category_key || null} onChange={(k) => set({ category_key: k })} />
           </Field>
         )}
         {f.field_type === "select" && (

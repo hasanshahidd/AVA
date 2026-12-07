@@ -31,8 +31,8 @@ MAX_ITEMS = 200                  # per host
 MAX_USERS = 50                   # user names kept per item
 MISSES_TO_DROP = 3               # full collections in a row a source may miss an item before it stops counting
 _MAX_LISTEN, _MAX_MODELS, _MAX_MCP, _MAX_GPU = 32, 100, 50, 8
-FACTOR_WEIGHTS = {"exposure": 30, "approval": 25, "mcp_capability": 15, "model_source": 15, "secrets_exposure": 15,
-                  "assessment": 15}
+FACTOR_WEIGHTS = {"exposure": 25, "approval": 20, "mcp_capability": 15, "model_source": 10, "secrets_exposure": 15,
+                  "assessment": 15}  # sums to 100; equal to risk_posture CATALOG["ai"]
 # The CISO-approved AI criticality assessment's band (criticality.py) -> the item's "assessment" factor
 ASSESSMENT_SCORE = {"mission_critical": 1.0, "high": 0.75, "moderate": 0.5, "low": 0.25}
 APPROVAL_SCORE = {"approved": 0.0, "approved_with_conditions": 0.3, "unreviewed": 0.6, "rejected": 1.0}

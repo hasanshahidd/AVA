@@ -97,12 +97,21 @@ def test_seed_upgrades_an_old_free_text_tool_question_once(db):
     assert not seed_ai_request(db, 1)["tool_question_upgraded"]
 
 
-def test_seed_reuses_an_imported_ai_category_without_adding_fields(db):
+def test_seed_reuses_an_imported_ai_category_and_scopes_the_fields_to_it(db):
     db.add(HDIncidentCategory(tenant_id=1, key="AI-IMPORT", name="ai", level="category", enabled=True))
     db.commit()
     assert not seed_ai_request(db, 1)["incident_tree_created"]
     assert db.query(HDIncidentCategory).filter_by(tenant_id=1, key="AI-IMPORT/data_leak").count() == 1
-    assert db.query(HDCustomField).filter_by(tenant_id=1, process="incident").count() == 0
+    inc = db.query(HDCustomField).filter_by(tenant_id=1, process="incident").all()
+    assert sorted(f.label for f in inc) == sorted(f[0] for f in INCIDENT_FIELDS)
+    assert {f.category_key for f in inc} == {"AI-IMPORT"}
+    inc[1].enabled = False                 # an admin's edit is kept; a missing field comes back
+    db.delete(inc[0])
+    db.commit()
+    for _ in range(2):
+        seed_ai_request(db, 1)
+        assert db.query(HDCustomField).filter_by(tenant_id=1, process="incident").count() == len(INCIDENT_FIELDS)
+    assert db.query(HDCustomField).filter_by(label=inc[1].label).one().enabled is False
 
 
 # ── aitool answers ────────────────────────────────────────────────────────

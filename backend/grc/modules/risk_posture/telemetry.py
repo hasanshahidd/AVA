@@ -62,13 +62,13 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     }},
     # AI Discovery (modules/ai_inventory): an AI child reads its own item, a host the riskiest of its items.
     "ai": {"label": "AI discovery", "weight": 20, "fresh_days": 7, "factors": {
-        "exposure":         {"label": "AI runtime exposed on the network", "weight": 30, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.exposure",
+        "exposure":         {"label": "AI runtime exposed on the network", "weight": 25, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.exposure",
                              "points": "non-loopback bind on an AI API port = full, loopback only = 0"},
-        "approval":         {"label": "AI tool not approved", "weight": 25, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.approval",
+        "approval":         {"label": "AI tool not approved", "weight": 20, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.approval",
                              "points": "rejected = full · unreviewed 60% · approved with conditions 30% · approved = 0"},
         "mcp_capability":   {"label": "AI agent tools (MCP) on the host", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.mcp_capability",
                              "points": "shell / file-system MCP server = full, other MCP servers = half"},
-        "model_source":     {"label": "Locally stored models of unvetted origin", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.model_source",
+        "model_source":     {"label": "Locally stored models of unvetted origin", "weight": 10, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.model_source",
                              "points": "community / hub model = full, other local models = half"},
         "secrets_exposure": {"label": "Data leaving through AI", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.secrets_exposure",
                              "points": "unauthenticated AI API on the network = full, cloud AI app = half"},

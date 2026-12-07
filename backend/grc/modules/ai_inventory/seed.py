@@ -169,8 +169,8 @@ def _tool_question_upgrade(db: Session, tid: int, rid: int) -> bool:
 
 
 def _incidents(db: Session, tid: int) -> bool:
-    """The AI incident category tree and, when the tree is created now, the AI incident fields scoped to it.
-    Upserts on key; a top-level "AI" category an import already made is reused. True when the tree was created."""
+    """The AI incident category tree and the AI incident fields scoped to it. Upserts on key; a top-level "AI"
+    category an import already made is reused (and gets the fields too). True when the tree was created."""
     from grc.models import HDIncidentCategory as C
     key, name = INCIDENT_ROOT
     root = (db.query(C).filter(C.tenant_id == tid, C.key == key).first()
@@ -185,8 +185,11 @@ def _incidents(db: Session, tid: int) -> bool:
         if not db.query(C.id).filter(C.tenant_id == tid, C.key == skey).first():
             db.add(C(tenant_id=tid, key=skey, name=label, level="subcategory", parent_id=root.id, sort_order=i,
                      enabled=True))
-    if created:
-        for i, (label, ftype, opts, help_text) in enumerate(INCIDENT_FIELDS):
+    # every AI category gets its fields, a reused one too; keyed by (category, label), so an admin's edits stay
+    have = {lbl for (lbl,) in db.query(HDCustomField.label).filter(
+        HDCustomField.tenant_id == tid, HDCustomField.request_item_id.is_(None), HDCustomField.category_key == root.key)}
+    for i, (label, ftype, opts, help_text) in enumerate(INCIDENT_FIELDS):
+        if label not in have:
             db.add(HDCustomField(tenant_id=tid, request_item_id=None, label=label, field_type=ftype, options=opts,
                                  required=False, process="incident", category_key=root.key, help_text=help_text,
                                  sort_order=100 + i, enabled=True))
