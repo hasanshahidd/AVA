@@ -7,7 +7,25 @@
 import apiClient, { assetsApi } from '@/lib/api';
 
 export type AiApprovalStatus = 'approved' | 'approved_with_conditions' | 'rejected' | 'unreviewed';
-export type AiSource = 'agent' | 'agentless' | 'probe';
+export type AiSource = 'agent' | 'agentless' | 'probe' | 'netflow' | 'identity' | 'repo' | 'cloud';
+export const SOURCE_LABEL: Record<AiSource, string> = {
+  agent: 'Agent', agentless: 'Agentless scan', probe: 'Network probe', netflow: 'Network traffic',
+  identity: 'Identity provider', repo: 'Code repository', cloud: 'Cloud account',
+};
+/** One cloud AI resource (§8.13). A null setting was not measured (no permission, or the API does not say). */
+export type AiCloudResource = {
+  provider?: string | null; region?: string | null; resource_id?: string | null; name?: string | null;
+  model?: string | null; model_version?: string | null; sku?: string | null; capacity?: number | null;
+  public_network_access?: boolean | null; private_endpoint?: boolean | null; guardrail_attached?: boolean | null;
+  key_auth_enabled?: boolean | null; logging_enabled?: boolean | null;
+  scope_id?: string | null; scope_name?: string | null; status?: string | null; access?: string | null;
+};
+/** One sub-section of a cloud account's AI read (platform_properties.ai_services.data.sections). */
+export type AiServiceSection = {
+  status: 'discovered' | 'permission_denied' | 'not_supported' | 'not_applicable' | 'unavailable' | 'error' | string;
+  count?: number; note?: string; truncated?: boolean;
+  failed?: { region?: string; account?: string; status: string; note?: string }[];
+};
 export type AiItem = {
   id: string; host_asset_id: number; host_name: string; tracked_asset_id: number | null;
   key: string; name: string; category: string; version: string | null; users: string[];
@@ -18,6 +36,8 @@ export type AiItem = {
   source_detail?: Partial<Record<AiSource, { first_seen?: string | null; last_seen?: string | null }>>;
   /** the host's detected-software row behind this item, when the API names it (else read from the host) */
   software_key?: string | null;
+  /** cloud items only: the account's resources of this kind */
+  resources?: AiCloudResource[];
   status: 'present' | 'removed'; first_seen: string | null; last_seen: string | null;
 };
 export type AiCounts = { total: number; hosts: number; running: number; exposed: number; unapproved: number; tracked: number;

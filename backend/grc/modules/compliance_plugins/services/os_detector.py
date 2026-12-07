@@ -698,6 +698,8 @@ def detect_for_runner_full(
             return _family_fallback(("cisco", None, None, None, None))
     if runner == "aws_readonly":
         return ("aws", "AWS account (cloud)", "aws-account", None, None)
+    if runner == "gcp_readonly":
+        return ("gcp", "GCP project (cloud)", "gcp-account", None, None)
     if runner == "oracle_sql":
         # Probe the Oracle version banner so the matcher routes the right
         # CIS Oracle DB Benchmark (12c/19c/21c). Falls back to family-level
