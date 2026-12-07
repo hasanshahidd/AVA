@@ -486,7 +486,7 @@ export default function InventoryRedesign(p: Props) {
                                   aria-label={(apexOpen ? 'Collapse' : 'Expand') + (isHost ? ` the software tracked from ${a.name}` : ` the subdomains of ${a.name}`)} aria-expanded={apexOpen} data-group-toggle={gKey}
                                   onClick={(e) => { e.stopPropagation(); setOpenApex((s) => { const n = new Set(s); if (n.has(gKey)) n.delete(gKey); else n.add(gKey); return n; }); }}
                                   style={{ width: 18, height: 18, flex: 'none', border: 'none', background: 'transparent', cursor: 'pointer', color: '#78838F', fontSize: 12, lineHeight: 1, transform: apexOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s' }}>▸</button>
-                              ) : isChild ? <span style={{ width: 18, flex: 'none', color: '#C4CCD3', textAlign: 'center' }}>└</span> : null}
+                              ) : <span aria-hidden style={{ width: 18, flex: 'none', color: '#C4CCD3', textAlign: 'center' }}>{isChild ? '└' : ''}</span>}{/* every row keeps the arrow slot, so icons and names line up in one column */}
                               <span style={{ width: 26, height: 26, borderRadius: 7, fontSize: 12, background: tl.bg, color: tl.fg, display: 'grid', placeItems: 'center', fontWeight: 600, flex: 'none' }}>{(a.name || '?').match(/[a-z0-9]/i)?.[0]?.toUpperCase() || '?'}</span>
                               <div style={{ minWidth: 0 }}>
                                 <span style={{ fontWeight: 600, color: '#0F1F2B' }}>{a.name}</span>
