@@ -41,6 +41,9 @@ class HDCustomField(Base):
     request_item_id = Column(Integer, nullable=True, index=True)
     help_text = Column(String(500), nullable=True)          # r18: shown behind (i)
     show_if = Column(JSON, nullable=True)                   # r18: {"field_id": int, "equals": str}
+    # F16: a global incident field shown only for tickets in this incident category (key) or under it.
+    # Healed in itsm_seed like request_item_id.
+    category_key = Column(String(255), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

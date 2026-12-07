@@ -2026,7 +2026,65 @@ export type CriticalityCoverage = {
   by_approval_status: Record<string, number>;
 };
 
-export type CriticalityKind = 'isca' | 'iaca';
+export type CriticalityKind = 'isca' | 'iaca' | 'ai';
+
+/** F16: a criticality assessment of one AI item (host + AI catalogue key); see ai_inventory/criticality.py. */
+export type AiCritItem = {
+  id: number;
+  tenant_id: number;
+  ai_item_id: string;
+  host_asset_id: number;
+  host_name?: string | null;
+  catalogue_key: string;
+  ai_name?: string | null;
+  category_label?: string | null;
+  provider?: string | null;
+  name: string;
+  description?: string | null;
+  business_owner_user_id?: number | null;
+  business_owner_name?: string | null;
+  business_owner_designation?: string | null;
+  business_owner_phone?: string | null;
+  business_owner_email?: string | null;
+  business_owner_user_name?: string | null;
+  assessor_user_id?: number | null;
+  assessor_name?: string | null;
+  assessor_designation?: string | null;
+  assessor_phone?: string | null;
+  assessor_email?: string | null;
+  assessor_user_name?: string | null;
+  date_of_assessment?: string | null;
+  data_sensitivity?: number | null;
+  autonomy?: number | null;
+  human_oversight?: number | null;
+  external_exposure?: number | null;
+  model_source?: number | null;
+  total_score?: number | null;
+  criticality_level?: 'mission_critical' | 'high' | 'moderate' | 'low' | null;
+  comments?: string | null;
+  approval_status?: string | null;
+  current_approval_tier?: number | null;
+  submitted_at?: string | null;
+  submitted_by?: number | null;
+  submitted_by_name?: string | null;
+  approved_at?: string | null;
+  approved_by?: number | null;
+  approved_by_name?: string | null;
+  rejected_at?: string | null;
+  rejected_by?: number | null;
+  rejected_by_name?: string | null;
+  rejection_reason?: string | null;
+  evidence_count?: number;
+  comment_count?: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** An AI item an assessment can be about (GET /criticality-assessments/ai-items). */
+export type AiCritPick = {
+  id: string; host_asset_id: number; host_name: string; key: string; name: string; category_label: string;
+  provider?: string | null; assessment?: { level: string; total: number } | null;
+};
 
 export const criticalityApi = {
   // Pickers
@@ -2059,6 +2117,16 @@ export const criticalityApi = {
       apiClient.put<IacaItem>(`/criticality-assessments/infra-asset/${id}`, data),
     delete: (id: number) =>
       apiClient.delete(`/criticality-assessments/infra-asset/${id}`),
+  },
+
+  // AI systems (F16): one AI item (host + catalogue key) per assessment
+  ai: {
+    items: () => apiClient.get<AiCritPick[]>('/criticality-assessments/ai-items'),
+    list: () => apiClient.get<AiCritItem[]>('/criticality-assessments/ai'),
+    get: (id: number) => apiClient.get<AiCritItem>(`/criticality-assessments/ai/${id}`),
+    create: (data: Partial<AiCritItem>) => apiClient.post<AiCritItem>('/criticality-assessments/ai', data),
+    update: (id: number, data: Partial<AiCritItem>) => apiClient.put<AiCritItem>(`/criticality-assessments/ai/${id}`, data),
+    delete: (id: number) => apiClient.delete(`/criticality-assessments/ai/${id}`),
   },
 
   // ── Phase 2: kind-discriminated families ──────────────────────────

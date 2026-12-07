@@ -18,7 +18,7 @@ import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
-CATALOGUE_VERSION = "2026.12.2"
+CATALOGUE_VERSION = "2026.12.3"
 
 CATEGORIES: Dict[str, str] = {
     "local_model_server": "Local model server",
@@ -59,14 +59,38 @@ def _e(key: str, name: str, category: str, provider: str, deployment: str, data_
        paths: Optional[Dict[str, List[str]]] = None, packages=(), ports=(), fingerprints=(),
        ide_ext=(), browser_ext=(), pip=(), model_ext=(), model_dirs: Optional[Dict[str, List[str]]] = None,
        mcp_paths: Optional[Dict[str, List[str]]] = None, domains=(), data_note: str = "",
-       npm=(), gomod=()) -> Dict[str, Any]:
+       npm=(), gomod=(), data_handling: str = "") -> Dict[str, Any]:
     return {"key": key, "name": name, "category": category, "provider": provider, "deployment": deployment,
             "data_flow": data_flow, "match": match, "publisher": publisher, "needles": list(needles),
             "procs": list(procs), "paths": paths or {}, "packages": list(packages), "ports": list(ports),
             "fingerprints": list(fingerprints), "ide_ext": list(ide_ext), "browser_ext": list(browser_ext),
             "pip": list(pip), "model_ext": list(model_ext), "model_dirs": model_dirs or {},
             "mcp_paths": mcp_paths or {}, "domains": tuple(d.lower() for d in domains), "data_note": data_note,
-            "npm": list(npm), "gomod": list(gomod)}
+            "npm": list(npm), "gomod": list(gomod),
+            "data_handling": data_handling or data_note or data_flow or _handling(deployment, provider),
+            "supplier_aliases": list(SUPPLIER_ALIASES.get(provider, ()))}
+
+
+def _handling(deployment: str, provider: str) -> str:
+    """Where an entry's data goes, from how it is deployed (the default when the entry names nothing more exact)."""
+    if deployment == "local":
+        return "Stays on the host: prompts, files and models are processed locally."
+    if deployment == "cloud":
+        who = "the extension's vendor" if provider == "various" else provider
+        return f"Sent to the vendor: prompts and the data given to it are processed by {who}."
+    return "Depends on its set-up: a local model keeps data on the host, a cloud model sends it to that provider."
+
+
+# Other names a provider signs contracts under (Help Desk > Contracts supplier_name). Legal-form suffixes
+# (Inc, LLC, Ltd, PBC...) are ignored by service.contracts_for_provider, so they need no alias here.
+SUPPLIER_ALIASES: Dict[str, tuple] = {
+    "OpenAI": ("OpenAI OpCo", "OpenAI Ireland"), "Anthropic": (), "Microsoft": ("Microsoft Ireland Operations",),
+    "GitHub": (), "Google": ("Google Cloud", "Google Ireland", "Alphabet"), "Amazon": ("Amazon Web Services", "AWS"),
+    "Anysphere": ("Cursor",), "Codeium": ("Exafunction", "Windsurf"), "Tabnine": (), "Sourcegraph": (),
+    "Perplexity AI": ("Perplexity",), "Mistral AI": ("Mistral",), "DeepSeek": ("Hangzhou DeepSeek Artificial Intelligence",),
+    "Hugging Face": ("HuggingFace",), "Element Labs": ("LM Studio",), "Nomic AI": ("Nomic",),
+    "Mintplex Labs": ("AnythingLLM",), "Jan (Menlo Research)": ("Menlo Research", "Jan"), "Comfy Org": ("ComfyUI",),
+}
 
 
 _LOCAL = "Prompts and models stay on the host unless the API is exposed."
@@ -265,6 +289,22 @@ def get_catalogue() -> Dict[str, Any]:
 
 def entry(key: Optional[str]) -> Optional[Dict[str, Any]]:
     return _BY_KEY.get((key or "").strip().lower())
+
+
+_NOT_A_TOOL = {"gpu", "model_file"}   # hardware and loose weights: nothing a person picks as "the AI tool"
+
+
+def is_tool_key(key: Any) -> bool:
+    """A catalogue key a Help Desk 'AI tool' question may hold (exact key, as stored)."""
+    e = _BY_KEY.get(key) if isinstance(key, str) else None
+    return e is not None and e["category"] not in _NOT_A_TOOL
+
+
+def tool_choices() -> List[Dict[str, Any]]:
+    """The AI tools a person can pick in a Help Desk form ('aitool' questions), by name."""
+    return sorted(({"key": e["key"], "name": e["name"], "category_label": CATEGORIES.get(e["category"], e["category"]),
+                    "provider": e["provider"]} for e in ENTRIES if e["category"] not in _NOT_A_TOOL),
+                  key=lambda c: c["name"].lower())
 
 
 @lru_cache(maxsize=1)

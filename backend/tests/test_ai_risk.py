@@ -33,8 +33,20 @@ def test_catalog_entry_matches_the_approved_weights():
     c = tel.CATALOG["ai"]
     assert (c["weight"], c["fresh_days"]) == (20, 7)
     assert {k: f["weight"] for k, f in c["factors"].items()} == {
-        "exposure": 30, "approval": 25, "mcp_capability": 15, "model_source": 15, "secrets_exposure": 15}
+        "exposure": 25, "approval": 20, "mcp_capability": 15, "model_source": 10, "secrets_exposure": 15,
+        "assessment": 15}   # §8.14 amends the §8.5 list
+    assert sum(f["weight"] for f in c["factors"].values()) == 100
     assert all(f["kind"] == "attr" for f in c["factors"].values())
+    from grc.modules.ai_inventory.service import FACTOR_WEIGHTS
+    assert FACTOR_WEIGHTS == {k: f["weight"] for k, f in c["factors"].items()}
+
+
+def test_assessment_factor_follows_the_approved_band():
+    base = {"key": "ollama", "category": "local_model_server"}
+    assert "assessment" not in factor_scores(base)       # not assessed = not measured
+    for level, s in (("mission_critical", 1.0), ("high", 0.75), ("moderate", 0.5), ("low", 0.25)):
+        assert factor_scores({**base, "assessment": {"level": level, "total": 10}})["assessment"] == s
+    assert "assessment" not in factor_scores({**base, "assessment": {"level": None}})
 
 
 def _asset(pp):

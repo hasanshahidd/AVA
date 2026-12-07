@@ -523,12 +523,13 @@ def ai_inventory_set_status(ctx: ActionContext, p: dict) -> dict:
     key = str(p.get("catalogue_key") or "").strip().lower()
     if not key and p.get("ticket_id") in (None, ""):
         raise ActionError("Give the AI tool's catalogue key or the request ticket")
+    keys = [key] if key else []
     if not key:
         tid = _int(p["ticket_id"], "ticket_id")
-        is_request, answer, key = _ai_request_tool(ctx, tid)
+        is_request, answer, keys = _ai_request_tool(ctx, tid)
         if not is_request:
             return {"ok": True, "catalogue_key": None, "status": status, "matched": False}
-        if not key:  # never guess: record why nothing changed, for the agent on the ticket
+        if not keys:  # never guess: record why nothing changed, for the agent on the ticket
             res = _hd().reply(ctx.db, ctx.tenant_id, str(tid), {"internal": True, "content": (
                 f"AI Inventory: the requested tool “{answer or '(no answer)'}” could not be matched to a known AI "
                 f"tool, so its approval ({status}) was not recorded. Set it in Inventory > AI.")},
@@ -538,16 +539,17 @@ def ai_inventory_set_status(ctx: ActionContext, p: dict) -> dict:
             return {"ok": True, "catalogue_key": None, "status": status, "matched": False}
     from grc.modules.ai_inventory.approval import set_approval  # lazy: the AI module is optional at import time
     try:
-        # a workflow decided this, not a CAIVA user: user_id None
-        set_approval(ctx.db, ctx.tenant_id, None, key, status, conditions=conditions)
+        for k in keys:  # a request may name several tools: the decision covers each of them
+            # a workflow decided this, not a CAIVA user: user_id None
+            set_approval(ctx.db, ctx.tenant_id, None, k, status, conditions=conditions)
     except ValueError as e:
         raise _http(e)
-    return {"ok": True, "catalogue_key": key, "status": status, "matched": True}
+    return {"ok": True, "catalogue_key": ",".join(keys), "status": status, "matched": True}
 
 
 def _ai_request_tool(ctx: ActionContext, ticket_id: int) -> tuple:
-    """(is a 'Request an AI tool' ticket, its tool answer, catalogue key or None). The answer is a catalogue key
-    (an 'aitool' question) or free text matched by the catalogue; no single match -> None."""
+    """(is a 'Request an AI tool' ticket, its tool answer as text, [catalogue keys]). The answer is a list of catalogue
+    keys (the 'aitool' picker) or, on older tickets, free text matched by the catalogue; no match -> []."""
     from grc.models import HDCustomField, HDRequestItem, HDTicket
     from grc.modules.ai_inventory import catalogue
     from grc.modules.ai_inventory.seed import ITEM_CODE, TOOL_QUESTION
@@ -559,14 +561,57 @@ def _ai_request_tool(ctx: ActionContext, ticket_id: int) -> tuple:
                                                HDRequestItem.tenant_id == ctx.tenant_id).first()
             if t.request_item_id else None)
     if item is None or item.code != ITEM_CODE:
-        return False, None, None
+        return False, None, []
     defs = ctx.db.query(HDCustomField).filter(HDCustomField.tenant_id == ctx.tenant_id,
                                               HDCustomField.request_item_id == item.id).all()
     q = next((d for d in defs if d.field_type == "aitool"), None) or next((d for d in defs if d.label == TOOL_QUESTION), None)
-    answer = str(loads(t.custom_fields).get(str(q.id)) or "").strip() if q else ""
+    raw = loads(t.custom_fields).get(str(q.id)) if q else None
+    if isinstance(raw, list):  # the picker: catalogue keys
+        keys = [str(k).lower() for k in raw if isinstance(k, str) and catalogue.entry(k)]
+        return True, ", ".join(str(k) for k in raw), list(dict.fromkeys(keys))
+    answer = str(raw or "").strip()
     if not answer:
-        return True, answer, None
-    return True, answer, (answer.lower() if catalogue.entry(answer) else catalogue.match_software(answer))
+        return True, answer, []
+    key = answer.lower() if catalogue.entry(answer) else catalogue.match_software(answer)
+    return True, answer, [key] if key else []
+
+
+@action("ai_inventory.link_usecase", label="Link an AI use case to its AI tools", module="AI Inventory",
+        description="From an approved 'Register an AI use case' ticket, record the use case (ticket, owner, purpose, "
+                    "approval date) on its AI tools on every host in Inventory > AI. Tools no host has yet are "
+                    "skipped; other tickets are left alone.",
+        params=[P("ticket_id", "'Register an AI use case' ticket ID", "number", True)],
+        outputs=["ok", "linked", "keys", "hosts"])
+def ai_inventory_link_usecase(ctx: ActionContext, p: dict) -> dict:
+    from grc.models import HDCustomField, HDRequestItem, HDTicket
+    from grc.modules.ai_inventory.seed import USECASE_CODE, USECASE_PURPOSE
+    from grc.modules.ai_inventory.service import link_usecase
+    from grc.modules.helpdesk_native.custom_fields import loads
+    _require(p, "ticket_id")
+    tid = _int(p["ticket_id"], "ticket_id")
+    t = ctx.db.query(HDTicket).filter(HDTicket.id == tid, HDTicket.tenant_id == ctx.tenant_id).first()
+    if not t:
+        raise ActionError(f"Ticket {tid} not found")
+    item = (ctx.db.query(HDRequestItem).filter(HDRequestItem.id == t.request_item_id,
+                                               HDRequestItem.tenant_id == ctx.tenant_id).first()
+            if t.request_item_id else None)
+    if item is None or item.code != USECASE_CODE:
+        return {"ok": True, "linked": False, "keys": [], "hosts": 0}
+    defs = (ctx.db.query(HDCustomField).filter(HDCustomField.tenant_id == ctx.tenant_id,
+                                               HDCustomField.request_item_id == item.id)
+            .order_by(HDCustomField.sort_order, HDCustomField.id).all())
+    answers = loads(t.custom_fields)
+
+    def first(pred):
+        d = next((d for d in defs if pred(d)), None)
+        return answers.get(str(d.id)) if d else None
+    tools = first(lambda d: d.field_type == "aitool")
+    purpose = first(lambda d: d.label == USECASE_PURPOSE) or first(lambda d: d.field_type == "textarea")
+    out = link_usecase(ctx.db, ctx.tenant_id, tools if isinstance(tools, list) else [], {
+        "ticket": t.id, "owner": first(lambda d: d.field_type == "user"),
+        "purpose": purpose if isinstance(purpose, str) else None, "approved_at": datetime.utcnow().isoformat()})
+    ctx.db.commit()
+    return {"ok": True, "linked": bool(out["keys"]), "keys": out["keys"], "hosts": out["hosts"]}
 
 
 # ── CTEM (built-in workflow only) ──────────────────────────────────────────

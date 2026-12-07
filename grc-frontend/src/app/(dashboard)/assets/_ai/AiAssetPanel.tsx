@@ -12,7 +12,7 @@ import { AiApprovalDialog } from './AiApprovalDialog';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { assetsApi } from '@/lib/api';
-import { aiTrackEntry, APPROVAL_LABEL, categoryLabel, hostSoftware, hostSoftwareKey, isLoopback, SOURCE_LABEL, type AiApprovalStatus, type AiCloudResource, type AiItem, type AiServiceSection, type AiSource } from './aiApi';
+import { aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, categoryLabel, hostSoftware, hostSoftwareKey, isLoopback, SOURCE_LABEL, type AiApprovalStatus, type AiCloudResource, type AiItem, type AiServiceSection, type AiSource } from './aiApi';
 
 const CHIP = 'inline-flex items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[10.5px] font-semibold';
 const TONE: Record<AiApprovalStatus, string> = {
@@ -81,6 +81,35 @@ export function AiTrack({ r, canTrack, onTracked }: { r: AiItem; canTrack: boole
   if (need && sw.isLoading) return <Loader2 className="h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Reading the host's software" />;
   const e = aiTrackEntry(r, sw.data?.inventory);
   return <TrackSoftware t={{ hostId: r.host_asset_id, hostName: r.host_name, ...e, trackedAssetId: r.tracked_asset_id }} canTrack={canTrack} onDone={onTracked} />;
+}
+
+const LEVEL_LABEL: Record<string, string> = { mission_critical: 'Mission critical', high: 'High', moderate: 'Moderate', low: 'Low' };
+
+/** F16: who supplies the tool, how it handles data, and this tenant's Help Desk contracts with that supplier. */
+function AiProvider({ id }: { id: string }) {
+  const q = useQuery({ queryKey: aiItemKey(id), queryFn: () => aiItem(id), staleTime: 60_000 });
+  if (q.isLoading) return <Loader2 className="h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Loading the provider" />;
+  if (q.isError || !q.data) return <p className="m-0 text-[12px] text-[#94A3B8]">Couldn&apos;t load the provider details.</p>;
+  const d = q.data;
+  return (
+    <>
+      <KV k="Provider">{d.provider && d.provider !== 'various' ? d.provider : 'Various vendors'}</KV>
+      {d.data_handling && <p className="m-0 mt-1 text-[11.5px] text-[#475569]">{d.data_handling}</p>}
+      <h4 className="m-0 mb-0.5 mt-2 text-[11.5px] font-semibold text-[#64748B]">Contracts with this supplier ({d.contracts.length})</h4>
+      {d.contracts.length ? (
+        <ul className="m-0 list-none p-0">
+          {d.contracts.map((c) => (
+            <li key={c.id} className="flex justify-between gap-3 border-b border-[#F1F4F6] py-1 text-[12px]">
+              <Link href={`/helpdesk/contracts/${c.id}`} className="min-w-0 text-[#005B96] hover:underline" style={{ overflowWrap: 'anywhere' }}>
+                {c.reference} · {c.title}
+              </Link>
+              <span className="shrink-0 capitalize text-[#64748B]" title={`Supplier: ${c.matched_name}`}>{c.status}</span>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="m-0 text-[12px] text-[#94A3B8]">No Help Desk contract names this supplier.</p>}
+    </>
+  );
 }
 
 /* ─── cloud AI (§8.13) ─────────────────────────────────────────────────────── */
@@ -224,6 +253,28 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
           <AiApprovalButtons r={r} canEdit={canEdit} />
         </div>
         {r.approval?.conditions && <p className="m-0 mt-1 text-[11.5px] text-[#475569]">Conditions: {r.approval.conditions}</p>}
+      </section>
+      <section>
+        <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Criticality</h3>
+        {r.assessment ? (
+          <KV k={LEVEL_LABEL[r.assessment.level] || r.assessment.level}>
+            <Link href="/assets/criticality-assessments?tab=ai-system" className="text-[#005B96] hover:underline">{r.assessment.total}/20, {fmtDate(r.assessment.assessed_at)}</Link>
+          </KV>
+        ) : <p className="m-0 text-[12px] text-[#94A3B8]">Not assessed. Assess it under Assets &gt; Criticality assessments &gt; AI systems.</p>}
+      </section>
+      <section>
+        <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Use cases ({r.use_cases?.length ?? 0})</h3>
+        {r.use_cases?.length ? r.use_cases.map((u) => (
+          <div key={u.ticket} className="border-b border-[#F1F4F6] py-1 text-[12px]">
+            <Link href={`/helpdesk/tickets/${u.ticket}`} className="text-[#005B96] hover:underline">Ticket {u.ticket}</Link>
+            {u.owner && <span className="text-[#64748B]"> · {u.owner}</span>}
+            {u.purpose && <p className="m-0 text-[11.5px] text-[#475569]">{u.purpose}</p>}
+          </div>
+        )) : <p className="m-0 text-[12px] text-[#94A3B8]">No approved use case names this tool.</p>}
+      </section>
+      <section>
+        <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Provider</h3>
+        <AiProvider id={r.id} />
       </section>
       <section>
         <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Models ({r.models?.length ?? 0})</h3>

@@ -809,7 +809,7 @@ export function NewTicketDialog({
           <AffectedCiPicker value={ci} onChange={(c) => { setCi(c); if (c?.location_id && !locationId) setLocationId(String(c.location_id)); }} />
         </Field>
         <Field label="Location" hint="Optional — site › building › floor."><LocationSelect value={locationId} onChange={setLocationId} /></Field>
-        <CustomFieldInputs process={process} values={cf} onChange={setCf} />
+        <CustomFieldInputs process={process} categoryId={Number(subcatId || catId) || null} values={cf} onChange={setCf} />
 
         {/* §2e assignment — optional; unassigned routes by department. */}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">

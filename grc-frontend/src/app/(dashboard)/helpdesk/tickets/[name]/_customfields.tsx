@@ -7,9 +7,12 @@
 import { useState } from "react";
 import { Btn, hdCall } from "../../_admin";
 import { CustomFieldControl, type CfValues, type CustomFieldDef } from "../../_customfields";
+import { AiToolNames } from "../../_aitool";
 
 const show = (d: CustomFieldDef, v: any) =>
-  v === undefined || v === null || v === "" ? null : d.field_type === "checkbox" ? (v ? "Yes" : "No") : String(v);
+  v === undefined || v === null || v === "" ? null
+    : typeof v === "boolean" ? (v ? "Yes" : "No")
+      : d.field_type === "aitool" && Array.isArray(v) ? <AiToolNames keys={v} /> : String(v);
 
 export function TicketCustomFields({ name, block, onChanged }: {
   name: string; block?: { fields: CustomFieldDef[]; values: CfValues } | null; onChanged: () => void;

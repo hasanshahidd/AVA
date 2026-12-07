@@ -245,7 +245,8 @@ _DIRECTORY_SYNC_ALTER_COLUMNS = [
 _DIRECTORY_PERSON_ALTER_COLUMNS = [("department", "VARCHAR(255)"), ("manager_email", "VARCHAR(255)")]  # mail-ldap
 _CI_ALTER_COLUMNS = [("location_id", "INTEGER")]  # ui-polish: CMDB CI site › building › floor
 # r18: per-catalogue-item request forms reuse grc_hd_custom_field; a mail rule can name the item.
-_CUSTOM_FIELD_ALTER_COLUMNS = [("request_item_id", "INTEGER"), ("help_text", "VARCHAR(500)"), ("show_if", "JSON")]
+_CUSTOM_FIELD_ALTER_COLUMNS = [("request_item_id", "INTEGER"), ("help_text", "VARCHAR(500)"), ("show_if", "JSON"),
+                               ("category_key", "VARCHAR(255)")]  # F16: incident fields scoped to a category
 _MAIL_RULE_ALTER_COLUMNS = [("set_request_item_id", "INTEGER")]
 # The contract hours bank a billable worklog draws from (contracts/hours.py).
 _WORKLOG_ALTER_COLUMNS = [

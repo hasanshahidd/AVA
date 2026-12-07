@@ -21,10 +21,11 @@ def make_db(threaded: bool = False):
     def _begin(conn):
         conn.exec_driver_sql("BEGIN")
 
+    from grc.modules.contracts.models import Contract
     from grc.modules.workflows.models import WfEvent
     ITAsset.__table__.metadata.create_all(eng, tables=[
         ITAsset.__table__, AuditLog.__table__, Vulnerability.__table__, VulnerabilityAssetLink.__table__,
-        AiApproval.__table__, Tenant.__table__, WfEvent.__table__])
+        AiApproval.__table__, Tenant.__table__, WfEvent.__table__, Contract.__table__])
     return sessionmaker(bind=eng, autoflush=False, future=True)()
 
 

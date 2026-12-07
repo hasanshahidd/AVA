@@ -80,7 +80,8 @@ ENTITIES: Dict[str, Entity] = {e.key: e for e in (
     Entity(
         "assets", "asset", "assets", ("asset", "system", "systems", "inventory"),
         "assets:asset_inventory:*", "/assets", kit="assets",
-        relations=("findings", "cves", "advisories", "packages", "services", "agents", "hosts", "pentest_findings", "pentest_runs"),
+        relations=("findings", "cves", "advisories", "packages", "services", "agents", "hosts", "pentest_findings", "pentest_runs",
+                   "ai_items"),
         columns=(("kind", "Type"), ("os", "Operating system"), ("ip", "IP"), ("owner", "Owner")),
         sorts=("ram", "cores", "disk"), default_sort="-findings",
         fields=(
@@ -208,6 +209,21 @@ ENTITIES: Dict[str, Entity] = {e.key: e for e in (
                 F("exploitable", "Exploitable", "bool", group="Finding", facet=True), F("status", "Exploit status", group="Finding", facet=True)),
     ),
     Entity(
+        # AI Discovery (modules/ai_inventory): one row per (host, catalogue key), as the AI view lists them
+        "ai_items", "AI tool", "AI tools", ("ai", "aitool", "ai_tool", "ai-tool"), "assets:asset_inventory:*",
+        "/assets?tab=ai", relations=("assets",),
+        columns=(("category", "Category"), ("host", "Host"), ("approval", "Approval"), ("reachable", "Reachable from the network")),
+        fields=(F("name", "AI tool", aliases=("tool",), group="AI", hint="tool:ollama"),
+                F("category", "Category", group="AI", facet=True),
+                F("approval", "Approval", "enum", ("approved", "approved_with_conditions", "rejected", "unreviewed"),
+                  group="AI", hint="approval:unreviewed", facet=True),
+                F("reachable", "Reachable from the network", "bool", group="AI", hint="reachable:yes", facet=True),
+                F("running", "Running", "bool", group="AI", facet=True),
+                F("provider", "Provider", group="AI", facet=True),
+                F("user", "User", group="AI"),
+                F("model", "Model", group="AI", hint="model:llama")),
+    ),
+    Entity(
         "tickets", "linked ticket", "linked tickets", ("ticket",), "helpdesk:tickets:view", "/helpdesk/tickets",
         relations=("findings", "cves"), columns=(("status", "Status"), ("kind", "Kind")), in_palette=False,
         fields=(F("ref", "Ticket", group="Ticket"), F("status", "Status", group="Ticket", facet=True)),
@@ -225,7 +241,7 @@ ALL_KEYS = {"id"} | {n for _e in ENTITIES.values() for _f in _e.fields for n in 
 
 # Order in which the palette shows module groups.
 PALETTE_ORDER = ("assets", "findings", "cves", "advisories", "hosts", "packages", "services", "agents",
-                 "pentest_runs", "pentest_findings")
+                 "pentest_runs", "pentest_findings", "ai_items")
 
 
 # ---------------------------------------------------------------- the Filters panel (plain language)
@@ -242,6 +258,7 @@ TYPE_WORDS: Tuple[Tuple[str, str, str, str], ...] = (
     ("agents", "Agents", "Agents on your assets", "CAIVA agents installed on your assets"),
     ("pentest_runs", "Pentest runs", "AI Pentest runs", "Runs of the AI Pentest"),
     ("pentest_findings", "Pentest findings", "AI Pentest findings", "What the AI Pentest found exploitable"),
+    ("ai_items", "AI tools", "AI tools on your assets", "AI apps, model servers, coding tools and libraries found on your assets"),
     ("cis_rules", "CIS rules", "CIS rules in the library", "Benchmark checks in the CIS library"),
     ("reports", "Reports", "Reports", "Saved and scheduled reports"),
     ("users", "Users", "Users", "People with an account"),

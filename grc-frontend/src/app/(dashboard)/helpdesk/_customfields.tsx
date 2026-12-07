@@ -7,10 +7,12 @@
 import { useEffect } from "react";
 import { useHd } from "./_ui";
 import { Field, Input, Select } from "./_admin";
+import { AiToolPicker } from "./_aitool";
 
 export type CustomFieldDef = {
-  id: number; label: string; field_type: "text" | "number" | "select" | "date" | "checkbox";
+  id: number; label: string; field_type: "text" | "number" | "select" | "date" | "checkbox" | "yesno" | "aitool";
   options: string[]; required: boolean; process: string | null;
+  category_key?: string | null; // F16: an incident field shown only for this incident category (and those under it)
 };
 export type CfValues = Record<string, any>;
 
@@ -35,14 +37,29 @@ export function CustomFieldControl({ def, value, onChange }: { def: CustomFieldD
       return <Input aria-label={label} type="number" value={value ?? ""} onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))} />;
     case "date":
       return <Input aria-label={label} type="date" value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} />;
+    case "yesno":
+      return (
+        <Select aria-label={label} value={value === true ? "yes" : value === false ? "no" : ""}
+          onChange={(e) => onChange(e.target.value === "" ? null : e.target.value === "yes")}>
+          <option value="">— Select —</option>
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+        </Select>
+      );
+    case "aitool":
+      return <AiToolPicker label={label} value={value} onChange={onChange} />;
     default:
       return <Input aria-label={label} maxLength={2000} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />;
   }
 }
 
-/** The new-ticket block: every enabled field for `process`, nothing when none exist. */
-export function CustomFieldInputs({ process, values, onChange }: { process: string; values: CfValues; onChange: (v: CfValues) => void }) {
-  const { data, stale } = useHd<{ fields: CustomFieldDef[] }>(`/helpdesk/custom-fields?process=${encodeURIComponent(process)}`);
+/** The new-ticket block: every enabled field for `process` (for an incident, also those of its category),
+ *  nothing when none exist. */
+export function CustomFieldInputs({ process, categoryId, values, onChange }: {
+  process: string; categoryId?: number | null; values: CfValues; onChange: (v: CfValues) => void;
+}) {
+  const cat = process === "incident" && categoryId ? `&incident_category_id=${categoryId}` : "";
+  const { data, stale } = useHd<{ fields: CustomFieldDef[] }>(`/helpdesk/custom-fields?process=${encodeURIComponent(process)}${cat}`);
   const defs = data?.fields || [];
   // switching process changes the field set: drop values for fields that no longer apply
   useEffect(() => {
@@ -67,4 +84,5 @@ export function CustomFieldInputs({ process, values, onChange }: { process: stri
 
 /** Drop empty values before sending. */
 export const cfPayload = (values: CfValues) =>
-  Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null && v !== "" && v !== undefined));
+  Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null && v !== "" && v !== undefined
+    && !(Array.isArray(v) && v.length === 0)));

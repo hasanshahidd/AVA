@@ -39,7 +39,14 @@ export type AiItem = {
   /** cloud items only: the account's resources of this kind */
   resources?: AiCloudResource[];
   status: 'present' | 'removed'; first_seen: string | null; last_seen: string | null;
+  provider?: string | null;
+  /** the CISO-approved criticality assessment (Assets > Criticality assessments > AI systems) */
+  assessment?: { level: string; total: number; assessment_id: number; assessed_at: string } | null;
+  /** approved "Register an AI use case" tickets that name this tool */
+  use_cases?: { ticket: number; owner: string | null; purpose: string | null; approved_at: string | null }[] | null;
 };
+export type AiContract = { id: number; reference: string; title: string; status: string; matched_name: string };
+export type AiItemDetail = AiItem & { data_handling: string | null; contracts: AiContract[] };
 export type AiCounts = { total: number; hosts: number; running: number; exposed: number; unapproved: number; tracked: number;
   by_category: Record<string, number>; by_approval: Record<string, number> };
 export type AiItemsPage = { rows: AiItem[]; total: number; counts: AiCounts };
@@ -75,6 +82,9 @@ export async function aiItems(status: AiItemScope = 'present'): Promise<AiItemsP
   }
   return { ...first, rows };
 }
+
+export const aiItemKey = (id: string) => ['ai-inventory', 'item', id] as const;
+export const aiItem = async (id: string) => (await apiClient.get<AiItemDetail>(`/ai-inventory/items/${encodeURIComponent(id)}`)).data;
 
 export async function aiByHost(hostId: number): Promise<AiItem[]> {
   const d = (await apiClient.get<AiItem[] | { rows: AiItem[] }>(`/ai-inventory/by-host/${hostId}`)).data;
