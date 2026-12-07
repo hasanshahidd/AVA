@@ -55,6 +55,7 @@ class Call:
     hits: List[Dict] = field(default_factory=list)
     confidence: Optional[str] = None
     started: float = field(default_factory=time.perf_counter)
+    observe: bool = False          # run and record every rule, enforce none (see begin)
 
 
 # ----------------------------------------------------------------------------------------- settings
@@ -189,8 +190,12 @@ def usage_totals(slug: str) -> Dict[str, float]:
 
 
 # ----------------------------------------------------------------------------------------- hooks
-def begin(kwargs: Dict[str, Any]) -> Tuple[Optional[Call], Dict[str, Any]]:
-    """Input side. Returns the call handle (None = not guarded) and the kwargs to send. May raise GuardrailBlocked."""
+def begin(kwargs: Dict[str, Any], *, observe: bool = False) -> Tuple[Optional[Call], Dict[str, Any]]:
+    """Input side. Returns the call handle (None = not guarded) and the kwargs to send. May raise GuardrailBlocked.
+
+    observe=True (LLM evaluations, the customer gateway's post-hoc scans): every rule runs and is recorded as
+    "observed" with what it would have done, but nothing is blocked, redacted or removed — the original kwargs go out.
+    """
     if _nested.get():
         return None, kwargs
     from grc.services import ai_usage
@@ -201,13 +206,17 @@ def begin(kwargs: Dict[str, Any]) -> Tuple[Optional[Call], Dict[str, Any]]:
     ctx = ai_usage.current_context()
     feature = ctx.feature_key if ctx.feature_key in FEATURE_KEYS else feature_for_path(rel)
     call = Call(feature=feature, callsite=callsite, ctx=ctx, settings=tenant_settings(ctx.tenant_slug)[0],
-                model=kwargs.get("model"), response_format=kwargs.get("response_format"), stream=bool(kwargs.get("stream")))
+                model=kwargs.get("model"), response_format=kwargs.get("response_format"), stream=bool(kwargs.get("stream")),
+                observe=observe)
     try:
         _check_limits(call)
         new = {**kwargs, "messages": _scan_messages(call, list(kwargs.get("messages") or []))}
         new = _scan_tools(call, new)
     except Exception as exc:  # noqa: BLE001 - a crashed check: fail closed when a hiding/blocking rail is on
         _crashed(call, exc)
+        new = kwargs
+    if observe:
+        _observe_only(call)
         new = kwargs
     _stop_if_blocked(call)
     return call, new
@@ -217,6 +226,7 @@ def finish(call: Optional[Call], response: Any) -> Any:
     """Output side. Returns the (possibly redacted) response. May raise GuardrailBlocked."""
     if call is None:
         return response
+    original = response
     if call.stream:
         call.hits.append(rails.hit("audit", "log", "Streamed answer: output checks do not run on streams"))
         _record(call, "success", response)
@@ -250,6 +260,9 @@ def finish(call: Optional[Call], response: Any) -> Any:
             response = response.model_copy(update={"choices": new_choices})
     except Exception as exc:  # noqa: BLE001
         _crashed(call, exc)
+    if call.observe:
+        _observe_only(call)
+        response = original
     _stop_if_blocked(call, response)
     _record(call, "success", response)
     return response
@@ -266,6 +279,12 @@ def _crashed(call: Call, exc: BaseException) -> None:
     mode = "block" if closing else "log"
     call.hits.append(rails.hit(closing[0] if closing else "audit", mode,
                                f"A guardrail check could not run ({type(exc).__name__})"))
+
+
+def _observe_only(call: Call) -> None:
+    """Observe mode: a rule that would block or redact is recorded as "observed" (with what it would have done)."""
+    call.hits = [{**h, "action": "observed", "would": h["action"]} if h["action"] in ("blocked", "redacted") else h
+                 for h in call.hits]
 
 
 def _stop_if_blocked(call: Call, response: Any = None) -> None:
