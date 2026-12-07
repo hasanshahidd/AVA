@@ -24,6 +24,10 @@ Each runner type has its own pre-flight strategy:
   • gcp_readonly   — token from the service-account key, project GET, one Vertex AI
                      endpoints list page; a 403 names the missing permission + role.
 
+  • azure_readonly — Entra ID token for the service principal, one resource-group page,
+                     one Cognitive Services account page; a 403 names the missing
+                     permission + role (Reader / Cognitive Services User).
+
 The pre-flight never *writes* anything — only reads — so it is safe to
 run repeatedly (eg. from a "Test Connection" button on the UI).
 """
@@ -285,6 +289,71 @@ def _preflight_gcp(creds: Dict[str, Any]) -> PreflightResult:
     return PreflightResult(True, "ok", f"GCP project {project} readable as {email}.{note}", identity=email)
 
 
+_AZ_KEYS = ("azure_tenant_id", "azure_client_id", "azure_client_secret", "azure_subscription_id")
+
+
+def _preflight_azure(creds: Dict[str, Any]) -> PreflightResult:
+    """Read-only: Entra ID token (identity), list one resource-group page (Reader), list one Cognitive
+    Services account page (the AI inventory's own call)."""
+    try:
+        from azure.identity import ClientSecretCredential  # type: ignore
+        from azure.core.exceptions import ClientAuthenticationError, HttpResponseError, ServiceRequestError  # type: ignore
+        from azure.mgmt.resource import ResourceManagementClient  # type: ignore
+    except ImportError:
+        return PreflightResult(False, "config_error", "azure-identity / azure-mgmt-resource not installed on this server")
+    tenant, cid, secret, sub = (str(creds.get(k) or "").strip() for k in _AZ_KEYS)
+    if not (tenant and cid and secret and sub):
+        return PreflightResult(False, "config_error",
+                               "Azure tenant id, client id, client secret and subscription id are all required")
+    try:
+        cred = ClientSecretCredential(tenant_id=tenant, client_id=cid, client_secret=secret)
+        cred.get_token("https://management.azure.com/.default")
+    except ClientAuthenticationError as e:
+        return PreflightResult(False, "auth_failed",
+            f"Entra ID rejected app {cid} in tenant {tenant} ({str(e)[:200]}). Check the tenant id and client id, "
+            "and that the client secret has not expired.")
+    except ServiceRequestError as e:
+        return PreflightResult(False, "network_unreachable", f"Cannot reach login.microsoftonline.com: {str(e)[:160]}")
+    except ValueError as e:
+        return PreflightResult(False, "config_error", f"Invalid Azure tenant / client id: {str(e)[:160]}")
+    grant = f"az role assignment create --assignee {cid} --scope /subscriptions/{sub} --role "
+
+    def first_page(pager, what: str, perm: str, role: str):
+        """None when one page was read, else the failing PreflightResult."""
+        try:
+            next(iter(pager()), None)
+            return None
+        except HttpResponseError as e:
+            code = getattr(e, "status_code", None)
+            if code == 403:
+                return PreflightResult(False, "permission_denied",
+                    f"App {cid} cannot {what} (missing {perm}: {str(e)[:200]}). Grant the {role} role: {grant}\"{role}\"")
+            if code == 404 or "SubscriptionNotFound" in str(e) or "InvalidSubscriptionId" in str(e):
+                return PreflightResult(False, "config_error",
+                                       f"Subscription {sub!r} not found in tenant {tenant}: check the subscription id.")
+            return PreflightResult(False, "unknown", f"Azure: {str(e)[:200]}")
+        except ServiceRequestError as e:
+            return PreflightResult(False, "network_unreachable", f"Cannot reach management.azure.com: {str(e)[:160]}")
+
+    bad = first_page(lambda: ResourceManagementClient(cred, sub).resource_groups.list(),
+                     f"read subscription {sub}", "Microsoft.Resources/subscriptions/resourceGroups/read", "Reader")
+    if bad:
+        return bad
+    note = (" Assistants / agents (data plane) also need the Cognitive Services OpenAI User role on each Azure "
+            "OpenAI account.")
+    try:
+        from azure.mgmt.cognitiveservices import CognitiveServicesManagementClient  # type: ignore
+    except ImportError:
+        note = " azure-mgmt-cognitiveservices is not installed on this server, so Azure OpenAI is not inventoried."
+    else:
+        bad = first_page(lambda: CognitiveServicesManagementClient(cred, sub).accounts.list(),
+                         "list Azure OpenAI / AI Services accounts", "Microsoft.CognitiveServices/accounts/read",
+                         "Cognitive Services User")
+        if bad:
+            return bad
+    return PreflightResult(True, "ok", f"Azure subscription {sub} readable as app {cid}.{note}", identity=cid)
+
+
 # ─── SQL databases (Postgres / MSSQL / MySQL) ───────────────────────────────
 
 def _tcp_open(host: str, port: int, timeout: float = 5.0) -> PreflightResult | None:
@@ -419,6 +488,8 @@ def preflight_check(integration_type: str, creds: Dict[str, Any]) -> PreflightRe
         return _preflight_aws(creds)
     if itype == "gcp_readonly":
         return _preflight_gcp(creds)
+    if itype == "azure_readonly":
+        return _preflight_azure(creds)
     if itype == "postgres_sql":
         return _preflight_postgres(creds)
     if itype == "mssql_sql":

@@ -738,6 +738,11 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
             "aws_secret_access_key": body.agent_password,
             "aws_region": (body.os_name or "").replace("AWS Account · ", "").strip() or "us-east-1",
         }
+    elif platform == "azure":
+        # AzureForm: a service principal (client secret) and the subscription it reads; the secret is stored
+        # encrypted in credentials_extra_json below, never echoed back.
+        test_creds = {k: (getattr(body, k) or "").strip() for k in
+                      ("azure_tenant_id", "azure_client_id", "azure_client_secret", "azure_subscription_id")}
     elif platform == "gcp":
         # GcpForm sends the service-account key file as text; it is used to mint a token here and is stored
         # encrypted in credentials_extra_json below, never echoed back.
@@ -866,10 +871,10 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
         }
     elif platform == "azure":
         extra = {
-            "azure_subscription_id": body.azure_subscription_id,
-            "azure_tenant_id": body.azure_tenant_id,
-            "azure_client_id": body.azure_client_id,
-            "azure_client_secret": encrypt_secret(body.azure_client_secret or ""),
+            "azure_subscription_id": test_creds["azure_subscription_id"],
+            "azure_tenant_id": test_creds["azure_tenant_id"],
+            "azure_client_id": test_creds["azure_client_id"],
+            "azure_client_secret": encrypt_secret(test_creds["azure_client_secret"]),
         }
     elif platform == "gcp":
         from grc.modules.asset_discovery.services.cloud_ai import parse_service_account

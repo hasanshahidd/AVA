@@ -49,7 +49,7 @@ export const PLATFORMS: Array<{ id: Platform; label: string; logo: string; subti
   // A single DigitalOcean droplet is just a Linux host over SSH — connect it with
   // the "Linux Server" card. Only the account (API token) needs its own entry.
   { id: 'digitalocean_api', label: 'DigitalOcean', logo: '🌊', subtitle: 'Read-only API token — all droplets, volumes, VPCs, DBs, K8s' },
-  { id: 'azure',        label: 'Azure subscription',      logo: '🟦', subtitle: 'Service principal with Reader role + Entra ID.' },
+  { id: 'azure',        label: 'Azure subscription',      logo: '🟦', subtitle: 'Service principal with Reader (+ Cognitive Services User) roles. Resources and AI inventory.' },
   { id: 'gcp',          label: 'Google Cloud project',    logo: '🟨', subtitle: 'Service-account key with Viewer + Vertex AI Viewer roles. Identity and AI inventory.' },
   { id: 'k8s',          label: 'Kubernetes cluster',      logo: '☸️', subtitle: 'Any K8s 1.24+ — kubeconfig or server+token.' },
   { id: 'snmp',         label: 'SNMP device',             logo: '📶', subtitle: 'SNMPv2c UDP 161 — read-only community. Routers, switches, printers, UPS, NAS.' },
@@ -496,6 +496,13 @@ export default function ConnectWizardPage({
           />
         )}
 
+        {tokenData && status?.state !== 'ready' && picked === 'azure' && (
+          <AzureSubscriptionForm
+            token={tokenData.token}
+            onCancel={() => { setTokenData(null); setPicked(null); setStatus(null); }}
+          />
+        )}
+
         {tokenData && status?.state !== 'ready' && picked && ['postgres', 'mssql', 'mysql', 'oracle', 'mongodb', 'redis', 'proxysql'].includes(picked) && (
           <SqlDbForm
             platform={picked as SqlPlatformId}
@@ -557,7 +564,7 @@ export default function ConnectWizardPage({
           />
         )}
 
-        {tokenData && status?.state !== 'ready' && picked && !['windows', 'linux', 'digitalocean', 'digitalocean_api', 'gcp', 'aws', 'postgres', 'mssql', 'mysql', 'oracle', 'mongodb', 'redis', 'proxysql', 'snmp', 'k8s'].includes(picked) && (
+        {tokenData && status?.state !== 'ready' && picked && !['windows', 'linux', 'digitalocean', 'digitalocean_api', 'gcp', 'azure', 'aws', 'postgres', 'mssql', 'mysql', 'oracle', 'mongodb', 'redis', 'proxysql', 'snmp', 'k8s'].includes(picked) && (
           <div className="bg-white rounded-xl shadow-md p-8 border border-amber-200 max-w-3xl mx-auto text-center">
             <div className="text-5xl mb-3">🚧</div>
             <h2 className="text-xl font-bold text-slate-900 mb-2">
@@ -567,7 +574,6 @@ export default function ConnectWizardPage({
               The backend runner for this platform is ready. The per-platform credential form
               (e.g. {picked === 'cisco' ? 'enable secret + SSH user' :
                 picked === 'ad' ? 'bind DN + base DN' :
-                picked === 'azure' ? 'tenant_id + client_id + secret' :
                 picked === 'k8s' ? 'kubeconfig file or server + token' :
                 'platform-specific credentials'}) is in the next drop.
             </p>
@@ -1143,6 +1149,96 @@ function GcpProjectForm({ token, onCancel }: { token: string; onCancel: () => vo
         <button type="submit" disabled={submitting || !keyInfo}
           className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50">
           {submitting ? 'Connecting…' : 'Connect project'}
+        </button>
+        <button type="button" onClick={onCancel} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-600">Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+
+// Azure subscription: a service principal (tenant id + client id + client secret) and the subscription it reads.
+// The backend gets an Entra ID token, lists one resource-group page and one Azure AI account page before saving;
+// the secret is stored encrypted and never shown again. One subscription per connection (connect again for more).
+function AzureSubscriptionForm({ token, onCancel }: { token: string; onCancel: () => void }) {
+  const [label, setLabel] = useState('');
+  const [tenantId, setTenantId] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [secret, setSecret] = useState('');
+  const [subscriptionId, setSubscriptionId] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
+  const ready = !!(tenantId.trim() && clientId.trim() && secret && subscriptionId.trim());
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const r = await apiClient.post('/connect-wizard/handshake', {
+        tenant_token: token,
+        hostname: label.trim() || subscriptionId.trim(),
+        os_name: 'Azure Subscription',
+        service_account: clientId.trim(),
+        azure_tenant_id: tenantId.trim(),
+        azure_client_id: clientId.trim(),
+        azure_client_secret: secret,
+        azure_subscription_id: subscriptionId.trim(),
+      });
+      if (r.status >= 200 && r.status < 300) { setSuccess(true); setSecret(''); }
+    } catch (e: any) {
+      const d = e?.response?.data?.detail;
+      setError(typeof d === 'string' ? d : (d?.message || e?.message || 'Failed to connect the Azure subscription'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (success) {
+    return (
+      <div className="bg-white rounded-xl shadow-md p-8 border-2 border-emerald-300 text-center">
+        <div className="text-5xl mb-3">✅</div>
+        <h2 className="text-2xl font-bold text-slate-900 mb-2">Azure subscription connected!</h2>
+        <p className="text-slate-600 mb-4">CAIVA read the subscription&apos;s resources and its Azure OpenAI / AI Services accounts. Open the asset&apos;s AI tab to see them.</p>
+        <button onClick={() => window.location.href = '/assets'}
+          className="mt-3 px-5 py-2 bg-primary-600 text-white rounded-lg text-sm font-medium hover:bg-primary-700">
+          Go to inventory →
+        </button>
+      </div>
+    );
+  }
+
+  const field = 'w-full mb-4 rounded-lg border border-slate-300 px-3 py-2 text-sm';
+  return (
+    <form onSubmit={submit} className="bg-white rounded-xl shadow-md p-8 border border-slate-200 max-w-xl mx-auto">
+      <div className="flex items-center gap-2 mb-1"><span className="text-2xl">🟦</span>
+        <h2 className="text-lg font-bold text-slate-900">Connect Azure subscription</h2></div>
+      <p className="text-sm text-slate-500 mb-5">
+        Register an app in Entra ID, add a client secret, and give it the read-only <span className="font-mono">Reader</span> role
+        on the subscription (<span className="font-mono">Cognitive Services User</span> also works for the AI accounts). To list
+        Azure OpenAI assistants, also grant <span className="font-mono">Cognitive Services OpenAI User</span> on each OpenAI
+        account. The secret is stored encrypted and is never shown again.
+      </p>
+      <label className="block text-xs font-medium text-slate-700 mb-1">Subscription label</label>
+      <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Production Azure" className={field} />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Directory (tenant) id</label>
+      <input value={tenantId} onChange={(e) => setTenantId(e.target.value)} required autoComplete="off" spellCheck={false}
+        placeholder="00000000-0000-0000-0000-000000000000" className={`${field} font-mono`} />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Application (client) id</label>
+      <input value={clientId} onChange={(e) => setClientId(e.target.value)} required autoComplete="off" spellCheck={false}
+        placeholder="00000000-0000-0000-0000-000000000000" className={`${field} font-mono`} />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Client secret (value)</label>
+      <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} required autoComplete="new-password"
+        className={`${field} font-mono`} />
+      <label className="block text-xs font-medium text-slate-700 mb-1">Subscription id</label>
+      <input value={subscriptionId} onChange={(e) => setSubscriptionId(e.target.value)} required autoComplete="off" spellCheck={false}
+        placeholder="00000000-0000-0000-0000-000000000000" className={`${field} font-mono`} />
+      {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700 whitespace-pre-line break-words">{error}</div>}
+      <div className="flex gap-2">
+        <button type="submit" disabled={submitting || !ready}
+          className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50">
+          {submitting ? 'Connecting…' : 'Connect subscription'}
         </button>
         <button type="button" onClick={onCancel} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-600">Cancel</button>
       </div>
