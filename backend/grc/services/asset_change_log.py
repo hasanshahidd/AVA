@@ -84,6 +84,7 @@ SECTION_CATEGORIES: Dict[str, str] = {
                      "ssh_config", "local_users", "local_groups", "users", "groups", "sudoers", "windows_update",
                      "sec_updates", "security_updates", "roles", "logins", "security"), "security"),
     "cmdb": "lifecycle",
+    **dict.fromkeys(("ai", "ai_items", "ai_rollup"), "software"),   # AI inventory: tracked child / host items / host roll-up
 }
 # "recon" mixes everything a scan learns; file each part where it belongs on the asset record.
 _MIXED_SECTION_KEYS: Dict[str, Dict[str, str]] = {"recon": {

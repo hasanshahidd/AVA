@@ -87,6 +87,9 @@ _SOFTWARE_PATTERNS: list[tuple[re.Pattern, Any]] = [
     (re.compile(r"haproxy", re.I), lambda m, v: "haproxy"),
     (re.compile(r"squid", re.I), lambda m, v: "squid"),
 ]
+# ── AI tools: software_key = the AI catalogue key (last, so every pattern above wins; before the slug fallback) ──
+from grc.modules.ai_inventory.catalogue import ENTRIES as _AI_ENTRIES  # noqa: E402
+_SOFTWARE_PATTERNS += [(re.compile(e["match"], re.I), lambda m, v, k=e["key"]: k) for e in _AI_ENTRIES if e["match"]]
 
 # True noise we never surface at all: OS runtimes, redistributables,
 # drivers, patch/update components, and the multi-row sub-packages a single
@@ -484,7 +487,7 @@ def preserve_promotions(previous: Optional[list], enriched: list) -> list:
     def nm(v):
         return " ".join(str(v or "").lower().split())
     prev = [e for e in (previous or []) if isinstance(e, dict)
-            and (e.get("promoted_asset_id") or e.get("login_pending") or e.get("software_key"))]
+            and (e.get("promoted_asset_id") or e.get("login_pending") or e.get("software_key") or e.get("ai_key"))]
     if not prev:
         return enriched
     by_key = {e["software_key"]: e for e in prev if e.get("software_key")}
@@ -511,4 +514,8 @@ def preserve_promotions(previous: Optional[list], enriched: list) -> list:
                 e["login_pending"] = True
         if p.get("software_key") and not e.get("software_key"):
             e["software_key"] = p["software_key"]
+        # the AI badge (set by ai_inventory ingest) rides over a re-inventory, so the journal sees no churn
+        for f in ("ai_key", "ai_category"):
+            if p.get(f) and not e.get(f):
+                e[f] = p[f]
     return enriched

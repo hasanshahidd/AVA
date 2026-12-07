@@ -60,6 +60,19 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "lifecycle":    {"label": "Retired in the CMDB but still live", "weight": 40, "kind": "attr", "source": "asset.platform_properties.cmdb.<provider>.status",
                          "points": "retired / decommissioned = full"},
     }},
+    # AI Discovery (modules/ai_inventory): an AI child reads its own item, a host the riskiest of its items.
+    "ai": {"label": "AI discovery", "weight": 20, "fresh_days": 7, "factors": {
+        "exposure":         {"label": "AI runtime exposed on the network", "weight": 30, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.exposure",
+                             "points": "non-loopback bind on an AI API port = full, loopback only = 0"},
+        "approval":         {"label": "AI tool not approved", "weight": 25, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.approval",
+                             "points": "rejected = full · unreviewed 60% · approved with conditions 30% · approved = 0"},
+        "mcp_capability":   {"label": "AI agent tools (MCP) on the host", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.mcp_capability",
+                             "points": "shell / file-system MCP server = full, other MCP servers = half"},
+        "model_source":     {"label": "Locally stored models of unvetted origin", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.model_source",
+                             "points": "community / hub model = full, other local models = half"},
+        "secrets_exposure": {"label": "Data leaving through AI", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.secrets_exposure",
+                             "points": "unauthenticated AI API on the network = full, cloud AI app = half"},
+    }},
     # Off by default: the outside-in model already scores TLS and transport for external assets, so
     # switching this on counts them a second time. The tenant may still choose to.
     "easm_source": {"label": "EASM", "weight": 10, "fresh_days": 30, "enabled": False, "factors": {
@@ -420,6 +433,15 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
             return (1.0 if ep.get("tls_expired") else 0.0), ("certificate expired" if ep.get("tls_expired") else "certificate valid"), at, ["external probe"]
         live, https = bool(ep.get("live")), bool(ep.get("https_available") or ep.get("scheme") == "https")
         return (1.0 if live and not https else 0.0), ("live without HTTPS" if live and not https else "HTTPS" if https else "not responding"), at, ["external probe"]
+    if cat_key == "ai":
+        blk = pp.get("ai") if isinstance(pp.get("ai"), dict) else pp.get("ai_rollup")
+        if not isinstance(blk, dict) or blk.get("status") == "removed":
+            return None
+        s = (blk.get("factor_scores") or {}).get(fkey)
+        if not isinstance(s, (int, float)) or isinstance(s, bool):
+            return None
+        who = blk.get("riskiest_key") or blk.get("key") or "AI"
+        return float(s), f"{who}: {'none' if s <= 0 else 'full' if s >= 1 else f'{s:.0%}'}", _when(blk.get("scored_at")), ["AI discovery"]
     return None
 
 

@@ -26,12 +26,16 @@ from datetime import datetime
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
+from grc.modules.ai_inventory.catalogue import needles as _ai_needles
+
 
 # Category → list of lowercase substrings that identify a product in that family.
 # Order matters only for display; a name can match one category (first hit wins
 # in classify()). EDR is checked before antivirus because several EDR products
 # also ship an AV engine and we want the stronger label.
 _SIGNATURES: List[tuple] = [
+    # ── AI tools (the AI catalogue's distinctive names; first so an AI app is labelled AI) ──
+    ("ai", _ai_needles()),
     # ── Endpoint Detection & Response (EDR / XDR) ──────────────────────────
     ("edr", [
         "crowdstrike", "falcon sensor", "sentinelone", "sentinel agent",

@@ -1,0 +1,159 @@
+"""AI inventory API (/ai-inventory). Read = assets:asset_inventory:view, approve / reject = :edit.
+Rows are one per (host, catalogue key), id "{host_id}:{key}"; each carries its `users`."""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ...models import GRCUser, ITAsset, get_db
+from ...routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
+from .approval import approval_for
+from .catalogue import entry, get_catalogue
+from .findings import TOOL_CATEGORIES, approval_status
+from .service import _weighted, ai_discovery_enabled, category_label, hosts_with_ai, row_id, tracked_children
+
+_view = require_tenant_permission("assets:asset_inventory:view")
+_edit = require_tenant_permission("assets:asset_inventory:edit")
+router = APIRouter(prefix="/ai-inventory", tags=["AI Inventory"], dependencies=[Depends(_view)])
+
+_SORTS = {"name": lambda r: (r["name"] or "").lower(), "host": lambda r: (r["host_name"] or "").lower(),
+          "risk": lambda r: r["risk"], "last_seen": lambda r: r["last_seen"] or "",
+          "category": lambda r: r["category"] or "", "approval": lambda r: r["approval"]["status"]}
+
+
+def _row(host, it: Dict[str, Any], tracked_id: Optional[int]) -> Dict[str, Any]:
+    e = entry(it["key"]) or {}
+    srcs = it.get("sources") or {}
+    fs = it.get("factor_scores") or {}
+    return {
+        "id": row_id(host.id, it), "host_asset_id": host.id, "host_name": host.host_name or host.name,
+        "host_ip": host.ip_address, "tracked_asset_id": tracked_id, "key": it["key"], "category": it.get("category"),
+        "category_label": category_label(it.get("category")), "name": it.get("name"), "version": it.get("version"),
+        "users": it.get("users") or [], "running": it.get("running"), "exposed": bool(it.get("exposed")),
+        "listen": it.get("listen") or [], "models": it.get("models") or [], "model_count": len(it.get("models") or []),
+        "mcp_servers": it.get("mcp_servers") or [], "approval": {"status": approval_status(it), "conditions": (it.get("approval") or {}).get("conditions")
+                                                    if isinstance(it.get("approval"), dict) else None},
+        "needs_approval": it.get("category") in TOOL_CATEGORIES, "sources": sorted(srcs), "source_detail": srcs,
+        "status": it.get("status") or "present", "removed_at": it.get("removed_at"),
+        "first_seen": min((s.get("first_seen") for s in srcs.values() if s.get("first_seen")), default=None),
+        "last_seen": max((s.get("last_seen") for s in srcs.values() if s.get("last_seen")), default=None),
+        "factor_scores": fs, "risk": round(_weighted(fs), 1), "scored_at": it.get("scored_at"),
+        "provider": e.get("provider"), "deployment": e.get("deployment"), "data_flow": e.get("data_flow"),
+        **{k: it[k] for k in ("bytes", "confidence", "repo_path", "gpus") if k in it},
+    }
+
+
+def _rows(db: Session, hosts: list) -> List[Dict[str, Any]]:
+    ids = [h.id for h in hosts]
+    kids_by: Dict[int, list] = {}
+    if ids:
+        for k in db.query(ITAsset).filter(ITAsset.parent_asset_id.in_(ids)).all():
+            kids_by.setdefault(k.parent_asset_id, []).append(k)
+    out = []
+    for h in hosts:
+        items = h.platform_properties.get("ai_items") or []
+        tracked = tracked_children(db, h, {i.get("key") for i in items}, kids=kids_by.get(h.id, []))
+        out += [_row(h, i, tracked[i["key"]].id if i.get("key") in tracked else None) for i in items if i.get("key")]
+    return out
+
+
+def _tenant(db: Session, user: GRCUser) -> int:
+    tid = get_user_primary_tenant(user, db)
+    if tid is None:
+        raise HTTPException(404, "No tenant")
+    return tid
+
+
+def _counts(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    by_cat: Dict[str, int] = {}
+    by_appr: Dict[str, int] = {}
+    for r in rows:
+        by_cat[r["category"]] = by_cat.get(r["category"], 0) + 1
+        if r["needs_approval"]:
+            by_appr[r["approval"]["status"]] = by_appr.get(r["approval"]["status"], 0) + 1
+    return {"total": len(rows), "hosts": len({r["host_asset_id"] for r in rows}),
+            "running": sum(1 for r in rows if r["running"]), "exposed": sum(1 for r in rows if r["exposed"]),
+            "unapproved": sum(1 for r in rows if r["needs_approval"] and r["approval"]["status"] in ("unreviewed", "rejected")),
+            "tracked": sum(1 for r in rows if r["tracked_asset_id"]), "by_category": by_cat, "by_approval": by_appr}
+
+
+@router.get("/items")
+def list_items(q: Optional[str] = None, category: Optional[str] = None, approval: Optional[str] = None,
+               running: Optional[bool] = None, exposed: Optional[bool] = None, host_asset_id: Optional[int] = None,
+               status: str = Query("present", pattern="^(present|removed|all)$"),
+               page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=500), sort: str = "-risk",
+               db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """AI items across the estate. `counts` (cards / chips) cover the q / host / status scope before the
+    category, approval, running and exposed filters, so a chip shows what clicking it would list."""
+    tid = _tenant(db, user)
+    rows = _rows(db, hosts_with_ai(db, tid, [host_asset_id] if host_asset_id else None))
+    if status != "all":
+        rows = [r for r in rows if r["status"] == status]
+    if q:
+        needle = q.strip().lower()
+        rows = [r for r in rows if any(needle in str(r.get(f) or "").lower() for f in ("name", "key", "host_name", "users", "host_ip"))]
+    counts = _counts(rows)
+    if category:
+        rows = [r for r in rows if r["category"] == category]
+    if approval:
+        rows = [r for r in rows if r["needs_approval"] and r["approval"]["status"] == approval]
+    if running is not None:
+        rows = [r for r in rows if bool(r["running"]) == running]
+    if exposed is not None:
+        rows = [r for r in rows if r["exposed"] == exposed]
+    desc = sort.startswith("-")
+    rows.sort(key=_SORTS.get(sort.lstrip("-"), _SORTS["risk"]), reverse=desc)
+    start = (page - 1) * limit
+    return {"rows": rows[start:start + limit], "total": len(rows), "counts": counts, "page": page, "limit": limit}
+
+
+@router.get("/items/{item_id}")
+def get_item(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    tid = _tenant(db, user)
+    parts = item_id.split(":", 1)
+    if len(parts) != 2 or not parts[0].isdigit():
+        raise HTTPException(400, "item id is {host_id}:{key}")
+    hosts = hosts_with_ai(db, tid, [int(parts[0])])
+    row = next((r for r in _rows(db, hosts) if r["id"] == item_id), None)
+    if row is None:
+        raise HTTPException(404, "AI item not found")
+    return {**row, "approval_detail": approval_for(db, tid, row["key"], row["host_asset_id"]),
+            "catalogue": entry(row["key"])}
+
+
+@router.get("/by-host/{asset_id}")
+def by_host(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    tid = _tenant(db, user)
+    host = db.query(ITAsset).filter(ITAsset.id == asset_id, ITAsset.tenant_id == tid).first()
+    if host is None:
+        raise HTTPException(404, "Asset not found")
+    hosts = hosts_with_ai(db, tid, [asset_id])
+    pp = host.platform_properties if isinstance(host.platform_properties, dict) else {}
+    return {"host_asset_id": asset_id, "rows": _rows(db, hosts), "rollup": pp.get("ai_rollup")}
+
+
+@router.get("/catalogue")
+def catalogue(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    return {**get_catalogue(), "enabled": ai_discovery_enabled(db, _tenant(db, user))}
+
+
+class ApprovalIn(BaseModel):
+    catalogue_key: str
+    status: str
+    conditions: Optional[str] = None
+    asset_id: Optional[int] = None   # host asset id for a per-host override; omit for estate-wide
+
+
+@router.post("/approvals", dependencies=[Depends(_edit)])
+def post_approval(body: ApprovalIn, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    from .approval import set_approval
+    tid = _tenant(db, user)
+    try:
+        return set_approval(db, tid, user.id, body.catalogue_key, body.status, body.conditions, body.asset_id)
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(400, str(e))
+
