@@ -53,6 +53,9 @@ import {
   FileSignature,
   Search,
   MapPin,
+  BrainCircuit,
+  FlaskConical,
+  Network,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { clsx } from "clsx";
@@ -131,6 +134,16 @@ const navigation: NavEntry[] = [
       { name: 'Vulnerabilities',           href: '/vulnerabilities',               icon: Bug,           requiredPermissions: ['vulnerabilities:vulnerability_register:*'], requiredModules: ['vulnerabilities'] },
       { name: 'Advisories',                href: '/advisories',                    icon: AlertCircle,   requiredPermissions: ['vulnerabilities:vulnerability_register:*'], requiredModules: ['vulnerabilities'] },
       { name: 'AI Pentest',                href: '/pentest',                       icon: Bot,           activeMatch: '/pentest', requiredPermissions: ['pentest:workspace:view'] },
+    ],
+  },
+  {
+    // AI Governance (plan §8.20): evaluations of the models the AI inventory found, and the
+    // customer AI gateway with request monitoring. The AI register itself lives in IT Asset Inventory.
+    name: 'AI Governance',
+    icon: BrainCircuit,
+    items: [
+      { name: 'LLM Evaluations',           href: '/ai/evaluations',                icon: FlaskConical,  requiredPermissions: ['assets:ai_governance:view'] },
+      { name: 'AI Gateway',                href: '/ai/gateway',                    icon: Network,       requiredPermissions: ['assets:ai_governance:view'] },
     ],
   },
   {
