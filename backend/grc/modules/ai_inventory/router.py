@@ -2,6 +2,7 @@
 Rows are one per (host, catalogue key), id "{host_id}:{key}"; each carries its `users`."""
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -75,6 +76,17 @@ def _rows(db: Session, hosts: list) -> List[Dict[str, Any]]:
     return out
 
 
+def _gateway_rows(db: Session, tid: int) -> List[Dict[str, Any]]:
+    """Customer AI gateway routes as sanctioned AI items (plan §8.23): no host, findings, score or tracking."""
+    from ...ai_gateway.customer.stats import inventory_rows
+    try:
+        with db.begin_nested():       # an unreadable gateway table must not take the AI view down
+            return inventory_rows(db, tid)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("AI inventory: gateway routes not listed", exc_info=True)
+        return []
+
+
 def _tenant(db: Session, user: GRCUser) -> int:
     tid = get_user_primary_tenant(user, db)
     if tid is None:
@@ -89,7 +101,7 @@ def _counts(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         by_cat[r["category"]] = by_cat.get(r["category"], 0) + 1
         if r["needs_approval"]:
             by_appr[r["approval"]["status"]] = by_appr.get(r["approval"]["status"], 0) + 1
-    return {"total": len(rows), "hosts": len({r["host_asset_id"] for r in rows}),
+    return {"total": len(rows), "hosts": len({r["host_asset_id"] for r in rows if r["host_asset_id"]}),
             "running": sum(1 for r in rows if r["running"]), "exposed": sum(1 for r in rows if r["exposed"]),
             "unapproved": sum(1 for r in rows if r["needs_approval"] and r["approval"]["status"] in ("unreviewed", "rejected")),
             "tracked": sum(1 for r in rows if r["tracked_asset_id"]), "by_category": by_cat, "by_approval": by_appr}
@@ -105,6 +117,8 @@ def list_items(q: Optional[str] = None, category: Optional[str] = None, approval
     category, approval, running and exposed filters, so a chip shows what clicking it would list."""
     tid = _tenant(db, user)
     rows = _rows(db, hosts_with_ai(db, tid, [host_asset_id] if host_asset_id else None))
+    if not host_asset_id:
+        rows += _gateway_rows(db, tid)
     if status != "all":
         rows = [r for r in rows if r["status"] == status]
     if q:
@@ -128,6 +142,11 @@ def list_items(q: Optional[str] = None, category: Optional[str] = None, approval
 @router.get("/items/{item_id}")
 def get_item(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     tid = _tenant(db, user)
+    if item_id.startswith("gateway:"):     # a customer AI gateway route (read-only)
+        row = next((r for r in _gateway_rows(db, tid) if r["id"] == item_id), None)
+        if row is None:
+            raise HTTPException(404, "AI item not found")
+        return {**row, "approval_detail": None, "catalogue": None, "data_handling": None, "contracts": []}
     parts = item_id.split(":", 1)
     if len(parts) != 2 or not parts[0].isdigit():
         raise HTTPException(400, "item id is {host_id}:{key}")

@@ -35,6 +35,7 @@ CATEGORIES: Dict[str, str] = {
     "gpu": "GPU",
     "cloud_ai_service": "Cloud AI service",
     "cloud_ai_platform": "Cloud AI platform",
+    "model_api": "Model API (gateway)",       # a customer AI gateway route (ai_gateway/customer, read time only)
 }
 
 # Ports where an LLM / AI API listens by default. A non-loopback bind on one of these = exposed.

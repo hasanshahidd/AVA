@@ -1,0 +1,123 @@
+"""Health of each route, connection and model from real gateway traffic (plan §8.24); no background pings.
+
+Over the last 15 minutes: success and error rate (errors by class), p50/p95/p99 latency, TTFT, tokens/s, plus the
+last success and last error. Only calls that reached the provider count toward the error rate: a refused key,
+a budget or rate-limit refusal or a guardrail block says nothing about the route.
+- down:     error rate >= 25 %, or none of the last 10 calls succeeded;
+- degraded: error rate >= 5 %, or p95 latency > 2x the 7-day median latency;
+- idle:     no calls in the window; otherwise healthy.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session
+
+from .models import AiGatewayRequest, AiGatewayRoute
+from .stats import _pct, _pg, iso
+
+R = AiGatewayRequest
+WINDOW_MIN, DEGRADED_ERROR_RATE, DOWN_ERROR_RATE, P95_FACTOR, LAST_N, BASELINE_DAYS = 15, 0.05, 0.25, 2.0, 10, 7
+THRESHOLDS = {"window_minutes": WINDOW_MIN, "degraded_error_rate": DEGRADED_ERROR_RATE,
+              "down_error_rate": DOWN_ERROR_RATE, "p95_vs_7d_median": P95_FACTOR, "last_calls": LAST_N,
+              "baseline_days": BASELINE_DAYS}
+DIMS = {"route": (R.route_name,), "connection": (R.connection_id,), "model": (R.model, R.provider)}
+
+
+def _provider_error():
+    """Errors that are the route's fault (the provider or its configuration), not the caller's."""
+    return or_(R.error_class.like("upstream\\_%", escape="\\"), R.error_class == "route_misconfigured")
+
+
+def _counted():
+    return or_(R.outcome == "ok", _provider_error())
+
+
+def tokens_per_s(r: Any) -> Optional[float]:
+    """Output tokens per second of generation: first to last token for a stream, else the upstream call."""
+    t = r.timings or {}
+    start = t.get("first_token") if r.stream and t.get("first_token") is not None and t.get("last_token") != t.get(
+        "first_token") else t.get("upstream_sent")
+    end = t.get("last_token")
+    if not r.tokens_out or start is None or end is None or end <= start:
+        return None
+    return round(r.tokens_out / ((end - start) / 1000), 1)
+
+
+def status(n: int, error_rate: float, p95: Optional[int], baseline: Optional[int], last: List[bool]) -> str:
+    if n == 0:
+        return "idle"
+    if error_rate >= DOWN_ERROR_RATE or (last and not any(last)):
+        return "down"
+    if error_rate >= DEGRADED_ERROR_RATE or (p95 is not None and baseline and p95 > P95_FACTOR * baseline):
+        return "degraded"
+    return "healthy"
+
+
+def _baseline(db: Session, f: list, cols: tuple) -> Dict[tuple, Optional[int]]:
+    ok = [*f, R.outcome == "ok", R.latency_ms.isnot(None)]
+    if _pg(db):
+        return {tuple(r[:-1]): (round(r[-1]) if r[-1] is not None else None) for r in
+                db.query(*cols, func.percentile_cont(0.5).within_group(R.latency_ms)).filter(*ok).group_by(*cols)}
+    vals: Dict[tuple, List[int]] = {}
+    for r in db.query(*cols, R.latency_ms).filter(*ok):
+        vals.setdefault(tuple(r[:-1]), []).append(r[-1])
+    return {g: _pct(v, 0.5) for g, v in vals.items()}
+
+
+def _dimension(db: Session, tid: int, name: str, now: datetime, labels: Dict[Any, str],
+               always: bool = False) -> List[Dict[str, Any]]:
+    """One health row per group with traffic in the last 7 days (and, with always, per labelled group)."""
+    cols = DIMS[name]
+    week = [R.tenant_id == tid, R.created_at >= now - timedelta(days=BASELINE_DAYS), R.provider.isnot(None)]
+    since = now - timedelta(minutes=WINDOW_MIN)
+    window: Dict[tuple, list] = {}
+    for r in db.query(R).filter(*week, R.created_at >= since):
+        window.setdefault(tuple(getattr(r, c.key) for c in cols), []).append(r)
+    base = _baseline(db, week, cols)
+    last_ok = {tuple(r[:-1]): r[-1] for r in db.query(*cols, func.max(R.created_at)).filter(
+        *week, R.outcome == "ok").group_by(*cols)}
+    last_err = {tuple(r[:-1]): r[-1] for r in db.query(*cols, func.max(R.created_at)).filter(
+        *week, _provider_error()).group_by(*cols)}
+    groups = set(window) | set(last_ok) | set(last_err) | (set(labels) if always else set())
+    out = []
+    for g in groups:
+        rows = window.get(g, [])
+        counted = [r for r in rows if r.outcome == "ok" or (r.error_class or "").startswith("upstream_")
+                   or r.error_class == "route_misconfigured"]
+        ok = [r for r in counted if r.outcome == "ok"]
+        errors = len(counted) - len(ok)
+        rate = round(errors / len(counted), 4) if counted else 0.0
+        lat = [r.latency_ms for r in ok if r.latency_ms is not None]
+        p95 = _pct(lat, 0.95)
+        last = [o == "ok" for (o,) in db.query(R.outcome).filter(
+            *week, _counted(), *[c == v if v is not None else c.is_(None) for c, v in zip(cols, g)])
+            .order_by(R.created_at.desc(), R.id.desc()).limit(LAST_N)] if counted else []
+        tps = [v for v in (tokens_per_s(r) for r in ok) if v is not None]
+        out.append({
+            "id": g[0], "label": labels.get(g, str(g[0]) if g[0] is not None else "(none)"),
+            **({"provider": g[1]} if name == "model" else {}),
+            "status": status(len(counted), rate, p95, base.get(g), last),
+            "requests": len(rows), "counted": len(counted), "successes": len(ok), "errors": errors, "error_rate": rate,
+            "errors_by_class": dict(Counter(r.error_class or "unknown" for r in rows if r.outcome == "error")),
+            "p50_ms": _pct(lat, 0.5), "p95_ms": p95, "p99_ms": _pct(lat, 0.99),
+            "ttft_p50_ms": _pct([r.ttft_ms for r in ok if r.stream and r.ttft_ms is not None], 0.5),
+            "tokens_per_s": _pct(tps, 0.5) if tps else None, "baseline_p50_ms": base.get(g),
+            "last_success": iso(last_ok.get(g)), "last_error": iso(last_err.get(g))})
+    rank = {"down": 0, "degraded": 1, "healthy": 2, "idle": 3}
+    return sorted(out, key=lambda x: (rank[x["status"]], -x["requests"], str(x["label"]).lower()))
+
+
+def health(db: Session, tid: int, now: Optional[datetime] = None) -> Dict[str, Any]:
+    from grc.modules.ai_models.models import AiModelConnection
+    now = now or datetime.utcnow()
+    routes = {(r.name,): r.name for r in db.query(AiGatewayRoute).filter(AiGatewayRoute.tenant_id == tid,
+                                                                         AiGatewayRoute.enabled.is_(True))}
+    conns = {(c.id,): c.name for c in db.query(AiModelConnection).filter(AiModelConnection.tenant_id == tid)}
+    return {"as_of": iso(now), "thresholds": THRESHOLDS,
+            "routes": _dimension(db, tid, "route", now, routes, always=True),
+            "connections": _dimension(db, tid, "connection", now, conns),
+            "models": _dimension(db, tid, "model", now, {})}

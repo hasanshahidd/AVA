@@ -1,0 +1,120 @@
+"""Customer AI gateway tables (registered by one import in grc/models/__init__.py; create_all builds them).
+
+grc_ai_gateway_keys      virtual keys: only the sha256 of the key is stored, plus a display prefix and last four.
+grc_ai_gateway_routes    route name (what an app sends as "model") -> AI model connection + model.
+grc_ai_gateway_requests  one row per call: who, which route, outcome, tokens, cost, timing, guardrail verdicts.
+                         No prompt or reply text: that is in the payload table, so the log stays light.
+grc_ai_gateway_payloads  the captured request messages and reply (plan §8.24), 1:1 with a request row; secrets
+                         always masked, personal data masked per tenant setting; 64 KB per side; own retention.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text,
+                        UniqueConstraint)
+
+from grc.models._00_base import Base
+
+__all__ = ["AiGatewayKey", "AiGatewayRoute", "AiGatewayRequest", "AiGatewayPayload"]
+
+
+class AiGatewayKey(Base):
+    __tablename__ = "grc_ai_gateway_keys"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    owner = Column(String(200), nullable=True)               # a person or team (an e-mail address gets the alerts)
+    app_tag = Column(String(64), nullable=True, index=True)
+    key_hash = Column(String(64), nullable=False, unique=True)   # sha256 hex of the whole key
+    key_prefix = Column(String(80), nullable=False)          # "cvk_<tenant>." + first 4 of the secret
+    key_last4 = Column(String(4), nullable=False)
+    allowed_routes = Column(JSON, nullable=True)             # None = every route; else [route names]
+    budget_tokens = Column(BigInteger, nullable=True)        # per calendar month (UTC)
+    budget_usd = Column(Float, nullable=True)
+    budget_mode = Column(String(8), nullable=False, default="block")   # block | alert
+    rpm_limit = Column(Integer, nullable=True)
+    tpm_limit = Column(Integer, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_by = Column(Integer, nullable=True)
+    last_used_at = Column(DateTime, nullable=True)
+    budget_alerts_sent = Column(JSON, nullable=True)         # ["2026-12:80", "2026-12:100"]
+    last_spike_alert_at = Column(DateTime, nullable=True)
+    capture = Column(Boolean, nullable=False, default=True)  # store prompt and reply (off e.g. for an HR app)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AiGatewayRoute(Base):
+    __tablename__ = "grc_ai_gateway_routes"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    connection_id = Column(Integer, nullable=False, index=True)    # grc_ai_model_connections.id (same tenant)
+    model = Column(String(200), nullable=False)
+    description = Column(String(300), nullable=True)
+    enabled = Column(Boolean, nullable=False, default=True)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_ai_gateway_route_name"),)
+
+
+class AiGatewayRequest(Base):
+    __tablename__ = "grc_ai_gateway_requests"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    request_id = Column(String(40), nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    endpoint = Column(String(16), nullable=False)            # chat | embeddings | models
+    key_id = Column(Integer, nullable=True)
+    key_name = Column(String(120), nullable=True)            # at the time of the call
+    app_tag = Column(String(64), nullable=True)
+    user_ref = Column(String(200), nullable=True)            # X-User header (or the OpenAI "user" field)
+    route_name = Column(String(100), nullable=True)
+    connection_id = Column(Integer, nullable=True)
+    provider = Column(String(32), nullable=True)
+    model = Column(String(200), nullable=True)               # the route's model
+    upstream_model = Column(String(200), nullable=True)      # what the provider said answered
+    stream = Column(Boolean, nullable=False, default=False)
+    status_code = Column(Integer, nullable=False)
+    outcome = Column(String(8), nullable=False)              # ok | error | blocked
+    error_class = Column(String(40), nullable=True)
+    error_message = Column(String(300), nullable=True)       # safe text, never a key or a body
+    tokens_in = Column(Integer, nullable=True)
+    tokens_out = Column(Integer, nullable=True)
+    cost_usd = Column(Float, nullable=True)                  # None when the model has no known price
+    latency_ms = Column(Integer, nullable=True)
+    ttft_ms = Column(Integer, nullable=True)
+    guardrail_mode = Column(String(12), nullable=True)       # enforced | buffered | observed
+    guardrail_decision = Column(String(12), nullable=True)   # allowed | warned | redacted | blocked
+    guardrail_hits = Column(JSON, nullable=True)             # [{stage: prompt|answer, guardrail, mode, action, ...}]
+    finish_reason = Column(String(20), nullable=True)
+    timings = Column(JSON, nullable=True)                    # {step: ms since received}, see proxy.STEPS
+    content_deleted_by = Column(String(200), nullable=True)  # who deleted the captured prompt and reply
+    content_deleted_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (Index("ix_ai_gw_req_tenant_time", "tenant_id", "created_at"),
+                      Index("ix_ai_gw_req_key_time", "key_id", "created_at"))
+
+
+class AiGatewayPayload(Base):
+    __tablename__ = "grc_ai_gateway_payloads"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    request_pk = Column(Integer, ForeignKey("grc_ai_gateway_requests.id", ondelete="CASCADE"), nullable=False,
+                        unique=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    request_json = Column(Text, nullable=True)               # {"messages": [...], "tools": [...], "input": [...]}
+    reply_json = Column(Text, nullable=True)                 # {"content": ..., "tool_calls": [...]}
+    request_truncated = Column(Boolean, nullable=False, default=False)
+    reply_truncated = Column(Boolean, nullable=False, default=False)
+    pii_masked = Column(Boolean, nullable=False, default=False)
+    secrets_masked = Column(Integer, nullable=False, default=0)
