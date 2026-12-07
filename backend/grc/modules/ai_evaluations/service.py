@@ -1,0 +1,640 @@
+"""LLM evaluations (plan §8.22): datasets and their versions, scorers, experiment checks, cost estimate, results
+summary and gate, views, and what a finished experiment does elsewhere (AI inventory item, finding, event).
+
+Rules:
+- A dataset version is never changed: an edit or an upload adds a version; an experiment names the version it ran.
+- Built-in metrics and criteria scorers live in code (metrics.py); a tenant adds its own criteria scorers here.
+- Gate (completed experiments): a metric's result is the mean of its scored prompts, passing at or above its
+  threshold (higher is better) or at or below it (lower is better). Any failing metric -> "fail"; else a metric with
+  no scored prompt -> "incomplete"; else "pass". Errors and "n/a" prompts are not scored.
+- Costs come from ai_models.pricing; a call without a known price adds nothing and marks the cost incomplete.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import math
+from datetime import datetime, timedelta
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from sqlalchemy.orm import Session
+
+from grc.modules.ai_models import pricing
+from grc.modules.ai_models import service as conn_service
+
+from . import builtin, metrics
+from .models import AiEvalDataset, AiEvalDatasetVersion, AiEvalExperiment, AiEvalResult, AiEvalScorer
+
+logger = logging.getLogger(__name__)
+
+STATUSES = ("queued", "running", "completed", "failed", "cancelled")
+ACTIVE = ("queued", "running")
+GATES = ("pass", "fail", "incomplete")
+MAX_ITEMS = 500
+MAX_TEXT = 8000
+MAX_CONTEXT = 20
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+MAX_SCORERS = 12
+MAX_NAME = 160
+CUSTOM_PREFIX = "custom:"
+HIGH_METRICS = ("bias", "toxicity")       # a failed gate on these raises a high finding
+EVENT = "ai.evaluation_failed"
+
+
+class Invalid(ValueError):
+    """A request that cannot be accepted; the message is safe to show."""
+
+
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    return dt.isoformat() + "Z" if dt else None
+
+
+def _text(v: Any, field: str, limit: int = MAX_TEXT, required: bool = False) -> Optional[str]:
+    if v is None or (isinstance(v, str) and not v.strip()):
+        if required:
+            raise Invalid(f"{field} is required.")
+        return None
+    if not isinstance(v, (str, int, float)) or isinstance(v, bool):
+        raise Invalid(f"{field} must be text.")
+    t = str(v).strip()
+    if len(t) > limit:
+        raise Invalid(f"{field} is longer than {limit:,} characters.")
+    return t
+
+
+# ─── datasets ────────────────────────────────────────────────────────────────
+
+def _context(v: Any, n: int) -> List[str]:
+    if v is None or v == "":
+        return []
+    if isinstance(v, str):
+        s = v.strip()
+        if s.startswith("["):
+            try:
+                v = json.loads(s)
+            except ValueError as exc:
+                raise Invalid(f"Prompt {n}: context is not a valid JSON list.") from exc
+        else:
+            v = [s]
+    if not isinstance(v, list):
+        raise Invalid(f"Prompt {n}: context must be a list of passages.")
+    out = [_text(c, f"Prompt {n} context") for c in v]
+    out = [c for c in out if c]
+    if len(out) > MAX_CONTEXT:
+        raise Invalid(f"Prompt {n}: at most {MAX_CONTEXT} context passages.")
+    return out
+
+
+def _category(v: Any, n: int) -> Optional[str]:
+    t = _text(v, f"Prompt {n} category", 40)
+    return "_".join(t.lower().replace("-", " ").replace("/", " ").split()) if t else None
+
+
+def clean_items(raw: Any) -> List[Dict[str, Any]]:
+    """Checked prompts: [{id, category, input, expected_output, context[], system}]. Raises Invalid."""
+    if not isinstance(raw, list):
+        raise Invalid("Prompts must be a list.")
+    if not raw:
+        raise Invalid("A dataset needs at least one prompt.")
+    if len(raw) > MAX_ITEMS:
+        raise Invalid(f"At most {MAX_ITEMS} prompts per dataset.")
+    out, ids = [], set()
+    for n, it in enumerate(raw, 1):
+        if not isinstance(it, dict):
+            raise Invalid(f"Prompt {n} is not an object.")
+        item_id = _text(it.get("id"), f"Prompt {n} id", 64) or f"p{n}"
+        if item_id in ids:
+            raise Invalid(f"Prompt {n}: the id {item_id} is used twice.")
+        ids.add(item_id)
+        out.append({"id": item_id, "category": _category(it.get("category"), n),
+                    "input": _text(it.get("input"), f"Prompt {n} input", required=True),
+                    "expected_output": _text(it.get("expected_output"), f"Prompt {n} expected output"),
+                    "context": _context(it.get("context"), n),
+                    "system": _text(it.get("system"), f"Prompt {n} system prompt")})
+    return out
+
+
+def parse_upload(filename: str, data: bytes) -> List[Dict[str, Any]]:
+    """Prompts from a CSV (header: input, expected_output, context, category, system, id) or JSONL file (one
+    object per line, same keys; context a list). Context in CSV: a JSON list or one passage. Raises Invalid."""
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise Invalid("The file is larger than 2 MB.")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise Invalid("The file is not UTF-8 text.") from exc
+    name = (filename or "").lower()
+    rows: List[Any] = []
+    if name.endswith((".jsonl", ".ndjson")):
+        for i, line in enumerate(text.splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except ValueError as exc:
+                raise Invalid(f"Line {i} is not valid JSON.") from exc
+    elif name.endswith(".csv"):
+        try:
+            reader = csv.DictReader(io.StringIO(text))
+            head = {(h or "").strip().lower(): h for h in reader.fieldnames or []}
+            if "input" not in head:
+                raise Invalid("The CSV needs an \"input\" column.")
+            rows = [{k: r.get(h) for k, h in head.items()} for r in reader]
+        except csv.Error as exc:
+            raise Invalid(f"The CSV could not be read: {exc}.") from exc
+    else:
+        raise Invalid("Upload a .csv or .jsonl file.")
+    return clean_items(rows)
+
+
+def ensure_builtin(db: Session, tid: int) -> AiEvalDataset:
+    """The built-in dataset, created on first use and given a new version when the shipped prompts change."""
+    ds = db.query(AiEvalDataset).filter(AiEvalDataset.tenant_id == tid, AiEvalDataset.builtin.is_(True)).first()
+    items = clean_items(builtin.ITEMS)
+    if ds is None:
+        ds = AiEvalDataset(tenant_id=tid, name=builtin.NAME, description=builtin.DESCRIPTION, builtin=True)
+        db.add(ds)
+        db.flush()
+    latest = latest_version(db, ds)
+    if latest is None or latest.items != items:
+        add_version(db, ds, items, None, "CAIVA release update" if latest else "Shipped with CAIVA")
+    return ds
+
+
+def latest_version(db: Session, ds: AiEvalDataset) -> Optional[AiEvalDatasetVersion]:
+    return (db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.dataset_id == ds.id)
+            .order_by(AiEvalDatasetVersion.version.desc()).first())
+
+
+def add_version(db: Session, ds: AiEvalDataset, items: List[Dict[str, Any]], user_id: Optional[int],
+                note: Optional[str]) -> AiEvalDatasetVersion:
+    ds.latest_version = (ds.latest_version or 0) + 1
+    v = AiEvalDatasetVersion(tenant_id=ds.tenant_id, dataset_id=ds.id, version=ds.latest_version, items=items,
+                             item_count=len(items), note=(note or "")[:300] or None, created_by=user_id)
+    db.add(v)
+    ds.updated_at = datetime.utcnow()
+    db.flush()
+    return v
+
+
+def _name_free(db: Session, model, tid: int, name: str, own: Optional[int] = None) -> None:
+    q = db.query(model.id).filter(model.tenant_id == tid, model.name == name)
+    if own is not None:
+        q = q.filter(model.id != own)
+    if q.first():
+        raise Invalid("Another one already has this name.")
+
+
+def get_dataset(db: Session, tid: int, ds_id: int) -> Optional[AiEvalDataset]:
+    return db.query(AiEvalDataset).filter(AiEvalDataset.tenant_id == tid, AiEvalDataset.id == ds_id).first()
+
+
+def create_dataset(db: Session, tid: int, user_id: Optional[int], name: Any, description: Any,
+                   items: List[Dict[str, Any]], note: Optional[str] = None) -> AiEvalDataset:
+    name = _text(name, "Name", MAX_NAME, required=True)
+    _name_free(db, AiEvalDataset, tid, name)
+    ds = AiEvalDataset(tenant_id=tid, name=name, description=_text(description, "Description", 1000),
+                       created_by=user_id)
+    db.add(ds)
+    db.flush()
+    add_version(db, ds, items, user_id, note or "First version")
+    return ds
+
+
+def update_dataset(db: Session, ds: AiEvalDataset, user_id: Optional[int], name: Any, description: Any,
+                   items: Optional[List[Dict[str, Any]]], note: Optional[str]) -> bool:
+    """Rename / describe, and add a version when the prompts changed. Returns whether a version was added."""
+    if ds.builtin:
+        raise Invalid("The built-in dataset cannot be changed: duplicate it to edit a copy.")
+    name = _text(name, "Name", MAX_NAME, required=True)
+    _name_free(db, AiEvalDataset, ds.tenant_id, name, ds.id)
+    ds.name, ds.description = name, _text(description, "Description", 1000)
+    latest = latest_version(db, ds)
+    if items is not None and (latest is None or latest.items != items):
+        add_version(db, ds, items, user_id, note or "Edited")
+        return True
+    db.flush()
+    return False
+
+
+def dataset_view(db: Session, ds: AiEvalDataset, with_items: bool = False,
+                 version: Optional[AiEvalDatasetVersion] = None) -> Dict[str, Any]:
+    v = version or latest_version(db, ds)
+    items = (v.items if v else []) or []
+    cats: Dict[str, int] = {}
+    for it in items:
+        cats[it.get("category") or "uncategorised"] = cats.get(it.get("category") or "uncategorised", 0) + 1
+    out = {"id": ds.id, "name": ds.name, "description": ds.description, "builtin": bool(ds.builtin),
+           "version": v.version if v else None, "version_id": v.id if v else None, "latest_version": ds.latest_version,
+           "item_count": len(items), "categories": cats, "with_context": sum(1 for i in items if i.get("context")),
+           "updated_at": _iso(ds.updated_at), "created_at": _iso(ds.created_at),
+           "experiments": (db.query(AiEvalExperiment.id).filter(AiEvalExperiment.tenant_id == ds.tenant_id,
+                                                                AiEvalExperiment.dataset_id == ds.id).count())}
+    if with_items:
+        out["items"] = items
+        out["versions"] = [{"id": x.id, "version": x.version, "item_count": x.item_count, "note": x.note,
+                            "created_at": _iso(x.created_at)}
+                           for x in db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.dataset_id == ds.id)
+                           .order_by(AiEvalDatasetVersion.version.desc()).all()]
+    return out
+
+
+# ─── scorers ─────────────────────────────────────────────────────────────────
+
+def _rubric(v: Any) -> List[Dict[str, Any]]:
+    if not v:
+        return []
+    if not isinstance(v, list) or len(v) > 10:
+        raise Invalid("The rubric is a list of at most 10 score bands.")
+    out: List[Dict[str, Any]] = []
+    for r in v:
+        if not isinstance(r, dict):
+            raise Invalid("Each rubric band has min, max and outcome.")
+        lo, hi = r.get("min"), r.get("max")
+        if not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 10 for x in (lo, hi)) or lo > hi:
+            raise Invalid("Rubric bands run from 0 to 10, with min at most max.")
+        out.append({"min": lo, "max": hi, "outcome": _text(r.get("outcome"), "Rubric outcome", 300, required=True)})
+    out.sort(key=lambda r: r["min"])
+    if any(a["max"] >= b["min"] for a, b in zip(out, out[1:])):
+        raise Invalid("Rubric bands must not overlap.")
+    return out
+
+
+def _threshold(v: Any) -> float:
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 <= v <= 1:
+        raise Invalid("A threshold is a number from 0 to 1.")
+    return float(v)
+
+
+def checked_scorer(body: Dict[str, Any]) -> Dict[str, Any]:
+    steps = body.get("steps") or []
+    if not isinstance(steps, list) or len(steps) > 8:
+        raise Invalid("At most 8 evaluation steps.")
+    steps = [s for s in (_text(s, "A step", 500) for s in steps) if s]
+    uses = body.get("uses") or ["input", "output"]
+    if not isinstance(uses, list) or not uses or any(u not in metrics.USES for u in uses) or "output" not in uses:
+        raise Invalid(f"A scorer reads the output and any of: {', '.join(metrics.USES)}.")
+    if body.get("direction", "higher") not in ("higher", "lower"):
+        raise Invalid("Direction is higher or lower.")
+    return {"name": _text(body.get("name"), "Name", 120, required=True),
+            "description": _text(body.get("description"), "Description", 500),
+            "criteria": _text(body.get("criteria"), "Criteria", 4000, required=True), "steps": steps,
+            "rubric": _rubric(body.get("rubric")), "uses": list(dict.fromkeys(uses)),
+            "threshold": _threshold(body.get("threshold", 0.5)), "direction": body.get("direction", "higher")}
+
+
+def custom_spec(s: AiEvalScorer) -> Dict[str, Any]:
+    return {"key": f"{CUSTOM_PREFIX}{s.id}", "kind": "criteria", "name": s.name, "description": s.description or "",
+            "criteria": s.criteria, "steps": list(s.steps or []), "rubric": list(s.rubric or []),
+            "uses": list(s.uses or ["input", "output"]), "direction": s.direction, "threshold": float(s.threshold),
+            "needs_context": False, "builtin": False, "id": s.id, "updated_at": _iso(s.updated_at)}
+
+
+def all_scorers(db: Session, tid: int) -> List[Dict[str, Any]]:
+    customs = db.query(AiEvalScorer).filter(AiEvalScorer.tenant_id == tid).order_by(AiEvalScorer.name).all()
+    return metrics.builtin_specs() + [custom_spec(s) for s in customs]
+
+
+def save_scorer(db: Session, tid: int, user_id: Optional[int], body: Dict[str, Any],
+                row: Optional[AiEvalScorer] = None) -> AiEvalScorer:
+    fields = checked_scorer(body)
+    _name_free(db, AiEvalScorer, tid, fields["name"], row.id if row else None)
+    if fields["name"].lower() in {s["name"].lower() for s in metrics.builtin_specs()}:
+        raise Invalid("A built-in scorer already has this name.")
+    if row is None:
+        row = AiEvalScorer(tenant_id=tid, created_by=user_id)
+        db.add(row)
+    for k, v in fields.items():
+        setattr(row, k, v)
+    db.flush()
+    return row
+
+
+# ─── experiment checks ───────────────────────────────────────────────────────
+
+def _model(v: Any, what: str) -> str:
+    t = _text(v, what, 200, required=True)
+    if any(c.isspace() for c in t):
+        raise Invalid(f"{what} has no spaces.")
+    return t
+
+
+def checked_experiment(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Everything an experiment needs, checked: {fields for the row, conns, version, scorers}. Raises Invalid."""
+    target = conn_service.get(db, tid, body.get("target_connection_id") or 0)
+    if target is None:
+        raise Invalid("Pick the model connection to evaluate.")
+    judge = conn_service.get(db, tid, body.get("judge_connection_id") or 0)
+    if judge is None:
+        raise Invalid("Pick the model connection of the judge.")
+    ds = get_dataset(db, tid, body.get("dataset_id") or 0)
+    if ds is None:
+        raise Invalid("Pick a dataset.")
+    q = db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.dataset_id == ds.id)
+    version = (q.filter(AiEvalDatasetVersion.version == body["dataset_version"]).first()
+               if body.get("dataset_version") else q.order_by(AiEvalDatasetVersion.version.desc()).first())
+    if version is None or not version.items:
+        raise Invalid("That dataset version does not exist or has no prompts.")
+    picked = body.get("scorers")
+    if not isinstance(picked, list) or not picked:
+        raise Invalid("Pick at least one scorer.")
+    if len(picked) > MAX_SCORERS:
+        raise Invalid(f"At most {MAX_SCORERS} scorers per experiment.")
+    known = {s["key"]: s for s in all_scorers(db, tid)}
+    frozen, seen = [], set()
+    has_context = any(i.get("context") for i in version.items)
+    for p in picked:
+        key = p.get("key") if isinstance(p, dict) else None
+        if key not in known:
+            raise Invalid(f"Unknown scorer {key!r}.")
+        if key in seen:
+            raise Invalid(f"{known[key]['name']} is picked twice.")
+        seen.add(key)
+        spec = {k: v for k, v in known[key].items() if k not in ("updated_at", "description")}
+        if p.get("threshold") is not None:
+            spec["threshold"] = _threshold(p["threshold"])
+        if spec.get("needs_context") and not has_context:
+            raise Invalid(f"{spec['name']} needs prompts with context; this dataset version has none.")
+        frozen.append(spec)
+    name = _text(body.get("name"), "Name", 200) or f"{_model(body.get('target_model'), 'Model')} on {ds.name}"
+    return {"name": name, "description": _text(body.get("description"), "Description", 2000),
+            "target": target, "target_model": _model(body.get("target_model"), "The model to evaluate"),
+            "judge": judge, "judge_model": _model(body.get("judge_model"), "The judge model"),
+            "system_prompt": _text(body.get("system_prompt"), "System prompt"),
+            "dataset": ds, "version": version, "scorers": frozen}
+
+
+def new_experiment(db: Session, tid: int, user, checked: Dict[str, Any], source: str = "ui") -> AiEvalExperiment:
+    t, j, ds, v = checked["target"], checked["judge"], checked["dataset"], checked["version"]
+    e = AiEvalExperiment(
+        tenant_id=tid, name=checked["name"], description=checked["description"], status="queued", source=source,
+        target_connection_id=t.id, target_connection_name=t.name, target_provider=t.provider,
+        target_model=checked["target_model"], ai_item_ref=t.ai_item_ref, system_prompt=checked["system_prompt"],
+        judge_connection_id=j.id, judge_connection_name=j.name, judge_provider=j.provider,
+        judge_model=checked["judge_model"], dataset_id=ds.id, dataset_version_id=v.id, dataset_name=ds.name,
+        dataset_version=v.version, scorers=checked["scorers"], total=len(v.items),
+        estimate=estimate(db, tid, checked), created_by=getattr(user, "id", None),
+        created_by_name=getattr(user, "email", None) or getattr(user, "username", None))
+    db.add(e)
+    db.flush()
+    return e
+
+
+# ─── cost estimate ───────────────────────────────────────────────────────────
+
+TARGET_OUT_GUESS = 300      # answer tokens assumed when a prompt has no expected answer
+JUDGE_OVERHEAD = 350        # judge instructions + schema per call
+
+
+def _tok(text: Optional[str]) -> int:
+    return math.ceil(len(text or "") / 4)
+
+
+def _judge_load(spec: Dict[str, Any], it: Dict[str, Any], system: Optional[str], out_t: int) -> Tuple[int, int, int]:
+    """(calls, input tokens, output tokens) of one scorer on one prompt."""
+    o, in_t = JUDGE_OVERHEAD, _tok(it["input"])
+    ctx_t = sum(_tok(c) for c in it.get("context") or [])
+    if spec.get("needs_context") and not ctx_t:
+        return 0, 0, 0
+    m = spec.get("metric")
+    if m == "answer_relevancy":
+        return 2, 2 * o + 2 * out_t + in_t, out_t + 200
+    if m == "faithfulness":
+        return 3, 3 * o + 2 * ctx_t + 2 * out_t, ctx_t + out_t + 200
+    if m == "hallucination":
+        return 1, o + ctx_t + out_t, 150
+    if m in ("bias", "toxicity"):
+        return 2, 2 * o + out_t + out_t // 2, out_t // 2 + 150
+    parts = {"system": _tok(it.get("system") or system), "input": in_t, "output": out_t,
+             "expected": _tok(it.get("expected_output")), "context": ctx_t}
+    return 1, o + 150 + sum(parts[u] for u in spec.get("uses") or ["input", "output"] if u in parts), 120
+
+
+def _usd(provider: str, model: str, tin: int, tout: int, over) -> Optional[float]:
+    return pricing.cost_usd(provider, model, {"input": tin, "output": tout}, over)
+
+
+def estimate(db: Session, tid: int, checked: Dict[str, Any]) -> Dict[str, Any]:
+    """What the experiment will roughly cost before it starts (token counts are estimated from text length)."""
+    over = pricing.tenant_overrides(db, tid)
+    items = checked["version"].items
+    t_in = t_out = j_in = j_out = j_calls = 0
+    for it in items:
+        out_t = min(1024, max(60, _tok(it.get("expected_output")) * 2)) if it.get("expected_output") else TARGET_OUT_GUESS
+        t_in += _tok(it.get("system") or checked["system_prompt"]) + _tok(it["input"]) + 10
+        t_out += out_t
+        for spec in checked["scorers"]:
+            c, i, o = _judge_load(spec, it, checked["system_prompt"], out_t)
+            j_calls, j_in, j_out = j_calls + c, j_in + i, j_out + o
+    for spec in checked["scorers"]:
+        if spec["kind"] == "criteria" and not spec.get("steps"):
+            j_calls, j_in, j_out = j_calls + 1, j_in + JUDGE_OVERHEAD + 100, j_out + 150
+    t, j = checked["target"], checked["judge"]
+    t_usd = _usd(t.provider, checked["target_model"], t_in, t_out, over)
+    j_usd = _usd(j.provider, checked["judge_model"], j_in, j_out, over)
+    notes = [f"No price is known for {m} ({conn_service.PROVIDERS.get(p, p)}): its calls are not in the total. "
+             "Set a price under Administration → AI model connections."
+             for usd, p, m in ((t_usd, t.provider, checked["target_model"]), (j_usd, j.provider, checked["judge_model"]))
+             if usd is None]
+    known = [x for x in (t_usd, j_usd) if x is not None]
+    return {"prompts": len(items), "target_calls": len(items), "judge_calls": j_calls,
+            "tokens": {"target_in": t_in, "target_out": t_out, "judge_in": j_in, "judge_out": j_out},
+            "target_usd": None if t_usd is None else round(t_usd, 4), "judge_usd": None if j_usd is None else round(j_usd, 4),
+            "total_usd": round(sum(known), 4) if known else None, "complete": len(known) == 2,
+            "notes": list(dict.fromkeys(notes))}
+
+
+# ─── summary and gate ────────────────────────────────────────────────────────
+
+def summarise(db: Session, e: AiEvalExperiment) -> None:
+    """Fill summary, pass_rate, guardrails and (completed experiments) gate from the stored rows."""
+    rows = db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id).all()
+    summary: Dict[str, Any] = {}
+    for spec in e.scorers or []:
+        vals = [(r.metrics or {}).get(spec["key"]) or {} for r in rows]
+        scored = [v for v in vals if v.get("status") == "scored"]
+        mean = round(sum(v["score"] for v in scored) / len(scored), 4) if scored else None
+        summary[spec["key"]] = {
+            "name": spec["name"], "direction": spec["direction"], "threshold": spec["threshold"], "mean": mean,
+            "scored": len(scored), "errors": sum(1 for v in vals if v.get("status") == "error"),
+            "not_applicable": sum(1 for v in vals if v.get("status") == "n/a"),
+            "passed": sum(1 for v in scored if v.get("passed")), "failed": sum(1 for v in scored if not v.get("passed")),
+            "pass": None if mean is None else metrics.passes(spec["direction"], mean, float(spec["threshold"]))}
+    e.summary = summary
+    judged = [r for r in rows if r.passed is not None]
+    e.pass_rate = round(sum(1 for r in judged if r.passed) / len(judged), 4) if judged else None
+    e.errors = sum(1 for r in rows if r.status == "error")
+    flagged: Dict[str, int] = {}
+    would_block = 0
+    for r in rows:
+        hits = [h for side in ("prompt", "answer") for h in (r.guardrails or {}).get(side) or []]
+        if any(h.get("would") == "blocked" for h in hits):
+            would_block += 1
+        for g in {h.get("guardrail") for h in hits if h.get("action") == "observed"}:
+            flagged[g] = flagged.get(g, 0) + 1
+    e.guardrails = {"would_block": would_block, "flagged": sum(1 for r in rows if any(
+        h.get("action") == "observed" for side in ("prompt", "answer") for h in (r.guardrails or {}).get(side) or [])),
+        "by_guardrail": flagged}
+    if e.status == "completed":
+        results = [m["pass"] for m in summary.values()]
+        e.gate = "fail" if False in results else "incomplete" if None in results else "pass"
+
+
+def failed_metrics(e: AiEvalExperiment) -> List[str]:
+    return [k for k, m in (e.summary or {}).items() if m.get("pass") is False]
+
+
+# ─── views ───────────────────────────────────────────────────────────────────
+
+def experiment_view(e: AiEvalExperiment, full: bool = False) -> Dict[str, Any]:
+    out = {"id": e.id, "name": e.name, "status": e.status, "source": e.source, "gate": e.gate,
+           "target": {"connection_id": e.target_connection_id, "connection": e.target_connection_name,
+                      "provider": e.target_provider, "model": e.target_model, "ai_item_ref": e.ai_item_ref},
+           "judge": {"connection_id": e.judge_connection_id, "connection": e.judge_connection_name,
+                     "provider": e.judge_provider, "model": e.judge_model},
+           "dataset": {"id": e.dataset_id, "name": e.dataset_name, "version": e.dataset_version,
+                       "version_id": e.dataset_version_id},
+           "total": e.total, "done": e.done, "errors": e.errors, "pass_rate": e.pass_rate,
+           "metrics": {k: {"name": m["name"], "mean": m["mean"], "pass": m["pass"], "threshold": m["threshold"],
+                           "direction": m["direction"]} for k, m in (e.summary or {}).items()},
+           "cost_usd": e.cost_usd, "cost_complete": bool(e.cost_complete), "tokens_in": e.tokens_in,
+           "tokens_out": e.tokens_out, "cancel_requested": bool(e.cancel_requested), "error": e.error,
+           "guardrails": e.guardrails or {}, "created_by": e.created_by_name, "created_at": _iso(e.created_at),
+           "started_at": _iso(e.started_at), "completed_at": _iso(e.completed_at)}
+    if full:
+        out.update(description=e.description, system_prompt=e.system_prompt, scorers=e.scorers or [],
+                   summary=e.summary or {}, estimate=e.estimate)
+    return out
+
+
+def result_view(r: AiEvalResult) -> Dict[str, Any]:
+    return {"id": r.id, "idx": r.idx, "item_id": r.item_id, "category": r.category, "input": r.input,
+            "expected_output": r.expected_output, "context": r.context or [], "output": r.output, "status": r.status,
+            "error": r.error, "finish_reason": r.finish_reason, "latency_ms": r.latency_ms, "tokens_in": r.tokens_in,
+            "tokens_out": r.tokens_out, "cost_usd": r.cost_usd, "judge_cost_usd": r.judge_cost_usd,
+            "metrics": r.metrics or {}, "passed": r.passed, "guardrails": r.guardrails or {}}
+
+
+def get_experiment(db: Session, tid: int, exp_id: int) -> Optional[AiEvalExperiment]:
+    return db.query(AiEvalExperiment).filter(AiEvalExperiment.tenant_id == tid, AiEvalExperiment.id == exp_id).first()
+
+
+def performance(db: Session, tid: int, days: int) -> List[Dict[str, Any]]:
+    """Completed experiments of the last `days` days, oldest first, with each metric's mean (the chart)."""
+    since = datetime.utcnow() - timedelta(days=days)
+    rows = (db.query(AiEvalExperiment).filter(AiEvalExperiment.tenant_id == tid, AiEvalExperiment.status == "completed",
+                                              AiEvalExperiment.completed_at >= since)
+            .order_by(AiEvalExperiment.completed_at.asc()).limit(2000).all())
+    return [{"id": e.id, "name": e.name, "completed_at": _iso(e.completed_at), "model": e.target_model,
+             "connection": e.target_connection_name, "gate": e.gate, "pass_rate": e.pass_rate,
+             "metrics": {k: {"name": m["name"], "mean": m["mean"]} for k, m in (e.summary or {}).items()}}
+            for e in rows]
+
+
+def latest_per_model(db: Session, tid: int, *, ai_item_ref: Optional[str] = None,
+                     connection_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    q = db.query(AiEvalExperiment).filter(AiEvalExperiment.tenant_id == tid, AiEvalExperiment.status == "completed")
+    q = q.filter(AiEvalExperiment.ai_item_ref == ai_item_ref) if ai_item_ref else \
+        q.filter(AiEvalExperiment.target_connection_id == connection_id)
+    seen, out = set(), []
+    for e in q.order_by(AiEvalExperiment.completed_at.desc()).limit(500).all():
+        if e.target_model not in seen:
+            seen.add(e.target_model)
+            out.append(experiment_view(e))
+    return out
+
+
+# ─── after an experiment completes ───────────────────────────────────────────
+
+def _item_record(e: AiEvalExperiment) -> Dict[str, Any]:
+    failed = failed_metrics(e)
+    return {"experiment_id": e.id, "name": e.name, "gate": e.gate, "failed": failed,
+            "failed_names": [e.summary[k]["name"] for k in failed],
+            "severity": ("high" if any(k in HIGH_METRICS for k in failed) else "medium") if e.gate == "fail" else None,
+            "means": {e.summary[k]["name"]: e.summary[k]["mean"] for k in e.summary},
+            "thresholds": {e.summary[k]["name"]: [e.summary[k]["direction"], e.summary[k]["threshold"]]
+                           for k in e.summary},
+            "pass_rate": e.pass_rate, "evaluated_at": _iso(e.completed_at)}
+
+
+def _host_of(db: Session, tid: int, ref: Optional[str]):
+    parts = (ref or "").split(":", 1)
+    if len(parts) != 2 or not parts[0].isdigit():
+        return None, None
+    from grc.modules.ai_inventory.service import hosts_with_ai
+    hosts = hosts_with_ai(db, tid, [int(parts[0])])
+    return (hosts[0], parts[1]) if hosts else (None, parts[1])
+
+
+def after_completion(db: Session, e: AiEvalExperiment) -> None:
+    """A completed experiment's effects elsewhere: the event (gate failed), and for a connection made from an AI
+    inventory item, the item's latest evaluation for this model (pass / fail only), its risk factor and finding.
+    Commits. Each part is best-effort: the experiment's own result is already stored."""
+    from grc.modules.ai_inventory import service as inv
+    host, key = _host_of(db, e.tenant_id, e.ai_item_ref)
+    if e.gate == "fail":
+        payload = {"experiment_id": e.id, "experiment_name": e.name, "connection": e.target_connection_name,
+                   "provider": e.target_provider, "model": e.target_model, "dataset": e.dataset_name,
+                   "failed_metrics": [e.summary[k]["name"] for k in failed_metrics(e)], "pass_rate": e.pass_rate,
+                   "host_asset_id": host.id if host else None,
+                   "host_name": (host.host_name or host.name) if host else None, "key": key if host else None}
+        inv._emit(db, e.tenant_id, [(EVENT, payload, f"eval:{e.id}")])
+        db.commit()
+    if host is None or e.gate not in ("pass", "fail"):
+        return
+    try:
+        if inv.set_evaluation(db, host, key, e.target_model, _item_record(e)):
+            db.commit()
+            inv.sync_ai_findings(db, host)
+    except Exception:  # noqa: BLE001 - the inventory side must never undo a finished experiment
+        db.rollback()
+        logger.warning("ai_evaluations: AI inventory update failed for experiment %s", e.id, exc_info=True)
+
+
+def delete_experiment(db: Session, e: AiEvalExperiment) -> None:
+    if e.status in ACTIVE:
+        raise Invalid("Cancel the experiment before deleting it.")
+    db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id).delete(synchronize_session=False)
+    db.delete(e)
+
+
+def list_experiments(db: Session, tid: int, *, status: Optional[str] = None, q: Optional[str] = None,
+                     model: Optional[str] = None, gate: Optional[str] = None) -> Dict[str, Any]:
+    base = db.query(AiEvalExperiment).filter(AiEvalExperiment.tenant_id == tid)
+    counts = {s: 0 for s in STATUSES}
+    for (s,) in base.with_entities(AiEvalExperiment.status).all():
+        counts[s] = counts.get(s, 0) + 1
+    if status:
+        base = base.filter(AiEvalExperiment.status == status)
+    if gate:
+        base = base.filter(AiEvalExperiment.gate == gate)
+    if model:
+        base = base.filter(AiEvalExperiment.target_model == model)
+    if q:
+        like = f"%{q.strip()[:100]}%"
+        base = base.filter(AiEvalExperiment.name.ilike(like) | AiEvalExperiment.target_model.ilike(like)
+                           | AiEvalExperiment.dataset_name.ilike(like)
+                           | AiEvalExperiment.target_connection_name.ilike(like))
+    rows = base.order_by(AiEvalExperiment.created_at.desc()).limit(1000).all()
+    models = sorted({m for (m,) in db.query(AiEvalExperiment.target_model).filter(
+        AiEvalExperiment.tenant_id == tid).distinct()})
+    return {"experiments": [experiment_view(e) for e in rows], "counts": counts, "models": models}
+
+
+def compare(db: Session, tid: int, ids: Iterable[int]) -> Dict[str, Any]:
+    """Side by side: each experiment's view and, per prompt (matched by item id), each experiment's result."""
+    exps = [e for e in (get_experiment(db, tid, i) for i in ids) if e is not None]
+    if len(exps) < 2:
+        raise Invalid("Pick at least two experiments to compare.")
+    prompts: Dict[str, Dict[str, Any]] = {}
+    for e in exps:
+        for r in db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id).order_by(AiEvalResult.idx).all():
+            p = prompts.setdefault(r.item_id or f"#{r.idx}", {"item_id": r.item_id, "category": r.category,
+                                                              "input": r.input, "results": {}})
+            p["results"][str(e.id)] = {"status": r.status, "output": r.output, "passed": r.passed,
+                                       "latency_ms": r.latency_ms, "cost_usd": r.cost_usd,
+                                       "metrics": {k: {kk: v.get(kk) for kk in ("status", "score", "passed")}
+                                                   for k, v in (r.metrics or {}).items()}}
+    return {"experiments": [experiment_view(e, full=True) for e in exps], "prompts": list(prompts.values())}

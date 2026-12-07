@@ -62,18 +62,20 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     }},
     # AI Discovery (modules/ai_inventory): an AI child reads its own item, a host the riskiest of its items.
     "ai": {"label": "AI discovery", "weight": 20, "fresh_days": 7, "factors": {
-        "exposure":         {"label": "AI runtime exposed on the network", "weight": 25, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.exposure",
+        "exposure":         {"label": "AI runtime exposed on the network", "weight": 23, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.exposure",
                              "points": "non-loopback bind on an AI API port = full, loopback only = 0"},
-        "approval":         {"label": "AI tool not approved", "weight": 20, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.approval",
+        "approval":         {"label": "AI tool not approved", "weight": 18, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.approval",
                              "points": "rejected = full · unreviewed 60% · approved with conditions 30% · approved = 0"},
-        "mcp_capability":   {"label": "AI agent tools (MCP) on the host", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.mcp_capability",
+        "mcp_capability":   {"label": "AI agent tools (MCP) on the host", "weight": 13, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.mcp_capability",
                              "points": "shell / file-system MCP server = full, other MCP servers = half"},
-        "model_source":     {"label": "Locally stored models of unvetted origin", "weight": 10, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.model_source",
+        "model_source":     {"label": "Locally stored models of unvetted origin", "weight": 9, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.model_source",
                              "points": "community / hub model = full, other local models = half"},
-        "secrets_exposure": {"label": "Data leaving through AI", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.secrets_exposure",
+        "secrets_exposure": {"label": "Data leaving through AI", "weight": 13, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.secrets_exposure",
                              "points": "unauthenticated AI API on the network = full, cloud AI app = half"},
-        "assessment":       {"label": "AI system criticality (approved assessment)", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.assessment",
+        "assessment":       {"label": "AI system criticality (approved assessment)", "weight": 14, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.assessment",
                              "points": "mission-critical = full · high 75% · moderate 50% · low 25% · not assessed = not measured"},
+        "evaluation":       {"label": "LLM failed its evaluation gate", "weight": 10, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.evaluation",
+                             "points": "bias / toxicity gate failed = full · other gate failed 60% · passed = 0 · never evaluated = not measured"},
     }},
     # Off by default: the outside-in model already scores TLS and transport for external assets, so
     # switching this on counts them a second time. The tenant may still choose to.

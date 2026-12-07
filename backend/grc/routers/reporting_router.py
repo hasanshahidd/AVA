@@ -907,6 +907,29 @@ DATASET_LABELS: Dict[str, str] = {
 DATASET_LABELS.update({k: v[0] for k, v in (*_HD_STD.items(), *_HD_LIB.items())})  # r5-ops + library
 
 
+def _llm_evaluations_spec() -> "DatasetSpec":
+    """One row per LLM evaluation experiment (ai_evaluations, §8.22): what was evaluated, with which judge and
+    dataset, how it ended (gate, pass rate) and what it cost. Real columns only."""
+    from ..modules.ai_evaluations.models import AiEvalExperiment
+    cols = [("id", "ID"), ("name", "Experiment"), ("status", "Status"), ("gate", "Gate"),
+            ("target_connection_name", "Connection"), ("target_model", "Model"), ("judge_model", "Judge model"),
+            ("dataset_name", "Dataset"), ("dataset_version", "Dataset version"), ("total", "Prompts"),
+            ("errors", "Errors"), ("pass_rate", "Pass rate"), ("cost_usd", "Cost (USD)"), ("source", "Started from"),
+            ("created_by_name", "Started by"), ("created_at", "Created"), ("completed_at", "Completed")]
+    return DatasetSpec(
+        AiEvalExperiment, permissions=["assets:ai_governance:*"], fields=[k for k, _ in cols], labels=dict(cols),
+        search=["name", "target_model", "dataset_name", "target_connection_name"],
+        sortable=["id", "name", "status", "gate", "target_model", "pass_rate", "cost_usd", "created_at", "completed_at"],
+        filterable={"status": "badge", "gate": "badge", "source": "badge", "target_model": "text", "name": "text",
+                    "dataset_name": "text", "pass_rate": "number", "cost_usd": "number", "created_at": "date",
+                    "completed_at": "date"},
+        default_order=("created_at", "desc"))
+
+
+SERVER_DATASETS["llm_evaluations"] = _llm_evaluations_spec()
+DATASET_LABELS["llm_evaluations"] = "LLM evaluations"
+
+
 def _dataset_label(key: str) -> str:
     return DATASET_LABELS.get(key, key.replace("_", " ").title())
 
@@ -1385,6 +1408,7 @@ AVA_DATASET_ALLOWLIST = [
     "discovery", "pentest_findings", "software_inventory", "pentest_scans", "ctem_scopes",
     "risk_posture", "licenses", "advisories", "ai_inventory", "ai_usage_exposure", *_HD_STD, *_HD_LIB,
 ]
+AVA_DATASET_ALLOWLIST.append("llm_evaluations")   # ai_evaluations (§8.22)
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────

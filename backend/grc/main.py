@@ -297,6 +297,8 @@ app.include_router(ai_repo_webhook_router)
 app.include_router(ai_saas_router)
 from .modules.ai_models.router import router as ai_models_router  # noqa: E402 - AI model connections (evaluations, gateway)
 app.include_router(ai_models_router)
+from .modules.ai_evaluations.router import router as ai_evaluations_router  # noqa: E402 - LLM evaluations (§8.22)
+app.include_router(ai_evaluations_router)
 app.include_router(helpdesk_router)
 app.include_router(chatbot_router)
 # Business Continuity Management — unique /bcm prefix, order-independent.

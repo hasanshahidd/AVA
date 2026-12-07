@@ -55,6 +55,7 @@ export const DATASET_LABELS: Record<string, string> = {
   advisories: 'Security Advisories',
   ai_inventory: 'AI Inventory',
   ai_usage_exposure: 'AI usage & exposure',
+  llm_evaluations: 'LLM evaluations',
 };
 /** Labels of the Help Desk library reports (hd_std_*), filled by HdLibraryPanel from /helpdesk/report-library. */
 export const LIBRARY_LABELS: Record<string, string> = {};
