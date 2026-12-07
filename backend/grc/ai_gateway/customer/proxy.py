@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import anyio
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from grc.modules.ai_models import adapters, pricing
@@ -34,6 +35,7 @@ from .. import gateway, rails
 from ..catalog import GUARDRAIL_BY_KEY, GUARDRAILS
 from ..gateway import GuardrailBlocked
 from ..settings import applies
+from . import content
 from . import keys as K
 from .limits import add_tokens, budget_state, check_rate, month_usage
 from .models import AiGatewayKey, AiGatewayRequest, AiGatewayRoute
@@ -42,7 +44,8 @@ logger = logging.getLogger(__name__)
 
 FEATURE = "customer_gateway"
 UPSTREAM_TIMEOUT_S = 300.0
-SAMPLE_CHARS = 4000
+# The request detail's timeline (ms since the request was received), in order.
+STEPS = ("input_guardrails", "upstream_sent", "first_token", "last_token", "output_guardrails", "returned")
 MAX_EMBED_INPUTS = 2048
 OUTPUT_RAILS = tuple(g["key"] for g in GUARDRAILS if g["group"] == "output")
 _FINISH = ("stop", "length", "tool_calls", "content_filter", "function_call")
@@ -102,6 +105,7 @@ class Caller:
     tpm_limit: Optional[int]
     user_ref: Optional[str]
     endpoint: str
+    capture: bool = True        # the key's own capture switch (the tenant's is read when the row is written)
 
 
 @dataclass
@@ -129,9 +133,14 @@ class Rec:
     ttft_ms: Optional[int] = None
     guardrail_mode: Optional[str] = None
     hits: List[dict] = field(default_factory=list)
-    prompt_text: Optional[str] = None
-    answer_text: Optional[str] = None
     route_name: Optional[str] = None         # the asked-for model when no route matched
+    finish_reason: Optional[str] = None
+    marks: Dict[str, int] = field(default_factory=dict)
+    request_body: Any = None                 # what the app sent (captured, masked, when capture is on)
+    reply_body: Any = None                   # what the app got back
+
+    def mark(self, step: str, started: float) -> None:
+        self.marks.setdefault(step, _elapsed(started))
 
     def fail(self, e: GatewayError) -> None:
         self.status_code, self.outcome, self.error_class = e.status, e.outcome, e.error_class
@@ -142,6 +151,21 @@ class Rec:
         u = result.get("usage") or {}
         self.tokens_in, self.tokens_out = u.get("input"), u.get("output")
         self.upstream_model = result.get("raw_model")
+        fr = result.get("finish_reason")
+        self.finish_reason = fr[:20] if isinstance(fr, str) else None
+
+
+def _reply(text: Optional[str], tool_calls: Any) -> Dict[str, Any]:
+    calls = [{"id": t.get("id"), "name": t.get("name"), "arguments": t.get("arguments")}
+             for t in tool_calls or [] if isinstance(t, dict)]
+    return {"content": text or None, **({"tool_calls": calls} if calls else {})}
+
+
+def _reply_of(obj) -> Dict[str, Any]:
+    """The reply as the app received it (after answer-side redaction)."""
+    msg = obj.choices[0].message
+    return _reply(msg.content, [{"id": t.id, "name": t.function.name, "arguments": t.function.arguments}
+                                for t in msg.tool_calls or []])
 
 
 def new_rid() -> str:
@@ -253,7 +277,8 @@ def open_call(authorization: Optional[str], request_slug: Optional[str], endpoin
         if k is None:
             raise _auth_error()
         caller = Caller(rid=rid, slug=slug, tenant_id=k.tenant_id, key_id=k.id, key_name=k.name, app_tag=k.app_tag,
-                        tpm_limit=k.tpm_limit, user_ref=(user_ref or None) and user_ref[:200], endpoint=endpoint)
+                        tpm_limit=k.tpm_limit, user_ref=(user_ref or None) and user_ref[:200], endpoint=endpoint,
+                        capture=k.capture is not False)
         try:
             st = K.state(k)
             if st != "active":
@@ -417,30 +442,11 @@ def _buffered_chunks(rid: str, created: int, route: str, obj, result: Dict[str, 
     return out + _tail(rid, created, route, obj.choices[0].finish_reason, result, include_usage)
 
 
-def _text_of(messages: List[dict]) -> str:
-    lines = []
-    for m in messages:
-        c = m.get("content")
-        text = c if isinstance(c, str) else " ".join(p.get("text") or "" for p in c or [] if isinstance(p, dict)) \
-            if isinstance(c, list) else ""
-        if text:
-            lines.append(f"{m.get('role')}: {text}")
-    return "\n".join(lines)
-
-
 # ─── the log row (worker thread) ─────────────────────────────────────────────
 
-def _redact(text: Optional[str]) -> Optional[str]:
-    """Presidio redaction (personal data + secrets) for a stored sample, whatever the guardrail settings are."""
-    if not text:
-        return None
-    from .. import detectors
-    entities = rails.PII_INPUT + list(detectors.custom_data().get("secret_entities") or [])
-    return detectors.redact(text, detectors._dedupe(detectors.find(text, entities)))[:SAMPLE_CHARS]
-
-
 def finalize(c: Optional[Caller], t: Optional[Target], rec: Rec) -> None:
-    """Write the request's log row, count its tokens for the rate limit, run the alert checks. Never raises."""
+    """Write the request's log row (and its captured prompt and reply), count its tokens for the rate limit, run
+    the alert checks. Runs after the answer went out. Never raises."""
     if c is None:            # an unknown key: there is no tenant to log it under
         return
     db = None
@@ -453,8 +459,8 @@ def finalize(c: Optional[Caller], t: Optional[Target], rec: Rec) -> None:
         if t is not None and rec.tokens_in is not None:
             cost = pricing.cost_usd(t.provider, t.model, {"input": rec.tokens_in, "output": rec.tokens_out or 0},
                                     pricing.tenant_overrides(db, c.tenant_id), raw_model=rec.upstream_model)
-        samples = K.settings_of(tenant)["store_samples"]
-        db.add(AiGatewayRequest(
+        cfg = K.settings_of(tenant)
+        row = AiGatewayRequest(
             tenant_id=c.tenant_id, request_id=c.rid, created_at=datetime.utcnow(), endpoint=rec.endpoint, key_id=c.key_id,
             key_name=c.key_name, app_tag=c.app_tag, user_ref=c.user_ref,
             route_name=t.route_name if t else (rec.route_name or None) and rec.route_name[:100],
@@ -464,8 +470,11 @@ def finalize(c: Optional[Caller], t: Optional[Target], rec: Rec) -> None:
             error_message=rec.error_message, tokens_in=rec.tokens_in, tokens_out=rec.tokens_out, cost_usd=cost,
             latency_ms=rec.latency_ms, ttft_ms=rec.ttft_ms, guardrail_mode=rec.guardrail_mode,
             guardrail_decision=decision(rec.hits) if rec.guardrail_mode else None, guardrail_hits=rec.hits or None,
-            sample_prompt=_redact(rec.prompt_text) if samples else None,
-            sample_answer=_redact(rec.answer_text) if samples else None))
+            finish_reason=rec.finish_reason, timings={k: rec.marks[k] for k in STEPS if k in rec.marks} or None)
+        db.add(row)
+        if cfg["capture"] and c.capture and rec.request_body is not None:
+            db.flush()
+            content.store(db, row, rec.request_body, rec.reply_body, pii=cfg["pii_mask"])
         db.query(AiGatewayKey).filter(AiGatewayKey.id == c.key_id).update({"last_used_at": datetime.utcnow()},
                                                                          synchronize_session=False)
         db.commit()
@@ -487,6 +496,19 @@ def _elapsed(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 
 
+def _send(resp, caller: Optional[Caller], target: Optional[Target], rec: Rec, started: float):
+    """The answer, with the log row written after it went out (masking the captured text takes time)."""
+    rec.mark("returned", started)
+    rec.latency_ms = rec.marks["returned"]
+    resp.background = BackgroundTask(finalize, caller, target, rec)
+    return resp
+
+
+def _failed(e: GatewayError, caller, target, rec: Rec, rid: str, started: float):
+    rec.fail(e)
+    return _send(error_response(e, rid), caller or e.caller, target or e.target, rec, started)
+
+
 async def models(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str]):
     rid, started, rec = new_rid(), time.monotonic(), Rec("models")
     caller = None
@@ -494,14 +516,8 @@ async def models(authorization: Optional[str], request_slug: Optional[str], user
         caller, _ = await run_in_threadpool(open_call, authorization, request_slug, "models", None, rid, user_ref)
         data = await run_in_threadpool(_allowed_routes, caller)
     except GatewayError as e:
-        caller = caller or e.caller
-        rec.fail(e)
-        rec.latency_ms = _elapsed(started)
-        await run_in_threadpool(finalize, caller, None, rec)
-        return error_response(e, rid)
-    rec.latency_ms = _elapsed(started)
-    await run_in_threadpool(finalize, caller, None, rec)
-    return JSONResponse({"object": "list", "data": data}, headers={"X-Request-Id": rid})
+        return _failed(e, caller, None, rec, rid, started)
+    return _send(JSONResponse({"object": "list", "data": data}, headers={"X-Request-Id": rid}), caller, None, rec, started)
 
 
 def _allowed_routes(c: Caller) -> List[dict]:
@@ -522,6 +538,8 @@ async def embeddings(authorization: Optional[str], request_slug: Optional[str], 
     try:
         parsed, perr = _try(parse_embeddings, body)
         rec.route_name = body.get("model") if isinstance(body, dict) and isinstance(body.get("model"), str) else None
+        if parsed:
+            rec.request_body = {"input": parsed["inputs"]}
         caller, target = await run_in_threadpool(open_call, authorization, request_slug, "embeddings",
                                                  parsed["model"] if parsed else None, rid,
                                                  user_ref or (parsed or {}).get("user"), embeddings=True)
@@ -530,31 +548,31 @@ async def embeddings(authorization: Optional[str], request_slug: Optional[str], 
         rec.guardrail_mode = "enforced"
         call, msgs, _tools, hits = await run_in_threadpool(
             guard_prompt, caller, [{"role": "user", "content": t} for t in parsed["inputs"]], target.model)
-        rec.hits, rec.prompt_text = hits, _text_of(msgs)
+        rec.hits = hits
+        rec.mark("input_guardrails", started)
         inputs = [m["content"] for m in msgs]
+        rec.mark("upstream_sent", started)
         try:
             result = await run_in_threadpool(lambda: adapters.embed(target.conn, inputs, model=target.model,
                                                                     dimensions=parsed["dimensions"], timeout=UPSTREAM_TIMEOUT_S))
         except ModelCallError as e:
             raise upstream_error(e)
+        rec.mark("last_token", started)
         rec.usage(result)
         _resp, ahits = await run_in_threadpool(guard_answer, caller, call, None)
         rec.hits += ahits
+        rec.mark("output_guardrails", started)
     except GatewayError as e:
-        caller, target = caller or e.caller, target or e.target
-        rec.fail(e)
-        rec.latency_ms = _elapsed(started)
-        await run_in_threadpool(finalize, caller, target, rec)
-        return error_response(e, rid)
-    rec.latency_ms = _elapsed(started)
-    await run_in_threadpool(finalize, caller, target, rec)
+        return _failed(e, caller, target, rec, rid, started)
     b64 = parsed["encoding_format"] == "base64"
     data = [{"object": "embedding", "index": i,
              "embedding": base64.b64encode(struct.pack(f"<{len(v)}f", *v)).decode() if b64 else v}
             for i, v in enumerate(result["vectors"])]
+    rec.reply_body = {"vectors": len(data), "dimensions": len(result["vectors"][0]) if result["vectors"] else 0}
     n = rec.tokens_in or 0
-    return JSONResponse({"object": "list", "data": data, "model": target.route_name,
-                         "usage": {"prompt_tokens": n, "total_tokens": n}}, headers={"X-Request-Id": rid})
+    return _send(JSONResponse({"object": "list", "data": data, "model": target.route_name,
+                               "usage": {"prompt_tokens": n, "total_tokens": n}}, headers={"X-Request-Id": rid}),
+                 caller, target, rec, started)
 
 
 def _try(fn, body):
@@ -572,6 +590,8 @@ async def chat(authorization: Optional[str], request_slug: Optional[str], user_r
         parsed, perr = _try(parse_chat, body)
         rec.stream = bool(parsed and parsed["stream"])
         rec.route_name = body.get("model") if isinstance(body, dict) and isinstance(body.get("model"), str) else None
+        if parsed:
+            rec.request_body = {"messages": parsed["messages"], **({"tools": parsed["tools"]} if parsed["tools"] else {})}
         caller, target = await run_in_threadpool(open_call, authorization, request_slug, "chat/completions",
                                                  parsed["model"] if parsed else None, rid,
                                                  user_ref or (parsed or {}).get("user"))
@@ -580,7 +600,8 @@ async def chat(authorization: Optional[str], request_slug: Optional[str], user_r
         rec.guardrail_mode = "enforced"
         call, msgs, tools, hits = await run_in_threadpool(guard_prompt, caller, parsed["messages"], target.model,
                                                           parsed["tools"])
-        rec.hits, rec.prompt_text = hits, _text_of(msgs)
+        rec.hits = hits
+        rec.mark("input_guardrails", started)
         kw = dict(model=target.model, temperature=parsed["temperature"], max_tokens=parsed["max_tokens"], tools=tools)
         if not parsed["stream"]:
             return await _chat_once(caller, target, rec, call, msgs, kw, rid, created, started)
@@ -588,54 +609,59 @@ async def chat(authorization: Optional[str], request_slug: Optional[str], user_r
             return await _chat_buffered(caller, target, rec, call, msgs, kw, rid, created, started, parsed["include_usage"])
         return await _chat_passthrough(caller, target, rec, call, msgs, kw, rid, created, started, parsed["include_usage"])
     except GatewayError as e:
-        caller, target = caller or e.caller, target or e.target
-        rec.fail(e)
-        rec.latency_ms = _elapsed(started)
-        await run_in_threadpool(finalize, caller, target, rec)
-        return error_response(e, rid)
+        if e.error_class == "guardrail_blocked" and rec.marks.get("last_token") is not None:
+            rec.reply_body = {"blocked": True}      # a blocked answer is not kept: it held what a rule stopped
+        return _failed(e, caller, target, rec, rid, started)
 
 
 async def _chat_once(caller, target, rec, call, msgs, kw, rid, created, started):
+    rec.mark("upstream_sent", started)
     try:
         result = await run_in_threadpool(lambda: adapters.chat(target.conn, msgs, timeout=UPSTREAM_TIMEOUT_S, **kw))
     except ModelCallError as e:
         raise upstream_error(e)
+    rec.mark("first_token", started)
+    rec.mark("last_token", started)
     rec.usage(result)
-    rec.answer_text = result.get("text")
     out, ahits = await run_in_threadpool(guard_answer, caller, call, _completion(rid, created, target.route_name, result))
     rec.hits += ahits
-    rec.latency_ms = _elapsed(started)
-    await run_in_threadpool(finalize, caller, target, rec)
-    return JSONResponse(_chat_json(out, result), headers={"X-Request-Id": rid})
+    rec.mark("output_guardrails", started)
+    rec.reply_body = _reply_of(out)
+    return _send(JSONResponse(_chat_json(out, result), headers={"X-Request-Id": rid}), caller, target, rec, started)
 
 
-async def _collect(target, msgs, kw) -> Dict[str, Any]:
+async def _collect(target, msgs, kw, rec: Rec, started: float) -> Dict[str, Any]:
     done: Dict[str, Any] = {}
     try:
         async for ev in adapters.chat(target.conn, msgs, stream=True, timeout=UPSTREAM_TIMEOUT_S, **kw):
             if ev["type"] == "done":
                 done = ev
+            else:
+                rec.mark("first_token", started)
     except ModelCallError as e:
         raise upstream_error(e)
+    rec.mark("last_token", started)
     return done
 
 
 async def _chat_buffered(caller, target, rec, call, msgs, kw, rid, created, started, include_usage):
     rec.guardrail_mode = "buffered"
-    result = await _collect(target, msgs, kw)
+    rec.mark("upstream_sent", started)
+    result = await _collect(target, msgs, kw, rec, started)
     rec.usage(result)
-    rec.answer_text = result.get("text")
     out, ahits = await run_in_threadpool(guard_answer, caller, call, _completion(rid, created, target.route_name, result))
     rec.hits += ahits
+    rec.mark("output_guardrails", started)
+    rec.reply_body = _reply_of(out)
     chunks = _buffered_chunks(rid, created, target.route_name, out, result, include_usage)
-    rec.latency_ms = rec.ttft_ms = _elapsed(started)    # the client's first token arrives with the whole answer
-    await run_in_threadpool(finalize, caller, target, rec)
-    return StreamingResponse(iter(chunks), media_type="text/event-stream",
-                             headers={"X-Request-Id": rid, "Cache-Control": "no-cache"})
+    rec.ttft_ms = _elapsed(started)    # the app's first token arrives with the whole answer
+    return _send(StreamingResponse(iter(chunks), media_type="text/event-stream",
+                                   headers={"X-Request-Id": rid, "Cache-Control": "no-cache"}), caller, target, rec, started)
 
 
 async def _chat_passthrough(caller, target, rec, call, msgs, kw, rid, created, started, include_usage):
     rec.guardrail_mode = "observed"
+    rec.mark("upstream_sent", started)
     agen = adapters.chat(target.conn, msgs, stream=True, timeout=UPSTREAM_TIMEOUT_S, **kw)
     try:
         first = await agen.__anext__()          # connect / HTTP errors still answer as a proper error status
@@ -651,22 +677,26 @@ async def _chat_passthrough(caller, target, rec, call, msgs, kw, rid, created, s
             while ev is not None:
                 if ev["type"] == "delta":
                     rec.ttft_ms = rec.ttft_ms or _elapsed(started)
+                    rec.mark("first_token", started)
                     yield _chunk(rid, created, route, {"content": ev["text"]})
                 elif ev["type"] == "tool_call":
                     rec.ttft_ms = rec.ttft_ms or _elapsed(started)
+                    rec.mark("first_token", started)
                     fn = {k: v for k, v in (("name", ev.get("name")), ("arguments", ev.get("arguments_delta"))) if v is not None}
                     yield _chunk(rid, created, route, {"tool_calls": [{"index": ev.get("index", 0), **(
                         {"id": ev["id"], "type": "function"} if ev.get("id") else {}), "function": fn}]})
                 else:
                     final = ev
+                    rec.mark("last_token", started)
                 try:
                     ev = await agen.__anext__()
                 except StopAsyncIteration:
                     ev = None
             rec.usage(final)
-            rec.answer_text = final.get("text")
+            rec.reply_body = _reply(final.get("text"), final.get("tool_calls"))
             for part in _tail(rid, created, route, final.get("finish_reason"), final, include_usage):
                 yield part
+            rec.mark("returned", started)
         except ModelCallError as e:
             err = upstream_error(e)
             rec.fail(err)
@@ -679,12 +709,14 @@ async def _chat_passthrough(caller, target, rec, call, msgs, kw, rid, created, s
         finally:
             with anyio.CancelScope(shield=True):
                 await agen.aclose()
-                rec.latency_ms = _elapsed(started)
+                rec.mark("returned", started)
+                rec.latency_ms = rec.marks["returned"]
                 if final:
                     try:
                         _o, ahits = await run_in_threadpool(guard_answer, caller, call,
                                                             _completion(rid, created, route, final), observe=True)
                         rec.hits += ahits
+                        rec.mark("output_guardrails", started)
                     except Exception:  # noqa: BLE001 - the post-hoc scan must not lose the log row
                         logger.exception("AI gateway: post-hoc answer scan failed for %s", rid)
                 await run_in_threadpool(finalize, caller, target, rec)

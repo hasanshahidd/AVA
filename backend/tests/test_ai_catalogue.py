@@ -17,7 +17,8 @@ def test_covers_the_planned_products_and_categories():
             "text-generation-webui", "open-webui", "comfyui", "claude", "chatgpt", "copilot", "cursor", "windsurf",
             "github-copilot", "browser-ai-assistant", "py-openai", "py-torch", "model-files", "mcp-config", "gpu"} <= keys
     assert len(keys) == len(cat.ENTRIES)                                   # unique keys
-    assert {e["category"] for e in cat.ENTRIES} == set(cat.CATEGORIES)     # every category used, none unknown
+    # model_api: AI gateway routes only (built at read time, plan §8.23), never a catalogue entry
+    assert {e["category"] for e in cat.ENTRIES} == set(cat.CATEGORIES) - {"model_api"}   # every category used, none unknown
     assert any(e["ide_ext"] for e in cat.ENTRIES) and any(e["pip"] for e in cat.ENTRIES)
     c = cat.get_catalogue()
     assert c["version"] == cat.CATALOGUE_VERSION and len(c["entries"]) == len(cat.ENTRIES)

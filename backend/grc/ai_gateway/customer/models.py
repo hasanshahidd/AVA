@@ -3,7 +3,9 @@
 grc_ai_gateway_keys      virtual keys: only the sha256 of the key is stored, plus a display prefix and last four.
 grc_ai_gateway_routes    route name (what an app sends as "model") -> AI model connection + model.
 grc_ai_gateway_requests  one row per call: who, which route, outcome, tokens, cost, timing, guardrail verdicts.
-                         No prompt or answer text unless the tenant turned on redacted samples (30 days).
+                         No prompt or reply text: that is in the payload table, so the log stays light.
+grc_ai_gateway_payloads  the captured request messages and reply (plan §8.24), 1:1 with a request row; secrets
+                         always masked, personal data masked per tenant setting; 64 KB per side; own retention.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from sqlalchemy import (JSON, BigInteger, Boolean, Column, DateTime, Float, Fore
 
 from grc.models._00_base import Base
 
-__all__ = ["AiGatewayKey", "AiGatewayRoute", "AiGatewayRequest"]
+__all__ = ["AiGatewayKey", "AiGatewayRoute", "AiGatewayRequest", "AiGatewayPayload"]
 
 
 class AiGatewayKey(Base):
@@ -40,6 +42,7 @@ class AiGatewayKey(Base):
     last_used_at = Column(DateTime, nullable=True)
     budget_alerts_sent = Column(JSON, nullable=True)         # ["2026-12:80", "2026-12:100"]
     last_spike_alert_at = Column(DateTime, nullable=True)
+    capture = Column(Boolean, nullable=False, default=True)  # store prompt and reply (off e.g. for an HR app)
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -92,8 +95,26 @@ class AiGatewayRequest(Base):
     guardrail_mode = Column(String(12), nullable=True)       # enforced | buffered | observed
     guardrail_decision = Column(String(12), nullable=True)   # allowed | warned | redacted | blocked
     guardrail_hits = Column(JSON, nullable=True)             # [{stage: prompt|answer, guardrail, mode, action, ...}]
-    sample_prompt = Column(Text, nullable=True)              # Presidio-redacted, only with the tenant setting
-    sample_answer = Column(Text, nullable=True)
+    finish_reason = Column(String(20), nullable=True)
+    timings = Column(JSON, nullable=True)                    # {step: ms since received}, see proxy.STEPS
+    content_deleted_by = Column(String(200), nullable=True)  # who deleted the captured prompt and reply
+    content_deleted_at = Column(DateTime, nullable=True)
 
     __table_args__ = (Index("ix_ai_gw_req_tenant_time", "tenant_id", "created_at"),
                       Index("ix_ai_gw_req_key_time", "key_id", "created_at"))
+
+
+class AiGatewayPayload(Base):
+    __tablename__ = "grc_ai_gateway_payloads"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    request_pk = Column(Integer, ForeignKey("grc_ai_gateway_requests.id", ondelete="CASCADE"), nullable=False,
+                        unique=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    request_json = Column(Text, nullable=True)               # {"messages": [...], "tools": [...], "input": [...]}
+    reply_json = Column(Text, nullable=True)                 # {"content": ..., "tool_calls": [...]}
+    request_truncated = Column(Boolean, nullable=False, default=False)
+    reply_truncated = Column(Boolean, nullable=False, default=False)
+    pii_masked = Column(Boolean, nullable=False, default=False)
+    secrets_masked = Column(Integer, nullable=False, default=0)

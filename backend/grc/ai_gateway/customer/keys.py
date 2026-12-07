@@ -23,8 +23,8 @@ _SECRET_BYTES = 32
 _KEY_RE = re.compile(r"^cvk_([a-z0-9][a-z0-9_-]{0,39})\.([A-Za-z0-9_-]{40,64})$")
 
 SETTINGS_KEY = "ai_gateway"
-RETENTION_DEFAULT, RETENTION_MIN, RETENTION_MAX = 90, 7, 365
-SAMPLE_RETENTION_DAYS = 30            # fixed (owner ruling)
+RETENTION_DEFAULT, RETENTION_MIN, RETENTION_MAX = 90, 7, 365                    # request log (metadata)
+PAYLOAD_RETENTION_DEFAULT, PAYLOAD_RETENTION_MIN, PAYLOAD_RETENTION_MAX = 30, 1, 365   # prompt and reply (§8.24)
 # Error-spike alert (owner ruling, shown read-only in Settings)
 SPIKE_MIN_REQUESTS, SPIKE_ERROR_RATE, SPIKE_WINDOW_MIN, SPIKE_COOLDOWN_MIN = 20, 0.25, 15, 60
 BUDGET_THRESHOLDS = (80, 100)
@@ -90,17 +90,30 @@ def tenant_row(db: Session):
     return db.query(Tenant).first()
 
 
+def _days(v: Any, lo: int, hi: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
 def settings_of(tenant: Any) -> Dict[str, Any]:
+    """capture (prompt and reply, default on), pii_mask (default on for bank tenants), and both retentions."""
+    from ..settings import is_bank_tenant
     raw = ((getattr(tenant, "settings", None) or {}) if tenant is not None else {}).get(SETTINGS_KEY)
     raw = raw if isinstance(raw, dict) else {}
-    days = raw.get("retention_days")
-    ok = isinstance(days, int) and not isinstance(days, bool) and RETENTION_MIN <= days <= RETENTION_MAX
-    return {"store_samples": raw.get("store_samples") is True, "retention_days": days if ok else RETENTION_DEFAULT}
+    days, pdays = raw.get("retention_days"), raw.get("payload_retention_days")
+    return {"capture": raw.get("capture") is not False,
+            "pii_mask": raw["pii_mask"] if isinstance(raw.get("pii_mask"), bool) else is_bank_tenant(tenant),
+            "retention_days": days if _days(days, RETENTION_MIN, RETENTION_MAX) else RETENTION_DEFAULT,
+            "payload_retention_days": pdays if _days(pdays, PAYLOAD_RETENTION_MIN, PAYLOAD_RETENTION_MAX)
+            else PAYLOAD_RETENTION_DEFAULT}
 
 
-def save_settings(tenant: Any, store_samples: bool, retention_days: int) -> Dict[str, Any]:
-    if not (RETENTION_MIN <= retention_days <= RETENTION_MAX):
+def save_settings(tenant: Any, capture: bool, pii_mask: bool, retention_days: int,
+                  payload_retention_days: int) -> Dict[str, Any]:
+    if not _days(retention_days, RETENTION_MIN, RETENTION_MAX):
         raise ValueError(f"Keep the request log for {RETENTION_MIN} to {RETENTION_MAX} days.")
-    value = {"store_samples": bool(store_samples), "retention_days": int(retention_days)}
+    if not _days(payload_retention_days, PAYLOAD_RETENTION_MIN, PAYLOAD_RETENTION_MAX):
+        raise ValueError(f"Keep prompts and replies for {PAYLOAD_RETENTION_MIN} to {PAYLOAD_RETENTION_MAX} days.")
+    value = {"capture": bool(capture), "pii_mask": bool(pii_mask), "retention_days": retention_days,
+             "payload_retention_days": payload_retention_days}
     tenant.settings = {**(tenant.settings or {}), SETTINGS_KEY: value}    # a new dict: JSON columns track reassignment
     return value

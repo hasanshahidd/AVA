@@ -1,10 +1,12 @@
-"""Customer AI gateway management API (/ai-gateway): monitoring overview, request log, keys, routes, settings.
-Read with assets:ai_governance:view; keys, routes and settings change with admin:settings:edit. A key is answered
-in full exactly once (the create call); afterwards only its prefix and last four characters."""
+"""Customer AI gateway management API (/ai-gateway): monitoring overview, health, request log, keys, routes,
+settings. Read with assets:ai_governance:view; keys, routes and settings change with admin:settings:edit. A key is
+answered in full exactly once (the create call); afterwards only its prefix and last four characters.
+Captured prompt and reply text (plan §8.24) is read, searched and deleted only with admin:settings:edit; every
+read and every deletion writes an audit row (never the text itself)."""
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,8 +17,10 @@ from sqlalchemy.orm import Session
 from grc.models import get_db
 from grc.routers.admin_router import check_permission, require_permission
 
+from . import content
 from . import keys as K
 from . import stats
+from .health import THRESHOLDS, health as route_health
 from .limits import month_usage
 from .models import AiGatewayKey, AiGatewayRequest, AiGatewayRoute
 
@@ -27,6 +31,8 @@ require_view = require_permission(VIEW)
 require_edit = require_permission(EDIT)
 ROUTE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
 MAX_ROUTES_PER_KEY = 200
+MAX_DELETE_IDS = 1000
+AUDIT_IDS = 5000               # ids listed in one deletion's audit row (the count is always exact)
 
 
 def _tenant(db: Session) -> int:
@@ -52,7 +58,7 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 # ─── monitoring ──────────────────────────────────────────────────────────────
 
 @router.get("/overview", description="Requests, errors, latency, tokens and cost over a range")
-def overview(range: Literal["24h", "7d", "30d"] = "24h", by: Optional[Literal["key", "model", "app"]] = None,
+def overview(range: Literal["24h", "7d", "30d"] = "24h", by: Optional[Literal["key", "model", "app", "user"]] = None,
              metric: Literal["requests", "tokens", "cost"] = "requests", db: Session = Depends(get_db),
              user=Depends(require_view)):
     return stats.overview(db, _tenant(db), range, by, metric)
@@ -64,7 +70,44 @@ def _since(rng: Optional[str], start: Optional[datetime]) -> Optional[datetime]:
     return datetime.utcnow() - stats.RANGES[rng][0] if rng in stats.RANGES else None
 
 
-@router.get("/requests", description="The request log (never prompt or answer text)")
+@router.get("/health", description="Health of each route, connection and model from the last 15 minutes of traffic")
+def health(db: Session = Depends(get_db), user=Depends(require_view)):
+    return route_health(db, _tenant(db))
+
+
+class RequestFilter(BaseModel):
+    """The request log's filters (query string of GET /requests, or the body of a bulk delete)."""
+    model_config = ConfigDict(extra="forbid")
+
+    range: Optional[Literal["24h", "7d", "30d"]] = "24h"
+    start: Optional[datetime] = None
+    end: Optional[datetime] = None
+    outcome: Optional[Literal["ok", "error", "blocked"]] = None
+    key_id: Optional[int] = None
+    app_tag: Optional[str] = Field(None, max_length=64)
+    route: Optional[str] = Field(None, max_length=100)
+    model: Optional[str] = Field(None, max_length=200)
+    provider: Optional[str] = Field(None, max_length=32)
+    error_class: Optional[str] = Field(None, max_length=40)
+    endpoint: Optional[Literal["chat", "embeddings", "models"]] = None
+    guardrail: Optional[Literal["allowed", "warned", "redacted", "blocked", "observed"]] = None
+    q: Optional[str] = Field(None, max_length=100)
+    content_q: Optional[str] = Field(None, max_length=200)     # prompt / reply text: administrators only
+
+
+def _where(db: Session, user, tid: int, flt: RequestFilter) -> list:
+    since = _since(flt.range, flt.start)
+    f = stats.request_filters(tid, since=since, until=_naive(flt.end), outcome=flt.outcome, key_id=flt.key_id,
+                              app_tag=flt.app_tag, route=flt.route, model=flt.model, provider=flt.provider,
+                              error_class=flt.error_class, endpoint=flt.endpoint, guardrail=flt.guardrail, q=flt.q)
+    if flt.content_q and flt.content_q.strip():
+        if not check_permission(user, db, EDIT):
+            raise HTTPException(403, "Searching prompt and reply text is for administrators.")
+        f.append(content.search_filter(tid, flt.content_q))
+    return f
+
+
+@router.get("/requests", description="The request log (metadata; prompt and reply text only in the detail, admins)")
 def requests(range: Optional[Literal["24h", "7d", "30d"]] = "24h", start: Optional[datetime] = None,
              end: Optional[datetime] = None, outcome: Optional[Literal["ok", "error", "blocked"]] = None,
              key_id: Optional[int] = None, app_tag: Optional[str] = Query(None, max_length=64),
@@ -72,25 +115,88 @@ def requests(range: Optional[Literal["24h", "7d", "30d"]] = "24h", start: Option
              provider: Optional[str] = Query(None, max_length=32), error_class: Optional[str] = Query(None, max_length=40),
              endpoint: Optional[Literal["chat", "embeddings", "models"]] = None,
              guardrail: Optional[Literal["allowed", "warned", "redacted", "blocked", "observed"]] = None,
-             q: Optional[str] = Query(None, max_length=100), page: int = Query(1, ge=1),
-             page_size: int = Query(25, ge=1, le=100), sort: str = Query("-created_at", max_length=20),
-             db: Session = Depends(get_db), user=Depends(require_view)):
+             q: Optional[str] = Query(None, max_length=100), content_q: Optional[str] = Query(None, max_length=200),
+             page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+             sort: str = Query("-created_at", max_length=20), db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
-    since = _since(range, start)
-    f = stats.request_filters(tid, since=since, until=_naive(end), outcome=outcome, key_id=key_id, app_tag=app_tag,
-                              route=route, model=model, provider=provider, error_class=error_class, endpoint=endpoint,
-                              guardrail=guardrail, q=q)
-    out = stats.list_requests(db, f, page, page_size, sort)
-    s = K.settings_of(K.tenant_row(db))
-    return {**out, "facets": stats.facets(db, tid, since), "samples_enabled": s["store_samples"]}
+    flt = RequestFilter(range=range, start=start, end=end, outcome=outcome, key_id=key_id, app_tag=app_tag, route=route,
+                        model=model, provider=provider, error_class=error_class, endpoint=endpoint, guardrail=guardrail,
+                        q=q, content_q=content_q)
+    out = stats.list_requests(db, _where(db, user, tid, flt), page, page_size, sort)
+    cfg = K.settings_of(K.tenant_row(db))
+    return {**out, "facets": stats.facets(db, tid, _since(range, start)), "capture": cfg["capture"],
+            "can_read_content": check_permission(user, db, EDIT)}
 
 
-@router.get("/requests/{row_id}", description="Every logged field of one request, with the guardrail verdicts")
-def request_detail(row_id: int, db: Session = Depends(get_db), user=Depends(require_view)):
-    r = db.query(AiGatewayRequest).filter(AiGatewayRequest.tenant_id == _tenant(db), AiGatewayRequest.id == row_id).first()
+def _request(db: Session, tid: int, row_id: int) -> AiGatewayRequest:
+    r = db.query(AiGatewayRequest).filter(AiGatewayRequest.tenant_id == tid, AiGatewayRequest.id == row_id).first()
     if r is None:
         raise HTTPException(404, "Request not found")
-    return stats.request_view(r, full=True)
+    return r
+
+
+@router.get("/requests/{row_id}", description="Every logged field of one request; prompt and reply for admins")
+def request_detail(row_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_view)):
+    tid = _tenant(db)
+    r = _request(db, tid, row_id)
+    out = stats.request_view(r, full=True)
+    if not check_permission(user, db, EDIT):
+        return {**out, "content_status": "restricted", "content": None}
+    p = content.get(db, tid, r.id)
+    if p is None:
+        return {**out, "content_status": "deleted" if r.content_deleted_at else "not_captured", "content": None}
+    _audit(request, db, user, tid, "view", "ai_gateway_request", r.id, r.request_id,
+           f"Viewed the prompt and reply of AI gateway request {r.request_id}")
+    db.commit()
+    return {**out, "content_status": "available", "content": content.view(p)}
+
+
+def _who(user) -> str:
+    return getattr(user, "email", None) or getattr(user, "username", None) or f"user {user.id}"
+
+
+def _deleted(request: Request, db: Session, user, tid: int, ids: List[int], level: str, n: int) -> dict:
+    what = "prompt and reply" if level == "content" else "request"
+    _audit(request, db, user, tid, "delete", "ai_gateway_request", ids[0] if len(ids) == 1 else None,
+           f"{n} AI gateway request(s)", f"Deleted the {what} of {n} AI gateway request(s)",
+           before={"level": level, "count": n, "request_ids": ids[:AUDIT_IDS], "ids_truncated": len(ids) > AUDIT_IDS})
+    db.commit()
+    return {"deleted": n, "level": level}
+
+
+@router.delete("/requests/{row_id}", description="Delete one request's prompt and reply (level=content) or the "
+                                                 "whole request (level=request). Cannot be undone")
+def delete_request(row_id: int, request: Request, level: Literal["content", "request"] = "content",
+                   db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    r = _request(db, tid, row_id)
+    n = content.delete(db, tid, [r.id], level, _who(user))
+    if n == 0:
+        raise HTTPException(409, "This request has no stored prompt and reply.")
+    return _deleted(request, db, user, tid, [r.id], level, n)
+
+
+class BulkDelete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: Literal["content", "request"]
+    ids: Optional[List[int]] = Field(None, min_length=1, max_length=MAX_DELETE_IDS)
+    filter: Optional[RequestFilter] = None
+
+
+@router.post("/requests/delete", description="Delete prompts and replies, or whole requests, for the selected ids "
+                                             "or for everything the filter matches. Cannot be undone")
+def delete_requests(body: BulkDelete, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    if (body.ids is None) == (body.filter is None):
+        raise HTTPException(422, "Send either the request ids or a filter.")
+    if body.ids is not None:
+        ids = sorted(set(body.ids))
+    else:
+        ids = [i for (i,) in db.query(AiGatewayRequest.id).filter(*_where(db, user, tid, body.filter)).all()]
+    if not ids:
+        return {"deleted": 0, "level": body.level}
+    n = content.delete(db, tid, ids, body.level, _who(user))
+    return _deleted(request, db, user, tid, ids, body.level, n)
 
 
 # ─── keys ────────────────────────────────────────────────────────────────────
@@ -108,6 +214,7 @@ class KeyIn(BaseModel):
     rpm_limit: Optional[int] = Field(None, ge=1, le=1_000_000)
     tpm_limit: Optional[int] = Field(None, ge=1, le=10**10)
     expires_at: Optional[datetime] = None
+    capture: StrictBool = True           # store this key's prompts and replies (when the tenant captures)
 
 
 def _clean(body: KeyIn, db: Session, tid: int) -> dict:
@@ -124,13 +231,13 @@ def _clean(body: KeyIn, db: Session, tid: int) -> dict:
     return {"name": name, "owner": (body.owner or "").strip() or None, "app_tag": (body.app_tag or "").strip() or None,
             "allowed_routes": routes, "budget_tokens": body.budget_tokens, "budget_usd": body.budget_usd,
             "budget_mode": body.budget_mode, "rpm_limit": body.rpm_limit, "tpm_limit": body.tpm_limit,
-            "expires_at": _naive(body.expires_at)}
+            "expires_at": _naive(body.expires_at), "capture": body.capture}
 
 
 def _audited(k: AiGatewayKey) -> dict:
     return {f: (getattr(k, f).isoformat() if isinstance(getattr(k, f), datetime) else getattr(k, f))
             for f in ("name", "owner", "app_tag", "allowed_routes", "budget_tokens", "budget_usd", "budget_mode",
-                      "rpm_limit", "tpm_limit", "expires_at", "key_prefix")}
+                      "rpm_limit", "tpm_limit", "expires_at", "key_prefix", "capture")}
 
 
 def _key(db: Session, tid: int, key_id: int) -> AiGatewayKey:
@@ -311,14 +418,19 @@ def test_route(route_id: int, db: Session = Depends(get_db), user=Depends(requir
 
 class SettingsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    store_samples: StrictBool
+    capture: StrictBool
+    pii_mask: StrictBool
     retention_days: int = Field(..., ge=K.RETENTION_MIN, le=K.RETENTION_MAX)
+    payload_retention_days: int = Field(..., ge=K.PAYLOAD_RETENTION_MIN, le=K.PAYLOAD_RETENTION_MAX)
 
 
 def _settings_out(db: Session, user) -> dict:
     return {**K.settings_of(K.tenant_row(db)), "can_edit": check_permission(user, db, EDIT),
-            "fixed": {"sample_retention_days": K.SAMPLE_RETENTION_DAYS, "retention_min_days": K.RETENTION_MIN,
-                      "retention_max_days": K.RETENTION_MAX, "budget_alert_thresholds": list(K.BUDGET_THRESHOLDS),
+            "fixed": {"retention_min_days": K.RETENTION_MIN, "retention_max_days": K.RETENTION_MAX,
+                      "payload_retention_min_days": K.PAYLOAD_RETENTION_MIN,
+                      "payload_retention_max_days": K.PAYLOAD_RETENTION_MAX,
+                      "payload_cap_kb": content.PAYLOAD_CAP // 1024, "secrets_always_masked": True,
+                      "health": THRESHOLDS, "budget_alert_thresholds": list(K.BUDGET_THRESHOLDS),
                       "budget_period": "calendar month (UTC)",
                       "error_spike": {"min_requests": K.SPIKE_MIN_REQUESTS, "error_rate": K.SPIKE_ERROR_RATE,
                                       "window_minutes": K.SPIKE_WINDOW_MIN, "cooldown_minutes": K.SPIKE_COOLDOWN_MIN},
@@ -335,7 +447,7 @@ def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_d
     tid = _tenant(db)
     t = K.tenant_row(db)
     before = K.settings_of(t)
-    after = K.save_settings(t, body.store_samples, body.retention_days)
+    after = K.save_settings(t, body.capture, body.pii_mask, body.retention_days, body.payload_retention_days)
     _audit(request, db, user, tid, "update", "ai_gateway_settings", None, "AI gateway settings",
            "Changed the AI gateway settings", before, after)
     db.commit()

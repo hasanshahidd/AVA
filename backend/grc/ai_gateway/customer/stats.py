@@ -9,18 +9,21 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import keys as K
 from .limits import budget_state, month_usage
-from .models import AiGatewayKey, AiGatewayRequest, AiGatewayRoute
+from .models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest, AiGatewayRoute
 
 R = AiGatewayRequest
 RANGES = {"24h": (timedelta(hours=24), "hour"), "7d": (timedelta(days=7), "hour"), "30d": (timedelta(days=30), "day")}
 SPLIT_GROUPS = 5
 BREAKDOWN_ROWS = 10
+LIST_ROWS = 10                  # slowest requests, recent errors
 NO_APP = "(no app tag)"
+NO_USER = "(no user)"
+_FMT = {"day": "%Y-%m-%d 00:00:00", "hour": "%Y-%m-%d %H:00:00", "minute": "%Y-%m-%d %H:%M:00"}
 
 
 def iso(dt: Optional[datetime]) -> Optional[str]:
@@ -39,7 +42,7 @@ def _pg(db: Session) -> bool:
 def _bucket(db: Session, unit: str):
     if _pg(db):
         return func.date_trunc(unit, R.created_at)
-    return func.strftime("%Y-%m-%d 00:00:00" if unit == "day" else "%Y-%m-%d %H:00:00", R.created_at)
+    return func.strftime(_FMT[unit], R.created_at)
 
 
 def _as_dt(v: Any) -> datetime:
@@ -119,11 +122,18 @@ def overview(db: Session, tenant_id: int, rng: str, by: Optional[str] = None, me
     while t <= now:
         timeline.append({"t": iso(t), **per.get(t, _empty())})
         t += step
-    dims = {"key": (R.key_id,), "model": (R.model, R.provider), "app": (R.app_tag,)}
+    dims = {"key": (R.key_id,), "model": (R.model, R.provider), "app": (R.app_tag,), "user": (R.user_ref,)}
     names = dict(db.query(AiGatewayKey.id, AiGatewayKey.name).filter(AiGatewayKey.tenant_id == tenant_id).all())
-    breakdown = {name: _breakdown(db, f, cols, name, names) for name, cols in dims.items()}
+    breakdown = {name: _breakdown(db, f, cols, name, names, metric) for name, cols in dims.items()}
+    m = _bucket(db, "minute").label("m")
+    peak = db.query(func.count(R.id)).filter(*f).group_by(m).order_by(func.count(R.id).desc()).limit(1).scalar()
+    totals["rpm_avg"] = round(totals["requests"] / (span.total_seconds() / 60), 3)
+    totals["rpm_peak"] = int(peak or 0)
+    rows = lambda *w, order: [request_view(r) for r in db.query(R).filter(*f, *w).order_by(order, R.id.desc()).limit(LIST_ROWS)]
     out = {"range": rng, "bucket": unit, "from": iso(since), "to": iso(until), "totals": totals, "previous": previous,
-           "timeline": timeline, "breakdown": breakdown}
+           "timeline": timeline, "breakdown": breakdown,
+           "slowest": rows(R.outcome == "ok", R.latency_ms.isnot(None), order=R.latency_ms.desc()),
+           "recent_errors": rows(R.outcome == "error", order=R.created_at.desc())}
     if by in dims:
         out["split"] = _split(db, f, b, by, dims[by][0], metric, timeline, breakdown[by])
     return out
@@ -134,12 +144,20 @@ def _label(name: str, g: tuple, names: Dict[int, str]) -> Dict[str, Any]:
         return {"id": g[0], "label": names.get(g[0], f"Key {g[0]}") if g[0] is not None else "(no key)"}
     if name == "model":
         return {"id": g[0], "label": g[0] or "(no model)", "provider": g[1]}
+    if name == "user":
+        return {"id": g[0], "label": g[0] or NO_USER}
     return {"id": g[0], "label": g[0] or NO_APP}
 
 
-def _breakdown(db: Session, f, cols, name: str, names: Dict[int, str]) -> List[Dict[str, Any]]:
+_RANK = {"requests": lambda r: r["requests"], "tokens": lambda r: r["tokens_in"] + r["tokens_out"],
+         "cost": lambda r: r["cost_usd"]}
+
+
+def _breakdown(db: Session, f, cols, name: str, names: Dict[int, str], metric: str = "requests") -> List[Dict[str, Any]]:
+    """The top groups of a dimension, ranked by the chosen metric (requests, tokens or cost)."""
     rows = _grouped(db, f, list(cols))
-    items = sorted(({**_label(name, g, names), **row} for g, row in rows.items()), key=lambda r: -r["requests"])
+    rank = _RANK.get(metric, _RANK["requests"])
+    items = sorted(({**_label(name, g, names), **row} for g, row in rows.items()), key=lambda r: (-rank(r), -r["requests"]))
     return items[:BREAKDOWN_ROWS]
 
 
@@ -201,8 +219,12 @@ def request_view(r: AiGatewayRequest, full: bool = False) -> Dict[str, Any]:
            "ttft_ms": r.ttft_ms, "guardrail_mode": r.guardrail_mode, "guardrail_decision": r.guardrail_decision,
            "guardrail_count": len(r.guardrail_hits or [])}
     if full:
+        from .health import tokens_per_s
+        total = (r.tokens_in or 0) + (r.tokens_out or 0) if r.tokens_in is not None or r.tokens_out is not None else None
         out.update(error_message=r.error_message, connection_id=r.connection_id, guardrail_hits=r.guardrail_hits or [],
-                   sample_prompt=r.sample_prompt, sample_answer=r.sample_answer)
+                   finish_reason=r.finish_reason, timings=r.timings or {}, tokens_total=total,
+                   tokens_per_s=tokens_per_s(r), content_deleted_by=r.content_deleted_by,
+                   content_deleted_at=iso(r.content_deleted_at))
     return out
 
 
@@ -234,7 +256,7 @@ def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None) -> Dict[s
     used = used or {"requests": 0, "tokens": 0, "cost_usd": 0.0}
     return {"id": k.id, "name": k.name, "owner": k.owner, "app_tag": k.app_tag,
             "prefix": k.key_prefix, "last4": k.key_last4, "status": K.state(k),
-            "allowed_routes": k.allowed_routes, "budget_tokens": k.budget_tokens, "budget_usd": k.budget_usd,
+            "allowed_routes": k.allowed_routes, "capture": k.capture is not False, "budget_tokens": k.budget_tokens, "budget_usd": k.budget_usd,
             "budget_mode": k.budget_mode, "rpm_limit": k.rpm_limit, "tpm_limit": k.tpm_limit,
             "expires_at": iso(k.expires_at), "revoked_at": iso(k.revoked_at), "last_used_at": iso(k.last_used_at),
             "created_at": iso(k.created_at), "month": used, "budget": budget_state(k, used)}
@@ -336,14 +358,19 @@ def usage_rows(db: Session, rows: Iterable[AiGatewayRequest]) -> List[Dict[str, 
 # ─── retention ───────────────────────────────────────────────────────────────
 
 def purge(db: Session, tenant_id: int, now: Optional[datetime] = None) -> Dict[str, int]:
-    """Delete log rows past the tenant's retention; drop redacted samples older than 30 days. Commits."""
+    """Delete captured prompts and replies past the payload retention, and log rows (with whatever payload is
+    left) past the request-log retention. Commits."""
     from grc.models import Tenant
+    P = AiGatewayPayload
     now = now or datetime.utcnow()
-    days = K.settings_of(db.query(Tenant).filter(Tenant.id == tenant_id).first())["retention_days"]
-    deleted = db.query(R).filter(R.tenant_id == tenant_id, R.created_at < now - timedelta(days=days)).delete(
+    cfg = K.settings_of(db.query(Tenant).filter(Tenant.id == tenant_id).first())
+    payloads = db.query(P).filter(P.tenant_id == tenant_id,
+                                  P.created_at < now - timedelta(days=cfg["payload_retention_days"])).delete(
         synchronize_session=False)
-    cleared = db.query(R).filter(R.tenant_id == tenant_id, R.created_at < now - timedelta(days=K.SAMPLE_RETENTION_DAYS),
-                                 or_(R.sample_prompt.isnot(None), R.sample_answer.isnot(None))).update(
-        {"sample_prompt": None, "sample_answer": None}, synchronize_session=False)
+    old = select(R.id).where(R.tenant_id == tenant_id, R.created_at < now - timedelta(days=cfg["retention_days"]))
+    payloads += db.query(P).filter(P.tenant_id == tenant_id, P.request_pk.in_(old)).delete(
+        synchronize_session=False)
+    deleted = db.query(R).filter(R.tenant_id == tenant_id, R.created_at < now - timedelta(days=cfg["retention_days"])).delete(
+        synchronize_session=False)
     db.commit()
-    return {"deleted": deleted, "samples_cleared": cleared}
+    return {"deleted": deleted, "payloads_deleted": payloads}

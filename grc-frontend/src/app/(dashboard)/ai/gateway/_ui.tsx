@@ -1,0 +1,130 @@
+'use client';
+
+/** Small shared pieces of the AI gateway page: formatting, the segmented control, outcome chips, states. Private. */
+import type { ReactNode } from 'react';
+import { AlertTriangle, Loader2 } from 'lucide-react';
+import { T, focusRing, utc } from '@/lib/interactive/tokens';
+
+export const TD = 'px-3 py-2 align-middle text-[12px] text-[#334155]';
+export const TH = 'ix-thead px-3 py-2 text-left text-[10.5px] uppercase tracking-[.04em]';
+export const label = 'flex flex-col gap-1 text-[12px] font-semibold';
+export const input = 'rounded-md border px-2.5 py-1.5 text-[13px] font-normal disabled:cursor-not-allowed disabled:bg-[#F6F7FB]';
+export const btn = `rounded-md border px-3 py-1.5 text-[12.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`;
+export const primary = `inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-[12.5px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`;
+
+export const compact = (n?: number | null) =>
+  n == null ? '—' : Intl.NumberFormat(undefined, { notation: n >= 10_000 ? 'compact' : 'standard', maximumFractionDigits: 1 }).format(n);
+export const usd = (n?: number | null) =>
+  n == null ? '—' : n === 0 ? '$0' : n < 0.01 ? `$${n.toFixed(4)}` : n < 100 ? `$${n.toFixed(2)}` : `$${Math.round(n).toLocaleString()}`;
+export const ms = (n?: number | null) => (n == null ? '—' : n >= 10_000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n).toLocaleString()} ms`);
+export const pct = (n?: number | null, digits = 1) => (n == null ? '—' : `${(n * 100).toFixed(digits)}%`);
+export const when = (s?: string | null) => {
+  const d = utc(s);
+  return d ? d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+};
+export const dateOnly = (s?: string | null) => {
+  const d = utc(s);
+  return d ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
+};
+
+export function Segmented<V extends string>({ value, options, onChange, label: aria }: {
+  value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; label: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={aria} className="inline-flex gap-0.5 rounded-lg p-0.5" style={{ background: T.track }}>
+      {options.map((o) => (
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} onClick={() => onChange(o.value)}
+          className={`rounded-md px-2.5 py-1 text-[12px] font-semibold ${focusRing}`}
+          style={value === o.value ? { background: '#fff', color: T.base, boxShadow: '0 1px 2px rgba(15,23,42,.08)' } : { color: T.ink2 }}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const OUTCOME = {
+  ok: { label: 'OK', c: T.success, bg: '#ECFDF5' },
+  error: { label: 'Error', c: T.danger, bg: '#FEF2F2' },
+  blocked: { label: 'Blocked', c: '#9A3412', bg: '#FFF1E7' },
+} as const;
+
+export function OutcomeChip({ outcome, code }: { outcome: keyof typeof OUTCOME; code?: number }) {
+  const o = OUTCOME[outcome] ?? OUTCOME.error;
+  return (
+    <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums" style={{ color: o.c, background: o.bg }}>
+      {code != null && <span>{code}</span>}{o.label}
+    </span>
+  );
+}
+
+const DECISION: Record<string, { label: string; c: string; bg: string }> = {
+  allowed: { label: 'Allowed', c: T.ink2, bg: T.track },
+  warned: { label: 'Warned', c: '#92400E', bg: '#FEF4E4' },
+  redacted: { label: 'Redacted', c: '#1D4ED8', bg: '#E9F0FE' },
+  blocked: { label: 'Blocked', c: '#9A3412', bg: '#FFF1E7' },
+  observed: { label: 'Observed', c: '#6D28D9', bg: '#F3EEFF' },
+};
+
+export function DecisionChip({ decision }: { decision?: string | null }) {
+  if (!decision) return <span style={{ color: T.faint }}>—</span>;
+  const d = DECISION[decision] ?? DECISION.allowed;
+  return <span className="inline-flex rounded px-1.5 py-0.5 text-[11px] font-semibold" style={{ color: d.c, background: d.bg }}>{d.label}</span>;
+}
+
+export function StatusChip({ status }: { status: 'active' | 'revoked' | 'expired' }) {
+  const s = { active: { c: T.success, bg: '#ECFDF5', l: 'Active' }, revoked: { c: T.danger, bg: '#FEF2F2', l: 'Revoked' },
+    expired: { c: T.warning, bg: '#FFFBEB', l: 'Expired' } }[status];
+  return <span className="inline-flex rounded px-1.5 py-0.5 text-[11px] font-semibold" style={{ color: s.c, background: s.bg }}>{s.l}</span>;
+}
+
+export function Loading({ what }: { what: string }) {
+  return (
+    <div role="status" className="flex items-center gap-2 p-6 text-[13px]" style={{ color: T.muted }}>
+      <Loader2 size={15} className="animate-spin" aria-hidden /> Loading {what}…
+    </div>
+  );
+}
+
+export function Failed({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border p-4 text-[13px]" style={{ borderColor: '#FECACA', background: '#FEF2F2', color: T.danger }}>
+      <AlertTriangle size={16} aria-hidden /> <span className="font-semibold">{message}</span>
+      {onRetry && <button type="button" onClick={onRetry} className={btn} style={{ borderColor: T.danger, color: T.danger, background: '#fff' }}>Try again</button>}
+    </div>
+  );
+}
+
+export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+      <p className="text-[13.5px] font-bold" style={{ color: T.text }}>{title}</p>
+      {children && <p className="max-w-[560px] text-[12.5px]" style={{ color: T.muted }}>{children}</p>}
+      {action}
+    </div>
+  );
+}
+
+/** A usage bar: blue below 80 %, amber from 80 %, red from 100 %. */
+export function UsageBar({ value, title }: { value: number | null; title?: string }) {
+  if (value == null) return <span className="text-[11.5px]" style={{ color: T.faint }}>No budget</span>;
+  const c = value >= 100 ? T.danger : value >= 80 ? T.warning : T.base;
+  return (
+    <div className="flex min-w-[90px] items-center gap-2" title={title}>
+      <div className="h-1.5 flex-1 overflow-hidden rounded-full" style={{ background: T.track }}
+        role="progressbar" aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100} aria-label={title ?? 'Budget used'}>
+        <div className="h-full rounded-full" style={{ width: `${Math.min(100, value)}%`, background: c }} />
+      </div>
+      <span className="w-10 text-right text-[11.5px] font-semibold tabular-nums" style={{ color: c }}>{Math.round(value)}%</span>
+    </div>
+  );
+}
+
+export function Field({ k, children }: { k: string; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-[11.5px] font-semibold" style={{ color: T.muted }}>{k}</dt>
+      <dd className="min-w-0 break-words text-[12.5px]" style={{ color: T.text }}>{children ?? <span style={{ color: T.faint }}>—</span>}</dd>
+    </>
+  );
+}

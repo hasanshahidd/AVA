@@ -26,7 +26,7 @@ from sqlalchemy.pool import StaticPool
 import grc.db as grc_db
 from grc.ai_gateway import gateway
 from grc.ai_gateway.customer import alerts, keys as K, limits, proxy, router as admin, router_v1, stats
-from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRequest, AiGatewayRoute
+from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest, AiGatewayRoute
 from grc.ai_gateway.models import AIGuardrailEvent
 from grc.ai_gateway.settings import default_settings
 from grc.models import AuditLog, GRCUser, Permission, Role, RolePermission, Tenant, UserRole, get_db
@@ -63,7 +63,7 @@ def _sse(parts, pin=9, pout=3):
 def _tenant_db(slug, tid, name):
     eng = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, AiGatewayKey,
-              AiGatewayRoute, AiGatewayRequest, WfEvent, AIGuardrailEvent):
+              AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, WfEvent, AIGuardrailEvent):
         m.__table__.create(eng, checkfirst=True)
     make = sessionmaker(bind=eng, expire_on_commit=False)
     s = make()
@@ -501,50 +501,243 @@ def test_permissions_view_and_edit(env):
     assert viewer.get("/ai-gateway/keys").json()["can_edit"] is False
     assert viewer.get("/ai-gateway/overview?range=7d").status_code == 200
     assert viewer.post("/ai-gateway/keys", json={"name": "x"}).status_code == 403
-    assert viewer.put("/ai-gateway/settings", json={"store_samples": True, "retention_days": 30}).status_code == 403
+    assert viewer.put("/ai-gateway/settings", json=SETTINGS).status_code == 403
 
 
-# ─── settings, samples, monitoring, inventory, report, purge ─────────────────
+# ─── settings, captured prompts and replies (§8.24), monitoring, inventory, report, purge ─
 
-def test_redacted_samples_only_when_turned_on(env):
+SETTINGS = {"capture": True, "pii_mask": False, "retention_days": 90, "payload_retention_days": 30}
+LEAKY = "db password=Hunter2 and key AKIAIOSFODNN7EXAMPLE; mail jane.roe@bank.com the plan"
+
+
+def payloads(state, slug="bank-a"):
+    s = state["dbs"][slug]()
+    try:
+        return s.query(AiGatewayPayload).order_by(AiGatewayPayload.id).all()
+    finally:
+        s.close()
+
+
+def audit_text(a) -> str:
+    return json.dumps({c.name: getattr(a, c.name) for c in AuditLog.__table__.columns}, default=str)
+
+
+def grant_view(state, user_id=2):
+    db = state["db"]
+    perm, role = Permission(name=admin.VIEW, resource="assets", action="view"), Role(name="AI viewer")
+    db.add_all([perm, role])
+    db.flush()
+    db.add_all([RolePermission(role_id=role.id, permission_id=perm.id),
+                UserRole(user_id=user_id, role_id=role.id, tenant_id=db.query(Tenant).first().id)])
+    db.commit()
+
+
+def test_settings_defaults_and_validation(env):
+    s = api(env).get("/ai-gateway/settings").json()
+    assert (s["capture"], s["pii_mask"], s["retention_days"], s["payload_retention_days"]) == (True, True, 90, 30)
+    assert s["fixed"]["secrets_always_masked"] is True and s["fixed"]["health"]["down_error_rate"] == 0.25
+    assert s["fixed"]["error_spike"]["min_requests"] == 20 and s["fixed"]["payload_cap_kb"] == 64
+    r = api(env).put("/ai-gateway/settings", json=SETTINGS)
+    assert r.status_code == 200 and r.json()["pii_mask"] is False
+    for bad in ({"payload_retention_days": 0}, {"payload_retention_days": 366}, {"retention_days": 3}):
+        assert api(env).put("/ai-gateway/settings", json={**SETTINGS, **bad}).status_code == 422
+
+
+def test_capture_masks_secrets_always_and_pii_per_tenant(env):
     k = setup_gateway(env)
-    r = api(env).put("/ai-gateway/settings", json={"store_samples": True, "retention_days": 30})
-    assert r.json()["store_samples"] is True and r.json()["fixed"]["error_spike"]["min_requests"] == 20
-    assert api(env).put("/ai-gateway/settings", json={"store_samples": True, "retention_days": 3}).status_code == 422
-    set_rule(env, "pii", mode="warn")                          # the prompt goes out as typed; the sample is redacted
+    api(env).put("/ai-gateway/settings", json=SETTINGS)                 # PII masking off
+    set_rule(env, "pii", mode="warn")
+    set_rule(env, "secrets", mode="warn")
+    env["handler"] = lambda r: httpx.Response(200, json=_answer("Use token=abc123secret to log in"))
     sdk(env, k["key"]).chat.completions.create(model="chat-default", messages=[
-        {"role": "user", "content": "Mail jane.roe@bank.com the plan"}])
+        {"role": "system", "content": "You help."}, {"role": "user", "content": LEAKY}])
     (row,) = rows(env)
-    assert "jane.roe@bank.com" not in (row.sample_prompt or "") and "the plan" in row.sample_prompt
-    detail = api(env).get(f"/ai-gateway/requests/{row.id}").json()
-    assert detail["sample_prompt"] == row.sample_prompt and "guardrail_hits" in detail
+    (p,) = payloads(env)
+    assert p.request_pk == row.id and p.secrets_masked >= 3 and not p.pii_masked
+    assert "Hunter2" not in p.request_json and "AKIAIOSFODNN7EXAMPLE" not in p.request_json
+    assert "jane.roe@bank.com" in p.request_json and "abc123secret" not in p.reply_json
+    msgs = json.loads(p.request_json)["messages"]
+    assert [m["role"] for m in msgs] == ["system", "user"] and "the plan" in msgs[1]["content"]
+    assert row.finish_reason == "stop" and set(row.timings) >= {"input_guardrails", "upstream_sent", "last_token",
+                                                                 "output_guardrails", "returned"}
+    api(env).put("/ai-gateway/settings", json={**SETTINGS, "pii_mask": True})
+    sdk(env, k["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": LEAKY}])
+    p2 = payloads(env)[-1]
+    assert p2.pii_masked and "jane.roe@bank.com" not in p2.request_json and "Hunter2" not in p2.request_json
+
+
+def test_streamed_reply_is_assembled_and_masked(env):
+    no_answer_rules(env)
+    k = setup_gateway(env)
+    env["handler"] = lambda r: httpx.Response(200, text=_sse(["the pass", "word=Sw0rdfish!", " ok"]),
+                                              headers={"content-type": "text/event-stream"})
+    list(sdk(env, k["key"]).chat.completions.create(model="chat-default", stream=True,
+                                                    messages=[{"role": "user", "content": "hi"}]))
+    (row,) = rows(env)
+    reply = json.loads(payloads(env)[0].reply_json)
+    assert row.guardrail_mode == "observed" and "Sw0rdfish!" not in reply["content"] and reply["content"].startswith("the password=")
+    assert row.timings["first_token"] <= row.timings["last_token"] <= row.timings["returned"]
+
+
+def test_large_payloads_are_truncated_and_stay_json():
+    from grc.ai_gateway.customer import content
+    big = {"messages": [{"role": "user", "content": "word " * 40_000}, {"role": "user", "content": "last"}]}
+    raw, cut = content.fit(big)
+    assert cut and len(raw.encode()) <= content.PAYLOAD_CAP and json.loads(raw)["messages"][1]["content"] == "last"
+    raw, cut = content.fit({"messages": [{"role": "user", "content": "x" * 300}] * 2000})
+    assert cut and len(raw.encode()) <= content.PAYLOAD_CAP and json.loads(raw)["messages"]
+    assert content.fit({"messages": [{"role": "user", "content": "short"}]}) == (
+        '{"messages": [{"role": "user", "content": "short"}]}', False)
+
+
+def test_capture_off_per_key_and_per_tenant(env):
+    k = setup_gateway(env, key_extra={"capture": False})
+    other = api(env).post("/ai-gateway/keys", json={"name": "HR app"}).json()
+    assert api(env).get("/ai-gateway/keys").json()["keys"][-1]["capture"] is False
+    sdk(env, k["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
+    assert payloads(env) == [] and len(rows(env)) == 1
+    detail = api(env).get(f"/ai-gateway/requests/{rows(env)[0].id}").json()
+    assert detail["content_status"] == "not_captured" and detail["content"] is None
+    api(env).put("/ai-gateway/settings", json={**SETTINGS, "capture": False})
+    sdk(env, other["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
+    assert payloads(env) == [] and len(rows(env)) == 2
+
+
+def test_only_admins_read_content_and_every_read_is_audited(env):
+    k = setup_gateway(env)
+    sdk(env, k["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": SECRET_PROMPT}])
+    rid = rows(env)[0].id
+    db = env["db"]
+    before = db.query(AuditLog).count()
+    d = api(env).get(f"/ai-gateway/requests/{rid}").json()
+    assert d["content_status"] == "available" and d["content"]["request"]["messages"][0]["content"] == SECRET_PROMPT
+    assert d["content"]["reply"]["content"] == "All clear." and d["tokens_total"] == 17 and d["timings"]["returned"] >= 0
+    audit = db.query(AuditLog).order_by(AuditLog.id.desc()).first()
+    assert db.query(AuditLog).count() == before + 1 and audit.action == "view" and audit.user_id == 1
+    assert "Bluefin" not in audit_text(audit)
+    found = api(env).get("/ai-gateway/requests?content_q=bluefin").json()
+    assert found["total"] == 1 and api(env).get("/ai-gateway/requests?content_q=nothere").json()["total"] == 0
+    grant_view(env)
+    viewer = use(env, "bank-a", 2)
+    d = viewer.get(f"/ai-gateway/requests/{rid}").json()
+    assert d["content_status"] == "restricted" and d["content"] is None and "Bluefin" not in json.dumps(d)
+    assert d["tokens_in"] == 12
+    assert viewer.get("/ai-gateway/requests?content_q=bluefin").status_code == 403
+    assert viewer.get("/ai-gateway/requests").json()["can_read_content"] is False
+
+
+def test_delete_content_keeps_metrics_and_delete_request_removes_both(env):
+    k = setup_gateway(env)
+    client = sdk(env, k["key"])
+    for _ in range(3):
+        client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": SECRET_PROMPT}])
+    a, b, c = [r.id for r in rows(env)]
+    r = api(env).delete(f"/ai-gateway/requests/{a}?level=content")
+    assert r.status_code == 200 and r.json()["deleted"] == 1
+    assert len(rows(env)) == 3 and [p.request_pk for p in payloads(env)] == [b, c]
+    d = api(env).get(f"/ai-gateway/requests/{a}").json()
+    assert d["content_status"] == "deleted" and d["content_deleted_by"] == ADMIN and d["tokens_in"] == 12
+    assert api(env).get("/ai-gateway/overview").json()["totals"]["requests"] == 3
+    assert api(env).delete(f"/ai-gateway/requests/{b}?level=request").json()["deleted"] == 1
+    assert [x.id for x in rows(env)] == [a, c] and [p.request_pk for p in payloads(env)] == [c]
+    assert api(env).get("/ai-gateway/overview").json()["totals"]["requests"] == 2
+    audit = env["db"].query(AuditLog).filter(AuditLog.action == "delete").order_by(AuditLog.id).all()
+    assert len(audit) == 2 and audit[-1].user_id == 1
+    text = " ".join(audit_text(x) for x in audit)
+    assert "Bluefin" not in text and '"request"' in text and str(b) in text
+
+
+def test_bulk_delete_by_filter_stays_in_its_tenant_and_needs_admin(env):
+    k = setup_gateway(env)
+    sdk(env, k["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "a"}])
+    use(env, "bank-b", 1)
+    kb = setup_gateway(env)
+    sdk(env, kb["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "b"}])
+    use(env, "bank-a", 1)
+    r = api(env).post("/ai-gateway/requests/delete", json={"level": "request", "filter": {"range": "24h"}})
+    assert r.json()["deleted"] == 1 and rows(env) == [] and len(rows(env, "bank-b")) == 1
+    assert api(env).post("/ai-gateway/requests/delete", json={"level": "content", "ids": [rows(env, "bank-b")[0].id]}
+                         ).json()["deleted"] == 0
+    assert len(payloads(env, "bank-b")) == 1
+    assert api(env).post("/ai-gateway/requests/delete", json={"level": "content"}).status_code == 422
+    grant_view(env)
+    viewer = use(env, "bank-a", 2)
+    assert viewer.delete("/ai-gateway/requests/1?level=content").status_code == 403
+    assert viewer.post("/ai-gateway/requests/delete", json={"level": "request", "ids": [1]}).status_code == 403
+
+
+def test_prompt_text_stays_out_of_reports_and_global_search(env):
+    import inspect
+    import pkgutil
+    import grc.modules.global_search as gs
+    from grc.routers.reporting_router import SERVER_DATASETS
+    k = setup_gateway(env)
+    sdk(env, k["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": SECRET_PROMPT}])
+    assert all(getattr(spec, "model", None) is not AiGatewayPayload for spec in SERVER_DATASETS.values())
+    assert "Bluefin" not in json.dumps(stats.usage_rows(env["db"], rows(env)), default=str)
+    assert {c.name for c in AiGatewayRequest.__table__.columns}.isdisjoint({"request_json", "reply_json"})
+    for m in pkgutil.iter_modules(gs.__path__):
+        src = inspect.getsource(__import__(f"{gs.__name__}.{m.name}", fromlist=["x"]))
+        assert "ai_gateway" not in src and "AiGatewayPayload" not in src, m.name
+
+
+def test_health_status_math():
+    from grc.ai_gateway.customer.health import status
+    assert status(0, 0.0, None, None, []) == "idle"
+    assert status(20, 0.0, 400, 300, [True] * 10) == "healthy"
+    assert status(20, 0.05, 400, 300, [True] * 10) == "degraded"
+    assert status(20, 0.0, 700, 300, [True] * 10) == "degraded"         # p95 > 2x the 7-day median
+    assert status(20, 0.25, 400, 300, [True] * 10) == "down"
+    assert status(3, 0.0, 400, 300, [False] * 3) == "down"              # no success in the last calls
+
+
+def test_health_from_real_traffic(env):
+    k = setup_gateway(env)
+    client = sdk(env, k["key"])
+    for _ in range(3):
+        client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
+    env["handler"] = lambda r: httpx.Response(503, json={"error": {"message": "down"}})
+    with pytest.raises(Exception):
+        client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
+    h = api(env).get("/ai-gateway/health").json()
+    (route,) = h["routes"]
+    assert route["label"] == "chat-default" and route["status"] == "down" and route["error_rate"] == 0.25
+    assert route["errors_by_class"] == {"upstream_upstream": 1} and route["last_success"] and route["last_error"]
+    assert h["connections"][0]["label"] == "openai chat-default" and h["models"][0]["label"] == "gpt-4o-mini"
+    assert h["thresholds"]["degraded_error_rate"] == 0.05
 
 
 def test_overview_inventory_rows_report_rows_and_purge(env):
     k = setup_gateway(env)
-    client = sdk(env, k["key"])
+    client = sdk(env, k["key"], default_headers={"X-User": "alice"})
     client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
     env["handler"] = lambda r: httpx.Response(503, json={"error": {"message": "down"}})
     with pytest.raises(Exception):
         client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
-    ov = api(env).get("/ai-gateway/overview?range=24h&by=model").json()
+    ov = api(env).get("/ai-gateway/overview?range=24h&by=model&metric=tokens").json()
     assert ov["totals"]["requests"] == 2 and ov["totals"]["errors"] == 1 and ov["totals"]["error_rate"] == 0.5
-    assert ov["totals"]["p95_ms"] is not None and len(ov["timeline"]) >= 24
+    assert ov["totals"]["p95_ms"] is not None and len(ov["timeline"]) >= 24 and ov["totals"]["rpm_peak"] >= 1
     assert ov["breakdown"]["key"][0]["label"] == "Support bot" and ov["breakdown"]["app"][0]["label"] == "support"
-    assert ov["split"]["groups"] == ["gpt-4o-mini"] and sum(p["gpt-4o-mini"] for p in ov["split"]["timeline"]) == 2
+    assert ov["breakdown"]["user"][0]["label"] == "alice"
+    assert len(ov["slowest"]) == 1 and len(ov["recent_errors"]) == 1 and ov["recent_errors"][0]["outcome"] == "error"
+    assert ov["split"]["groups"] == ["gpt-4o-mini"] and sum(p["gpt-4o-mini"] for p in ov["split"]["timeline"]) == 17
     page = api(env).get("/ai-gateway/requests?outcome=error").json()
-    assert page["total"] == 1 and page["facets"]["routes"] == ["chat-default"]
+    assert page["total"] == 1 and page["facets"]["routes"] == ["chat-default"] and page["capture"] is True
     inv = stats.inventory_rows(env["db"], 1)
     assert [(r["id"], r["key"], r["category"], r["approval"]["status"], r["sources"], r["host_asset_id"])
             for r in inv] == [("gateway:1", "gateway:chat-default", "model_api", "approved", ["gateway"], None)]
     usage = stats.usage_rows(env["db"], rows(env))
     assert len(usage) == 1 and usage[0]["requests"] == 2 and usage[0]["errors"] == 1 and usage[0]["app_tag"] == "support"
     db = env["db"]
-    db.query(AiGatewayRequest).filter(AiGatewayRequest.id == rows(env)[0].id).update(
-        {"created_at": datetime.utcnow() - timedelta(days=91), "sample_prompt": "x"})
+    first, second = rows(env)
+    assert len(payloads(env)) == 2
+    db.query(AiGatewayPayload).filter(AiGatewayPayload.request_pk == second.id).update(
+        {"created_at": datetime.utcnow() - timedelta(days=31)})
+    db.query(AiGatewayRequest).filter(AiGatewayRequest.id == first.id).update(
+        {"created_at": datetime.utcnow() - timedelta(days=91)})
     db.commit()
-    assert stats.purge(db, 1) == {"deleted": 1, "samples_cleared": 0}
-    assert len(rows(env)) == 1
+    assert stats.purge(db, 1) == {"deleted": 1, "payloads_deleted": 2}
+    assert [r.id for r in rows(env)] == [second.id] and payloads(env) == []
 
 
 def test_route_rename_keeps_key_access_and_test_call(env):
