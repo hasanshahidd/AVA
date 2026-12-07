@@ -175,7 +175,8 @@ function HowToGet({ how, p, onLogin, onAgent }: { how: Section['empty']; p: Soft
   }
   if (how === 'agent') {
     if (p.agent) return <span>Its CAIVA agent reports this; it has not yet{p.agent.reported_at ? ' sent this part' : ' reported'}.</span>;
-    return <span>Collected by its CAIVA agent. <button type="button" className={btn} onClick={onAgent} data-software-get="agent">Install its agent</button>.</span>;
+    // no-login software: the host scan already gives its name + version; its own agent is an optional extra, never required
+    return <span data-software-why="host-scan">Not needed: {p.runs_on?.name ? `${p.runs_on.name}'s` : 'the host'} scan already reports its version, which is checked for vulnerabilities. Optional extra: <button type="button" className={btn} onClick={onAgent} data-software-get="agent">install its own agent</button> to also read this.</span>;
   }
   return null;
 }

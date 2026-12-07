@@ -58,7 +58,7 @@ export function SoftwareAgentStatus({ st }: { st: SwAgentStatus | undefined }) {
   if (st.status === 'expired' || st.status === 'revoked') {
     return <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600" data-sw-status={st.status}><AlertTriangle className="h-4 w-4" />This command has {st.status === 'expired' ? 'expired' : 'been revoked'}. Get a new command.</div>;
   }
-  return <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" data-sw-status="waiting"><span className="h-2 w-2 animate-pulse rounded-full bg-amber-500" />Waiting for the agent… run the command on the server.</div>;
+  return <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" data-sw-status="waiting"><span className="h-2 w-2 animate-pulse rounded-full bg-amber-500" />Waiting for the agent… run the command on that machine.</div>;
 }
 
 export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAssetId, childAssetId, defaultOs, reachability = 'public', login, onReported, onConnected }: {
@@ -97,7 +97,9 @@ export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAs
   if (!d?.available || !d.install) {
     return <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600" data-sw-install="unavailable">{d?.reason ?? 'No agent for this software.'}</div>;
   }
-  const oses = (['linux', 'windows'] as const).filter((o) => d.install?.[o]);
+  const all = (['linux', 'windows'] as const).filter((o) => d.install?.[o]);
+  // the host's OS is known: only its command, no Linux tab on a Windows PC
+  const oses = d.host_os && d.install[d.host_os] ? [d.host_os] : all;
   const pref = defaultOs ?? d.host_os ?? 'linux';   // the server's own OS when known; Linux only when it is not
   const cur = os && d.install[os] ? os : (d.install[pref] ? pref : oses[0]);
   const inst = d.install[cur]!;
@@ -105,14 +107,14 @@ export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAs
 
   return (
     <div className="space-y-2.5" data-sw-install="ready" data-sw-agent-id={agentId} data-sw-login={login ?? undefined}>
-      <div className="flex items-center gap-1 rounded-lg border border-slate-200 p-0.5" role="tablist" aria-label="Server operating system">
+      {oses.length > 1 && <div className="flex items-center gap-1 rounded-lg border border-slate-200 p-0.5" role="tablist" aria-label="Operating system">
         {oses.map((o) => (
           <button key={o} type="button" role="tab" aria-selected={o === cur} onClick={() => setOs(o)} data-sw-os={o}
             className={`flex-1 rounded-md px-2 py-1 text-xs font-semibold transition ${o === cur ? 'bg-[#005B96] text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
             {o === 'linux' ? 'Linux' : 'Windows'}
           </button>
         ))}
-      </div>
+      </div>}
       <ol className="space-y-1.5 text-xs text-slate-700">
         {inst.steps.map((s, i) => (
           <li key={i} className="flex gap-2"><span className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-slate-100 text-[10px] font-bold text-slate-700">{i + 1}</span><span>{s}</span></li>
@@ -127,7 +129,7 @@ export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAs
       </div>
       <SoftwareAgentStatus st={st.data} />
       <p className="flex items-center gap-1 text-[10.5px] text-slate-500">
-        One-time token, valid 24 h{d.bound_asset_id ? ', bound to this software asset' : ', attaches to the software on the server it runs on'}. ·
+        One-time token, valid 24 h{d.bound_asset_id ? ', bound to this software asset' : ', attaches to the software on the machine it runs on'}. ·
         <button type="button" className="inline-flex items-center gap-0.5 font-semibold text-[#005B96] hover:underline" onClick={() => { setNonce((n) => n + 1); }}><RefreshCw className="h-3 w-3" />New command</button>
       </p>
     </div>

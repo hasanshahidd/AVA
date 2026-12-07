@@ -52,7 +52,7 @@ export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, s
           )
         ) : (
           <>
-            <p className="m-0 text-sm font-semibold text-slate-900">Install its CAIVA agent on the server</p>
+            <p className="m-0 text-sm font-semibold text-slate-900">Install its CAIVA agent on the machine it runs on</p>
             <AgentInstall softwareKey={softwareKey} softwareName={softwareName} hostAssetId={hostAssetId} childAssetId={childAssetId}
               login={needs ? login : null} onReported={onReported} onConnected={onConnected} />
           </>

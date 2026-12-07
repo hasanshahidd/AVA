@@ -43,8 +43,8 @@ router = APIRouter(prefix="/agents/software-agents", tags=["Software Agents"])
 SW_AGENT_VERSION = "1.0.1"   # bump with swagent/main.go swVersion
 
 _OS_STEPS = {
-    "linux": "On the server, open a terminal as root (sudo).",
-    "windows": "On the server, open Windows PowerShell as Administrator (not Command Prompt).",
+    "linux": "On that machine, open a terminal as root (sudo).",
+    "windows": "On that machine, open Windows PowerShell as Administrator (not Command Prompt).",
 }
 
 # ── The library: every agent CAIVA lists. built=False entries never get a command. ──
@@ -239,7 +239,7 @@ def _install(request: Request, key: str, token: str, tenant: str, reach: Optiona
             f"No login needed: the agent reads {e['name']}'s install, services, processes and settings as "
             f"{'LocalSystem' if os_name == 'windows' else 'root'}, read-only.")
         out[os_name] = {"command": cmd, "service": svc, "state_dir": _state_dir(key, os_name), "steps": [
-            f"{_OS_STEPS[os_name]} Use the server where {e['name']} runs.",
+            f"{_OS_STEPS[os_name]} It must be the machine where {e['name']} runs.",
             f"Paste the command and press Enter. It installs the CAIVA {e['name']} agent as the "
             f"{'Windows service' if os_name == 'windows' else 'systemd service'} {svc}.",
             (_PROMPT_STEP[os_name] if prompt else _SAVED_STEP if login == "saved" and key in LOGIN_ENGINE else how),
