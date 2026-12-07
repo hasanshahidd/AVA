@@ -168,15 +168,19 @@ def _clean_models(v: Any) -> List[Dict[str, Any]]:
 
 
 _PKG = re.compile(r"^@?[\w.-]+(/[\w.-]+)?(@[\w.^~=<>-]+)?$")
-# same rules as the Go agent (agent/collectors/ai_parse.go MCPCommand): never keep the value of a
-# secret-named flag or a token-shaped argument as the "package"
+# same rules as the Go agent (agent/collectors/ai_parse.go MCPCommand): never keep the value of a flag,
+# a token-shaped argument, or a shell's command line as the "package"
 _SECRET_FLAG = re.compile(r"^-.*(key|token|secret|passw|pwd|auth|cred|bearer)", re.I)
 _SECRET_TOK = re.compile(r"^(sk-|sk_|pk_|rk_|ghp_|gho_|ghu_|ghs_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|hf_|AIza|ya29\.|eyJ)")
+_SHELLS = {"bash", "sh", "zsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}
+_BOOL_FLAGS = {"-y", "--yes", "-q", "--quiet", "--silent", "-i", "-t", "-it", "--rm", "--no-install", "--offline",
+               "--refresh", "--isolated"}
 
 
 def _mcp_command(command: Any, args: Any) -> Optional[str]:
     """Executable name + the package it launches (e.g. "npx @modelcontextprotocol/server-filesystem").
-    Every other argument is dropped: args carry paths, URLs and sometimes tokens."""
+    Every other argument is dropped: args carry paths, URLs and sometimes tokens. The value after a flag
+    ("--token s3cr3t") is never taken for the package, and a shell's arguments are a command line, not one."""
     toks: List[str] = []
     if isinstance(command, (str, int)) and not isinstance(command, bool):
         c = str(command)
@@ -188,9 +192,14 @@ def _mcp_command(command: Any, args: Any) -> Optional[str]:
     if not toks:
         return None
     exe = re.split(r"[\\/]", toks[0].strip("\"'"))[-1][:64]
-    pkg = next((t for i, t in enumerate(toks) if i and not t.startswith("-") and _PKG.match(t)
-                and not _ABS_PATH.match(t) and "=" not in t.split("@")[0] and not _SECRET_TOK.match(t)
-                and not _SECRET_FLAG.match(toks[i - 1])), None)
+    pkg, prev = None, ""
+    for t in toks[1:] if exe.lower() not in _SHELLS else []:
+        flag_value = prev.startswith("-") and "=" not in prev and (prev not in _BOOL_FLAGS or _SECRET_FLAG.match(prev))
+        if not t.startswith("-") and not flag_value and _PKG.match(t) and not _ABS_PATH.match(t) \
+                and "=" not in t.split("@")[0] and not _SECRET_TOK.match(t):
+            pkg = t
+            break
+        prev = t
     return f"{exe} {pkg[:120]}" if pkg else exe or None
 
 

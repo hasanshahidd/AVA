@@ -6,8 +6,8 @@ Definitions:
   EXPOSED     high    an AI runtime listens on a non-loopback address
   UNAPPROVED  low     an AI tool nobody approved (rejected -> medium). Network / identity sightings: rejected only.
   MCP_SHELL   high    an MCP server that gives the AI client a shell or the file system
-Repo items have their own findings (F15) and get none here.
-
+Repo items (F15): UNAPPROVED-AI-SDK (repo_scan.sdk_finding_rows) is written here because it follows the
+approval; the scan-time repo findings (keys, pickles, MCP, model files) ride the repo arsenal's rows.
 Cloud resources (F14, source cloud:ai), one finding per resource, or per account / region when the setting
 lives there (scope_id), resource id in the evidence:
   PUBLIC_ENDPOINT  high    the AI endpoint accepts traffic from the public internet
@@ -157,15 +157,18 @@ def cloud_finding_rows(host_id: int, host_label: str, item: Dict[str, Any]) -> L
     return rows
 
 
-def close_stale_ai_findings(db, tenant_id: int, host_id: int, keep: set) -> int:
+def close_stale_ai_findings(db, tenant_id: int, host_id: int, keep: set, patterns: Optional[List[str]] = None,
+                            sources=AI_FINDING_SOURCES) -> int:
     """Close every open AI finding of this host whose vuln_id is not in `keep` (its condition is no longer
-    true on the host's latest stored state), including the host's last one. Decision states (accepted, false
-    positive, ...) are left alone; a later re-sight reopens through _upsert_vuln. Commits only when it closed
-    something. Returns the count closed."""
+    true on the host's latest stored state), including the host's last one. `patterns` = vuln_id LIKE patterns
+    (default: the host's AGENT-AI findings). Decision states (accepted, false positive, ...) are left alone; a
+    later re-sight reopens through _upsert_vuln. Commits only when it closed something. Returns the count closed."""
+    from sqlalchemy import or_
     from grc.models import Vulnerability as _V
     from grc.modules.pentest.service import _CLOSED_STATUSES
-    open_ = (db.query(_V).filter(_V.tenant_id == tenant_id, _V.vuln_id.like(f"AGENT-AI-{int(host_id)}-%"),
-                                 _V.source.in_(AI_FINDING_SOURCES), _V.status.notin_(tuple(_CLOSED_STATUSES)))
+    patterns = patterns or [f"AGENT-AI-{int(host_id)}-%"]
+    open_ = (db.query(_V).filter(_V.tenant_id == tenant_id, or_(*[_V.vuln_id.like(p) for p in patterns]),
+                                 _V.source.in_(tuple(sources)), _V.status.notin_(tuple(_CLOSED_STATUSES)))
              .all())
     stale = [v for v in open_ if v.vuln_id not in keep]
     now = datetime.utcnow()
@@ -186,12 +189,13 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
     """Write the current AI findings of one host, then close every one whose condition no longer holds
     (close_stale_ai_findings: runs even when no rows remain). May commit. Returns rows written."""
     from grc.modules.pentest import service as _pt
+    from .repo_scan import SOURCE as REPO_SOURCE, sdk_finding_rows, sdk_vid_pattern
     pp = host.platform_properties if isinstance(host.platform_properties, dict) else {}
     host_label = host.host_name or host.ip_address or host.name or f"asset-{host.id}"
     by_target: Dict[int, List[Dict[str, Any]]] = {}
     for it in items:
         label = finding_label(it, pp)
-        rows = finding_rows(host.id, host_label, it, label) if label else []
+        rows = (finding_rows(host.id, host_label, it, label) if label else []) + sdk_finding_rows(host.id, host_label, it)
         if "cloud" in (it.get("sources") or {}):
             rows += cloud_finding_rows(host.id, host_label, it)
         if rows:
@@ -202,5 +206,6 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
         rows = _pt._dedup_findings(rows)
         keep.update(r["vid"] for r in rows)
         written += _pt._write_rows(db, tenant_id, target, rows)
-    close_stale_ai_findings(db, tenant_id, host.id, keep)
+    close_stale_ai_findings(db, tenant_id, host.id, keep, patterns=[f"AGENT-AI-{int(host.id)}-%", sdk_vid_pattern(host.id)],
+                            sources=AI_FINDING_SOURCES + (REPO_SOURCE,))
     return written

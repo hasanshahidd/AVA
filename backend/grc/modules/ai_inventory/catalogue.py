@@ -28,6 +28,8 @@ CATEGORIES: Dict[str, str] = {
     "ide_extension": "AI IDE extension",
     "browser_extension": "AI browser extension",
     "python_library": "AI Python library",
+    "js_library": "AI JavaScript library",
+    "go_library": "AI Go library",
     "model_file": "Model files",
     "mcp_config": "MCP agent tools",
     "gpu": "GPU",
@@ -56,13 +58,15 @@ def _e(key: str, name: str, category: str, provider: str, deployment: str, data_
        match: Optional[str] = None, publisher: Optional[str] = None, needles=(), procs=(),
        paths: Optional[Dict[str, List[str]]] = None, packages=(), ports=(), fingerprints=(),
        ide_ext=(), browser_ext=(), pip=(), model_ext=(), model_dirs: Optional[Dict[str, List[str]]] = None,
-       mcp_paths: Optional[Dict[str, List[str]]] = None, domains=(), data_note: str = "") -> Dict[str, Any]:
+       mcp_paths: Optional[Dict[str, List[str]]] = None, domains=(), data_note: str = "",
+       npm=(), gomod=()) -> Dict[str, Any]:
     return {"key": key, "name": name, "category": category, "provider": provider, "deployment": deployment,
             "data_flow": data_flow, "match": match, "publisher": publisher, "needles": list(needles),
             "procs": list(procs), "paths": paths or {}, "packages": list(packages), "ports": list(ports),
             "fingerprints": list(fingerprints), "ide_ext": list(ide_ext), "browser_ext": list(browser_ext),
             "pip": list(pip), "model_ext": list(model_ext), "model_dirs": model_dirs or {},
-            "mcp_paths": mcp_paths or {}, "domains": tuple(d.lower() for d in domains), "data_note": data_note}
+            "mcp_paths": mcp_paths or {}, "domains": tuple(d.lower() for d in domains), "data_note": data_note,
+            "npm": list(npm), "gomod": list(gomod)}
 
 
 _LOCAL = "Prompts and models stay on the host unless the API is exposed."
@@ -216,9 +220,36 @@ _PIP = [("openai", "OpenAI SDK"), ("anthropic", "Anthropic SDK"), ("transformers
         ("sentence-transformers", "Sentence Transformers"), ("huggingface-hub", "Hugging Face Hub client"),
         ("diffusers", "Diffusers"), ("google-generativeai", "Google Generative AI SDK"), ("mistralai", "Mistral AI SDK"),
         ("cohere", "Cohere SDK"), ("litellm", "LiteLLM"), ("crewai", "CrewAI"), ("pyautogen", "AutoGen"),
-        ("mcp", "MCP Python SDK"), ("chromadb", "Chroma")]
+        ("mcp", "MCP Python SDK"), ("chromadb", "Chroma"), ("google-genai", "Google Gen AI SDK")]
 ENTRIES += [_e(f"py-{p}", n, "python_library", "various", "local", "Library used to build or call AI models.", pip=[p])
             for p, n in _PIP]
+
+# AI JavaScript / Go libraries: recognised only in code repositories (package.json, go.mod, imports), one package each
+# so the ML-BOM purl is exact. Key = "js-" / "go-" + the package path with "@" dropped and "/" and "." as "-".
+_NPM = [("openai", "OpenAI SDK"), ("@anthropic-ai/sdk", "Anthropic SDK"), ("@google/generative-ai", "Google Generative AI SDK"),
+        ("@google/genai", "Google Gen AI SDK"), ("@mistralai/mistralai", "Mistral AI SDK"), ("cohere-ai", "Cohere SDK"),
+        ("langchain", "LangChain"), ("llamaindex", "LlamaIndex"), ("ai", "Vercel AI SDK"),
+        ("@huggingface/inference", "Hugging Face Inference client"), ("@huggingface/transformers", "Transformers.js"),
+        ("@xenova/transformers", "Transformers.js (Xenova)"), ("ollama", "Ollama JavaScript client"),
+        ("@modelcontextprotocol/sdk", "MCP TypeScript SDK"), ("@tensorflow/tfjs", "TensorFlow.js"),
+        ("onnxruntime-node", "ONNX Runtime for Node"), ("replicate", "Replicate client"), ("groq-sdk", "Groq SDK")]
+_GOMOD = [("github.com/sashabaranov/go-openai", "go-openai (OpenAI client)"), ("github.com/openai/openai-go", "OpenAI Go SDK"),
+          ("github.com/anthropics/anthropic-sdk-go", "Anthropic Go SDK"),
+          ("github.com/google/generative-ai-go", "Google Generative AI Go SDK"), ("google.golang.org/genai", "Google Gen AI Go SDK"),
+          ("github.com/tmc/langchaingo", "LangChain Go"), ("github.com/ollama/ollama", "Ollama Go API"),
+          ("github.com/mark3labs/mcp-go", "MCP Go (mark3labs)"), ("github.com/modelcontextprotocol/go-sdk", "MCP Go SDK")]
+
+
+def _pkg_key(prefix: str, pkg: str) -> str:
+    path = pkg.lstrip("@")
+    if prefix == "go":   # drop the host: github.com/tmc/langchaingo -> tmc-langchaingo, google.golang.org/genai -> genai
+        path = path.split("/", 1)[1] if "/" in path else path
+    return f"{prefix}-" + re.sub(r"[/.]", "-", path).lower()
+
+
+_LIB = "Library used to build or call AI models."
+ENTRIES += [_e(_pkg_key("js", p), n, "js_library", "various", "local", _LIB, npm=[p]) for p, n in _NPM]
+ENTRIES += [_e(_pkg_key("go", p), n, "go_library", "various", "local", _LIB, gomod=[p]) for p, n in _GOMOD]
 
 _BY_KEY: Dict[str, Dict[str, Any]] = {e["key"]: e for e in ENTRIES}
 
