@@ -5,13 +5,14 @@
  *  four characters; a blank key keeps the saved one. ?from_item={host_id}:{key} opens the form prefilled from an AI
  *  inventory item (the "Create model connection" button on the AI item panel). Model prices (/ai-models/prices). */
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cpu, Plus, PlugZap } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { useUrlState } from '@/lib/interactive/nav';
-import { T } from '@/lib/interactive/tokens';
+import { focusRing, T } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../ai-guardrails/_box';
 import { HowThisWorks } from '../../helpdesk/_how';
 import { ConfirmHost, confirmDialog } from '../../helpdesk/_confirm';
@@ -77,7 +78,6 @@ function ConnectionForm({ f, providers, ro, onClose, onSaved }: {
   const [busy, setBusy] = useState<'' | 'save' | 'test' | 'list' | 'delete'>('');
   const [msg, setMsg] = useState<string | null>(null);
   const [test, setTest] = useState<TestResult | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const set = (patch: Partial<Form>) => { setForm({ ...form, ...patch }); setMsg(null); };
   const p = providers.find((x) => x.key === form.provider);
   const saved = form.id != null;
@@ -103,7 +103,9 @@ function ConnectionForm({ f, providers, ro, onClose, onSaved }: {
     } catch (e) { setMsg(errText(e, 'list the models of')); } finally { setBusy(''); }
   };
   const remove = async () => {
-    if (!confirmDelete) { setConfirmDelete(true); return; }
+    const ok = await confirmDialog({ title: `Delete "${base.name}"?`, danger: true, confirmLabel: 'Delete connection',
+      message: 'The connection and its saved key are removed from CAIVA. Anything that calls this connection needs another one.' });
+    if (!ok) return;
     setBusy('delete');
     try { await apiClient.delete(`/ai-models/connections/${form.id}`); onSaved(null); onClose(); }
     catch (e) { setMsg(errText(e, 'delete')); setBusy(''); }
@@ -128,8 +130,8 @@ function ConnectionForm({ f, providers, ro, onClose, onSaved }: {
           <div className="flex flex-wrap gap-2">
             {saved && !ro && (
               <button type="button" onClick={remove} disabled={!!busy} data-action="delete" className={btn}
-                style={{ borderColor: confirmDelete ? T.danger : T.border, color: confirmDelete ? T.danger : T.ink2 }}>
-                {confirmDelete ? 'Click again to delete' : 'Delete'}
+                style={{ borderColor: T.border, color: T.danger }}>
+                {busy === 'delete' ? 'Deleting…' : 'Delete'}
               </button>
             )}
           </div>
@@ -209,6 +211,9 @@ function Prices({ providers, canEdit }: { providers: Provider[]; canEdit: boolea
     catch (e) { setMsg(errText(e)); }
   };
   const label2 = (k: string) => providers.find((p) => p.key === k)?.label ?? k;
+  const price = (v: string) => (v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+  const inP = price(f.input), outP = price(f.output);
+  const bad = (v: string) => v.trim() !== '' && price(v) == null;
   const rows = q.data?.overrides ?? [];
   return (
     <Box title="Model prices" sub={`USD per 1M tokens. ${q.data?.list.length ?? 0} list prices are built in, each read from the provider's own pricing page on a stated day; your own prices win, and any model without a price has no cost shown.`} data-ai-prices="">
@@ -234,10 +239,11 @@ function Prices({ providers, canEdit }: { providers: Provider[]; canEdit: boolea
             {providers.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
           </select>
           <input value={f.model} onChange={(e) => setF({ ...f, model: e.target.value })} placeholder="Model" className={`${input} min-w-[160px] flex-1`} style={{ borderColor: T.border }} aria-label="Model" />
-          <input value={f.input} onChange={(e) => setF({ ...f, input: e.target.value })} placeholder="Input" inputMode="decimal" className={`${input} w-20`} style={{ borderColor: T.border }} aria-label="Input price" />
-          <input value={f.output} onChange={(e) => setF({ ...f, output: e.target.value })} placeholder="Output" inputMode="decimal" className={`${input} w-20`} style={{ borderColor: T.border }} aria-label="Output price" />
-          <button type="button" disabled={!f.model.trim() || f.input === '' || f.output === ''} onClick={() => put({ provider: f.provider, model: f.model.trim(), input: Number(f.input), output: Number(f.output) })}
+          <input value={f.input} onChange={(e) => setF({ ...f, input: e.target.value })} placeholder="Input" inputMode="decimal" className={`${input} w-20`} style={{ borderColor: bad(f.input) ? T.danger : T.border }} aria-label="Input price, USD per 1M tokens" aria-invalid={bad(f.input)} />
+          <input value={f.output} onChange={(e) => setF({ ...f, output: e.target.value })} placeholder="Output" inputMode="decimal" className={`${input} w-20`} style={{ borderColor: bad(f.output) ? T.danger : T.border }} aria-label="Output price, USD per 1M tokens" aria-invalid={bad(f.output)} />
+          <button type="button" disabled={!f.model.trim() || inP == null || outP == null} onClick={() => put({ provider: f.provider, model: f.model.trim(), input: inP, output: outP })}
             className={btn} style={{ borderColor: T.base, color: T.base }}>Set price</button>
+          {(bad(f.input) || bad(f.output)) && <span className="text-[12px]" style={{ color: T.danger }}>Prices are numbers of 0 or more.</span>}
           {msg && <span className="text-[12px] font-semibold" style={{ color: T.danger }}>{msg}</span>}
         </div>
       )}
@@ -259,8 +265,21 @@ export default function AiModelsPage() {
       .finally(() => setFromItem(null, 'replace'));
   }, [fromItem, setFromItem]);
   const d = q.data;
-  if (q.isError) return <p className="p-4 text-[13px]" style={{ color: T.danger }}>{errText(q.error, 'view')}</p>;
-  if (!d) return <p className="p-4 text-[13px]" style={{ color: T.muted }}>Loading the AI model connections…</p>;
+  if (q.isError) {
+    return (
+      <p role="alert" className="flex flex-wrap items-center gap-2 p-4 text-[13px]" style={{ color: T.danger }}>{errText(q.error, 'view')}
+        <button type="button" onClick={() => q.refetch()} className={btn} style={{ borderColor: T.border, color: T.base }}>Try again</button>
+      </p>
+    );
+  }
+  if (!d) {
+    return (
+      <div className="flex flex-col gap-3 p-1" aria-busy="true" aria-label="Loading the AI model connections">
+        <div className="h-6 w-64 animate-pulse rounded bg-[#EEF1F5]" />
+        {Array.from({ length: 5 }, (_, i) => <div key={i} className="h-9 animate-pulse rounded-md bg-[#F3F5F8]" />)}
+      </div>
+    );
+  }
   const ro = !d.can_edit;
   const refresh = () => qc.invalidateQueries({ queryKey: KEY });
 
@@ -313,12 +332,18 @@ export default function AiModelsPage() {
                 {d.connections.map((c) => (
                   <tr key={c.id} onClick={() => setOpen(fromConn(c))}
                     className="cursor-pointer border-b border-[#EEF1F4] hover:bg-[#F7FAFC]" data-ai-model-row={c.id}>
-                    <td className={`${TD} font-semibold text-[#0F172A]`} style={{ overflowWrap: 'anywhere' }}>{c.name}</td>
+                    <td className={TD} style={{ overflowWrap: 'anywhere' }}>
+                      <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(fromConn(c)); }} aria-label={`Open ${c.name}`}
+                        className={`cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-[#0F172A] hover:text-[#005B96] hover:underline ${focusRing}`}>{c.name}</button>
+                    </td>
                     <td className={TD}>{c.provider_label}</td>
                     <td className={`${TD} font-mono text-[11.5px]`} style={{ overflowWrap: 'anywhere' }}>{c.base_url}{c.allow_private_network && <span className="ml-1 font-sans text-[10.5px] text-[#9A6410]">private network</span>}</td>
                     <td className={TD} title={c.models.join(', ') || undefined} style={{ overflowWrap: 'anywhere' }}>{c.models.length ? `${c.models.slice(0, 2).join(', ')}${c.models.length > 2 ? ` +${c.models.length - 2}` : ''}` : <span className="text-[#94A3B8]">none declared</span>}</td>
                     <td className={TD}>{c.api_key_set ? `••••${c.api_key_hint ?? ''}` : <span className="text-[#94A3B8]">none</span>}</td>
-                    <td className={TD}>{c.source === 'ai_inventory' ? 'AI inventory' : 'Added here'}</td>
+                    <td className={TD}>{c.source === 'ai_inventory' && c.ai_item_ref ? (
+                      <Link href={`/assets?tab=ai&ai.pick=${encodeURIComponent(c.ai_item_ref)}`} onClick={(e) => e.stopPropagation()}
+                        className={`font-semibold text-[#005B96] hover:underline ${focusRing}`} title="Open the AI inventory item it was made from">AI inventory</Link>
+                    ) : c.source === 'ai_inventory' ? 'AI inventory' : 'Added here'}</td>
                   </tr>
                 ))}
                 {!d.connections.length && <tr><td colSpan={6} className={`${TD} py-6 text-center text-[#94A3B8]`}>No model connections yet. Add one, or use &ldquo;Create model connection&rdquo; on a model server in Inventory → AI.</td></tr>}
