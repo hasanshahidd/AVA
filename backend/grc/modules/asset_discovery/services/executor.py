@@ -99,6 +99,7 @@ NETWORK_SWEEP_PORTS: tuple = (
     # which is the honest identification the operator asked for.
     27017, 6379, 9200,              # MongoDB / Redis / Elasticsearch
     3000, 8000, 8888,               # app/web servers on non-standard ports (Node, Django, Jupyter…)
+    11434, 1234, 7860, 8188,        # local AI APIs: Ollama / LM Studio / Gradio web UIs / ComfyUI (ai_probe)
 )
 # Ports that mean "an agentless credential can actually be used here".
 WINRM_PORTS = (5985, 5986)
@@ -116,7 +117,7 @@ SSH_PORT = 22
 # SSH/RDP/SMB/web/SNMP would be missed; if that ever appears, drop it back into
 # the presence tuple. One runnable check lives in the module self-test.
 _SERVICE_ONLY_PORTS = frozenset({5432, 3306, 1433, 1521, 6443, 389, 636, 27017, 6379, 9200,
-                                 3000, 8000, 8888})
+                                 3000, 8000, 8888, 11434, 1234, 7860, 8188})
 _PRESENCE_PORTS: tuple = tuple(p for p in NETWORK_SWEEP_PORTS if p not in _SERVICE_ONLY_PORTS)
 _SERVICE_PORTS_ORDERED: tuple = tuple(p for p in NETWORK_SWEEP_PORTS if p in _SERVICE_ONLY_PORTS)
 
@@ -313,6 +314,7 @@ def _sweep_host(
     fingerprinter: FingerprintFn = noop_fingerprint,
     mac: Optional[str] = None,
     cancelled: Optional[Callable[[], bool]] = None,
+    ai_probe: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Probe one host: TCP presence across NETWORK_SWEEP_PORTS, then a
     protocol-aware fingerprint (SNMP/DNS over UDP, SSH/HTTP banners). Returns a
@@ -375,7 +377,7 @@ def _sweep_host(
     # host-resources). Best-effort: a failure must never sink the sweep.
     try:
         from .surface_enrich import enrich_surface
-        se = enrich_surface(ip, open_ports, timeout_s)
+        se = enrich_surface(ip, open_ports, timeout_s, ai_probe=ai_probe)
         if se:
             fp["surface_scan"] = se
     except Exception:  # noqa: BLE001
@@ -390,6 +392,7 @@ def _sweep_targets(
     fingerprinter: FingerprintFn = noop_fingerprint,
     cancelled: Optional[Callable[[], bool]] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
+    ai_probe: bool = True,
 ) -> List[Dict[str, Any]]:
     """Probe a list of hosts concurrently and return the reachable ones.
 
@@ -416,7 +419,8 @@ def _sweep_targets(
         if cancelled is not None and cancelled():
             return
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futs = {pool.submit(_sweep_host, ip, probe, timeout_s, fingerprinter, cancelled=cancelled): ip for ip in batch}
+            futs = {pool.submit(_sweep_host, ip, probe, timeout_s, fingerprinter, cancelled=cancelled,
+                                ai_probe=ai_probe): ip for ip in batch}
             for fut in as_completed(futs):
                 res = fut.result()
                 scanned[0] += 1
@@ -541,6 +545,7 @@ def _run_job(
     rate_limit_per_min: Optional[int] = None,
     fingerprinter: FingerprintFn = noop_fingerprint,
     cancelled: Optional[Callable[[], bool]] = None,
+    ai_probe: bool = True,
 ) -> int:
     """Probe one job's targets and write an observation per reachable host.
     Returns the number of hosts seen. Raises on a target set that's too large so
@@ -572,7 +577,7 @@ def _run_job(
     findings = _sweep_targets(
         targets, probe=probe, timeout_s=timeout_s, max_workers=max_workers,
         rate_limit_per_min=rate_limit_per_min, fingerprinter=fingerprinter,
-        cancelled=cancelled, on_progress=_on_progress,
+        cancelled=cancelled, on_progress=_on_progress, ai_probe=ai_probe,
     )
     # A SIP/IPS/LB that SYN-proxies a port for the whole subnet ghosts every
     # address; discount range-wide artifact ports and relabel the echoes (kept,
@@ -907,6 +912,10 @@ def execute_run(
         else:
             fp_fn = fingerprint_host
 
+    # Tenant switch: when AI discovery is off the sweep never sends an AI probe.
+    from .ai_probe import ai_discovery_on
+    ai_probe = ai_discovery_on(db, run.tenant_id)
+
     run.status = "running"
     run.started_at = datetime.utcnow()
     db.commit()
@@ -968,7 +977,7 @@ def execute_run(
                     seen = _run_job(db, run, job, scope, exclusions,
                                     probe=probe, timeout_s=timeout_s, max_workers=max_workers,
                                     rate_limit_per_min=rate_limit, fingerprinter=fp_fn,
-                                    cancelled=cancel_ev.is_set)
+                                    cancelled=cancel_ev.is_set, ai_probe=ai_probe)
             db.commit()  # release the savepoint's work to the run
             total_hosts += seen
             # observations for this job = its findings (host_seen == obs written)
