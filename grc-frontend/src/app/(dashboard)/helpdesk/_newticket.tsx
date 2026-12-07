@@ -128,11 +128,14 @@ export function NewTicketDialog({
   onClose,
   onCreated,
   lockProcess,
+  prefill,
 }: {
   open: boolean;
   onClose: () => void;
   onCreated: () => void;
   lockProcess?: Process;
+  /** Raise a ticket from another module (e.g. a failed CIS rule): the form opens filled, with its own draft. */
+  prefill?: { key: string; subject: string; description: string; ci?: CiLite | null };
 }) {
   const depts = useHd<{ departments: Dept[] }>("/helpdesk/departments");
   // Shape: a map of category → [subcategories] (§3.5). Tolerate a {catalog:…} wrapper or absence.
@@ -157,8 +160,8 @@ export function NewTicketDialog({
 
   const [process, setProcess] = useState<Process>(lockProcess ?? "incident");
   const [departmentId, setDepartmentId] = useState("");
-  const [subject, setSubject] = useState("");
-  const [description, setDescription] = useState("");
+  const [subject, setSubject] = useState(prefill?.subject ?? "");
+  const [description, setDescription] = useState(prefill?.description ?? "");
   const [contact, setContact] = useState("");
   const [customerId, setCustomerId] = useState("");
 
@@ -168,7 +171,7 @@ export function NewTicketDialog({
   const [supportGroup, setSupportGroup] = useState("");
 
   // affected CI (optional — agents set it at triage; requesters don't pick CIs)
-  const [ci, setCi] = useState<CiLite | null>(null);
+  const [ci, setCi] = useState<CiLite | null>(prefill?.ci ?? null);
 
   // shared (incident + service_request)
   const [impact, setImpact] = useState("");
@@ -304,7 +307,7 @@ export function NewTicketDialog({
     impact, urgency, category, subcategory, requestItemId, catId, subcatId, rootCause, symptom, linkedIncs,
     changeType, changeRisk, plannedStart, plannedEnd, implPlan, backoutPlan, originProblem, locationId, cf,
   };
-  const draft = useSessionDraft(`new-ticket:${lockProcess || "any"}`, open, draftValues, DRAFT_CONTENT_KEYS, (d) => {
+  const draft = useSessionDraft(prefill ? `new-ticket:${prefill.key}` : `new-ticket:${lockProcess || "any"}`, open, draftValues, DRAFT_CONTENT_KEYS, (d) => {
     const p = lockProcess ?? d.process ?? "incident";
     if (p !== process) keepCats.current = true;
     setProcess(p); setDepartmentId(d.departmentId || ""); setSubject(d.subject || ""); setDescription(d.description || "");
