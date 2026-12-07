@@ -252,3 +252,23 @@ def test_same_model_from_two_endpoints_is_one_row_with_its_size():
 def test_mcp_command_keeps_no_secret_and_whole_windows_paths(command, args, expected):
     from grc.modules.ai_inventory.service import _mcp_command
     assert _mcp_command(command, args) == expected
+
+
+def test_ai_browser_extensions_from_the_host_agents_browser_reads(db):
+    # shape written by software_track.store_host_facts (host agent, no-login browser read)
+    facts = {"chrome": {"product": "Google Chrome", "properties": {"extensions": {"data": [
+                {"id": "abc", "name": "ChatGPT for Google", "version": "3.1", "user": "alice", "profile": "Default"},
+                {"id": "def", "name": "uBlock Origin", "version": "1.5", "user": "alice", "profile": "Default"}]}}},
+             "edge": {"properties": {"extensions": {"data": [
+                {"id": "ghi", "name": "Claude", "version": "1.0", "user": "bob", "profile": "Profile 1"}]}}},
+             "firefox": {"properties": {"extensions": None}}}
+    a = host(db, detected_software_json=[{"name": "Google Chrome", "version": "120"}],
+             platform_properties={"software_facts": facts})
+    out = _run(db, a, None)
+    assert out["ids"] == [f"{a.id}:browser-ai-assistant"]
+    it = _items(a)["browser-ai-assistant"]
+    assert it["category"] == "browser_extension" and sorted(it["users"]) == ["alice", "bob"]
+    assert set(it["sources"]) == {"inventory"} and "uBlock" not in json.dumps(a.platform_properties["ai_items"])
+    # no installed-software list at all: extensions alone still count
+    b = host(db, name="ws02", host_name="ws02", ip_address="10.0.0.6", platform_properties={"software_facts": facts})
+    assert _run(db, b, None)["ids"] == [f"{b.id}:browser-ai-assistant"]

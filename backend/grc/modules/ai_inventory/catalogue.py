@@ -329,6 +329,17 @@ def match_software(name: Optional[str], publisher: Optional[str] = None) -> Opti
     return None
 
 
+@lru_cache(maxsize=1)
+def _browser_matchers() -> List[tuple]:
+    return [(re.compile(p, re.I), e["key"]) for e in ENTRIES for p in e.get("browser_ext") or []]
+
+
+def match_browser_extension(name: Optional[str]) -> Optional[str]:
+    """Catalogue key for a browser extension's manifest name, or None."""
+    n = " ".join(str(name or "").split())
+    return next((key for rx, key in _browser_matchers() if n and rx.search(n)), None)
+
+
 def match_port(port: Any) -> List[str]:
     """Catalogue keys whose API listens on this port by default (several products share 8080 / 8000)."""
     try:

@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from sqlalchemy import String, cast
 from sqlalchemy.orm import Session
 
-from .catalogue import CATEGORIES, entry, exposed_listens, match_software, mcp_is_shell
+from .catalogue import CATEGORIES, entry, exposed_listens, match_browser_extension, match_software, mcp_is_shell
 
 logger = logging.getLogger(__name__)
 
@@ -313,11 +313,37 @@ def software_key_for(sw: Dict[str, Any]) -> Optional[str]:
     return k
 
 
-def derive_items(detected_software: Any) -> Optional[Dict[str, Dict[str, Any]]]:
-    """AI items read off the installed-software list (machine-wide: no user). None when the host has no list."""
-    if not isinstance(detected_software, list):
-        return None
+def _browser_extension_items(software_facts: Any) -> Dict[str, Dict[str, Any]]:
+    """AI browser extensions from the host agent's browser reads: software_facts[<browser>].properties
+    .extensions.data = [{id, name, version, user, profile}] (written by software_track.store_host_facts)."""
     out: Dict[str, Dict[str, Any]] = {}
+    for browser, fact in (software_facts.items() if isinstance(software_facts, dict) else []):
+        props = fact.get("properties") if isinstance(fact, dict) else None
+        exts = props.get("extensions") if isinstance(props, dict) else None
+        data = exts.get("data") if isinstance(exts, dict) else None
+        for ext in data if isinstance(data, list) else []:
+            if not isinstance(ext, dict):
+                continue
+            k = match_browser_extension(ext.get("name"))
+            if not k:
+                continue
+            e = entry(k)
+            it = out.setdefault(k, {"key": k, "category": e["category"], "users": [], "name": e["name"],
+                                    "version": None, "running": None, "listen": [], "models": [],
+                                    "mcp_servers": []})
+            user = _s(ext.get("user"), 64)
+            if user and user not in it["users"] and len(it["users"]) < MAX_USERS:
+                it["users"].append(user)
+    return out
+
+
+def derive_items(detected_software: Any, software_facts: Any = None) -> Optional[Dict[str, Dict[str, Any]]]:
+    """AI items read off the installed-software list (machine-wide: no user) and the host agent's browser
+    extension reads (per user). None when the host has neither."""
+    ext_items = _browser_extension_items(software_facts)
+    if not isinstance(detected_software, list):
+        return ext_items or None
+    out: Dict[str, Dict[str, Any]] = dict(ext_items)
     for sw in detected_software:
         if not isinstance(sw, dict):
             continue
@@ -602,7 +628,9 @@ def ingest_ai_items(db: Session, host_asset, items: Optional[List[Any]], source:
                          "models": {m.get("name") for m in i.get("models") or [] if isinstance(m, dict)}}
               for i in existing}
     collected = None if items is None else _collect(items if isinstance(items, list) else [], source, gpu)
-    derived = derive_items(host_asset.detected_software_json)
+    derived = derive_items(host_asset.detected_software_json,
+                           (host_asset.platform_properties or {}).get("software_facts")
+                           if isinstance(host_asset.platform_properties, dict) else None)
     with change_source(_CHANGE_SOURCE[source]):
         if collected is not None:
             _merge(by, collected, source, iso, stats, not_collected)
