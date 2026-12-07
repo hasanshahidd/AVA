@@ -690,6 +690,7 @@ func report(apiToken string) error {
 		"software": pkgs, "inventory": inv,
 		"deep":  deepCollect(apiToken),
 		"recon": recon(pkgs),
+		"ai":    collectAI(apiToken, pkgs), // nil (JSON null) = did not collect; never an empty "collected nothing"
 	})
 	if err != nil {
 		return err

@@ -625,6 +625,7 @@ def promote_observation_typed(db: Session, obs: DiscoveryObservation,
     inventory (platform_kind + platform_properties). Same gate as the host path:
     a failed connect deletes the speculative row — nothing half-born."""
     from grc.modules.asset_discovery.services.platform_collectors import collect_platform
+    from grc.modules.asset_discovery.services.cloud_ai import ingest_cloud_ai, with_ai_switch
 
     asset, created = _resolve_or_create_asset(db, obs)
     if created:
@@ -639,7 +640,7 @@ def promote_observation_typed(db: Session, obs: DiscoveryObservation,
                 asset.is_internet_facing = exposed
     db.flush()
     try:
-        result = collect_platform(integration_type, creds)
+        result = collect_platform(integration_type, with_ai_switch(db, asset.tenant_id, integration_type, creds))
         if result is None:
             raise RuntimeError(f"no collector registered for {integration_type}")
         platform_kind, props = result
@@ -648,6 +649,8 @@ def promote_observation_typed(db: Session, obs: DiscoveryObservation,
         merged = dict(asset.platform_properties or {})
         merged.update(props or {})
         asset.platform_properties = merged
+        # Cloud AI (F14): own savepoint, never fails the connect; findings sync after the caller commits.
+        ingest_cloud_ai(db, asset)
         asset.last_seen_at = datetime.utcnow()
         asset.last_seen_source = "agentless"
         # Credentialed typed connect — same upgrade flip as collect_host: managed

@@ -366,6 +366,13 @@ def resolve_credentials_for_connection(
             "azure_client_id": extra.get("azure_client_id"),
             "azure_client_secret": decrypt_secret(extra.get("azure_client_secret") or ""),
         }
+    if integration_type == "gcp_readonly":
+        # Connect Wizard stores the service-account key file encrypted; project / locations are plain.
+        return {
+            "gcp_service_account_json": decrypt_secret(extra.get("gcp_service_account_json") or "") or "",
+            "gcp_project_id": extra.get("gcp_project_id"),
+            "gcp_locations": extra.get("gcp_locations"),
+        }
     if integration_type == "k8s_api":
         out: dict = {}
         if extra.get("kubeconfig"):

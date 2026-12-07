@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -44,7 +45,8 @@ def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Opti
         "last_seen": max((s.get("last_seen") for s in srcs.values() if s.get("last_seen")), default=None),
         "factor_scores": fs, "risk": round(_weighted(fs), 1), "scored_at": it.get("scored_at"),
         "provider": e.get("provider"), "deployment": e.get("deployment"), "data_flow": e.get("data_flow"),
-        **{k: it[k] for k in ("bytes", "confidence", "repo_path", "gpus", "assessment", "use_cases") if k in it},
+        **{k: it[k] for k in ("bytes", "confidence", "repo_path", "gpus", "resources", "assessment", "use_cases")
+           if k in it},
     }
 
 
@@ -162,4 +164,52 @@ def post_approval(body: ApprovalIn, db: Session = Depends(get_db), user: GRCUser
     except ValueError as e:
         db.rollback()
         raise HTTPException(400, str(e))
+
+
+@router.get("/ml-bom/{asset_id}")
+def ml_bom(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """The asset's AI items as a CycloneDX 1.6 ML-BOM download (F15)."""
+    from .mlbom import build_mlbom
+    tid = _tenant(db, user)
+    asset = db.query(ITAsset).filter(ITAsset.id == asset_id, ITAsset.tenant_id == tid).first()
+    if asset is None:
+        raise HTTPException(404, "Asset not found")
+    return JSONResponse(build_mlbom(asset), media_type="application/vnd.cyclonedx+json",
+                        headers={"Content-Disposition": f'attachment; filename="ml-bom-asset-{asset_id}.cdx.json"'})
+
+
+@router.post("/repo-webhooks/{asset_id}", dependencies=[Depends(require_tenant_permission("pentest:scan:execute"))])
+def repo_webhook_setup(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Create or rotate the repository's GitHub push webhook; the URL path and secret are returned once (F15)."""
+    from .repo_webhook import setup
+    tid = _tenant(db, user)
+    try:
+        return setup(db, tid, asset_id, user.id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(400, str(e))
+
+
+# ─── cloud AI use by people (plan §8.12) ─────────────────────────────────────
+# Own router: these sit behind AI governance permissions, not asset inventory. The service list needs
+# assets:ai_governance:view; the per-user list is personal data and needs :view_users.
+saas_router = APIRouter(prefix="/ai-inventory", tags=["AI Inventory"])
+
+
+@saas_router.get("/saas", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view"))])
+def saas_services(days: int = Query(30, ge=1, le=30), db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Cloud AI services people use (identity-provider grants, proxy logs): one row per service. Groups smaller
+    than the minimum show no user count or volume."""
+    from .saas_usage import MIN_GROUP, RETENTION_DAYS, tenant_list
+    return {"rows": tenant_list(db, _tenant(db, user), days), "min_group": MIN_GROUP, "retention_days": RETENTION_DAYS}
+
+
+@saas_router.get("/saas/users", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view_users"))])
+def saas_users(key: Optional[str] = Query(None, max_length=64), days: int = Query(30, ge=1, le=30),
+               db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Per user and service. Users are pseudonyms unless the tenant opted in to names."""
+    from .saas_usage import user_list
+    return {"rows": user_list(db, _tenant(db, user), key, days)}
 

@@ -153,31 +153,56 @@ def _clean_listen(v: Any, source: str) -> List[Dict[str, Any]]:
 
 
 def _clean_models(v: Any) -> List[Dict[str, Any]]:
-    out = []
+    # one row per model name: /api/tags and /v1/models report the same model, only one with a size
+    by_name: Dict[str, Dict[str, Any]] = {}
     for m in v if isinstance(v, list) else []:
         if not isinstance(m, dict):
             continue
         name = _no_path(_s(m.get("name"), 200))
-        if name:
-            out.append({"name": name, "size_bytes": _int(m.get("size_bytes"), 0, 10 ** 15),
-                        "root_label": _no_path(_s(m.get("root_label"), 64))})
-    return out[:_MAX_MODELS]
+        if not name:
+            continue
+        row = {"name": name, "size_bytes": _int(m.get("size_bytes"), 0, 10 ** 15),
+               "root_label": _no_path(_s(m.get("root_label"), 64))}
+        prev = by_name.get(name)
+        by_name[name] = row if prev is None else {
+            "name": name, "size_bytes": prev["size_bytes"] if prev["size_bytes"] is not None else row["size_bytes"],
+            "root_label": prev["root_label"] or row["root_label"]}
+    return list(by_name.values())[:_MAX_MODELS]
 
 
 _PKG = re.compile(r"^@?[\w.-]+(/[\w.-]+)?(@[\w.^~=<>-]+)?$")
+# same rules as the Go agent (agent/collectors/ai_parse.go MCPCommand): never keep the value of a flag,
+# a token-shaped argument, or a shell's command line as the "package"
+_SECRET_FLAG = re.compile(r"^-.*(key|token|secret|passw|pwd|auth|cred|bearer)", re.I)
+_SECRET_TOK = re.compile(r"^(sk-|sk_|pk_|rk_|ghp_|gho_|ghu_|ghs_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|hf_|AIza|ya29\.|eyJ)")
+_SHELLS = {"bash", "sh", "zsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}
+_BOOL_FLAGS = {"-y", "--yes", "-q", "--quiet", "--silent", "-i", "-t", "-it", "--rm", "--no-install", "--offline",
+               "--refresh", "--isolated"}
 
 
 def _mcp_command(command: Any, args: Any) -> Optional[str]:
     """Executable name + the package it launches (e.g. "npx @modelcontextprotocol/server-filesystem").
-    Every other argument is dropped: args carry paths, URLs and sometimes tokens."""
-    toks = str(command or "").split() if not isinstance(command, (list, dict)) else []
+    Every other argument is dropped: args carry paths, URLs and sometimes tokens. The value after a flag
+    ("--token s3cr3t") is never taken for the package, and a shell's arguments are a command line, not one."""
+    toks: List[str] = []
+    if isinstance(command, (str, int)) and not isinstance(command, bool):
+        c = str(command)
+        u = c.strip().strip("\"'")
+        # one absolute path whose folders hold spaces ("C:\Program Files\nodejs\npx.cmd")
+        toks = [u] if _ABS_PATH.match(u) and not re.search(r"\s", re.split(r"[\\/]", u)[-1]) else c.split()
     if isinstance(args, list):
-        toks += [str(a) for a in args if isinstance(a, (str, int))]
+        toks += [str(a) for a in args if isinstance(a, (str, int)) and not isinstance(a, bool)]
     if not toks:
         return None
     exe = re.split(r"[\\/]", toks[0].strip("\"'"))[-1][:64]
-    pkg = next((t for t in toks[1:] if not t.startswith("-") and _PKG.match(t) and not _ABS_PATH.match(t)
-                and "=" not in t.split("@")[0]), None)
+    pkg, prev = None, ""
+    for t in toks[1:] if exe.lower() not in _SHELLS else []:
+        flag_value = prev.startswith("-") and "=" not in prev and (prev not in _BOOL_FLAGS or _SECRET_FLAG.match(prev))
+        if not t.startswith("-") and not flag_value and _PKG.match(t) and not _ABS_PATH.match(t) \
+                and "=" not in t.split("@")[0] and not _SECRET_TOK.match(t):
+            pkg = t
+            break
+        prev = t
     return f"{exe} {pkg[:120]}" if pkg else exe or None
 
 
@@ -239,6 +264,28 @@ def clean_item(raw: Any, source: str) -> Optional[Dict[str, Any]]:
     rp = _s(raw.get("repo_path"), 300)
     if rp and not _ABS_PATH.match(rp) and ".." not in rp.replace("\\", "/").split("/"):
         out["repo_path"] = rp
+    if source == "cloud":   # §8.13: one item per catalogue key, its cloud resources listed under it
+        res = _clean_cloud(raw.get("cloud"))
+        out["resources"] = [res] if res else []
+        out["name"] = e["name"]
+    return out
+
+
+_CLOUD_STR = {"provider": 16, "region": 64, "resource_id": 512, "name": 200, "model": 200, "model_version": 64,
+              "sku": 64, "scope_id": 512, "scope_name": 200, "status": 32, "access": 32}
+_CLOUD_BOOL = ("public_network_access", "private_endpoint", "guardrail_attached", "key_auth_enabled",
+               "logging_enabled")
+
+
+def _clean_cloud(v: Any) -> Optional[Dict[str, Any]]:
+    """One cloud resource, allow-listed (None = not measured). Needs a resource_id."""
+    if not isinstance(v, dict):
+        return None
+    out: Dict[str, Any] = {k: _s(v.get(k), n) for k, n in _CLOUD_STR.items()}
+    if not out["resource_id"]:
+        return None
+    out["capacity"] = _int(v.get("capacity"), 0, 10 ** 9)
+    out.update({k: v[k] if isinstance(v.get(k), bool) else None for k in _CLOUD_BOOL})
     return out
 
 
@@ -252,7 +299,8 @@ def _users(names: Iterable[str]) -> List[str]:
 
 
 _FIELDS = ("name", "version", "running", "listen", "models", "mcp_servers", "bytes", "last_seen", "confidence",
-           "repo_path", "gpus")
+           "repo_path", "gpus", "resources")
+MAX_RESOURCES = 200              # cloud resources kept per item
 
 
 # ─── derived items (installed software) ──────────────────────────────────────
@@ -335,8 +383,10 @@ def _collect(items: Iterable[Any], source: str, gpu: Any) -> Dict[str, Dict[str,
         if prev is None:
             out[it["key"]] = it
             continue
-        for f, cap in (("listen", _MAX_LISTEN), ("models", _MAX_MODELS), ("mcp_servers", _MAX_MCP)):
-            prev[f] = (prev[f] + [x for x in it[f] if x not in prev[f]])[:cap]
+        for f, cap in (("listen", _MAX_LISTEN), ("models", _MAX_MODELS), ("mcp_servers", _MAX_MCP),
+                       ("resources", MAX_RESOURCES)):
+            if f in it:
+                prev[f] = (prev.get(f, []) + [x for x in it[f] if x not in prev.get(f, [])])[:cap]
         prev["users"] = _users(prev["users"] + it["users"])
         if it["running"] is not None:
             prev["running"] = bool(prev["running"] or it["running"])
@@ -351,10 +401,12 @@ def _collect(items: Iterable[Any], source: str, gpu: Any) -> Dict[str, Dict[str,
 
 
 def _merge(by: Dict[str, Dict[str, Any]], batch: Dict[str, Dict[str, Any]], src: str,
-           iso: str, stats: Dict[str, int]) -> None:
-    """Apply one FULL collection of `src`: upsert what it saw, count a miss for what it did not.
+           iso: str, stats: Dict[str, int], not_collected: Iterable[str] = ()) -> None:
+    """Apply one FULL collection of `src`: upsert what it saw, count a miss for what it did not (except keys
+    in `not_collected`: the part of the collection that could not be read this time).
     Users are kept per source and the item's `users` is their union, so a source that stops seeing a user
     (or the item) takes its users with it."""
+    not_collected = set(not_collected)
     for mk, it in batch.items():
         cur = by.get(mk)
         if cur is None:
@@ -378,7 +430,7 @@ def _merge(by: Dict[str, Dict[str, Any]], batch: Dict[str, Dict[str, Any]], src:
         if cur.get("status") == "removed":
             cur["status"], cur["removed_at"] = "present", None
     for mk, cur in by.items():
-        if mk in batch or src not in (cur.get("sources") or {}):
+        if mk in batch or mk in not_collected or src not in (cur.get("sources") or {}):
             continue
         srcs = dict(cur["sources"])
         miss = int(srcs[src].get("last_missed_count") or 0) + 1
@@ -413,6 +465,12 @@ def factor_scores(item: Dict[str, Any]) -> Dict[str, float]:
     from .findings import TOOL_CATEGORIES, approval_status
     e = entry(item["key"]) or {}
     out: Dict[str, float] = {}
+    if "resources" in item:     # cloud resources: the same booleans the cloud findings use
+        for factor, field in (("exposure", "public_network_access"), ("secrets_exposure", "key_auth_enabled")):
+            seen = [r[field] for r in item["resources"] if isinstance(r.get(field), bool)]
+            if seen:
+                out[factor] = 1.0 if any(seen) else 0.0
+        return out
     exposed = bool(exposed_listens(item["key"], item.get("listen")))
     if item.get("listen"):
         out["exposure"] = 1.0 if exposed else 0.0
@@ -453,7 +511,8 @@ def _score(items: List[Dict[str, Any]], tenant_id: int, host_id: int, amap, iso:
     for it in items:
         a = approval_for(None, tenant_id, it["key"], host_id, _map=amap)
         it["approval"] = {"status": a["status"], "conditions": a["conditions"]}
-        it["exposed"] = bool(exposed_listens(it["key"], it.get("listen"))) and it.get("status") != "removed"
+        public = any(r.get("public_network_access") is True for r in it.get("resources") or [])
+        it["exposed"] = (bool(exposed_listens(it["key"], it.get("listen"))) or public) and it.get("status") != "removed"
         if it["exposed"]:
             it["first_exposed_at"] = it.get("first_exposed_at") or iso   # start of this exposure episode
         else:
@@ -523,10 +582,11 @@ def _store(db: Session, host, items: List[Dict[str, Any]], amap, now: datetime) 
 
 
 def ingest_ai_items(db: Session, host_asset, items: Optional[List[Any]], source: str, *, gpu: Any = None,
-                    now: Optional[datetime] = None) -> Dict[str, Any]:
+                    now: Optional[datetime] = None, not_collected: Iterable[str] = ()) -> Dict[str, Any]:
     """Merge one collection into the host's AI items. `items=None` = this source did not collect (nothing is
-    counted missing); a list (even empty) = a full collection. Derived items from the host's installed
-    software are refreshed on every call. NEVER commits (flush only), so it is safe inside a caller's
+    counted missing); a list (even empty) = a full collection, except the catalogue keys in `not_collected`
+    (a part the collector could not read this time: kept as they are, no miss). Derived items from the host's
+    installed software are refreshed on every call. NEVER commits (flush only), so it is safe inside a caller's
     begin_nested(); the caller commits, then runs sync_ai_findings(db, host) at a top-level point when
     findings_due. Returns {created, updated, removed, ids, findings_due}."""
     if source not in SOURCES:
@@ -545,7 +605,7 @@ def ingest_ai_items(db: Session, host_asset, items: Optional[List[Any]], source:
     derived = derive_items(host_asset.detected_software_json)
     with change_source(_CHANGE_SOURCE[source]):
         if collected is not None:
-            _merge(by, collected, source, iso, stats)
+            _merge(by, collected, source, iso, stats, not_collected)
         if derived is not None:
             _merge(by, derived, DERIVED, iso, stats)
         if not by:

@@ -11,7 +11,8 @@ import { TrackSoftware } from '@/components/assets/TrackSoftware';
 import { AiApprovalDialog } from './AiApprovalDialog';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
-import { aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, categoryLabel, hostSoftware, hostSoftwareKey, isLoopback, type AiApprovalStatus, type AiItem } from './aiApi';
+import { assetsApi } from '@/lib/api';
+import { aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, categoryLabel, hostSoftware, hostSoftwareKey, isLoopback, SOURCE_LABEL, type AiApprovalStatus, type AiCloudResource, type AiItem, type AiServiceSection, type AiSource } from './aiApi';
 
 const CHIP = 'inline-flex items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[10.5px] font-semibold';
 const TONE: Record<AiApprovalStatus, string> = {
@@ -111,6 +112,125 @@ function AiProvider({ id }: { id: string }) {
   );
 }
 
+/* ─── cloud AI (§8.13) ─────────────────────────────────────────────────────── */
+
+const PROVIDER: Record<string, string> = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' };
+const NOT_MEASURED = <span className="text-[#94A3B8]" title="Not measured: no permission to read it, or the API does not say">not measured</span>;
+const TH = 'ix-thead px-2.5 py-1.5';
+const TDC = 'px-2.5 py-1.5 align-top text-[11.5px] text-[#334155]';
+
+/** A cloud setting: `bad` is the risky value (shown red/amber), null = not measured. */
+function Setting({ v, on, off, bad }: { v?: boolean | null; on: string; off: string; bad: boolean }) {
+  if (v == null) return NOT_MEASURED;
+  return <span className={`font-semibold ${v === bad ? 'text-[#B23A3A]' : 'text-[#1F7A54]'}`}>{v ? on : off}</span>;
+}
+
+/** The account's resources behind one cloud AI item: where, what model, and the security settings read for it. */
+export function CloudResourcesTable({ rows }: { rows: AiCloudResource[] }) {
+  if (!rows.length) return <p className="m-0 text-[12px] text-[#94A3B8]">No resources recorded.</p>;
+  return (
+    <div className="overflow-x-auto rounded-[9px] border border-[#E2E5EC]">
+      <table className="w-full min-w-[640px] border-collapse" data-ai-cloud-resources>
+        <thead>
+          <tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
+            <th className={TH}>Provider</th><th className={TH}>Region</th><th className={TH}>Resource</th><th className={TH}>Model / version</th>
+            <th className={TH}>Public access</th><th className={TH}>Guardrail</th><th className={TH}>Key auth</th><th className={TH}>Logging</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((c, i) => (
+            <tr key={c.resource_id || `${c.region}/${c.name}/${i}`} className="border-t border-[#EEF1F4]" data-ai-cloud-resource={c.resource_id || c.name || i}>
+              <td className={TDC}>{PROVIDER[c.provider || ''] ?? (c.provider || '—')}</td>
+              <td className={`${TDC} font-mono`}>{c.region || '—'}</td>
+              <td className={TDC} style={{ overflowWrap: 'anywhere' }}>
+                <span className="font-medium text-[#0F172A]">{c.name || '—'}</span>
+                {c.scope_name && <span className="ml-1 text-[#94A3B8]">{c.scope_name}</span>}
+                {c.access && <span className="ml-1 text-[#94A3B8]">({c.access})</span>}
+                {c.resource_id && <div className="font-mono text-[10.5px] text-[#94A3B8]" title={c.resource_id}>{c.resource_id}</div>}
+              </td>
+              <td className={`${TDC} font-mono`} style={{ overflowWrap: 'anywhere' }}>
+                {c.model || <span className="font-sans text-[#94A3B8]">—</span>}{c.model_version && <span className="text-[#64748B]"> · {c.model_version}</span>}
+              </td>
+              <td className={TDC}>
+                {c.public_network_access == null && c.private_endpoint ? <span className="font-semibold text-[#1F7A54]">Private endpoint</span>
+                  : <Setting v={c.public_network_access} on="Public" off={c.private_endpoint ? 'Private endpoint' : 'Private'} bad />}
+              </td>
+              <td className={TDC}><Setting v={c.guardrail_attached} on="Attached" off="None" bad={false} /></td>
+              <td className={TDC}><Setting v={c.key_auth_enabled} on="Keys allowed" off="Keys disabled" bad /></td>
+              <td className={TDC}><Setting v={c.logging_enabled} on="On" off="Off" bad={false} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const SECTION_LABEL: Record<string, string> = {
+  azure_openai_deployments: 'Azure OpenAI deployments', azure_assistants: 'Azure OpenAI assistants',
+  bedrock_models: 'Bedrock models', bedrock_guardrails: 'Bedrock guardrails', bedrock_agents: 'Bedrock agents',
+  sagemaker_endpoints: 'SageMaker endpoints', vertex_endpoints: 'Vertex AI endpoints', vertex_models: 'Vertex AI models',
+};
+const STATUS_CHIP: Record<string, [string, string]> = {
+  discovered: ['Read', 'bg-[#E7F5EE] text-[#1F7A54]'], permission_denied: ['Permission denied', 'bg-[#FBEAEA] text-[#B23A3A]'],
+  error: ['Error', 'bg-[#FBEAEA] text-[#B23A3A]'], unavailable: ['Unavailable', 'bg-[#FBF2DF] text-[#9A6410]'],
+  not_supported: ['Not supported', 'bg-[#F1F4F6] text-[#64748B]'], not_applicable: ['Not applicable', 'bg-[#F1F4F6] text-[#64748B]'],
+};
+
+type AiServicesBlock = { status?: string; note?: string; data?: { sections?: Record<string, AiServiceSection> } } | null | undefined;
+
+/** What the cloud account's AI read could and could not see (platform_properties.ai_services): one line per
+ * sub-section, so a "permission denied" is never mistaken for "nothing there". */
+export function AiServiceStatus({ block }: { block: AiServicesBlock }) {
+  if (!block) return null;
+  const sections = Object.entries(block.data?.sections ?? {});
+  const top = STATUS_CHIP[block.status || ''] ?? [block.status || 'Unknown', 'bg-[#F1F4F6] text-[#64748B]'];
+  return (
+    <div className="flex flex-col" data-ai-services-status={block.status}>
+      {!sections.length && (
+        <div className="flex items-start justify-between gap-3 py-1 text-[12px]">
+          <span className="text-[#64748B]">{block.note || 'No AI services were read.'}</span><span className={`${CHIP} ${top[1]}`}>{top[0]}</span>
+        </div>
+      )}
+      {sections.map(([name, s]) => {
+        const [label, tone] = STATUS_CHIP[s.status] ?? [s.status, 'bg-[#F1F4F6] text-[#64748B]'];
+        const failed = s.failed ?? [];
+        return (
+          <div key={name} className="border-b border-[#F1F4F6] py-1.5 text-[12px]" data-ai-section={name} data-ai-section-status={s.status}>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[#334155]">{SECTION_LABEL[name] ?? name}</span>
+              <span className="flex items-center gap-1.5">
+                {s.status === 'discovered' && <span className="tabular-nums text-[#64748B]">{s.count ?? 0}{s.truncated ? '+' : ''}</span>}
+                <span className={`${CHIP} ${tone}`}>{label}</span>
+              </span>
+            </div>
+            {failed.length > 0 && (
+              <p className="m-0 mt-0.5 text-[11px] text-[#B23A3A]" title={failed.map((f) => `${f.region ?? f.account}: ${f.status}${f.note ? ` (${f.note})` : ''}`).join('\n')}>
+                Not read in {failed.map((f) => f.region ?? f.account).join(', ')} ({Array.from(new Set(failed.map((f) => f.status.replace(/_/g, ' ')))).join(', ')})
+              </p>
+            )}
+            {s.note && <p className="m-0 mt-0.5 text-[11px] text-[#64748B]" style={{ overflowWrap: 'anywhere' }}>{s.note}</p>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The host asset's AI read status, from the asset-detail query the asset page already caches. */
+export function HostAiServiceStatus({ hostId }: { hostId: number }) {
+  const q = useQuery({ queryKey: ['asset-detail', hostId], queryFn: async () => (await assetsApi.getDetail(hostId)).data, staleTime: 60_000 });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const block = (q.data as any)?.platform_properties?.ai_services as AiServicesBlock;
+  if (!block) return null;
+  return (
+    <section data-ai-services-for={hostId}>
+      <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">What the cloud account let us read</h3>
+      <AiServiceStatus block={block} />
+    </section>
+  );
+}
+
 export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; canEdit: boolean; canTrack: boolean; onTracked?: () => void }) {
   const sources = Object.entries(r.source_detail ?? {});
   return (
@@ -169,10 +289,17 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
           </ul>
         ) : <p className="m-0 text-[12px] text-[#94A3B8]">No models found.</p>}
       </section>
+      {r.resources && (
+        <section>
+          <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Cloud resources ({r.resources.length})</h3>
+          <CloudResourcesTable rows={r.resources} />
+        </section>
+      )}
+      {r.sources?.includes('cloud') && <HostAiServiceStatus hostId={r.host_asset_id} />}
       <section>
         <h3 className="m-0 mb-1 text-[12px] font-semibold text-[#0F172A]">Seen by</h3>
         {sources.length ? sources.map(([s, v]) => (
-          <KV key={s} k={s === 'agent' ? 'Agent' : s === 'agentless' ? 'Agentless scan' : 'Network probe'}>{fmtDate(v?.last_seen)}</KV>
+          <KV key={s} k={SOURCE_LABEL[s as AiSource] ?? s}>{fmtDate(v?.last_seen)}</KV>
         )) : <p className="m-0 text-[12px] text-[#94A3B8]">No collector record.</p>}
       </section>
       <section>

@@ -21,6 +21,9 @@ Each runner type has its own pre-flight strategy:
 
   • aws_readonly   — boto3 STS GetCallerIdentity.
 
+  • gcp_readonly   — token from the service-account key, project GET, one Vertex AI
+                     endpoints list page; a 403 names the missing permission + role.
+
 The pre-flight never *writes* anything — only reads — so it is safe to
 run repeatedly (eg. from a "Test Connection" button on the UI).
 """
@@ -34,7 +37,7 @@ from typing import Any, Dict
 @dataclass
 class PreflightResult:
     ok: bool
-    code: str       # "ok" | "auth_failed" | "network_unreachable" | "ssl_error" | "config_error" | "unknown"
+    code: str       # "ok" | "auth_failed" | "network_unreachable" | "ssl_error" | "config_error" | "permission_denied" | "unknown"
     detail: str     # human-readable explanation
     identity: str | None = None   # who we authenticated as (for "ok" results)
 
@@ -210,6 +213,78 @@ def _preflight_aws(creds: Dict[str, Any]) -> PreflightResult:
             f"Cannot reach AWS STS endpoint: {e}")
 
 
+# ─── GCP Read-Only (service-account key) ────────────────────────────────────
+
+_GCP_VERTEX_PROBE = "us-central1"
+
+
+def _gcp_error(r) -> str:
+    """Google's own error message (it names the missing permission), else the HTTP status."""
+    try:
+        err = (r.json() or {}).get("error") or {}
+        return str(err.get("message") or err.get("status") or f"HTTP {r.status_code}")[:300]
+    except ValueError:
+        return f"HTTP {r.status_code}"
+
+
+def _preflight_gcp(creds: Dict[str, Any]) -> PreflightResult:
+    """Read-only: mint a token with the key (identity), GET the project, list one Vertex AI endpoint page."""
+    try:
+        from google.oauth2 import service_account  # type: ignore
+        from google.auth.transport.requests import AuthorizedSession, Request  # type: ignore
+        from google.auth.exceptions import RefreshError, TransportError  # type: ignore
+    except ImportError:
+        return PreflightResult(False, "config_error", "google-auth not installed on this server")
+    from grc.modules.asset_discovery.services.cloud_ai import parse_service_account
+    try:
+        info = parse_service_account(creds.get("gcp_service_account_json"))
+    except ValueError as e:
+        return PreflightResult(False, "config_error", f"{e}: paste the whole JSON key file of a service account")
+    project = (creds.get("gcp_project_id") or info.get("project_id") or "").strip()
+    email = info.get("client_email") or "the service account"
+    if not project:
+        return PreflightResult(False, "config_error", "GCP project id is required (the key file has none)")
+    try:
+        gcreds = service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        gcreds.refresh(Request())
+    except RefreshError as e:
+        return PreflightResult(False, "auth_failed",
+            f"Google rejected the key for {email} ({str(e)[:160]}). The key may be deleted or disabled: create a new key.")
+    except TransportError as e:
+        return PreflightResult(False, "network_unreachable", f"Cannot reach oauth2.googleapis.com: {str(e)[:160]}")
+    except ValueError as e:
+        return PreflightResult(False, "config_error", f"The key file is not valid: {str(e)[:160]}")
+    s = AuthorizedSession(gcreds)
+    grant = f"gcloud projects add-iam-policy-binding {project} --member=serviceAccount:{email} --role="
+    try:
+        r = s.get(f"https://cloudresourcemanager.googleapis.com/v1/projects/{project}", timeout=15)
+        if r.status_code == 404:
+            return PreflightResult(False, "config_error", f"Project {project!r} not found: check the project id.")
+        if r.status_code == 403:
+            return PreflightResult(False, "permission_denied",
+                f"{email} cannot read project {project} (missing resourcemanager.projects.get: {_gcp_error(r)}). "
+                f"Grant the Viewer role: {grant}roles/viewer")
+        if r.status_code >= 400:
+            return PreflightResult(False, "unknown", f"Resource Manager: {_gcp_error(r)}")
+        v = s.get(f"https://{_GCP_VERTEX_PROBE}-aiplatform.googleapis.com/v1/projects/{project}/locations/"
+                  f"{_GCP_VERTEX_PROBE}/endpoints?pageSize=1", timeout=15)
+    except Exception as e:  # noqa: BLE001 - requests ConnectionError / Timeout
+        return PreflightResult(False, "network_unreachable", f"Cannot reach Google Cloud APIs: {str(e)[:160]}")
+    note = ""
+    if v.status_code == 403:
+        msg = _gcp_error(v)
+        if "has not been used" in msg or "SERVICE_DISABLED" in msg or "is disabled" in msg:
+            note = " Vertex AI API is not enabled in this project, so there is no Vertex AI to inventory yet."
+        else:
+            return PreflightResult(False, "permission_denied",
+                f"{email} cannot list Vertex AI endpoints (missing aiplatform.endpoints.list: {msg}). "
+                f"Grant the Vertex AI Viewer role: {grant}roles/aiplatform.viewer")
+    elif v.status_code >= 400:
+        return PreflightResult(False, "unknown", f"Vertex AI: {_gcp_error(v)}")
+    return PreflightResult(True, "ok", f"GCP project {project} readable as {email}.{note}", identity=email)
+
+
 # ─── SQL databases (Postgres / MSSQL / MySQL) ───────────────────────────────
 
 def _tcp_open(host: str, port: int, timeout: float = 5.0) -> PreflightResult | None:
@@ -342,6 +417,8 @@ def preflight_check(integration_type: str, creds: Dict[str, Any]) -> PreflightRe
         return _preflight_ssh(creds)
     if itype == "aws_readonly":
         return _preflight_aws(creds)
+    if itype == "gcp_readonly":
+        return _preflight_gcp(creds)
     if itype == "postgres_sql":
         return _preflight_postgres(creds)
     if itype == "mssql_sql":
