@@ -72,6 +72,9 @@ TRIGGERS: List[Dict] = [
     {"event": "ai.evaluation_failed", "module": "AI Governance", "label": "LLM failed its evaluation gate",
      "fields": ["experiment_id", "experiment_name", "connection", "provider", "model", "dataset", "failed_metrics",
                 "pass_rate", "host_asset_id", "host_name", "key"]},
+    {"event": "ai.gateway_budget", "module": "AI Inventory", "label": "AI gateway key reached 80% / 100% of its budget",
+     "fields": ["key_id", "key_name", "app_tag", "owner", "threshold", "percent_used", "tokens_used", "cost_used_usd",
+                "budget_tokens", "budget_usd", "budget_mode", "month"]},
     # Help Desk
     {"event": "ticket.created", "module": "Help Desk", "label": "Ticket created", "fields": _T},
     {"event": "ticket.status_changed", "module": "Help Desk", "label": "Ticket status changed", "fields": _T + ["old_status_category"]},

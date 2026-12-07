@@ -98,6 +98,7 @@ celery_app = Celery(
         "grc.tasks.helpdesk_itsm_sync",  # Help Desk two-way ITSM sync poll (itsm-sync)
         "grc.tasks.helpdesk_directory_sync",  # Help Desk scheduled directory sync: Entra or AD/LDAP (mail-ldap, r5)
         "grc.modules.ai_evaluations.tasks",  # LLM evaluation experiments (long AI work, per-prompt commits)
+        "grc.tasks.ai_gateway",  # customer AI gateway request-log retention purge
     ],
 )
 
@@ -266,6 +267,11 @@ celery_app.conf.update(
         },
         "netmon-purge-daily": {
             "task": "netmon.purge_all",
+            "schedule": 24 * 60 * 60,
+            "options": {"queue": "parsing"},
+        },
+        "ai-gateway-purge-daily": {
+            "task": "ai_gateway.purge_all",
             "schedule": 24 * 60 * 60,
             "options": {"queue": "parsing"},
         },

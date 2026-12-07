@@ -1,0 +1,217 @@
+'use client';
+
+/** Keys tab: the gateway's virtual keys with this month's use against their budget. Administrators create a key
+ *  (shown once, then only its prefix and last four), change its limits, budget, routes, expiry and capture, or
+ *  revoke it. */
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check, Copy, KeyRound, Plus } from 'lucide-react';
+import apiClient from '@/lib/api';
+import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
+import { T, focusRing } from '@/lib/interactive/tokens';
+import { Box, DENSE } from '../../admin/ai-guardrails/_box';
+import { confirmDialog } from '../../helpdesk/_confirm';
+import { QK, errText, getKeys, getRoutes, type GatewayKey, type KeyBody } from './_api';
+import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from './_ui';
+
+const EMPTY: KeyBody = {
+  name: '', owner: null, app_tag: null, allowed_routes: null, budget_tokens: null, budget_usd: null, budget_mode: 'block',
+  rpm_limit: null, tpm_limit: null, expires_at: null, capture: true,
+};
+
+const num = (v: string) => (v.trim() === '' ? null : Number(v));
+const dayInput = (iso: string | null) => (iso ? iso.slice(0, 10) : '');
+
+function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: GatewayKey | null; onDone: (created?: string) => void }) {
+  const qc = useQueryClient();
+  const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
+  const [f, setF] = useState<KeyBody>(initial);
+  const set = <K extends keyof KeyBody>(k: K, v: KeyBody[K]) => setF((x) => ({ ...x, [k]: v }));
+  const save = useMutation({
+    mutationFn: async () => {
+      const body = { ...f, name: f.name.trim(), expires_at: f.expires_at ? `${f.expires_at.slice(0, 10)}T23:59:59Z` : null };
+      return editing
+        ? (await apiClient.put<GatewayKey>(`/ai-gateway/keys/${editing.id}`, body)).data
+        : (await apiClient.post<GatewayKey & { key: string }>('/ai-gateway/keys', body)).data;
+    },
+    onSuccess: (k) => { qc.invalidateQueries({ queryKey: QK.keys }); onDone('key' in k ? (k as { key: string }).key : undefined); },
+  });
+  const names = routes.data?.routes.map((r) => r.name) ?? [];
+  const limited = f.allowed_routes !== null;
+  const bad = !f.name.trim() || [f.budget_tokens, f.budget_usd, f.rpm_limit, f.tpm_limit].some((v) => v != null && (!Number.isFinite(v) || v <= 0));
+  const field = `${input} ${focusRing}`;
+  return (
+    <form id="gateway-key-form" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (!bad) save.mutate(); }}>
+      {save.isError && <Failed message={errText(save.error)} />}
+      <div className="grid grid-cols-2 gap-3">
+        <label className={`${label} col-span-2`}>Name<input className={field} style={{ borderColor: T.border }} value={f.name} maxLength={120} required autoFocus
+          onChange={(e) => set('name', e.target.value)} placeholder="e.g. Customer support bot" /></label>
+        <label className={label}>Owner <span className="font-normal" style={{ color: T.muted }}>(an e-mail gets the budget alerts)</span>
+          <input className={field} style={{ borderColor: T.border }} value={f.owner ?? ''} maxLength={200} onChange={(e) => set('owner', e.target.value || null)} /></label>
+        <label className={label}>App tag<input className={field} style={{ borderColor: T.border }} value={f.app_tag ?? ''} maxLength={64}
+          onChange={(e) => set('app_tag', e.target.value || null)} placeholder="e.g. support" /></label>
+      </div>
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-[12px] font-semibold">Routes this key may use</legend>
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every route, including ones added later</label>
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={limited} onChange={() => set('allowed_routes', [])} className={focusRing} /> Only these</label>
+        {limited && (names.length ? (
+          <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1">
+            {names.map((n) => (
+              <label key={n} className="flex items-center gap-1.5 text-[12.5px]">
+                <input type="checkbox" className={focusRing} checked={f.allowed_routes?.includes(n) ?? false}
+                  onChange={(e) => set('allowed_routes', e.target.checked ? [...(f.allowed_routes ?? []), n] : (f.allowed_routes ?? []).filter((x) => x !== n))} />
+                <span className="font-mono">{n}</span>
+              </label>
+            ))}
+          </div>
+        ) : <p className="ml-6 text-[12px]" style={{ color: T.muted }}>No routes yet: add one on the Routes tab.</p>)}
+      </fieldset>
+      <fieldset className="grid grid-cols-3 gap-3">
+        <legend className="col-span-3 mb-1 text-[12px] font-semibold">Monthly budget (calendar month, UTC) <span className="font-normal" style={{ color: T.muted }}>· empty = none</span></legend>
+        <label className={label}>Tokens<input type="number" min={1} className={field} style={{ borderColor: T.border }} value={f.budget_tokens ?? ''} onChange={(e) => set('budget_tokens', num(e.target.value))} /></label>
+        <label className={label}>Cost (USD)<input type="number" min={0.01} step="0.01" className={field} style={{ borderColor: T.border }} value={f.budget_usd ?? ''} onChange={(e) => set('budget_usd', num(e.target.value))} /></label>
+        <label className={label}>When used up
+          <select className={field} style={{ borderColor: T.border }} value={f.budget_mode} onChange={(e) => set('budget_mode', e.target.value as KeyBody['budget_mode'])}>
+            <option value="block">Refuse calls</option><option value="alert">Alert only</option>
+          </select>
+        </label>
+      </fieldset>
+      <fieldset className="grid grid-cols-3 gap-3">
+        <legend className="col-span-3 mb-1 text-[12px] font-semibold">Rate limits and expiry <span className="font-normal" style={{ color: T.muted }}>· empty = none</span></legend>
+        <label className={label}>Requests / minute<input type="number" min={1} className={field} style={{ borderColor: T.border }} value={f.rpm_limit ?? ''} onChange={(e) => set('rpm_limit', num(e.target.value))} /></label>
+        <label className={label}>Tokens / minute<input type="number" min={1} className={field} style={{ borderColor: T.border }} value={f.tpm_limit ?? ''} onChange={(e) => set('tpm_limit', num(e.target.value))} /></label>
+        <label className={label}>Expires<input type="date" className={field} style={{ borderColor: T.border }} value={dayInput(f.expires_at)} onChange={(e) => set('expires_at', e.target.value || null)} /></label>
+      </fieldset>
+      <label className="flex items-start gap-2 text-[12.5px]">
+        <input type="checkbox" className={`mt-0.5 ${focusRing}`} checked={f.capture} onChange={(e) => set('capture', e.target.checked)} />
+        <span><b>Store prompts and replies</b> for this key (when capture is on in Settings). Turn off for apps whose conversations must not be kept, such as an HR assistant.</span>
+      </label>
+      <span className="sr-only" aria-live="polite">{save.isPending ? 'Saving' : ''}</span>
+      <div className="flex justify-end">
+        <button type="submit" className={primary} style={{ background: T.base }} disabled={bad || save.isPending}>{editing ? 'Save changes' : 'Create key'}</button>
+      </div>
+    </form>
+  );
+}
+
+function OneTimeKey({ value, onDone }: { value: string; onDone: () => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex flex-col gap-3" data-new-key>
+      <p className="rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: '#92400E' }}>
+        Copy this key now. It is shown only once: CAIVA keeps only a fingerprint of it and cannot show it again.
+      </p>
+      <div className="flex items-center gap-2">
+        <code className="min-w-0 flex-1 select-all break-all rounded-md border px-3 py-2 font-mono text-[12.5px]" style={{ borderColor: T.border, background: T.soft }}>{value}</code>
+        <button type="button" className={`${btn} inline-flex items-center gap-1.5`} style={{ borderColor: T.border, color: T.ink2 }}
+          onClick={async () => { await navigator.clipboard.writeText(value); setCopied(true); }}>
+          {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}{copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <p className="text-[12px]" style={{ color: T.muted }}>Send it as <code>Authorization: Bearer …</code>. Settings → Connect your app shows the address and code samples.</p>
+      <div className="flex justify-end"><button type="button" className={primary} style={{ background: T.base }} onClick={onDone}>Done</button></div>
+    </div>
+  );
+}
+
+const budgetText = (k: GatewayKey) => [
+  k.budget_tokens ? `${compact(k.month.tokens)} of ${compact(k.budget_tokens)} tokens` : null,
+  k.budget_usd ? `${usd(k.month.cost_usd)} of ${usd(k.budget_usd)}` : null,
+].filter(Boolean).join(' · ');
+
+export function KeysTab({ openRequests }: { openRequests: (f: Record<string, string>) => void }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: QK.keys, queryFn: getKeys });
+  const [panel, setPanel] = useState<{ mode: 'new' } | { mode: 'edit'; key: GatewayKey } | { mode: 'created'; value: string } | null>(null);
+  const revoke = useMutation({
+    mutationFn: async (k: GatewayKey) => (await apiClient.post(`/ai-gateway/keys/${k.id}/revoke`)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: QK.keys }),
+  });
+  const askRevoke = async (k: GatewayKey) => {
+    if (await confirmDialog({ title: 'Revoke key', danger: true, confirmLabel: 'Revoke key',
+      message: `Revoke "${k.name}" (${k.prefix}…${k.last4})? Apps using it are refused at once. This cannot be undone.` })) revoke.mutate(k);
+  };
+  if (q.isError) return <Failed message={errText(q.error, 'view')} onRetry={() => q.refetch()} />;
+  const d = q.data;
+  if (!d) return <Loading what="the keys" />;
+  const canEdit = d.can_edit;
+  return (
+    <div className="flex flex-col gap-3 pb-4" data-ai-gateway-keys>
+      {revoke.isError && <Failed message={errText(revoke.error)} />}
+      <Box title="Virtual keys" sub="Each app gets its own key, so its calls, budget and limits are its own."
+        right={canEdit ? <button type="button" className={primary} style={{ background: T.base }} onClick={() => setPanel({ mode: 'new' })}><Plus size={14} aria-hidden /> New key</button> : undefined}>
+        {!d.keys.length ? (
+          <Empty title="No keys yet." action={canEdit ? <button type="button" className={primary} style={{ background: T.base }} onClick={() => setPanel({ mode: 'new' })}><Plus size={14} aria-hidden /> New key</button> : undefined}>
+            {canEdit ? 'Create a key for each app that should call the gateway.' : 'An administrator creates keys for the apps that call the gateway.'}
+          </Empty>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className={`w-full min-w-[980px] table-fixed border-collapse ${DENSE}`}>
+              <colgroup>
+                <col style={{ width: '19%' }} /><col style={{ width: 150 }} /><col style={{ width: 74 }} /><col style={{ width: '13%' }} />
+                <col style={{ width: 170 }} /><col style={{ width: 110 }} /><col style={{ width: 96 }} /><col style={{ width: 112 }} />{canEdit && <col style={{ width: 120 }} />}
+              </colgroup>
+              <thead>
+                <tr>
+                  <th className={TH}>Key</th><th className={TH}>Value</th><th className={TH}>Status</th><th className={TH}>Routes</th>
+                  <th className={TH}>Budget this month</th><th className={TH}>Limits / min</th><th className={TH}>Expires</th><th className={TH}>Last used</th>
+                  {canEdit && <th className={TH}><span className="sr-only">Actions</span></th>}
+                </tr>
+              </thead>
+              <tbody>
+                {d.keys.map((k) => (
+                  <tr key={k.id} className="border-b border-[#EEF1F4] last:border-0" data-key-row={k.status}>
+                    <td className={TD}>
+                      <button type="button" onClick={() => openRequests({ key_id: String(k.id) })} title={`Open the requests of ${k.name}`}
+                        className={`block max-w-full truncate text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{k.name}</button>
+                      <span className="block truncate text-[11px]" style={{ color: T.muted }}>
+                        {[k.owner, k.app_tag && `app ${k.app_tag}`, !k.capture && 'not stored'].filter(Boolean).join(' · ') || '—'}
+                      </span>
+                    </td>
+                    <td className={`${TD} truncate font-mono text-[11.5px]`} title="Only the start and the last four characters are kept for display">{k.prefix}…{k.last4}</td>
+                    <td className={TD}><StatusChip status={k.status} /></td>
+                    <td className={`${TD} truncate`} title={k.allowed_routes?.join(', ')}>{k.allowed_routes == null ? 'All' : k.allowed_routes.length ? k.allowed_routes.join(', ') : 'None'}</td>
+                    <td className={TD}>
+                      <UsageBar value={k.budget.pct} title={budgetText(k) || 'Budget used'} />
+                      <span className="block truncate text-[10.5px]" style={{ color: T.muted }}>
+                        {budgetText(k) || `${compact(k.month.tokens)} tokens · ${usd(k.month.cost_usd)}`}{k.budget.pct != null && k.budget_mode === 'alert' ? ' · alert only' : ''}
+                      </span>
+                    </td>
+                    <td className={`${TD} tabular-nums`}>{k.rpm_limit || k.tpm_limit ? `${k.rpm_limit ? `${compact(k.rpm_limit)} req` : ''}${k.rpm_limit && k.tpm_limit ? ' · ' : ''}${k.tpm_limit ? `${compact(k.tpm_limit)} tok` : ''}` : 'None'}</td>
+                    <td className={`${TD} tabular-nums`}>{k.expires_at ? dateOnly(k.expires_at) : 'Never'}</td>
+                    <td className={`${TD} tabular-nums`}>{k.last_used_at ? when(k.last_used_at) : 'Never'}</td>
+                    {canEdit && (
+                      <td className={`${TD} text-right`}>
+                        {k.status !== 'revoked' && (
+                          <span className="inline-flex gap-1.5">
+                            <button type="button" className={btn} style={{ borderColor: T.border, color: T.ink2 }} onClick={() => setPanel({ mode: 'edit', key: k })} aria-label={`Edit ${k.name}`}>Edit</button>
+                            <button type="button" className={btn} style={{ borderColor: '#FECACA', color: T.danger }} disabled={revoke.isPending} onClick={() => askRevoke(k)} aria-label={`Revoke ${k.name}`}>Revoke</button>
+                          </span>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Box>
+      <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width="w-full max-w-xl"
+        title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created' : 'New key'}</span>}
+        subtitle={panel?.mode === 'edit' ? `${panel.key.prefix}…${panel.key.last4}` : undefined}>
+        {panel?.mode === 'created' ? <OneTimeKey value={panel.value} onDone={() => setPanel(null)} />
+          : panel && (
+            <KeyForm key={panel.mode === 'edit' ? panel.key.id : 'new'} editing={panel.mode === 'edit' ? panel.key : null}
+              initial={panel.mode === 'edit' ? {
+                name: panel.key.name, owner: panel.key.owner, app_tag: panel.key.app_tag, allowed_routes: panel.key.allowed_routes,
+                budget_tokens: panel.key.budget_tokens, budget_usd: panel.key.budget_usd, budget_mode: panel.key.budget_mode,
+                rpm_limit: panel.key.rpm_limit, tpm_limit: panel.key.tpm_limit, expires_at: panel.key.expires_at, capture: panel.key.capture,
+              } : EMPTY}
+              onDone={(created) => setPanel(created ? { mode: 'created', value: created } : null)} />
+          )}
+      </RightSlidePanel>
+    </div>
+  );
+}

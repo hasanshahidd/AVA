@@ -884,6 +884,23 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
 SERVER_DATASETS.update({k: _hd_std_spec(k) for k in (*_HD_STD, *_HD_LIB)})  # r5-ops standard reports + library
 
 
+def _ai_gateway_usage_spec() -> DatasetSpec:
+    """Customer AI gateway usage (plan §8.23): one row per (day, key, app tag, route, model) over the request log the
+    report's filters select. Metadata only; the gateway never stores prompt or answer text here."""
+    from ..ai_gateway.customer.models import AiGatewayRequest
+    from ..ai_gateway.customer.stats import USAGE_FIELDS, usage_rows
+    return DatasetSpec(
+        AiGatewayRequest, permissions=["assets:ai_governance:*"],
+        fields=[k for k, _ in USAGE_FIELDS], labels=dict(USAGE_FIELDS),
+        search=["key_name", "app_tag", "route_name", "model"], sortable=["created_at"],
+        filterable={"created_at": "date", "key_name": "text", "app_tag": "text", "route_name": "text",
+                    "model": "text", "provider": "badge", "outcome": "badge"},
+        default_order=("created_at", "desc"), summary_builder=usage_rows)
+
+
+SERVER_DATASETS["ai_gateway_usage"] = _ai_gateway_usage_spec()
+
+
 # Human labels for the dataset keys — used for the PDF report header and as a
 # fallback label. (The FE keeps its own copy for the dropdown.)
 DATASET_LABELS: Dict[str, str] = {
@@ -903,6 +920,7 @@ DATASET_LABELS: Dict[str, str] = {
     "advisories": "Security Advisories",
     "ai_inventory": "AI Inventory",
     "ai_usage_exposure": "AI usage & exposure",
+    "ai_gateway_usage": "AI gateway usage",
 }
 DATASET_LABELS.update({k: v[0] for k, v in (*_HD_STD.items(), *_HD_LIB.items())})  # r5-ops + library
 
@@ -1406,7 +1424,7 @@ def _resolve_ref_fields(spec: DatasetSpec, rows: List[Any], serialized: List[Dic
 AVA_DATASET_ALLOWLIST = [
     "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "helpdesk_tat", "sbp_inventory",
     "discovery", "pentest_findings", "software_inventory", "pentest_scans", "ctem_scopes",
-    "risk_posture", "licenses", "advisories", "ai_inventory", "ai_usage_exposure", *_HD_STD, *_HD_LIB,
+    "risk_posture", "licenses", "advisories", "ai_inventory", "ai_usage_exposure", "ai_gateway_usage", *_HD_STD, *_HD_LIB,
 ]
 AVA_DATASET_ALLOWLIST.append("llm_evaluations")   # ai_evaluations (§8.22)
 

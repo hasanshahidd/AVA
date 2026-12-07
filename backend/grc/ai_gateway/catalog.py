@@ -99,6 +99,7 @@ FEATURES: List[Tuple[str, str, Tuple[str, ...]]] = [
     ("helpdesk", "Help Desk assistant", ("modules/helpdesk_native/",)),
     ("network_assistant", "Network assistant (Ask about your network)", ("modules/netsvc/",)),
     ("llm_evaluations", "LLM evaluations (observed, not enforced)", ("modules/ai_evaluations/",)),
+    ("customer_gateway", "Customer AI gateway (your apps' calls)", ()),
     ("guardrail_test", "Guardrail test (Administration)", ()),
     ("guardrail_self_check", "Guardrail self-check (optional)", ()),
     ("other", "Other AI use", ()),

@@ -344,6 +344,10 @@ app.include_router(software_agents_router)
 app.include_router(admin_ai_usage_router)
 from .ai_gateway.router import router as ai_guardrails_router  # noqa: E402 - AI gateway admin (settings, test, activity)
 app.include_router(ai_guardrails_router)
+from .ai_gateway.customer.router import router as ai_gateway_admin_router  # noqa: E402 - customer AI gateway: keys, routes, monitoring
+app.include_router(ai_gateway_admin_router)
+from .ai_gateway.customer.router_v1 import router as ai_gateway_v1_router  # noqa: E402 - customer AI gateway: OpenAI-compatible API (virtual keys)
+app.include_router(ai_gateway_v1_router)
 from .modules.helpdesk_native.ai_provider import router as ai_provider_router  # noqa: E402 - r16 Administration → AI provider
 app.include_router(ai_provider_router)
 if "pytest" not in sys.modules:
