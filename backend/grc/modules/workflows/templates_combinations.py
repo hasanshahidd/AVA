@@ -1048,6 +1048,35 @@ X = [
 
 TEMPLATES.extend(X)
 
+# ═════════════ AI Inventory ═════════════
+AI_LINK = "/assets?tab=ai"
+TEMPLATES.extend([
+    tpl("ai_tool_detected_notify", "New AI tool found on a host", "AI Inventory",
+        "When the agent, an agentless scan or the network probe finds an AI tool on a host, tell the team so "
+        "someone approves or rejects it.",
+        trigger_type="event", event="ai.tool_detected",
+        nodes=[T("AI tool found"),
+               bell("b", "AI tool found: {{payload.name}} on {{payload.host_name}}",
+                    "{{payload.category}} {{payload.version}}, user {{payload.user}}. Approve or reject it in Inventory > AI.",
+                    "info", link=AI_LINK)],
+        edges=[E("trigger", "b")], setup=[PEOPLE]),
+    tpl("ai_runtime_exposed_alert", "AI runtime reachable from the network", "AI Inventory",
+        "When an AI runtime (a local model server) listens on a network interface, alert the security team.",
+        trigger_type="event", event="ai.runtime_exposed",
+        nodes=[T("AI runtime exposed"),
+               bell("b", "Exposed AI runtime: {{payload.name}} on {{payload.host_name}}",
+                    "It listens on port {{payload.port}} for the whole network. Bind it to 127.0.0.1 or approve it.",
+                    "warning", link=AI_LINK)],
+        edges=[E("trigger", "b")], setup=[PEOPLE]),
+    tpl("ai_model_added_notify", "New AI model found on a host", "AI Inventory",
+        "When a new model appears on a host's AI runtime, tell the team (the model's name only, never its contents).",
+        trigger_type="event", event="ai.model_added",
+        nodes=[T("AI model added"),
+               bell("b", "New AI model: {{payload.model}} on {{payload.host_name}}", "Runtime: {{payload.name}}.",
+                    "info", link=AI_LINK)],
+        edges=[E("trigger", "b")], setup=[PEOPLE]),
+])
+
 # ═════════════ Integrations: outside systems (Phase 5) ═════════════
 
 

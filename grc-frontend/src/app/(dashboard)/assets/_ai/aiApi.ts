@@ -1,0 +1,82 @@
+/**
+ * Inventory -> AI (/assets?tab=ai): the AI tools, runtimes and models found on hosts (router /ai-inventory).
+ * An AI item lives on its host (platform_properties.ai_items); one row per (host, catalogue key), id
+ * "{host_id}:{key}", with every user who runs it. It becomes its own asset only when tracked (Track as asset): tracked_asset_id.
+ * Approval is per catalogue key across the estate, with an optional per-host override (asset_id).
+ */
+import apiClient, { assetsApi } from '@/lib/api';
+
+export type AiApprovalStatus = 'approved' | 'approved_with_conditions' | 'rejected' | 'unreviewed';
+export type AiSource = 'agent' | 'agentless' | 'probe';
+export type AiItem = {
+  id: string; host_asset_id: number; host_name: string; tracked_asset_id: number | null;
+  key: string; name: string; category: string; version: string | null; users: string[];
+  running: boolean; listen: { port: number; bind: string }[]; exposed: boolean;
+  models: { name: string; size_bytes: number | null; root_label?: string | null }[];
+  approval: { status: AiApprovalStatus; conditions?: string | null };
+  sources: AiSource[];
+  source_detail?: Partial<Record<AiSource, { first_seen?: string | null; last_seen?: string | null }>>;
+  /** the host's detected-software row behind this item, when the API names it (else read from the host) */
+  software_key?: string | null;
+  status: 'present' | 'removed'; first_seen: string | null; last_seen: string | null;
+};
+export type AiCounts = { total: number; hosts: number; running: number; exposed: number; unapproved: number; tracked: number;
+  by_category: Record<string, number>; by_approval: Record<string, number> };
+export type AiItemsPage = { rows: AiItem[]; total: number; counts: AiCounts };
+
+export const AI_STATUSES: AiApprovalStatus[] = ['approved', 'approved_with_conditions', 'rejected', 'unreviewed'];
+export const APPROVAL_LABEL: Record<AiApprovalStatus, string> = {
+  approved: 'Approved', approved_with_conditions: 'Approved with conditions', rejected: 'Rejected', unreviewed: 'Not reviewed',
+};
+/** "alice, bob +3": the first two users and how many more; '' when nobody in particular (a system-wide install) */
+export const usersLabel = (users?: string[] | null) => { const u = users ?? []; return u.slice(0, 2).join(', ') + (u.length > 2 ? ` +${u.length - 2}` : ''); };
+export const isApproved = (r: AiItem) => r.approval?.status === 'approved' || r.approval?.status === 'approved_with_conditions';
+/** "local_model_server" -> "Local model server" */
+export const categoryLabel = (c: string) => (c || 'other').replace(/_/g, ' ').replace(/^./, (x) => x.toUpperCase());
+/** a bind address that only this host can reach */
+export const isLoopback = (bind: string) => /^(127\.|::1$|localhost$)/.test(bind || '');
+
+export const aiItemsKey = ['ai-inventory', 'items'] as const;
+export const aiByHostKey = (hostId: number) => ['ai-inventory', 'by-host', hostId] as const;
+
+const PAGE = 500;
+
+export type AiItemScope = 'present' | 'all';
+
+/** Every AI item of the estate (the register searches and filters them in the page, like Software); 'all' adds
+ * the ones no longer seen. */
+export async function aiItems(status: AiItemScope = 'present'): Promise<AiItemsPage> {
+  const first = (await apiClient.get<AiItemsPage>('/ai-inventory/items', { params: { page: 1, limit: PAGE, status } })).data;
+  const rows = [...first.rows];
+  for (let page = 2; rows.length < first.total; page++) {
+    const next = (await apiClient.get<AiItemsPage>('/ai-inventory/items', { params: { page, limit: PAGE, status } })).data;
+    if (!next.rows.length) break;
+    rows.push(...next.rows);
+  }
+  return { ...first, rows };
+}
+
+export async function aiByHost(hostId: number): Promise<AiItem[]> {
+  const d = (await apiClient.get<AiItem[] | { rows: AiItem[] }>(`/ai-inventory/by-host/${hostId}`)).data;
+  return Array.isArray(d) ? d : d.rows ?? [];
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** The host's detected software (same query as the asset page, so the cache is shared). */
+export const hostSoftwareKey = (hostId: number) => ['asset-detected-software', hostId] as const;
+export const hostSoftware = async (hostId: number) => (await assetsApi.getDetectedSoftware(hostId)).data as any;
+
+/** What "Track as asset" sends for an AI item: the host's tagged software row's OWN software_key, or its name and
+ * version when it has none (an older agentless row may keep e.g. "lm-studio", not the catalogue key). */
+export function aiTrackEntry(r: AiItem, inventory?: any[] | null): { softwareKey: string | null; name: string; version?: string } {
+  if (r.software_key !== undefined) return { softwareKey: r.software_key || null, name: r.name, version: r.version ?? undefined };
+  const list = Array.isArray(inventory) ? inventory : [];
+  const sw = list.find((s) => s?.ai_key === r.key) ?? list.find((s) => s?.software_key === r.key);
+  if (!sw) return { softwareKey: null, name: r.name, version: r.version ?? undefined };  // found by a probe only
+  return { softwareKey: sw.software_key || null, name: sw.name ?? sw.product ?? r.name, version: sw.version ?? r.version ?? undefined };
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+export async function setAiApproval(body: { catalogue_key: string; status: AiApprovalStatus; conditions?: string | null; asset_id?: number | null }) {
+  return (await apiClient.post('/ai-inventory/approvals', body)).data;
+}

@@ -53,6 +53,8 @@ export const DATASET_LABELS: Record<string, string> = {
   hd_std_ola_legs: 'Help Desk: OLA and underpinning-contract legs',
   licenses: 'Licenses',
   advisories: 'Security Advisories',
+  ai_inventory: 'AI Inventory',
+  ai_usage_exposure: 'AI usage & exposure',
 };
 /** Labels of the Help Desk library reports (hd_std_*), filled by HdLibraryPanel from /helpdesk/report-library. */
 export const LIBRARY_LABELS: Record<string, string> = {};

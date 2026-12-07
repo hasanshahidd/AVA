@@ -42,6 +42,7 @@ import { X, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { assetsApi, softwareIdentifiersApi } from '@/lib/api';
 import { GuideMarker, useGuide } from '@/components/guide';
 import { TrackSoftware, toSetupEntry } from '@/components/assets/TrackSoftware';
+import { AiBadge } from '../../_ai/AiAssetPanel';
 import { usePermissions } from '@/hooks/usePermissions';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -382,7 +383,7 @@ export default function SoftwarePanel({
                             className="hover:bg-[#F7FBFA]"
                             style={{ borderBottom: `1px solid ${BORDER2}` }}
                           >
-                            <td style={{ padding: '8px 14px', fontSize: 11.8, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{s.name ?? s.product ?? '—'}</td>
+                            <td style={{ padding: '8px 14px', fontSize: 11.8, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{s.name ?? s.product ?? '—'}{s.ai_key && <AiBadge />}</td>
                             <td className="font-mono" style={{ padding: '8px 14px', fontSize: 11.5, color: SEC, overflowWrap: 'anywhere' }}>{s.version ?? '—'}</td>
                             <td style={{ padding: '8px 14px', fontSize: 11.8, color: SEC, overflowWrap: 'anywhere' }}>{s.publisher ?? s.vendor ?? '—'}</td>
                             <td style={{ padding: '8px 14px' }}>
