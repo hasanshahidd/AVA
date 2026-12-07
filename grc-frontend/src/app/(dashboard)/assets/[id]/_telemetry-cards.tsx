@@ -467,7 +467,6 @@ export function SoftwareCards({ A }: { A: any }) {
   const sources = Array.from(new Set(sw.map((p) => p.source).filter((s) => s && s !== '—')));
   const virtKeys = ['virtualization', 'virt', 'docker', 'podman'].filter((k) => sec(pp, k));
   const [panel, setPanel] = useState<'packages' | 'services' | 'shares' | 'tasks'>(sw.length ? 'packages' : 'services');
-  const [panelSlot, setPanelSlot] = useState<HTMLElement | null>(null);   // the panel's list bar folds to an icon here
   const aq = useContext(AssetQ);
   const running = svcs.filter(isRunning).length;
   // "N findings mention it": the findings of this asset whose title / CVE / component contains the package
@@ -543,9 +542,8 @@ export function SoftwareCards({ A }: { A: any }) {
               {label}
             </button>
           ))}
-          <span ref={setPanelSlot} className="flex items-center empty:hidden" />
         </div>
-        <div className="px-3.5 pb-2.5"><CardSlot.Provider value={panelSlot}>
+        <div className="px-3.5 pb-2.5">
           {panel === 'packages' && (
             <>
               <ListBar def={pkgDef} list={pkgL} className="mb-2" views="asset.packages" />
@@ -599,7 +597,7 @@ export function SoftwareCards({ A }: { A: any }) {
           )}
           {panel === 'shares' && <GenericTable name="Shares" headers={['Share', 'Path', 'Description', 'Type']} rows={shareList.map((s) => [s.name || '—', s.path || '—', s.description || '—', s.type || '—'])} />}
           {panel === 'tasks' && (isObj(tasks) ? <div className="max-w-sm"><Rest data={tasks} used={[]} /></div> : <Muted>Scheduled tasks not collected</Muted>)}
-        </CardSlot.Provider></div>
+        </div>
       </section>
 
       <Card title="Virtualization & containers" span={2}>
