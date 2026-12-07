@@ -66,6 +66,8 @@ _MCP_CLIENTS = (
 
 
 # ───────────────────────────── catalogue adapter ─────────────────────────────
+# Every catalogue read goes through _entries / _match_port / _match_software / _sig.
+# shortcut: reads the F1 shape loosely until its module lands; then pin to its API here.
 def _cat():
     from grc.modules.ai_inventory import catalogue  # lazy: F1 module
     return catalogue
@@ -92,6 +94,14 @@ def _keys(hit: Any) -> List[str]:
     if isinstance(hit, (list, tuple, set)):
         return [k for h in hit for k in _keys(h)]
     return []
+
+
+def _match_port(port: int) -> List[str]:
+    return _keys(_cat().match_port(port))
+
+
+def _match_software(name: str, publisher: Optional[str] = None) -> List[str]:
+    return _keys(_cat().match_software(name, publisher))
 
 
 def _strs(v: Any) -> List[str]:
@@ -240,13 +250,17 @@ _PS_HEAD = "$ErrorActionPreference='SilentlyContinue';$ProgressPreference='Silen
 _PS_FOOT = "\n$o | ConvertTo-Json -Depth 5 -Compress"
 
 _PS_PROC = (
-    "$o.proc=@(Get-Process | Select-Object -ExpandProperty ProcessName -Unique)\n"
+    # -IncludeUserName needs an elevated session; without it, names only.
+    "$o.proc=@(Get-Process -IncludeUserName | ForEach-Object { @{n=$_.ProcessName;u=\"$($_.UserName)\"} })\n"
+    "if(-not $o.proc){$o.proc=@(Get-Process | ForEach-Object { @{n=$_.ProcessName;u=''} })}\n"
     "$pn=@{};Get-Process | ForEach-Object { $pn[[int]$_.Id]=$_.ProcessName }\n"
     "$o.listen=@(Get-NetTCPConnection -State Listen | ForEach-Object "
     "{ @{a=\"$($_.LocalAddress)\";p=[int]$_.LocalPort;n=$pn[[int]$_.OwningProcess]} })\n"
     "$o.appx=@(Get-AppxPackage -AllUsers | Select-Object -ExpandProperty Name -Unique)\n"
     "if(-not $o.appx){$o.appx=@(Get-AppxPackage | Select-Object -ExpandProperty Name -Unique)}"
 )
+# [Net.WebRequest], not Invoke-RestMethod: the WinRM read-only filter refuses every
+# Invoke-* cmdlet (they can POST). This is a GET to 127.0.0.1 only, from our own script.
 _PS_HTTP = (
     "$l=@(Get-NetTCPConnection -State Listen | Select-Object -ExpandProperty LocalPort -Unique)\n"
     "$o.http=@(foreach($t in {targets}){{$q=$t.Split('|');if($l -contains [int]$q[0]){{try{{"
@@ -262,7 +276,12 @@ _PS_MODELS = (
 )
 _PS_MISC = (
     "$py=Get-Command python,py | Select-Object -First 1\n"
-    "if($py){{$o.pip=(& $py.Source -m pip list --format=json 2>$null ) -join ''}}\n"
+    # 15 s cap. Process.Kill() is refused by the read-only filter (the `kill` alias rule),
+    # so a pip that overruns is abandoned; WinRM ends it when it closes the shell.
+    "if($py){{$i=[Diagnostics.ProcessStartInfo]::new($py.Source,'-m pip list --format=json');"
+    "$i.RedirectStandardOutput=$true;$i.UseShellExecute=$false;$i.CreateNoWindow=$true;"
+    "$p=[Diagnostics.Process]::Start($i);$t=$p.StandardOutput.ReadToEndAsync();"
+    "if($p.WaitForExit(15000)){{$o.pip=$t.Result}}}}\n"
     "$o.mcp=@(foreach($t in {clients}){{$q=$t.Split('|');Get-Item -Path $q[1] -Force | ForEach-Object {{"
     "$u=$_.FullName.Split('\\')[2];$d=$null;try{{$d=Get-Content -Raw $_.FullName | ConvertFrom-Json}}catch{{}};"
     "$s=$d.mcpServers;if(-not $s){{$s=$d.servers}};if($s){{$s.PSObject.Properties | Select-Object -First 50 | "
@@ -449,8 +468,8 @@ def parse_ai_linux(stdout: str, entries: Optional[Dict[str, dict]] = None) -> Di
     obs: Dict[str, Any] = {"proc": [], "listen": [], "http": [], "paths": [], "packages": [],
                            "models": [], "pip": "", "mcp": [], "gpu": [], "gpuproc": []}
     for line in s.get("PROC", "").splitlines():
-        parts = line.split("\t")
-        obs["proc"] += [p for p in parts[1:3] if p]
+        parts = line.split("\t")  # user, comm, basename(argv[0])
+        obs["proc"] += [(p, parts[0].strip()) for p in parts[1:3] if p]
     for line in s.get("LISTEN", "").splitlines():
         f = line.split()
         if len(f) >= 5:
@@ -495,7 +514,8 @@ def parse_ai_windows(stdouts: List[str], entries: Optional[Dict[str, dict]] = No
         return v if isinstance(v, list) else ([v] if v not in (None, "") else [])
 
     obs: Dict[str, Any] = {
-        "proc": [str(x) for x in _lst(d.get("proc"))],
+        "proc": [(str(x.get("n") or ""), str(x.get("u") or "").rsplit("\\", 1)[-1]) if isinstance(x, dict)
+                 else (str(x), "") for x in _lst(d.get("proc"))],
         "listen": [(str(x.get("a") or "0.0.0.0"), int(x.get("p") or 0), x.get("n"))
                    for x in _lst(d.get("listen")) if isinstance(x, dict) and x.get("p")],
         "http": [(int(x.get("p") or 0), str(x.get("u") or ""), str(x.get("b") or ""))
@@ -540,19 +560,25 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
             e = entries.get(key) or {}
             items[key] = {"key": key, "category": e.get("category"), "name": e.get("name") or key,
                           "version": None, "evidence": [], "running": False, "listen": [],
-                          "models": [], "user": None, "mcp_servers": [], "source": SOURCE}
+                          "models": [], "users": [], "mcp_servers": [], "source": SOURCE}
         return items[key]
 
     def ev(it: dict, s: str) -> None:
         if s not in it["evidence"] and len(it["evidence"]) < 25:
             it["evidence"].append(s)
 
-    for name in obs["proc"]:
+    def seen_by(it: dict, user: Optional[str]) -> None:  # one item per key; users are a list
+        u = (user or "").strip()[:64]
+        if u and u not in it["users"] and len(it["users"]) < 50:
+            it["users"].append(u)
+
+    for name, user in obs["proc"]:
         key = proc_idx.get(_norm_proc(name))
         if key:
             it = item(key)
             it["running"] = True
             ev(it, f"process:{_norm_proc(name)}")
+            seen_by(it, user)
 
     port_key: Dict[int, str] = {}
     binds: Dict[int, set] = {}
@@ -570,7 +596,7 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
     for port, answers in by_port.items():
         key = port_key.get(port)
         if not key:  # attribute an unowned port only through a catalogue entry whose fingerprint answered
-            cands = [k for k in _keys(_cat().match_port(port)) if k in entries]
+            cands = [k for k in _match_port(port) if k in entries]
             key = next((k for k in cands if set(_fp_paths(entries[k])) & set(answers)), None)
         if not key:
             continue
@@ -598,12 +624,10 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
         if key:
             it = item(key)
             ev(it, f"path:{_redact(path)}")
-            u = _user_of(path)
-            if u:
-                ev(it, f"user:{u}")
+            seen_by(it, _user_of(path))
 
     for name in obs["packages"]:
-        for key in _keys(_cat().match_software(name, None)):
+        for key in _match_software(name):
             if key in entries:
                 ev(item(key), f"package:{name[:80]}")
 
@@ -635,8 +659,7 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
         if srv not in it["mcp_servers"] and len(it["mcp_servers"]) < 50:
             it["mcp_servers"].append(srv)
         ev(it, f"mcp:{client}")
-        if user:
-            ev(it, f"user:{user}")
+        seen_by(it, user)
 
     ai_procs = sorted({proc_idx[_norm_proc(p)] for p in obs["gpuproc"] if _norm_proc(p) in proc_idx})
     gpu = [dict(g, ai_processes=ai_procs) for g in obs["gpu"]]

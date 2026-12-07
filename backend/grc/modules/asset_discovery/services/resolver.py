@@ -316,7 +316,7 @@ def _apply_surface(asset: ITAsset, raw: Dict[str, Any]) -> None:
     # service+version, TLS certs, SNMP installed-software). Merged flat so the
     # inventory 'surface' view finds each field predictably.
     enrich = fp.get("surface_scan") if isinstance(fp.get("surface_scan"), dict) else {}
-    for k in ("services", "smb", "tls_certs", "snmp_host_resources", "provenance"):
+    for k in ("services", "smb", "tls_certs", "snmp_host_resources", "ai_services", "provenance"):
         if enrich.get(k):
             surface[k] = enrich[k]
     surface = {k: v for k, v in surface.items() if v is not None}
@@ -577,6 +577,32 @@ def manual_ignore(db: Session, obs: DiscoveryObservation) -> None:
     obs.resolution_note = "operator dismissed"
 
 
+def _ingest_probed_ai(db: Session, obs: DiscoveryObservation) -> None:
+    """Hand the sweep's AI probe items (surface_scan.ai_services) to ai_inventory for
+    the asset this observation resolved to. Best-effort, own savepoint; re-checks
+    the tenant switch so a run started before it was turned off ingests nothing."""
+    fp = _obj(obs).get("fingerprint")
+    se = fp.get("surface_scan") if isinstance(fp, dict) else None
+    items = se.get("ai_services") if isinstance(se, dict) else None
+    if not items:
+        return
+    try:
+        from grc.modules.ai_inventory.service import ingest_ai_items
+    except ImportError:
+        return
+    try:
+        from .ai_probe import ai_discovery_on
+        if not ai_discovery_on(db, obs.tenant_id):
+            return
+        asset = db.get(ITAsset, obs.resolved_asset_id)
+        if asset is None:
+            return
+        with db.begin_nested():
+            ingest_ai_items(db, asset, items, "probe")
+    except Exception:  # noqa: BLE001 — AI ingest must never fail the resolve
+        logger.info("resolver: AI probe ingest failed for observation %s", obs.id, exc_info=True)
+
+
 def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
     """Resolve every pending observation for a run. Confident matches are
     applied automatically; ambiguous ones are left in 'review'. Updates the
@@ -601,6 +627,8 @@ def resolve_run(db: Session, run_id: int) -> Dict[str, int]:
         except Exception:
             logger.exception("resolver: observation %s failed", obs.id)
             continue
+        if obs.resolved_asset_id:
+            _ingest_probed_ai(db, obs)
         action = decision["action"]
         if action == "created":
             created += 1

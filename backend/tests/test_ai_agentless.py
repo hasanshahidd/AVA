@@ -102,25 +102,25 @@ def test_parse_ai_linux_builds_contract_items():
     assert o["listen"] == [{"port": 11434, "bind": "0.0.0.0"}]
     assert o["models"] == [{"name": "llama3:8b", "size_bytes": 4661224676}]
     assert "path:/usr/local/bin/ollama" in o["evidence"] and "path:~/.ollama" in o["evidence"]
-    assert "user:alice" in o["evidence"]
+    assert o["users"] == ["ollama", "alice"]  # process owner + home-dir owner, one item
     assert not any("/home/alice" in e for e in o["evidence"])  # user paths redacted
 
     lm = items["lmstudio"]  # port owned by no visible process → attributed via its fingerprint
-    assert lm["listen"] == [{"port": 1234, "bind": "127.0.0.1"}]
+    assert lm["listen"] == [{"port": 1234, "bind": "127.0.0.1"}] and lm["users"] == ["alice"]
     assert {"name": "qwen2.5-7b-instruct", "size_bytes": None} in lm["models"]
     assert {"name": "qwen2.5-7b-instruct-q4.gguf", "size_bytes": 4920000000, "root_label": "lmstudio"} in lm["models"]
 
     assert items["transformers"]["version"] == "4.46.0"
     assert res["gpu"] == [{"model": "NVIDIA GeForce RTX 4090", "vram_mb": 24564, "ai_processes": ["ollama"]}]
     assert set(o) == {"key", "category", "name", "version", "evidence", "running", "listen",
-                      "models", "user", "mcp_servers", "source"}
+                      "models", "users", "mcp_servers", "source"}
 
 
 def test_mcp_servers_keep_name_and_package_only():
     c = _by_key(aa.parse_ai_linux(LINUX_OUT, aa._entries()))["claude"]  # MCP config → the client's item
     assert c["mcp_servers"] == [{"name": "filesystem", "command": "npx @modelcontextprotocol/server-filesystem"},
                                 {"name": "local", "command": "node"}]  # a path arg never survives
-    assert c["running"] is False and "mcp:claude" in c["evidence"]
+    assert c["running"] is False and "mcp:claude" in c["evidence"] and c["users"] == ["alice"]
 
 
 def test_linux_script_is_read_only_and_bounded():
@@ -144,7 +144,7 @@ def test_ssh_exec_refuses_unsafe_script_before_connecting():
 
 # ───────────────────────── Windows ─────────────────────────
 WIN_OUTS = [
-    json.dumps({"proc": ["ollama", "claude", "svchost"],
+    json.dumps({"proc": [{"n": "ollama", "u": "DESKTOP-1\\bob"}, {"n": "claude", "u": ""}, "svchost"],
                 "listen": [{"a": "127.0.0.1", "p": 11434, "n": "ollama"}, {"a": "0.0.0.0", "p": 445, "n": "System"}],
                 "appx": "Claude"}),  # ConvertTo-Json collapses a 1-element array
     json.dumps({"http": {"p": 11434, "u": "/api/tags", "b": json.dumps({"models": [{"name": "phi3", "size": 2}]})}}),
@@ -163,7 +163,8 @@ def test_parse_ai_windows_builds_contract_items():
     o = items["ollama"]
     assert o["running"] and o["listen"] == [{"port": 11434, "bind": "127.0.0.1"}]
     assert o["models"] == [{"name": "phi3", "size_bytes": 2}]
-    assert r"path:~\AppData\Local\Programs\Ollama\ollama.exe" in o["evidence"] and "user:bob" in o["evidence"]
+    assert r"path:~\AppData\Local\Programs\Ollama\ollama.exe" in o["evidence"] and o["users"] == ["bob"]
+    assert items["claude"]["users"] == ["bob"]  # from the MCP config's home dir
     c = items["claude"]
     assert "package:Claude" in c["evidence"] and c["mcp_servers"] == [{"name": "shell", "command": "uvx mcp-server-shell"}]
     assert items["transformers"]["version"] == "4.40.1"
@@ -180,6 +181,8 @@ def test_windows_batches_fit_winrm_and_pass_filter():
         assert len(b) < 2400, len(b)
         assert ps_safe(b) == (True, ""), ps_safe(b)
         assert "Method='GET'" in b or "WebRequest" not in b
+    pip = next(b for b in batches if "pip list" in b)
+    assert "WaitForExit(15000)" in pip and "Kill" not in pip
 
 
 def test_collect_ai_skips_wmi():
@@ -340,3 +343,88 @@ def test_enrich_surface_stores_ai_services_only_when_ai_port_open(monkeypatch):
     calls.clear()
     assert "ai_services" not in surface_enrich.enrich_surface("10.0.0.9", [22])
     assert calls == []
+
+
+def test_enrich_surface_sends_no_ai_probe_when_switched_off(monkeypatch):
+    from grc.modules.asset_discovery.services import ai_probe, surface_enrich
+    monkeypatch.setattr(surface_enrich, "service_versions", lambda *a, **k: [])
+    calls = []
+    monkeypatch.setattr(ai_probe, "probe_ai_ports", lambda *a: calls.append(a) or [{"key": "ollama"}])
+    assert "ai_services" not in surface_enrich.enrich_surface("10.0.0.9", [11434], ai_probe=False)
+    assert calls == []
+
+
+# ───────────────────────── sweep flag + tenant switch ─────────────────────────
+def test_sweep_scans_ai_ports_and_threads_the_switch(monkeypatch):
+    from grc.modules.asset_discovery.services import executor, surface_enrich
+    assert {11434, 1234, 7860, 8188} <= set(executor.NETWORK_SWEEP_PORTS)
+    seen = []
+    monkeypatch.setattr(surface_enrich, "enrich_surface",
+                        lambda ip, ports, t, ai_probe=True: seen.append((ip, ai_probe)) or {})
+
+    def up(ip, port, t):
+        return {"status": "reachable" if port in (22, 11434) else "unreachable"}
+
+    res = executor._sweep_targets(["10.0.0.1"], probe=up, timeout_s=0.01, max_workers=1, ai_probe=False)
+    assert 11434 in res[0]["open_ports"] and seen == [("10.0.0.1", False)]
+    executor._sweep_targets(["10.0.0.2"], probe=up, timeout_s=0.01, max_workers=1)
+    assert seen[-1] == ("10.0.0.2", True)
+
+
+def test_ai_discovery_on_reads_the_tenant_switch(monkeypatch):
+    from grc.modules.asset_discovery.services.ai_probe import ai_discovery_on
+    monkeypatch.setitem(sys.modules, "grc.modules.ai_inventory.service", None)  # module absent → on
+    assert ai_discovery_on(None, 1) is True
+    _fake_service(monkeypatch, enabled=False)
+    assert ai_discovery_on(None, 1) is False
+    sys.modules["grc.modules.ai_inventory.service"].ai_discovery_enabled = lambda db, t: 1 / 0
+    assert ai_discovery_on(None, 1) is False  # an unreadable switch never probes
+
+
+def _resolver_obs(items):
+    return types.SimpleNamespace(id=5, tenant_id=3, resolved_asset_id=42,
+                                 raw={"fingerprint": {"surface_scan": {"ai_services": items}}})
+
+
+class _ResolverDB:
+    def __init__(self):
+        self.nested = 0
+
+    def get(self, model, id_):
+        return types.SimpleNamespace(id=id_)
+
+    @contextmanager
+    def begin_nested(self):
+        self.nested += 1
+        yield
+
+
+def test_resolver_hands_probed_ai_to_ingest(monkeypatch):
+    from grc.modules.asset_discovery.services import resolver
+    calls = _fake_service(monkeypatch)
+    db = _ResolverDB()
+    resolver._ingest_probed_ai(db, _resolver_obs([{"key": "ollama", "source": "probe"}]))
+    assert [(a.id, items, src) for a, items, src, _g in calls] == [(42, [{"key": "ollama", "source": "probe"}], "probe")]
+    assert db.nested == 1
+
+
+def test_resolver_hand_off_rechecks_switch_and_survives_errors(monkeypatch):
+    from grc.modules.asset_discovery.services import resolver
+    calls = _fake_service(monkeypatch, enabled=False)
+    resolver._ingest_probed_ai(_ResolverDB(), _resolver_obs([{"key": "ollama"}]))
+    assert calls == []
+    calls = _fake_service(monkeypatch, ingest_raises=True)
+    resolver._ingest_probed_ai(_ResolverDB(), _resolver_obs([{"key": "ollama"}]))  # logs, never raises
+    assert len(calls) == 1
+    calls = _fake_service(monkeypatch)
+    resolver._ingest_probed_ai(_ResolverDB(), _resolver_obs([]))
+    assert calls == []
+
+
+def test_apply_surface_keeps_ai_services():
+    from grc.models import ITAsset
+    from grc.modules.asset_discovery.services import resolver
+    a = ITAsset(ip_address="10.0.0.5")
+    resolver._apply_surface(a, {"open_ports": [11434],
+                                "fingerprint": {"surface_scan": {"ai_services": [{"key": "ollama"}]}}})
+    assert a.platform_properties["surface"]["ai_services"] == [{"key": "ollama"}]

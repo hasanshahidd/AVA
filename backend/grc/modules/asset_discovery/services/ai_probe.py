@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import logging
 import re
 from typing import Any, Dict, List, Optional
 
@@ -22,6 +23,21 @@ _PATHS = ("/api/version", "/api/tags", "/v1/models", "/")
 _BODY_CAP = 65536
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _ALLOW_LOOPBACK = False  # tests flip this to probe a stub server on 127.0.0.1
+logger = logging.getLogger(__name__)
+
+
+def ai_discovery_on(db, tenant_id: int) -> bool:
+    """The tenant's ai_discovery_enabled switch. No ai_inventory module → on (the
+    default); a failure reading it → off, so an unreadable switch never probes."""
+    try:
+        from grc.modules.ai_inventory.service import ai_discovery_enabled
+    except ImportError:
+        return True
+    try:
+        return bool(ai_discovery_enabled(db, tenant_id))
+    except Exception:  # noqa: BLE001
+        logger.warning("ai_probe: could not read ai_discovery_enabled for tenant %s", tenant_id, exc_info=True)
+        return False
 
 
 def _refused(ip: str) -> Optional[str]:
@@ -55,12 +71,12 @@ def _get(ip: str, port: int, path: str, timeout: float) -> Optional[str]:
 
 def _identify(port: int, answers: Dict[str, str], parsed: Dict[str, dict]) -> Optional[dict]:
     """The catalogue entry this port's answers confirm, or None."""
-    from grc.modules.compliance_plugins.services.ai_agentless import _cat, _entries, _fp_paths, _keys
+    from grc.modules.compliance_plugins.services.ai_agentless import _entries, _fp_paths, _match_port
     entries = _entries()
     root = answers.get("/") or ""
     m = _TITLE_RE.search(root)
     label = (m.group(1) if m else root[:200]).strip().lower()
-    cands = [entries[k] for k in _keys(_cat().match_port(port)) if k in entries]
+    cands = [entries[k] for k in _match_port(port) if k in entries]
     for e in cands:  # name in the page title is the strongest signal
         if label and str(e.get("name") or "").lower() and str(e["name"]).lower() in label:
             return e
@@ -95,6 +111,6 @@ def probe_ai_ports(ip: str, open_ports: List[int], timeout: float = 2.0) -> List
             "key": entry["key"], "category": entry.get("category"), "name": entry.get("name") or entry["key"],
             "version": version, "evidence": [f"probe:{port}{p}" for p in answers],
             "running": True, "listen": [{"port": port, "bind": ip}], "models": models[:200],
-            "user": None, "mcp_servers": [], "source": "probe",
+            "users": [], "mcp_servers": [], "source": "probe",
         })
     return items
