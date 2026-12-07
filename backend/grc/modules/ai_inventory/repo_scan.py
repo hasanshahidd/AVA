@@ -382,6 +382,39 @@ def repo_row(asset_id: Any, target: str, url: Optional[str], cls: str, material:
             "cve_id": None, "fields": fields}
 
 
+_SECRET_SCANNERS = ("ai-pentest:gitleaks", "ai-pentest:trufflehog")
+# "<path>:<line> match=" (gitleaks) / "<path>:<line> raw=" (trufflehog) in the scanner row's evidence.
+# shortcut: a path containing a space is not parsed (both rows stay); upgrade if the parsers keep path/line fields.
+_SCANNER_LOC = re.compile(r"(?:^|\s)(\S+):(\d+) (?:match|raw)=")
+
+
+def merge_secret_rows(scanner_rows: List[Dict[str, Any]], ai_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One register row per leaked secret. An AI key that gitleaks / trufflehog also reported at the same
+    file:line in this scan is not added again: the scanner row is kept and its evidence gains "AI provider: <name>".
+    Returns the AI rows still to add; enriches the matching scanner rows in place."""
+    by_loc: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for r in scanner_rows:
+        f = r.get("fields") or {}
+        m = _SCANNER_LOC.search(f.get("evidence") or "") if f.get("source") in _SECRET_SCANNERS else None
+        if m:
+            path = m.group(1).replace("\\", "/")
+            by_loc.setdefault((path[2:] if path.startswith("./") else path, m.group(2)), []).append(r)
+    out = []
+    for r in ai_rows:
+        loc = r.pop("secret_location", None)
+        hits = [s for (p, ln), rs in by_loc.items() for s in rs
+                if loc and ln == str(loc["line"]) and (p == loc["path"] or p.endswith("/" + loc["path"]))]
+        if not hits:
+            out.append(r)
+            continue
+        note = f"AI provider: {loc['provider']}"
+        for s in hits:
+            ev = s["fields"].get("evidence") or ""
+            if note not in ev:
+                s["fields"]["evidence"] = f"{ev} | {note}"[:4000]
+    return out
+
+
 def sdk_vid_pattern(asset_id: Any) -> str:
     return f"{VID_PREFIX}{int(asset_id)}-SDK-%"
 
@@ -501,11 +534,13 @@ def scan_tree(root: str, catalogue: Optional[Dict[str, Any]] = None, *, asset_id
                     _mcp_rows(servers, rel, asset_id, target, url, add_row)
             for line, prov, secret in _ai_keys(text):
                 material = f"{rel}|{hashlib.sha256(secret.encode()).hexdigest()}"
-                add_row("KEY", repo_row(asset_id, target, url, "KEY", material,
-                                        f"AI API key in code ({prov}) in {rel}:{line}", "high", rel,
-                                        f"{prov} API key at {rel}:{line}: {_mask(secret)}",
-                                        f"Revoke the {prov} key now, move it to a secret store / environment variable, "
-                                        "and purge it from git history (git filter-repo / BFG)."))
+                row = repo_row(asset_id, target, url, "KEY", material,
+                               f"AI API key in code ({prov}) in {rel}:{line}", "high", rel,
+                               f"{prov} API key at {rel}:{line}: {_mask(secret)}",
+                               f"Revoke the {prov} key now, move it to a secret store / environment variable, "
+                               "and purge it from git history (git filter-repo / BFG).")
+                row["secret_location"] = {"path": rel, "line": line, "provider": prov}  # for merge_secret_rows
+                add_row("KEY", row)
         except Exception as e:  # noqa: BLE001 - one odd file never stops the scan
             logger.warning("repo-scan AI: %s skipped (%s)", rel, type(e).__name__)
     _attach_models(items, refs, file_keys)

@@ -174,6 +174,16 @@ def ml_bom(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depends
                         headers={"Content-Disposition": f'attachment; filename="ml-bom-asset-{asset_id}.cdx.json"'})
 
 
+@router.get("/repo-webhooks/{asset_id}", dependencies=[Depends(require_tenant_permission("pentest:scan:execute"))])
+def repo_webhook_status(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Whether the repository has a push webhook and its last delivery; never the URL token or secret."""
+    from .repo_webhook import status
+    try:
+        return status(db, _tenant(db, user), asset_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
 @router.post("/repo-webhooks/{asset_id}", dependencies=[Depends(require_tenant_permission("pentest:scan:execute"))])
 def repo_webhook_setup(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     """Create or rotate the repository's GitHub push webhook; the URL path and secret are returned once (F15)."""

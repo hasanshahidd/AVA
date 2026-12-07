@@ -100,3 +100,22 @@ export function aiTrackEntry(r: AiItem, inventory?: any[] | null): { softwareKey
 export async function setAiApproval(body: { catalogue_key: string; status: AiApprovalStatus; conditions?: string | null; asset_id?: number | null }) {
   return (await apiClient.post('/ai-inventory/approvals', body)).data;
 }
+
+/* ─── code repositories (§8.15) ─────────────────────────────────────────── */
+
+/** The asset's AI items as a CycloneDX 1.6 ML-BOM file (a blob; the caller saves it). */
+export const downloadMlBom = async (assetId: number) =>
+  (await apiClient.get(`/ai-inventory/ml-bom/${assetId}`, { responseType: 'blob' })).data as Blob;
+
+export type RepoWebhookStatus = { asset_id: number; supported: boolean; configured: boolean; created_at: string | null;
+  last_delivery_at: string | null; last_result: string | null };
+/** setup's answer: the URL path and the secret are shown once, never again */
+export type RepoWebhookSetup = { asset_id: number; path: string; secret: string; content_type: string; events: string[]; note: string };
+export const repoWebhookKey = (assetId: number) => ['ai-inventory', 'repo-webhook', assetId] as const;
+export const repoWebhookStatus = async (assetId: number) =>
+  (await apiClient.get<RepoWebhookStatus>(`/ai-inventory/repo-webhooks/${assetId}`)).data;
+export const setupRepoWebhook = async (assetId: number) =>
+  (await apiClient.post<RepoWebhookSetup>(`/ai-inventory/repo-webhooks/${assetId}`)).data;
+/** Absolute payload URL for GitHub: the API base (may be relative, e.g. "/api") + the returned path. */
+export const webhookUrl = (path: string) =>
+  new URL(`${(process.env.NEXT_PUBLIC_API_BASE_URL || '/api').replace(/\/$/, '')}${path}`, window.location.origin).href;

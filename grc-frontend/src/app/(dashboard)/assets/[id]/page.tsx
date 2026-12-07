@@ -816,8 +816,9 @@ export default function AssetDetailPage() {
     // is hidden for exactly the hosts the Software tab is hidden for.
     ...(showsSoftware ? [{ id: 'licenses' as TabType, label: 'Licenses', icon: KeyRound }] : []),
     // AI found on this host; only when there is some, so other hosts get no empty tab. A cloud account whose
-    // AI read ran (ai_services) always gets it, so a "permission denied" is visible, not an absent tab.
-    ...(aiCount > 0 || asset?.platform_properties?.ai_services ? [{ id: 'ai' as TabType, label: 'AI', icon: Sparkles }] : []),
+    // AI read ran (ai_services) always gets it, so a "permission denied" is visible, not an absent tab. A code
+    // repository always gets it too: its ML-BOM download and push-webhook set-up live there.
+    ...(aiCount > 0 || asset?.platform_properties?.ai_services || _type === 'repository' ? [{ id: 'ai' as TabType, label: 'AI', icon: Sparkles }] : []),
     { id: 'relationships', label: 'Relationships', icon: Network },
     // A domain / outside-only asset has no procurement lifecycle (planned→disposed)
     // and no host CIS benchmark — hide both, the same way Software is hidden.
@@ -972,7 +973,7 @@ export default function AssetDetailPage() {
               />
             )}
             {activeTab === 'licenses' && <LicensesPanel assetId={assetId} />}
-            {activeTab === 'ai' && <AiPanel assetId={assetId} />}
+            {activeTab === 'ai' && <AiPanel assetId={assetId} isRepo={_type === 'repository'} />}
             {activeTab === 'relationships' && (
               <RelationshipsPanel asset={asset} assetId={assetId} ipPeers={ipPeers} canEdit={canEdit} />
             )}

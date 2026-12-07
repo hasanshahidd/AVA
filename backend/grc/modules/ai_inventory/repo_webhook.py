@@ -70,6 +70,22 @@ def setup(db: Session, tenant_id: int, asset_id: int, user_id: Optional[int]) ->
             "note": "Copy the URL and secret into the repository's GitHub webhook settings now. They are not shown again."}
 
 
+def status(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
+    """The asset's webhook without its secrets: whether one is set, and its last delivery. Raises LookupError."""
+    from grc.models import ITAsset
+    from grc.modules.pentest.service import _is_repo_url
+    asset = db.query(ITAsset).filter(ITAsset.id == asset_id, ITAsset.tenant_id == tenant_id).first()
+    if asset is None:
+        raise LookupError("asset not found")
+    row = (db.query(AiRepoWebhook).filter(AiRepoWebhook.tenant_id == tenant_id, AiRepoWebhook.asset_id == asset_id)
+           .order_by(AiRepoWebhook.id).first())
+    iso = lambda d: d.isoformat() if d else None  # noqa: E731
+    return {"asset_id": asset_id, "supported": _is_repo_url(asset.host_name or ""), "configured": row is not None,
+            "created_at": iso(row.created_at) if row else None,
+            "last_delivery_at": iso(row.last_delivery_at) if row else None,
+            "last_result": row.last_result if row else None}
+
+
 def _result(db: Session, row: AiRepoWebhook, text: str) -> None:
     row.last_delivery_at, row.last_result = datetime.utcnow(), text[:120]
     db.commit()

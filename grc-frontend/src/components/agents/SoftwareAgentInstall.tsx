@@ -16,7 +16,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, Copy, Loader2, RefreshCw, AlertTriangle } from 'lucide-react';
 import { softwareAgentsApi, type AgentLoginMode, type SwAgentStatus } from '@/lib/interactive/softwareAgents';
 
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
   } catch { /* insecure context: fall back */ }
