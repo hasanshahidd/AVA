@@ -299,6 +299,10 @@ from .modules.ai_models.router import router as ai_models_router  # noqa: E402 -
 app.include_router(ai_models_router)
 from .modules.ai_evaluations.router import router as ai_evaluations_router  # noqa: E402 - LLM evaluations (§8.22)
 app.include_router(ai_evaluations_router)
+from .modules.ai_observability.router import router as ai_observability_router  # noqa: E402 - AI observability (§8.27)
+app.include_router(ai_observability_router)
+from .modules.ai_observability.router_ingest import router as ai_otel_ingest_router  # noqa: E402 - OTLP ingest, key auth (/otel/v1)
+app.include_router(ai_otel_ingest_router)
 app.include_router(helpdesk_router)
 app.include_router(chatbot_router)
 # Business Continuity Management — unique /bcm prefix, order-independent.
