@@ -242,8 +242,9 @@ def test_bulk_delete_needs_a_window_or_the_confirmed_count_and_audits_only_what_
 # ─── health ──────────────────────────────────────────────────────────────────
 
 def test_health_counts_provider_faults_only_and_needs_a_sample_to_degrade(env):
-    assert health.status(3, 0.1, 400, 300, [True, False, True]) == "healthy"     # 3 calls: too few for degraded
+    assert health.status(3, 0.5, 400, 300, [True, False, True]) == "low_traffic"  # 3 calls: too few to judge
     assert health.status(20, 0.1, 400, 300, [True] * 10) == "degraded"
+    assert health.status(20, 0.3, 400, 300, [True] * 10) == "down"
     assert not health.is_provider_error("upstream_bad_request") and health.is_provider_error("upstream_timeout")
     k = setup_gateway(env)
     cid = connect(env, name="second")
@@ -252,7 +253,7 @@ def test_health_counts_provider_faults_only_and_needs_a_sample_to_degrade(env):
                                 else httpx.Response(200, json=_answer()))
     client = sdk(env, k["key"])
     client.chat.completions.create(model="chat-default", messages=MSG)
-    for _ in range(2):
+    for _ in range(health.LAST_N):                                     # unreachable: down even on little traffic
         with pytest.raises(Exception):
             client.chat.completions.create(model="chat-b", messages=MSG)
     env["handler"] = lambda r: httpx.Response(400, json={"error": {"message": "bad", "type": "invalid_request_error"}})
@@ -260,8 +261,8 @@ def test_health_counts_provider_faults_only_and_needs_a_sample_to_degrade(env):
         client.chat.completions.create(model="chat-default", messages=MSG)
     h = api(env).get("/ai-gateway/health").json()
     by = {r["label"]: r for r in h["routes"]}
-    assert (by["chat-default"]["counted"], by["chat-default"]["errors"], by["chat-default"]["status"]) == (1, 0, "healthy")
-    assert by["chat-b"]["status"] == "down" and h["thresholds"]["degraded_min_calls"] == health.MIN_SAMPLE
+    assert (by["chat-default"]["counted"], by["chat-default"]["errors"], by["chat-default"]["status"]) == (1, 0, "low_traffic")
+    assert by["chat-b"]["status"] == "down" and h["thresholds"]["min_calls"] == health.MIN_SAMPLE
 
 
 # ─── request log, overview, alerts, purge ────────────────────────────────────
@@ -306,3 +307,22 @@ def test_purge_marks_expired_content_and_clears_lost_reservations(env):
     d = api(env).get(f"/ai-gateway/requests/{rows(env)[0].id}").json()
     assert d["content_status"] == "deleted" and d["content_deleted_by"] == "retention policy"
     assert fresh(env, AiGatewayReservation) == [] and len(fresh(env, AiGatewayKeyUsage)) == 1
+
+
+def test_gateway_columns_are_added_to_old_tables_idempotently():
+    from sqlalchemy import create_engine, inspect, text
+
+    from grc.db import _AI_GATEWAY_COLUMNS, _ensure_ai_gateway_columns
+    eng = create_engine("sqlite://")
+    with eng.begin() as c:                              # the tables as the first F18 commit made them (no new columns)
+        for table in _AI_GATEWAY_COLUMNS:
+            c.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
+        c.execute(text("INSERT INTO grc_ai_gateway_requests (id) VALUES (1)"))
+    _ensure_ai_gateway_columns(eng)
+    _ensure_ai_gateway_columns(eng)                     # a second run changes nothing and does not fail
+    for table, cols in _AI_GATEWAY_COLUMNS.items():
+        assert {n for n, _ in cols} <= {c["name"] for c in inspect(eng).get_columns(table)}, table
+    with eng.connect() as c:                            # an old row gets the NOT NULL default
+        assert c.execute(text("SELECT usage_estimated FROM grc_ai_gateway_requests")).scalar() in (0, False)
+    model_cols = {t.name: {c.name for c in t.columns} for t in (AiGatewayRequest.__table__,)}
+    assert {n for n, _ in _AI_GATEWAY_COLUMNS["grc_ai_gateway_requests"]} <= model_cols["grc_ai_gateway_requests"]

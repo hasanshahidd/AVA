@@ -5,9 +5,11 @@ last success and last error. Only successes and provider faults count toward the
 budget or rate-limit refusal, a guardrail block, or a request the provider rejected as malformed or unsupported
 (upstream_bad_request, upstream_unsupported) or that the egress check refused (upstream_refused) says nothing about
 the route's provider.
-- down:     error rate >= 25 %, or none of the last 10 calls succeeded;
-- degraded: error rate >= 5 % or p95 latency > 2x the 7-day median latency, once at least 20 calls counted;
-- idle:     no calls in the window; otherwise healthy.
+- down:        none of the last 10 calls succeeded (10 calls needed, over the last 7 days), or, once at least 20
+               calls counted in the window, error rate >= 25 %;
+- degraded:    20+ calls counted and error rate >= 5 % or p95 latency > 2x the 7-day median latency;
+- low_traffic: fewer than 20 counted calls in the window and not down (too few calls to judge the rates);
+- idle:        no calls in the window; otherwise healthy.
 """
 from __future__ import annotations
 
@@ -23,10 +25,10 @@ from .stats import _pct, _pg, iso
 
 R = AiGatewayRequest
 WINDOW_MIN, DEGRADED_ERROR_RATE, DOWN_ERROR_RATE, P95_FACTOR, LAST_N, BASELINE_DAYS = 15, 0.05, 0.25, 2.0, 10, 7
-MIN_SAMPLE = 20                 # counted calls in the window before "degraded" can show (a few calls are noise)
+MIN_SAMPLE = 20                 # counted calls in the window before the error-rate and latency rules apply
 THRESHOLDS = {"window_minutes": WINDOW_MIN, "degraded_error_rate": DEGRADED_ERROR_RATE,
               "down_error_rate": DOWN_ERROR_RATE, "p95_vs_7d_median": P95_FACTOR, "last_calls": LAST_N,
-              "baseline_days": BASELINE_DAYS, "degraded_min_calls": MIN_SAMPLE}
+              "baseline_days": BASELINE_DAYS, "min_calls": MIN_SAMPLE}
 DIMS = {"route": (R.route_name,), "connection": (R.connection_id,), "model": (R.model, R.provider)}
 
 
@@ -60,9 +62,13 @@ def tokens_per_s(r: Any) -> Optional[float]:
 def status(n: int, error_rate: float, p95: Optional[int], baseline: Optional[int], last: List[bool]) -> str:
     if n == 0:
         return "idle"
-    if error_rate >= DOWN_ERROR_RATE or (last and not any(last)):
+    if len(last) >= LAST_N and not any(last):      # an unreachable provider shows down even on little traffic
         return "down"
-    if n >= MIN_SAMPLE and (error_rate >= DEGRADED_ERROR_RATE or (p95 is not None and baseline and p95 > P95_FACTOR * baseline)):
+    if n < MIN_SAMPLE:
+        return "low_traffic"
+    if error_rate >= DOWN_ERROR_RATE:
+        return "down"
+    if error_rate >= DEGRADED_ERROR_RATE or (p95 is not None and baseline and p95 > P95_FACTOR * baseline):
         return "degraded"
     return "healthy"
 
@@ -126,7 +132,7 @@ def _dimension(db: Session, tid: int, name: str, now: datetime, labels: Dict[Any
             "ttft_p50_ms": _pct([r.ttft_ms for r in ok if r.stream and r.ttft_ms is not None], 0.5),
             "tokens_per_s": _pct(tps, 0.5) if tps else None, "baseline_p50_ms": base.get(g),
             "last_success": iso(last_ok.get(g)), "last_error": iso(last_err.get(g))})
-    rank = {"down": 0, "degraded": 1, "healthy": 2, "idle": 3}
+    rank = {"down": 0, "degraded": 1, "low_traffic": 2, "healthy": 3, "idle": 4}
     return sorted(out, key=lambda x: (rank[x["status"]], -x["requests"], str(x["label"]).lower()))
 
 

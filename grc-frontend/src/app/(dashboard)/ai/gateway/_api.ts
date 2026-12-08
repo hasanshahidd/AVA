@@ -82,9 +82,9 @@ export type TestResult = { ok: boolean; message: string; model: string | null; l
 
 export type HealthThresholds = {
   window_minutes: number; degraded_error_rate: number; down_error_rate: number; p95_vs_7d_median: number;
-  last_calls: number; baseline_days: number; degraded_min_calls: number;
+  last_calls: number; baseline_days: number; min_calls: number;
 };
-export type HealthStatus = 'healthy' | 'degraded' | 'down' | 'idle';
+export type HealthStatus = 'healthy' | 'degraded' | 'down' | 'low_traffic' | 'idle';
 export type HealthRow = {
   id: string | number | null; label: string; provider?: string | null; status: HealthStatus; requests: number;
   counted: number; successes: number; errors: number; error_rate: number; errors_by_class: Record<string, number>;

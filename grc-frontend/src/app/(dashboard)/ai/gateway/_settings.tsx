@@ -91,7 +91,7 @@ function Rules({ s }: { s: Settings }) {
       <dl className="grid grid-cols-[200px_1fr] gap-x-4 gap-y-2 px-4 py-3">
         <Field k="Budget alerts">At {fx.budget_alert_thresholds.map((t) => `${t}%`).join(' and ')} of a key&apos;s budget, once per {fx.budget_period}; sent to tenant administrators and the key&apos;s owner.</Field>
         <Field k="Error-spike alert">When a key has at least {fx.error_spike.min_requests} calls on one route and {pct(fx.error_spike.error_rate, 0)} or more of them fail in {fx.error_spike.window_minutes} minutes; at most once an hour per key.</Field>
-        <Field k="Route health">Down at {pct(h.down_error_rate, 0)}+ errors or no success in the last {h.last_calls} calls; degraded at {pct(h.degraded_error_rate, 0)}+ errors or p95 above {h.p95_vs_7d_median}× the {h.baseline_days}-day median once {h.degraded_min_calls}+ calls counted; over the last {h.window_minutes} minutes.</Field>
+        <Field k="Route health">Down when none of the last {h.last_calls} calls succeeded; with {h.min_calls}+ calls counted, down at {pct(h.down_error_rate, 0)}+ errors and degraded at {pct(h.degraded_error_rate, 0)}+ errors or p95 above {h.p95_vs_7d_median}× the {h.baseline_days}-day median; fewer calls show as not enough traffic; over the last {h.window_minutes} minutes.</Field>
         <Field k="Guardrails">Calls are checked by the AI guardrails under the feature &quot;Customer AI gateway&quot;, set in Administration → AI guardrails.</Field>
       </dl>
     </Box>

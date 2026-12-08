@@ -690,7 +690,8 @@ def test_health_status_math():
     assert status(20, 0.05, 400, 300, [True] * 10) == "degraded"
     assert status(20, 0.0, 700, 300, [True] * 10) == "degraded"         # p95 > 2x the 7-day median
     assert status(20, 0.25, 400, 300, [True] * 10) == "down"
-    assert status(3, 0.0, 400, 300, [False] * 3) == "down"              # no success in the last calls
+    assert status(3, 0.0, 400, 300, [False] * 10) == "down"             # no success in the last 10 calls
+    assert status(3, 0.34, 400, 300, [False] * 3) == "low_traffic"      # too few calls to judge
 
 
 def test_health_from_real_traffic(env):
@@ -703,7 +704,7 @@ def test_health_from_real_traffic(env):
         client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
     h = api(env).get("/ai-gateway/health").json()
     (route,) = h["routes"]
-    assert route["label"] == "chat-default" and route["status"] == "down" and route["error_rate"] == 0.25
+    assert route["label"] == "chat-default" and route["status"] == "low_traffic" and route["error_rate"] == 0.25
     assert route["errors_by_class"] == {"upstream_upstream": 1} and route["last_success"] and route["last_error"]
     assert h["connections"][0]["label"] == "openai chat-default" and h["models"][0]["label"] == "gpt-4o-mini"
     assert h["thresholds"]["degraded_error_rate"] == 0.05

@@ -13,6 +13,7 @@ const STATUS: Record<HealthStatus, { label: string; c: string; bg: string; dot: 
   healthy: { label: 'Healthy', c: '#047857', bg: '#ECFDF5', dot: '#10B981' },
   degraded: { label: 'Degraded', c: '#92400E', bg: '#FEF4E4', dot: '#F59E0B' },
   down: { label: 'Down', c: '#B91C1C', bg: '#FEF2F2', dot: '#DC2626' },
+  low_traffic: { label: 'Not enough traffic', c: '#475569', bg: '#F1F5F9', dot: '#CBD5E1' },
   idle: { label: 'No traffic', c: '#475569', bg: '#F1F5F9', dot: '#94A3B8' },
 };
 
@@ -95,8 +96,9 @@ function HealthTable({ title, rows, what, filterKey, openRequests }: {
 function Rules({ t }: { t: HealthThresholds }) {
   return (
     <ul className="flex flex-wrap gap-x-5 gap-y-1 text-[12px]" style={{ color: T.ink2 }} data-health-rules>
-      <li><HealthChip status="down" /> {pct(t.down_error_rate, 0)}+ errors, or none of the last {t.last_calls} calls succeeded</li>
-      <li><HealthChip status="degraded" /> {pct(t.degraded_error_rate, 0)}+ errors, or p95 latency above {t.p95_vs_7d_median}× its {t.baseline_days}-day median, once {t.degraded_min_calls}+ calls counted</li>
+      <li><HealthChip status="down" /> none of the last {t.last_calls} calls succeeded, or {pct(t.down_error_rate, 0)}+ errors once {t.min_calls}+ calls counted</li>
+      <li><HealthChip status="degraded" /> {pct(t.degraded_error_rate, 0)}+ errors, or p95 latency above {t.p95_vs_7d_median}× its {t.baseline_days}-day median, once {t.min_calls}+ calls counted</li>
+      <li><HealthChip status="low_traffic" /> fewer than {t.min_calls} calls counted: too few to judge (the counts are still shown)</li>
       <li><HealthChip status="healthy" /> otherwise</li>
       <li><HealthChip status="idle" /> no calls in the last {t.window_minutes} minutes</li>
     </ul>
