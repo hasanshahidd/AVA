@@ -509,7 +509,7 @@ export default function VulnerabilitiesPanel({
             {pageRows.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="border-collapse w-full">
+                  <table className="border-collapse w-full min-w-[1160px]">
                     <thead>
                       <tr>
                         <th className={TH}><SortBtn list={L} k="vuln_id">CVE / ID</SortBtn></th>
@@ -540,16 +540,15 @@ export default function VulnerabilitiesPanel({
                               <Mark text={vuln.vuln_id || `VULN-${vuln.vulnerability_id}`} q={L.q} />
                               {vuln.cve_id && <div className="text-[#3A4653]"><Mark text={vuln.cve_id} q={L.q} /></div>}
                             </td>
-                            <td className={TD}>
+                            <td className={TD + ' min-w-[220px] max-w-[340px]'}>
                               <button
                                 onClick={() => setOpenVulnId(vuln.vulnerability_id)}
-                                className="text-left font-semibold text-[#0F1F2B] text-[11.8px] hover:text-[#014A81] hover:underline"
-                                style={{ overflowWrap: 'anywhere' }}
+                                className="text-left font-semibold text-[#0F1F2B] text-[11.8px] hover:text-[#014A81] hover:underline break-words"
                               >
                                 <Mark text={vuln.title || `Vulnerability #${vuln.vulnerability_id}`} q={L.q} />
                               </button>
                             </td>
-                            <td className={TD + ' text-[11px]'}>
+                            <td className={TD + ' text-[11px] min-w-[150px]'}>
                               {vuln.affected_component && (
                                 <button type="button" onClick={() => jumpInAsset({ tab: 'overview' , ov: 'software', list: 'packages', q: String(vuln.affected_component) })}
                                   title={`Component “${vuln.affected_component}” — open the installed packages of this asset searched for it`}
