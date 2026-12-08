@@ -35,7 +35,7 @@ const own = (id: string, module: string, sub: string, path: RegExp, scope: strin
 const VULN = ['findings', 'cves', 'advisories'];
 
 export const LEVELS: Level[] = [
-  L('performance', 'Performance', 'Dashboard', /^\/dashboard$/, { mode: 'records', pf: 'findings', scope: 'Performance: a tile or metric, or the assets and vulnerabilities behind it', types: ['assets', 'findings', 'advisories', 'hosts', 'agents', 'pentest_findings'] }),
+  L('performance', 'Dashboard', 'Dashboard', /^\/dashboard$/, { mode: 'records', pf: 'findings', scope: 'Dashboard: a tile or metric, or the assets and vulnerabilities behind it', types: ['assets', 'findings', 'advisories', 'hosts', 'agents', 'pentest_findings'] }),
 
   // the register and scan panes keep their own plain box; the level strip adopts it (scope, column filters, N of M, Search everywhere)
   L('vuln-register', 'Vulnerabilities', 'Register', /^\/vulnerabilities$/, { when: { pane: ['reg'] }, scope: 'vulnerabilities in this register', noun: 'vulnerabilities', types: ['findings'] }),

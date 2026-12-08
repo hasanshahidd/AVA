@@ -62,7 +62,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle?: string; section?: 
   '/vulnerabilities/reports': { title: 'Vulnerability Reports' },
   '/vulnerabilities/departments': { title: 'Department Management' },
   '/vulnerabilities/exceptions': { title: 'Exception Queue', subtitle: 'Cross-tenant exception review and approval workflow' },
-  '/dashboard': { title: 'Performance', section: 'Cybersecurity Assurance' },
+  '/dashboard': { title: 'Dashboard', section: 'Cybersecurity Assurance' },
   '/search': { title: 'Search results', subtitle: 'Everything that matches your search, and what it relates to' },
   '/cyber-security': { title: 'Cyber Security', subtitle: 'Application security and security-operations maturity assessments' },
   '/nca': { title: 'NCA', subtitle: 'National Cybersecurity Authority — DCC, registers and audit plan' },
