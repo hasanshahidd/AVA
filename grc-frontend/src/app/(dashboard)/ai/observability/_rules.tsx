@@ -97,7 +97,10 @@ function SourceRow({ s, canEdit }: { s: Source; canEdit: boolean }) {
       <td className={TD}>
         <span className="flex items-center gap-2"><SourceMark catalogueKey={s.catalogue_key} name={s.label} />
           <span className="min-w-0"><span className="block truncate font-semibold">{s.label}</span>
-            <span className="block truncate text-[11px]" style={{ color: T.muted }}>{s.service_name}{s.service_version ? ` ${s.service_version}` : ''}{s.stream ? ` · stream ${s.stream}` : ''}</span></span></span>
+            <span className="block truncate text-[11px]" style={{ color: T.muted }}>{s.service_name}{s.service_version ? ` ${s.service_version}` : ''}{s.stream ? ` · stream ${s.stream}` : ''}</span>
+            {s.texts_unscanned > 0 && <span className="block text-[11px]" style={{ color: T.warning }} data-obs-unscanned={s.texts_unscanned}
+              title="Texts past an export batch's scan budget are not checked for secrets or personal data and are not kept.">
+              {s.texts_unscanned.toLocaleString()} text(s) not scanned (budget), last {when(s.unscanned_at)}</span>}</span></span>
       </td>
       <td className={TD}>
         <ItemLinks aiItemRef={s.ai_item_ref} hostId={s.host_asset_id} hostName={s.host_asset_name ?? s.host_name} />

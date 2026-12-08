@@ -17,6 +17,7 @@ export type Source = {
   /** auto = the key's allowed hosts; confirmed = an administrator confirmed it. Unlinked: a suggestion, if any. */
   host_link: 'auto' | 'confirmed' | null; host_link_by: string | null; suggested_host_id: number | null;
   suggested_host_name: string | null; key_id: number | null;
+  texts_unscanned: number; unscanned_at: string | null;
 };
 
 export type Totals = {
@@ -64,7 +65,7 @@ export type Turn = {
   review: { label?: string; score?: number | null; note?: string | null; by?: string; at?: string } | null;
   evaluation: Evaluation | null; steps?: Step[]; gateway_request_id?: number;
 };
-export type RuleKey = 'model_allowlist' | 'risky_tool' | 'data_leak' | 'budget';
+export type RuleKey = 'model_allowlist' | 'risky_tool' | 'data_leak' | 'budget' | 'unscanned';
 export type RuleHit = {
   id: number; rule: RuleKey; severity: string; source_id: number | null; session_id: number | null; turn_id: number | null;
   span_id: string | null; host_asset_id: number | null; ai_item_ref: string | null; subject: string; detail: string;
@@ -179,7 +180,7 @@ export const ticketFor = async (findingId: number) =>
 
 export const RULE_LABEL: Record<RuleKey, string> = {
   model_allowlist: 'Model outside the allow-list', risky_tool: 'Risky tool on a sensitive host',
-  data_leak: 'Secret or personal data', budget: 'Over the monthly budget',
+  data_leak: 'Secret or personal data', budget: 'Over the monthly budget', unscanned: 'Content not scanned (budget)',
 };
 export const aiItemHref = (ref: string | null | undefined) => (ref ? `/assets?tab=ai&ai.pick=${encodeURIComponent(ref)}` : null);
 export const hostHref = (id: number | null | undefined) => (id ? `/assets/${id}` : null);
