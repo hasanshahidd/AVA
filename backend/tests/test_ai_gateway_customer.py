@@ -26,7 +26,8 @@ from sqlalchemy.pool import StaticPool
 import grc.db as grc_db
 from grc.ai_gateway import gateway
 from grc.ai_gateway.customer import alerts, keys as K, limits, proxy, router as admin, router_v1, stats
-from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest, AiGatewayRoute
+from grc.ai_gateway.customer.models import (AiGatewayKey, AiGatewayKeyUsage, AiGatewayPayload, AiGatewayRequest,
+                                           AiGatewayReservation, AiGatewayRoute)
 from grc.ai_gateway.models import AIGuardrailEvent
 from grc.ai_gateway.settings import default_settings
 from grc.models import AuditLog, GRCUser, Permission, Role, RolePermission, Tenant, UserRole, get_db
@@ -63,7 +64,8 @@ def _sse(parts, pin=9, pout=3):
 def _tenant_db(slug, tid, name):
     eng = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, AiGatewayKey,
-              AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, WfEvent, AIGuardrailEvent):
+              AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, AiGatewayKeyUsage, AiGatewayReservation, WfEvent,
+              AIGuardrailEvent):
         m.__table__.create(eng, checkfirst=True)
     make = sessionmaker(bind=eng, expire_on_commit=False)
     s = make()
@@ -688,7 +690,8 @@ def test_health_status_math():
     assert status(20, 0.05, 400, 300, [True] * 10) == "degraded"
     assert status(20, 0.0, 700, 300, [True] * 10) == "degraded"         # p95 > 2x the 7-day median
     assert status(20, 0.25, 400, 300, [True] * 10) == "down"
-    assert status(3, 0.0, 400, 300, [False] * 3) == "down"              # no success in the last calls
+    assert status(3, 0.0, 400, 300, [False] * 10) == "down"             # no success in the last 10 calls
+    assert status(3, 0.34, 400, 300, [False] * 3) == "low_traffic"      # too few calls to judge
 
 
 def test_health_from_real_traffic(env):
@@ -701,7 +704,7 @@ def test_health_from_real_traffic(env):
         client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
     h = api(env).get("/ai-gateway/health").json()
     (route,) = h["routes"]
-    assert route["label"] == "chat-default" and route["status"] == "down" and route["error_rate"] == 0.25
+    assert route["label"] == "chat-default" and route["status"] == "low_traffic" and route["error_rate"] == 0.25
     assert route["errors_by_class"] == {"upstream_upstream": 1} and route["last_success"] and route["last_error"]
     assert h["connections"][0]["label"] == "openai chat-default" and h["models"][0]["label"] == "gpt-4o-mini"
     assert h["thresholds"]["degraded_error_rate"] == 0.05

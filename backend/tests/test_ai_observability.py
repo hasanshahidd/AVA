@@ -1,0 +1,748 @@
+"""AI Observability (plan §8.27): OTLP ingest of a Claude-Code-shaped trace (invoke_agent > chat, execute_tool,
+chat) and its metrics, as protobuf and JSON; auth before the body is read; the size cap; the rate limit; tokens and
+cost from metrics when spans have none; masking and the text-off default; inventory linking (registered, agent-owned,
+unregistered); each governance rule raising a finding; tenant isolation; delete and retention; review, datasets and
+eval jobs. Two sqlite tenant databases; nothing leaves the process."""
+import os
+
+os.environ.setdefault("SESSION_SECRET", "test-ai-observability-throwaway")
+
+import base64
+import copy
+import gzip
+import json
+import time
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from grc.ai_gateway.customer import keys as GK, limits
+from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest
+from grc.models import (AuditLog, GRCUser, ITAsset, Permission, Role, RolePermission, Tenant, UserRole,
+                        Vulnerability, VulnerabilityAssetLink, get_db)
+from grc.modules.ai_evaluations.models import (AiEvalDataset, AiEvalDatasetVersion, AiEvalExperiment, AiEvalResult,
+                                               AiEvalScorer)
+from grc.modules.ai_inventory.models import AiApproval
+from grc.modules.ai_inventory.service import _items_of, row_id
+from grc.modules.ai_models.models import AiModelConnection
+from grc.modules.ai_observability import evals, link, otlp, retention, router as R, router_ingest as RI
+from grc.modules.ai_observability.models import (AiObsEvalJob, AiObsKey, AiObsMetricPoint, AiObsPayload, AiObsRuleHit,
+                                                 AiObsSession, AiObsSource, AiObsSpan, AiObsTurn)
+from grc.modules.contracts.models import Contract
+from grc.modules.workflows.models import WfEvent
+from grc.routers.admin_router import get_current_tenant_user, get_tenant_db
+
+from tests.ai_inventory_db import collect, stub_pentest
+
+ADMIN = "admin@acme.test"
+SECRET = "AKIAIOSFODNN7EXAMPLE"            # AWS's documented example key id, not a real key
+MAIL = "jane.roe@example.com"
+MODEL = "claude-sonnet-4-5"
+TABLES = [Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, ITAsset, Vulnerability,
+          VulnerabilityAssetLink, AiApproval, WfEvent, Contract, AiModelConnection, AiEvalDataset, AiEvalDatasetVersion,
+          AiEvalScorer, AiEvalExperiment, AiEvalResult, AiGatewayKey, AiGatewayRequest, AiGatewayPayload, AiObsKey,
+          AiObsSource, AiObsSession, AiObsTurn, AiObsSpan, AiObsPayload, AiObsMetricPoint, AiObsRuleHit, AiObsEvalJob]
+
+
+# ─── fixtures ────────────────────────────────────────────────────────────────
+
+def _tenant_db(slug, tid):
+    eng = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+
+    @event.listens_for(eng, "connect")      # SAVEPOINT needs SQLAlchemy to emit BEGIN (documented pysqlite recipe)
+    def _connect(dbapi_conn, _rec):
+        dbapi_conn.isolation_level = None
+
+    @event.listens_for(eng, "begin")
+    def _begin(conn):
+        conn.exec_driver_sql("BEGIN")
+
+    ITAsset.metadata.create_all(eng, tables=[m.__table__ for m in TABLES])
+    make = sessionmaker(bind=eng, expire_on_commit=False)
+    with make() as s:
+        s.add(Tenant(id=tid, name=slug.title(), slug=slug, primary_contact_email=ADMIN, settings={}))
+        s.add_all([GRCUser(id=1, username="admin", email=ADMIN), GRCUser(id=2, username="viewer", email="v@acme.test")])
+        s.add(ITAsset(tenant_id=tid, name="ws01", host_name="ws01", asset_type="server", ip_address="10.0.0.5"))
+        s.commit()
+    return make
+
+
+@pytest.fixture
+def env(monkeypatch):
+    dbs = {"acme": _tenant_db("acme", 1), "beta": _tenant_db("beta", 2)}
+    monkeypatch.setattr(GK, "open_session", lambda slug: dbs[slug]() if slug in dbs else None)
+    monkeypatch.setattr(limits, "_redis", lambda: None)
+    RI._local_windows.clear()
+    stub_pentest(monkeypatch)
+    app = FastAPI()
+    app.include_router(R.router)
+    app.include_router(RI.router)
+    state = {"dbs": dbs, "app": app}
+    use(state, "acme", 1)
+    yield state
+
+
+def use(state, slug, user_id):
+    """Admin API as this tenant's user: one fresh session per request (the ingest opens its own)."""
+    make, app = state["dbs"][slug], state["app"]
+
+    def _db():
+        s = make()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    def _tdb(db: Session = Depends(get_db)):
+        return db
+
+    def _user():
+        with make() as s:
+            return s.get(GRCUser, user_id)
+    app.dependency_overrides[get_db] = _db
+    app.dependency_overrides[get_tenant_db] = _tdb
+    app.dependency_overrides[get_current_tenant_user] = _user
+    state["slug"] = slug
+    state["client"] = TestClient(app)
+    return state["client"]
+
+
+def q(state, fn, slug=None):
+    """Run fn(session) on a fresh session of the tenant and close it (never leave a transaction open)."""
+    with state["dbs"][slug or state["slug"]]() as s:
+        return fn(s)
+
+
+def new_key(state, **body):
+    r = state["client"].post("/ai-observability/keys", json={"name": "Dev laptops", **body})
+    assert r.status_code == 201, r.text
+    return r.json()["key"]
+
+
+def settings(state, **changes):
+    c = state["client"]
+    cur = c.get("/ai-observability/settings").json()
+    body = {k: cur[k] for k in ("capture_text", "pii_mask", "retention_days", "payload_retention_days", "rules")}
+    rules = {**body["rules"], **changes.pop("rules", {})}
+    r = c.put("/ai-observability/settings", json={**body, **changes, "rules": rules})
+    assert r.status_code == 200, r.text
+
+
+def grant_view(state, user_id=2):
+    def go(db):
+        perm, role = Permission(name=R.VIEW, resource="assets", action="view"), Role(name="AI viewer")
+        db.add_all([perm, role])
+        db.flush()
+        db.add_all([RolePermission(role_id=role.id, permission_id=perm.id),
+                    UserRole(user_id=user_id, role_id=role.id, tenant_id=db.query(Tenant).first().id)])
+        db.commit()
+    q(state, go)
+
+
+# ─── OTLP payloads ───────────────────────────────────────────────────────────
+
+def kv(d):
+    out = []
+    for k, v in d.items():
+        val = {"boolValue": v} if isinstance(v, bool) else {"intValue": str(v)} if isinstance(v, int) \
+            else {"doubleValue": v} if isinstance(v, float) else {"stringValue": str(v)}
+        out.append({"key": k, "value": val})
+    return out
+
+
+def trace(*, service="claude-code", host="ws01", session="sess-1", model=MODEL, tool="Bash", prompt=None, reply=None,
+          user=MAIL, cost=None, tokens=True):
+    """invoke_agent > chat, execute_tool, chat: the shape Claude Code's (and the gen_ai conventions') traces take."""
+    t0, tid = time.time_ns() - 5_000_000_000, uuid.uuid4().hex
+
+    def span(sid, parent, name, start, dur, a, status=None):
+        sp = {"traceId": tid, "spanId": sid * 8, "name": name, "kind": 1, "attributes": kv(a),
+              "startTimeUnixNano": str(t0 + start * 1_000_000), "endTimeUnixNano": str(t0 + (start + dur) * 1_000_000)}
+        if parent:
+            sp["parentSpanId"] = parent * 8
+        if status:
+            sp["status"] = status
+        return sp
+    chat1 = {"gen_ai.operation.name": "chat", "gen_ai.request.model": model}
+    if tokens:
+        chat1.update({"gen_ai.usage.input_tokens": 1200, "gen_ai.usage.output_tokens": 300,
+                      "gen_ai.usage.cache_read_input_tokens": 800})
+    if cost is not None:
+        chat1["gen_ai.usage.cost"] = cost
+    if prompt:
+        chat1["gen_ai.prompt"] = prompt
+    if reply:
+        chat1["gen_ai.completion"] = reply
+    chat2 = {"gen_ai.operation.name": "chat", "gen_ai.request.model": model}
+    if tokens:
+        chat2.update({"gen_ai.usage.input_tokens": 1500, "gen_ai.usage.output_tokens": 200})
+    spans = [span("a1", None, "invoke_agent claude-code", 0, 4000,
+                  {"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "claude-code", "session.id": session,
+                   "user.email": user}),
+             span("b2", "a1", f"chat {model}", 10, 1500, chat1),
+             span("c3", "a1", f"execute_tool {tool}", 1600, 300,
+                  {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": tool, "gen_ai.tool.call.arguments": "ls -la"}),
+             span("d4", "a1", f"chat {model}", 2000, 1800, chat2)]
+    res = {"service.name": service, "service.version": "2.1.0"}
+    if host:
+        res["host.name"] = host
+    return {"resourceSpans": [{"resource": {"attributes": kv(res)},
+                               "scopeSpans": [{"scope": {"name": "com.anthropic.claude_code"}, "spans": spans}]}]}
+
+
+def metrics(*, service="claude-code", host="ws02", session="sess-m", tokens=(1000, 250), cost=0.5, start=None):
+    """Claude Code's metrics: cumulative claude_code.token.usage (by type) and claude_code.cost.usage."""
+    now = time.time_ns()
+    start = start or now - 60_000_000_000
+
+    def pt(v, a):
+        return {"attributes": kv({"model": MODEL, "session.id": session, **a}), "startTimeUnixNano": str(start),
+                "timeUnixNano": str(now), "asDouble": float(v)}
+
+    def m(name, unit, points):
+        return {"name": name, "unit": unit, "sum": {"aggregationTemporality": 2, "isMonotonic": True, "dataPoints": points}}
+    return {"resourceMetrics": [{"resource": {"attributes": kv({"service.name": service, "host.name": host})},
+                                 "scopeMetrics": [{"scope": {"name": "com.anthropic.claude_code"}, "metrics": [
+                                     m("claude_code.token.usage", "tokens", [pt(tokens[0], {"type": "input"}),
+                                                                              pt(tokens[1], {"type": "output"})]),
+                                     m("claude_code.cost.usage", "USD", [pt(cost, {})])]}]}]}
+
+
+def to_proto(kind, data):
+    """The same request as OTLP protobuf (proto JSON carries ids as base64, OTLP JSON as hex)."""
+    pytest.importorskip("opentelemetry.proto")
+    from google.protobuf.json_format import ParseDict
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
+    from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+    d = copy.deepcopy(data)
+
+    def fix(o):
+        if isinstance(o, dict):
+            for k in ("traceId", "spanId", "parentSpanId"):
+                if o.get(k):
+                    o[k] = base64.b64encode(bytes.fromhex(o[k])).decode()
+            for v in o.values():
+                fix(v)
+        elif isinstance(o, list):
+            for v in o:
+                fix(v)
+    fix(d)
+    cls = {"traces": ExportTraceServiceRequest, "metrics": ExportMetricsServiceRequest, "logs": ExportLogsServiceRequest}[kind]
+    return ParseDict(d, cls()).SerializeToString()
+
+
+def post(state, kind, data, key, *, proto=False, headers=None):
+    body = to_proto(kind, data) if proto else json.dumps(data).encode()
+    h = {"Authorization": f"Bearer {key}", "Content-Type": "application/x-protobuf" if proto else "application/json",
+         **(headers or {})}
+    return state["client"].post(f"/otel/v1/{kind}", content=body, headers=h)
+
+
+def ok(r):
+    assert r.status_code == 200, r.text
+    return r
+
+
+def vulns(state, slug=None):
+    return q(state, lambda db: db.query(Vulnerability).filter(Vulnerability.source == "otel:ai").all(), slug)
+
+
+def hits(state, rule=None, slug=None):
+    def go(db):
+        qq = db.query(AiObsRuleHit)
+        return (qq.filter(AiObsRuleHit.rule == rule) if rule else qq).all()
+    return q(state, go, slug)
+
+
+def host(state, slug=None):
+    return q(state, lambda db: db.query(ITAsset).filter(ITAsset.name == "ws01").first(), slug)
+
+
+# ─── ingest: protobuf and JSON ───────────────────────────────────────────────
+
+@pytest.mark.parametrize("proto", [False, True])
+def test_claude_code_trace_and_metrics_are_stored(env, proto):
+    key = new_key(env)
+    r = ok(post(env, "traces", trace(), key, proto=proto))
+    assert r.headers["content-type"].startswith("application/x-protobuf" if proto else "application/json")
+    ok(post(env, "metrics", metrics(host="ws01", session="sess-1"), key, proto=proto))
+
+    def check(db):
+        src = db.query(AiObsSource).one()
+        assert (src.service_name, src.host_name, src.has_traces, src.models_seen) == ("claude-code", "ws01", True, [MODEL])
+        sess = db.query(AiObsSession).one()
+        assert sess.session_key == "sess-1" and sess.turns == 1 and sess.tokens_in == 2700 and sess.tokens_out == 500
+        turn = db.query(AiObsTurn).one()
+        assert turn.spans == 4 and turn.tool_calls == 1 and turn.model == MODEL and turn.status == "ok"
+        kinds = sorted(s.kind for s in db.query(AiObsSpan).all())
+        assert kinds == ["chat", "chat", "execute_tool", "invoke_agent"]
+        chat = db.query(AiObsSpan).filter(AiObsSpan.kind == "chat", AiObsSpan.tokens_in == 1200).one()
+        assert chat.cost_source == "priced" and chat.cost_usd > 0 and chat.cache_read == 800 and chat.parent_span_id == "a1" * 8
+        assert db.query(AiObsSpan).filter(AiObsSpan.kind == "execute_tool").one().tool_name == "Bash"
+        assert db.query(AiObsMetricPoint).count() == 3
+        assert db.query(AiObsKey).one().last_used_at is not None
+    q(env, check)
+    ins = env["client"].get("/ai-observability/insights?range=24h").json()
+    assert ins["totals"]["traces"] == 1 and ins["totals"]["tokens"] == 3200 and ins["totals"]["cost_usd"] > 0
+    assert ins["latency_by_model"][0]["model"] == MODEL and ins["by_model"][0]["model"] == MODEL
+    detail = env["client"].get(f"/ai-observability/sessions/{q(env, lambda db: db.query(AiObsSession).one().id)}").json()
+    steps = detail["turns"][0]["steps"]
+    assert len(steps) == 4 and detail["cards"]["cache_share"] is not None
+
+
+def test_a_retried_batch_is_not_counted_twice(env):
+    key = new_key(env)
+    t = trace()
+    ok(post(env, "traces", t, key))
+    ok(post(env, "traces", t, key))
+    assert q(env, lambda db: (db.query(AiObsSpan).count(), db.query(AiObsTurn).one().tokens_in)) == (4, 2700)
+
+
+def test_logs_become_steps_only_for_sources_without_traces(env):
+    key = new_key(env)
+    now = str(time.time_ns())
+
+    def rec(name, a):
+        return {"timeUnixNano": now, "body": {"stringValue": f"claude_code.{name}"},
+                "attributes": kv({"event.name": name, "session.id": "sess-l", "prompt.id": "p1", **a})}
+    logs = {"resourceLogs": [{"resource": {"attributes": kv({"service.name": "claude-code", "host.name": "ws01"})},
+                              "scopeLogs": [{"logRecords": [
+                                  rec("user_prompt", {"prompt_length": 12}),
+                                  rec("api_request", {"model": MODEL, "input_tokens": 10, "output_tokens": 5,
+                                                      "cost_usd": 0.01, "duration_ms": 900}),
+                                  rec("tool_result", {"tool_name": "Read", "success": "true", "duration_ms": 20})]}]}]}
+    ok(post(env, "logs", logs, key))
+    assert q(env, lambda db: sorted(s.kind for s in db.query(AiObsSpan).all())) == ["chat", "execute_tool", "invoke_agent"]
+    ok(post(env, "traces", trace(), key))
+    ok(post(env, "logs", logs, key))                  # the source now sends traces: events are not stored again
+    assert q(env, lambda db: db.query(AiObsSpan).count()) == 3 + 4
+
+
+# ─── auth, size, rate ────────────────────────────────────────────────────────
+
+def test_the_key_is_checked_before_the_body_is_read(env, monkeypatch):
+    key = new_key(env)
+
+    async def boom(request):
+        raise AssertionError("the body was read before the key was checked")
+    monkeypatch.setattr(RI, "_read", boom)
+    c = env["client"]
+    for h in ({}, {"Authorization": "Bearer nope"}, {"Authorization": "Bearer cok_acme." + "x" * 43},
+              {"Authorization": "Bearer cok_nosuch." + "x" * 43}, {"Authorization": f"Token {key}"},
+              {"Authorization": f"Bearer {key}", "x-tenant-slug": "beta"}):
+        r = c.post("/otel/v1/traces", content=b"\x00garbage", headers={"Content-Type": "application/x-protobuf", **h})
+        assert r.status_code == 401 and r.json() == {"error": "invalid ingest key"}, h
+    assert q(env, lambda db: db.query(AiObsKey).one().key_hash) != key and key not in json.dumps(
+        c.get("/ai-observability/keys").json())
+
+
+def test_basic_auth_and_revoke(env):
+    key = new_key(env)
+    basic = base64.b64encode(f"otel:{key}".encode()).decode()
+    ok(post(env, "traces", trace(), key, headers={"Authorization": f"Basic {basic}"}))
+    kid = env["client"].get("/ai-observability/keys").json()["keys"][0]["id"]
+    assert env["client"].post(f"/ai-observability/keys/{kid}/revoke").json()["state"] == "revoked"
+    assert post(env, "traces", trace(), key).status_code == 401
+
+
+def test_size_cap_on_declared_streamed_and_inflated_bodies(env, monkeypatch):
+    key = new_key(env)
+    monkeypatch.setattr(RI, "MAX_BODY_BYTES", 1000)
+    monkeypatch.setattr(otlp, "MAX_BODY_BYTES", 1000)
+    c = env["client"]
+    big = json.dumps({"resourceSpans": [], "pad": "x" * 2000}).encode()
+    r = c.post("/otel/v1/traces", content=big, headers={"Content-Type": "application/json"})   # no key: size first
+    assert r.status_code == 413
+    r = c.post("/otel/v1/traces", content=iter([big[:600], big[600:]]),
+               headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    assert r.status_code == 413
+    bomb = gzip.compress(b" " * 5000)
+    r = c.post("/otel/v1/traces", content=bomb, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                                          "Content-Encoding": "gzip"})
+    assert len(bomb) < 1000 and r.status_code == 413
+
+
+def test_malformed_and_too_deep_bodies_are_400(env):
+    key = new_key(env)
+    c = env["client"]
+    h = {"Authorization": f"Bearer {key}"}
+    assert c.post("/otel/v1/traces", content=b"{not json", headers={**h, "Content-Type": "application/json"}).status_code == 400
+    assert c.post("/otel/v1/traces", content=b"[" * 100_000, headers={**h, "Content-Type": "application/json"}).status_code == 400
+    assert c.post("/otel/v1/traces", content=b"\xff\x01garbage",
+                  headers={**h, "Content-Type": "application/x-protobuf"}).status_code in (400, 415)
+    assert c.post("/otel/v1/traces", content=b"x", headers={**h, "Content-Type": "text/plain"}).status_code == 415
+
+
+def test_rate_limit_per_key_local_and_redis(env, monkeypatch):
+    monkeypatch.setattr(RI, "time", SimpleNamespace(time=lambda: 1_800_000_030.0))
+    key = new_key(env, rpm_limit=2)
+    other = new_key(env)
+    assert [post(env, "metrics", metrics(), key).status_code for _ in range(3)] == [200, 200, 429]
+    r = post(env, "metrics", metrics(), key)
+    assert r.status_code == 429 and int(r.headers["retry-after"]) >= 1
+    ok(post(env, "metrics", metrics(), other))         # limits are per key
+
+    class Pipe:
+        def __init__(self, store):
+            self.store, self.ops = store, []
+
+        def incr(self, k):
+            self.ops.append(k)
+
+        def expire(self, k, s):
+            pass
+
+        def execute(self):
+            for k in self.ops:
+                self.store[k] = self.store.get(k, 0) + 1
+            return [self.store[self.ops[0]], True]
+    store = {}
+    monkeypatch.setattr(limits, "_redis", lambda: SimpleNamespace(pipeline=lambda: Pipe(store)))
+    key3 = new_key(env, rpm_limit=1)
+    assert [post(env, "metrics", metrics(), key3).status_code for _ in range(2)] == [200, 429]
+    assert any(k.startswith("aiobs:acme:") for k in store)
+
+
+# ─── tokens and cost from metrics ────────────────────────────────────────────
+
+def test_tokens_and_cost_come_from_metrics_when_spans_have_none(env):
+    key = new_key(env)
+    start = time.time_ns() - 120_000_000_000
+    ok(post(env, "metrics", metrics(tokens=(1000, 250), cost=0.5, start=start), key))
+    ok(post(env, "metrics", metrics(tokens=(1600, 300), cost=0.8, start=start), key))   # cumulative: deltas stored
+    ins = env["client"].get("/ai-observability/insights?range=24h").json()
+    assert ins["totals"]["tokens"] == 1900 and ins["totals"]["cost_usd"] == pytest.approx(0.8)
+    assert ins["totals"]["tokens_in"] == 1600 and ins["totals"]["tokens_out"] == 300
+    # a trace source with no usage attributes falls back to its own metrics, never to 0
+    ok(post(env, "traces", trace(host="ws03", session="sess-x", tokens=False), key))
+    ok(post(env, "metrics", metrics(host="ws03", session="sess-x", tokens=(400, 100), cost=0.2), key))
+    row = next(s for s in env["client"].get("/ai-observability/insights?range=24h").json()["by_source"]
+               if s["host_name"] == "ws03")
+    assert row["tokens"] == 500 and row["cost_usd"] == pytest.approx(0.2), row
+
+
+# ─── text capture and masking ────────────────────────────────────────────────
+
+def test_text_is_off_by_default_and_users_are_hashed(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(prompt=f"deploy with {SECRET} and tell {MAIL}", reply="done"), key))
+
+    def check(db):
+        assert db.query(AiObsPayload).count() == 0 and db.query(AiObsTurn).one().has_content is False
+        s = db.query(AiObsSession).one()
+        assert s.user_hash and MAIL not in json.dumps({c.name: getattr(s, c.name) for c in s.__table__.columns}, default=str)
+    q(env, check)
+    assert len(hits(env, "data_leak")) == 1          # the leak is still seen; its text is not kept
+    tid = q(env, lambda db: db.query(AiObsTurn).one().id)
+    assert env["client"].get(f"/ai-observability/turns/{tid}/content").json()["status"] == "not_captured"
+
+
+def test_captured_text_is_masked_and_cut(env):
+    key = new_key(env)
+    settings(env, capture_text=True, pii_mask=True)
+    ok(post(env, "traces", trace(prompt=f"deploy with {SECRET} and mail {MAIL} " + "y" * 70_000, reply="done"), key))
+
+    def check(db):
+        rows = db.query(AiObsPayload).all()
+        text = " ".join(p.text for p in rows)
+        assert {p.role for p in rows} >= {"prompt", "reply", "tool_input"}
+        assert SECRET not in text and MAIL not in text
+        prompt = next(p for p in rows if p.role == "prompt")
+        assert prompt.truncated and prompt.secrets_masked >= 1 and prompt.pii_masked
+    q(env, check)
+    tid = q(env, lambda db: db.query(AiObsTurn).one().id)
+    got = env["client"].get(f"/ai-observability/turns/{tid}/content").json()
+    assert got["status"] == "available" and SECRET not in json.dumps(got)
+    audits = q(env, lambda db: db.query(AuditLog).filter(AuditLog.resource_type == "ai_observability_turn").all())
+    assert len(audits) == 1 and "deploy with" not in json.dumps(
+        {c.name: getattr(audits[0], c.name) for c in AuditLog.__table__.columns}, default=str)
+
+
+# ─── inventory linking ───────────────────────────────────────────────────────
+
+def test_known_tool_on_a_known_host_links_to_its_ai_item(env):
+    key = new_key(env)
+    h = host(env)
+    q(env, lambda db: collect(db, db.get(ITAsset, h.id), [{"key": "cursor", "running": True}], "agent"))
+    ok(post(env, "traces", trace(host="WS01.corp.example"), key))       # case-insensitive, short name
+
+    def check(db):
+        src = db.query(AiObsSource).one()
+        assert src.host_asset_id == h.id and src.catalogue_key == "claude-code"
+        assert src.ai_item_ref == row_id(h.id, {"key": "claude-code"})
+        items = {i["key"]: i for i in _items_of(db.get(ITAsset, h.id))}
+        assert "otel" in items["claude-code"]["sources"] and items["claude-code"]["models"][0]["name"] == MODEL
+        assert items["cursor"]["status"] != "removed"          # an agent item the telemetry never mentions survives
+    q(env, check)
+    sources = env["client"].get("/ai-observability/sources").json()
+    row = sources["sources"][0] if isinstance(sources, dict) else sources[0]
+    assert row["host_asset_id"] == h.id
+
+
+def test_an_item_another_collector_owns_is_linked_not_overwritten(env):
+    key = new_key(env)
+    h = host(env)
+    q(env, lambda db: collect(db, db.get(ITAsset, h.id), [{"key": "claude-code", "running": True, "version": "1.0.0"}], "agent"))
+    ok(post(env, "traces", trace(), key))
+
+    def check(db):
+        item = {i["key"]: i for i in _items_of(db.get(ITAsset, h.id))}["claude-code"]
+        assert set(item["sources"]) == {"agent"} and item.get("version") == "1.0.0"
+        assert db.query(AiObsSource).one().ai_item_ref == row_id(h.id, {"key": "claude-code"})
+    q(env, check)
+
+
+def test_unregistered_source_is_an_ai_item_with_an_approval(env):
+    from grc.modules.ai_inventory import router as inv
+    key = new_key(env)
+    ok(post(env, "traces", trace(service="acme-support-bot", host="buildbox-9"), key))
+    ok(post(env, "traces", trace(service="acme-support-bot", host="buildbox-9"), key))
+
+    def check(db):
+        src = db.query(AiObsSource).one()
+        assert src.ai_item_ref == f"otel:{src.id}" and src.host_asset_id is None
+        assert db.query(WfEvent).filter(WfEvent.name == link.UNREGISTERED_EVENT).count() == 1
+        rows = inv._otel_rows(db, 1)
+        assert len(rows) == 1 and rows[0]["needs_approval"] and rows[0]["approval"]["status"] == "unreviewed"
+        return src.id
+    sid = q(env, check)
+    r = env["client"].put(f"/ai-observability/sources/{sid}", json={"approval": "approved"})
+    assert r.status_code == 200, r.text
+    assert q(env, lambda db: link.inventory_rows(db, 1)[0]["approval"]["status"]) == "approved"
+
+
+# ─── governance rules → findings ─────────────────────────────────────────────
+
+def test_model_outside_the_allow_list(env):
+    key = new_key(env)
+    settings(env, rules={"model_allowlist": {"enabled": True, "models": ["claude-haiku-*"]}})
+    ok(post(env, "traces", trace(), key))
+    assert len(hits(env, "model_allowlist")) == 2                       # both chat steps
+    v = vulns(env)
+    assert len(v) == 1 and v[0].title.startswith("AI model outside the allow-list") and v[0].severity == "medium"
+
+
+def test_risky_tool_only_on_sensitive_hosts(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(), key))
+    assert hits(env, "risky_tool") == []                                # a plain workstation
+    h = host(env)
+
+    def prod(db):
+        db.get(ITAsset, h.id).environment = "production"
+        db.commit()
+    q(env, prod)
+    ok(post(env, "traces", trace(session="sess-2"), key))
+    hit = hits(env, "risky_tool")
+    assert len(hit) == 1 and "production" in hit[0].detail and hit[0].host_asset_id == h.id and hit[0].vuln_id
+    assert any(v.title.startswith("AI agent ran a risky tool") and v.severity == "high" for v in vulns(env))
+
+
+def test_data_leak(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(prompt=f"use {SECRET}"), key))
+    hit = hits(env, "data_leak")
+    assert len(hit) == 1 and SECRET not in hit[0].detail
+    v = [v for v in vulns(env) if v.title.startswith("Secret or personal data")]
+    assert len(v) == 1 and SECRET not in (v[0].evidence or "")
+    ev = env["client"].get("/ai-observability/evidence?rule=data_leak").json()
+    assert ev["rows"][0]["finding_id"] == v[0].id and SECRET not in json.dumps(ev)
+    csv = env["client"].get("/ai-observability/evidence?format=csv")
+    assert csv.status_code == 200 and "data_leak" in csv.text
+
+
+def test_budget_once_per_source_per_month(env):
+    key = new_key(env)
+    settings(env, rules={"budget": {"enabled": True, "usd_per_month": 0.001}})
+    ok(post(env, "traces", trace(), key))
+    ok(post(env, "traces", trace(session="sess-2"), key))
+    hit = hits(env, "budget")
+    assert len(hit) == 1 and "budget" in hit[0].detail
+    assert any(v.title.startswith("AI tool over its monthly budget") for v in vulns(env))
+
+
+def test_hits_without_a_host_are_kept_without_a_finding(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(host=None, prompt=f"use {SECRET}"), key))
+    assert len(hits(env, "data_leak")) == 1 and vulns(env) == []
+
+
+# ─── tenant isolation and permissions ────────────────────────────────────────
+
+def test_tenants_never_see_each_others_telemetry(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(prompt=f"use {SECRET}"), key))
+    sid = q(env, lambda db: db.query(AiObsSession).one().id)
+    beta = use(env, "beta", 1)
+    assert q(env, lambda db: db.query(AiObsSource).count(), "beta") == 0
+    assert beta.get("/ai-observability/sessions?range=24h").json()["total"] == 0
+    assert beta.get(f"/ai-observability/sessions/{sid}").status_code == 404
+    assert beta.get("/ai-observability/insights").json()["totals"]["traces"] == 0
+    assert beta.get("/ai-observability/evidence").json()["rows"] == []
+    assert beta.post("/ai-observability/sessions/delete", json={"level": "session", "ids": [sid]}).json()["deleted"] == 0
+    assert q(env, lambda db: db.query(AiObsSession).count(), "acme") == 1
+    assert post(env, "traces", trace(), key, headers={"x-tenant-slug": "beta"}).status_code == 401
+
+
+def test_permissions_view_and_edit(env):
+    key = new_key(env)
+    settings(env, capture_text=True)
+    ok(post(env, "traces", trace(prompt="hello"), key))
+    viewer = use(env, "acme", 2)
+    assert viewer.get("/ai-observability/insights").status_code == 403
+    grant_view(env)
+    assert viewer.get("/ai-observability/insights").status_code == 200
+    assert viewer.get("/ai-observability/onboarding").status_code == 200
+    assert viewer.post("/ai-observability/keys", json={"name": "x"}).status_code == 403
+    assert viewer.put("/ai-observability/settings", json={}).status_code in (403, 422)
+    sid = q(env, lambda db: db.query(AiObsSession).one().id)
+    tid = q(env, lambda db: db.query(AiObsTurn).one().id)
+    assert viewer.delete(f"/ai-observability/sessions/{sid}").status_code == 403
+    assert viewer.get(f"/ai-observability/turns/{tid}/content").json()["status"] == "restricted"
+    assert "first_message" not in json.dumps(viewer.get("/ai-observability/sessions").json()["rows"][0]) or \
+        viewer.get("/ai-observability/sessions").json()["rows"][0].get("first_message") is None
+
+
+def test_onboarding_uses_a_placeholder_key(env):
+    new_key(env)
+    got = env["client"].get("/ai-observability/onboarding").json()
+    text = json.dumps(got)
+    assert R.PLACEHOLDER_KEY in text and "cok_acme." not in text
+    assert {g["key"] for g in got["guides"]} >= {"claude-code", "github-copilot", "collector"}
+
+
+# ─── delete and retention ────────────────────────────────────────────────────
+
+def test_delete_content_then_session(env):
+    key = new_key(env)
+    settings(env, capture_text=True)
+    ok(post(env, "traces", trace(prompt=f"secret plan {SECRET}"), key))
+    sid = q(env, lambda db: db.query(AiObsSession).one().id)
+    c = env["client"]
+    assert c.delete(f"/ai-observability/sessions/{sid}?level=content").json() == {"deleted": 1, "level": "content"}
+
+    def after_content(db):
+        s = db.query(AiObsSession).one()
+        assert db.query(AiObsPayload).count() == 0 and s.content_deleted_by == ADMIN and s.tokens_in == 2700
+        return db.query(AiObsTurn).one().id
+    tid = q(env, after_content)
+    assert c.get(f"/ai-observability/turns/{tid}/content").json()["status"] == "deleted"
+    assert c.delete(f"/ai-observability/sessions/{sid}?level=content").status_code == 409
+    assert c.delete(f"/ai-observability/sessions/{sid}?level=session").json()["deleted"] == 1
+
+    def after_session(db):
+        assert (db.query(AiObsSession).count(), db.query(AiObsTurn).count(), db.query(AiObsSpan).count()) == (0, 0, 0)
+        h = db.query(AiObsRuleHit).one()                                 # the evidence stays, unlinked
+        assert h.session_id is None and h.turn_id is None
+        audits = db.query(AuditLog).filter(AuditLog.resource_type == "ai_observability_session").all()
+        assert len(audits) == 2
+        blob = json.dumps([{c.name: getattr(a, c.name) for c in AuditLog.__table__.columns} for a in audits], default=str)
+        assert "secret plan" not in blob and SECRET not in blob
+    q(env, after_session)
+
+
+def test_retention_purge(env):
+    from datetime import datetime, timedelta
+    key = new_key(env)
+    settings(env, capture_text=True)
+    ok(post(env, "traces", trace(prompt="hello"), key))
+    ok(post(env, "metrics", metrics(), key))
+    out = q(env, lambda db: retention.purge(db, 1, now=datetime.utcnow() + timedelta(days=31)))
+    assert out["payloads_deleted"] > 0 and out["sessions_deleted"] == 0
+    out = q(env, lambda db: retention.purge(db, 1, now=datetime.utcnow() + timedelta(days=91)))
+    assert out["sessions_deleted"] == 1 and out["points_deleted"] == 3
+    assert q(env, lambda db: db.query(AiObsTurn).count()) == 0
+
+
+# ─── review, datasets, eval jobs ─────────────────────────────────────────────
+
+def test_review_queue_and_discovery(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(), key))
+    tid = q(env, lambda db: db.query(AiObsTurn).one().id)
+    c = env["client"]
+    assert c.post(f"/ai-observability/turns/{tid}/review", json={"action": "queue"}).status_code == 200
+    assert [r["id"] for r in c.get("/ai-observability/review").json()["rows"]] == [tid]
+    assert c.post(f"/ai-observability/turns/{tid}/review", json={"action": "done"}).status_code == 422
+    ok(c.post(f"/ai-observability/turns/{tid}/review", json={"action": "done", "label": "bad", "score": 2}))
+    assert c.get("/ai-observability/review").json()["rows"] == []
+    assert c.get("/ai-observability/review?status=reviewed").json()["rows"][0]["id"] == tid
+    assert c.get("/ai-observability/discovery?range=7d").status_code == 200
+
+
+def test_turn_to_dataset_needs_captured_text(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(prompt="What is our refund policy?", reply="30 days."), key))
+    c = env["client"]
+    t1 = q(env, lambda db: db.query(AiObsTurn).one().id)
+    assert c.post(f"/ai-observability/turns/{t1}/dataset", json={"new_name": "Live"}).status_code == 422
+    settings(env, capture_text=True)
+    ok(post(env, "traces", trace(session="sess-2", prompt="What is our refund policy?", reply="30 days."), key))
+    t2 = q(env, lambda db: db.query(AiObsTurn).order_by(AiObsTurn.id.desc()).first().id)
+    out = ok(c.post(f"/ai-observability/turns/{t2}/dataset", json={"new_name": "Live"})).json()
+    assert out["version"] == 1 and out["items"] == 1
+    again = ok(c.post(f"/ai-observability/turns/{t2}/dataset", json={"dataset_id": out["dataset_id"]})).json()
+    assert again["version"] == 2 and again["items"] == 1                # the same turn is not added twice
+
+
+class FakeMeter:
+    usd_each = 0.4
+
+    def __init__(self, *a):
+        self.usd, self.tin = FakeMeter.usd_each, 10
+
+
+def test_eval_job_scores_new_turns_within_the_cost_cap(env, monkeypatch):
+    from grc.modules.ai_evaluations import metrics as M, runner
+    monkeypatch.setattr(runner, "_Meter", FakeMeter)
+    monkeypatch.setattr(runner, "make_judge", lambda conn, model, meter: None)
+    monkeypatch.setattr(M, "geval_steps", lambda spec, judge: ["Check it"])
+    monkeypatch.setattr(M, "score", lambda spec, case, judge: {"status": "scored", "score": 0.9, "passed": True})
+    key = new_key(env)
+    settings(env, capture_text=True)
+    ok(post(env, "traces", trace(session="old", prompt="history", reply="answer"), key))
+
+    def conn(db):
+        c = AiModelConnection(tenant_id=1, name="Judge", provider="openai", base_url="https://api.openai.com/v1",
+                              models=["gpt-4o-mini"], allow_private_network=False)
+        db.add(c)
+        db.commit()
+        return c.id
+    cid = q(env, conn)
+    scorer = M.builtin_specs()[0]["key"]
+    c = env["client"]
+    assert c.post("/ai-observability/eval-jobs", json={"name": "j", "judge_connection_id": cid, "judge_model": "gpt-4o-mini",
+                                                       "scorers": [], "max_usd_per_day": 1.0}).status_code == 422
+    r = c.post("/ai-observability/eval-jobs", json={"name": "Live quality", "judge_connection_id": cid,
+                                                    "judge_model": "gpt-4o-mini", "scorers": [scorer],
+                                                    "max_usd_per_day": 1.0, "max_turns_per_run": 10})
+    assert r.status_code == 201, r.text
+    for i in range(5):                                  # a job scores traffic from its creation on, not history
+        ok(post(env, "traces", trace(session=f"s{i}", prompt=f"question {i}", reply="answer"), key))
+
+    def run(db):
+        return evals.run_job(db, 1, db.query(AiObsEvalJob).one())
+    out = q(env, run)
+    assert out["scored"] == 3 and out["passed"] == 3 and "cost cap" in out["stopped"]
+    assert q(env, run)["stopped"] == "Today's cost cap is reached."
+    evaluated = q(env, lambda db: [t.session_id for t in db.query(AiObsTurn).all() if t.evaluation])
+    assert len(evaluated) == 3 and q(env, lambda db: db.query(AiObsSession).filter_by(session_key="old").one().id) not in evaluated
+    # a judge without a price is stopped after one turn: its spend cannot be capped
+    FakeMeter.usd_each = None
+    try:
+        def reset(db):
+            j = db.query(AiObsEvalJob).one()
+            j.spent_usd = 0.0
+            db.commit()
+        q(env, reset)
+        out = q(env, run)
+        assert out["scored"] == 1 and "no price" in out["stopped"]
+    finally:
+        FakeMeter.usd_each = 0.4

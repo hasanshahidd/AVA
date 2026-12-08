@@ -1,0 +1,570 @@
+"""AI Observability API (/ai-observability, plan §8.27): Insights, Sessions, session detail, agent graph and
+behaviour, sources, rules and evidence, review / discovery / datasets / eval jobs, ingest keys, settings and the
+onboarding snippets.
+
+Read with assets:ai_governance:view. Keys, settings, rules, approvals, reviews, datasets, eval jobs and deletes need
+admin:settings:edit (the AI gateway's pattern). Captured text is read only with admin:settings:edit, and every read
+and every deletion writes an audit row that never holds the text. Every query is scoped to the caller's tenant.
+"""
+from __future__ import annotations
+
+import csv
+import io
+from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from sqlalchemy.orm import Session
+
+from grc.models import get_db
+from grc.routers.admin_router import check_permission, require_permission
+
+from . import evals, keys as K, retention, stats
+from .models import AiObsEvalJob, AiObsKey, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsTurn
+
+VIEW = "assets:ai_governance:view"
+EDIT = "admin:settings:edit"
+router = APIRouter(prefix="/ai-observability", tags=["AI observability"])
+require_view = require_permission(VIEW)
+require_edit = require_permission(EDIT)
+Range = Literal["1h", "24h", "7d", "30d"]
+MAX_DELETE_IDS = 1000
+AUDIT_IDS = 5000
+PLACEHOLDER_KEY = "<your CAIVA ingest key>"
+
+
+def _tenant(db: Session) -> int:
+    t = K.tenant_row(db)
+    if t is None:
+        raise HTTPException(404, "No tenant")
+    return t.id
+
+
+def _who(user) -> str:
+    return getattr(user, "email", None) or getattr(user, "username", None) or f"user {user.id}"
+
+
+def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: str, rid, name: str, summary: str,
+           before=None, after=None) -> None:
+    from grc.rich_audit import write_rich_audit_log
+    request.state.audit_explicit = True
+    write_rich_audit_log(db=db, tenant_id=tid, user_id=user.id, action=action, resource_type=rtype, resource_id=rid,
+                         resource_name=name, resource_url="/ai/observability", summary=summary, before=before, after=after,
+                         ip_address=request.client.host if request.client else None)
+
+
+# ─── monitoring ──────────────────────────────────────────────────────────────
+
+@router.get("/insights", description="Cards, trends, latency by model, requests and errors, by model, data health")
+def insights(range: Range = "24h", source_id: Optional[int] = None, gateway: bool = True,
+             db: Session = Depends(get_db), user=Depends(require_view)):
+    return stats.insights(db, _tenant(db), range, source_id, gateway)
+
+
+@router.get("/sessions", description="Sessions (telemetry and AI gateway), searchable and paged")
+def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200), source_id: Optional[int] = None,
+             status: Optional[Literal["ok", "error"]] = None, gateway: bool = True, page: int = Query(1, ge=1),
+             page_size: int = Query(25, ge=1, le=100), sort: str = Query("-last_activity", max_length=20),
+             db: Session = Depends(get_db), user=Depends(require_view)):
+    tid = _tenant(db)
+    text = check_permission(user, db, EDIT)
+    out = stats.sessions_list(db, tid, rng=range, q=q, source_id=source_id, status=status, include_gateway=gateway,
+                              page=page, page_size=page_size, sort=sort, with_text=text)
+    return {**out, "capture_text": K.settings_of(K.tenant_row(db))["capture_text"], "can_read_content": text}
+
+
+def _session(db: Session, tid: int, sid: int) -> AiObsSession:
+    s = db.query(AiObsSession).filter(AiObsSession.tenant_id == tid, AiObsSession.id == sid).first()
+    if s is None:
+        raise HTTPException(404, "Session not found")
+    return s
+
+
+@router.get("/sessions/{sid}", description="One session: cards, ribbon, turns with their steps, hotspots, rule hits")
+def session_detail(sid: str, db: Session = Depends(get_db), user=Depends(require_view)):
+    tid = _tenant(db)
+    if sid.startswith("gw:"):
+        out = stats.gateway_session_detail(db, tid, sid)
+        if out is None:
+            raise HTTPException(404, "Session not found")
+        return out
+    if not sid.isdigit():
+        raise HTTPException(404, "Session not found")
+    out = stats.session_detail(db, tid, _session(db, tid, int(sid)), check_permission(user, db, EDIT))
+    _with_findings(db, tid, out["rule_hits"])
+    return out
+
+
+def _turn(db: Session, tid: int, turn_id: int) -> AiObsTurn:
+    t = db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.id == turn_id).first()
+    if t is None:
+        raise HTTPException(404, "Turn not found")
+    return t
+
+
+@router.get("/turns/{turn_id}/content", description="The turn's captured prompt, reply and tool text (admins; audited)")
+def turn_content(turn_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_view)):
+    tid = _tenant(db)
+    t = _turn(db, tid, turn_id)
+    if not check_permission(user, db, EDIT):
+        return {"status": "restricted", "items": []}
+    rows = db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id == t.id).order_by(AiObsPayload.id).all()
+    if not rows:
+        s = db.get(AiObsSession, t.session_id)
+        return {"status": "deleted" if s is not None and s.content_deleted_at else "not_captured", "items": [],
+                "deleted_by": s.content_deleted_by if s is not None else None,
+                "deleted_at": stats.iso(s.content_deleted_at) if s is not None else None}
+    _audit(request, db, user, tid, "view", "ai_observability_turn", t.id, t.trace_id,
+           f"Viewed the captured text of AI observability turn {t.id}")
+    db.commit()
+    return {"status": "available", "items": [{"span_id": p.span_id, "role": p.role, "text": p.text, "truncated": p.truncated,
+                                              "secrets_masked": p.secrets_masked, "pii_masked": p.pii_masked} for p in rows]}
+
+
+def _deleted(request: Request, db: Session, user, tid: int, ids: List[int], level: str, n: int) -> dict:
+    what = "captured text" if level == "content" else "session"
+    _audit(request, db, user, tid, "delete", "ai_observability_session", ids[0] if len(ids) == 1 else None,
+           f"{n} AI observability session(s)", f"Deleted the {what} of {n} AI observability session(s)",
+           before={"level": level, "count": n, "session_ids": ids[:AUDIT_IDS], "ids_truncated": len(ids) > AUDIT_IDS})
+    db.commit()
+    return {"deleted": n, "level": level}
+
+
+@router.delete("/sessions/{sid}", description="Delete one session's captured text (level=content) or the whole "
+                                              "session (level=session). Cannot be undone")
+def delete_session(sid: int, request: Request, level: Literal["content", "session"] = "content",
+                   db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    s = _session(db, tid, sid)
+    n = retention.delete(db, tid, [s.id], level, _who(user))
+    if n == 0:
+        raise HTTPException(409, "This session has no captured text.")
+    return _deleted(request, db, user, tid, [s.id], level, n)
+
+
+class BulkDelete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: Literal["content", "session"]
+    ids: List[int] = Field(..., min_length=1, max_length=MAX_DELETE_IDS)
+
+
+@router.post("/sessions/delete", description="Delete the captured text, or the whole sessions, of the given ids")
+def delete_sessions(body: BulkDelete, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    ids = sorted(set(body.ids))
+    n = retention.delete(db, tid, ids, body.level, _who(user))
+    return _deleted(request, db, user, tid, ids, body.level, n)
+
+
+@router.get("/graph", description="Agents, sub-agents, models and tools, with call counts")
+def agent_graph(range: Range = "24h", source_id: Optional[int] = None, gateway: bool = True,
+                db: Session = Depends(get_db), user=Depends(require_view)):
+    return stats.graph(db, _tenant(db), range, source_id, gateway)
+
+
+@router.get("/behaviour", description="Per agent: tool preferences, loops and failure patterns")
+def agent_behaviour(range: Range = "24h", source_id: Optional[int] = None, db: Session = Depends(get_db),
+                    user=Depends(require_view)):
+    return stats.behaviour(db, _tenant(db), range, source_id)
+
+
+# ─── sources ─────────────────────────────────────────────────────────────────
+
+@router.get("/sources", description="Every telemetry source with its host, AI item, approval and month spend")
+def list_sources(db: Session = Depends(get_db), user=Depends(require_view)):
+    return {"sources": stats.sources_listed(db, _tenant(db)), "can_edit": check_permission(user, db, EDIT)}
+
+
+class SourceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approval: Optional[Literal["approved", "rejected", "unreviewed"]] = None
+    budget_usd: Optional[float] = Field(None, ge=0, le=10**7)       # 0 = no budget of its own
+
+
+@router.put("/sources/{source_id}", description="Approve / reject an unregistered source, or set its monthly budget")
+def update_source(source_id: int, body: SourceIn, request: Request, db: Session = Depends(get_db),
+                  user=Depends(require_edit)):
+    tid = _tenant(db)
+    s = db.query(AiObsSource).filter(AiObsSource.tenant_id == tid, AiObsSource.id == source_id).first()
+    if s is None:
+        raise HTTPException(404, "Source not found")
+    before = {"approval": s.approval, "budget_usd": s.budget_usd}
+    if body.approval is not None:
+        if s.ai_item_ref and not s.ai_item_ref.startswith("otel:"):
+            raise HTTPException(409, "This source is a registered AI item: approve it in AI inventory.")
+        s.approval, s.approval_by, s.approval_at = body.approval, _who(user), datetime.utcnow()
+    if body.budget_usd is not None:
+        s.budget_usd = body.budget_usd or None
+    _audit(request, db, user, tid, "update", "ai_observability_source", s.id, s.service_name,
+           f"Changed the AI observability source {s.service_name}", before,
+           {"approval": s.approval, "budget_usd": s.budget_usd})
+    db.commit()
+    return stats.source_view(s)
+
+
+# ─── rules, evidence ─────────────────────────────────────────────────────────
+
+def _with_findings(db: Session, tid: int, rows: List[Dict[str, Any]]) -> None:
+    """Add finding_id / finding_status (the Vulnerabilities register row) to hit views that raised a finding."""
+    from grc.models import Vulnerability
+    vids = {r["vuln_id"] for r in rows if r.get("vuln_id")}
+    found = {v: (i, st) for i, v, st in db.query(Vulnerability.id, Vulnerability.vuln_id, Vulnerability.status)
+             .filter(Vulnerability.tenant_id == tid, Vulnerability.vuln_id.in_(vids or ["-"]))} if vids else {}
+    for r in rows:
+        f = found.get(r.get("vuln_id"))
+        r["finding_id"], r["finding_status"] = (f[0], f[1]) if f else (None, None)
+
+
+EVIDENCE_FIELDS = [("created_at", "When (UTC)"), ("rule", "Rule"), ("severity", "Severity"), ("source", "Source"),
+                   ("host_name", "Host"), ("ai_item_ref", "AI item"), ("subject", "Model / tool / data"),
+                   ("detail", "Detail"), ("session_id", "Session"), ("turn_id", "Turn"), ("vuln_id", "Finding")]
+
+
+def evidence_rows(db: Session, tid: int, since: Optional[datetime], rule: Optional[str], source_id: Optional[int],
+                  limit: int = 5000) -> List[Dict[str, Any]]:
+    q = db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == tid)
+    if since is not None:
+        q = q.filter(AiObsRuleHit.created_at >= since)
+    if rule:
+        q = q.filter(AiObsRuleHit.rule == rule)
+    if source_id:
+        q = q.filter(AiObsRuleHit.source_id == source_id)
+    srcs = {s.id: s for s in stats.sources(db, tid)}
+    out = []
+    for h in q.order_by(AiObsRuleHit.created_at.desc()).limit(limit).all():
+        s = srcs.get(h.source_id)
+        out.append({**stats.hit_view(h), "source": stats.source_label(s) if s else None, "host_name": s.host_name if s else None})
+    return out
+
+
+@router.get("/evidence", description="Rule hits as evidence (metadata only); format=csv downloads them")
+def evidence(range: Optional[Range] = "30d", rule: Optional[Literal["model_allowlist", "risky_tool", "data_leak", "budget"]] = None,
+             source_id: Optional[int] = None, format: Literal["json", "csv"] = "json", db: Session = Depends(get_db),
+             user=Depends(require_view)):
+    tid = _tenant(db)
+    since = stats.window(range)[0] if range else None
+    rows = evidence_rows(db, tid, since, rule, source_id)
+    if format == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow([label for _, label in EVIDENCE_FIELDS])
+        for r in rows:
+            w.writerow([r.get(k) if r.get(k) is not None else "" for k, _ in EVIDENCE_FIELDS])
+        return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
+                                 headers={"Content-Disposition": "attachment; filename=ai-observability-evidence.csv"})
+    _with_findings(db, tid, rows)
+    counts: Dict[str, int] = {}
+    for r in rows:
+        counts[r["rule"]] = counts.get(r["rule"], 0) + 1
+    return {"rows": rows, "total": len(rows), "by_rule": counts, "can_edit": check_permission(user, db, EDIT)}
+
+
+# ─── settings and rules ──────────────────────────────────────────────────────
+
+class RulesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model_allowlist: Dict[str, Any]
+    risky_tools: Dict[str, Any]
+    data_leak: Dict[str, Any]
+    budget: Dict[str, Any]
+
+
+class SettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    capture_text: StrictBool
+    pii_mask: StrictBool
+    retention_days: int = Field(..., ge=K.RETENTION_MIN, le=K.RETENTION_MAX)
+    payload_retention_days: int = Field(..., ge=K.PAYLOAD_RETENTION_MIN, le=K.PAYLOAD_RETENTION_MAX)
+    rules: RulesIn
+
+
+def _settings_out(db: Session, user) -> dict:
+    return {**K.settings_of(K.tenant_row(db)), "can_edit": check_permission(user, db, EDIT),
+            "fixed": {"retention_min_days": K.RETENTION_MIN, "retention_max_days": K.RETENTION_MAX,
+                      "payload_retention_min_days": K.PAYLOAD_RETENTION_MIN,
+                      "payload_retention_max_days": K.PAYLOAD_RETENTION_MAX, "text_cap_kb": 64,
+                      "secrets_always_masked": True, "default_rpm": K.DEFAULT_RPM, "max_body_mb": 10,
+                      "risky_tools_default": K.RISKY_TOOLS_DEFAULT}}
+
+
+@router.get("/settings")
+def get_settings(db: Session = Depends(get_db), user=Depends(require_view)):
+    return _settings_out(db, user)
+
+
+@router.put("/settings")
+def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    t = K.tenant_row(db)
+    before = K.settings_of(t)
+    try:
+        after = K.save_settings(t, body.model_dump())
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    _audit(request, db, user, tid, "update", "ai_observability_settings", None, "AI observability settings",
+           "Changed the AI observability settings and rules", before, after)
+    db.commit()
+    return _settings_out(db, user)
+
+
+# ─── ingest keys ─────────────────────────────────────────────────────────────
+
+def key_view(k: AiObsKey) -> Dict[str, Any]:
+    return {"id": k.id, "name": k.name, "prefix": k.key_prefix, "last4": k.key_last4, "rpm_limit": k.rpm_limit or K.DEFAULT_RPM,
+            "state": "revoked" if k.revoked_at else "active", "revoked_at": stats.iso(k.revoked_at),
+            "last_used_at": stats.iso(k.last_used_at), "created_at": stats.iso(k.created_at)}
+
+
+@router.get("/keys")
+def list_keys(db: Session = Depends(get_db), user=Depends(require_view)):
+    tid = _tenant(db)
+    rows = db.query(AiObsKey).filter(AiObsKey.tenant_id == tid).order_by(AiObsKey.created_at.desc()).all()
+    return {"keys": [key_view(k) for k in rows], "can_edit": check_permission(user, db, EDIT)}
+
+
+class KeyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(..., min_length=1, max_length=120)
+    rpm_limit: Optional[int] = Field(None, ge=1, le=100_000)
+
+
+@router.post("/keys", status_code=201, description="Create an ingest key. The answer holds the key once")
+def create_key(body: KeyIn, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Name the key.")
+    raw = K.new_key(K.tenant_row(db).slug)
+    prefix, last4 = K.display(raw)
+    k = AiObsKey(tenant_id=tid, name=name, key_hash=K.digest(raw), key_prefix=prefix, key_last4=last4,
+                 rpm_limit=body.rpm_limit, created_by=user.id)
+    db.add(k)
+    db.flush()
+    _audit(request, db, user, tid, "create", "ai_observability_key", k.id, k.name,
+           f"Created the AI observability ingest key {k.name}", after={"name": k.name, "prefix": prefix})
+    db.commit()
+    return {**key_view(k), "key": raw}
+
+
+@router.post("/keys/{key_id}/revoke", description="Revoke an ingest key at once (cannot be undone)")
+def revoke_key(key_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    k = db.query(AiObsKey).filter(AiObsKey.tenant_id == tid, AiObsKey.id == key_id).first()
+    if k is None:
+        raise HTTPException(404, "Key not found")
+    if k.revoked_at is None:
+        k.revoked_at, k.revoked_by = datetime.utcnow(), user.id
+        _audit(request, db, user, tid, "revoke", "ai_observability_key", k.id, k.name,
+               f"Revoked the AI observability ingest key {k.name}", before={"name": k.name, "prefix": k.key_prefix})
+        db.commit()
+    return key_view(k)
+
+
+# ─── onboarding ──────────────────────────────────────────────────────────────
+
+def _endpoint(request: Request) -> str:
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "your-caiva-host"
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+    return f"{proto}://{host}/api/otel"
+
+
+def onboarding_guides(endpoint: str) -> List[Dict[str, Any]]:
+    auth = f"Authorization=Bearer {PLACEHOLDER_KEY}"
+    common = {"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf", "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
+              "OTEL_EXPORTER_OTLP_HEADERS": f"{auth},stream-name=default"}
+    res = {"OTEL_RESOURCE_ATTRIBUTES": "host.name=<this machine's host name>"}
+
+    def g(key: str, name: str, env: Dict[str, str], note: str, gen_ai: bool = True, kind: str = "env") -> Dict[str, Any]:
+        return {"key": key, "name": name, "env": env, "note": note, "gen_ai": gen_ai, "kind": kind}
+    return [
+        g("claude-code", "Claude Code", {"CLAUDE_CODE_ENABLE_TELEMETRY": "1", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
+                                         "OTEL_METRICS_EXPORTER": "otlp", "OTEL_LOGS_EXPORTER": "otlp",
+                                         "OTEL_TRACES_EXPORTER": "otlp", **common, **res},
+          "Set these as process environment variables before starting claude (a value only in the settings file may "
+          "not reach the exporter). Prompt text is sent only with OTEL_LOG_USER_PROMPTS=1, and stored only when text "
+          "capture is on in Settings."),
+        g("github-copilot", "GitHub Copilot (VS Code and CLI)", {"COPILOT_OTEL_ENABLED": "true", **common, **res},
+          "Start VS Code (or the copilot CLI) from a shell with these variables set; VS Code must inherit them. "
+          "Prompt and tool text are exported only with COPILOT_OTEL_CAPTURE_CONTENT=true. Enterprises can also set "
+          "the destination centrally in the Copilot policy."),
+        g("cursor", "Cursor (Enterprise)", {"Endpoint": endpoint, "Bearer token": PLACEHOLDER_KEY},
+          "Cursor exports organisation usage from its admin dashboard, not from environment variables: Settings > "
+          "OpenTelemetry export, enter the endpoint and token above (OTLP/HTTP protobuf; metrics and logs).",
+          kind="settings"),
+        g("openai-sdk", "OpenAI SDK (Python)", {"OTEL_SERVICE_NAME": "<your app name>",
+                                                 "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "false",
+                                                 "OTEL_TRACES_EXPORTER": "otlp", "OTEL_LOGS_EXPORTER": "otlp", **common, **res},
+          "pip install opentelemetry-distro opentelemetry-instrumentation-openai-v2, then run your app with "
+          "opentelemetry-instrument python app.py."),
+        g("anthropic-sdk", "Anthropic SDK (Python)", {"OTEL_SERVICE_NAME": "<your app name>",
+                                                       "OTEL_TRACES_EXPORTER": "otlp", **common, **res},
+          "Add an OpenTelemetry Gen-AI instrumentation for the Anthropic SDK and run with opentelemetry-instrument."),
+        g("langchain", "LangChain / LangGraph", {"OTEL_SERVICE_NAME": "<your app name>", "LANGSMITH_OTEL_ENABLED": "true",
+                                                  "LANGSMITH_TRACING": "true", "OTEL_TRACES_EXPORTER": "otlp", **common, **res},
+          "LangChain exports OpenTelemetry spans with these set; no code change."),
+        g("litellm", "LiteLLM proxy", {"OTEL_SERVICE_NAME": "litellm", "OTEL_EXPORTER": "otlp_http",
+                                       "OTEL_ENDPOINT": f"{endpoint}/v1/traces", "OTEL_HEADERS": auth},
+          "Add callbacks: [\"otel\"] under litellm_settings in the proxy config."),
+        g("collector", "OpenTelemetry Collector", {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
+                                                   "OTEL_EXPORTER_OTLP_HEADERS": auth},
+          "Use the otlphttp exporter with endpoint above and headers.Authorization set to the Bearer key.", False),
+    ]
+
+
+@router.get("/onboarding", description="Copy-paste environment variables per tool (with a placeholder key)")
+def onboarding(request: Request, db: Session = Depends(get_db), user=Depends(require_view)):
+    endpoint = _endpoint(request)
+    tid = _tenant(db)
+    active = db.query(AiObsKey.id).filter(AiObsKey.tenant_id == tid, AiObsKey.revoked_at.is_(None)).count()
+    return {"endpoint": endpoint, "paths": {k: f"{endpoint}/v1/{k}" for k in ("traces", "logs", "metrics")},
+            "placeholder": PLACEHOLDER_KEY, "active_keys": active, "guides": onboarding_guides(endpoint),
+            "auth": ["Authorization: Bearer <key>", "Authorization: Basic base64(<any user>:<key>)"],
+            "stream_header": "stream-name"}
+
+
+# ─── review, discovery, datasets ─────────────────────────────────────────────
+
+@router.get("/discovery", description="Unhealthy turns: errors, slow, expensive, rule hits, failed online evaluation")
+def discovery(range: Range = "7d", source_id: Optional[int] = None, db: Session = Depends(get_db),
+              user=Depends(require_view)):
+    return stats.discovery(db, _tenant(db), range, source_id)
+
+
+@router.get("/review", description="The review queue (queued) or the reviewed turns")
+def review_queue(status: Literal["queued", "reviewed"] = "queued", db: Session = Depends(get_db),
+                 user=Depends(require_view)):
+    tid = _tenant(db)
+    rows = (db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.review_status == status)
+            .order_by(AiObsTurn.started_at.desc()).limit(500).all())
+    srcs = {s.id: s for s in stats.sources(db, tid)}
+    return {"rows": [{**stats.turn_view(t, 0), "session_id": t.session_id, "source_id": t.source_id,
+                      "source": stats.source_label(srcs[t.source_id]) if t.source_id in srcs else None} for t in rows],
+            "can_edit": check_permission(user, db, EDIT)}
+
+
+class ReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["queue", "done", "clear"]
+    label: Optional[Literal["good", "bad", "unsure"]] = None
+    score: Optional[float] = Field(None, ge=0, le=10)
+    note: Optional[str] = Field(None, max_length=1000)
+
+
+@router.post("/turns/{turn_id}/review")
+def review_turn(turn_id: int, body: ReviewIn, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    t = _turn(db, tid, turn_id)
+    try:
+        evals.review(t, body.action, _who(user), body.label, body.score, body.note)
+    except evals.Invalid as e:
+        raise HTTPException(422, str(e))
+    db.commit()
+    return stats.turn_view(t, 0)
+
+
+class DatasetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dataset_id: Optional[int] = None
+    new_name: Optional[str] = Field(None, max_length=160)
+
+
+@router.post("/turns/{turn_id}/dataset", description="Add the turn's captured prompt and reply to an evaluation dataset")
+def turn_to_dataset(turn_id: int, body: DatasetIn, request: Request, db: Session = Depends(get_db),
+                    user=Depends(require_edit)):
+    tid = _tenant(db)
+    if (body.dataset_id is None) == (not (body.new_name or "").strip()):
+        raise HTTPException(422, "Choose a dataset or name a new one.")
+    t = _turn(db, tid, turn_id)
+    try:
+        out = evals.add_to_dataset(db, tid, t, user.id, body.dataset_id, body.new_name)
+    except evals.Invalid as e:
+        db.rollback()
+        raise HTTPException(422, str(e))
+    _audit(request, db, user, tid, "update", "ai_eval_dataset", out["dataset_id"], out["dataset_name"],
+           f"Added AI observability turn {t.id} to the evaluation dataset {out['dataset_name']}",
+           after={"turn_id": t.id, "version": out["version"]})
+    db.commit()
+    return out
+
+
+# ─── eval jobs ───────────────────────────────────────────────────────────────
+
+@router.get("/eval-jobs")
+def list_jobs(db: Session = Depends(get_db), user=Depends(require_view)):
+    from grc.modules.ai_evaluations.service import all_scorers
+    from grc.modules.ai_models.service import listed
+    tid = _tenant(db)
+    jobs = db.query(AiObsEvalJob).filter(AiObsEvalJob.tenant_id == tid).order_by(AiObsEvalJob.name).all()
+    return {"jobs": [evals.job_view(j) for j in jobs], "can_edit": check_permission(user, db, EDIT),
+            "scorers": [{"key": s["key"], "name": s["name"], "kind": s["kind"]} for s in all_scorers(db, tid)
+                        if not s.get("needs_context")],
+            "connections": [{"id": c.id, "name": c.name, "provider": c.provider, "models": list(c.models or [])}
+                            for c in listed(db, tid)],
+            "limits": {"max_turns_per_run": evals.MAX_JOB_TURNS, "max_usd_per_day": evals.MAX_JOB_USD}}
+
+
+def _job(db: Session, tid: int, job_id: int) -> AiObsEvalJob:
+    j = db.query(AiObsEvalJob).filter(AiObsEvalJob.tenant_id == tid, AiObsEvalJob.id == job_id).first()
+    if j is None:
+        raise HTTPException(404, "Eval job not found")
+    return j
+
+
+@router.post("/eval-jobs", status_code=201)
+def create_job(body: Dict[str, Any], request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    try:
+        fields = evals.check_job(db, tid, body)
+    except evals.Invalid as e:
+        raise HTTPException(422, str(e))
+    # start from the newest turn: a job scores traffic from now on, never the whole history at once
+    last = db.query(AiObsTurn.id).filter(AiObsTurn.tenant_id == tid).order_by(AiObsTurn.id.desc()).first()
+    j = AiObsEvalJob(tenant_id=tid, created_by=user.id, last_turn_id=last[0] if last else 0, **fields)
+    db.add(j)
+    db.flush()
+    _audit(request, db, user, tid, "create", "ai_observability_eval_job", j.id, j.name,
+           f"Created the AI observability eval job {j.name}", after=fields)
+    db.commit()
+    return evals.job_view(j)
+
+
+@router.put("/eval-jobs/{job_id}")
+def update_job(job_id: int, body: Dict[str, Any], request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    j = _job(db, tid, job_id)
+    try:
+        fields = evals.check_job(db, tid, body)
+    except evals.Invalid as e:
+        raise HTTPException(422, str(e))
+    before = evals.job_view(j)
+    for k, v in fields.items():
+        setattr(j, k, v)
+    _audit(request, db, user, tid, "update", "ai_observability_eval_job", j.id, j.name,
+           f"Changed the AI observability eval job {j.name}", before, fields)
+    db.commit()
+    return evals.job_view(j)
+
+
+@router.delete("/eval-jobs/{job_id}")
+def delete_job(job_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    j = _job(db, tid, job_id)
+    _audit(request, db, user, tid, "delete", "ai_observability_eval_job", j.id, j.name,
+           f"Deleted the AI observability eval job {j.name}", before=evals.job_view(j))
+    db.delete(j)
+    db.commit()
+    return {"deleted": job_id}
+
+
+@router.post("/eval-jobs/{job_id}/run", description="Queue one run of the job now (same caps as the hourly run)")
+def run_job_now(job_id: int, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    j = _job(db, tid, job_id)
+    from .tasks import run_one
+    try:
+        run_one.delay(K.tenant_row(db).slug, tid, j.id)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(503, "The job queue is not reachable; the hourly run will pick the job up.")
+    return {"queued": True}

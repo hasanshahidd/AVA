@@ -62,5 +62,5 @@ export const getSettings = async () => (await apiClient.get<CaptureSettings>(`${
 export const putSettings = async (body: CaptureBody) => (await apiClient.put<CaptureSettings>(`${BASE}/settings`, body)).data;
 export const deleteCall = async (id: number, level: DeleteLevel) =>
   (await apiClient.delete<{ deleted: number }>(`${BASE}/${id}`, { params: { level } })).data;
-export const deleteCalls = async (level: DeleteLevel, target: { ids: number[] } | { filter: Record<string, unknown> }) =>
+export const deleteCalls = async (level: DeleteLevel, target: { ids: number[] } | { filter: Record<string, unknown>; expected: number }) =>
   (await apiClient.post<{ deleted: number }>(`${BASE}/delete`, { level, ...target })).data;

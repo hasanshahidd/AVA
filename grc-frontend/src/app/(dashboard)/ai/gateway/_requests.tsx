@@ -63,7 +63,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
   const [contentText, setContentText] = useState('');
   const q = useDebounced(text.trim());
   const cq = useDebounced(contentText.trim());
-  const [page, setPage] = useState(1);
+  const [paging, setPaging] = useState({ base: '', page: 1 });
   const [sort, setSort] = useState('-created_at');
   const [selected, setSelected] = useState<Set<number>>(new Set());
 
@@ -74,18 +74,25 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
     if (cq) f.content_q = cq;
     return f;
   }, [range, filters, q, cq]);
-  useEffect(() => { setPage(1); setSelected(new Set()); }, [base]);
+  // A new filter starts on page 1 in the same render (an effect would first fetch the old page number).
+  const baseKey = JSON.stringify(base);
+  const page = paging.base === baseKey ? paging.page : 1;
+  const setPage = (f: (p: number) => number) => setPaging({ base: baseKey, page: f(page) });
+  useEffect(() => { setSelected(new Set()); }, [baseKey]);
   const params = { ...base, page, page_size: PAGE_SIZE, sort };
   const r = useQuery({ queryKey: QK.requests(params), queryFn: () => getRequests(params), placeholderData: keepPreviousData, refetchInterval: 60_000 });
   const d = r.data;
   const admin = !!d?.can_read_content;
-  const opts = pickers(d?.facets);
+  // The server sends the filter choices with page 1 only; keep the last ones while paging.
+  const [facets, setFacets] = useState<Facets | undefined>();
+  useEffect(() => { if (d?.facets) setFacets(d.facets); }, [d?.facets]);
+  const opts = pickers(facets);
   const pages = d ? Math.max(1, Math.ceil(d.total / PAGE_SIZE)) : 1;
   const active = FILTERS.filter((k) => filters[k]).length + (q ? 1 : 0) + (cq ? 1 : 0);
 
   const del = useMutation({
     mutationFn: ({ level, ids }: { level: DeleteLevel; ids: number[] | null }) =>
-      deleteRequests(level, ids ? { ids } : { filter: base }),
+      deleteRequests(level, ids ? { ids } : { filter: base, expected: d?.total ?? 0 }),
     onSuccess: () => { setSelected(new Set()); qc.invalidateQueries({ queryKey: ['ai-gateway'] }); },
   });
   const askDelete = async (level: DeleteLevel) => {

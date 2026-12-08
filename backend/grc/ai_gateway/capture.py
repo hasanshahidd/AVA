@@ -11,6 +11,7 @@ calls (customer/content.py: masking and the 64 KB cap are reused from there, not
 """
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import threading
@@ -147,14 +148,19 @@ def _run(slug: str, event_id: int, request: Any, reply: Any) -> None:
 
 
 def store(db: Session, event_id: int, request: Any, reply: Any) -> Optional[AICallPayload]:
-    """Mask, cap and add the payload of an event row (the caller commits). None when capture is off."""
+    """Mask, cap and add the payload of an event row (the caller commits). None when capture is off. If masking
+    fails the text is never stored unmasked: both sides say content.MASKING_FAILED (as the customer gateway does)."""
     cfg = settings_of(K.tenant_row(db))
     if not cfg["capture"]:
         return None
-    req, n1 = content.mask(_plain(request), cfg["pii_mask"])
-    rep, n2 = content.mask(_plain(reply), cfg["pii_mask"])
-    req_raw, req_cut = content.fit(req)
-    rep_raw, rep_cut = content.fit(rep)
+    try:
+        req_raw, req_cut, n1 = content.prepare(_plain(request), cfg["pii_mask"])
+        rep_raw, rep_cut, n2 = content.prepare(_plain(reply), cfg["pii_mask"])
+    except Exception:  # noqa: BLE001 - e.g. a detector error: drop the text, keep the call
+        logger.exception("AI call capture: masking failed for event %s; its text is not stored", event_id)
+        req_raw = rep_raw = json.dumps(content.MASKING_FAILED)
+        req_cut = rep_cut = False
+        n1 = n2 = 0
     p = AICallPayload(event_id=event_id, created_at=datetime.utcnow(), request_json=req_raw, reply_json=rep_raw,
                       request_truncated=req_cut, reply_truncated=rep_cut, pii_masked=cfg["pii_mask"],
                       secrets_masked=n1 + n2)
@@ -203,12 +209,22 @@ def _delete(db: Session, ids: List[int], level: str, who: str, scope: list) -> i
 # ─── retention and schema ────────────────────────────────────────────────────
 
 def purge(db: Session, tenant_id: int, now: Optional[datetime] = None) -> Dict[str, int]:
-    """Delete captured prompts and replies past the tenant's payload retention. Commits."""
+    """Delete captured prompts and replies past the tenant's payload retention, in batches (short locks); their
+    calls stay and say "deleted by the retention policy". Commits each batch."""
     from grc.models import Tenant
+    from .customer.stats import PURGE_BATCH
+    P, E = AICallPayload, AIGuardrailEvent
+    now = now or datetime.utcnow()
     days = settings_of(db.query(Tenant).filter(Tenant.id == tenant_id).first())["payload_retention_days"]
-    n = db.query(AICallPayload).filter(AICallPayload.created_at < (now or datetime.utcnow()) - timedelta(days=days)
-                                       ).delete(synchronize_session=False)
-    db.commit()
+    n = 0
+    while True:
+        ids = [i for (i,) in db.query(P.event_id).filter(P.created_at < now - timedelta(days=days)).limit(PURGE_BATCH)]
+        if not ids:
+            break
+        n += db.query(P).filter(P.event_id.in_(ids)).delete(synchronize_session=False)
+        db.query(E).filter(E.id.in_(ids)).update({"content_deleted_by": "retention policy", "content_deleted_at": now},
+                                                synchronize_session=False)
+        db.commit()
     return {"payloads_deleted": n}
 
 

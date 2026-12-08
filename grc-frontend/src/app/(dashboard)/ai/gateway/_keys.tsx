@@ -16,7 +16,7 @@ import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dat
 
 const EMPTY: KeyBody = {
   name: '', owner: null, app_tag: null, allowed_routes: null, budget_tokens: null, budget_usd: null, budget_mode: 'block',
-  rpm_limit: null, tpm_limit: null, expires_at: null, capture: true,
+  rpm_limit: null, tpm_limit: null, max_concurrent: null, max_output_tokens: null, expires_at: null, capture: true,
 };
 
 const num = (v: string) => (v.trim() === '' ? null : Number(v));
@@ -38,7 +38,7 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
   });
   const names = routes.data?.routes.map((r) => r.name) ?? [];
   const limited = f.allowed_routes !== null;
-  const bad = !f.name.trim() || [f.budget_tokens, f.budget_usd, f.rpm_limit, f.tpm_limit].some((v) => v != null && (!Number.isFinite(v) || v <= 0));
+  const bad = !f.name.trim() || [f.budget_tokens, f.budget_usd, f.rpm_limit, f.tpm_limit, f.max_concurrent, f.max_output_tokens].some((v) => v != null && (!Number.isFinite(v) || v <= 0));
   const field = `${input} ${focusRing}`;
   return (
     <form id="gateway-key-form" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (!bad) save.mutate(); }}>
@@ -82,6 +82,8 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
         <label className={label}>Requests / minute<input type="number" min={1} className={field} style={{ borderColor: T.border }} value={f.rpm_limit ?? ''} onChange={(e) => set('rpm_limit', num(e.target.value))} /></label>
         <label className={label}>Tokens / minute<input type="number" min={1} className={field} style={{ borderColor: T.border }} value={f.tpm_limit ?? ''} onChange={(e) => set('tpm_limit', num(e.target.value))} /></label>
         <label className={label}>Expires<input type="date" className={field} style={{ borderColor: T.border }} value={dayInput(f.expires_at)} onChange={(e) => set('expires_at', e.target.value || null)} /></label>
+        <label className={label}>Calls at once<input type="number" min={1} className={field} style={{ borderColor: T.border }} value={f.max_concurrent ?? ''} onChange={(e) => set('max_concurrent', num(e.target.value))} /></label>
+        <label className={`${label} col-span-2`}>Most output tokens per call <span className="font-normal" style={{ color: T.muted }}>(lowers an app&apos;s max_tokens)</span><input type="number" min={1} className={field} style={{ borderColor: T.border }} value={f.max_output_tokens ?? ''} onChange={(e) => set('max_output_tokens', num(e.target.value))} /></label>
       </fieldset>
       <label className="flex items-start gap-2 text-[12.5px]">
         <input type="checkbox" className={`mt-0.5 ${focusRing}`} checked={f.capture} onChange={(e) => set('capture', e.target.checked)} />
@@ -207,7 +209,8 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
               initial={panel.mode === 'edit' ? {
                 name: panel.key.name, owner: panel.key.owner, app_tag: panel.key.app_tag, allowed_routes: panel.key.allowed_routes,
                 budget_tokens: panel.key.budget_tokens, budget_usd: panel.key.budget_usd, budget_mode: panel.key.budget_mode,
-                rpm_limit: panel.key.rpm_limit, tpm_limit: panel.key.tpm_limit, expires_at: panel.key.expires_at, capture: panel.key.capture,
+                rpm_limit: panel.key.rpm_limit, tpm_limit: panel.key.tpm_limit, max_concurrent: panel.key.max_concurrent,
+                max_output_tokens: panel.key.max_output_tokens, expires_at: panel.key.expires_at, capture: panel.key.capture,
               } : EMPTY}
               onDone={(created) => setPanel(created ? { mode: 'created', value: created } : null)} />
           )}

@@ -6,6 +6,10 @@ grc_ai_gateway_requests  one row per call: who, which route, outcome, tokens, co
                          No prompt or reply text: that is in the payload table, so the log stays light.
 grc_ai_gateway_payloads  the captured request messages and reply (plan §8.24), 1:1 with a request row; secrets
                          always masked, personal data masked per tenant setting; 64 KB per side; own retention.
+grc_ai_gateway_key_usage one row per key per calendar month (UTC): requests, tokens, cost. What budgets read; never
+                         purged or deleted with the log, so retention and request deletes do not reset a budget.
+grc_ai_gateway_reservations  one row per call in flight: its estimated tokens and cost, taken under the key's row
+                         lock before the upstream call (budget, TPM and concurrency count them), removed when logged.
 """
 from __future__ import annotations
 
@@ -16,7 +20,8 @@ from sqlalchemy import (JSON, BigInteger, Boolean, Column, DateTime, Float, Fore
 
 from grc.models._00_base import Base
 
-__all__ = ["AiGatewayKey", "AiGatewayRoute", "AiGatewayRequest", "AiGatewayPayload"]
+__all__ = ["AiGatewayKey", "AiGatewayRoute", "AiGatewayRequest", "AiGatewayPayload", "AiGatewayKeyUsage",
+           "AiGatewayReservation"]
 
 
 class AiGatewayKey(Base):
@@ -36,6 +41,8 @@ class AiGatewayKey(Base):
     budget_mode = Column(String(8), nullable=False, default="block")   # block | alert
     rpm_limit = Column(Integer, nullable=True)
     tpm_limit = Column(Integer, nullable=True)
+    max_concurrent = Column(Integer, nullable=True)          # calls in flight at once; None = no cap
+    max_output_tokens = Column(Integer, nullable=True)       # caps an app's max_tokens; None = no cap
     expires_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
     revoked_by = Column(Integer, nullable=True)
@@ -57,6 +64,7 @@ class AiGatewayRoute(Base):
     connection_id = Column(Integer, nullable=False, index=True)    # grc_ai_model_connections.id (same tenant)
     model = Column(String(200), nullable=False)
     description = Column(String(300), nullable=True)
+    max_output_tokens = Column(Integer, nullable=True)       # caps an app's max_tokens; None = no cap
     enabled = Column(Boolean, nullable=False, default=True)
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -89,6 +97,7 @@ class AiGatewayRequest(Base):
     error_message = Column(String(300), nullable=True)       # safe text, never a key or a body
     tokens_in = Column(Integer, nullable=True)
     tokens_out = Column(Integer, nullable=True)
+    usage_estimated = Column(Boolean, nullable=False, default=False)   # the provider sent no usage: chars / 4
     cost_usd = Column(Float, nullable=True)                  # None when the model has no known price
     latency_ms = Column(Integer, nullable=True)
     ttft_ms = Column(Integer, nullable=True)
@@ -118,3 +127,32 @@ class AiGatewayPayload(Base):
     reply_truncated = Column(Boolean, nullable=False, default=False)
     pii_masked = Column(Boolean, nullable=False, default=False)
     secrets_masked = Column(Integer, nullable=False, default=0)
+
+
+class AiGatewayKeyUsage(Base):
+    __tablename__ = "grc_ai_gateway_key_usage"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    key_id = Column(Integer, nullable=False)
+    month = Column(String(7), nullable=False)                # "2026-12" (UTC)
+    requests = Column(BigInteger, nullable=False, default=0)
+    tokens = Column(BigInteger, nullable=False, default=0)
+    cost_usd = Column(Float, nullable=False, default=0.0)
+
+    __table_args__ = (UniqueConstraint("key_id", "month", name="uq_ai_gateway_key_usage_month"),)
+
+
+class AiGatewayReservation(Base):
+    __tablename__ = "grc_ai_gateway_reservations"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    key_id = Column(Integer, nullable=False)
+    request_id = Column(String(40), nullable=False)
+    tokens = Column(BigInteger, nullable=False, default=0)   # estimate: prompt chars / 4 + the max_tokens allowed
+    cost_usd = Column(Float, nullable=False, default=0.0)
+    window = Column(String(80), nullable=True)               # the Redis TPM window the estimate went into
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (Index("ix_ai_gw_resv_key_time", "key_id", "created_at"),)

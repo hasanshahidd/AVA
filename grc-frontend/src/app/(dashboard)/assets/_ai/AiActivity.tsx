@@ -5,7 +5,7 @@
  * linked to beyond discovery. GET /ai-inventory/items/{id}/activity joins model connections made from the item
  * (or, for a gateway route, the route's connection), the latest completed LLM evaluation per model, and the
  * gateway routes on those connections with traffic (24 h / 7 d) and health. Metadata only, never prompt or reply text.
- * Needs assets:ai_governance:view; without it the drawer shows these sections as not available.
+ * Shown only with assets:ai_governance:view (the API answers {governance: false} without it).
  */
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -20,9 +20,9 @@ const LINK = 'text-[#005B96] hover:underline focus-visible:outline focus-visible
 const BTN = 'inline-flex items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#9cc0dd] bg-white px-2 py-[2px] text-[11.5px] font-semibold text-[#005B96] hover:bg-[#EFF5FA] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
 export const HEALTH: Record<AiRouteHealth['status'], { label: string; cls: string }> = {
   healthy: { label: 'Healthy', cls: 'bg-[#E7F5EE] text-[#1F7A54]' }, degraded: { label: 'Degraded', cls: 'bg-[#FBF2DF] text-[#9A6410]' },
-  down: { label: 'Down', cls: 'bg-[#FBEAEA] text-[#B23A3A]' }, idle: { label: 'Idle', cls: 'bg-[#F1F4F6] text-[#64748B]' },
+  down: { label: 'Down', cls: 'bg-[#FBEAEA] text-[#B23A3A]' }, low_traffic: { label: 'Not enough traffic', cls: 'bg-[#F1F4F6] text-[#475569]' }, idle: { label: 'Idle', cls: 'bg-[#F1F4F6] text-[#64748B]' },
 };
-const HEALTH_HELP = 'From the last 15 minutes of real gateway traffic: down at 25% errors or none of the last 10 calls succeeding, degraded at 5% errors or p95 latency over twice its 7-day median, idle with no calls.';
+const HEALTH_HELP = 'From real gateway traffic: down at 25% errors once a route has 20 calls, or when its last 10 calls all failed; degraded at 5% errors or p95 latency over twice its 7-day median (20 calls or more); not enough traffic below 20 calls; idle with no calls.';
 
 export const compact = (n?: number | null) => (n == null ? '—' : Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n));
 export const usd = (n?: number | null) => (n == null ? '—' : n < 0.01 && n > 0 ? '< $0.01' : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`);
@@ -73,9 +73,7 @@ export function AiActivitySections({ r }: { r: AiItem }) {
   const canEvaluate = hasPermission('admin:settings:edit');
   const [win, setWin] = useState<'24h' | '7d'>('24h');
   const q = useQuery({ queryKey: aiActivityKey(r.id), queryFn: () => aiActivity(r.id), enabled: canView, staleTime: 60_000 });
-  if (!canView) {
-    return <Sec title="Connections, evaluations and gateway use" k="activity"><Empty>Needs the AI governance view permission.</Empty></Sec>;
-  }
+  if (!canView) return null;
   if (q.isLoading) {
     return <Sec title="Connections & evaluations" k="connections"><Loader2 className="h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Loading connections, evaluations and gateway use" /></Sec>;
   }
@@ -87,6 +85,7 @@ export function AiActivitySections({ r }: { r: AiItem }) {
       </Sec>
     );
   }
+  if (q.data.governance === false) return null;
   const a = q.data;
   const byConn = new Map(a.connections.map((c) => [c.id, c]));
   const t = a.traffic?.[win];

@@ -205,6 +205,7 @@ class BulkDelete(BaseModel):
     level: Literal["content", "request"]
     ids: Optional[List[int]] = Field(None, min_length=1, max_length=MAX_DELETE_IDS)
     filter: Optional[CallFilter] = None
+    expected: Optional[int] = Field(None, ge=0)     # with a filter: the count the admin confirmed
 
 
 @router.post("/delete", description="Delete prompts and replies, or whole calls, for the selected ids or for "
@@ -215,7 +216,12 @@ def delete_calls(body: BulkDelete, request: Request, db: Session = Depends(get_t
     if body.ids is not None:
         ids = sorted(set(body.ids))
     else:
+        if body.filter.start is None and "range" not in body.filter.model_fields_set and body.expected is None:
+            raise HTTPException(422, "A delete by filter needs a time range (range or start), or the expected count.")
         ids = [i for (i,) in db.query(AIGuardrailEvent.id).filter(*_where(db, me, body.filter)).all()]
+        if body.expected is not None and len(ids) != body.expected:
+            raise HTTPException(409, f"The filter now matches {len(ids):,} calls, not the {body.expected:,} confirmed. "
+                                     "Nothing was deleted; check the list and try again.")
     if not ids:
         return {"deleted": 0, "level": body.level}
     n = capture.delete(db, ids, body.level, _who(me), calls.scope())

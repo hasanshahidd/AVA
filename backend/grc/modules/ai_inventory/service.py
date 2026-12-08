@@ -25,7 +25,7 @@ from .catalogue import CATEGORIES, entry, exposed_listens, match_browser_extensi
 
 logger = logging.getLogger(__name__)
 
-SOURCES = ("agent", "agentless", "probe", "netflow", "identity", "repo", "cloud")
+SOURCES = ("agent", "agentless", "probe", "netflow", "identity", "repo", "cloud", "otel")   # otel: AI Observability telemetry
 DERIVED = "inventory"            # items read off the host's installed-software list
 MAX_ITEMS = 200                  # per host
 MAX_USERS = 50                   # user names kept per item
@@ -42,7 +42,7 @@ APPROVAL_SCORE = {"approved": 0.0, "approved_with_conditions": 0.3, "unreviewed"
 # Local runtimes that serve their API with no authentication by default: exposed = anyone can use / pull / delete.
 _NO_AUTH = {"ollama", "lmstudio", "localai", "llama-cpp", "vllm", "text-generation-webui", "comfyui", "gpt4all", "jan"}
 _CHANGE_SOURCE = {"agent": "agent", "agentless": "scan", "probe": "discovery", "netflow": "connector",
-                  "identity": "connector", "repo": "scan", "cloud": "connector"}
+                  "identity": "connector", "repo": "scan", "cloud": "connector", "otel": "connector"}
 
 
 # ─── tenant switch + workflow hook point ─────────────────────────────────────

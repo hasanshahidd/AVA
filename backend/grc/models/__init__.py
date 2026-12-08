@@ -56,6 +56,7 @@ from ..modules.advisories.models import *  # noqa: F401,F403 - Advisory ingestio
 from ..modules.ai_inventory.models import *  # noqa: F401,F403 - AI inventory approvals (grc_ai_approvals)
 from ..modules.ai_models.models import *  # noqa: F401,F403 - AI model connections (grc_ai_model_connections)
 from ..modules.ai_evaluations.models import *  # noqa: F401,F403 - LLM evaluations (grc_ai_eval_*)
+from ..modules.ai_observability.models import *  # noqa: F401,F403 - AI observability (grc_ai_obs_*)
 from ._71_helpdesk_rca_models import *  # noqa: F401,F403 - HD AI root cause analysis (ported from Avacom)
 from ._76_helpdesk_routing_release_models import *  # noqa: F401,F403 - HD skills routing, cluster suggestions, releases (night-e)
 from ._73_helpdesk_mail_notify_models import *  # noqa: F401,F403 - HD mailbox rules, notification prefs/digest, collab posts (night-b)

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.orm import Session
 
 from ...models import GRCUser, ITAsset, get_db
+from ...routers.admin_router import check_permission
 from ...routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
 from .approval import approval_for
 from .catalogue import entry, get_catalogue
@@ -60,16 +61,17 @@ def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Opti
     }
 
 
-def _rows(db: Session, hosts: list) -> List[Dict[str, Any]]:
+def _rows(db: Session, hosts: list, tracked_ids: bool = True) -> List[Dict[str, Any]]:
+    """The AI rows of `hosts`. tracked_ids=False skips the child-asset lookup (tracked_asset_id stays None)."""
     ids = [h.id for h in hosts]
     kids_by: Dict[int, list] = {}
-    if ids:
+    if ids and tracked_ids:
         for k in db.query(ITAsset).filter(ITAsset.parent_asset_id.in_(ids)).all():
             kids_by.setdefault(k.parent_asset_id, []).append(k)
     out = []
     for h in hosts:
         items = h.platform_properties.get("ai_items") or []
-        tracked = tracked_children(db, h, {i.get("key") for i in items}, kids=kids_by.get(h.id, []))
+        tracked = tracked_children(db, h, {i.get("key") for i in items}, kids=kids_by.get(h.id, [])) if tracked_ids else {}
         sw = software_keys(h)
         out += [_row(h, i, tracked[i["key"]].id if i.get("key") in tracked else None, sw.get(i["key"]))
                 for i in items if i.get("key")]
@@ -84,6 +86,17 @@ def _gateway_rows(db: Session, tid: int) -> List[Dict[str, Any]]:
             return inventory_rows(db, tid)
     except Exception:  # noqa: BLE001
         logging.getLogger(__name__).warning("AI inventory: gateway routes not listed", exc_info=True)
+        return []
+
+
+def _otel_rows(db: Session, tid: int) -> List[Dict[str, Any]]:
+    """Unregistered AI found by AI Observability telemetry (plan §8.27 O3): AI items only, never asset totals."""
+    from ..ai_observability.link import inventory_rows
+    try:
+        with db.begin_nested():
+            return inventory_rows(db, tid)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("AI inventory: telemetry sources not listed", exc_info=True)
         return []
 
 
@@ -119,6 +132,7 @@ def list_items(q: Optional[str] = None, category: Optional[str] = None, approval
     rows = _rows(db, hosts_with_ai(db, tid, [host_asset_id] if host_asset_id else None))
     if not host_asset_id:
         rows += _gateway_rows(db, tid)
+        rows += _otel_rows(db, tid)
     if status != "all":
         rows = [r for r in rows if r["status"] == status]
     if q:
@@ -143,6 +157,8 @@ def _find_row(db: Session, tid: int, item_id: str) -> Dict[str, Any]:
     """One row by id: "{host_id}:{key}", or "gateway:{route_id}" for a customer AI gateway route. 400 / 404."""
     if item_id.startswith("gateway:"):
         rows = _gateway_rows(db, tid)
+    elif item_id.startswith("otel:"):      # an unregistered AI app seen by AI Observability (read-only)
+        rows = _otel_rows(db, tid)
     else:
         parts = item_id.split(":", 1)
         if len(parts) != 2 or not parts[0].isdigit():
@@ -158,12 +174,43 @@ def _find_row(db: Session, tid: int, item_id: str) -> Dict[str, Any]:
 def get_item(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     tid = _tenant(db, user)
     row = _find_row(db, tid, item_id)
-    if row["id"].startswith("gateway:"):     # a customer AI gateway route (read-only)
+    if row["id"].startswith(("gateway:", "otel:")):     # gateway route / unregistered telemetry app (read-only)
         return {**row, "approval_detail": None, "catalogue": None, "data_handling": None, "contracts": []}
     e = entry(row["key"]) or {}
     return {**row, "approval_detail": approval_for(db, tid, row["key"], row["host_asset_id"]),
             "catalogue": entry(row["key"]), "data_handling": e.get("data_handling"),
             "contracts": contracts_for_provider(db, tid, row["key"])}   # provider is already on the row
+
+
+GOVERNANCE = "assets:ai_governance:view"
+
+
+def _governance(db: Session, user: GRCUser) -> bool:
+    """Evaluations and gateway parts are shown only to who may read AI governance (the rest is the AI register)."""
+    return check_permission(user, db, GOVERNANCE)
+
+
+@router.get("/overview")
+def ai_overview(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """The AI & LLM Overview (plan §8.26): KPIs, breakdowns, hosts by AI risk, trend, recent AI events and, with
+    AI governance, LLM evaluation gates and gateway usage + health. AI items count as AI items only, never assets."""
+    from .overview import summary
+    tid = _tenant(db, user)
+    hosts = hosts_with_ai(db, tid)
+    return summary(db, tid, _rows(db, hosts, tracked_ids=False) + _gateway_rows(db, tid), hosts,
+                   governance=_governance(db, user))
+
+
+@router.get("/items/{item_id}/activity")
+def item_activity(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """One AI item's model connections, latest evaluation per model and gateway traffic + health of its routes
+    (with AI governance; otherwise {"governance": false} and nothing else)."""
+    from .overview import activity
+    tid = _tenant(db, user)
+    row = _find_row(db, tid, item_id)
+    if not _governance(db, user):
+        return {"item_id": row["id"], "governance": False}
+    return activity(db, tid, row)
 
 
 @router.get("/by-host/{asset_id}")
@@ -252,25 +299,7 @@ def saas_services(days: int = Query(30, ge=1, le=30), db: Session = Depends(get_
             "connectors": identity_connectors(db, tid)}
 
 
-@saas_router.get("/overview", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view"))])
-def ai_overview(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
-    """The AI & LLM Overview (plan §8.26): KPIs, breakdowns, hosts by AI risk, trend, recent AI events, LLM
-    evaluation gates and gateway usage + health. AI items count as AI items only, never as assets."""
-    from .overview import summary
-    tid = _tenant(db, user)
-    hosts = hosts_with_ai(db, tid)
-    return summary(db, tid, _rows(db, hosts) + _gateway_rows(db, tid), hosts)
-
-
-@saas_router.get("/items/{item_id}/activity", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view"))])
-def item_activity(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
-    """One AI item's model connections, latest evaluation per model and gateway traffic + health of its routes."""
-    from .overview import activity
-    tid = _tenant(db, user)
-    return activity(db, tid, _find_row(db, tid, item_id))
-
-
-@saas_router.get("/saas/users",dependencies=[Depends(require_tenant_permission("assets:ai_governance:view_users"))])
+@saas_router.get("/saas/users", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view_users"))])
 def saas_users(key: Optional[str] = Query(None, max_length=64), days: int = Query(30, ge=1, le=30),
                db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     """Per user and service. Users are pseudonyms unless the tenant opted in to names."""

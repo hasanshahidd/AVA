@@ -13,9 +13,10 @@ export type ChatMessage = {
   tool_calls?: { id?: string; type?: string; function?: { name?: string; arguments?: string } }[];
 };
 export type ToolCall = { id: string | null; name: string | null; arguments: string | null };
+/** A side is a string only when masking failed (MASKING_FAILED): the text was then not stored. */
 export type Content = {
-  request: { messages?: ChatMessage[]; tools?: unknown[]; input?: string[] } | null;
-  reply: { content?: string | null; tool_calls?: ToolCall[]; blocked?: boolean; vectors?: number; dimensions?: number } | null;
+  request: { messages?: ChatMessage[]; tools?: unknown[]; input?: string[] } | string | null;
+  reply: { content?: string | null; tool_calls?: ToolCall[]; blocked?: boolean; vectors?: number; dimensions?: number } | string | null;
   request_truncated: boolean; reply_truncated: boolean; pii_masked: boolean; secrets_masked: number;
 };
 export type ContentStatus = 'available' | 'restricted' | 'deleted' | 'not_captured';
@@ -38,7 +39,7 @@ export function Timeline({ timings, steps, total, empty, start = 'Received' }: {
   timings: Record<string, number | undefined>; steps: readonly (readonly [string, string])[]; total: number | null;
   empty: string; start?: string;
 }) {
-  const end = total ?? 0;
+  const end = Math.max(total ?? 0, ...Object.values(timings).map((v) => v ?? 0));
   const rows = steps.filter(([k]) => timings[k] != null).map(([k, label]) => ({ k, label, at: timings[k] as number }))
     .sort((a, b) => a.at - b.at);
   if (!rows.length) return <p className="text-[12px]" style={{ color: T.muted }}>{empty}</p>;
@@ -92,7 +93,7 @@ function Bubble({ role, text, calls, reply, name }: { role: string; text: string
         </p>
         {text && <p className={`whitespace-pre-wrap break-words text-[12.5px] ${role === 'tool' ? 'font-mono text-[11.5px]' : ''}`} style={{ color: T.text }}>{text}</p>}
         {calls?.map((c, i) => (
-          <pre key={i} className="mt-1 whitespace-pre-wrap break-all rounded-md px-2 py-1 font-mono text-[11px]" style={{ background: T.track, color: T.ink2 }}>
+          <pre key={`${i}:${c.name ?? ''}`} className="mt-1 whitespace-pre-wrap break-all rounded-md px-2 py-1 font-mono text-[11px]" style={{ background: T.track, color: T.ink2 }}>
             {`${c.name ?? 'tool'}(${c.arguments ?? ''})`}
           </pre>
         ))}
@@ -102,12 +103,19 @@ function Bubble({ role, text, calls, reply, name }: { role: string; text: string
 }
 
 export function Conversation({ c, noReply = 'No reply (the call ended before the model answered).' }: { c: Content; noReply?: string }) {
+  if (typeof c.request === 'string' || typeof c.reply === 'string') {
+    return (
+      <p className="rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: '#FED7AA', background: '#FFF7ED', color: '#9A3412' }} data-masking-failed>
+        Masking failed for this request, so its prompt and reply were not stored. The metrics above are complete.
+      </p>
+    );
+  }
   const msgs = c.request?.messages ?? [];
   const reply = c.reply;
   return (
     <div className="flex flex-col gap-2" data-conversation>
       {msgs.map((m, i) => (
-        <Bubble key={i} role={m.role} name={m.name} text={textOf(m.content)}
+        <Bubble key={`m${i}:${m.role}`} role={m.role} name={m.name} text={textOf(m.content)}
           calls={m.tool_calls?.map((t) => ({ name: t.function?.name, arguments: t.function?.arguments }))} />
       ))}
       {c.request?.input?.map((t, i) => <Bubble key={`in${i}`} role="user" text={t} />)}
@@ -150,7 +158,7 @@ export function Hits({ hits, empty }: { hits: Hit[]; empty: string }) {
   return (
     <ul className="flex flex-col gap-1.5">
       {hits.map((h, i) => (
-        <li key={i} className="rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: T.border }}>
+        <li key={`${h.stage ?? ''}:${h.guardrail}:${i}`} className="rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: T.border }}>
           <span className="font-semibold" style={{ color: T.text }}>{h.guardrail}</span>
           <span style={{ color: T.muted }}>{h.stage ? ` · ${h.stage === 'prompt' ? 'on the prompt' : 'on the reply'}` : ''} · {h.action}{h.would ? ` (would ${h.would})` : ''}{h.count > 1 ? ` · ${h.count}×` : ''}</span>
           {h.detail && <span className="block" style={{ color: T.ink2 }}>{h.detail}</span>}

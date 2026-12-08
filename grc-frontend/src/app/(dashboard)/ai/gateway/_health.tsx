@@ -23,7 +23,7 @@ export function HealthTab({ goRoutes, openRequests }: { goRoutes: () => void; op
     <div className="flex flex-col gap-3 pb-4" data-ai-gateway-health>
       <HowThisWorks compact>
         Health comes from your apps&apos; real calls over the last {t.window_minutes} minutes; the gateway sends no test traffic of its own.
-        Only calls that reached the provider count toward the error rate: refused keys, budget or rate limits and guardrail blocks do not.
+        Only successes and provider faults count toward the error rate: refused keys, budget or rate limits, guardrail blocks and requests the provider rejected as malformed do not.
         Use <b>Test</b> on the Routes tab to try a route by hand. Updated {when(d.as_of)}.
       </HowThisWorks>
       <HealthRules t={t} />

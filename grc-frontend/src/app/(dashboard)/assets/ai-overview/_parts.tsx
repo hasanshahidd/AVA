@@ -20,14 +20,15 @@ const TIP = { fontSize: 12, borderRadius: 8 };
 export function Kpi({ n, label, sub, tip, icon: I, tone, href, onClick }: {
   n: ReactNode; label: string; sub?: ReactNode; tip: string; icon: LucideIcon; tone?: string; href?: string; onClick?: () => void;
 }) {
-  const cls = `flex min-w-0 flex-col items-start rounded-[11px] border border-[#E2E5EC] bg-white px-2.5 py-1.5 text-left no-underline transition-colors hover:border-[#9cc0dd] hover:bg-[#FAFCFE] ${focusRing}`;
+  const cls = `flex h-full min-w-0 flex-col items-start rounded-[11px] border border-[#E2E5EC] bg-white px-2.5 py-1.5 text-left no-underline transition-colors hover:border-[#9cc0dd] hover:bg-[#FAFCFE] ${focusRing}`;
   const body = (
     <>
-      <span className="flex w-full items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[.04em] text-[#64748B]">
-        <I className="h-3.5 w-3.5 shrink-0" aria-hidden /><span className="truncate">{label}</span>
+      {/* labels and subtitles wrap to two lines (never an ellipsis); the grid keeps every tile the same height */}
+      <span className="flex w-full items-start gap-1.5 text-[10.5px] font-semibold uppercase leading-[1.3] tracking-[.04em] text-[#64748B]">
+        <I className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden /><span className="line-clamp-2 break-words">{label}</span>
       </span>
-      <b className="mt-0.5 text-[19px] font-semibold leading-tight tabular-nums" style={{ color: tone ?? T.text }}>{n}</b>
-      {sub && <span className="w-full truncate text-[10.5px] text-[#8A95A1]">{sub}</span>}
+      <b className="mt-auto whitespace-nowrap pt-0.5 text-[19px] font-semibold leading-tight tabular-nums" style={{ color: tone ?? T.text }}>{n}</b>
+      {sub && <span className="line-clamp-2 w-full break-words text-[10.5px] leading-[1.3] text-[#8A95A1]">{sub}</span>}
     </>
   );
   const title = `${tip} Click to open the list.`;
@@ -87,7 +88,8 @@ const weekTick = (v: string) => utc(v)?.toLocaleDateString(undefined, { month: '
 export function TrendChart({ trend }: { trend: AiOverview['trend'] }) {
   if (!trend.some((w) => w.found || w.present || w.removed)) return <PanelEmpty>No discovery dates recorded yet.</PanelEmpty>;
   return (
-    <div className="h-[150px] min-w-0" data-chart="ai-trend">
+    <div className="h-[150px] min-w-0" data-chart="ai-trend" role="img"
+      aria-label={`AI items per week over ${trend.length} weeks: ${trend[trend.length - 1]?.present ?? 0} present now, ${trend.reduce((n, w) => n + w.found, 0)} found and ${trend.reduce((n, w) => n + w.removed, 0)} no longer seen in that time`}>
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart data={trend} margin={{ top: 6, right: 4, bottom: 0, left: -18 }}>
           <CartesianGrid stroke="#EEF1F5" vertical={false} />
@@ -159,7 +161,7 @@ export function HostsTable({ hosts, items, onOpen, limit }: {
   );
 }
 
-export function EvaluationsPanel({ e }: { e: AiOverview['evaluations'] }) {
+export function EvaluationsPanel({ e }: { e: NonNullable<AiOverview['evaluations']> | null }) {
   if (e == null) return <PanelEmpty>LLM evaluations could not be read.</PanelEmpty>;
   if (!e.models && !e.recent.length) {
     return <PanelEmpty>No model evaluated yet. <Link href="/ai/evaluations/new" className={LINK}>Start an evaluation</Link></PanelEmpty>;
@@ -200,7 +202,7 @@ export function EvaluationsPanel({ e }: { e: AiOverview['evaluations'] }) {
   );
 }
 
-export function GatewayPanel({ g, routeItem, onOpen }: { g: AiOverview['gateway']; routeItem: (name: string) => string | null; onOpen: (id: string) => void }) {
+export function GatewayPanel({ g, routeItem, onOpen }: { g: NonNullable<AiOverview['gateway']> | null; routeItem: (name: string) => string | null; onOpen: (id: string) => void }) {
   if (g == null) return <PanelEmpty>The AI gateway could not be read.</PanelEmpty>;
   if (!g.routes.length && !g.totals.requests) {
     return <PanelEmpty>No gateway route yet. <Link href="/ai/gateway?tab=routes" className={LINK}>Set one up</Link> so your apps call models through CAIVA&apos;s guardrails.</PanelEmpty>;

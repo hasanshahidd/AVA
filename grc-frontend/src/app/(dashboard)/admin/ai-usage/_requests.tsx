@@ -86,7 +86,7 @@ export function CallsTab({ preset, openCall }: { preset: Record<string, string>;
   const period = from || to ? `${from || 'the start'} to ${to || 'now'}` : RANGES.find((x) => x.value === range)?.label;
 
   const del = useMutation({
-    mutationFn: ({ level, ids }: { level: DeleteLevel; ids: number[] | null }) => deleteCalls(level, ids ? { ids } : { filter: base }),
+    mutationFn: ({ level, ids, n }: { level: DeleteLevel; ids: number[] | null; n: number }) => deleteCalls(level, ids ? { ids } : { filter: base, expected: n }),
     onSuccess: () => { setSelected(new Set()); qc.invalidateQueries({ queryKey: ['ai-calls'] }); },
   });
   const askDelete = async (level: DeleteLevel) => {
@@ -99,7 +99,7 @@ export function CallsTab({ preset, openCall }: { preset: Record<string, string>;
           message: `The stored prompt and reply of ${which} will be removed for good. Their metrics (time, tokens, cost, status) stay, so totals do not change.` }
       : { title: 'Delete calls', danger: true, confirmLabel: `Delete ${n.toLocaleString()} call${n === 1 ? '' : 's'}`,
           message: `${which[0].toUpperCase()}${which.slice(1)} will be removed for good, with their stored prompts and replies. Counts, tokens and cost drop accordingly.` });
-    if (ok) del.mutate({ level, ids });
+    if (ok) del.mutate({ level, ids, n });
   };
   const toggle = (id: number) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const pageIds = d?.items.map((x) => x.id) ?? [];

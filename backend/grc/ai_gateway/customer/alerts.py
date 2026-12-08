@@ -1,7 +1,8 @@
 """Budget (80 % / 100 % of a key's monthly budget) and error-spike alerts: bell + e-mail through the Help Desk
 ``notify_users`` to the tenant's Administrators (and the key's owner when it is an e-mail address), plus the
-workflow event ``ai.gateway_budget`` for budget alerts. Each budget threshold alerts once per key per month; an
-error spike at most once per key per hour. Never raises: an alert must not fail a call."""
+workflow event ``ai.gateway_budget`` for budget alerts. Each budget threshold alerts once per key per month (the
+key's row is locked while checking, so two workers cannot both send it); an error spike, measured on the failing
+call's route, at most once per key per hour. Never raises: an alert must not fail a call."""
 from __future__ import annotations
 
 import logging
@@ -38,18 +39,18 @@ def _notify(db: Session, k: AiGatewayKey, subject: str, message: str) -> None:
                      subject=subject[:200], message=message)
 
 
-def after_call(db: Session, key_id: int, *, failed: bool, now: Optional[datetime] = None) -> None:
-    """Run the budget and error-spike checks for a key after its call was logged. Commits."""
+def after_call(db: Session, key_id: int, *, failed: bool, route: Optional[str] = None,
+               now: Optional[datetime] = None) -> None:
+    """Run the budget and error-spike checks for a key after its call was logged. Commits (releasing the lock)."""
     try:
-        k = db.query(AiGatewayKey).filter(AiGatewayKey.id == key_id).first()
+        k = db.query(AiGatewayKey).filter(AiGatewayKey.id == key_id).with_for_update().first()
         if k is None:
             return
         now = now or datetime.utcnow()
-        changed = _budget(db, k, now)
+        _budget(db, k, now)
         if failed:
-            changed = _spike(db, k, now) or changed
-        if changed:
-            db.commit()
+            _spike(db, k, now, route)
+        db.commit()
     except Exception:  # noqa: BLE001
         db.rollback()
         logger.warning("AI gateway: alert check failed for key %s", key_id, exc_info=True)
@@ -84,17 +85,20 @@ def _budget(db: Session, k: AiGatewayKey, now: datetime) -> bool:
     return True
 
 
-def _spike(db: Session, k: AiGatewayKey, now: datetime) -> bool:
+def _spike(db: Session, k: AiGatewayKey, now: datetime, route: Optional[str] = None) -> bool:
+    """The failing call's route (key + route): a key spread over routes alerts on the one that fails."""
     if k.last_spike_alert_at and k.last_spike_alert_at > now - timedelta(minutes=K.SPIKE_COOLDOWN_MIN):
         return False
     R = AiGatewayRequest
     since = now - timedelta(minutes=K.SPIKE_WINDOW_MIN)
+    scope = R.route_name == route if route is not None else R.route_name.is_(None)
     total, errors = db.query(func.count(R.id), func.coalesce(func.sum(case((R.outcome == "error", 1), else_=0)), 0)).filter(
-        R.tenant_id == k.tenant_id, R.key_id == k.id, R.created_at >= since).one()
+        R.tenant_id == k.tenant_id, R.key_id == k.id, scope, R.created_at >= since).one()
     if total < K.SPIKE_MIN_REQUESTS or errors / total < K.SPIKE_ERROR_RATE:
         return False
-    _notify(db, k, f"AI gateway errors: key '{k.name}' failed {round(100 * errors / total)}% of calls",
-            f"{errors} of {total} calls with key '{k.name}' failed in the last {K.SPIKE_WINDOW_MIN} minutes. "
+    on = f" on route '{route}'" if route else ""
+    _notify(db, k, f"AI gateway errors: key '{k.name}' failed {round(100 * errors / total)}% of calls{on}",
+            f"{errors} of {total} calls with key '{k.name}'{on} failed in the last {K.SPIKE_WINDOW_MIN} minutes. "
             f"Open the request log to see the error classes.")
     k.last_spike_alert_at = now
     return True

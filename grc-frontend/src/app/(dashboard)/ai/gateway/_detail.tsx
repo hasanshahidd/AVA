@@ -69,7 +69,7 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
               <dl className="grid grid-cols-[repeat(4,minmax(0,1fr))] gap-x-4 gap-y-2" data-metrics>
                 <div><Field k="Tokens in">{compact(d.tokens_in)}</Field></div>
                 <div><Field k="Tokens out">{compact(d.tokens_out)}</Field></div>
-                <div><Field k="Total tokens">{compact(d.tokens_total)}</Field></div>
+                <div><Field k="Total tokens">{compact(d.tokens_total)}{d.usage_estimated && <span style={{ color: T.muted }} title="The provider sent no usage: estimated from the text length (characters / 4)"> (estimated)</span>}</Field></div>
                 <div><Field k="Cost">{d.cost_usd == null && d.tokens_in != null ? 'No price set' : usd(d.cost_usd)}</Field></div>
                 <div><Field k="Latency">{ms(d.latency_ms)}</Field></div>
                 <div><Field k="Time to first token">{ms(d.ttft_ms)}</Field></div>
@@ -77,7 +77,7 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
                 <div><Field k="Finish reason">{d.finish_reason}</Field></div>
               </dl>
               <Section title="Timeline">
-                <Timeline timings={d.timings} steps={STEPS} total={d.timings.returned ?? d.latency_ms} start="Received"
+                <Timeline timings={d.timings} steps={STEPS} total={d.latency_ms} start="Received"
                   empty="No timing was recorded (the call was refused before it reached a route)." />
               </Section>
               <Section title="Prompt and reply">

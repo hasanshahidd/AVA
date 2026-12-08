@@ -237,7 +237,7 @@ def _dimension(db: Session, dim: str, now: datetime) -> List[Dict[str, Any]]:
             "p50_ms": _pct(lat, 0.5), "p95_ms": p95, "p99_ms": _pct(lat, 0.99), "ttft_p50_ms": None,
             "tokens_per_s": _pct(tps, 0.5) if tps else None, "baseline_p50_ms": base.get(g),
             "last_success": iso(last_ok.get(g)), "last_error": iso(last_err.get(g))})
-    order = {"down": 0, "degraded": 1, "healthy": 2, "idle": 3}
+    order = {"down": 0, "degraded": 1, "low_traffic": 2, "healthy": 3, "idle": 4}
     return sorted(out, key=lambda x: (order[x["status"]], -x["requests"], str(x["label"]).lower()))
 
 

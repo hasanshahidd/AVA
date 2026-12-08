@@ -77,7 +77,7 @@ export function CallDrawer({ id, onClose }: { id: number | null; onClose: () => 
                 <div><Field k="Items hidden">{d.redactions ? d.redactions.toLocaleString() : '0'}</Field></div>
               </dl>
               <Section title="Timeline">
-                <Timeline timings={d.timings} steps={STEPS} total={d.timings.returned ?? d.latency_ms} start="Feature asked"
+                <Timeline timings={d.timings} steps={STEPS} total={d.latency_ms} start="Feature asked"
                   empty="No timing was recorded for this call (it ran before call timelines were kept)." />
               </Section>
               <Section title="Prompt and reply">
