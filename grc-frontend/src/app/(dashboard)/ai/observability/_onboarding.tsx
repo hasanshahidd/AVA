@@ -25,10 +25,11 @@ function Keys() {
   const q = useQuery({ queryKey: QK.keys, queryFn: getKeys });
   const [name, setName] = useState('');
   const [rpm, setRpm] = useState('');
+  const [hosts, setHosts] = useState('');
   const [shown, setShown] = useState<string | null>(null);
   const make = useMutation({
-    mutationFn: () => createKey(name.trim(), rpm === '' ? null : Number(rpm)),
-    onSuccess: (k) => { setShown(k.key); setName(''); setRpm(''); qc.invalidateQueries({ queryKey: QK.keys }); qc.invalidateQueries({ queryKey: QK.onboarding }); },
+    mutationFn: () => createKey(name.trim(), rpm === '' ? null : Number(rpm), hosts.split(/[\s,]+/).filter(Boolean)),
+    onSuccess: (k) => { setShown(k.key); setName(''); setRpm(''); setHosts(''); qc.invalidateQueries({ queryKey: QK.keys }); qc.invalidateQueries({ queryKey: QK.onboarding }); },
   });
   const revoke = useMutation({ mutationFn: revokeKey, onSuccess: () => qc.invalidateQueries({ queryKey: QK.keys }) });
   const field = `${input} ${focusRing}`;
@@ -38,6 +39,8 @@ function Keys() {
         <form className="flex flex-wrap items-end gap-2 border-b px-4 py-3" style={{ borderColor: T.line }} onSubmit={(e) => { e.preventDefault(); if (name.trim()) make.mutate(); }}>
           <label className={label}>Name<input className={`${field} w-64`} style={{ borderColor: T.border }} value={name} maxLength={120} placeholder="e.g. Engineering laptops" onChange={(e) => setName(e.target.value)} /></label>
           <label className={label}>Batches / minute<input type="number" min={1} max={100000} className={`${field} w-32`} style={{ borderColor: T.border }} value={rpm} placeholder="600" onChange={(e) => setRpm(e.target.value)} /></label>
+          <label className={label} title="Telemetry naming one of these hosts (exact host name or IP) links to that asset at once. Any other host it names is only a suggestion an administrator confirms on the Rules page.">
+            Allowed hosts (optional)<input className={`${field} w-72`} style={{ borderColor: T.border }} value={hosts} placeholder="e.g. build-01, 10.0.4.12" onChange={(e) => setHosts(e.target.value)} /></label>
           <button type="submit" className={primary} style={{ background: T.base }} disabled={!name.trim() || make.isPending}><Plus size={14} aria-hidden /> Create key</button>
           {make.isError && <span className="text-[12px]" style={{ color: T.danger }}>{errText(make.error, 'create')}</span>}
         </form>
@@ -56,12 +59,13 @@ function Keys() {
         <Empty title="No ingest keys yet">Create one, then use it in place of the placeholder in the snippets below.</Empty>
       ) : (
         <table className={`w-full ${DENSE}`}>
-          <thead><tr><th className={TH}>Key</th><th className={TH}>Prefix</th><th className={TH}>Limit</th><th className={TH}>State</th><th className={TH}>Last used</th><th className={TH}>Created</th><th className={TH} /></tr></thead>
+          <thead><tr><th className={TH}>Key</th><th className={TH}>Prefix</th><th className={TH}>Limit</th><th className={TH}>Allowed hosts</th><th className={TH}>State</th><th className={TH}>Last used</th><th className={TH}>Created</th><th className={TH} /></tr></thead>
           <tbody>{q.data.keys.map((k) => (
             <tr key={k.id} className="border-t" style={{ borderColor: T.line }}>
               <td className={`${TD} font-semibold`}><KeyRound size={13} className="mr-1.5 inline" style={{ color: T.muted }} aria-hidden />{k.name}</td>
               <td className={`${TD} font-mono text-[11.5px]`}>{k.prefix}…{k.last4}</td>
               <td className={`${TD} tabular-nums`}>{k.rpm_limit.toLocaleString()} / min</td>
+              <td className={`${TD} max-w-[220px] truncate`} title={k.allowed_hosts.join(', ')}>{k.allowed_hosts.length ? k.allowed_hosts.join(', ') : <span style={{ color: T.faint }}>None: hosts are suggested</span>}</td>
               <td className={TD}><span className="rounded px-1.5 py-0.5 text-[11px] font-semibold" style={k.state === 'active' ? { color: T.success, background: '#ECFDF5' } : { color: T.danger, background: '#FEF2F2' }}>
                 {k.state === 'active' ? 'Active' : 'Revoked'}</span></td>
               <td className={TD}>{k.last_used_at ? when(k.last_used_at) : <span style={{ color: T.faint }}>Never</span>}</td>

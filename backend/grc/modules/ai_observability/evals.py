@@ -4,15 +4,18 @@
 - "Add to dataset": the turn's captured prompt (input) and reply (expected output) become a new version of an F17
   dataset (or a new dataset). Needs captured text: with capture off there is nothing to copy.
 - Eval jobs: score new turns that have captured text with F17 scorers and an F17 judge (same metric code, same judge
-  path through the AI guardrails). Caps per job: turns per run, a sample share, and USD per day; a run stops at the
-  cap, and a judge whose model has no known price is stopped after one turn (its spend cannot be capped).
+  path through the AI guardrails). Caps: per job turns per run, a sample share and USD per day (at most F17's
+  tenant max_experiment_usd); per tenant all jobs together spend at most max_experiment_usd a day. A judge model
+  without a known price is refused (its spend cannot be capped), and stopped after one turn should its price go.
+  One run per job at a time: a run takes the job's lease (running_until, renewed each turn).
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .models import AiObsEvalJob, AiObsPayload, AiObsTurn
@@ -21,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 LABELS = ("good", "bad", "unsure")
 MAX_JOB_TURNS = 200
-MAX_JOB_USD = 100.0
+LEASE = timedelta(minutes=5)
 CATEGORY = "Observed"
 
 
@@ -114,11 +117,39 @@ def check_job(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str, Any]:
         raise Invalid("Sample 1 to 100 % of new turns.")
     if not (isinstance(turns, int) and 1 <= turns <= MAX_JOB_TURNS):
         raise Invalid(f"Score 1 to {MAX_JOB_TURNS} turns per run.")
-    if not (isinstance(usd, (int, float)) and not isinstance(usd, bool) and 0 < usd <= MAX_JOB_USD):
-        raise Invalid(f"The daily cap is more than $0 and at most ${MAX_JOB_USD:,.0f}.")
+    cap = tenant_cap(db, tid)
+    if not (isinstance(usd, (int, float)) and not isinstance(usd, bool) and 0 < usd <= cap):
+        raise Invalid(f"The daily cap is more than $0 and at most ${cap:,.2f} (the AI evaluations cost limit).")
+    from grc.modules.ai_models import pricing
+    conn = get_connection(db, tid, body.get("judge_connection_id"))
+    if pricing.price(getattr(conn, "provider", None) or "", model, pricing.tenant_overrides(db, tid)) is None:
+        raise Invalid(f"{model} has no known price, so the job's spend cannot be capped: set its price in "
+                      f"Administration > AI model connections first.")
     return {"name": name, "enabled": body.get("enabled") is not False, "source_id": body.get("source_id") or None,
             "judge_connection_id": body["judge_connection_id"], "judge_model": model, "scorers": scorers,
             "sample_pct": sample, "max_turns_per_run": turns, "max_usd_per_day": float(usd)}
+
+
+def tenant_cap(db: Session, tid: int) -> float:
+    """F17's tenant cost limit (max_experiment_usd): one job's daily cap, and all jobs' spend per day."""
+    from grc.modules.ai_evaluations.service import eval_settings
+    return float(eval_settings(db, tid)["max_experiment_usd"])
+
+
+def tenant_spent_today(db: Session, tid: int) -> float:
+    J = AiObsEvalJob
+    return float(db.query(func.coalesce(func.sum(J.spent_usd), 0.0))
+                 .filter(J.tenant_id == tid, J.spent_day == datetime.utcnow().strftime("%Y-%m-%d")).scalar() or 0.0)
+
+
+def claim(db: Session, job: AiObsEvalJob) -> bool:
+    """Take the job's run lease (atomic: one run per job across workers). Commits."""
+    J, now = AiObsEvalJob, datetime.utcnow()
+    n = (db.query(J).filter(J.id == job.id, or_(J.running_until.is_(None), J.running_until < now))
+         .update({"running_until": now + LEASE}, synchronize_session=False))
+    db.commit()
+    db.refresh(job)
+    return n == 1
 
 
 def _candidates(db: Session, tid: int, job: AiObsEvalJob) -> List[AiObsTurn]:
@@ -136,19 +167,33 @@ def _candidates(db: Session, tid: int, job: AiObsEvalJob) -> List[AiObsTurn]:
 
 
 def run_job(db: Session, tid: int, job: AiObsEvalJob) -> Dict[str, Any]:
-    """Score the job's next new turns. Commits after every turn. Returns the run's result."""
+    """Score the job's next new turns under its lease. Commits after every turn. Returns the run's result."""
+    if not claim(db, job):
+        return {"stopped": "Another run of this job is in progress."}
+    try:
+        return _run(db, tid, job)
+    finally:
+        db.rollback()                                 # a failed run must still give the lease back
+        job.running_until = None
+        db.commit()
+
+
+def _run(db: Session, tid: int, job: AiObsEvalJob) -> Dict[str, Any]:
     from grc.modules.ai_evaluations import metrics, runner, service as ev
     from grc.modules.ai_models import pricing
     from grc.modules.ai_models.service import get as get_connection
     today = datetime.utcnow().strftime("%Y-%m-%d")
+    cap = tenant_cap(db, tid)
     if job.spent_day != today:
         job.spent_day, job.spent_usd = today, 0.0
     result = {"scored": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0, "cost_usd": 0.0, "stopped": None}
     conn = get_connection(db, tid, job.judge_connection_id)
     if conn is None:
         result["stopped"] = "The judge's model connection no longer exists."
-    elif job.spent_usd >= job.max_usd_per_day:
+    elif job.spent_usd >= min(job.max_usd_per_day, cap):
         result["stopped"] = "Today's cost cap is reached."
+    elif tenant_spent_today(db, tid) >= cap:
+        result["stopped"] = "Today's cost cap for all evaluation jobs is reached."
     specs = [s for s in ev.all_scorers(db, tid) if s["key"] in set(job.scorers or [])]
     turns = _candidates(db, tid, job) if result["stopped"] is None else []
     overrides = pricing.tenant_overrides(db, tid)
@@ -181,12 +226,16 @@ def run_job(db: Session, tid: int, job: AiObsEvalJob) -> Dict[str, Any]:
         cost = meter.usd or 0.0
         result["cost_usd"] = round(result["cost_usd"] + cost, 6)
         job.spent_usd = round((job.spent_usd or 0.0) + cost, 6)
+        job.running_until = datetime.utcnow() + LEASE
         db.commit()
         if meter.usd is None and meter.tin:
             result["stopped"] = "The judge model has no price, so its spend cannot be capped: set its price first."
             break
-        if job.spent_usd >= job.max_usd_per_day:
+        if job.spent_usd >= min(job.max_usd_per_day, cap):
             result["stopped"] = "Today's cost cap is reached."
+            break
+        if tenant_spent_today(db, tid) >= cap:
+            result["stopped"] = "Today's cost cap for all evaluation jobs is reached."
             break
     job.last_run_at, job.last_result = datetime.utcnow(), result
     db.commit()

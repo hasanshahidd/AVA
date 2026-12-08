@@ -89,12 +89,13 @@ def _gateway_rows(db: Session, tid: int) -> List[Dict[str, Any]]:
         return []
 
 
-def _otel_rows(db: Session, tid: int) -> List[Dict[str, Any]]:
-    """Unregistered AI found by AI Observability telemetry (plan §8.27 O3): AI items only, never asset totals."""
+def _otel_rows(db: Session, tid: int, source_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Unregistered AI found by AI Observability telemetry (plan §8.27 O3): AI items only, never asset totals.
+    At most link.INVENTORY_PAGE rows (most recently seen); one source's row when source_id is given."""
     from ..ai_observability.link import inventory_rows
     try:
         with db.begin_nested():
-            return inventory_rows(db, tid)
+            return inventory_rows(db, tid, source_id=source_id)
     except Exception:  # noqa: BLE001
         logging.getLogger(__name__).warning("AI inventory: telemetry sources not listed", exc_info=True)
         return []
@@ -158,7 +159,8 @@ def _find_row(db: Session, tid: int, item_id: str) -> Dict[str, Any]:
     if item_id.startswith("gateway:"):
         rows = _gateway_rows(db, tid)
     elif item_id.startswith("otel:"):      # an unregistered AI app seen by AI Observability (read-only)
-        rows = _otel_rows(db, tid)
+        sid = item_id[5:]
+        rows = _otel_rows(db, tid, int(sid)) if sid.isdigit() else []
     else:
         parts = item_id.split(":", 1)
         if len(parts) != 2 or not parts[0].isdigit():

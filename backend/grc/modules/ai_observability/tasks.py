@@ -1,4 +1,5 @@
-"""Beat tasks of AI Observability: the daily retention purge and the hourly online evaluation jobs."""
+"""Beat tasks of AI Observability: the daily retention purge, the hourly online evaluation jobs and the hourly
+findings sweep (hits stored without a finding whose host is linked now)."""
 from __future__ import annotations
 
 import logging
@@ -34,6 +35,13 @@ def run_jobs(db: Session, tid: int) -> dict:
 def evals_all() -> dict:
     from grc.tasks.connectors import _tenant_loop
     return _tenant_loop(run_jobs, "AI observability eval jobs")
+
+
+@shared_task(name="ai_observability.sweep_findings")
+def sweep_findings() -> dict:
+    from grc.tasks.connectors import _tenant_loop
+    from .rules import sweep
+    return _tenant_loop(sweep, "AI observability findings sweep")
 
 
 @shared_task(name="ai_observability.run_job")

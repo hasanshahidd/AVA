@@ -9,7 +9,11 @@ Metrics: stored as deltas (cumulative sums are differenced per series), so sums 
 
 Text (prompts, replies, tool arguments): each string is cut to 64 KB, secrets are masked (always), personal data
 per tenant setting, and it is stored only when the tenant turned capture on (default off). The data-leak rule
-reads the masking counts either way; no text ever lands in a span, a hit or an audit row.
+reads the masking counts either way; no text ever lands in a span, a hit or an audit row. A batch scans at most
+512 KB of text (16 texts a span): past that, texts are counted as unscanned and not stored.
+
+Bounds per batch: 50 resources, 5000 spans / points, 500 new sessions, 1000 new turns; per tenant 500 sources
+(more fold into one "overflow" source and raise one workflow event). Timestamps are clamped to now +/- 24 hours.
 """
 from __future__ import annotations
 
@@ -20,11 +24,11 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from . import keys as K
-from .models import AiObsMetricPoint, AiObsPayload, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
+from .models import AiObsMetricPoint, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
 from .otlp import attrs, is_cumulative, is_error_status, nanos
 
 logger = logging.getLogger(__name__)
@@ -33,6 +37,17 @@ TEXT_CAP = 64 * 1024              # characters per string, before masking
 MAX_SPANS = 5000                  # per batch
 MAX_POINTS = 5000
 MAX_MODELS = 50                   # models_seen per source
+MAX_RESOURCES = 50                # resource blocks per batch
+MAX_SOURCES = 500                 # per tenant; new ones past this fold into the overflow source
+MAX_NEW_SESSIONS = 500            # per batch
+MAX_NEW_TURNS = 1000              # per batch
+TEXT_BUDGET = 512 * 1024          # characters scanned per batch
+MAX_TEXTS_PER_SPAN = 16
+MAX_EVENTS_PER_SPAN = 32
+CLOCK_SKEW = timedelta(hours=24)
+OVERFLOW_FP = "overflow"
+OVERFLOW_EVENT = "ai.otel_source_overflow"
+COST_METRICS = ("cost.usage", "cost_usage")
 LEAK_PII = ["EMAIL_ADDRESS", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "PK_CNIC"]
 KINDS = ("invoke_agent", "chat", "execute_tool", "other")
 _CHAT_OPS = {"chat", "text_completion", "generate_content", "completion"}
@@ -89,7 +104,23 @@ def _s(v: Any, n: int) -> Optional[str]:
 
 
 def _dt(ns: Optional[int]) -> datetime:
-    return datetime.utcfromtimestamp(ns / 1e9) if ns else datetime.utcnow()
+    """The OTLP time, clamped to now +/- 24 h (a wrong clock must not land rows outside retention or charts)."""
+    now = datetime.utcnow()
+    if not ns:
+        return now
+    try:
+        t = datetime.utcfromtimestamp(ns / 1e9)
+    except (OverflowError, OSError, ValueError):
+        return now
+    return min(max(t, now - CLOCK_SKEW), now + CLOCK_SKEW)
+
+
+def _mask(v: Optional[str]) -> Optional[str]:
+    """Names (span, tool, error type) are shown in views: mask any secret pasted into them."""
+    if not v:
+        return v
+    from grc.ai_gateway.masking import mask_secrets
+    return mask_secrets(v)[0]
 
 
 def provider_of(model: Optional[str], given: Optional[str]) -> Optional[str]:
@@ -130,12 +161,13 @@ def _as_text(v: Any) -> Optional[str]:
         return None
 
 
-def scan_text(text: str, pii_mask: bool) -> Tuple[str, bool, int, int]:
+def scan_text(text: str, pii_mask: bool, cap: int = TEXT_CAP) -> Tuple[str, bool, int, int]:
     """(masked text, truncated, secrets masked, personal-data hits). Secrets always masked; personal data
     replaced only with pii_mask. Detector failures leave the secret rules' result (never the raw text)."""
     from grc.ai_gateway.masking import mask_secrets
-    cut = len(text) > TEXT_CAP
-    text = text[:TEXT_CAP]
+    cap = min(cap, TEXT_CAP)
+    cut = len(text) > cap
+    text = text[:cap]
     masked, n = mask_secrets(text)
     pii = 0
     try:
@@ -155,7 +187,7 @@ def texts_of(a: Dict[str, Any], events: Any = None) -> List[Tuple[str, str]]:
         t = _as_text(a.get(k))
         if t:
             out.append((role, t))
-    for ev in events or []:
+    for ev in (events if isinstance(events, list) else [])[:MAX_EVENTS_PER_SPAN]:
         if not isinstance(ev, dict):
             continue
         role = _EVENT_ROLE.get(str(ev.get("name") or ""))
@@ -163,7 +195,7 @@ def texts_of(a: Dict[str, Any], events: Any = None) -> List[Tuple[str, str]]:
         t = _as_text(_first(ea, "content", "message", "gen_ai.event.content"))
         if role and t:
             out.append((role, t))
-    return out
+    return out[:MAX_TEXTS_PER_SPAN]
 
 
 class Batch:
@@ -182,40 +214,85 @@ class Batch:
         self.new_spans: List[Tuple[AiObsSpan, AiObsTurn, Dict[str, int]]] = []   # (span, turn, {secrets, pii})
         self.leaks: Dict[int, Dict[str, int]] = defaultdict(lambda: {"secrets": 0, "pii": 0})   # turn id -> counts
         self.models_before: Dict[int, Tuple] = {}
-        self.counts = {"spans": 0, "turns": 0, "points": 0, "events": 0}
+        self.counts = {"spans": 0, "turns": 0, "points": 0, "events": 0, "texts_unscanned": 0, "dropped": 0}
+        self.text_left = TEXT_BUDGET
+        self.span_ids: Dict[int, set] = {}                 # turn id -> stored span ids (exporter retries)
+        self.new_sessions = self.new_turns = 0
+        self.source_count: Optional[int] = None
+        self.moved_from: set = set()                       # trace-id fallback sessions a turn left
+        self.month = datetime.utcnow().strftime("%Y-%m")
 
     # ── sources ──
     def source(self, res: Dict[str, Any], now: datetime) -> AiObsSource:
+        """One source per (service, host, agent, ingest key): a key never takes over another key's source."""
         service = _s(res.get("service.name"), 200) or "unknown_service"
         host = _s(_first(res, "host.name", "host.hostname"), 255)
         ip = _s(_first(res, "host.ip", "net.host.ip"), 64)
         agent = _s(_first(res, "gen_ai.agent.name", "agent.name"), 200)
-        fp = hashlib.sha256(f"{service}|{(host or '').lower()}|{agent or ''}".encode()).hexdigest()
+        legacy = hashlib.sha256(f"{service}|{(host or '').lower()}|{agent or ''}".encode()).hexdigest()
+        fp = hashlib.sha256(f"{service}|{(host or '').lower()}|{agent or ''}|{self.key_id or ''}".encode()).hexdigest()
         if fp in self.sources:
             return self.sources[fp]
-        db = self.db
-        src = db.query(AiObsSource).filter(AiObsSource.tenant_id == self.tid, AiObsSource.fingerprint == fp).first()
+        db, S = self.db, AiObsSource
+        src = db.query(S).filter(S.tenant_id == self.tid, S.fingerprint == fp).first()
+        if src is None:      # stored before the key was part of the fingerprint: adopt it only if it is this key's
+            src = (db.query(S).filter(S.tenant_id == self.tid, S.fingerprint == legacy,
+                                      or_(S.key_id.is_(None), S.key_id == self.key_id)).first())
+            if src is not None:
+                src.fingerprint = fp
         if src is None:
-            src = AiObsSource(tenant_id=self.tid, fingerprint=fp, service_name=service, host_name=host, agent_name=agent,
-                              first_seen=now, last_seen=now, models_seen=[], approval="unreviewed", has_traces=False)
+            if self._sources_full():
+                return self._overflow(now)
+            src = S(tenant_id=self.tid, fingerprint=fp, service_name=service, host_name=host, agent_name=agent,
+                    first_seen=now, last_seen=now, models_seen=[], approval="unreviewed", has_traces=False,
+                    key_id=self.key_id)
             db.add(src)
             db.flush()
             self.new_sources.add(src.id)
-        src.last_seen = max(src.last_seen or now, now)
+            self.source_count = (self.source_count or 0) + 1
         src.service_version = _s(res.get("service.version"), 64) or src.service_version
         src.host_ip = ip or src.host_ip
+        return self._touch(fp, src, now)
+
+    def _touch(self, fp: str, src: AiObsSource, now: datetime) -> AiObsSource:
+        src.last_seen = max(src.last_seen or now, now)
         src.stream = (self.stream or src.stream)
-        src.key_id = self.key_id or src.key_id
+        if src.key_id is None:
+            src.key_id = self.key_id
+        if src.month != self.month:                         # a new month: the budget counters start again
+            src.month, src.month_span_usd, src.month_metric_usd = self.month, 0.0, 0.0
         self.models_before.setdefault(src.id, tuple(src.models_seen or []))
         self.sources[fp] = src
         return src
+
+    def _sources_full(self) -> bool:
+        if self.source_count is None:
+            self.source_count = (self.db.query(func.count(AiObsSource.id))
+                                 .filter(AiObsSource.tenant_id == self.tid).scalar() or 0)
+        return self.source_count >= MAX_SOURCES
+
+    def _overflow(self, now: datetime) -> AiObsSource:
+        """The one source new senders fold into once the tenant has MAX_SOURCES; announced once."""
+        S = AiObsSource
+        src = self.db.query(S).filter(S.tenant_id == self.tid, S.fingerprint == OVERFLOW_FP).first()
+        if src is None:
+            src = S(tenant_id=self.tid, fingerprint=OVERFLOW_FP, service_name="overflow", first_seen=now,
+                    last_seen=now, models_seen=[], approval="unreviewed", has_traces=False)
+            self.db.add(src)
+            self.db.flush()
+            from grc.modules.ai_inventory.service import _emit
+            _emit(self.db, self.tid, [(OVERFLOW_EVENT, {
+                "source_id": src.id, "limit": MAX_SOURCES,
+                "message": f"More than {MAX_SOURCES} telemetry sources: new ones are grouped under 'overflow'.",
+                "link": "/ai/observability?tab=rules"}, "otel:overflow")])
+        return self._touch(OVERFLOW_FP, src, now)
 
     def saw_model(self, src: AiObsSource, model: Optional[str]) -> None:
         if model and model not in (src.models_seen or []) and len(src.models_seen or []) < MAX_MODELS:
             src.models_seen = [*(src.models_seen or []), model]       # a new list: JSON columns track reassignment
 
     # ── sessions and turns ──
-    def session(self, src: AiObsSource, key: str, at: datetime, user: Optional[str]) -> AiObsSession:
+    def session(self, src: AiObsSource, key: str, at: datetime, user: Optional[str]) -> Optional[AiObsSession]:
         key = key[:128]
         ck = (src.id, key)
         s = self.sessions.get(ck)
@@ -223,6 +300,9 @@ class Batch:
             s = (self.db.query(AiObsSession).filter(AiObsSession.tenant_id == self.tid, AiObsSession.source_id == src.id,
                                                    AiObsSession.session_key == key).first())
             if s is None:
+                if self.new_sessions >= MAX_NEW_SESSIONS:
+                    return None
+                self.new_sessions += 1
                 s = AiObsSession(tenant_id=self.tid, source_id=src.id, session_key=key, started_at=at, last_at=at)
                 self.db.add(s)
                 self.db.flush()
@@ -231,32 +311,74 @@ class Batch:
             s.user_hash = K.user_hash(self.tid, user)
         return s
 
-    def turn(self, src: AiObsSource, trace_id: str, session_key: str, at: datetime, user: Optional[str]) -> AiObsTurn:
+    def turn(self, src: AiObsSource, trace_id: str, session_key: str, at: datetime,
+             user: Optional[str]) -> Optional[AiObsTurn]:
+        """The trace's turn; None (counted as dropped) once the batch's new-turn or new-session cap is reached."""
         ck = (src.id, trace_id)
         t = self.turns.get(ck)
         if t is None:
             t = (self.db.query(AiObsTurn).filter(AiObsTurn.tenant_id == self.tid, AiObsTurn.source_id == src.id,
                                                 AiObsTurn.trace_id == trace_id).first())
             if t is None:
-                s = self.session(src, session_key, at, user)
+                s = self.session(src, session_key, at, user) if self.new_turns < MAX_NEW_TURNS else None
+                if s is None:
+                    self.counts["dropped"] += 1
+                    return None
+                self.new_turns += 1
                 t = AiObsTurn(tenant_id=self.tid, session_id=s.id, source_id=src.id, trace_id=trace_id, started_at=at,
                               ended_at=at)
                 self.db.add(t)
                 self.db.flush()
+                self.span_ids[t.id] = set()
                 self.counts["turns"] += 1
             self.turns[ck] = t
+        if session_key[:128] != trace_id:
+            self._reparent(src, t, session_key, at, user)
         return t
+
+    def _reparent(self, src: AiObsSource, t: AiObsTurn, session_key: str, at: datetime, user: Optional[str]) -> None:
+        """A turn first stored under its trace id (no session id yet) moves to its real session when one arrives."""
+        cur = self.db.get(AiObsSession, t.session_id)
+        if cur is None or cur.session_key != t.trace_id:
+            return
+        s = self.session(src, session_key, at, user)
+        if s is None or s.id == cur.id:
+            return
+        t.session_id = s.id
+        self.db.query(AiObsRuleHit).filter(AiObsRuleHit.turn_id == t.id).update({"session_id": s.id},
+                                                                                 synchronize_session=False)
+        self.moved_from.add(cur.id)
+        self.dirty_turns.add(t.id)
+
+    def rekey(self, src: AiObsSource, t: AiObsTurn, trace_id: str) -> None:
+        """A log-built turn (trace id log:<prompt id>) whose trace arrived: drop its log steps, keep the trace's."""
+        self.db.query(AiObsPayload).filter(AiObsPayload.turn_id == t.id).delete(synchronize_session=False)
+        self.db.query(AiObsSpan).filter(AiObsSpan.turn_id == t.id).delete(synchronize_session=False)
+        self.turns.pop((src.id, t.trace_id), None)
+        t.trace_id = trace_id
+        t.has_content = False
+        self.turns[(src.id, trace_id)] = t
+        self.span_ids[t.id] = set()
+        self.dirty_turns.add(t.id)
 
     # ── spans ──
     def add_span(self, t: AiObsTurn, f: Dict[str, Any], texts: List[Tuple[str, str]]) -> Optional[AiObsSpan]:
         db = self.db
-        if db.query(AiObsSpan.id).filter(AiObsSpan.turn_id == t.id, AiObsSpan.span_id == f["span_id"]).first():
+        seen = self.span_ids.get(t.id)
+        if seen is None:
+            seen = self.span_ids[t.id] = {r[0] for r in db.query(AiObsSpan.span_id).filter(AiObsSpan.turn_id == t.id)}
+        if f["span_id"] in seen:
             return None                                      # an exporter retry: the span is already stored
+        seen.add(f["span_id"])
         sp = AiObsSpan(tenant_id=self.tid, turn_id=t.id, **f)
         db.add(sp)
         leak = {"secrets": 0, "pii": 0}
-        for role, raw in texts:
-            masked, cut, n, pii = scan_text(raw, self.cfg["pii_mask"])
+        for role, raw in texts[:MAX_TEXTS_PER_SPAN]:
+            if self.text_left <= 0:
+                self.counts["texts_unscanned"] += 1          # past the batch budget: counted, never scanned or kept
+                continue
+            masked, cut, n, pii = scan_text(raw, self.cfg["pii_mask"], self.text_left)
+            self.text_left -= min(len(raw), TEXT_CAP, self.text_left)
             leak["secrets"] += n
             leak["pii"] += pii
             if self.cfg["capture_text"]:
@@ -269,6 +391,11 @@ class Batch:
         self.dirty_turns.add(t.id)
         self.counts["spans"] += 1
         return sp
+
+
+def _resources(data: Dict[str, Any], field: str) -> List[Any]:
+    items = data.get(field)
+    return items[:MAX_RESOURCES] if isinstance(items, list) else []
 
 
 # ─── traces ──────────────────────────────────────────────────────────────────
@@ -292,8 +419,9 @@ def _kind(a: Dict[str, Any], name: str) -> str:
 
 
 def span_fields(sp: Dict[str, Any], a: Dict[str, Any], overrides: Dict[str, Any]) -> Dict[str, Any]:
-    name = _s(sp.get("name"), 200) or "span"
-    kind = _kind(a, name)
+    raw_name = _s(sp.get("name"), 200) or "span"
+    kind = _kind(a, raw_name)
+    name = _mask(raw_name)
     start, end = nanos(sp.get("startTimeUnixNano")), nanos(sp.get("endTimeUnixNano"))
     dur = max(0, (end - start) // 1_000_000) if start and end and end >= start else (_int(a.get("duration_ms")) or 0)
     model = _s(_first(a, "gen_ai.response.model", "gen_ai.request.model", "model", "llm.model_name"), 200)
@@ -308,19 +436,19 @@ def span_fields(sp: Dict[str, Any], a: Dict[str, Any], overrides: Dict[str, Any]
         cost = _price(provider, model, tin, tout, overrides)
         cost_src = "priced" if cost is not None else None
     tool = _s(_first(a, "gen_ai.tool.name", "tool_name", "tool.name"), 200)
-    if kind == "execute_tool" and not tool and name.lower().startswith("execute_tool "):
-        tool = name[13:].strip()[:200] or None
+    if kind == "execute_tool" and not tool and raw_name.lower().startswith("execute_tool "):
+        tool = raw_name[13:].strip()[:200] or None
     err = is_error_status(sp.get("status")) or a.get("success") is False
     return {"span_id": (str(sp.get("spanId") or "")[:32] or hashlib.sha1(json.dumps(sp, default=str).encode()).hexdigest()[:16]),
             "parent_span_id": str(sp.get("parentSpanId") or "")[:32] or None, "kind": kind, "name": name,
             "started_at": _dt(start), "duration_ms": min(dur, 2 ** 31 - 1), "model": model,
-            "provider": provider, "agent_name": _s(a.get("gen_ai.agent.name"), 200), "tool_name": tool,
+            "provider": provider, "agent_name": _s(a.get("gen_ai.agent.name"), 200), "tool_name": _mask(tool),
             "tokens_in": tin, "tokens_out": tout,
             "cache_read": _int(_first(a, "gen_ai.usage.cache_read_input_tokens", "gen_ai.usage.cache_read_tokens",
                                       "cache_read_tokens")),
             "cache_write": _int(_first(a, "gen_ai.usage.cache_creation_input_tokens", "cache_creation_tokens")),
             "cost_usd": cost, "cost_source": cost_src, "status": "error" if err else "ok",
-            "error_type": _s(_first(a, "error.type", "error"), 120) if err else None}
+            "error_type": _mask(_s(a.get("error.type"), 120)) if err else None}
 
 
 def _session_key(a: Dict[str, Any], res: Dict[str, Any], fallback: str) -> str:
@@ -336,7 +464,7 @@ def _user(a: Dict[str, Any], res: Dict[str, Any]) -> Optional[str]:
 def ingest_traces(b: Batch, data: Dict[str, Any]) -> None:
     now = datetime.utcnow()
     budget = MAX_SPANS
-    for rs in data.get("resourceSpans") or []:
+    for rs in _resources(data, "resourceSpans"):
         res = attrs(((rs or {}).get("resource") or {}).get("attributes"))
         src = b.source(res, now)
         src.has_traces = True
@@ -353,7 +481,10 @@ def ingest_traces(b: Batch, data: Dict[str, Any]) -> None:
             sa = next((a for _, a in spans if _first(a, "session.id", "gen_ai.conversation.id")), root[1])
             ua = next((a for _, a in spans if _user(a, {})), root[1])
             first = min((nanos(sp.get("startTimeUnixNano")) or 0) for sp, _ in spans) or None
+            _merge_logged(b, src, trace_id, spans)
             t = b.turn(src, trace_id, _session_key(sa, res, trace_id), _dt(first), _user(ua, res))
+            if t is None:
+                continue
             has_chat = any(_kind(a, str(sp.get("name") or "")) == "chat" for sp, a in spans)
             for sp, a in spans:
                 f = span_fields(sp, a, b.overrides)
@@ -361,6 +492,20 @@ def ingest_traces(b: Batch, data: Dict[str, Any]) -> None:
                     f["kind"] = "invoke_agent"
                 b.saw_model(src, f["model"])
                 b.add_span(t, f, texts_of(a, sp.get("events")))
+
+
+def _merge_logged(b: Batch, src: AiObsSource, trace_id: str, spans) -> None:
+    """The same prompt already stored from logs (turn log:<prompt id>) becomes this trace's turn: never counted twice."""
+    pid = next((_s(a.get("prompt.id"), 100) for _, a in spans if a.get("prompt.id")), None)
+    if not pid or (src.id, trace_id) in b.turns:
+        return
+    T = AiObsTurn
+    logged = b.turns.get((src.id, f"log:{pid}")) or (
+        b.db.query(T).filter(T.tenant_id == b.tid, T.source_id == src.id, T.trace_id == f"log:{pid}").first())
+    if logged is None or b.db.query(T.id).filter(T.tenant_id == b.tid, T.source_id == src.id,
+                                                 T.trace_id == trace_id).first():
+        return
+    b.rekey(src, logged, trace_id)
 
 
 # ─── logs (Claude-Code-style events) ─────────────────────────────────────────
@@ -374,7 +519,7 @@ def _event_name(rec: Dict[str, Any], a: Dict[str, Any]) -> str:
 def ingest_logs(b: Batch, data: Dict[str, Any]) -> None:
     now = datetime.utcnow()
     budget = MAX_SPANS
-    for rl in data.get("resourceLogs") or []:
+    for rl in _resources(data, "resourceLogs"):
         res = attrs(((rl or {}).get("resource") or {}).get("attributes"))
         src = b.source(res, now)
         for sl in rl.get("scopeLogs") or []:
@@ -406,6 +551,8 @@ def _log_event(b: Batch, src: AiObsSource, res: Dict[str, Any], rec: Dict[str, A
                   .order_by(AiObsTurn.started_at.desc()).first())
         trace = latest[0] if latest else f"log:{skey[:60]}:{at:%Y%m%d%H%M}"
     t = b.turn(src, trace[:64], skey, at, _user(a, res))
+    if t is None:
+        return
     dur = _int(a.get("duration_ms")) or 0
     eid = hashlib.sha1(f"{ev}|{ts}|{json.dumps(a, sort_keys=True, default=str)}".encode()).hexdigest()[:16]
     if ev == "user_prompt":
@@ -440,8 +587,8 @@ def _points(metric: Dict[str, Any]) -> Tuple[Optional[str], Iterable[Dict[str, A
 def ingest_metrics(b: Batch, data: Dict[str, Any]) -> None:
     now = datetime.utcnow()
     budget = MAX_POINTS
-    last: Dict[str, float] = {}
-    for rm in data.get("resourceMetrics") or []:
+    pending = []
+    for rm in _resources(data, "resourceMetrics"):
         res = attrs(((rm or {}).get("resource") or {}).get("attributes"))
         src = b.source(res, now)
         for sm in rm.get("scopeMetrics") or []:
@@ -454,33 +601,65 @@ def ingest_metrics(b: Batch, data: Dict[str, Any]) -> None:
                     if budget <= 0 or not isinstance(p, dict):
                         break
                     budget -= 1
-                    _point(b, src, name, kind, p, cumulative, last)
+                    pt = _parse_point(src, name, kind, p, cumulative)
+                    if pt is not None:
+                        pending.append(pt)
+    last, stored = _known(b, pending)
+    for pt in pending:
+        _store_point(b, pt, last, stored)
 
 
-def _point(b: Batch, src: AiObsSource, name: str, kind: str, p: Dict[str, Any], cumulative: bool,
-           last: Dict[str, float]) -> None:
+def _parse_point(src: AiObsSource, name: str, kind: str, p: Dict[str, Any], cumulative: bool) -> Optional[Dict[str, Any]]:
     a = attrs(p.get("attributes"))
     raw = _float(p.get("sum")) if kind == "histogram" else _float(_first(p, "asDouble", "asInt"))
     if raw is None:
-        return
+        return None
     start = nanos(p.get("startTimeUnixNano")) or 0
     series = hashlib.sha256(json.dumps([src.id, name, sorted((k, str(v)) for k, v in a.items()), start if cumulative else 0],
                                        default=str).encode()).hexdigest()
+    return {"src": src, "name": name, "a": a, "raw": raw, "series": series, "cumulative": cumulative,
+            "ts": _dt(nanos(p.get("timeUnixNano")))}
+
+
+def _known(b: Batch, pending: List[Dict[str, Any]]) -> Tuple[Dict[str, float], set]:
+    """One read for the whole batch: each series' latest raw value and the (series, time) points already stored."""
+    M = AiObsMetricPoint
+    series = list({pt["series"] for pt in pending})
+    last: Dict[str, float] = {}
+    stored: set = set()
+    if not series:
+        return last, stored
+    since = min(pt["ts"] for pt in pending)
+    for i in range(0, len(series), 500):
+        chunk = series[i:i + 500]
+        latest = (b.db.query(M.series, func.max(M.ts).label("ts")).filter(M.tenant_id == b.tid, M.series.in_(chunk))
+                  .group_by(M.series).subquery())
+        for sr, raw in (b.db.query(M.series, M.raw).join(latest, and_(M.series == latest.c.series, M.ts == latest.c.ts))
+                        .filter(M.raw.isnot(None))):
+            last[sr] = raw
+        stored |= {(sr, ts) for sr, ts in b.db.query(M.series, M.ts).filter(M.tenant_id == b.tid, M.series.in_(chunk),
+                                                                            M.ts >= since)}
+    return last, stored
+
+
+def _store_point(b: Batch, pt: Dict[str, Any], last: Dict[str, float], stored: set) -> None:
+    series, raw, src = pt["series"], pt["raw"], pt["src"]
+    if (series, pt["ts"]) in stored:
+        return                                               # an exporter retry: the point is already stored
+    stored.add((series, pt["ts"]))
     value = raw
-    if cumulative:
+    if pt["cumulative"]:
         prev = last.get(series)
-        if prev is None:
-            row = (b.db.query(AiObsMetricPoint.raw).filter(AiObsMetricPoint.series == series)
-                   .order_by(AiObsMetricPoint.ts.desc()).first())
-            prev = row[0] if row else None
         value = raw - prev if prev is not None and raw >= prev else raw
         last[series] = raw
+    a = pt["a"]
     model = _s(a.get("model"), 200)
     b.saw_model(src, model)
-    b.db.add(AiObsMetricPoint(tenant_id=b.tid, source_id=src.id, name=name,
-                              ts=_dt(nanos(p.get("timeUnixNano"))), value=value, raw=raw if cumulative else None,
-                              series=series, kind=_s(a.get("type"), 16), model=model,
-                              session_key=_s(a.get("session.id"), 128)))
+    if any(pt["name"].endswith(x) for x in COST_METRICS) and pt["ts"].strftime("%Y-%m") == b.month:
+        src.month_metric_usd = (src.month_metric_usd or 0.0) + value
+    b.db.add(AiObsMetricPoint(tenant_id=b.tid, source_id=src.id, name=pt["name"], ts=pt["ts"], value=value,
+                              raw=raw if pt["cumulative"] else None, series=series, kind=_s(a.get("type"), 16),
+                              model=model, session_key=_s(a.get("session.id"), 128)))
     b.counts["points"] += 1
 
 
@@ -497,11 +676,13 @@ def refresh_turn(db: Session, t: AiObsTurn) -> None:
     t.ended_at = max(r.started_at + timedelta(milliseconds=r.duration_ms or 0) for r in rows)
     t.duration_ms = int((t.ended_at - t.started_at).total_seconds() * 1000)
     t.tool_calls = sum(1 for r in rows if r.kind == "execute_tool")
-    t.tokens_in = sum(r.tokens_in or 0 for r in rows)
-    t.tokens_out = sum(r.tokens_out or 0 for r in rows)
-    t.cache_read = sum(r.cache_read or 0 for r in rows)
-    t.cache_write = sum(r.cache_write or 0 for r in rows)
-    costs = [r.cost_usd for r in rows if r.cost_usd is not None]
+    # model calls carry the usage; an agent span's totals repeat it, so those count only when there is no chat step
+    usage = [r for r in rows if r.kind == "chat"] or rows
+    t.tokens_in = sum(r.tokens_in or 0 for r in usage)
+    t.tokens_out = sum(r.tokens_out or 0 for r in usage)
+    t.cache_read = sum(r.cache_read or 0 for r in usage)
+    t.cache_write = sum(r.cache_write or 0 for r in usage)
+    costs = [r.cost_usd for r in usage if r.cost_usd is not None]
     t.cost_usd = round(sum(costs), 8) if costs else None
     t.errors = sum(1 for r in rows if r.status == "error")
     t.status = "error" if t.errors else "ok"
@@ -528,16 +709,26 @@ def refresh_session(db: Session, s: AiObsSession) -> None:
 
 
 def finish(b: Batch) -> None:
-    """Recompute the aggregates of every turn and session the batch touched."""
+    """Recompute the aggregates of every turn and session the batch touched; keep the month's span spend."""
     b.db.flush()
-    sessions = set()
+    sessions = set(b.moved_from)
+    by_id = {src.id: src for src in b.sources.values()}
     for t in b.turns.values():
         if t.id in b.dirty_turns:
+            before = t.cost_usd or 0.0
             refresh_turn(b.db, t)
+            src = by_id.get(t.source_id)
+            if src is not None and t.started_at.strftime("%Y-%m") == b.month:
+                src.month_span_usd = max(0.0, (src.month_span_usd or 0.0) + (t.cost_usd or 0.0) - before)
             sessions.add(t.session_id)
     b.db.flush()
     for sid in sessions:
-        refresh_session(b.db, b.db.get(AiObsSession, sid))
+        s = b.db.get(AiObsSession, sid)
+        if s is None:
+            continue
+        refresh_session(b.db, s)
+        if sid in b.moved_from and not s.turns:
+            b.db.delete(s)                                   # the trace-id session its only turn left
     b.db.flush()
 
 

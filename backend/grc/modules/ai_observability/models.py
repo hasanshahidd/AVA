@@ -34,6 +34,7 @@ class AiObsKey(Base):
     key_prefix = Column(String(80), nullable=False)
     key_last4 = Column(String(4), nullable=False)
     rpm_limit = Column(Integer, nullable=True)               # export batches per minute (None = the default)
+    allowed_hosts = Column(JSON, nullable=True)              # host names / IPs whose sources link to their asset at once
     revoked_at = Column(DateTime, nullable=True)
     revoked_by = Column(Integer, nullable=True)
     last_used_at = Column(DateTime, nullable=True)
@@ -46,16 +47,21 @@ class AiObsSource(Base):
 
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
-    fingerprint = Column(String(64), nullable=False)         # sha256(service | host | agent)
+    fingerprint = Column(String(64), nullable=False)         # sha256(service | host | agent | key id)
     service_name = Column(String(200), nullable=False)
     service_version = Column(String(64), nullable=True)
     host_name = Column(String(255), nullable=True)
     host_ip = Column(String(64), nullable=True)
     agent_name = Column(String(200), nullable=True)          # gen_ai.agent.name, when the app sends one
     stream = Column(String(64), nullable=True)               # the stream-name header
-    key_id = Column(Integer, nullable=True)
+    key_id = Column(Integer, nullable=True)                  # the key that created it; never changes
     catalogue_key = Column(String(64), nullable=True)        # AI catalogue key of the tool (claude-code, cursor, ...)
-    host_asset_id = Column(Integer, nullable=True, index=True)
+    host_asset_id = Column(Integer, nullable=True, index=True)   # set only when the link is trusted (auto or confirmed)
+    host_link = Column(String(12), nullable=True)            # auto (key's allowed hosts) | confirmed (by an admin)
+    suggested_host_id = Column(Integer, nullable=True)       # a name / IP match waiting for an admin to confirm it
+    host_link_by = Column(String(200), nullable=True)
+    host_link_at = Column(DateTime, nullable=True)
+    linked_at = Column(DateTime, nullable=True)              # last link attempt (unlinked sources retry every 10 min)
     ai_item_ref = Column(String(200), nullable=True)         # "{host_id}:{key}" or "otel:{id}" (unregistered)
     linked_models = Column(JSON, nullable=True)              # the models last pushed to the AI item
     models_seen = Column(JSON, nullable=True)
@@ -64,6 +70,9 @@ class AiObsSource(Base):
     approval_by = Column(String(200), nullable=True)
     approval_at = Column(DateTime, nullable=True)
     budget_usd = Column(Float, nullable=True)                # monthly budget for this source (overrides the rule's)
+    month = Column(String(7), nullable=True)                 # YYYY-MM of the counters below
+    month_span_usd = Column(Float, nullable=False, default=0.0)     # month-to-date cost from spans
+    month_metric_usd = Column(Float, nullable=False, default=0.0)   # month-to-date cost from cost metrics
     first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
     last_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
 
@@ -152,7 +161,8 @@ class AiObsSpan(Base):
     status = Column(String(8), nullable=False, default="ok")
     error_type = Column(String(120), nullable=True)
 
-    __table_args__ = (UniqueConstraint("turn_id", "span_id", name="uq_ai_obs_span"),)
+    __table_args__ = (UniqueConstraint("turn_id", "span_id", name="uq_ai_obs_span"),
+                      Index("ix_ai_obs_span_time", "tenant_id", "started_at"))
 
 
 class AiObsPayload(Base):
@@ -185,7 +195,8 @@ class AiObsMetricPoint(Base):
     model = Column(String(200), nullable=True)
     session_key = Column(String(128), nullable=True)
 
-    __table_args__ = (Index("ix_ai_obs_metric_time", "tenant_id", "ts"), Index("ix_ai_obs_metric_series", "series", "ts"))
+    __table_args__ = (Index("ix_ai_obs_metric_time", "tenant_id", "ts"),
+                      Index("uq_ai_obs_metric_series_ts", "series", "ts", unique=True))
 
 
 class AiObsRuleHit(Base):
@@ -196,12 +207,13 @@ class AiObsRuleHit(Base):
     rule = Column(String(24), nullable=False)                # model_allowlist | risky_tool | data_leak | budget
     severity = Column(String(12), nullable=False)
     source_id = Column(Integer, nullable=False, index=True)
-    session_id = Column(Integer, nullable=True)
+    session_id = Column(Integer, nullable=True, index=True)
     turn_id = Column(Integer, nullable=True)
     span_id = Column(String(32), nullable=True)
     host_asset_id = Column(Integer, nullable=True)
+    host_unconfirmed = Column(Boolean, nullable=False, default=False)   # on a suggested host: no finding until confirmed
     ai_item_ref = Column(String(200), nullable=True)
-    subject = Column(String(200), nullable=True)             # the model, the tool or "secret" / "personal data"
+    subject = Column(String(200), nullable=True)             # the model, the tool, "secret" / "personal data", the month
     detail = Column(String(500), nullable=True)              # names and counts only, never captured text
     vuln_id = Column(String(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -226,6 +238,7 @@ class AiObsEvalJob(Base):
     spent_day = Column(String(10), nullable=True)            # YYYY-MM-DD the spend below belongs to
     spent_usd = Column(Float, nullable=False, default=0.0)
     last_run_at = Column(DateTime, nullable=True)
+    running_until = Column(DateTime, nullable=True)          # run lock: set while a run holds the job (lease)
     last_turn_id = Column(Integer, nullable=False, default=0)
     last_result = Column(JSON, nullable=True)                # {scored, passed, failed, skipped, errors, cost_usd}
     created_by = Column(Integer, nullable=True)

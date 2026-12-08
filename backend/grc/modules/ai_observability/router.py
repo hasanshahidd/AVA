@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from grc.models import get_db
 from grc.routers.admin_router import check_permission, require_permission
 
-from . import evals, keys as K, retention, stats
+from . import evals, keys as K, link, retention, rules, stats
 from .models import AiObsEvalJob, AiObsKey, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsTurn
 
 VIEW = "assets:ai_governance:view"
@@ -33,6 +33,13 @@ Range = Literal["1h", "24h", "7d", "30d"]
 MAX_DELETE_IDS = 1000
 AUDIT_IDS = 5000
 PLACEHOLDER_KEY = "<your CAIVA ingest key>"
+RUN_EVERY_SECONDS = 300            # one manual run per eval job per 5 minutes
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(v: Any) -> Any:
+    """A cell a spreadsheet would run as a formula is prefixed with a quote (CSV formula injection)."""
+    return "'" + v if isinstance(v, str) and v.startswith(_FORMULA_START) else v
 
 
 def _tenant(db: Session) -> int:
@@ -204,6 +211,39 @@ def update_source(source_id: int, body: SourceIn, request: Request, db: Session 
     return stats.source_view(s)
 
 
+class HostIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    host_asset_id: Optional[int] = None          # default: the suggested host
+
+
+@router.post("/sources/{source_id}/confirm-host",
+             description="Confirm the source's host (the suggested one, or another asset): links its AI item and "
+                         "raises the findings its stored hits are waiting for")
+def confirm_host(source_id: int, body: HostIn, request: Request, db: Session = Depends(get_db),
+                 user=Depends(require_edit)):
+    from grc.models import ITAsset
+    tid = _tenant(db)
+    s = db.query(AiObsSource).filter(AiObsSource.tenant_id == tid, AiObsSource.id == source_id).first()
+    if s is None:
+        raise HTTPException(404, "Source not found")
+    hid = body.host_asset_id or s.suggested_host_id
+    host = db.query(ITAsset).filter(ITAsset.tenant_id == tid, ITAsset.id == hid).first() if hid else None
+    if host is None:
+        raise HTTPException(422, "Choose the host asset this source runs on.")
+    before = {"host_asset_id": s.host_asset_id, "host_link": s.host_link, "suggested_host_id": s.suggested_host_id}
+    linked = link.confirm_host(db, s, host, _who(user))
+    _audit(request, db, user, tid, "update", "ai_observability_source", s.id, s.service_name,
+           f"Confirmed {host.host_name or host.name} as the host of the AI observability source {s.service_name}",
+           before, {"host_asset_id": host.id, "host_link": "confirmed"})
+    db.commit()
+    if linked is not None:
+        from grc.modules.ai_inventory.service import sync_after_commit
+        sync_after_commit(db, [linked])
+    findings = rules.sweep(db, tid, s.id)
+    db.refresh(s)
+    return {**stats.source_view(s, host), "findings_written": findings}
+
+
 # ─── rules, evidence ─────────────────────────────────────────────────────────
 
 def _with_findings(db: Session, tid: int, rows: List[Dict[str, Any]]) -> None:
@@ -251,7 +291,7 @@ def evidence(range: Optional[Range] = "30d", rule: Optional[Literal["model_allow
         w = csv.writer(buf)
         w.writerow([label for _, label in EVIDENCE_FIELDS])
         for r in rows:
-            w.writerow([r.get(k) if r.get(k) is not None else "" for k, _ in EVIDENCE_FIELDS])
+            w.writerow([csv_safe(r.get(k)) if r.get(k) is not None else "" for k, _ in EVIDENCE_FIELDS])
         return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
                                  headers={"Content-Disposition": "attachment; filename=ai-observability-evidence.csv"})
     _with_findings(db, tid, rows)
@@ -306,6 +346,7 @@ def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_d
     _audit(request, db, user, tid, "update", "ai_observability_settings", None, "AI observability settings",
            "Changed the AI observability settings and rules", before, after)
     db.commit()
+    rules.close_allowed_models(db, tid, after["rules"]["model_allowlist"])
     return _settings_out(db, user)
 
 
@@ -313,6 +354,7 @@ def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_d
 
 def key_view(k: AiObsKey) -> Dict[str, Any]:
     return {"id": k.id, "name": k.name, "prefix": k.key_prefix, "last4": k.key_last4, "rpm_limit": k.rpm_limit or K.DEFAULT_RPM,
+            "allowed_hosts": list(k.allowed_hosts or []),
             "state": "revoked" if k.revoked_at else "active", "revoked_at": stats.iso(k.revoked_at),
             "last_used_at": stats.iso(k.last_used_at), "created_at": stats.iso(k.created_at)}
 
@@ -328,6 +370,8 @@ class KeyIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, max_length=120)
     rpm_limit: Optional[int] = Field(None, ge=1, le=100_000)
+    # host names / IPs whose telemetry links to the matching asset automatically (others are suggestions)
+    allowed_hosts: List[str] = Field(default_factory=list, max_length=200)
 
 
 @router.post("/keys", status_code=201, description="Create an ingest key. The answer holds the key once")
@@ -338,12 +382,14 @@ def create_key(body: KeyIn, request: Request, db: Session = Depends(get_db), use
         raise HTTPException(422, "Name the key.")
     raw = K.new_key(K.tenant_row(db).slug)
     prefix, last4 = K.display(raw)
+    hosts = sorted({h.strip().lower()[:255] for h in body.allowed_hosts if h and h.strip()})
     k = AiObsKey(tenant_id=tid, name=name, key_hash=K.digest(raw), key_prefix=prefix, key_last4=last4,
-                 rpm_limit=body.rpm_limit, created_by=user.id)
+                 rpm_limit=body.rpm_limit, allowed_hosts=hosts or None, created_by=user.id)
     db.add(k)
     db.flush()
     _audit(request, db, user, tid, "create", "ai_observability_key", k.id, k.name,
-           f"Created the AI observability ingest key {k.name}", after={"name": k.name, "prefix": prefix})
+           f"Created the AI observability ingest key {k.name}",
+           after={"name": k.name, "prefix": prefix, "allowed_hosts": hosts})
     db.commit()
     return {**key_view(k), "key": raw}
 
@@ -502,7 +548,8 @@ def list_jobs(db: Session = Depends(get_db), user=Depends(require_view)):
                         if not s.get("needs_context")],
             "connections": [{"id": c.id, "name": c.name, "provider": c.provider, "models": list(c.models or [])}
                             for c in listed(db, tid)],
-            "limits": {"max_turns_per_run": evals.MAX_JOB_TURNS, "max_usd_per_day": evals.MAX_JOB_USD}}
+            "limits": {"max_turns_per_run": evals.MAX_JOB_TURNS, "max_usd_per_day": evals.tenant_cap(db, tid),
+                       "spent_today_usd": evals.tenant_spent_today(db, tid)}}
 
 
 def _job(db: Session, tid: int, job_id: int) -> AiObsEvalJob:
@@ -562,6 +609,10 @@ def delete_job(job_id: int, request: Request, db: Session = Depends(get_db), use
 def run_job_now(job_id: int, db: Session = Depends(get_db), user=Depends(require_edit)):
     tid = _tenant(db)
     j = _job(db, tid, job_id)
+    now = datetime.utcnow()
+    if (j.running_until and j.running_until > now) or \
+            (j.last_run_at and (now - j.last_run_at).total_seconds() < RUN_EVERY_SECONDS):
+        raise HTTPException(429, "This job ran or is running in the last 5 minutes; try again later.")
     from .tasks import run_one
     try:
         run_one.delay(K.tenant_row(db).slug, tid, j.id)

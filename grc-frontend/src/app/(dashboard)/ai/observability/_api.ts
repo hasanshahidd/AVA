@@ -14,6 +14,9 @@ export type Source = {
   approval: 'approved' | 'rejected' | 'unreviewed' | null; approval_by: string | null; approval_at: string | null;
   budget_usd: number | null; models: string[]; has_traces: boolean; first_seen: string | null; last_seen: string | null;
   month_cost_usd?: number; month_tokens?: number;
+  /** auto = the key's allowed hosts; confirmed = an administrator confirmed it. Unlinked: a suggestion, if any. */
+  host_link: 'auto' | 'confirmed' | null; host_link_by: string | null; suggested_host_id: number | null;
+  suggested_host_name: string | null; key_id: number | null;
 };
 
 export type Totals = {
@@ -100,7 +103,7 @@ export type Settings = SettingsBody & { can_edit: boolean; fixed: {
   retention_min_days: number; retention_max_days: number; payload_retention_min_days: number; payload_retention_max_days: number;
   text_cap_kb: number; secrets_always_masked: boolean; default_rpm: number; max_body_mb: number; risky_tools_default: string[] } };
 
-export type IngestKey = { id: number; name: string; prefix: string; last4: string; rpm_limit: number; state: 'active' | 'revoked';
+export type IngestKey = { id: number; name: string; prefix: string; last4: string; rpm_limit: number; allowed_hosts: string[]; state: 'active' | 'revoked';
   revoked_at: string | null; last_used_at: string | null; created_at: string | null };
 export type Guide = { key: string; name: string; env: Record<string, string>; note: string; gen_ai: boolean; kind: 'env' | 'settings' };
 export type Onboarding = { endpoint: string; paths: Record<'traces' | 'logs' | 'metrics', string>; placeholder: string;
@@ -155,8 +158,10 @@ export const getJobs = () => get<EvalJobs>('/eval-jobs');
 export const putSettings = async (body: SettingsBody) => (await apiClient.put<Settings>(`${B}/settings`, body)).data;
 export const putSource = async (id: number, body: { approval?: string; budget_usd?: number }) =>
   (await apiClient.put<Source>(`${B}/sources/${id}`, body)).data;
-export const createKey = async (name: string, rpm_limit: number | null) =>
-  (await apiClient.post<IngestKey & { key: string }>(`${B}/keys`, { name, rpm_limit })).data;
+export const createKey = async (name: string, rpm_limit: number | null, allowed_hosts: string[]) =>
+  (await apiClient.post<IngestKey & { key: string }>(`${B}/keys`, { name, rpm_limit, allowed_hosts })).data;
+export const confirmHost = async (id: number, host_asset_id?: number) =>
+  (await apiClient.post<Source & { findings_written: number }>(`${B}/sources/${id}/confirm-host`, { host_asset_id })).data;
 export const revokeKey = async (id: number) => (await apiClient.post<IngestKey>(`${B}/keys/${id}/revoke`)).data;
 export const deleteSession = async (id: string, level: 'content' | 'session') =>
   (await apiClient.delete<{ deleted: number }>(`${B}/sessions/${id}`, { params: { level } })).data;

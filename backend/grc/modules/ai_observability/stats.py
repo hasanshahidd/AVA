@@ -2,19 +2,24 @@
 
 Customer AI gateway requests (grc_ai_gateway_requests) are read too, as source "AI gateway": each request is one
 turn with one chat step, and a key's requests by one user on one day are one session (id "gw:<key>:<day>:<user
-hash>"). Tokens and cost of a telemetry source come from its spans; a source whose spans carry none (Claude Code
-exports them as metrics) is counted from its token / cost metrics, so the cards are never 0 when the data exists.
+hash>"). A gateway error is a failed call (outcome error), not a blocked or rate-limited one. An application that
+both exports OTLP and calls through the gateway is counted twice (once per source): pick one per app.
 
-Rows are bucketed and percentiles computed in Python over bounded row sets (works on PostgreSQL and sqlite).
+Tokens and cost of a telemetry source come from its turns (their model calls); a source whose turns carry none
+(Claude Code exports them as metrics) is counted from its token / cost metrics: metric_use decides that once per
+source and window, for totals and charts alike, so the cards are never 0 when the data exists.
+
+Totals and per-source counts are SQL aggregates; percentiles and charts are computed in Python over the newest
+ROW_CAP rows of the window (works on PostgreSQL and sqlite). Sessions are sorted and paged in SQL.
 """
 from __future__ import annotations
 
 import hashlib
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from .models import AiObsMetricPoint, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
@@ -26,6 +31,13 @@ GATEWAY = "AI gateway"
 _COST = ("cost.usage", "cost_usage")
 _TOKENS = ("token.usage", "token_usage")
 LOOP_RUN = 3                      # the same tool this many times in a row within a turn = a loop
+MAX_MERGE = 10_000                # sessions read to merge one page with the gateway's
+_NOT_ERRORS = ("rate_limited", "concurrency_limited")
+
+
+def gw_error(r) -> bool:
+    """A failed gateway call: not a blocked (guardrail) or rate-limited one."""
+    return r.outcome == "error" and (r.error_class or "") not in _NOT_ERRORS
 
 
 def iso(dt: Optional[datetime]) -> Optional[str]:
@@ -67,11 +79,14 @@ def source_label(s: AiObsSource) -> str:
     return s.agent_name or s.service_name
 
 
-def source_view(s: AiObsSource, host=None) -> Dict[str, Any]:
+def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:
     return {"id": s.id, "label": source_label(s), "service_name": s.service_name, "service_version": s.service_version,
             "agent_name": s.agent_name, "host_name": s.host_name, "host_ip": s.host_ip, "stream": s.stream,
-            "catalogue_key": s.catalogue_key, "host_asset_id": s.host_asset_id,
+            "catalogue_key": s.catalogue_key, "host_asset_id": s.host_asset_id, "key_id": s.key_id,
             "host_asset_name": (host.host_name or host.name) if host is not None else None,
+            "host_link": s.host_link if s.host_asset_id else None, "host_link_by": s.host_link_by,
+            "host_link_at": iso(s.host_link_at), "suggested_host_id": s.suggested_host_id if not s.host_asset_id else None,
+            "suggested_host_name": (suggested.host_name or suggested.name) if suggested is not None and not s.host_asset_id else None,
             "ai_item_ref": s.ai_item_ref, "registered": bool(s.ai_item_ref and not s.ai_item_ref.startswith("otel:")),
             "approval": s.approval, "approval_by": s.approval_by, "approval_at": iso(s.approval_at),
             "budget_usd": s.budget_usd, "models": list(s.models_seen or []), "has_traces": bool(s.has_traces),
@@ -85,13 +100,13 @@ def sources(db: Session, tid: int) -> List[AiObsSource]:
 def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
     from grc.models import ITAsset
     rows = sources(db, tid)
-    hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.tenant_id == tid,
-                                                        ITAsset.id.in_([s.host_asset_id for s in rows if s.host_asset_id] or [-1]))}
+    ids = {i for s in rows for i in (s.host_asset_id, s.suggested_host_id) if i}
+    hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.tenant_id == tid, ITAsset.id.in_(ids or [-1]))}
     month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     spent = effective(db, tid, month, None)
     out = []
     for s in rows:
-        v = source_view(s, hosts.get(s.host_asset_id))
+        v = source_view(s, hosts.get(s.host_asset_id), hosts.get(s.suggested_host_id))
         v["month_cost_usd"], v["month_tokens"] = spent.get(s.id, (0.0, 0))
         out.append(v)
     return out
@@ -123,27 +138,53 @@ def _metric_sums(db: Session, tid: int, since: datetime, until: Optional[datetim
     return out
 
 
-def effective(db: Session, tid: int, since: datetime, until: Optional[datetime],
-              source_id: Optional[int] = None) -> Dict[int, Tuple[float, int]]:
-    """{source id: (USD, tokens)} in the window: span sums, else metric sums."""
-    S, T = AiObsSpan, AiObsTurn
-    q = (db.query(T.source_id, func.sum(S.cost_usd), func.coalesce(func.sum(S.tokens_in), 0) + func.coalesce(func.sum(S.tokens_out), 0))
-         .join(T, T.id == S.turn_id).filter(T.tenant_id == tid, S.started_at >= since))
+def turn_sums(db: Session, tid: int, since: datetime, until: Optional[datetime],
+              source_id: Optional[int] = None) -> Dict[int, Dict[str, Any]]:
+    """{source id: turns, errors, cost, in, out, cache_read} of the turns that started in the window (SQL)."""
+    T = AiObsTurn
+    q = (db.query(T.source_id, func.count(T.id), func.coalesce(func.sum(case((T.status == "error", 1), else_=0)), 0),
+                  func.coalesce(func.sum(T.cost_usd), 0.0), func.coalesce(func.sum(T.tokens_in), 0),
+                  func.coalesce(func.sum(T.tokens_out), 0), func.coalesce(func.sum(T.cache_read), 0))
+         .filter(T.tenant_id == tid, T.started_at >= since))
     if until is not None:
-        q = q.filter(S.started_at < until)
+        q = q.filter(T.started_at < until)
     if source_id:
         q = q.filter(T.source_id == source_id)
-    spans = {sid: (float(c or 0), int(t or 0)) for sid, c, t in q.group_by(T.source_id).all()}
-    metrics = _metric_sums(db, tid, since, until, [source_id] if source_id else None)
-    out = {}
-    for sid in set(spans) | set(metrics):
-        c, t = spans.get(sid, (0.0, 0))
-        m = metrics.get(sid)
-        if m:
-            c = c or m["cost"]
-            t = t or (m["in"] + m["out"])
-        out[sid] = (round(c, 6), t)
+    return {r[0]: {"turns": int(r[1]), "errors": int(r[2]), "cost": float(r[3] or 0), "in": int(r[4]), "out": int(r[5]),
+                   "cache_read": int(r[6])} for r in q.group_by(T.source_id).all()}
+
+
+def metric_use(sums: Dict[int, Dict[str, Any]], mets: Dict[Any, Dict[str, float]]) -> Dict[int, set]:
+    """Per source, what comes from its metrics ({"cost", "tokens"}): what its turns do not carry."""
+    out: Dict[int, set] = {}
+    for sid, m in mets.items():
+        t = sums.get(sid) or {}
+        use = set()
+        if not t.get("cost") and m["cost"]:
+            use.add("cost")
+        if not (t.get("in") or t.get("out")) and (m["in"] or m["out"]):
+            use.add("tokens")
+        if use:
+            out[sid] = use
     return out
+
+
+def _combine(sums, mets, use) -> Dict[int, Tuple[float, int]]:
+    out = {}
+    for sid in set(sums) | set(use):
+        t, m, u = sums.get(sid) or {}, mets.get(sid), use.get(sid, set())
+        c = m["cost"] if "cost" in u else t.get("cost", 0.0)
+        tk = (m["in"] + m["out"]) if "tokens" in u else t.get("in", 0) + t.get("out", 0)
+        out[sid] = (round(c, 6), int(tk))
+    return out
+
+
+def effective(db: Session, tid: int, since: datetime, until: Optional[datetime],
+              source_id: Optional[int] = None) -> Dict[int, Tuple[float, int]]:
+    """{source id: (USD, tokens)} in the window: turn sums, else metric sums (metric_use)."""
+    sums = turn_sums(db, tid, since, until, source_id)
+    mets = _metric_sums(db, tid, since, until, [source_id] if source_id else None)
+    return _combine(sums, mets, metric_use(sums, mets))
 
 
 # ─── gateway as a source ─────────────────────────────────────────────────────
@@ -187,28 +228,40 @@ def _span_rows(db: Session, tid: int, since: datetime, until: datetime, source_i
     S, T = AiObsSpan, AiObsTurn
     q = (db.query(S.kind, S.model, S.duration_ms, S.tokens_in, S.tokens_out, S.cost_usd, S.status, S.agent_name,
                   S.started_at, S.tool_name, T.source_id)
-         .join(T, T.id == S.turn_id).filter(T.tenant_id == tid, S.started_at >= since, S.started_at < until))
+         .join(T, T.id == S.turn_id).filter(S.tenant_id == tid, S.started_at >= since, S.started_at < until))
     if source_id:
         q = q.filter(T.source_id == source_id)
-    return q.limit(ROW_CAP).all()
+    return q.order_by(S.started_at.desc()).limit(ROW_CAP).all()
 
 
-def _totals(turns, gw, eff: Dict[int, Tuple[float, int]], tin_out: Tuple[int, int]) -> Dict[str, Any]:
-    n = len(turns) + len(gw)
-    errs = sum(1 for t in turns if t.status == "error") + sum(1 for r in gw if r.outcome != "ok")
+def _window(db: Session, tid: int, since: datetime, until: datetime, source_id: Optional[int], gw_on: bool):
+    """Everything one window's cards need: SQL sums per source, metric sums and their use, gateway rows."""
+    sums = turn_sums(db, tid, since, until, source_id)
+    mets = _metric_sums(db, tid, since, until, [source_id] if source_id else None)
+    use = metric_use(sums, mets)
+    gw = _gw_rows(db, tid, since, until) if gw_on else []
+    return sums, mets, use, gw
+
+
+def _totals(db: Session, tid: int, since: datetime, until: datetime, source_id: Optional[int], w, turns) -> Dict[str, Any]:
+    sums, mets, use, gw = w
+    T = AiObsTurn
+    sq = db.query(func.count(func.distinct(T.session_id))).filter(T.tenant_id == tid, T.started_at >= since, T.started_at < until)
+    if source_id:
+        sq = sq.filter(T.source_id == source_id)
+    n = sum(t["turns"] for t in sums.values()) + len(gw)
+    errs = sum(t["errors"] for t in sums.values()) + sum(1 for r in gw if gw_error(r))
     lat = [t.duration_ms for t in turns] + [r.latency_ms for r in gw if r.latency_ms is not None]
-    cost = sum(c for c, _ in eff.values()) + sum(r.cost_usd or 0 for r in gw)
-    toks = sum(t for _, t in eff.values()) + sum((r.tokens_in or 0) + (r.tokens_out or 0) for r in gw)
+    eff = _combine(sums, mets, use)
+    tok = {k: sum((mets[s][k] if "tokens" in use.get(s, ()) else t.get(k, 0)) for s, t in sums.items())
+           + sum(mets[s][k] for s in use if s not in sums and "tokens" in use[s]) for k in ("in", "out", "cache_read")}
     return {"traces": n, "errors": errs, "error_rate": round(errs / n, 4) if n else 0.0, "p50_ms": pct(lat, 0.5),
-            "p95_ms": pct(lat, 0.95), "cost_usd": round(cost, 6), "tokens": toks, "tokens_in": tin_out[0],
-            "tokens_out": tin_out[1]}
-
-
-def _metric_only(eff_sources: Iterable[int], turns) -> set:
-    span_tokens = defaultdict(int)
-    for t in turns:
-        span_tokens[t.source_id] += (t.tokens_in or 0) + (t.tokens_out or 0) + (1 if t.cost_usd else 0)
-    return {s for s in eff_sources if not span_tokens.get(s)}
+            "p95_ms": pct(lat, 0.95),
+            "cost_usd": round(sum(c for c, _ in eff.values()) + sum(r.cost_usd or 0 for r in gw), 6),
+            "tokens": sum(t for _, t in eff.values()) + sum((r.tokens_in or 0) + (r.tokens_out or 0) for r in gw),
+            "tokens_in": tok["in"] + sum(r.tokens_in or 0 for r in gw),
+            "tokens_out": tok["out"] + sum(r.tokens_out or 0 for r in gw), "cache_read": int(tok["cache_read"]),
+            "sessions": int(sq.scalar() or 0) + len({gw_session_id(r) for r in gw})}
 
 
 def insights(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
@@ -218,29 +271,20 @@ def insights(db: Session, tid: int, rng: str, source_id: Optional[int] = None, i
     gw_on = include_gateway and not source_id
     turns = _turn_rows(db, tid, since, until, source_id)
     spans = _span_rows(db, tid, since, until, source_id)
-    gw = _gw_rows(db, tid, since, until) if gw_on else []
-    eff = effective(db, tid, since, until, source_id)
-    mets = _metric_sums(db, tid, since, until, [source_id] if source_id else None)
-    metric_only = _metric_only(eff.keys(), turns)
-    tin = sum(t.tokens_in or 0 for t in turns) + sum(mets[s]["in"] for s in metric_only if s in mets) + sum(r.tokens_in or 0 for r in gw)
-    tout = sum(t.tokens_out or 0 for t in turns) + sum(mets[s]["out"] for s in metric_only if s in mets) + sum(r.tokens_out or 0 for r in gw)
-    totals = _totals(turns, gw, eff, (tin, tout))
-    totals["cache_read"] = sum(m["cache_read"] for m in mets.values()) if not spans else \
-        int(db.query(func.coalesce(func.sum(AiObsSpan.cache_read), 0)).join(AiObsTurn, AiObsTurn.id == AiObsSpan.turn_id)
-            .filter(AiObsTurn.tenant_id == tid, AiObsSpan.started_at >= since, AiObsSpan.started_at < until).scalar() or 0)
-    totals["sessions"] = len({t.session_id for t in turns}) + len({gw_session_id(r) for r in gw})
+    w = _window(db, tid, since, until, source_id, gw_on)
+    sums, mets, use, gw = w
+    totals = _totals(db, tid, since, until, source_id, w, turns)
     p_turns = _turn_rows(db, tid, prev_since, since, source_id)
-    p_gw = _gw_rows(db, tid, prev_since, since) if gw_on else []
-    previous = _totals(p_turns, p_gw, effective(db, tid, prev_since, since, source_id), (0, 0))
+    previous = _totals(db, tid, prev_since, since, source_id, _window(db, tid, prev_since, since, source_id, gw_on), p_turns)
     srcs = {s.id: s for s in sources(db, tid)}
     return {"range": rng, "bucket": unit, "from": iso(since), "to": iso(until), "totals": totals, "previous": previous,
-            "timeline": _timeline(db, tid, since, until, unit, turns, spans, gw, metric_only, srcs),
-            "latency_by_model": _latency_by_model(spans, gw), "by_model": _by_model(spans, gw, mets, metric_only, db, tid, since, until),
-            "by_source": _by_source(turns, gw, eff, srcs), "health": data_health(db, turns, spans, srcs),
+            "timeline": _timeline(db, tid, since, until, unit, turns, spans, gw, use, srcs),
+            "latency_by_model": _latency_by_model(spans, gw), "by_model": _by_model(spans, gw, use, db, tid, since, until),
+            "by_source": _by_source(sums, gw, _combine(sums, mets, use), srcs), "health": data_health(db, turns, spans, srcs),
             "sources": [source_view(s) for s in srcs.values()], "gateway_included": gw_on}
 
 
-def _timeline(db, tid, since, until, unit, turns, spans, gw, metric_only, srcs) -> Dict[str, Any]:
+def _timeline(db, tid, since, until, unit, turns, spans, gw, use, srcs) -> Dict[str, Any]:
     steps = _steps(since, until, unit)
     pts = {t: {"t": iso(t), "traces": 0, "errors": 0, "cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0,
                "invoke_agent": 0, "chat": 0, "execute_tool": 0, "other": 0} for t in steps}
@@ -250,11 +294,14 @@ def _timeline(db, tid, since, until, unit, turns, spans, gw, metric_only, srcs) 
         b = pts.get(_floor(t.started_at, unit))
         if b is None:
             continue
+        u = use.get(t.source_id, ())
         b["traces"] += 1
         b["errors"] += t.status == "error"
-        b["cost_usd"] += t.cost_usd or 0
-        b["tokens_in"] += t.tokens_in or 0
-        b["tokens_out"] += t.tokens_out or 0
+        if "cost" not in u:
+            b["cost_usd"] += t.cost_usd or 0
+        if "tokens" not in u:
+            b["tokens_in"] += t.tokens_in or 0
+            b["tokens_out"] += t.tokens_out or 0
         name = source_label(srcs[t.source_id]) if t.source_id in srcs else "unknown"
         by_service[_floor(t.started_at, unit)][name] += 1
         if t.status == "error":
@@ -268,26 +315,26 @@ def _timeline(db, tid, since, until, unit, turns, spans, gw, metric_only, srcs) 
         if b is None:
             continue
         b["traces"] += 1
-        b["errors"] += r.outcome != "ok"
+        b["errors"] += gw_error(r)
         b["cost_usd"] += r.cost_usd or 0
         b["tokens_in"] += r.tokens_in or 0
         b["tokens_out"] += r.tokens_out or 0
         b["chat"] += 1
         by_service[_floor(r.created_at, unit)][GATEWAY] += 1
-        if r.outcome != "ok":
+        if gw_error(r):
             errs_service[_floor(r.created_at, unit)][GATEWAY] += 1
-    if metric_only:     # tokens / cost of sources that only export them as metrics
+    if use:     # tokens / cost of sources that carry them only as metrics
         M = AiObsMetricPoint
-        for name, kind, ts, v in (db.query(M.name, M.kind, M.ts, M.value)
-                                  .filter(M.tenant_id == tid, M.source_id.in_(list(metric_only)), M.ts >= since, M.ts < until)
-                                  .limit(ROW_CAP).all()):
+        for sid, name, kind, ts, v in (db.query(M.source_id, M.name, M.kind, M.ts, M.value)
+                                       .filter(M.tenant_id == tid, M.source_id.in_(list(use)), M.ts >= since, M.ts < until)
+                                       .order_by(M.ts.desc()).limit(ROW_CAP).all()):
             b = pts.get(_floor(ts, unit))
             if b is None:
                 continue
             k = (kind or "").lower()
-            if any(name.endswith(x) for x in _COST):
+            if any(name.endswith(x) for x in _COST) and "cost" in use[sid]:
                 b["cost_usd"] += v or 0
-            elif any(name.endswith(x) for x in _TOKENS) and k in ("input", "output"):
+            elif any(name.endswith(x) for x in _TOKENS) and k in ("input", "output") and "tokens" in use[sid]:
                 b["tokens_in" if k == "input" else "tokens_out"] += int(v or 0)
     services = [n for n, _ in sum((c for c in by_service.values()), Counter()).most_common(6)]
     return {"points": [{**p, "cost_usd": round(p["cost_usd"], 6)} for p in pts.values()], "services": services,
@@ -308,7 +355,7 @@ def _latency_by_model(spans, gw) -> List[Dict[str, Any]]:
     return sorted(rows, key=lambda r: -r["calls"])[:12]
 
 
-def _by_model(spans, gw, mets, metric_only, db, tid, since, until) -> List[Dict[str, Any]]:
+def _by_model(spans, gw, use, db, tid, since, until) -> List[Dict[str, Any]]:
     by: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"spans": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "errors": 0})
     for s in spans:
         if s.kind == "chat" and s.model:
@@ -326,38 +373,33 @@ def _by_model(spans, gw, mets, metric_only, db, tid, since, until) -> List[Dict[
             d["tokens_in"] += r.tokens_in or 0
             d["tokens_out"] += r.tokens_out or 0
             d["cost_usd"] += r.cost_usd or 0
-            d["errors"] += r.outcome != "ok"
-    if metric_only:
+            d["errors"] += gw_error(r)
+    if use:
         M = AiObsMetricPoint
-        for name, kind, model, v in (db.query(M.name, M.kind, M.model, func.sum(M.value))
-                                     .filter(M.tenant_id == tid, M.source_id.in_(list(metric_only)), M.ts >= since,
-                                             M.ts < until, M.model.isnot(None))
-                                     .group_by(M.name, M.kind, M.model).all()):
+        for sid, name, kind, model, v in (db.query(M.source_id, M.name, M.kind, M.model, func.sum(M.value))
+                                          .filter(M.tenant_id == tid, M.source_id.in_(list(use)), M.ts >= since,
+                                                  M.ts < until, M.model.isnot(None))
+                                          .group_by(M.source_id, M.name, M.kind, M.model).all()):
             k = (kind or "").lower()
-            if any(name.endswith(x) for x in _COST):
+            if any(name.endswith(x) for x in _COST) and "cost" in use[sid]:
                 by[model]["cost_usd"] += float(v or 0)
-            elif any(name.endswith(x) for x in _TOKENS) and k in ("input", "output"):
+            elif any(name.endswith(x) for x in _TOKENS) and k in ("input", "output") and "tokens" in use[sid]:
                 by[model]["tokens_in" if k == "input" else "tokens_out"] += int(v or 0)
     rows = [{"model": m, **d, "cost_usd": round(d["cost_usd"], 6)} for m, d in by.items()]
     return sorted(rows, key=lambda r: -(r["tokens_in"] + r["tokens_out"] + r["spans"]))[:12]
 
 
-def _by_source(turns, gw, eff, srcs) -> List[Dict[str, Any]]:
-    by: Dict[Any, Dict[str, Any]] = {}
-    for t in turns:
-        d = by.setdefault(t.source_id, {"traces": 0, "errors": 0})
-        d["traces"] += 1
-        d["errors"] += t.status == "error"
+def _by_source(sums, gw, eff, srcs) -> List[Dict[str, Any]]:
     rows = []
-    for sid, d in by.items():
-        s = srcs.get(sid)
+    for sid in set(sums) | set(eff):
+        s, d = srcs.get(sid), sums.get(sid) or {"turns": 0, "errors": 0}
         c, tk = eff.get(sid, (0.0, 0))
         rows.append({"source_id": sid, "label": source_label(s) if s else "unknown", "host_name": s.host_name if s else None,
                      "ai_item_ref": s.ai_item_ref if s else None, "host_asset_id": s.host_asset_id if s else None,
-                     **d, "cost_usd": c, "tokens": tk})
+                     "traces": d["turns"], "errors": d["errors"], "cost_usd": c, "tokens": tk})
     if gw:
         rows.append({"source_id": None, "label": GATEWAY, "host_name": None, "ai_item_ref": None, "host_asset_id": None,
-                     "traces": len(gw), "errors": sum(1 for r in gw if r.outcome != "ok"),
+                     "traces": len(gw), "errors": sum(1 for r in gw if gw_error(r)),
                      "cost_usd": round(sum(r.cost_usd or 0 for r in gw), 6),
                      "tokens": sum((r.tokens_in or 0) + (r.tokens_out or 0) for r in gw)})
     return sorted(rows, key=lambda r: -r["traces"])
@@ -435,7 +477,7 @@ def _gw_sessions(rows) -> List[Dict[str, Any]]:
                            "status": "ok", "rule_hits": 0, "started_at": iso(r.created_at), "last_activity": iso(r.created_at),
                            "first_message": None, "content_deleted": False, "app_tag": r.app_tag}
         d["turns"] += 1
-        d["errors"] += r.outcome != "ok"
+        d["errors"] += gw_error(r)
         d["duration_ms"] += r.latency_ms or 0
         d["tokens_in"] += r.tokens_in or 0
         d["tokens_out"] += r.tokens_out or 0
@@ -446,6 +488,9 @@ def _gw_sessions(rows) -> List[Dict[str, Any]]:
     return list(by.values())
 
 
+_SQL_SORTS = {"last_activity": AiObsSession.last_at, "cost": func.coalesce(AiObsSession.cost_usd, 0.0),
+              "tokens": func.coalesce(AiObsSession.tokens_in, 0) + func.coalesce(AiObsSession.tokens_out, 0),
+              "turns": AiObsSession.turns, "duration": AiObsSession.duration_ms, "errors": AiObsSession.errors}
 _SORTS = {"last_activity": lambda r: r["last_activity"] or "", "cost": lambda r: r["cost_usd"] or 0,
           "tokens": lambda r: (r["tokens_in"] or 0) + (r["tokens_out"] or 0), "turns": lambda r: r["turns"],
           "duration": lambda r: r["duration_ms"] or 0, "errors": lambda r: r["errors"]}
@@ -473,20 +518,30 @@ def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_i
             conds.append(S.id.in_(db.query(T.session_id).join(P, P.turn_id == T.id)
                                   .filter(P.tenant_id == tid, P.role == "prompt", func.lower(P.text).like(like, escape="\\"))))
         qry = qry.filter(or_(*conds))
-    rows = qry.order_by(S.last_at.desc()).limit(ROW_CAP).all()
-    mets = _metric_sums(db, tid, since, None, {r.source_id for r in rows}, by_session=True) if rows else {}
-    out = [session_row(s, srcs.get(s.source_id), mets.get((s.source_id, s.session_key))) for s in rows]
+    key = sort.lstrip("-") if sort.lstrip("-") in _SQL_SORTS else "last_activity"
+    desc = sort.startswith("-")
+    col = _SQL_SORTS[key]
+    total = qry.order_by(None).count()
+    ordered = qry.order_by(col.desc() if desc else col.asc(), S.id.desc() if desc else S.id.asc())
+    gw: List[Dict[str, Any]] = []
     if include_gateway and not source_id:
         gw = _gw_sessions(_gw_rows(db, tid, since, until))
         if needle:
             gw = [g for g in gw if needle in (g["source"] or "").lower() or needle == (g["user"] or "") or needle in (g.get("app_tag") or "").lower()]
         if status:
             gw = [g for g in gw if g["status"] == status]
+    # the page's telemetry rows come from SQL; with gateway sessions, the top page*size of each list are merged
+    rows = (ordered.limit(min(page * page_size, MAX_MERGE)).all() if gw
+            else ordered.offset((page - 1) * page_size).limit(page_size).all())
+    mets = _metric_sums(db, tid, since, None, {r.source_id for r in rows}, by_session=True) if rows else {}
+    out = [session_row(s, srcs.get(s.source_id), mets.get((s.source_id, s.session_key))) for s in rows]
+    if gw:
         out += gw
-    desc = sort.startswith("-")
-    out.sort(key=_SORTS.get(sort.lstrip("-"), _SORTS["last_activity"]), reverse=desc)
-    total = len(out)
-    page_rows = out[(page - 1) * page_size: page * page_size]
+        out.sort(key=_SORTS[key], reverse=desc)
+        page_rows = out[(page - 1) * page_size: page * page_size]
+    else:
+        page_rows = out
+    total += len(gw)
     if with_text:
         firsts = _first_messages(db, tid, [int(r["id"]) for r in page_rows if r["kind"] == "telemetry"])
         for r in page_rows:
@@ -585,14 +640,14 @@ def gateway_session_detail(db: Session, tid: int, sid: str) -> Optional[Dict[str
         turns.append({"id": f"gw-{r.id}", "gateway_request_id": r.id, "idx": i, "trace_id": None,
                       "started_at": iso(r.created_at), "duration_ms": r.latency_ms or 0, "model": m, "spans": 1,
                       "tool_calls": 0, "tokens_in": r.tokens_in or 0, "tokens_out": r.tokens_out or 0, "cache_read": 0,
-                      "cache_write": 0, "cost_usd": r.cost_usd, "status": "ok" if r.outcome == "ok" else "error",
-                      "errors": int(r.outcome != "ok"), "rule_hits": 0, "has_content": False, "review_status": None,
+                      "cache_write": 0, "cost_usd": r.cost_usd, "status": "error" if gw_error(r) else "ok",
+                      "errors": int(gw_error(r)), "rule_hits": 0, "has_content": False, "review_status": None,
                       "review": None, "evaluation": None,
                       "steps": [{"span_id": str(r.id), "parent_span_id": None, "kind": "chat", "name": f"chat {m or ''}".strip(),
                                  "offset_ms": 0, "duration_ms": r.latency_ms or 0, "model": m, "provider": r.provider,
                                  "agent_name": None, "tool_name": None, "tokens_in": r.tokens_in, "tokens_out": r.tokens_out,
                                  "cache_read": None, "cache_write": None, "cost_usd": r.cost_usd, "cost_source": "gateway",
-                                 "status": "ok" if r.outcome == "ok" else "error", "error_type": r.error_class}]})
+                                 "status": "error" if gw_error(r) else "ok", "error_type": r.error_class}]})
     cards = _cards(turns, row["cost_usd"], row["tokens_in"], row["tokens_out"], 0, 0)
     return {"session": row, "source": None, "cards": cards,
             "ribbon": [{"turn_id": t["id"], "idx": t["idx"], "cost_usd": t["cost_usd"], "duration_ms": t["duration_ms"],
@@ -673,7 +728,7 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
             k = node(f"gwkey:{r.key_id}", "agent", f"{GATEWAY}: {r.key_name or 'key'}", gateway=True)
             m = r.upstream_model or r.model
             if m:
-                edge(k, node(f"model:{m}", "model", m), r.outcome != "ok", r.latency_ms or 0, (r.tokens_in or 0) + (r.tokens_out or 0))
+                edge(k, node(f"model:{m}", "model", m), gw_error(r), r.latency_ms or 0, (r.tokens_in or 0) + (r.tokens_out or 0))
     return {"range": rng, "nodes": list(nodes.values()), "edges": sorted(edges.values(), key=lambda e: -e["count"])}
 
 

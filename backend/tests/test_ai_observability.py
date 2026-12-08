@@ -79,6 +79,7 @@ def env(monkeypatch):
     monkeypatch.setattr(GK, "open_session", lambda slug: dbs[slug]() if slug in dbs else None)
     monkeypatch.setattr(limits, "_redis", lambda: None)
     RI._local_windows.clear()
+    RI._negative.clear()
     stub_pentest(monkeypatch)
     app = FastAPI()
     app.include_router(R.router)
@@ -393,16 +394,16 @@ def test_rate_limit_per_key_local_and_redis(env, monkeypatch):
         def __init__(self, store):
             self.store, self.ops = store, []
 
-        def incr(self, k):
-            self.ops.append(k)
+        def incrby(self, k, n):
+            self.ops.append((k, n))
 
         def expire(self, k, s):
             pass
 
         def execute(self):
-            for k in self.ops:
-                self.store[k] = self.store.get(k, 0) + 1
-            return [self.store[self.ops[0]], True]
+            for k, n in self.ops:
+                self.store[k] = self.store.get(k, 0) + n
+            return [self.store[self.ops[0][0]], True]
     store = {}
     monkeypatch.setattr(limits, "_redis", lambda: SimpleNamespace(pipeline=lambda: Pipe(store)))
     key3 = new_key(env, rpm_limit=1)
@@ -468,10 +469,10 @@ def test_captured_text_is_masked_and_cut(env):
 # ─── inventory linking ───────────────────────────────────────────────────────
 
 def test_known_tool_on_a_known_host_links_to_its_ai_item(env):
-    key = new_key(env)
+    key = new_key(env, allowed_hosts=["ws01"])
     h = host(env)
     q(env, lambda db: collect(db, db.get(ITAsset, h.id), [{"key": "cursor", "running": True}], "agent"))
-    ok(post(env, "traces", trace(host="WS01.corp.example"), key))       # case-insensitive, short name
+    ok(post(env, "traces", trace(host="WS01"), key))                    # on the key's allowed hosts; case-insensitive
 
     def check(db):
         src = db.query(AiObsSource).one()
@@ -487,7 +488,7 @@ def test_known_tool_on_a_known_host_links_to_its_ai_item(env):
 
 
 def test_an_item_another_collector_owns_is_linked_not_overwritten(env):
-    key = new_key(env)
+    key = new_key(env, allowed_hosts=["ws01"])
     h = host(env)
     q(env, lambda db: collect(db, db.get(ITAsset, h.id), [{"key": "claude-code", "running": True, "version": "1.0.0"}], "agent"))
     ok(post(env, "traces", trace(), key))
@@ -521,16 +522,22 @@ def test_unregistered_source_is_an_ai_item_with_an_approval(env):
 # ─── governance rules → findings ─────────────────────────────────────────────
 
 def test_model_outside_the_allow_list(env):
-    key = new_key(env)
+    key = new_key(env, allowed_hosts=["ws01"])
     settings(env, rules={"model_allowlist": {"enabled": True, "models": ["claude-haiku-*"]}})
     ok(post(env, "traces", trace(), key))
-    assert len(hits(env, "model_allowlist")) == 2                       # both chat steps
-    v = vulns(env)
-    assert len(v) == 1 and v[0].title.startswith("AI model outside the allow-list") and v[0].severity == "medium"
+    assert len(hits(env, "model_allowlist")) == 1                       # one per (model, turn), not per chat step
+    ok(post(env, "traces", trace(session="s2", model="gpt-4o"), key))
+    v = vulns(env)                                                      # one "unlisted model" finding, names inside
+    assert len(v) == 1 and v[0].title.startswith("AI model outside the allow-list: unlisted model")
+    assert v[0].severity == "medium" and "gpt-4o" in v[0].evidence and MODEL in v[0].evidence
+    settings(env, rules={"model_allowlist": {"enabled": True, "models": ["claude-*"]}})
+    assert vulns(env)[0].status == "open"                               # gpt-4o is still unlisted
+    settings(env, rules={"model_allowlist": {"enabled": True, "models": ["claude-*", "gpt-4o"]}})
+    assert vulns(env)[0].status == "auto_closed_fixed"                  # every model it named is allowed now
 
 
 def test_risky_tool_only_on_sensitive_hosts(env):
-    key = new_key(env)
+    key = new_key(env, allowed_hosts=["ws01"])
     ok(post(env, "traces", trace(), key))
     assert hits(env, "risky_tool") == []                                # a plain workstation
     h = host(env)
@@ -546,7 +553,7 @@ def test_risky_tool_only_on_sensitive_hosts(env):
 
 
 def test_data_leak(env):
-    key = new_key(env)
+    key = new_key(env, allowed_hosts=["ws01"])
     ok(post(env, "traces", trace(prompt=f"use {SECRET}"), key))
     hit = hits(env, "data_leak")
     assert len(hit) == 1 and SECRET not in hit[0].detail
@@ -559,7 +566,7 @@ def test_data_leak(env):
 
 
 def test_budget_once_per_source_per_month(env):
-    key = new_key(env)
+    key = new_key(env, allowed_hosts=["ws01"])
     settings(env, rules={"budget": {"enabled": True, "usd_per_month": 0.001}})
     ok(post(env, "traces", trace(), key))
     ok(post(env, "traces", trace(session="sess-2"), key))
@@ -746,3 +753,309 @@ def test_eval_job_scores_new_turns_within_the_cost_cap(env, monkeypatch):
         assert out["scored"] == 1 and "no price" in out["stopped"]
     finally:
         FakeMeter.usd_each = 0.4
+
+
+# ─── review fixes: host trust, caps, dedupe, limits ──────────────────────────
+
+def spans_of(t):
+    return t["resourceSpans"][0]["scopeSpans"][0]["spans"]
+
+
+def make_prod(state):
+    h = host(state)
+
+    def go(db):
+        db.get(ITAsset, h.id).environment = "production"
+        db.commit()
+    q(state, go)
+    return h
+
+
+def test_a_claimed_host_is_only_a_suggestion_until_an_admin_confirms_it(env):
+    key = new_key(env)                                                  # no allowed hosts: host.name is a claim
+    h = make_prod(env)
+    ok(post(env, "traces", trace(), key))
+
+    def check(db):
+        src = db.query(AiObsSource).one()
+        assert src.host_asset_id is None and src.suggested_host_id == h.id and src.ai_item_ref == f"otel:{src.id}"
+        assert "claude-code" not in {i["key"] for i in _items_of(db.get(ITAsset, h.id))}
+        return src.id
+    sid = q(env, check)
+    hit = hits(env, "risky_tool")                                       # judged on the suggested host, kept unconfirmed
+    assert len(hit) == 1 and hit[0].host_unconfirmed and hit[0].vuln_id is None and vulns(env) == []
+    row = env["client"].get("/ai-observability/sources").json()["sources"][0]
+    assert row["suggested_host_id"] == h.id and row["suggested_host_name"] == "ws01" and row["host_asset_id"] is None
+    grant_view(env)
+    assert use(env, "acme", 2).post(f"/ai-observability/sources/{sid}/confirm-host", json={}).status_code == 403
+    use(env, "acme", 1)
+    r = env["client"].post(f"/ai-observability/sources/{sid}/confirm-host", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["host_link"] == "confirmed" and r.json()["host_asset_id"] == h.id and r.json()["findings_written"] >= 1
+    assert hits(env, "risky_tool")[0].vuln_id and any(v.title.startswith("AI agent ran a risky tool") for v in vulns(env))
+    assert q(env, lambda db: "claude-code" in {i["key"] for i in _items_of(db.get(ITAsset, h.id))})
+    assert q(env, lambda db: db.query(AuditLog).filter(AuditLog.resource_type == "ai_observability_source").count()) == 1
+    ok(post(env, "traces", trace(session="s2"), key))                   # confirmed links stay, new hits get findings
+    assert all(x.vuln_id for x in hits(env, "risky_tool"))
+
+
+def test_auto_links_need_the_exact_name_on_the_keys_allowed_hosts(env):
+    key = new_key(env, allowed_hosts=["ws01"])
+    ok(post(env, "traces", trace(host="WS01.corp.example"), key))      # short-name match: a suggestion only
+    by_ip = trace(service="cursor", host="laptop-7")
+    by_ip["resourceSpans"][0]["resource"]["attributes"] += kv({"host.ip": "10.0.0.5"})
+    ok(post(env, "traces", by_ip, key))                                 # IP not on the list: a suggestion only
+    rows = q(env, lambda db: [(s.host_asset_id, s.suggested_host_id) for s in db.query(AiObsSource).order_by(AiObsSource.id)])
+    hid = host(env).id
+    assert rows == [(None, hid), (None, hid)]
+    ip_key = new_key(env, allowed_hosts=["10.0.0.5"])
+    t = trace(service="cursor", host=None)
+    t["resourceSpans"][0]["resource"]["attributes"] += kv({"host.ip": "10.0.0.5"})
+    ok(post(env, "traces", t, ip_key))                                  # the IP is on this key's list: linked
+    newest = q(env, lambda db: db.query(AiObsSource).order_by(AiObsSource.id.desc()).first())
+    assert newest.host_asset_id == hid and newest.host_link == "auto"
+
+
+def test_an_ambiguous_host_is_never_suggested(env):
+    q(env, lambda db: (db.add(ITAsset(tenant_id=1, name="WS01", host_name="ws01", asset_type="server")), db.commit()))
+    key = new_key(env, allowed_hosts=["ws01"])
+    ok(post(env, "traces", trace(), key))
+    assert q(env, lambda db: [(s.host_asset_id, s.suggested_host_id) for s in db.query(AiObsSource)]) == [(None, None)]
+
+
+def test_another_key_gets_its_own_source(env):
+    a, b = new_key(env, allowed_hosts=["ws01"]), new_key(env)
+    ok(post(env, "traces", trace(), a))
+    ok(post(env, "traces", trace(session="s2"), b))
+    rows = q(env, lambda db: sorted((s.key_id, s.host_asset_id) for s in db.query(AiObsSource)))
+    assert len(rows) == 2 and rows[0][0] != rows[1][0] and rows[0][1] == host(env).id and rows[1][1] is None
+
+
+def test_a_removed_item_is_never_revived(env):
+    key = new_key(env, allowed_hosts=["ws01"])
+    h = host(env)
+
+    def removed(db):
+        a = db.get(ITAsset, h.id)
+        a.platform_properties = {"ai_items": [{"key": "claude-code", "status": "removed", "sources": {}}]}
+        db.commit()
+    q(env, removed)
+    ok(post(env, "traces", trace(), key))
+    items = q(env, lambda db: {i["key"]: i for i in _items_of(db.get(ITAsset, h.id))})
+    assert items["claude-code"]["status"] == "removed"
+
+
+def test_unlinked_sources_are_linked_again_after_ten_minutes(env):
+    from datetime import datetime, timedelta
+    key = new_key(env, allowed_hosts=["newbox"])
+    ok(post(env, "traces", trace(host="newbox"), key))
+    q(env, lambda db: (db.add(ITAsset(tenant_id=1, name="newbox", host_name="newbox", asset_type="server")), db.commit()))
+    ok(post(env, "traces", trace(host="newbox", session="s2"), key))
+    assert q(env, lambda db: db.query(AiObsSource).one().host_asset_id) is None      # retried at most every 10 min
+
+    def age(db):
+        db.query(AiObsSource).one().linked_at = datetime.utcnow() - timedelta(minutes=11)
+        db.commit()
+    q(env, age)
+    ok(post(env, "traces", trace(host="newbox", session="s3"), key))
+    assert q(env, lambda db: db.query(AiObsSource).one().ai_item_ref).endswith(":claude-code")
+
+
+def test_text_scanning_has_a_per_batch_budget(env, monkeypatch):
+    from grc.modules.ai_observability import ingest
+    monkeypatch.setattr(ingest, "TEXT_BUDGET", 20)
+    key = new_key(env)
+    settings(env, capture_text=True)
+    ok(post(env, "traces", trace(prompt="p" * 15, reply=f"reply {SECRET}"), key))
+    rows = q(env, lambda db: [(p.role, len(p.text), p.truncated) for p in db.query(AiObsPayload).order_by(AiObsPayload.id)])
+    assert rows == [("prompt", 15, False), ("reply", 5, True)]          # 20 characters in all; the tool text unscanned
+    assert hits(env, "data_leak") == []                                 # the secret was past the budget
+
+
+def test_row_caps_fold_sources_and_drop_turns(env, monkeypatch):
+    from grc.modules.ai_observability import ingest
+    monkeypatch.setattr(ingest, "MAX_SOURCES", 1)
+    key = new_key(env)
+    ok(post(env, "traces", trace(), key))
+    ok(post(env, "traces", trace(service="cursor"), key))
+    ok(post(env, "traces", trace(service="windsurf"), key))
+    names = q(env, lambda db: sorted(s.service_name for s in db.query(AiObsSource)))
+    assert names == ["claude-code", "overflow"]
+    assert q(env, lambda db: db.query(WfEvent).filter(WfEvent.name == ingest.OVERFLOW_EVENT).count()) == 1
+    monkeypatch.setattr(ingest, "MAX_NEW_TURNS", 1)
+    two = trace(session="s9")
+    two["resourceSpans"].append(trace(session="s10")["resourceSpans"][0])
+    before = q(env, lambda db: db.query(AiObsTurn).count())
+    ok(post(env, "traces", two, key))
+    assert q(env, lambda db: db.query(AiObsTurn).count()) == before + 1
+    big = {"resourceSpans": trace()["resourceSpans"] * 60}
+    assert len(ingest._resources(big, "resourceSpans")) == ingest.MAX_RESOURCES
+
+
+def test_timestamps_are_clamped_and_names_masked(env):
+    from datetime import datetime, timedelta
+    key = new_key(env)
+    t = trace()
+    for sp in spans_of(t):
+        sp["startTimeUnixNano"], sp["endTimeUnixNano"] = "946684800000000000", "946684801000000000"   # year 2000
+    spans_of(t)[2]["name"] = f"execute_tool {SECRET}"
+    spans_of(t)[2]["attributes"] = kv({"gen_ai.operation.name": "execute_tool"})
+    spans_of(t)[1]["status"] = {"code": 2}
+    spans_of(t)[1]["attributes"] += kv({"error": "boom"})
+    ok(post(env, "traces", t, key))
+    started = q(env, lambda db: db.query(AiObsTurn).one().started_at)
+    assert started > datetime.utcnow() - timedelta(hours=25)
+    rows = q(env, lambda db: [(s.name, s.tool_name, s.error_type) for s in db.query(AiObsSpan)])
+    assert SECRET not in json.dumps(rows) and all(e is None for _, _, e in rows)
+
+
+def test_logs_then_traces_count_a_prompt_once(env):
+    key = new_key(env)
+    now = str(time.time_ns())
+    logs = {"resourceLogs": [{"resource": {"attributes": kv({"service.name": "claude-code", "host.name": "ws01"})},
+                              "scopeLogs": [{"logRecords": [{"timeUnixNano": now, "attributes": kv({
+                                  "event.name": "api_request", "session.id": "sess-1", "prompt.id": "p7", "model": MODEL,
+                                  "input_tokens": 10, "output_tokens": 5})}]}]}]}
+    ok(post(env, "logs", logs, key))
+    t = trace()
+    spans_of(t)[0]["attributes"] += kv({"prompt.id": "p7"})
+    ok(post(env, "traces", t, key))
+    assert q(env, lambda db: (db.query(AiObsTurn).count(), db.query(AiObsSpan).count())) == (1, 4)
+
+
+def test_a_turn_moves_to_its_session_when_the_id_arrives(env):
+    key = new_key(env)
+    t = trace()
+    first = copy.deepcopy(t)
+    spans_of(first)[0]["attributes"] = kv({"gen_ai.operation.name": "invoke_agent"})   # no session id yet
+    ok(post(env, "traces", {"resourceSpans": [{**first["resourceSpans"][0], "scopeSpans": [
+        {"spans": spans_of(first)[:2]}]}]}, key))
+    assert q(env, lambda db: db.query(AiObsSession).one().session_key) == spans_of(t)[0]["traceId"]
+    ok(post(env, "traces", t, key))
+    assert q(env, lambda db: [(s.session_key, s.turns) for s in db.query(AiObsSession)]) == [("sess-1", 1)]
+
+
+def test_metric_points_are_stored_once(env):
+    key = new_key(env)
+    m = metrics()
+    ok(post(env, "metrics", m, key))
+    ok(post(env, "metrics", m, key))
+    assert q(env, lambda db: db.query(AiObsMetricPoint).count()) == 3
+
+
+def test_failed_keys_are_limited_before_any_lookup(env, monkeypatch):
+    monkeypatch.setattr(RI, "FAILS_PER_IP", 3)
+    calls = []
+    real = GK.open_session
+    monkeypatch.setattr(GK, "open_session", lambda slug: (calls.append(slug), real(slug))[1])
+    bad = {"Authorization": "Bearer cok_nosuch." + "x" * 43, "Content-Type": "application/json"}
+    codes = [env["client"].post("/otel/v1/traces", content=b"{}", headers=bad).status_code for _ in range(4)]
+    assert codes == [401, 401, 401, 429] and calls == ["nosuch"]        # an unknown tenant is remembered
+
+
+def test_bytes_per_minute_per_key(env, monkeypatch):
+    monkeypatch.setattr(RI, "BYTES_PER_MINUTE", 100)
+    key = new_key(env)
+    r = post(env, "traces", trace(), key)
+    assert r.status_code == 429 and "bytes" in r.json()["error"]
+
+
+def test_csv_cells_never_start_a_formula(env):
+    assert R.csv_safe("=1+1") == "'=1+1" and R.csv_safe("@x") == "'@x" and R.csv_safe("ok") == "ok" and R.csv_safe(3) == 3
+    key = new_key(env)
+    settings(env, rules={"model_allowlist": {"enabled": True, "models": ["claude-*"]}})
+    ok(post(env, "traces", trace(model="=HYPERLINK(1)"), key))
+    text = env["client"].get("/ai-observability/evidence?format=csv").text
+    assert "'=HYPERLINK(1)" in text and ",=HYPERLINK" not in text
+
+
+def test_gateway_errors_are_failed_calls_only():
+    from grc.modules.ai_observability.stats import gw_error
+    assert gw_error(SimpleNamespace(outcome="error", error_class="upstream_server"))
+    assert not gw_error(SimpleNamespace(outcome="error", error_class="rate_limited"))
+    assert not gw_error(SimpleNamespace(outcome="blocked", error_class=None))
+
+
+def test_sessions_are_paged_in_sql(env):
+    key = new_key(env)
+    for i in range(3):
+        ok(post(env, "traces", trace(session=f"p{i}"), key))
+    c = env["client"]
+    page = c.get("/ai-observability/sessions?range=24h&page=2&page_size=2&gateway=false").json()
+    assert page["total"] == 3 and len(page["rows"]) == 1
+    ins = c.get("/ai-observability/insights?range=24h").json()["totals"]
+    assert ins["traces"] == 3 and ins["sessions"] == 3 and ins["tokens"] == 3 * 3200 and ins["cache_read"] == 3 * 800
+
+
+def test_content_delete_and_retention_clear_derived_text(env):
+    from datetime import datetime, timedelta
+    key = new_key(env)
+    settings(env, capture_text=True)
+    ok(post(env, "traces", trace(prompt="hello"), key))
+
+    def annotate(db):
+        t = db.query(AiObsTurn).one()
+        t.evaluation, t.review = {"passed": True, "metrics": {"x": {"reason": "quotes hello"}}}, {"label": "good", "note": "said hello"}
+        db.commit()
+        return t.session_id
+    sid = q(env, annotate)
+    ok(env["client"].delete(f"/ai-observability/sessions/{sid}?level=content"))
+    t = q(env, lambda db: db.query(AiObsTurn).one())
+    assert t.evaluation is None and t.review == {"label": "good", "note": None} and not t.has_content
+    ok(post(env, "traces", trace(session="s2", prompt="again"), key))
+    q(env, lambda db: retention.purge(db, 1, now=datetime.utcnow() + timedelta(days=31)))
+    s2 = q(env, lambda db: db.query(AiObsSession).filter_by(session_key="s2").one())
+    assert s2.content_deleted_by == "retention" and q(env, lambda db: db.query(AiObsTurn).filter_by(session_id=s2.id).one().has_content) is False
+    out = q(env, lambda db: retention.purge(db, 1, now=datetime.utcnow() + timedelta(days=91)))
+    assert out["sources_deleted"] == 1 and q(env, lambda db: db.query(AiObsSource).count()) == 0   # nothing left
+
+
+def test_inventory_rows_are_paged(env):
+    key = new_key(env)
+    for svc in ("bot-a", "bot-b", "bot-c"):
+        ok(post(env, "traces", trace(service=svc, host=None), key))
+    assert len(q(env, lambda db: link.inventory_rows(db, 1, limit=2))) == 2
+    sid = q(env, lambda db: db.query(AiObsSource).filter_by(service_name="bot-a").one().id)
+    assert [r["id"] for r in q(env, lambda db: link.inventory_rows(db, 1, source_id=sid))] == [f"otel:{sid}"]
+
+
+def test_eval_jobs_lock_cap_and_refuse_unpriced_judges(env, monkeypatch):
+    def conn(db):
+        c = AiModelConnection(tenant_id=1, name="Judge", provider="openai", base_url="https://api.openai.com/v1",
+                              models=["gpt-4o-mini"], allow_private_network=False)
+        db.add(c)
+        db.commit()
+        return c.id
+    cid = q(env, conn)
+    from grc.modules.ai_evaluations import metrics as M
+    body = {"name": "j", "judge_connection_id": cid, "judge_model": "gpt-4o-mini", "scorers": [M.builtin_specs()[0]["key"]]}
+    c = env["client"]
+    assert c.post("/ai-observability/eval-jobs", json={**body, "judge_model": "my-own-model"}).status_code == 422
+    assert c.post("/ai-observability/eval-jobs", json={**body, "max_usd_per_day": 26}).status_code == 422   # F17 cap 25
+    r = c.post("/ai-observability/eval-jobs", json={**body, "max_usd_per_day": 1.0})
+    assert r.status_code == 201, r.text
+    jid = r.json()["id"]
+    assert q(env, lambda db: evals.claim(db, db.get(AiObsEvalJob, jid))) is True
+    assert q(env, lambda db: evals.claim(db, db.get(AiObsEvalJob, jid))) is False        # a run holds the lease
+    assert q(env, lambda db: evals.run_job(db, 1, db.get(AiObsEvalJob, jid)))["stopped"].startswith("Another run")
+    from grc.modules.ai_observability import tasks
+    monkeypatch.setattr(tasks.run_one, "delay", lambda *a: None)
+    assert c.post(f"/ai-observability/eval-jobs/{jid}/run").status_code == 429
+    assert c.get("/ai-observability/eval-jobs").json()["limits"]["max_usd_per_day"] == 25.0
+
+
+def test_schema_ensure_adds_the_new_columns_to_existing_tables():
+    from sqlalchemy import inspect, text
+    from grc.modules.ai_observability import schema
+    eng = create_engine("sqlite://", poolclass=StaticPool)
+    with eng.begin() as c:                                  # the tables as the first release created them
+        c.execute(text("CREATE TABLE grc_ai_obs_keys (id INTEGER PRIMARY KEY)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_sources (id INTEGER PRIMARY KEY)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_spans (id INTEGER PRIMARY KEY, tenant_id INTEGER, started_at TIMESTAMP)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_rule_hits (id INTEGER PRIMARY KEY, session_id INTEGER)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_eval_jobs (id INTEGER PRIMARY KEY)"))
+    schema.ensure(eng)
+    schema.ensure(eng)                                      # idempotent
+    cols = {t: {c["name"] for c in inspect(eng).get_columns(t)} for t in schema.COLUMNS}
+    assert all(name in cols[t] for t, spec in schema.COLUMNS.items() for name, _ in spec)
+    assert "ix_ai_obs_span_time" in {i["name"] for i in inspect(eng).get_indexes("grc_ai_obs_spans")}

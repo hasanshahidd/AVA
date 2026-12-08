@@ -1,5 +1,6 @@
-"""One OTLP export batch, end to end: normalise and store, run the governance rules, link sources to the AI
-inventory, commit; then (after the commit) write findings and sync the AI items' own findings."""
+"""One OTLP export batch, end to end: normalise and store, link sources to their host and the AI inventory, run
+the governance rules (with the links just made), aggregate, check budgets, commit; then (after the commit) write
+findings and sync the AI items' own findings."""
 from __future__ import annotations
 
 import logging
@@ -19,9 +20,10 @@ def store_batch(db: Session, tenant_id: int, key_id: Optional[int], stream: Opti
     b = ingest.Batch(db, tenant_id, key_id, stream)
     ingest.INGESTERS[kind](b, data)
     db.flush()
+    hosts = link.link_batch(db, list(b.sources.values()), b.new_sources)
     hits = rules.evaluate(db, b)
     ingest.finish(b)
-    hosts = link.link_batch(db, list(b.sources.values()), b.new_sources)
+    rules.budgets(db, b, hits)
     if key_id:
         db.query(AiObsKey).filter(AiObsKey.id == key_id).update({"last_used_at": datetime.utcnow()},
                                                                 synchronize_session=False)
@@ -36,4 +38,4 @@ def store_batch(db: Session, tenant_id: int, key_id: Optional[int], stream: Opti
     if hosts:
         from grc.modules.ai_inventory.service import sync_after_commit
         sync_after_commit(db, hosts)
-    return {**b.counts, "rule_hits": len(hits.rows), "findings": findings}
+    return {**b.counts, "rule_hits": len(hits.rows), "hits_dropped": hits.dropped, "findings": findings}
