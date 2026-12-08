@@ -82,8 +82,8 @@ export function ItemLinks({ aiItemRef, hostId, hostName }: { aiItemRef?: string 
         <Link href={host} className="inline-flex min-w-0 items-center gap-1 font-semibold hover:underline" style={{ color: T.base }} data-host-link>
           <Server size={12} aria-hidden /> <span className="truncate">{hostName || 'Host'}</span>
         </Link>
-      ) : hostName ? <span className="inline-flex items-center gap-1" style={{ color: T.muted }} title="No asset in the inventory has this host name or IP">
-        <Server size={12} aria-hidden /> {hostName} (not in inventory)</span> : null}
+      ) : hostName ? <span className="inline-flex items-center gap-1" style={{ color: T.muted }} title="Not linked to an inventory asset: no asset matches, or a match waits for an admin to confirm it in Rules & findings">
+        <Server size={12} aria-hidden /> {hostName} (not linked)</span> : null}
     </span>
   );
 }
