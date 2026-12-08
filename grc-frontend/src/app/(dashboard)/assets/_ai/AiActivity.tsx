@@ -20,9 +20,9 @@ const LINK = 'text-[#005B96] hover:underline focus-visible:outline focus-visible
 const BTN = 'inline-flex items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#9cc0dd] bg-white px-2 py-[2px] text-[11.5px] font-semibold text-[#005B96] hover:bg-[#EFF5FA] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
 export const HEALTH: Record<AiRouteHealth['status'], { label: string; cls: string }> = {
   healthy: { label: 'Healthy', cls: 'bg-[#E7F5EE] text-[#1F7A54]' }, degraded: { label: 'Degraded', cls: 'bg-[#FBF2DF] text-[#9A6410]' },
-  down: { label: 'Down', cls: 'bg-[#FBEAEA] text-[#B23A3A]' }, idle: { label: 'Idle', cls: 'bg-[#F1F4F6] text-[#64748B]' },
+  down: { label: 'Down', cls: 'bg-[#FBEAEA] text-[#B23A3A]' }, low_traffic: { label: 'Not enough traffic', cls: 'bg-[#F1F4F6] text-[#475569]' }, idle: { label: 'Idle', cls: 'bg-[#F1F4F6] text-[#64748B]' },
 };
-const HEALTH_HELP = 'From the last 15 minutes of real gateway traffic: down at 25% errors or none of the last 10 calls succeeding, degraded at 5% errors or p95 latency over twice its 7-day median, idle with no calls.';
+const HEALTH_HELP = 'From real gateway traffic: down at 25% errors once a route has 20 calls, or when its last 10 calls all failed; degraded at 5% errors or p95 latency over twice its 7-day median (20 calls or more); not enough traffic below 20 calls; idle with no calls.';
 
 export const compact = (n?: number | null) => (n == null ? '—' : Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n));
 export const usd = (n?: number | null) => (n == null ? '—' : n < 0.01 && n > 0 ? '< $0.01' : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`);

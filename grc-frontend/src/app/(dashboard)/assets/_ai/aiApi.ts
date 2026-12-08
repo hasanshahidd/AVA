@@ -170,7 +170,7 @@ export type AiEvalVerdict = {
 /** Gateway metrics of one window (ai_gateway/customer/stats.py _row + p50/p95). */
 export type AiTraffic = { requests: number; errors: number; blocked: number; error_rate: number; tokens_in: number;
   tokens_out: number; cost_usd: number; unpriced_requests: number; p50_ms: number | null; p95_ms: number | null };
-export type AiRouteHealth = { status: 'healthy' | 'degraded' | 'down' | 'idle'; requests: number; error_rate: number;
+export type AiRouteHealth = { status: 'healthy' | 'degraded' | 'down' | 'low_traffic' | 'idle'; requests: number; error_rate: number;
   p95_ms: number | null; last_success: string | null; last_error: string | null };
 /** governance false: the caller lacks assets:ai_governance:view and gets nothing else */
 export type AiActivity = { item_id: string; governance: false } | {
