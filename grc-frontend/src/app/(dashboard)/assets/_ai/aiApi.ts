@@ -157,7 +157,8 @@ export async function aiItems(status: AiItemScope = 'present'): Promise<AiItemsP
 export const aiItemKey = (id: string) => ['ai-inventory', 'item', id] as const;
 export const aiItem = async (id: string) => (await apiClient.get<AiItemDetail>(`/ai-inventory/items/${encodeURIComponent(id)}`)).data;
 
-/* ─── the item's activity and the AI & LLM Overview (assets:ai_governance:view; backend ai_inventory/overview.py) ── */
+/* ─── the item's activity and the AI & LLM Overview (assets:asset_inventory:view; evaluation and gateway parts only
+   with assets:ai_governance:view too; backend ai_inventory/overview.py) ── */
 
 /** A latest completed evaluation: names, gate and metric means only. */
 export type AiEvalVerdict = {
@@ -171,8 +172,9 @@ export type AiTraffic = { requests: number; errors: number; blocked: number; err
   tokens_out: number; cost_usd: number; unpriced_requests: number; p50_ms: number | null; p95_ms: number | null };
 export type AiRouteHealth = { status: 'healthy' | 'degraded' | 'down' | 'idle'; requests: number; error_rate: number;
   p95_ms: number | null; last_success: string | null; last_error: string | null };
-export type AiActivity = {
-  item_id: string; as_of: string;
+/** governance false: the caller lacks assets:ai_governance:view and gets nothing else */
+export type AiActivity = { item_id: string; governance: false } | {
+  item_id: string; governance?: true; as_of: string;
   connections: { id: number; name: string; provider: string; provider_label: string; models: string[]; source: string; ai_item_ref: string | null }[];
   evaluations: AiEvalVerdict[];
   routes: { id: number; name: string; model: string; connection_id: number; enabled: boolean; item_id: string;
@@ -192,21 +194,26 @@ export type AiOverviewItem = {
 export type AiCount = { key: string; count: number; label?: string; items?: number };
 export type AiOverview = {
   as_of: string;
-  kpis: { items: number; tools: number; models: number; model_entries: number; hosts: number; running: number; exposed: number;
+  /** models = distinct model names; with_models = items holding or serving at least one (the has_models filter) */
+  kpis: { items: number; tools: number; models: number; with_models: number; model_entries: number; hosts: number; running: number; exposed: number;
     unapproved: number; high_risk: number; cloud: number; gateway_routes: number; removed: number };
   by_category: AiCount[]; by_provider: AiCount[]; by_family: AiCount[]; by_platform: AiCount[]; by_source: AiCount[]; by_approval: AiCount[];
   hosts: { host_asset_id: number; host_name: string; host_ip: string | null; platform: string; items: number; max_risk: number;
     exposed: number; unapproved: number; item_ids: string[] }[];
+  /** the categories an approval decision applies to (the "AI tools" KPI's register filter) */
+  tool_categories: { key: string; label: string }[];
+  /** hosts: the top MAX_HOSTS by AI risk of hosts_total; items: only those hosts' items plus the gateway routes */
   hosts_total: number; items: AiOverviewItem[];
+  /** false: no assets:ai_governance:view, so evaluations and gateway are left out */
+  governance: boolean;
   trend: { week: string; found: number; removed: number; present: number }[];
-  /** null: that part could not be read (its tables missing or unreadable); the rest still shows */
+  /** null: that part could not be read (its tables missing or unreadable); the rest still shows. Absent without governance. */
   events: { id: number; event: string; at: string; item_id?: string; host_asset_id?: number; host_name?: string; key?: string;
     name?: string; exposed?: boolean; port?: number | null; model?: string; experiment_id?: number; experiment_name?: string;
     failed_metrics?: string[] }[] | null;
-  evaluations: { models: number; pass: number; fail: number; incomplete: number; active: number; recent: AiEvalVerdict[] } | null;
-  gateway: { range: '7d'; totals: AiTraffic & { rpm_avg?: number }; previous: AiTraffic;
+  evaluations?: { models: number; pass: number; fail: number; incomplete: number; active: number; recent: AiEvalVerdict[] } | null;
+  gateway?: { range: '7d'; totals: AiTraffic & { rpm_avg?: number }; previous: AiTraffic;
     timeline: { t: string; requests: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }[];
-    top_models: (AiTraffic & { id: string | null; label: string; provider?: string | null })[];
     routes: { id: string; label: string; status: AiRouteHealth['status']; requests: number; error_rate: number; p95_ms: number | null;
       last_success: string | null; last_error: string | null }[];
     health: Partial<Record<AiRouteHealth['status'], number>>; thresholds: Record<string, number> } | null;
