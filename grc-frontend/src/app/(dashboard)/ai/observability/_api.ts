@@ -86,11 +86,11 @@ export type TurnContent = {
 };
 
 export type GraphNode = { id: string; kind: 'agent' | 'subagent' | 'model' | 'tool'; label: string; calls: number; errors: number;
-  source_id?: number; ai_item_ref?: string | null; host_asset_id?: number | null; gateway?: boolean };
+  source_id?: number; ai_item_ref?: string | null; host_asset_id?: number | null; host_name?: string | null; gateway?: boolean };
 export type GraphEdge = { source: string; target: string; count: number; errors: number; total_ms: number; tokens: number };
 export type Graph = { range: Range; nodes: GraphNode[]; edges: GraphEdge[] };
 export type AgentBehaviour = {
-  id: string; label: string; source_id: number; turns: number; tool_calls: number; tool_errors: number; model_calls: number;
+  id: string; label: string; kind: 'agent' | 'subagent'; source_id: number; turns: number; tool_calls: number; tool_errors: number; model_calls: number;
   loops: number; loop_turns: number[]; max_tools_in_turn: number; avg_tools_per_turn: number; tool_error_rate: number;
   tool_preferences: { tool: string; calls: number; share: number }[]; failure_patterns: { pattern: string; count: number }[];
 };

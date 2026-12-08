@@ -713,7 +713,8 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
         sid = turn_spans[0].source_id
         s = srcs.get(sid)
         root = node(f"source:{sid}", "agent", source_label(s) if s else "unknown", source_id=sid,
-                    ai_item_ref=s.ai_item_ref if s else None, host_asset_id=s.host_asset_id if s else None)
+                    ai_item_ref=s.ai_item_ref if s else None, host_asset_id=s.host_asset_id if s else None,
+                    host_name=s.host_name if s else None)
         idx = {r.span_id: r for r in turn_spans}
         for r in turn_spans:
             owner = _owner(r, idx, root)
@@ -749,6 +750,7 @@ def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None) 
         for owner, rs in seq.items():
             label = owner.split(":", 1)[1] if owner.startswith("agent:") else (source_label(s) if s else "unknown")
             a = agents.setdefault(owner, {"id": owner, "label": label, "source_id": sid, "turns": 0, "tool_calls": 0,
+                                          "kind": "subagent" if owner.startswith("agent:") else "agent",
                                           "tool_errors": 0, "model_calls": 0, "loops": 0, "loop_turns": [],
                                           "tools": Counter(), "failures": Counter(), "max_tools_in_turn": 0})
             a["turns"] += 1
