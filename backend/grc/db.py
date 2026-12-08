@@ -488,6 +488,34 @@ def _ensure_scheduled_report_scope(engine: Engine) -> None:
         conn.execute(text("ALTER TABLE grc_scheduled_reports ADD COLUMN IF NOT EXISTS scope JSON"))
 
 
+_AI_GATEWAY_COLUMNS = {     # columns added after the gateway tables first shipped on a branch (F18)
+    "grc_ai_gateway_keys": [("capture", "BOOLEAN NOT NULL DEFAULT TRUE"), ("max_concurrent", "INTEGER"),
+                            ("max_output_tokens", "INTEGER")],
+    "grc_ai_gateway_routes": [("max_output_tokens", "INTEGER")],
+    "grc_ai_gateway_requests": [("usage_estimated", "BOOLEAN NOT NULL DEFAULT FALSE"), ("finish_reason", "VARCHAR(20)"),
+                                ("timings", "JSON"), ("content_deleted_by", "VARCHAR(200)"),
+                                ("content_deleted_at", "TIMESTAMP")],
+}
+
+
+def _ensure_ai_gateway_columns(engine: Engine) -> None:
+    """Additive columns on the customer AI gateway tables (create_all only makes new tables). PostgreSQL uses
+    ADD COLUMN IF NOT EXISTS; other databases (the tests' sqlite) add only the columns the table lacks."""
+    from sqlalchemy import inspect as sa_inspect
+    inspector = sa_inspect(engine)
+    pg = engine.dialect.name == "postgresql"
+    with engine.begin() as conn:
+        for table, cols in _AI_GATEWAY_COLUMNS.items():
+            if not inspector.has_table(table):
+                continue
+            have = {c["name"] for c in inspector.get_columns(table)}
+            for name, ddl in cols:
+                if pg:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {ddl}"))
+                elif name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+
 def _ensure_statutory_audit_tables(engine: Engine) -> None:
     """Focused IF NOT EXISTS / checkfirst ensure for statutory-audit tables.
 
@@ -654,6 +682,10 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_tenant_profile_columns(engine)
         except Exception:
             logger.exception("tenant profile columns ensure failed for slug=%s", slug)
+        try:
+            _ensure_ai_gateway_columns(engine)
+        except Exception:
+            logger.exception("AI gateway columns ensure failed for slug=%s", slug)
         # Ava: compliance schema self-heal removed with the compliance module.
         try:
             from .modules.identity.schema_migrations import (
