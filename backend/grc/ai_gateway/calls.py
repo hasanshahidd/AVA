@@ -54,9 +54,10 @@ def filters(*, since: Optional[datetime] = None, until: Optional[datetime] = Non
     if user:
         f.append(E.actor_username.is_(None) if user == NO_USER else E.actor_username == user)
     if q and q.strip():
-        like = f"%{q.strip()[:100].lower()}%"
-        f.append(or_(func.lower(E.request_id).like(like), func.lower(E.callsite).like(like),
-                     func.lower(E.actor_username).like(like), func.lower(E.endpoint).like(like)))
+        from .capture import like_pattern
+        like = like_pattern(q, 100)       # % and _ are literal: "100%" or "ai_usage" match as typed
+        f.append(or_(*[func.lower(c).like(like, escape="\\") for c in (E.request_id, E.callsite, E.actor_username,
+                                                                       E.endpoint)]))
     return f
 
 

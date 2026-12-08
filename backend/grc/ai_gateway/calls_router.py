@@ -7,7 +7,7 @@ audit row (never the text itself).
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -28,6 +28,7 @@ require_view = require_permission(VIEW)
 require_edit = require_permission(EDIT)
 MAX_DELETE_IDS = 1000
 AUDIT_IDS = 5000               # ids listed in one deletion's audit row (the count is always exact)
+VIEW_AUDIT_WINDOW = timedelta(minutes=5)   # re-opening the same call within this writes no second view row
 Range = Literal["24h", "7d", "30d"]
 
 
@@ -128,6 +129,7 @@ class SettingsIn(BaseModel):
     capture: StrictBool
     pii_mask: StrictBool
     payload_retention_days: int = Field(..., ge=K.PAYLOAD_RETENTION_MIN, le=K.PAYLOAD_RETENTION_MAX)
+    retention_days: int = Field(K.RETENTION_DEFAULT, ge=capture.LOG_RETENTION_MIN, le=K.RETENTION_MAX)
 
 
 def _settings_out(db: Session, me) -> dict:
@@ -135,6 +137,7 @@ def _settings_out(db: Session, me) -> dict:
     return {**capture.settings_of(K.tenant_row(db)), "can_edit": check_permission(me, db, EDIT),
             "fixed": {"payload_retention_min_days": K.PAYLOAD_RETENTION_MIN,
                       "payload_retention_max_days": K.PAYLOAD_RETENTION_MAX,
+                      "retention_min_days": capture.LOG_RETENTION_MIN, "retention_max_days": K.RETENTION_MAX,
                       "payload_cap_kb": content.PAYLOAD_CAP // 1024, "secrets_always_masked": True,
                       "health": THRESHOLDS, "not_captured": ["Pentest (passed through without the gateway)",
                                                              "Customer AI gateway (kept on its own page, per key)"]}}
@@ -149,7 +152,7 @@ def get_settings(db: Session = Depends(get_tenant_db), me=Depends(require_view))
 def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_tenant_db), me=Depends(require_edit)):
     t = K.tenant_row(db)
     before = capture.settings_of(t)
-    after = capture.save_settings(t, body.capture, body.pii_mask, body.payload_retention_days)
+    after = capture.save_settings(t, body.capture, body.pii_mask, body.payload_retention_days, body.retention_days)
     _audit(request, db, me, "update", None, "AI call capture settings", "Changed the AI call capture settings",
            before, after, rtype="ai_call_settings")
     db.commit()
@@ -174,17 +177,27 @@ def call_detail(row_id: int, request: Request, db: Session = Depends(get_tenant_
     p = capture.get(db, e.id)
     if p is None:
         return {**out, "content_status": "deleted" if e.content_deleted_at else "not_captured", "content": None}
-    _audit(request, db, me, "view", e.id, e.request_id or f"call {e.id}",
-           f"Viewed the prompt and reply of AI call {e.id} ({out['feature_label']})")
-    db.commit()
+    if not _viewed_recently(db, me, e.id):
+        _audit(request, db, me, "view", e.id, e.request_id or f"call {e.id}",
+               f"Viewed the prompt and reply of AI call {e.id} ({out['feature_label']})")
+        db.commit()
     return {**out, "content_status": "available", "content": content.view(p)}
 
 
-def _deleted(request: Request, db: Session, me, ids: List[int], level: str, n: int) -> dict:
+def _viewed_recently(db: Session, me, call_id: int) -> bool:
+    from grc.models import AuditLog
+    return db.query(AuditLog.id).filter(
+        AuditLog.user_id == me.id, AuditLog.action == "view", AuditLog.resource_type == "ai_call",
+        AuditLog.resource_id == call_id, AuditLog.timestamp >= datetime.utcnow() - VIEW_AUDIT_WINDOW).first() is not None
+
+
+def _deleted(request: Request, db: Session, me, ids: List[int], level: str) -> dict:
+    """Audit a deletion: ids are the calls actually affected (for content, only those that had text)."""
+    n = len(ids)
     what = "prompt and reply" if level == "content" else "call"
-    _audit(request, db, me, "delete", ids[0] if len(ids) == 1 else None, f"{n} AI call(s)",
+    _audit(request, db, me, "delete", ids[0] if n == 1 else None, f"{n} AI call(s)",
            f"Deleted the {what} of {n} AI call(s)",
-           before={"level": level, "count": n, "call_ids": ids[:AUDIT_IDS], "ids_truncated": len(ids) > AUDIT_IDS})
+           before={"level": level, "count": n, "call_ids": ids[:AUDIT_IDS], "ids_truncated": n > AUDIT_IDS})
     db.commit()
     return {"deleted": n, "level": level}
 
@@ -194,10 +207,10 @@ def _deleted(request: Request, db: Session, me, ids: List[int], level: str, n: i
 def delete_call(row_id: int, request: Request, level: Literal["content", "request"] = "content",
                 db: Session = Depends(get_tenant_db), me=Depends(require_edit)):
     e = _call(db, row_id)
-    n = capture.delete(db, [e.id], level, _who(me), calls.scope())
-    if n == 0:
+    done = capture.delete(db, [e.id], level, _who(me), calls.scope())
+    if not done:
         raise HTTPException(409, "This call has no stored prompt and reply.")
-    return _deleted(request, db, me, [e.id], level, n)
+    return _deleted(request, db, me, done, level)
 
 
 class BulkDelete(BaseModel):
@@ -216,13 +229,15 @@ def delete_calls(body: BulkDelete, request: Request, db: Session = Depends(get_t
     if body.ids is not None:
         ids = sorted(set(body.ids))
     else:
-        if body.filter.start is None and "range" not in body.filter.model_fields_set and body.expected is None:
-            raise HTTPException(422, "A delete by filter needs a time range (range or start), or the expected count.")
+        if _since(body.filter) is None and body.expected is None:     # no range and no start: unbounded in time
+            raise HTTPException(422, "A delete by filter with no time range needs the expected count.")
         ids = [i for (i,) in db.query(AIGuardrailEvent.id).filter(*_where(db, me, body.filter)).all()]
         if body.expected is not None and len(ids) != body.expected:
             raise HTTPException(409, f"The filter now matches {len(ids):,} calls, not the {body.expected:,} confirmed. "
                                      "Nothing was deleted; check the list and try again.")
     if not ids:
         return {"deleted": 0, "level": body.level}
-    n = capture.delete(db, ids, body.level, _who(me), calls.scope())
-    return _deleted(request, db, me, ids, body.level, n)
+    done = capture.delete(db, ids, body.level, _who(me), calls.scope())
+    if not done:
+        return {"deleted": 0, "level": body.level}
+    return _deleted(request, db, me, done, body.level)

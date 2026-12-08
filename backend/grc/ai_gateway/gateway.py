@@ -370,6 +370,11 @@ def ensure_table(db) -> None:
         from .models import AICallPayload, AIGuardrailEvent
         AIGuardrailEvent.__table__.create(bind=bind, checkfirst=True)
         AICallPayload.__table__.create(bind=bind, checkfirst=True)
+        try:
+            from .capture import ensure_columns
+            ensure_columns(bind)            # an older table (any dialect) gains the call-log columns
+        except Exception:  # noqa: BLE001 - _record then stores the event without them
+            logger.exception("AI gateway: could not add the call-log columns")
         _tables_ready.add(key)
 
 
@@ -396,7 +401,14 @@ def _record(call: Call, status: str, response: Any, *, error: Optional[BaseExcep
             row.trace = {"timings": dict(call.timings), "requested_model": call.model, "stream": call.stream,
                          "finish_reason": getattr((getattr(response, "choices", None) or [None])[0], "finish_reason", None)}
             db.add(row)
-            db.commit()
+            try:
+                db.commit()
+            except Exception:  # noqa: BLE001 - e.g. the table still lacks the call-log columns: keep the event
+                db.rollback()
+                logger.exception("AI gateway: storing the event without the call-log fields")
+                capture.insert_without_new_columns(db, row)
+                db.commit()
+                return
             if capture.wanted(call, stage):   # prompt and reply, masked on a background thread (plan §8.25)
                 capture.submit(slug, getattr(row, "id", None), call.request, capture.reply_of(call, status, response))
         finally:
