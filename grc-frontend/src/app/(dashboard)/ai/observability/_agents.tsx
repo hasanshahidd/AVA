@@ -81,7 +81,7 @@ export function GraphTab({ range, sourceId }: { range: Range; sourceId: number |
             <tbody>{agents.map((n) => (
               <tr key={n.id} className="border-t" style={{ borderColor: T.line }}>
                 <td className={`${TD} font-semibold`}>{n.source_id ? <Link href={`/ai/observability?tab=sessions&source=${n.source_id}`} className="hover:underline">{n.label}</Link> : n.label}</td>
-                <td className={TD}><ItemLinks aiItemRef={n.ai_item_ref} hostId={n.host_asset_id} /></td>
+                <td className={TD}><ItemLinks aiItemRef={n.ai_item_ref} hostId={n.host_asset_id} hostName={n.host_name} /></td>
                 <td className={`${TD} text-right tabular-nums`}>{compact(n.calls)}</td>
                 <td className={`${TD} text-right tabular-nums`} style={{ color: n.errors ? T.danger : undefined }}>{compact(n.errors)}</td>
               </tr>))}</tbody>
@@ -100,7 +100,7 @@ export function BehaviourTab({ range, sourceId }: { range: Range; sourceId: numb
   return (
     <div className="grid gap-3 xl:grid-cols-2" data-obs-behaviour>
       {q.data.agents.map((a) => (
-        <Box key={a.id} title={a.label} sub={`${compact(a.turns)} turns · ${compact(a.model_calls)} model calls · ${compact(a.tool_calls)} tool calls`}>
+        <Box key={a.id} title={a.label} sub={`${STYLE[a.kind].label} · ${compact(a.turns)} turns · ${compact(a.model_calls)} model calls · ${compact(a.tool_calls)} tool calls`}>
           <div className="grid grid-cols-4 gap-2 px-4 py-3">
             {[['Tools per turn', a.avg_tools_per_turn.toFixed(1)], ['Most in one turn', String(a.max_tools_in_turn)],
               ['Tool failure rate', pct(a.tool_error_rate)], ['Loops', String(a.loops)]].map(([k, v]) => (
