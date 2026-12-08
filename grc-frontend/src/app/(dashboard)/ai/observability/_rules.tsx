@@ -10,7 +10,7 @@ import { Download, Ticket } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { alertDialog } from '../../helpdesk/_confirm';
-import { QK, RULE_LABEL, errText, getEvidence, getSettings, getSources, putSettings, putSource, ticketFor, type RuleKey, type Rules, type Source } from './_api';
+import { QK, RULE_LABEL, confirmHost, errText, getEvidence, getSettings, getSources, putSettings, putSource, ticketFor, type RuleKey, type Rules, type Source } from './_api';
 import { Box, DENSE, Empty, Failed, ItemLinks, Loading, Segmented, SevChip, SourceMark, TD, TH, btn, input, primary, usd, when } from './_ui';
 
 const lines = (v: string) => v.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
@@ -87,6 +87,11 @@ function SourceRow({ s, canEdit }: { s: Source; canEdit: boolean }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.sources }),
     onError: (e) => alertDialog(errText(e)),
   });
+  const confirm = useMutation({
+    mutationFn: () => confirmHost(s.id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: QK.sources }),
+    onError: (e) => alertDialog(errText(e)),
+  });
   return (
     <tr className="border-t" style={{ borderColor: T.line }} data-obs-source={s.id}>
       <td className={TD}>
@@ -94,7 +99,17 @@ function SourceRow({ s, canEdit }: { s: Source; canEdit: boolean }) {
           <span className="min-w-0"><span className="block truncate font-semibold">{s.label}</span>
             <span className="block truncate text-[11px]" style={{ color: T.muted }}>{s.service_name}{s.service_version ? ` ${s.service_version}` : ''}{s.stream ? ` · stream ${s.stream}` : ''}</span></span></span>
       </td>
-      <td className={TD}><ItemLinks aiItemRef={s.ai_item_ref} hostId={s.host_asset_id} hostName={s.host_asset_name ?? s.host_name} /></td>
+      <td className={TD}>
+        <ItemLinks aiItemRef={s.ai_item_ref} hostId={s.host_asset_id} hostName={s.host_asset_name ?? s.host_name} />
+        {s.host_link === 'confirmed' && <span className="block text-[11px]" style={{ color: T.muted }}>Host confirmed{s.host_link_by ? ` by ${s.host_link_by}` : ''}</span>}
+        {!s.host_asset_id && s.suggested_host_id && (
+          <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: T.muted }} data-obs-suggested-host={s.suggested_host_id}>
+            Reports host <b style={{ color: T.text }}>{s.suggested_host_name}</b>, not confirmed: no AI item or host finding until it is.
+            {canEdit && <button type="button" className={`${btn} !py-0.5`} style={{ borderColor: T.border }} disabled={confirm.isPending}
+              onClick={() => confirm.mutate()}>Confirm host</button>}
+          </span>
+        )}
+      </td>
       <td className={`${TD} max-w-[220px] truncate`} title={s.models.join(', ')}>{s.models.join(', ') || '—'}</td>
       <td className={TD}>
         {s.registered ? <span className="text-[11.5px]" style={{ color: T.muted }}>In AI inventory</span> : canEdit ? (

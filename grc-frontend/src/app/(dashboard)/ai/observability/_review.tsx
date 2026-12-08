@@ -174,7 +174,9 @@ function JobPanel({ job, open, onClose }: { job: EvalJob | null; open: boolean; 
             <label className={label}>US$ per day<input type="number" min={0.01} step="0.01" max={meta.data?.limits.max_usd_per_day ?? 100} className={field} style={{ borderColor: T.border }} value={f.max_usd_per_day} onChange={(e) => set('max_usd_per_day', Number(e.target.value))} /></label>
           </div>
           <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" className={focusRing} checked={f.enabled} onChange={(e) => set('enabled', e.target.checked)} /> Run every hour</label>
-          <p className="text-[12px]" style={{ color: T.muted }}>A run stops at the daily cap. A judge model without a price stops after one turn, since its spend cannot be capped: set its price in AI model connections.</p>
+          <p className="text-[12px]" style={{ color: T.muted }}>A run stops at the daily cap; all jobs together stop at the AI evaluations cost limit (US$ {meta.data?.limits.max_usd_per_day ?? 25} a day). A judge model without a price is refused, since its spend cannot be capped: set its price in AI model connections.</p>
+          <p className="rounded-md border px-2.5 py-1.5 text-[12px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: '#92400E' }} role="note">
+            The captured prompts and replies of the scored turns are sent to the judge model&apos;s provider ({conn?.provider ?? 'the judge connection'}). Use a provider your data rules allow.</p>
           <button type="submit" className={`${primary} w-fit`} style={{ background: T.base }} disabled={save.isPending}>{job ? 'Save' : 'Create job'}</button>
         </form>
       )}
