@@ -142,14 +142,23 @@ def tenant_spent_today(db: Session, tid: int) -> float:
                  .filter(J.tenant_id == tid, J.spent_day == datetime.utcnow().strftime("%Y-%m-%d")).scalar() or 0.0)
 
 
-def claim(db: Session, job: AiObsEvalJob) -> bool:
-    """Take the job's run lease (atomic: one run per job across workers). Commits."""
+def claim(db: Session, job: AiObsEvalJob) -> Optional[datetime]:
+    """Take the job's run lease (atomic: one run per job across workers). Commits. Returns the lease's expiry, which
+    is also its token (renew and release only while running_until still holds it), or None when another run has it."""
     J, now = AiObsEvalJob, datetime.utcnow()
+    until = now + LEASE
     n = (db.query(J).filter(J.id == job.id, or_(J.running_until.is_(None), J.running_until < now))
-         .update({"running_until": now + LEASE}, synchronize_session=False))
+         .update({"running_until": until}, synchronize_session=False))
     db.commit()
     db.refresh(job)
-    return n == 1
+    return until if n == 1 else None
+
+
+def _swap_lease(db: Session, job: AiObsEvalJob, mine: datetime, new: Optional[datetime]) -> bool:
+    """Renew (new) or release (None) the lease only if it is still ours; False when another run took it over."""
+    J = AiObsEvalJob
+    return db.query(J).filter(J.id == job.id, J.running_until == mine).update(
+        {"running_until": new}, synchronize_session=False) == 1
 
 
 def _candidates(db: Session, tid: int, job: AiObsEvalJob) -> List[AiObsTurn]:
@@ -168,17 +177,20 @@ def _candidates(db: Session, tid: int, job: AiObsEvalJob) -> List[AiObsTurn]:
 
 def run_job(db: Session, tid: int, job: AiObsEvalJob) -> Dict[str, Any]:
     """Score the job's next new turns under its lease. Commits after every turn. Returns the run's result."""
-    if not claim(db, job):
+    mine = claim(db, job)
+    if mine is None:
         return {"stopped": "Another run of this job is in progress."}
+    lease = [mine]                                    # the current token: each renewal replaces it
     try:
-        return _run(db, tid, job)
+        return _run(db, tid, job, lease)
     finally:
-        db.rollback()                                 # a failed run must still give the lease back
-        job.running_until = None
-        db.commit()
+        db.rollback()                                 # a failed run must still give the lease back, if still its own
+        if lease[0] is not None:
+            _swap_lease(db, job, lease[0], None)
+            db.commit()
 
 
-def _run(db: Session, tid: int, job: AiObsEvalJob) -> Dict[str, Any]:
+def _run(db: Session, tid: int, job: AiObsEvalJob, lease: List[Optional[datetime]]) -> Dict[str, Any]:
     from grc.modules.ai_evaluations import metrics, runner, service as ev
     from grc.modules.ai_models import pricing
     from grc.modules.ai_models.service import get as get_connection
@@ -226,8 +238,12 @@ def _run(db: Session, tid: int, job: AiObsEvalJob) -> Dict[str, Any]:
         cost = meter.usd or 0.0
         result["cost_usd"] = round(result["cost_usd"] + cost, 6)
         job.spent_usd = round((job.spent_usd or 0.0) + cost, 6)
-        job.running_until = datetime.utcnow() + LEASE
+        until = datetime.utcnow() + LEASE
+        lease[0] = until if _swap_lease(db, job, lease[0], until) else None
         db.commit()
+        if lease[0] is None:
+            result["stopped"] = "The run took longer than its lease and another run took the job over."
+            break
         if meter.usd is None and meter.tin:
             result["stopped"] = "The judge model has no price, so its spend cannot be capped: set its price first."
             break
