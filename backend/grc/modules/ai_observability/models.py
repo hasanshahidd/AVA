@@ -1,0 +1,232 @@
+"""AI Observability tables (plan §8.27), registered by one star-import in grc/models/__init__.py; create_all builds
+them. Every row carries tenant_id and every query filters on it.
+
+grc_ai_obs_keys          OTLP ingest keys: only the sha256 of the key, plus a display prefix and last four.
+grc_ai_obs_sources       one AI agent / LLM app sending telemetry (service x host x agent), linked to its AI item.
+grc_ai_obs_sessions      one conversation of a source (session.id, else the trace).
+grc_ai_obs_turns         one prompt and its answer = one trace.
+grc_ai_obs_spans         one step of a turn (invoke_agent / chat / execute_tool / other). No text here.
+grc_ai_obs_payloads      prompt / reply / tool text of a turn: only when the tenant turns capture on, always masked.
+grc_ai_obs_metric_points metric samples (e.g. claude_code.token.usage) as deltas, so sums are true.
+grc_ai_obs_rule_hits     governance rule hits (metadata only): the evidence dataset and the findings' source.
+grc_ai_obs_eval_jobs     scheduled online evaluations of new turns with F17 scorers.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text,
+                        UniqueConstraint)
+
+from grc.models._00_base import Base
+
+__all__ = ["AiObsKey", "AiObsSource", "AiObsSession", "AiObsTurn", "AiObsSpan", "AiObsPayload", "AiObsMetricPoint",
+           "AiObsRuleHit", "AiObsEvalJob"]
+
+
+class AiObsKey(Base):
+    __tablename__ = "grc_ai_obs_keys"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    key_hash = Column(String(64), nullable=False, unique=True)
+    key_prefix = Column(String(80), nullable=False)
+    key_last4 = Column(String(4), nullable=False)
+    rpm_limit = Column(Integer, nullable=True)               # export batches per minute (None = the default)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_by = Column(Integer, nullable=True)
+    last_used_at = Column(DateTime, nullable=True)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class AiObsSource(Base):
+    __tablename__ = "grc_ai_obs_sources"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
+    fingerprint = Column(String(64), nullable=False)         # sha256(service | host | agent)
+    service_name = Column(String(200), nullable=False)
+    service_version = Column(String(64), nullable=True)
+    host_name = Column(String(255), nullable=True)
+    host_ip = Column(String(64), nullable=True)
+    agent_name = Column(String(200), nullable=True)          # gen_ai.agent.name, when the app sends one
+    stream = Column(String(64), nullable=True)               # the stream-name header
+    key_id = Column(Integer, nullable=True)
+    catalogue_key = Column(String(64), nullable=True)        # AI catalogue key of the tool (claude-code, cursor, ...)
+    host_asset_id = Column(Integer, nullable=True, index=True)
+    ai_item_ref = Column(String(200), nullable=True)         # "{host_id}:{key}" or "otel:{id}" (unregistered)
+    linked_models = Column(JSON, nullable=True)              # the models last pushed to the AI item
+    models_seen = Column(JSON, nullable=True)
+    has_traces = Column(Boolean, nullable=False, default=False)
+    approval = Column(String(24), nullable=False, default="unreviewed")   # unregistered sources only
+    approval_by = Column(String(200), nullable=True)
+    approval_at = Column(DateTime, nullable=True)
+    budget_usd = Column(Float, nullable=True)                # monthly budget for this source (overrides the rule's)
+    first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
+    last_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "fingerprint", name="uq_ai_obs_source_fp"),)
+
+
+class AiObsSession(Base):
+    __tablename__ = "grc_ai_obs_sessions"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    source_id = Column(Integer, ForeignKey("grc_ai_obs_sources.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_key = Column(String(128), nullable=False)
+    user_hash = Column(String(32), nullable=True)            # salted hash of the e-mail / account id
+    started_at = Column(DateTime, nullable=False)
+    last_at = Column(DateTime, nullable=False)
+    turns = Column(Integer, nullable=False, default=0)
+    errors = Column(Integer, nullable=False, default=0)
+    duration_ms = Column(BigInteger, nullable=False, default=0)   # sum of the turns' durations
+    tokens_in = Column(BigInteger, nullable=False, default=0)
+    tokens_out = Column(BigInteger, nullable=False, default=0)
+    cache_read = Column(BigInteger, nullable=False, default=0)
+    cache_write = Column(BigInteger, nullable=False, default=0)
+    cost_usd = Column(Float, nullable=True)
+    rule_hits = Column(Integer, nullable=False, default=0)
+    content_deleted_by = Column(String(200), nullable=True)
+    content_deleted_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "source_id", "session_key", name="uq_ai_obs_session_key"),
+                      Index("ix_ai_obs_session_time", "tenant_id", "last_at"))
+
+
+class AiObsTurn(Base):
+    __tablename__ = "grc_ai_obs_turns"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    session_id = Column(Integer, ForeignKey("grc_ai_obs_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_id = Column(Integer, nullable=False, index=True)
+    trace_id = Column(String(64), nullable=False)            # 32 hex; "log:<prompt id>" for turns built from log events
+    started_at = Column(DateTime, nullable=False)
+    ended_at = Column(DateTime, nullable=False)
+    duration_ms = Column(Integer, nullable=False, default=0)
+    model = Column(String(200), nullable=True)               # the model that did most of the work
+    spans = Column(Integer, nullable=False, default=0)
+    tool_calls = Column(Integer, nullable=False, default=0)
+    tokens_in = Column(BigInteger, nullable=False, default=0)
+    tokens_out = Column(BigInteger, nullable=False, default=0)
+    cache_read = Column(BigInteger, nullable=False, default=0)
+    cache_write = Column(BigInteger, nullable=False, default=0)
+    cost_usd = Column(Float, nullable=True)
+    status = Column(String(8), nullable=False, default="ok")     # ok | error
+    errors = Column(Integer, nullable=False, default=0)
+    rule_hits = Column(Integer, nullable=False, default=0)
+    has_content = Column(Boolean, nullable=False, default=False)
+    review_status = Column(String(12), nullable=True)            # queued | reviewed
+    review = Column(JSON, nullable=True)                         # {label, score, note, by, at}
+    evaluation = Column(JSON, nullable=True)                     # {job_id, at, metrics{key:{score,passed}}, passed}
+
+    __table_args__ = (UniqueConstraint("tenant_id", "source_id", "trace_id", name="uq_ai_obs_turn_trace"),
+                      Index("ix_ai_obs_turn_time", "tenant_id", "started_at"))
+
+
+class AiObsSpan(Base):
+    __tablename__ = "grc_ai_obs_spans"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    turn_id = Column(Integer, ForeignKey("grc_ai_obs_turns.id", ondelete="CASCADE"), nullable=False, index=True)
+    span_id = Column(String(32), nullable=False)
+    parent_span_id = Column(String(32), nullable=True)
+    kind = Column(String(16), nullable=False)                # invoke_agent | chat | execute_tool | other
+    name = Column(String(200), nullable=False)
+    started_at = Column(DateTime, nullable=False)
+    duration_ms = Column(Integer, nullable=False, default=0)
+    model = Column(String(200), nullable=True)
+    provider = Column(String(32), nullable=True)
+    agent_name = Column(String(200), nullable=True)
+    tool_name = Column(String(200), nullable=True)
+    tokens_in = Column(Integer, nullable=True)
+    tokens_out = Column(Integer, nullable=True)
+    cache_read = Column(Integer, nullable=True)
+    cache_write = Column(Integer, nullable=True)
+    cost_usd = Column(Float, nullable=True)
+    cost_source = Column(String(8), nullable=True)           # sent | priced (from the price table)
+    status = Column(String(8), nullable=False, default="ok")
+    error_type = Column(String(120), nullable=True)
+
+    __table_args__ = (UniqueConstraint("turn_id", "span_id", name="uq_ai_obs_span"),)
+
+
+class AiObsPayload(Base):
+    __tablename__ = "grc_ai_obs_payloads"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    turn_id = Column(Integer, ForeignKey("grc_ai_obs_turns.id", ondelete="CASCADE"), nullable=False, index=True)
+    span_id = Column(String(32), nullable=True)
+    role = Column(String(12), nullable=False)                # prompt | reply | tool_input | tool_output
+    text = Column(Text, nullable=False)                      # masked
+    truncated = Column(Boolean, nullable=False, default=False)
+    secrets_masked = Column(Integer, nullable=False, default=0)
+    pii_masked = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class AiObsMetricPoint(Base):
+    __tablename__ = "grc_ai_obs_metric_points"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    source_id = Column(Integer, ForeignKey("grc_ai_obs_sources.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(200), nullable=False)
+    ts = Column(DateTime, nullable=False)
+    value = Column(Float, nullable=False)                    # the delta for cumulative sums
+    raw = Column(Float, nullable=True)                       # the cumulative value as sent
+    series = Column(String(64), nullable=False)              # sha256 of name + attributes + start time
+    kind = Column(String(16), nullable=True)                 # token type (input, output, cacheRead, ...) when given
+    model = Column(String(200), nullable=True)
+    session_key = Column(String(128), nullable=True)
+
+    __table_args__ = (Index("ix_ai_obs_metric_time", "tenant_id", "ts"), Index("ix_ai_obs_metric_series", "series", "ts"))
+
+
+class AiObsRuleHit(Base):
+    __tablename__ = "grc_ai_obs_rule_hits"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    rule = Column(String(24), nullable=False)                # model_allowlist | risky_tool | data_leak | budget
+    severity = Column(String(12), nullable=False)
+    source_id = Column(Integer, nullable=False, index=True)
+    session_id = Column(Integer, nullable=True)
+    turn_id = Column(Integer, nullable=True)
+    span_id = Column(String(32), nullable=True)
+    host_asset_id = Column(Integer, nullable=True)
+    ai_item_ref = Column(String(200), nullable=True)
+    subject = Column(String(200), nullable=True)             # the model, the tool or "secret" / "personal data"
+    detail = Column(String(500), nullable=True)              # names and counts only, never captured text
+    vuln_id = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (Index("ix_ai_obs_hit_time", "tenant_id", "created_at"),)
+
+
+class AiObsEvalJob(Base):
+    __tablename__ = "grc_ai_obs_eval_jobs"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    enabled = Column(Boolean, nullable=False, default=True)
+    source_id = Column(Integer, nullable=True)               # None = every source
+    judge_connection_id = Column(Integer, nullable=False)
+    judge_model = Column(String(200), nullable=False)
+    scorers = Column(JSON, nullable=False, default=list)     # F17 scorer keys
+    sample_pct = Column(Integer, nullable=False, default=100)
+    max_turns_per_run = Column(Integer, nullable=False, default=20)
+    max_usd_per_day = Column(Float, nullable=False, default=1.0)
+    spent_day = Column(String(10), nullable=True)            # YYYY-MM-DD the spend below belongs to
+    spent_usd = Column(Float, nullable=False, default=0.0)
+    last_run_at = Column(DateTime, nullable=True)
+    last_turn_id = Column(Integer, nullable=False, default=0)
+    last_result = Column(JSON, nullable=True)                # {scored, passed, failed, skipped, errors, cost_usd}
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
