@@ -5,7 +5,7 @@
  * linked to beyond discovery. GET /ai-inventory/items/{id}/activity joins model connections made from the item
  * (or, for a gateway route, the route's connection), the latest completed LLM evaluation per model, and the
  * gateway routes on those connections with traffic (24 h / 7 d) and health. Metadata only, never prompt or reply text.
- * Needs assets:ai_governance:view; without it the drawer shows these sections as not available.
+ * Shown only with assets:ai_governance:view (the API answers {governance: false} without it).
  */
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -73,9 +73,7 @@ export function AiActivitySections({ r }: { r: AiItem }) {
   const canEvaluate = hasPermission('admin:settings:edit');
   const [win, setWin] = useState<'24h' | '7d'>('24h');
   const q = useQuery({ queryKey: aiActivityKey(r.id), queryFn: () => aiActivity(r.id), enabled: canView, staleTime: 60_000 });
-  if (!canView) {
-    return <Sec title="Connections, evaluations and gateway use" k="activity"><Empty>Needs the AI governance view permission.</Empty></Sec>;
-  }
+  if (!canView) return null;
   if (q.isLoading) {
     return <Sec title="Connections & evaluations" k="connections"><Loader2 className="h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Loading connections, evaluations and gateway use" /></Sec>;
   }
@@ -87,6 +85,7 @@ export function AiActivitySections({ r }: { r: AiItem }) {
       </Sec>
     );
   }
+  if (q.data.governance === false) return null;
   const a = q.data;
   const byConn = new Map(a.connections.map((c) => [c.id, c]));
   const t = a.traffic?.[win];

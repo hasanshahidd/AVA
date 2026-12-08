@@ -4,7 +4,8 @@ export const dynamic = 'force-dynamic';
 
 /*
  * IT Asset > AI & LLM Overview (plan §8.26): every AI tool, runtime, model and LLM across all assets in one view.
- * Data: GET /ai-inventory/overview (assets:ai_governance:view). Every KPI opens the AI register pre-filtered
+ * Data: GET /ai-inventory/overview (assets:asset_inventory:view, like the register; the evaluation and gateway parts
+ * come only with assets:ai_governance:view and their KPIs / panels hide without it). Every KPI opens the AI register pre-filtered
  * (/assets?tab=ai&c.aireg.*, so the list equals the number) or its own page; provider / model family / platform /
  * source bars filter the hosts list here; a tool opens the AI item drawer in place (?ai.pick=<id>), a host its asset.
  * Counting rule: AI items are counted as AI items only, never added to asset totals.
@@ -76,7 +77,8 @@ function ItemDrawer({ id, onClose }: { id: string; onClose: () => void }) {
 export default function AiOverviewPage() {
   const qc = useQueryClient();
   const router = useRouter();
-  const q = useQuery({ queryKey: aiOverviewKey, queryFn: aiOverview, staleTime: 60_000 });
+  const q = useQuery({ queryKey: aiOverviewKey, queryFn: aiOverview, staleTime: 60_000,
+    retry: (n, err) => ![401, 403].includes((err as { response?: { status?: number } })?.response?.status ?? 0) && n < 3 });
   const d = q.data;
   const [pick, setPick] = useUrlState<string>('ai.pick', '');
   const [focusRaw, setFocus] = useUrlState<string>('focus', '');
@@ -84,7 +86,7 @@ export default function AiOverviewPage() {
   const focus = useMemo(() => {
     const at = focusRaw.indexOf(':');
     const dim = focusRaw.slice(0, at) as Dim;
-    return at > 0 && dim in DIM_LABEL ? { dim, value: focusRaw.slice(at + 1) } : null;
+    return at > 0 && Object.hasOwn(DIM_LABEL, dim) ? { dim, value: focusRaw.slice(at + 1) } : null;
   }, [focusRaw]);
   const toggle = (dim: Dim) => (v: string) => setFocus(focus?.dim === dim && focus.value === v ? null : `${dim}:${v}`);
 
@@ -95,9 +97,10 @@ export default function AiOverviewPage() {
       .filter((h) => h.item_ids.length);
   }, [d, focus, items]);
   const catLabels = (keys: string[]) => (d?.by_category ?? []).filter((c) => keys.includes(c.key)).map((c) => c.label ?? c.key).join(',');
-  const toolCats = useMemo(() => Array.from(new Set((d?.items ?? []).filter((i) => i.needs_approval).map((i) => i.category))), [d]);
+  const toolLabels = (d?.tool_categories ?? []).map((c) => c.label).join(',');
   const routeItem = (name: string) => (d?.items ?? []).find((i) => i.sources.includes('gateway') && i.name === name)?.id ?? null;
   const forbidden = (q.error as { response?: { status?: number } } | null)?.response?.status === 403;
+  const capped = !!d && d.hosts_total > d.hosts.length;   // the API returns the top hosts only
 
   const header = (
     <PageHeader title="AI & LLM Overview" icon={BrainCircuit} showBreadcrumb={false} className="!mb-2"
@@ -119,7 +122,7 @@ export default function AiOverviewPage() {
       <div className="flex min-h-0 flex-col">{header}
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-[11px] border border-[#F3C7C7] bg-[#FFF7F7] px-3 py-3 text-[12.5px] text-[#B23A3A]">
           <AlertTriangle className="h-4 w-4" aria-hidden />
-          {forbidden ? 'You need the AI governance view permission to see this overview.' : 'The AI & LLM overview could not be loaded.'}
+          {forbidden ? 'You need access to the IT asset inventory to see this overview.' : 'The AI & LLM overview could not be loaded.'}
           {!forbidden && <button type="button" onClick={() => q.refetch()} className={BTN}><RefreshCw className="h-3.5 w-3.5" aria-hidden />Try again</button>}
         </div>
       </div>
@@ -127,8 +130,9 @@ export default function AiOverviewPage() {
   }
 
   const k = d.kpis;
-  const ev = d.evaluations;
-  const gw = d.gateway;
+  const gov = d.governance;
+  const ev = d.evaluations ?? null;
+  const gw = d.gateway ?? null;
   return (
     <div className="flex min-h-0 flex-col" data-ai-overview>
       {header}
@@ -142,13 +146,13 @@ export default function AiOverviewPage() {
           </div>
         ) : (
           <div className="flex flex-col gap-2 pb-3">
-            <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(118px, 1fr))' }} data-ai-kpis>
+            <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(148px, 1fr))', gridAutoRows: '1fr' }} data-ai-kpis>
               <Kpi n={k.items.toLocaleString()} label="AI items" icon={Sparkles} sub={`${k.hosts.toLocaleString()} host${k.hosts === 1 ? '' : 's'} with AI`} href={registerHref()}
                 tip="Every AI tool, runtime, library, model and gateway route found (AI items only: never added to asset totals)." />
-              <Kpi n={k.tools.toLocaleString()} label="AI tools" icon={Wrench} sub="apps people chose to use" href={registerHref(toolCats.length ? { category: catLabels(toolCats) } : {})}
+              <Kpi n={k.tools.toLocaleString()} label="AI tools" icon={Wrench} sub="apps people chose to use" href={registerHref(toolLabels ? { category: toolLabels } : {})}
                 tip="Model servers, AI apps, coding tools, extensions and cloud AI services: the items an approval decision applies to." />
-              <Kpi n={k.models.toLocaleString()} label="LLMs / models" icon={Cpu} sub={`${k.model_entries.toLocaleString()} copies across items`} href={registerHref({ has_models: '1' })}
-                tip="Distinct model names held or served by AI items. Opens the items that hold them." />
+              <Kpi n={k.with_models.toLocaleString()} label="With LLMs / models" icon={Cpu} sub={`${k.models.toLocaleString()} distinct model${k.models === 1 ? '' : 's'}`} href={registerHref({ has_models: '1' })}
+                tip="AI items that hold or serve at least one model; the line below counts the distinct model names among them." />
               <Kpi n={k.hosts.toLocaleString()} label="Hosts with AI" icon={Server} sub="ranked by AI risk below" onClick={() => document.getElementById('ai-hosts')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
                 tip="Assets carrying at least one AI item." />
               <Kpi n={k.exposed.toLocaleString()} label="Exposed" icon={Radio} tone={k.exposed ? '#B23A3A' : undefined} sub="reachable from the network" href={registerHref({ exposed: '1' })}
@@ -159,15 +163,15 @@ export default function AiOverviewPage() {
                 tip="Items in the Elevated or Severe band of the AI risk score (same bands as Risk Posture)." />
               <Kpi n={k.cloud.toLocaleString()} label="Cloud AI services" icon={Cloud} sub="read by cloud connectors" href={registerHref({ category: catLabels(['cloud_ai_service', 'cloud_ai_platform']) || 'Cloud AI service,Cloud AI platform' })}
                 tip="Azure OpenAI / Foundry, Bedrock, SageMaker and Vertex AI found in your cloud accounts." />
-              <Kpi n={ev ? <>{ev.pass}<span className="text-[13px] font-normal text-[#94A3B8]"> pass</span> / <span style={{ color: ev.fail ? '#B23A3A' : undefined }}>{ev.fail}</span><span className="text-[13px] font-normal text-[#94A3B8]"> fail</span></> : '—'}
-                label="Evaluated models" icon={FlaskConical} sub={ev ? `${ev.models.toLocaleString()} model${ev.models === 1 ? '' : 's'} evaluated` : 'not available'}
-                href={ev?.fail ? '/ai/evaluations?gate=fail' : '/ai/evaluations'} tip="The latest completed LLM evaluation of each model: its quality gate passed or failed." />
-              <Kpi n={gw ? compact(gw.totals.requests) : '—'} label="Gateway requests" icon={Network} sub="last 7 days" href="/ai/gateway?range=7d"
-                tip="Calls your apps made through the CAIVA AI gateway in the last 7 days." />
-              <Kpi n={gw ? compact(gw.totals.tokens_in + gw.totals.tokens_out) : '—'} label="Gateway tokens" icon={Cpu} sub={gw ? `${compact(gw.totals.tokens_in)} in · ${compact(gw.totals.tokens_out)} out` : 'last 7 days'}
-                href="/ai/gateway?range=7d&metric=tokens" tip="Prompt and reply tokens through the gateway in the last 7 days." />
-              <Kpi n={gw ? usd(gw.totals.cost_usd) : '—'} label="Gateway cost" icon={Coins} sub={gw?.totals.unpriced_requests ? `${gw.totals.unpriced_requests} calls unpriced` : 'last 7 days'}
-                href="/ai/gateway?range=7d&metric=cost" tip="Cost of gateway calls in the last 7 days, from the model price table (calls to unpriced models are not in it)." />
+              {gov && <Kpi n={ev ? <>{compact(ev.pass)}<span className="text-[#CBD5E1]"> / </span><span style={{ color: ev.fail ? '#B23A3A' : undefined }}>{compact(ev.fail)}</span></> : '—'}
+                label="Evaluations pass / fail" icon={FlaskConical} sub={ev ? `${ev.models.toLocaleString()} model${ev.models === 1 ? '' : 's'} evaluated` : 'not available'}
+                href={ev?.fail ? '/ai/evaluations?gate=fail' : '/ai/evaluations'} tip="The latest completed LLM evaluation of each model: its quality gate passed or failed." />}
+              {gov && <Kpi n={gw ? compact(gw.totals.requests) : '—'} label="Gateway requests" icon={Network} sub="last 7 days" href="/ai/gateway?range=7d"
+                tip="Calls your apps made through the CAIVA AI gateway in the last 7 days." />}
+              {gov && <Kpi n={gw ? compact(gw.totals.tokens_in + gw.totals.tokens_out) : '—'} label="Gateway tokens" icon={Cpu} sub={gw ? `${compact(gw.totals.tokens_in)} in · ${compact(gw.totals.tokens_out)} out` : 'last 7 days'}
+                href="/ai/gateway?range=7d&metric=tokens" tip="Prompt and reply tokens through the gateway in the last 7 days." />}
+              {gov && <Kpi n={gw ? usd(gw.totals.cost_usd) : '—'} label="Gateway cost" icon={Coins} sub={gw?.totals.unpriced_requests ? `${gw.totals.unpriced_requests} calls unpriced` : 'last 7 days'}
+                href="/ai/gateway?range=7d&metric=cost" tip="Cost of gateway calls in the last 7 days, from the model price table (calls to unpriced models are not in it)." />}
             </div>
 
             <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))' }}>
@@ -195,7 +199,7 @@ export default function AiOverviewPage() {
             </div>
 
             <Panel id="ai-hosts" title="Hosts by AI risk" className="scroll-mt-2"
-              sub={`${hosts.length.toLocaleString()} of ${d.hosts_total.toLocaleString()} host${d.hosts_total === 1 ? '' : 's'}; a host opens its asset, a tool its details`}
+              sub={`${capped && !focus ? `Top ${d.hosts.length.toLocaleString()}` : hosts.length.toLocaleString()} of ${d.hosts_total.toLocaleString()} host${d.hosts_total === 1 ? '' : 's'}; a host opens its asset, a tool its details`}
               right={focus && (
                 <button type="button" onClick={() => setFocus(null)} className={`${BTN} border-[#005B96] bg-[#EFF5FA] text-[#005B96]`} aria-label={`Clear the ${DIM_LABEL[focus.dim]} filter`}>
                   {DIM_LABEL[focus.dim]}: {focus.dim === 'source' ? SOURCE_LABEL[focus.value as AiSource] ?? focus.value : focus.value}<X className="h-3 w-3" aria-hidden />
@@ -206,7 +210,9 @@ export default function AiOverviewPage() {
                   <HostsTable hosts={hosts} items={items} onOpen={(id) => setPick(id)} limit={allHosts ? hosts.length : HOSTS_SHOWN} />
                   {hosts.length > HOSTS_SHOWN && (
                     <button type="button" onClick={() => setAllHosts((v) => !v)} className={`mt-1.5 cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold ${LINK}`}>
-                      {allHosts ? 'Show the top hosts only' : `Show all ${hosts.length.toLocaleString()} hosts`}
+                      {allHosts ? `Show the top ${HOSTS_SHOWN} only`
+                        : capped ? `Show the top ${hosts.length.toLocaleString()} of ${d.hosts_total.toLocaleString()} hosts`
+                        : `Show all ${hosts.length.toLocaleString()} hosts`}
                     </button>
                   )}
                 </>
@@ -214,13 +220,17 @@ export default function AiOverviewPage() {
             </Panel>
 
             <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))' }}>
-              <Panel title="LLM evaluations" right={<Link href="/ai/evaluations" className={`text-[11.5px] font-semibold ${LINK}`}>Open</Link>}>
-                <EvaluationsPanel e={ev} />
-              </Panel>
-              <Panel title="AI gateway, last 7 days" sub={gw?.thresholds ? `Health from the last ${gw.thresholds.window_minutes} minutes of traffic` : undefined}
-                right={<Link href="/ai/gateway" className={`text-[11.5px] font-semibold ${LINK}`}>Open</Link>}>
-                <GatewayPanel g={gw} routeItem={routeItem} onOpen={(id) => setPick(id)} />
-              </Panel>
+              {gov && (
+                <Panel title="LLM evaluations" right={<Link href="/ai/evaluations" className={`text-[11.5px] font-semibold ${LINK}`}>Open</Link>}>
+                  <EvaluationsPanel e={ev} />
+                </Panel>
+              )}
+              {gov && (
+                <Panel title="AI gateway, last 7 days" sub={gw?.thresholds ? `Health from the last ${gw.thresholds.window_minutes} minutes of traffic` : undefined}
+                  right={<Link href="/ai/gateway" className={`text-[11.5px] font-semibold ${LINK}`}>Open</Link>}>
+                  <GatewayPanel g={gw} routeItem={routeItem} onOpen={(id) => setPick(id)} />
+                </Panel>
+              )}
               <Panel title="Recent AI events" sub="New tools, exposures, new models and failed evaluations">
                 <EventsList events={d.events} onOpen={(id) => setPick(id)} known={(id) => items.has(id)} />
               </Panel>

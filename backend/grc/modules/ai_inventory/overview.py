@@ -23,10 +23,10 @@ HIGH_RISK = 50                       # Risk Posture's Elevated band and above (a
 CLOUD_CATEGORIES = ("cloud_ai_service", "cloud_ai_platform")
 TREND_WEEKS = 12
 MAX_HOSTS = 500
-MAX_ITEMS = 5000
 EVENTS = ("ai.tool_detected", "ai.runtime_exposed", "ai.model_added", "ai.evaluation_failed")
 EVENT_FIELDS = ("host_asset_id", "host_name", "key", "name", "category", "exposed", "port", "model",
                 "experiment_id", "experiment_name", "failed_metrics")      # never "users"
+GOVERNANCE_EVENTS = ("ai.evaluation_failed",)
 RECENT_EVENTS = 15
 WINDOWS = {"24h": timedelta(hours=24), "7d": timedelta(days=7)}
 # model name -> family; first match wins (embedding first: "text-embedding-3" is not a GPT chat model)
@@ -106,20 +106,23 @@ def _trend(rows: List[Dict[str, Any]], now: datetime) -> List[Dict[str, Any]]:
     """Per week: AI items first found, items no longer seen, and items present at the week's end."""
     start = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
     weeks = [start - timedelta(weeks=i) for i in range(TREND_WEEKS - 1, -1, -1)]
-    seen = [(_dt(r["first_seen"]), _dt(r["removed_at"]) if r["status"] == "removed" else None) for r in rows]
+    # an item with no first-seen date counts as present all along; a removed one with no date as gone all along
+    seen = [(_dt(r["first_seen"]), (_dt(r["removed_at"]) or datetime.min) if r["status"] == "removed" else None)
+            for r in rows]
     out = []
     for w in weeks:
         end = w + timedelta(weeks=1)
         out.append({"week": _iso(w),
                     "found": sum(1 for f, _ in seen if f and w <= f < end),
                     "removed": sum(1 for _, x in seen if x and w <= x < end),
-                    "present": sum(1 for f, x in seen if f and f < end and not (x and x < end))})
+                    "present": sum(1 for f, x in seen if (f is None or f < end) and not (x and x < end))})
     return out
 
 
-def _events(db: Session, tid: int) -> List[Dict[str, Any]]:
+def _events(db: Session, tid: int, governance: bool) -> List[Dict[str, Any]]:
     from grc.modules.workflows.models import WfEvent
-    q = (db.query(WfEvent).filter(WfEvent.tenant_id == tid, WfEvent.name.in_(EVENTS))
+    names = EVENTS if governance else tuple(n for n in EVENTS if n not in GOVERNANCE_EVENTS)
+    q = (db.query(WfEvent).filter(WfEvent.tenant_id == tid, WfEvent.name.in_(names))
          .order_by(WfEvent.created_at.desc(), WfEvent.id.desc()).limit(RECENT_EVENTS))
     out = []
     for e in q:
@@ -158,25 +161,40 @@ def evaluation_view(e) -> Dict[str, Any]:
                          "direction": m.get("direction"), "pass": m.get("pass")} for k, m in summary.items()]}
 
 
-def _gateway(db: Session, tid: int) -> Dict[str, Any]:
+def _gateway(db: Session, tid: int, now: datetime) -> Dict[str, Any]:
+    """7-day totals against the 7 days before, an hourly timeline and the health of each ENABLED route."""
     from grc.ai_gateway.customer import health, stats
-    o = stats.overview(db, tid, "7d", metric="tokens")
-    h = health.health(db, tid)
+    from grc.ai_gateway.customer.models import AiGatewayRoute
+    span = WINDOWS["7d"]
+    since = now - span
+    f = stats._window(tid, since, now)
+    b = stats._bucket(db, "hour").label("b")
+    per = {stats._as_dt(g[0]): row for g, row in stats._grouped(db, f, [b]).items()}
+    keep = ("requests", "errors", "tokens_in", "tokens_out", "cost_usd")
+    t, timeline = since.replace(minute=0, second=0, microsecond=0), []
+    while t <= now:
+        row = per.get(t, stats._empty())
+        timeline.append({"t": stats.iso(t), **{k: row[k] for k in keep}})
+        t += timedelta(hours=1)
+    enabled = [n for (n,) in db.query(AiGatewayRoute.name).filter(AiGatewayRoute.tenant_id == tid,
+                                                                    AiGatewayRoute.enabled.is_(True))]
+    routes = [r for r in health._dimension(db, tid, "route", now, {(n,): n for n in enabled}, always=True)
+              if r["id"] in enabled]          # no disabled / deleted routes, no "(none)" group
     by_status: Dict[str, int] = {}
-    for r in h["routes"]:
+    for r in routes:
         by_status[r["status"]] = by_status.get(r["status"], 0) + 1
-    keep = ("t", "requests", "errors", "tokens_in", "tokens_out", "cost_usd")
-    return {"range": "7d", "totals": o["totals"], "previous": o["previous"],
-            "timeline": [{k: p[k] for k in keep} for p in o["timeline"]],
-            "top_models": o["breakdown"]["model"][:5],
+    return {"range": "7d", "totals": stats._grouped(db, f, []).get((), stats._empty()),
+            "previous": stats._grouped(db, stats._window(tid, since - span, since), []).get((), stats._empty()),
+            "timeline": timeline,
             "routes": [{k: r[k] for k in ("id", "label", "status", "requests", "error_rate", "p95_ms", "last_success",
-                                          "last_error")} for r in h["routes"]],
-            "health": by_status, "thresholds": h["thresholds"]}
+                                          "last_error")} for r in routes],
+            "health": by_status, "thresholds": health.THRESHOLDS}
 
 
-def summary(db: Session, tid: int, rows: List[Dict[str, Any]], hosts: list,
+def summary(db: Session, tid: int, rows: List[Dict[str, Any]], hosts: list, governance: bool = False,
             now: Optional[datetime] = None) -> Dict[str, Any]:
-    """The dashboard: rows = the AI inventory rows of every status (hosts + gateway routes)."""
+    """The dashboard: rows = the AI inventory rows of every status (hosts + gateway routes). Without AI
+    governance (assets:ai_governance:view) the evaluations and gateway parts are left out."""
     now = now or datetime.utcnow()
     host_by = {h.id: h for h in hosts}
     present = [r for r in rows if r["status"] == "present"]
@@ -200,11 +218,15 @@ def summary(db: Session, tid: int, rows: List[Dict[str, Any]], hosts: list,
         for m in r["models"]:
             if isinstance(m, dict) and m.get("name"):
                 model_names.setdefault(family(m["name"]), set()).add(m["name"].lower())
+    top = ranked[:MAX_HOSTS]
+    shown = {i for h in top for i in h["item_ids"]}
+    tool_cats = {i["category"]: i["category_label"] for i in items if i["needs_approval"]}
     by_family = sorted(({"key": f, "count": len(n), "items": sum(1 for i in items if f in i["families"])}
                         for f, n in model_names.items()), key=lambda x: (-x["count"], x["key"].lower()))
     return {
         "as_of": _iso(now),
         "kpis": {"items": len(items), "tools": sum(1 for i in items if i["needs_approval"]), "models": len(models),
+                 "with_models": sum(1 for i in items if i["model_count"]),
                  "model_entries": sum(r["model_count"] for r in present), "hosts": len(hosts_out),
                  "running": sum(1 for i in items if i["running"]), "exposed": sum(1 for i in items if i["exposed"]),
                  "unapproved": sum(1 for i in items if i["unapproved"]),
@@ -219,12 +241,15 @@ def summary(db: Session, tid: int, rows: List[Dict[str, Any]], hosts: list,
         "by_platform": _count(items, lambda i: [i["platform"]]),
         "by_source": _count(items, lambda i: i["sources"]),
         "by_approval": _count([i for i in items if i["needs_approval"] or i["approval"] != "unreviewed"], lambda i: [i["approval"]]),
-        "hosts": ranked[:MAX_HOSTS], "hosts_total": len(ranked),
-        "items": sorted(items, key=lambda i: -i["risk"])[:MAX_ITEMS],
+        "tool_categories": [{"key": k, "label": v} for k, v in sorted(tool_cats.items())],
+        "hosts": top, "hosts_total": len(ranked),
+        # only what the page can show: the returned hosts' items and the gateway routes
+        "items": sorted((i for i in items if i["id"] in shown or not i["host_asset_id"]), key=lambda i: -i["risk"]),
         "trend": _trend(rows, now),
-        "events": _best_effort(db, "events", lambda: _events(db, tid)),
-        "evaluations": _best_effort(db, "evaluations", lambda: _evaluations(db, tid)),
-        "gateway": _best_effort(db, "gateway", lambda: _gateway(db, tid)),
+        "events": _best_effort(db, "events", lambda: _events(db, tid, governance)),
+        "governance": governance,
+        **({"evaluations": _best_effort(db, "evaluations", lambda: _evaluations(db, tid)),
+            "gateway": _best_effort(db, "gateway", lambda: _gateway(db, tid, now))} if governance else {}),
     }
 
 
