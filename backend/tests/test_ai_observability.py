@@ -1035,8 +1035,8 @@ def test_eval_jobs_lock_cap_and_refuse_unpriced_judges(env, monkeypatch):
     r = c.post("/ai-observability/eval-jobs", json={**body, "max_usd_per_day": 1.0})
     assert r.status_code == 201, r.text
     jid = r.json()["id"]
-    assert q(env, lambda db: evals.claim(db, db.get(AiObsEvalJob, jid))) is True
-    assert q(env, lambda db: evals.claim(db, db.get(AiObsEvalJob, jid))) is False        # a run holds the lease
+    assert q(env, lambda db: evals.claim(db, db.get(AiObsEvalJob, jid))) is not None
+    assert q(env, lambda db: evals.claim(db, db.get(AiObsEvalJob, jid))) is None         # a run holds the lease
     assert q(env, lambda db: evals.run_job(db, 1, db.get(AiObsEvalJob, jid)))["stopped"].startswith("Another run")
     from grc.modules.ai_observability import tasks
     monkeypatch.setattr(tasks.run_one, "delay", lambda *a: None)
@@ -1050,7 +1050,8 @@ def test_schema_ensure_adds_the_new_columns_to_existing_tables():
     eng = create_engine("sqlite://", poolclass=StaticPool)
     with eng.begin() as c:                                  # the tables as the first release created them
         c.execute(text("CREATE TABLE grc_ai_obs_keys (id INTEGER PRIMARY KEY)"))
-        c.execute(text("CREATE TABLE grc_ai_obs_sources (id INTEGER PRIMARY KEY)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_sources (id INTEGER PRIMARY KEY, host_asset_id INTEGER, ai_item_ref TEXT)"))
+        c.execute(text("INSERT INTO grc_ai_obs_sources (id, host_asset_id, ai_item_ref) VALUES (1, 7, '7:claude-code')"))
         c.execute(text("CREATE TABLE grc_ai_obs_spans (id INTEGER PRIMARY KEY, tenant_id INTEGER, started_at TIMESTAMP)"))
         c.execute(text("CREATE TABLE grc_ai_obs_rule_hits (id INTEGER PRIMARY KEY, session_id INTEGER)"))
         c.execute(text("CREATE TABLE grc_ai_obs_eval_jobs (id INTEGER PRIMARY KEY)"))
@@ -1059,3 +1060,149 @@ def test_schema_ensure_adds_the_new_columns_to_existing_tables():
     cols = {t: {c["name"] for c in inspect(eng).get_columns(t)} for t in schema.COLUMNS}
     assert all(name in cols[t] for t, spec in schema.COLUMNS.items() for name, _ in spec)
     assert "ix_ai_obs_span_time" in {i["name"] for i in inspect(eng).get_indexes("grc_ai_obs_spans")}
+    with eng.connect() as c:                                # a link made before links needed trust is a suggestion now
+        row = c.execute(text("SELECT host_asset_id, suggested_host_id, ai_item_ref FROM grc_ai_obs_sources")).one()
+    assert tuple(row) == (None, 7, "7:claude-code")         # the item ref stays, so the next link check removes it
+
+
+# ─── review fixes, round 2 ───────────────────────────────────────────────────
+
+def test_a_valid_key_is_never_refused_for_its_tenants_failed_keys(env, monkeypatch):
+    monkeypatch.setattr(RI, "FAILS_PER_SLUG", 2)
+    key = new_key(env)
+    bad = {"Authorization": "Bearer cok_acme." + "x" * 43, "Content-Type": "application/json"}
+    for ip in ("10.1.0.1", "10.1.0.2", "10.1.0.3"):                     # sprayed from several addresses
+        monkeypatch.setattr(RI, "_client_ip", lambda request, ip=ip: ip)
+        env["client"].post("/otel/v1/traces", content=b"{}", headers=bad)
+    assert RI._bump("f:slug:acme", 0) > RI.FAILS_PER_SLUG
+    assert env["client"].post("/otel/v1/traces", content=b"{}", headers=bad).status_code == 429
+    ok(post(env, "traces", trace(), key))                               # the tenant's valid key still gets in
+
+
+def test_a_key_has_a_daily_row_quota(env, monkeypatch):
+    monkeypatch.setattr(RI, "ROWS_PER_KEY_PER_DAY", 6)
+    key = new_key(env)
+    ok(post(env, "traces", trace(), key))                               # 4 spans
+    r = post(env, "traces", trace(session="s2"), key)                   # 8 > 6
+    assert r.status_code == 429 and "daily quota" in r.json()["error"] and int(r.headers["Retry-After"]) > 0
+    assert RI.rows_in("metrics", metrics()) == 3 and RI.rows_in("logs", {"resourceLogs": "junk"}) == 0
+
+
+def test_a_key_has_its_own_source_cap(env, monkeypatch):
+    from grc.modules.ai_observability import ingest
+    monkeypatch.setattr(ingest, "MAX_SOURCES_PER_KEY", 2)
+    a, b = new_key(env), new_key(env)
+    for service in ("claude-code", "cursor", "windsurf"):
+        ok(post(env, "traces", trace(service=service), a))
+    ok(post(env, "traces", trace(service="aider"), b))                  # another key still has room
+    names = q(env, lambda db: sorted(s.service_name for s in db.query(AiObsSource)))
+    assert names == ["aider", "claude-code", "cursor", "overflow"]
+
+
+def test_month_spend_is_added_in_sql_and_backfilled(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(cost=1.25), key))
+    ok(post(env, "traces", trace(cost=0.75, session="s2"), key))
+    spent = lambda: q(env, lambda db: sum(t.cost_usd or 0 for t in db.query(AiObsTurn)))   # noqa: E731
+    assert spent() > 2.0 and q(env, lambda db: db.query(AiObsSource).one().month_span_usd) == pytest.approx(spent())
+
+    def forget(db):                                     # counters never kept (a source from before they existed)
+        db.query(AiObsSource).update({"month": None, "month_span_usd": 0.0, "month_metric_usd": 0.0})
+        db.commit()
+    q(env, forget)
+    ok(post(env, "traces", trace(cost=0.5, session="s3"), key))
+    assert q(env, lambda db: db.query(AiObsSource).one().month_span_usd) == pytest.approx(spent())    # 3 turns, not 1
+
+
+def test_unscanned_text_is_counted_and_raised_once_a_day(env, monkeypatch):
+    from grc.modules.ai_observability import ingest
+    monkeypatch.setattr(ingest, "TEXT_BUDGET", 5)
+    key = new_key(env)
+    ok(post(env, "traces", trace(prompt="p" * 10, reply="reply"), key))
+    ok(post(env, "traces", trace(prompt="p" * 10, reply="reply", session="s2"), key))
+    row = env["client"].get("/ai-observability/sources").json()["sources"][0]
+    assert row["texts_unscanned"] >= 2 and row["unscanned_at"]
+    got = hits(env, "unscanned")
+    assert len(got) == 1 and got[0].severity == "low" and "scan budget" in got[0].detail
+
+
+def test_auto_links_are_checked_again_and_unlinked(env):
+    from datetime import datetime, timedelta
+    key = new_key(env, allowed_hosts=["ws01"])
+    h = host(env)
+    ok(post(env, "traces", trace(), key))
+    assert q(env, lambda db: "claude-code" in {i["key"] for i in _items_of(db.get(ITAsset, h.id))})
+    kid = q(env, lambda db: db.query(AiObsKey).one().id)
+
+    def drop_host(db):                                  # the host leaves the key's allowed list; 11 minutes pass
+        db.get(AiObsKey, kid).allowed_hosts = []
+        db.query(AiObsSource).one().linked_at = datetime.utcnow() - timedelta(minutes=11)
+        db.commit()
+    q(env, drop_host)
+    ok(post(env, "traces", trace(session="s2"), key))
+    src = q(env, lambda db: db.query(AiObsSource).one())
+    assert src.host_asset_id is None and src.suggested_host_id == h.id and src.ai_item_ref == f"otel:{src.id}"
+    assert q(env, lambda db: "claude-code" not in {i["key"] for i in _items_of(db.get(ITAsset, h.id))})
+
+
+def test_sweep_needs_a_trusted_link_and_the_judged_host(env):
+    from grc.modules.ai_observability import rules
+    key = new_key(env)
+    h = make_prod(env)
+    ok(post(env, "traces", trace(), key))                               # risky tool judged on suggested ws01
+    other = q(env, lambda db: (db.add(ITAsset(tenant_id=1, name="db02", host_name="db02", asset_type="server",
+                                              environment="production")), db.commit(),
+                               db.query(ITAsset).filter(ITAsset.name == "db02").one().id)[2])
+
+    def stale_link(db):                                 # a legacy link without trust: never swept
+        db.query(AiObsSource).update({"host_asset_id": h.id, "host_link": None})
+        db.commit()
+    q(env, stale_link)
+    assert q(env, lambda db: rules.sweep(db, 1)) == 0 and vulns(env) == []
+    q(env, lambda db: (db.query(AiObsSource).update({"host_asset_id": None}), db.commit()))
+    sid = q(env, lambda db: db.query(AiObsSource).one().id)
+    r = env["client"].post(f"/ai-observability/sources/{sid}/confirm-host", json={"host_asset_id": other})
+    assert r.status_code == 200, r.text
+    risky = hits(env, "risky_tool")
+    assert risky and all(x.vuln_id is None and x.retired and x.judged_host_id == h.id for x in risky)
+    assert not any(v.title.startswith("AI agent ran a risky tool") for v in vulns(env))
+
+
+def test_unwritable_hits_are_retired_so_newer_ones_are_swept(env, monkeypatch):
+    from grc.modules.ai_observability import rules
+    monkeypatch.setattr(rules, "SWEEP_BATCH", 1)
+    key = new_key(env)
+    settings(env, rules={"model_allowlist": {"enabled": True, "models": ["gpt-*"]}})
+    ok(post(env, "traces", trace(), key))                               # unconfirmed: hits without findings
+    ok(post(env, "traces", trace(session="s2", model="claude-opus-4"), key))
+    ids = q(env, lambda db: [x.id for x in db.query(AiObsRuleHit).order_by(AiObsRuleHit.id)])
+    first, last = ids[0], ids[-1]
+
+    def gone_host(db):                                  # the oldest hit's source now points at a deleted asset
+        src = db.query(AiObsSource).one()
+        src.host_asset_id, src.host_link = 999, "confirmed"
+        db.commit()
+    q(env, gone_host)
+    q(env, lambda db: rules.sweep(db, 1))
+    assert q(env, lambda db: db.get(AiObsRuleHit, first).retired)
+    hid = host(env).id
+    q(env, lambda db: (db.query(AiObsSource).update({"host_asset_id": hid}), db.commit()))
+    q(env, lambda db: rules.sweep(db, 1))                               # one row per sweep: the retired one is skipped
+    assert len(ids) >= 2 and q(env, lambda db: db.get(AiObsRuleHit, last).vuln_id)
+
+
+def test_a_run_only_releases_its_own_lease(env):
+    from datetime import datetime, timedelta
+
+    def go(db):
+        job = AiObsEvalJob(tenant_id=1, name="j", judge_connection_id=1, judge_model="m", scorers=[])
+        db.add(job)
+        db.commit()
+        mine = evals.claim(db, job)
+        theirs = datetime.utcnow() + timedelta(minutes=9)      # the lease expired and another run took the job
+        db.query(AiObsEvalJob).update({"running_until": theirs})
+        assert evals._swap_lease(db, job, mine, None) is False
+        db.commit()
+        db.refresh(job)
+        return job.running_until == theirs
+    assert q(env, go)
