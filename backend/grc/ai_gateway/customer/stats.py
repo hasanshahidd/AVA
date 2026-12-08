@@ -9,18 +9,19 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from . import keys as K
-from .limits import budget_state, month_usage
-from .models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest, AiGatewayRoute
+from .limits import RESERVATION_TTL_S, budget_state, month_usage
+from .models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest, AiGatewayReservation, AiGatewayRoute
 
 R = AiGatewayRequest
 RANGES = {"24h": (timedelta(hours=24), "hour"), "7d": (timedelta(days=7), "hour"), "30d": (timedelta(days=30), "day")}
 SPLIT_GROUPS = 5
 BREAKDOWN_ROWS = 10
 LIST_ROWS = 10                  # slowest requests, recent errors
+PURGE_BATCH = 1000              # rows per purge statement (short locks on a big log)
 NO_APP = "(no app tag)"
 NO_USER = "(no user)"
 _FMT = {"day": "%Y-%m-%d 00:00:00", "hour": "%Y-%m-%d %H:00:00", "minute": "%Y-%m-%d %H:%M:00"}
@@ -100,7 +101,8 @@ def _grouped(db: Session, filters, groups: list) -> Dict[tuple, Dict[str, Any]]:
 
 
 def _window(tenant_id: int, since: datetime, until: datetime) -> list:
-    return [R.tenant_id == tenant_id, R.created_at >= since, R.created_at < until]
+    """Model traffic only: a /models listing is not a model call (it stays in the request log)."""
+    return [R.tenant_id == tenant_id, R.created_at >= since, R.created_at < until, R.endpoint != "models"]
 
 
 def _empty() -> Dict[str, Any]:
@@ -132,7 +134,7 @@ def overview(db: Session, tenant_id: int, rng: str, by: Optional[str] = None, me
     rows = lambda *w, order: [request_view(r) for r in db.query(R).filter(*f, *w).order_by(order, R.id.desc()).limit(LIST_ROWS)]
     out = {"range": rng, "bucket": unit, "from": iso(since), "to": iso(until), "totals": totals, "previous": previous,
            "timeline": timeline, "breakdown": breakdown,
-           "slowest": rows(R.outcome == "ok", R.latency_ms.isnot(None), order=R.latency_ms.desc()),
+           "slowest": rows(R.outcome == "ok", R.latency_ms.isnot(None), order=R.latency_ms.desc().nullslast()),
            "recent_errors": rows(R.outcome == "error", order=R.created_at.desc())}
     if by in dims:
         out["split"] = _split(db, f, b, by, dims[by][0], metric, timeline, breakdown[by])
@@ -217,7 +219,7 @@ def request_view(r: AiGatewayRequest, full: bool = False) -> Dict[str, Any]:
            "stream": bool(r.stream), "status_code": r.status_code, "outcome": r.outcome, "error_class": r.error_class,
            "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cost_usd": r.cost_usd, "latency_ms": r.latency_ms,
            "ttft_ms": r.ttft_ms, "guardrail_mode": r.guardrail_mode, "guardrail_decision": r.guardrail_decision,
-           "guardrail_count": len(r.guardrail_hits or [])}
+           "guardrail_count": len(r.guardrail_hits or []), "usage_estimated": bool(r.usage_estimated)}
     if full:
         from .health import tokens_per_s
         total = (r.tokens_in or 0) + (r.tokens_out or 0) if r.tokens_in is not None or r.tokens_out is not None else None
@@ -233,7 +235,7 @@ def list_requests(db: Session, f: list, page: int, page_size: int, sort: str) ->
     col = SORTS.get(sort.lstrip("-"), R.created_at)
     q = db.query(R).filter(*f)
     total = q.count()
-    order = col.desc() if desc else col.asc()
+    order = (col.desc() if desc else col.asc()).nullslast()       # rows with no value last, both directions
     rows = q.order_by(order, R.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {"items": [request_view(r) for r in rows], "total": total, "page": page, "page_size": page_size}
 
@@ -258,6 +260,7 @@ def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None) -> Dict[s
             "prefix": k.key_prefix, "last4": k.key_last4, "status": K.state(k),
             "allowed_routes": k.allowed_routes, "capture": k.capture is not False, "budget_tokens": k.budget_tokens, "budget_usd": k.budget_usd,
             "budget_mode": k.budget_mode, "rpm_limit": k.rpm_limit, "tpm_limit": k.tpm_limit,
+            "max_concurrent": k.max_concurrent, "max_output_tokens": k.max_output_tokens,
             "expires_at": iso(k.expires_at), "revoked_at": iso(k.revoked_at), "last_used_at": iso(k.last_used_at),
             "created_at": iso(k.created_at), "month": used, "budget": budget_state(k, used)}
 
@@ -271,7 +274,7 @@ def keys_listed(db: Session, tenant_id: int) -> List[Dict[str, Any]]:
 def route_view(r: AiGatewayRoute, conn: Any = None, stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     from grc.modules.ai_models.adapters import PROVIDERS
     return {"id": r.id, "name": r.name, "connection_id": r.connection_id, "model": r.model, "description": r.description,
-            "enabled": bool(r.enabled), "created_at": iso(r.created_at), "updated_at": iso(r.updated_at),
+            "max_output_tokens": r.max_output_tokens, "enabled": bool(r.enabled), "created_at": iso(r.created_at), "updated_at": iso(r.updated_at),
             "connection": ({"id": conn.id, "name": conn.name, "provider": conn.provider,
                             "provider_label": PROVIDERS.get(conn.provider, conn.provider)} if conn else None),
             "last_7d": stats or {"requests": 0, "errors": 0, "cost_usd": 0.0}}
@@ -358,19 +361,34 @@ def usage_rows(db: Session, rows: Iterable[AiGatewayRequest]) -> List[Dict[str, 
 # ─── retention ───────────────────────────────────────────────────────────────
 
 def purge(db: Session, tenant_id: int, now: Optional[datetime] = None) -> Dict[str, int]:
-    """Delete captured prompts and replies past the payload retention, and log rows (with whatever payload is
-    left) past the request-log retention. Commits."""
+    """Delete captured prompts and replies past the payload retention (their request rows then say "deleted by the
+    retention policy"), log rows past the request-log retention (with whatever payload is left), and reservations
+    of calls that never got logged. In batches of PURGE_BATCH, committing each. The monthly usage counters stay."""
     from grc.models import Tenant
     P = AiGatewayPayload
     now = now or datetime.utcnow()
     cfg = K.settings_of(db.query(Tenant).filter(Tenant.id == tenant_id).first())
-    payloads = db.query(P).filter(P.tenant_id == tenant_id,
-                                  P.created_at < now - timedelta(days=cfg["payload_retention_days"])).delete(
-        synchronize_session=False)
-    old = select(R.id).where(R.tenant_id == tenant_id, R.created_at < now - timedelta(days=cfg["retention_days"]))
-    payloads += db.query(P).filter(P.tenant_id == tenant_id, P.request_pk.in_(old)).delete(
-        synchronize_session=False)
-    deleted = db.query(R).filter(R.tenant_id == tenant_id, R.created_at < now - timedelta(days=cfg["retention_days"])).delete(
+    content_cut = now - timedelta(days=cfg["payload_retention_days"])
+    log_cut = now - timedelta(days=cfg["retention_days"])
+    payloads = deleted = 0
+    while True:                 # payloads past their own retention: the request row stays and records why
+        ids = [i for (i,) in db.query(P.request_pk).filter(P.tenant_id == tenant_id, P.created_at < content_cut)
+               .limit(PURGE_BATCH)]
+        if not ids:
+            break
+        payloads += db.query(P).filter(P.tenant_id == tenant_id, P.request_pk.in_(ids)).delete(synchronize_session=False)
+        db.query(R).filter(R.tenant_id == tenant_id, R.id.in_(ids), R.created_at >= log_cut).update(
+            {"content_deleted_by": "retention policy", "content_deleted_at": now}, synchronize_session=False)
+        db.commit()
+    while True:                 # log rows past the log retention, with their payloads
+        ids = [i for (i,) in db.query(R.id).filter(R.tenant_id == tenant_id, R.created_at < log_cut).limit(PURGE_BATCH)]
+        if not ids:
+            break
+        payloads += db.query(P).filter(P.tenant_id == tenant_id, P.request_pk.in_(ids)).delete(synchronize_session=False)
+        deleted += db.query(R).filter(R.tenant_id == tenant_id, R.id.in_(ids)).delete(synchronize_session=False)
+        db.commit()
+    Rv = AiGatewayReservation
+    db.query(Rv).filter(Rv.tenant_id == tenant_id, Rv.created_at < now - timedelta(seconds=RESERVATION_TTL_S)).delete(
         synchronize_session=False)
     db.commit()
     return {"deleted": deleted, "payloads_deleted": payloads}

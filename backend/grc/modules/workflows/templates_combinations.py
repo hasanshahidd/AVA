@@ -1075,6 +1075,15 @@ TEMPLATES.extend([
                bell("b", "New AI model: {{payload.model}} on {{payload.host_name}}", "Runtime: {{payload.name}}.",
                     "info", link=AI_LINK)],
         edges=[E("trigger", "b")], setup=[PEOPLE]),
+    tpl("ai_gateway_budget_notify", "AI gateway key near or over its budget", "AI Inventory",
+        "When a customer AI gateway key reaches 80 % or 100 % of its monthly budget, tell the team so someone raises "
+        "the budget or finds out why the app uses more.",
+        trigger_type="event", event="ai.gateway_budget",
+        nodes=[T("AI gateway budget"),
+               bell("b", "AI gateway key {{payload.key_name}} used {{payload.threshold}}% of its budget",
+                    "{{payload.tokens_used}} tokens, ${{payload.cost_used_usd}} used in {{payload.month}} (UTC); "
+                    "when used up: {{payload.budget_mode}}.", "warning", link="/ai/gateway?tab=keys")],
+        edges=[E("trigger", "b")], setup=[PEOPLE]),
 ])
 
 # ═════════════ Integrations: outside systems (Phase 5) ═════════════

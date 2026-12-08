@@ -18,8 +18,10 @@ import { Empty, Failed, Loading, TD, TH, btn, compact, input, label, ms, primary
 function RouteForm({ route, connections, onDone }: { route: Route | null; connections: Connection[]; onDone: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState<RouteBody>(route
-    ? { name: route.name, connection_id: route.connection_id, model: route.model, description: route.description, enabled: route.enabled }
-    : { name: '', connection_id: connections[0]?.id ?? 0, model: connections[0]?.models[0] ?? '', description: null, enabled: true });
+    ? { name: route.name, connection_id: route.connection_id, model: route.model, description: route.description,
+        max_output_tokens: route.max_output_tokens, enabled: route.enabled }
+    : { name: '', connection_id: connections[0]?.id ?? 0, model: connections[0]?.models[0] ?? '', description: null,
+        max_output_tokens: null, enabled: true });
   const conn = connections.find((c) => c.id === f.connection_id);
   const save = useMutation({
     mutationFn: async () => {
@@ -29,7 +31,8 @@ function RouteForm({ route, connections, onDone }: { route: Route | null; connec
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['ai-gateway'] }); onDone(); },
   });
   const field = `${input} ${focusRing}`;
-  const bad = !f.name.trim() || !f.model.trim() || !f.connection_id;
+  const bad = !f.name.trim() || !f.model.trim() || !f.connection_id
+    || (f.max_output_tokens != null && (!Number.isInteger(f.max_output_tokens) || f.max_output_tokens <= 0));
   return (
     <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (!bad) save.mutate(); }}>
       {save.isError && <Failed message={errText(save.error)} />}
@@ -51,6 +54,10 @@ function RouteForm({ route, connections, onDone }: { route: Route | null; connec
       </label>
       <label className={label}>Description <span className="font-normal" style={{ color: T.muted }}>(optional)</span>
         <input className={field} style={{ borderColor: T.border }} value={f.description ?? ''} maxLength={300} onChange={(e) => setF({ ...f, description: e.target.value })} />
+      </label>
+      <label className={label}>Most output tokens per call <span className="font-normal" style={{ color: T.muted }}>(optional; lowers an app&apos;s max_tokens)</span>
+        <input type="number" min={1} className={field} style={{ borderColor: T.border }} value={f.max_output_tokens ?? ''}
+          onChange={(e) => setF({ ...f, max_output_tokens: e.target.value.trim() === '' ? null : Number(e.target.value) })} />
       </label>
       <label className="flex items-center gap-2 text-[12.5px]">
         <input type="checkbox" className={focusRing} checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />
