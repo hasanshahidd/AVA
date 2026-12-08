@@ -124,8 +124,9 @@ def requests(range: Optional[Literal["24h", "7d", "30d"]] = "24h", start: Option
                         q=q, content_q=content_q)
     out = stats.list_requests(db, _where(db, user, tid, flt), page, page_size, sort)
     cfg = K.settings_of(K.tenant_row(db))
-    return {**out, "facets": stats.facets(db, tid, _since(range, start)), "capture": cfg["capture"],
-            "can_read_content": check_permission(user, db, EDIT)}
+    # The filter choices depend on the range only: sent with the first page (a new filter starts there), not when paging.
+    facets = stats.facets(db, tid, _since(range, start)) if page == 1 else None
+    return {**out, "facets": facets, "capture": cfg["capture"], "can_read_content": check_permission(user, db, EDIT)}
 
 
 def _request(db: Session, tid: int, row_id: int) -> AiGatewayRequest:
@@ -155,11 +156,13 @@ def _who(user) -> str:
     return getattr(user, "email", None) or getattr(user, "username", None) or f"user {user.id}"
 
 
-def _deleted(request: Request, db: Session, user, tid: int, ids: List[int], level: str, n: int) -> dict:
+def _deleted(request: Request, db: Session, user, tid: int, ids: List[int], level: str) -> dict:
+    """Audit what was actually removed: ids is what content.delete returned, not what was asked for."""
+    n = len(ids)
     what = "prompt and reply" if level == "content" else "request"
-    _audit(request, db, user, tid, "delete", "ai_gateway_request", ids[0] if len(ids) == 1 else None,
+    _audit(request, db, user, tid, "delete", "ai_gateway_request", ids[0] if n == 1 else None,
            f"{n} AI gateway request(s)", f"Deleted the {what} of {n} AI gateway request(s)",
-           before={"level": level, "count": n, "request_ids": ids[:AUDIT_IDS], "ids_truncated": len(ids) > AUDIT_IDS})
+           before={"level": level, "count": n, "request_ids": ids[:AUDIT_IDS], "ids_truncated": n > AUDIT_IDS})
     db.commit()
     return {"deleted": n, "level": level}
 
@@ -170,10 +173,10 @@ def delete_request(row_id: int, request: Request, level: Literal["content", "req
                    db: Session = Depends(get_db), user=Depends(require_edit)):
     tid = _tenant(db)
     r = _request(db, tid, row_id)
-    n = content.delete(db, tid, [r.id], level, _who(user))
-    if n == 0:
+    done = content.delete(db, tid, [r.id], level, _who(user))
+    if not done:
         raise HTTPException(409, "This request has no stored prompt and reply.")
-    return _deleted(request, db, user, tid, [r.id], level, n)
+    return _deleted(request, db, user, tid, done, level)
 
 
 class BulkDelete(BaseModel):
@@ -181,6 +184,12 @@ class BulkDelete(BaseModel):
     level: Literal["content", "request"]
     ids: Optional[List[int]] = Field(None, min_length=1, max_length=MAX_DELETE_IDS)
     filter: Optional[RequestFilter] = None
+    expected: Optional[int] = Field(None, ge=0)     # with a filter: the count the admin confirmed
+
+
+def _bounded(flt: RequestFilter) -> bool:
+    """A filter that names its time window: a range sent explicitly (not the default) or a start."""
+    return flt.start is not None or ("range" in flt.model_fields_set and flt.range is not None)
 
 
 @router.post("/requests/delete", description="Delete prompts and replies, or whole requests, for the selected ids "
@@ -192,11 +201,15 @@ def delete_requests(body: BulkDelete, request: Request, db: Session = Depends(ge
     if body.ids is not None:
         ids = sorted(set(body.ids))
     else:
+        if not _bounded(body.filter) and body.expected is None:
+            raise HTTPException(422, "A delete by filter needs a time range (range or start), or the expected count.")
         ids = [i for (i,) in db.query(AiGatewayRequest.id).filter(*_where(db, user, tid, body.filter)).all()]
+        if body.expected is not None and len(ids) != body.expected:
+            raise HTTPException(409, f"The filter now matches {len(ids):,} requests, not the {body.expected:,} confirmed. "
+                                     "Nothing was deleted; check the list and try again.")
     if not ids:
         return {"deleted": 0, "level": body.level}
-    n = content.delete(db, tid, ids, body.level, _who(user))
-    return _deleted(request, db, user, tid, ids, body.level, n)
+    return _deleted(request, db, user, tid, content.delete(db, tid, ids, body.level, _who(user)), body.level)
 
 
 # ─── keys ────────────────────────────────────────────────────────────────────
@@ -213,6 +226,8 @@ class KeyIn(BaseModel):
     budget_mode: Literal["block", "alert"] = "block"
     rpm_limit: Optional[int] = Field(None, ge=1, le=1_000_000)
     tpm_limit: Optional[int] = Field(None, ge=1, le=10**10)
+    max_concurrent: Optional[int] = Field(None, ge=1, le=10_000)
+    max_output_tokens: Optional[int] = Field(None, ge=1, le=10**7)
     expires_at: Optional[datetime] = None
     capture: StrictBool = True           # store this key's prompts and replies (when the tenant captures)
 
@@ -231,13 +246,15 @@ def _clean(body: KeyIn, db: Session, tid: int) -> dict:
     return {"name": name, "owner": (body.owner or "").strip() or None, "app_tag": (body.app_tag or "").strip() or None,
             "allowed_routes": routes, "budget_tokens": body.budget_tokens, "budget_usd": body.budget_usd,
             "budget_mode": body.budget_mode, "rpm_limit": body.rpm_limit, "tpm_limit": body.tpm_limit,
+            "max_concurrent": body.max_concurrent, "max_output_tokens": body.max_output_tokens,
             "expires_at": _naive(body.expires_at), "capture": body.capture}
 
 
 def _audited(k: AiGatewayKey) -> dict:
     return {f: (getattr(k, f).isoformat() if isinstance(getattr(k, f), datetime) else getattr(k, f))
             for f in ("name", "owner", "app_tag", "allowed_routes", "budget_tokens", "budget_usd", "budget_mode",
-                      "rpm_limit", "tpm_limit", "expires_at", "key_prefix", "capture")}
+                      "rpm_limit", "tpm_limit", "max_concurrent", "max_output_tokens", "expires_at", "key_prefix",
+                      "capture")}
 
 
 def _key(db: Session, tid: int, key_id: int) -> AiGatewayKey:
@@ -308,6 +325,7 @@ class RouteIn(BaseModel):
     connection_id: int
     model: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = Field(None, max_length=300)
+    max_output_tokens: Optional[int] = Field(None, ge=1, le=10**7)
     enabled: StrictBool = True
 
 
@@ -322,7 +340,8 @@ def _route_fields(body: RouteIn, db: Session, tid: int) -> dict:
     if get_connection(db, tid, body.connection_id) is None:
         raise HTTPException(422, "Choose one of your AI model connections.")
     return {"name": name, "connection_id": body.connection_id, "model": model,
-            "description": (body.description or "").strip() or None, "enabled": body.enabled}
+            "description": (body.description or "").strip() or None, "max_output_tokens": body.max_output_tokens,
+            "enabled": body.enabled}
 
 
 def _route(db: Session, tid: int, route_id: int) -> AiGatewayRoute:

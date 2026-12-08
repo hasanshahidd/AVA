@@ -25,7 +25,7 @@ export type RequestRow = {
   model: string | null; upstream_model: string | null; stream: boolean; status_code: number; outcome: 'ok' | 'error' | 'blocked';
   error_class: string | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null;
   latency_ms: number | null; ttft_ms: number | null; guardrail_mode: 'enforced' | 'buffered' | 'observed' | null;
-  guardrail_decision: string | null; guardrail_count: number;
+  guardrail_decision: string | null; guardrail_count: number; usage_estimated: boolean;
 };
 export const STEPS = [
   ['input_guardrails', 'Input guardrails'], ['upstream_sent', 'Sent to the provider'], ['first_token', 'First token'],
@@ -37,9 +37,10 @@ export type ChatMessage = {
   tool_calls?: { id?: string; type?: string; function?: { name?: string; arguments?: string } }[];
 };
 export type ToolCall = { id: string | null; name: string | null; arguments: string | null };
+/** A side is a string only when masking failed (MASKING_FAILED): the text was then not stored. */
 export type Content = {
-  request: { messages?: ChatMessage[]; tools?: unknown[]; input?: string[] } | null;
-  reply: { content?: string | null; tool_calls?: ToolCall[]; blocked?: boolean; vectors?: number; dimensions?: number } | null;
+  request: { messages?: ChatMessage[]; tools?: unknown[]; input?: string[] } | string | null;
+  reply: { content?: string | null; tool_calls?: ToolCall[]; blocked?: boolean; vectors?: number; dimensions?: number } | string | null;
   request_truncated: boolean; reply_truncated: boolean; pii_masked: boolean; secrets_masked: number;
 };
 export type RequestDetail = RequestRow & {
@@ -50,7 +51,7 @@ export type RequestDetail = RequestRow & {
 };
 export type Facets = { keys: { id: number; name: string }[]; apps: string[]; routes: string[]; models: string[]; providers: string[]; error_classes: string[] };
 export type RequestPage = {
-  items: RequestRow[]; total: number; page: number; page_size: number; facets: Facets; capture: boolean; can_read_content: boolean;
+  items: RequestRow[]; total: number; page: number; page_size: number; facets: Facets | null; capture: boolean; can_read_content: boolean;
 };
 
 export type Budget = { pct_tokens: number | null; pct_cost: number | null; pct: number | null; exceeded: boolean };
@@ -58,27 +59,30 @@ export type GatewayKey = {
   id: number; name: string; owner: string | null; app_tag: string | null; prefix: string; last4: string;
   status: 'active' | 'revoked' | 'expired'; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null;
+  max_concurrent: number | null; max_output_tokens: number | null;
   expires_at: string | null; revoked_at: string | null; last_used_at: string | null; created_at: string; capture: boolean;
   month: { requests: number; tokens: number; cost_usd: number }; budget: Budget;
 };
 export type KeyBody = {
   name: string; owner: string | null; app_tag: string | null; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null; expires_at: string | null;
-  capture: boolean;
+  max_concurrent: number | null; max_output_tokens: number | null; capture: boolean;
 };
 
 export type Connection = { id: number; name: string; provider: string; provider_label: string; models: string[] };
 export type Route = {
-  id: number; name: string; connection_id: number; model: string; description: string | null; enabled: boolean;
-  created_at: string; updated_at: string; connection: { id: number; name: string; provider: string; provider_label: string } | null;
+  id: number; name: string; connection_id: number; model: string; description: string | null; max_output_tokens: number | null;
+  enabled: boolean; created_at: string; updated_at: string; connection: { id: number; name: string; provider: string; provider_label: string } | null;
   last_7d: { requests: number; errors: number; cost_usd: number };
 };
-export type RouteBody = { name: string; connection_id: number; model: string; description: string | null; enabled: boolean };
+export type RouteBody = {
+  name: string; connection_id: number; model: string; description: string | null; max_output_tokens: number | null; enabled: boolean;
+};
 export type TestResult = { ok: boolean; message: string; model: string | null; latency_ms: number | null };
 
 export type HealthThresholds = {
   window_minutes: number; degraded_error_rate: number; down_error_rate: number; p95_vs_7d_median: number;
-  last_calls: number; baseline_days: number;
+  last_calls: number; baseline_days: number; degraded_min_calls: number;
 };
 export type HealthStatus = 'healthy' | 'degraded' | 'down' | 'idle';
 export type HealthRow = {
@@ -124,7 +128,7 @@ export const getHealth = async () => (await apiClient.get<Health>('/ai-gateway/h
 export type DeleteLevel = 'content' | 'request';
 export const deleteRequest = async (id: number, level: DeleteLevel) =>
   (await apiClient.delete<{ deleted: number }>(`/ai-gateway/requests/${id}`, { params: { level } })).data;
-export const deleteRequests = async (level: DeleteLevel, target: { ids: number[] } | { filter: Record<string, unknown> }) =>
+export const deleteRequests = async (level: DeleteLevel, target: { ids: number[] } | { filter: Record<string, unknown>; expected: number }) =>
   (await apiClient.post<{ deleted: number }>('/ai-gateway/requests/delete', { level, ...target })).data;
 
 /** The address apps call: the API base this page itself uses, made absolute (production: https://<host>/api). */
@@ -153,5 +157,6 @@ export const ERROR_LABEL: Record<string, string> = {
   upstream_not_found: 'Provider: not found', upstream_bad_request: 'Provider: bad request', upstream_timeout: 'Provider timeout',
   upstream_network: 'Provider unreachable', upstream_refused: 'Address refused', upstream_upstream: 'Provider error',
   upstream_bad_response: 'Bad provider answer', upstream_unsupported: 'Not supported',
+  concurrency_limited: 'Too many in flight', answer_too_large: 'Answer too large', internal_error: 'Gateway error',
 };
 export const errorLabel = (c?: string | null) => (c ? ERROR_LABEL[c] ?? c : '');

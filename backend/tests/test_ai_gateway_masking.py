@@ -36,3 +36,25 @@ def test_plain_text_is_untouched():
     text = "What is the capital of France? Short words, a URL https://example.com/a/b and an author line."
     assert mask_secrets(text) == (text, 0)
     assert mask_secrets("") == ("", 0)
+
+
+def test_hostile_input_masks_in_linear_time_and_is_capped_before_masking():
+    import time
+
+    from grc.ai_gateway import masking
+    from grc.ai_gateway.customer import content
+    mask_secrets("warm up the detector")
+    hostile = "a." * 100_000                                   # 200 KB: the old \b URL rule took ~17 s here
+    t = time.perf_counter()
+    masking._rules(hostile)
+    assert time.perf_counter() - t < 1
+    t = time.perf_counter()
+    raw, cut, _n = content.prepare({"messages": [{"role": "user", "content": hostile}]}, pii=False)
+    assert time.perf_counter() - t < 1 and cut and len(raw.encode()) <= content.PAYLOAD_CAP
+    assert masking._rules("see postgres://app:Pa55@db.local/x")[0] == f"see postgres://{MASK}:{MASK}@db.local/x"
+
+
+def test_a_cut_never_leaves_half_a_secret():
+    from grc.ai_gateway.customer import content
+    assert content._cut_strings("hello sk-12345678901234567890", 15) == "hello " + content._CUT
+    assert content._cut_strings("short words here", 11) == "short words" + content._CUT

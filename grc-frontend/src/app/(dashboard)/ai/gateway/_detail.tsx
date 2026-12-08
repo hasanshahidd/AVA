@@ -27,7 +27,7 @@ function Section({ title, children, right }: { title: string; children: ReactNod
 }
 
 function Timeline({ d }: { d: RequestDetail }) {
-  const total = d.timings.returned ?? d.latency_ms ?? 0;
+  const total = Math.max(d.latency_ms ?? 0, ...Object.values(d.timings).map((v) => v ?? 0));
   const steps = STEPS.filter(([k]) => d.timings[k] != null).map(([k, label]) => ({ k, label, at: d.timings[k] as number }))
     .sort((a, b) => a.at - b.at);
   if (!steps.length) return <p className="text-[12px]" style={{ color: T.muted }}>No timing was recorded (the call was refused before it reached a route).</p>;
@@ -81,7 +81,7 @@ function Bubble({ role, text, calls, reply, name }: { role: string; text: string
         </p>
         {text && <p className={`whitespace-pre-wrap break-words text-[12.5px] ${role === 'tool' ? 'font-mono text-[11.5px]' : ''}`} style={{ color: T.text }}>{text}</p>}
         {calls?.map((c, i) => (
-          <pre key={i} className="mt-1 whitespace-pre-wrap break-all rounded-md px-2 py-1 font-mono text-[11px]" style={{ background: T.track, color: T.ink2 }}>
+          <pre key={`${i}:${c.name ?? ''}`} className="mt-1 whitespace-pre-wrap break-all rounded-md px-2 py-1 font-mono text-[11px]" style={{ background: T.track, color: T.ink2 }}>
             {`${c.name ?? 'tool'}(${c.arguments ?? ''})`}
           </pre>
         ))}
@@ -91,12 +91,19 @@ function Bubble({ role, text, calls, reply, name }: { role: string; text: string
 }
 
 function Conversation({ c }: { c: Content }) {
+  if (typeof c.request === 'string' || typeof c.reply === 'string') {
+    return (
+      <p className="rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: '#FED7AA', background: '#FFF7ED', color: '#9A3412' }} data-masking-failed>
+        Masking failed for this request, so its prompt and reply were not stored. The metrics above are complete.
+      </p>
+    );
+  }
   const msgs = c.request?.messages ?? [];
   const reply = c.reply;
   return (
     <div className="flex flex-col gap-2" data-conversation>
       {msgs.map((m, i) => (
-        <Bubble key={i} role={m.role} name={m.name} text={textOf(m.content)}
+        <Bubble key={`m${i}:${m.role}`} role={m.role} name={m.name} text={textOf(m.content)}
           calls={m.tool_calls?.map((t) => ({ name: t.function?.name, arguments: t.function?.arguments }))} />
       ))}
       {c.request?.input?.map((t, i) => <Bubble key={`in${i}`} role="user" text={t} />)}
@@ -136,7 +143,7 @@ function Hits({ d }: { d: RequestDetail }) {
   return (
     <ul className="flex flex-col gap-1.5">
       {d.guardrail_hits.map((h, i) => (
-        <li key={i} className="rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: T.border }}>
+        <li key={`${h.stage}:${h.guardrail}:${i}`} className="rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: T.border }}>
           <span className="font-semibold" style={{ color: T.text }}>{h.guardrail}</span>
           <span style={{ color: T.muted }}> · {h.stage === 'prompt' ? 'on the prompt' : 'on the reply'} · {h.action}{h.would ? ` (would ${h.would})` : ''}{h.count > 1 ? ` · ${h.count}×` : ''}</span>
           {h.detail && <span className="block" style={{ color: T.ink2 }}>{h.detail}</span>}
@@ -213,7 +220,7 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
               <dl className="grid grid-cols-[repeat(4,minmax(0,1fr))] gap-x-4 gap-y-2" data-metrics>
                 <div><Field k="Tokens in">{compact(d.tokens_in)}</Field></div>
                 <div><Field k="Tokens out">{compact(d.tokens_out)}</Field></div>
-                <div><Field k="Total tokens">{compact(d.tokens_total)}</Field></div>
+                <div><Field k="Total tokens">{compact(d.tokens_total)}{d.usage_estimated && <span style={{ color: T.muted }} title="The provider sent no usage: estimated from the text length (characters / 4)"> (estimated)</span>}</Field></div>
                 <div><Field k="Cost">{d.cost_usd == null && d.tokens_in != null ? 'No price set' : usd(d.cost_usd)}</Field></div>
                 <div><Field k="Latency">{ms(d.latency_ms)}</Field></div>
                 <div><Field k="Time to first token">{ms(d.ttft_ms)}</Field></div>

@@ -26,7 +26,8 @@ from sqlalchemy.pool import StaticPool
 import grc.db as grc_db
 from grc.ai_gateway import gateway
 from grc.ai_gateway.customer import alerts, keys as K, limits, proxy, router as admin, router_v1, stats
-from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest, AiGatewayRoute
+from grc.ai_gateway.customer.models import (AiGatewayKey, AiGatewayKeyUsage, AiGatewayPayload, AiGatewayRequest,
+                                           AiGatewayReservation, AiGatewayRoute)
 from grc.ai_gateway.models import AIGuardrailEvent
 from grc.ai_gateway.settings import default_settings
 from grc.models import AuditLog, GRCUser, Permission, Role, RolePermission, Tenant, UserRole, get_db
@@ -63,7 +64,8 @@ def _sse(parts, pin=9, pout=3):
 def _tenant_db(slug, tid, name):
     eng = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, AiGatewayKey,
-              AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, WfEvent, AIGuardrailEvent):
+              AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, AiGatewayKeyUsage, AiGatewayReservation, WfEvent,
+              AIGuardrailEvent):
         m.__table__.create(eng, checkfirst=True)
     make = sessionmaker(bind=eng, expire_on_commit=False)
     s = make()
