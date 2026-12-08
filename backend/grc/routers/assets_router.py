@@ -2588,6 +2588,22 @@ def get_asset_detail(
                 "affected_port": vuln.affected_port,
                 "cvss_score": vuln.cvss_score,
                 "discovered_at": vuln.discovered_at,
+                # Register-parity analyst fields — the SAME columns the Vulnerabilities
+                # register row carries, so the asset tab's findings table shows (and
+                # derives Priority Before/After from) identical numbers. Pure field
+                # pass-through: the FE reuses the register's lib cells, so nothing can drift.
+                "epss_score": getattr(vuln, "epss_score", None),
+                "epss_percentile": getattr(vuln, "epss_percentile", None),
+                "kev_flag": getattr(vuln, "kev_flag", None),
+                "composite_priority": getattr(vuln, "composite_priority", None),
+                "public_exploit_count": getattr(vuln, "public_exploit_count", None),
+                "exploitdb_count": getattr(vuln, "exploitdb_count", None),
+                "due_date": vuln.due_date,
+                # vuln's OWN created_at for the SLA horizon fallback (the "created_at"
+                # key above is the LINK's timestamp); the register's SlaCell reads this.
+                "vuln_created_at": vuln.created_at,
+                "assigned_to": vuln.assigned_to,
+                "assignee_name": vuln.assignee.display_name if vuln.assignee else None,
             })
 
     # DISTINCT open findings — same dedup_key fold as the pentest view / register, so

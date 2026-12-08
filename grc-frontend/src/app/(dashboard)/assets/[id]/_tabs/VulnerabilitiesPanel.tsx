@@ -32,6 +32,14 @@ import { AlertsPanel } from '@/components/shared/EntityExtras';
 // pentest exploit-intel) so opening a linked finding here shows the SAME summary
 // the Vulnerabilities register does — one component, no duplication.
 import FindingDetail from '@/app/(dashboard)/vulnerabilities/[id]/_redesign/FindingDetail';
+// Register-parity analyst cells — the SAME components the Vulnerabilities register
+// renders, so CVSS / EPSS / Exploit / Priority Before→After / SLA / Assigned show
+// identical values here (Priority is a pure derivation from cvss/severity/composite,
+// so it can never drift from the register).
+import {
+  CvssCell, EpssCell, ExploitCell, SlaCell,
+  PriorityRawCell, PriorityContextualCell, OwnerCell,
+} from '@/app/(dashboard)/vulnerabilities/_workspace/lib';
 import { ListBar, ListEmpty, SortBtn, useListSearch } from '@/lib/interactive/cardSearch';
 import { Mark } from '@/lib/interactive/mark';
 import { FindingsNum } from '@/components/interactive/FindingsNum';
@@ -57,6 +65,21 @@ export interface LinkedVulnerabilityRow {
   link_source?: string | null;
   auto_linked?: boolean | null;
   dedup_key?: string | null;
+  // Register-parity analyst fields (backend now sends these on each linked finding).
+  cve_id?: string | null;
+  affected_component?: string | null;
+  affected_port?: number | string | null;
+  cvss_score?: number | null;
+  epss_score?: number | null;
+  epss_percentile?: number | null;
+  kev_flag?: boolean | null;
+  composite_priority?: number | null;
+  public_exploit_count?: number | null;
+  exploitdb_count?: number | null;
+  due_date?: string | null;
+  vuln_created_at?: string | null;
+  assigned_to?: number | null;
+  assignee_name?: string | null;
 }
 
 export interface VulnerabilitiesPanelProps {
@@ -139,10 +162,10 @@ function SevTile({ n, label, sub, colorCls, on, onClick }: { n: number; label: s
   return (
     <button type="button" onClick={onClick} aria-pressed={!!on} data-sev-tile={label.toLowerCase()} data-count={n}
       title={`${n} ${label.toLowerCase()} finding${n === 1 ? '' : 's'} linked to this asset — click to ${on ? 'clear the filter' : 'filter the findings below'}`}
-      className={`border rounded-[11px] px-2 py-3 text-center min-w-0 cursor-pointer bg-white hover:border-[#9cc0dd] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] ${on ? 'border-[#005B96] bg-[#EFF5FA] ring-1 ring-[#005B96]/30' : 'border-[#E8ECEE]'}`}>
-      <span className={`block text-[21px] font-semibold leading-none ${NUM} ${colorCls}`}>{n}</span>
-      <span className="block text-[11px] text-[#8A95A1] mt-[5px] uppercase tracking-[0.03em]">{label}</span>
-      <span className="block text-[10.5px] text-[#AEB8C2] mt-0.5">{sub}</span>
+      className={`border rounded-[10px] px-2 py-[7px] text-center min-w-0 cursor-pointer bg-white hover:border-[#9cc0dd] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] ${on ? 'border-[#005B96] bg-[#EFF5FA] ring-1 ring-[#005B96]/30' : 'border-[#E8ECEE]'}`}>
+      <span className={`block text-[17px] font-semibold leading-none ${NUM} ${colorCls}`}>{n}</span>
+      <span className="block text-[10px] text-[#8A95A1] mt-[3px] uppercase tracking-[0.03em]">{label}</span>
+      <span className="block text-[9.5px] text-[#AEB8C2] mt-px">{sub}</span>
     </button>
   );
 }
@@ -324,7 +347,7 @@ export default function VulnerabilitiesPanel({
           <div className={CARD}>
             {/* Asset-level Before→After risk score + per-parameter breakdown, averaged
                 across the asset's open findings (same 7-signal model as the finding detail). */}
-            <div className="border-b border-[#F0F3F5] px-3.5 pt-3 pb-2.5">
+            <div className="border-b border-[#F0F3F5] px-3.5 pt-2.5 pb-2">
               <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
                 <span className="font-semibold text-[#0F1F2B] text-[12px]">Risk score · Before → After</span>
                 <span className="text-[10.5px] text-[#AEB8C2]">
@@ -339,20 +362,20 @@ export default function VulnerabilitiesPanel({
                   {/* Before → After headline — click a card to open its breakdown */}
                   <div className="flex items-stretch gap-2 mb-2">
                     <button type="button" onClick={() => setOpenRisk(openRisk === 'before' ? null : 'before')}
-                      className={`flex-1 text-left border rounded-[10px] px-3 py-1.5 min-w-0 cursor-pointer transition-colors ${openRisk === 'before' ? 'border-[#8A95A1] bg-[#FAFBFC]' : 'border-[#E8ECEE] hover:bg-[#FAFBFC]'}`}>
+                      className={`flex-1 text-left border rounded-[10px] px-3 py-1 min-w-0 cursor-pointer transition-colors ${openRisk === 'before' ? 'border-[#8A95A1] bg-[#FAFBFC]' : 'border-[#E8ECEE] hover:bg-[#FAFBFC]'}`}>
                       <div className="flex items-center justify-between gap-1">
                         <div className="text-[9.5px] text-[#8A95A1] uppercase tracking-[0.04em] font-semibold">Before</div>
                         <span className="text-[9px] text-[#AEB8C2]">{openRisk === 'before' ? '▴ hide' : '▾ params'}</span>
                       </div>
                       <div className="text-[10px] text-[#AEB8C2] mb-0.5">CVSS alone · the flaw in the abstract</div>
                       <div className="flex items-baseline gap-1">
-                        <span className={`text-[18px] font-semibold leading-none text-[#8A95A1] ${NUM}`}>{riskProfile.raw ?? '—'}</span>
+                        <span className={`text-[15px] font-semibold leading-none text-[#8A95A1] ${NUM}`}>{riskProfile.raw ?? '—'}</span>
                         <span className="text-[10.5px] text-[#AEB8C2]">/ 100</span>
                       </div>
                     </button>
                     <div className="flex items-center text-[#AEB8C2] text-[15px]">→</div>
                     <button type="button" onClick={() => setOpenRisk(openRisk === 'after' ? null : 'after')}
-                      className={`flex-1 text-left border border-[#005B96] rounded-[10px] px-3 py-1.5 min-w-0 cursor-pointer transition-colors ${openRisk === 'after' ? 'bg-[#EAF4FA]' : 'bg-[#F3F9FC] hover:bg-[#EAF4FA]'}`}>
+                      className={`flex-1 text-left border border-[#005B96] rounded-[10px] px-3 py-1 min-w-0 cursor-pointer transition-colors ${openRisk === 'after' ? 'bg-[#EAF4FA]' : 'bg-[#F3F9FC] hover:bg-[#EAF4FA]'}`}>
                       <div className="flex items-center justify-between gap-1">
                         <div className="text-[9.5px] text-[#014A81] uppercase tracking-[0.04em] font-semibold">After</div>
                         <div className="flex items-center gap-1.5">
@@ -366,7 +389,7 @@ export default function VulnerabilitiesPanel({
                       </div>
                       <div className="text-[10px] text-[#8A95A1] mb-0.5">scored on this host</div>
                       <div className="flex items-baseline gap-1">
-                        <span className={`text-[18px] font-semibold leading-none text-[#014A81] ${NUM}`}>{riskProfile.contextual}</span>
+                        <span className={`text-[15px] font-semibold leading-none text-[#014A81] ${NUM}`}>{riskProfile.contextual}</span>
                         <span className="text-[10.5px] text-[#AEB8C2]">/ 100</span>
                       </div>
                     </button>
@@ -416,14 +439,14 @@ export default function VulnerabilitiesPanel({
                 <span className="text-[#8A95A1]"><b className={`text-[#1F7A54] ${NUM}`}><FindingsNum n={resolvedCount} filters={{ asset: String(assetId), state: 'closed' }} label="Resolved findings on this asset" /></b> resolved</span>
               </div>
             </div>
-            <div className="grid grid-cols-4 gap-[10px] px-4 py-[15px]">
+            <div className="grid grid-cols-4 gap-[10px] px-4 py-[10px]">
               {([['critical', 'Critical', critN], ['high', 'High', highN], ['medium', 'Medium', medN], ['low', 'Low', lowN]] as const).map(([k, label, n]) => (
                 <SevTile key={k} n={n} label={label} sub={pct(n)} colorCls={SEV[k].text} on={sevFilter === k} onClick={() => { L.toggle('severity', k); toTable(); }} />
               ))}
             </div>
 
-            <div className="border-t border-[#F0F3F5] px-4 py-[13px]">
-              <div className="text-[11px] text-[#8A95A1] mb-2">Findings by severity · <FindingsNum n={totalCount} filters={{ asset: String(assetId), state: 'all' }} label="Findings on this asset, open and closed" /> total{otherN > 0 ? ` · ${otherN} informational or unrated (not coloured)` : ''}</div>
+            <div className="border-t border-[#F0F3F5] px-4 py-2.5">
+              <div className="text-[11px] text-[#8A95A1] mb-1.5">Findings by severity · <FindingsNum n={totalCount} filters={{ asset: String(assetId), state: 'all' }} label="Findings on this asset, open and closed" /> total{otherN > 0 ? ` · ${otherN} informational or unrated (not coloured)` : ''}</div>
               <div className="flex h-[9px] rounded-full overflow-hidden bg-[#F0F3F5]">
                 <span className={SEV_DOT.critical} style={{ width: `${(critN / totalCount) * 100}%` }} />
                 <span className={SEV_DOT.high} style={{ width: `${(highN / totalCount) * 100}%` }} />
@@ -433,8 +456,8 @@ export default function VulnerabilitiesPanel({
               </div>
             </div>
 
-            <div className="border-t border-[#F0F3F5] px-4 py-3">
-              <div className="text-[11px] text-[#8A95A1] mb-2">By status</div>
+            <div className="border-t border-[#F0F3F5] px-4 py-2">
+              <div className="text-[11px] text-[#8A95A1] mb-1.5">By status</div>
               <div className="flex flex-wrap gap-x-[18px] gap-y-2.5">
                 {Object.entries(statusCounts).map(([key, n]) => {
                   const meta = statusMeta(key);
@@ -453,7 +476,7 @@ export default function VulnerabilitiesPanel({
       )}
 
       {/* Alerts below the risk score — severity ranking of the list, shared self-fetching component. */}
-      <AlertsPanel assetId={assetId} canEdit={canEdit} />
+      <AlertsPanel assetId={assetId} canEdit={canEdit} compact />
 
       {totalCount > 0 ? (
         <>
@@ -493,7 +516,14 @@ export default function VulnerabilitiesPanel({
                         <th className={TH}><SortBtn list={L} k="title">Title</SortBtn></th>
                         <th className={TH} title="What the finding attaches to on this asset: component and port, as the scanner reported them">Attached to</th>
                         <th className={TH}><SortBtn list={L} k="severity">Severity</SortBtn></th>
+                        <th className={TH}><SortBtn list={L} k="cvss_score">CVSS</SortBtn></th>
+                        <th className={TH} title="EPSS — probability of exploitation in the next 30 days">EPSS</th>
+                        <th className={TH} title="A public exploit (GitHub PoC or Exploit-DB) exists">Exploit</th>
+                        <th className={TH} title="Raw priority from CVSS / severity alone, before any context">Priority before</th>
+                        <th className={TH} title="7-signal contextual composite — the same score the register shows">Priority after</th>
                         <th className={TH}><SortBtn list={L} k="status">Status</SortBtn></th>
+                        <th className={TH} title="Remediation SLA horizon (derived from severity when no explicit due date)">SLA / Due</th>
+                        <th className={TH}>Assigned</th>
                         <th className={TH}><SortBtn list={L} k="source">Source</SortBtn></th>
                         <th className={TH + ' text-right'}>Actions</th>
                       </tr>
@@ -533,9 +563,18 @@ export default function VulnerabilitiesPanel({
                             <td className={TD}>
                               <Chip text={vuln.severity || 'unknown'} cls={sevTone.chip} />
                             </td>
+                            <td className={TD + ' whitespace-nowrap'}><CvssCell score={vuln.cvss_score ?? undefined} /></td>
+                            <td className={TD + ' whitespace-nowrap'}><EpssCell score={vuln.epss_score ?? undefined} percentile={vuln.epss_percentile ?? undefined} /></td>
+                            <td className={TD + ' whitespace-nowrap'}><ExploitCell vuln={vuln} /></td>
+                            <td className={TD + ' whitespace-nowrap'}><PriorityRawCell v={vuln} /></td>
+                            <td className={TD + ' whitespace-nowrap'}><PriorityContextualCell v={vuln} /></td>
                             <td className={TD}>
                               <Chip text={stMeta.label} cls={stMeta.chip} />
                             </td>
+                            <td className={TD + ' whitespace-nowrap'}>
+                              <SlaCell vuln={{ due_date: vuln.due_date ?? undefined, severity: vuln.severity ?? '', status: vuln.status ?? '', created_at: vuln.vuln_created_at ?? '' }} />
+                            </td>
+                            <td className={TD + ' whitespace-nowrap'}><OwnerCell name={vuln.assignee_name} size="sm" /></td>
                             <td className={TD + ' whitespace-nowrap'}>
                               {vuln.auto_linked ? (
                                 <span
