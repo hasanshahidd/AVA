@@ -13,7 +13,7 @@ import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, errText, getRoutes, type Connection, type Route, type RouteBody, type TestResult } from './_api';
-import { Empty, Failed, Loading, TD, TH, btn, compact, input, label, ms, primary, usd } from './_ui';
+import { Empty, Failed, Loading, TD, TH, btn, compact, input, label, ms, primary, usd } from '@/components/ai/ui';
 
 function RouteForm({ route, connections, onDone }: { route: Route | null; connections: Connection[]; onDone: () => void }) {
   const qc = useQueryClient();
