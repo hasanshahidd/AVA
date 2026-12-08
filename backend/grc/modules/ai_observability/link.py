@@ -11,7 +11,9 @@ A linked source whose service.name is an AI catalogue product (claude-code, curs
 host's AI item. When the host has no such item yet it is created through ai_inventory.ingest_ai_items with source
 "otel", every other catalogue key marked not collected, so no other item is ever counted missing; an item another
 collector already reports is only linked, never rewritten, and a removed item is never revived. Ingest runs when a
-source is first seen or its models change; unlinked sources are retried at most every 10 minutes.
+source is first seen or its models change. Every source except a confirmed one is checked again at most every 10
+minutes, so a host taken off the key's allowed_hosts (or an asset name that became ambiguous) unlinks it: the source
+leaves that host's AI item (the item goes when telemetry was its only collector); findings already raised stay.
 
 Anything else (no host match, or a custom app) is an "unregistered AI" row served at read time (id
 "otel:<source id>", approval on the source row), announced once by the workflow event ai.otel_unregistered.
@@ -98,12 +100,19 @@ def _emit_unregistered(db: Session, src: AiObsSource) -> None:
         "link": f"/ai/observability/sources?source={src.id}"}, f"otel:{src.id}")])
 
 
+def _host_ref(ref: Optional[str]) -> bool:
+    return bool(ref) and not ref.startswith("otel:")
+
+
 def _due(src: AiObsSource, is_new: bool, now: datetime) -> bool:
     if is_new or src.linked_models is None or (src.host_asset_id and src.host_link is None):
         return True                                   # new, retried, or linked before links needed trust: re-check
-    if src.host_asset_id is None or not src.ai_item_ref or src.ai_item_ref.startswith("otel:"):
-        return src.linked_at is None or now - src.linked_at >= RELINK_EVERY
-    return sorted(src.models_seen or []) != sorted(src.linked_models or [])
+    linked = bool(src.host_asset_id) and _host_ref(src.ai_item_ref)
+    if linked and sorted(src.models_seen or []) != sorted(src.linked_models or []):
+        return True
+    if linked and src.host_link == "confirmed":
+        return False                                  # an administrator's decision: no periodic re-check
+    return src.linked_at is None or now - src.linked_at >= RELINK_EVERY
 
 
 def resolve_host(db: Session, src: AiObsSource, allowed: Optional[List[str]]):
@@ -121,32 +130,60 @@ def resolve_host(db: Session, src: AiObsSource, allowed: Optional[List[str]]):
     return None
 
 
-def link_source(db: Session, src: AiObsSource, *, is_new: bool, allowed: Optional[List[str]] = None) -> Optional[Any]:
-    """Resolve the source's host and AI item. Returns the host when an AI item was ingested (its findings must be
-    synced after the commit), else None. Never commits."""
+def unlink_item(db: Session, tenant_id: int, ref: str) -> Optional[Any]:
+    """Take telemetry off the AI item `ref` ("{host_id}:{key}"): the item goes when telemetry was its only collector.
+    Returns the host (its findings must be synced after the commit) or None. Never commits."""
+    from grc.models import ITAsset
+    from grc.modules.ai_inventory.approval import approval_map
+    from grc.modules.ai_inventory.service import _CHANGE_SOURCE, _items_of, _store, _users
+    from grc.services.asset_change_log import change_source
+    host_id, _, key = ref.partition(":")
+    host = (db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.id == int(host_id)).first()
+            if host_id.isdigit() else None)
+    items = _items_of(host) if host is not None else []
+    cur = next((i for i in items if i.get("key") == key), None)
+    if cur is None or "otel" not in (cur.get("sources") or {}):
+        return None
+    srcs = {k: v for k, v in cur["sources"].items() if k != "otel"}
+    if srcs:
+        cur["sources"], cur["users"] = srcs, _users(u for s in srcs.values() for u in s.get("users") or [])
+    else:
+        items = [i for i in items if i is not cur]
+    with change_source(_CHANGE_SOURCE["otel"]):
+        _store(db, host, items, approval_map(db, tenant_id), datetime.utcnow())
+    return host
+
+
+def link_source(db: Session, src: AiObsSource, *, is_new: bool, allowed: Optional[List[str]] = None) -> List[Any]:
+    """Resolve the source's host and AI item. Returns the hosts whose AI items changed (their findings must be
+    synced after the commit). Never commits."""
     from grc.modules.ai_inventory.catalogue import ENTRIES
     from grc.modules.ai_inventory.service import _items_of, ingest_ai_items, row_id
     now = datetime.utcnow()
     if not _due(src, is_new, now):
-        return None
+        return []
     models = sorted(src.models_seen or [])
+    was = src.ai_item_ref
     host = resolve_host(db, src, allowed)
     key = catalogue_key_for(src.service_name)
     src.catalogue_key, src.linked_models, src.linked_at = key, models, now
+    src.ai_item_ref = row_id(host.id, {"key": key}) if host is not None and key else f"otel:{src.id}"
+    changed = []
+    if _host_ref(was) and was != src.ai_item_ref:          # demoted or moved: the old host loses this AI item
+        with db.begin_nested():
+            old = unlink_item(db, src.tenant_id, was)
+        changed += [old] if old is not None else []
     if host is None or key is None:
-        was = src.ai_item_ref
-        src.ai_item_ref = f"otel:{src.id}"
         if was != src.ai_item_ref:
             _emit_unregistered(db, src)
-        return None
-    src.ai_item_ref = row_id(host.id, {"key": key})
+        return changed
     current = next((i for i in _items_of(host) if i.get("key") == key), None)
     if current is not None and (current.get("status") == "removed" or set(current.get("sources") or {}) - {"otel"}):
-        return None              # removed by its owner (never revived) or another collector owns it: link only
+        return changed           # removed by its owner (never revived) or another collector owns it: link only
     item = {"key": key, "running": True, "models": [{"name": m} for m in models]}
     with db.begin_nested():
         ingest_ai_items(db, host, [item], "otel", not_collected=[e["key"] for e in ENTRIES if e["key"] != key])
-    return host
+    return [*changed, host]
 
 
 def link_batch(db: Session, sources: List[AiObsSource], new_ids: set) -> List[Any]:
@@ -157,17 +194,14 @@ def link_batch(db: Session, sources: List[AiObsSource], new_ids: set) -> List[An
     for src in sources:
         try:
             with db.begin_nested():
-                h = link_source(db, src, is_new=src.id in new_ids, allowed=allowed.get(src.key_id))
+                hosts += link_source(db, src, is_new=src.id in new_ids, allowed=allowed.get(src.key_id))
         except Exception:  # noqa: BLE001 - linking must never lose the telemetry; it retries on the next batch
             logger.warning("AI observability: linking source %s failed", src.id, exc_info=True)
             src.linked_models = None
-            continue
-        if h is not None:
-            hosts.append(h)
     return hosts
 
 
-def confirm_host(db: Session, src: AiObsSource, host, who: str) -> Optional[Any]:
+def confirm_host(db: Session, src: AiObsSource, host, who: str) -> List[Any]:
     """An administrator confirms the source's host: link it (AI item, findings from then on). Never commits."""
     src.host_asset_id, src.host_link, src.suggested_host_id = host.id, "confirmed", None
     src.host_link_by, src.host_link_at, src.linked_models = who[:200], datetime.utcnow(), None

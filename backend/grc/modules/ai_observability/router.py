@@ -236,9 +236,9 @@ def confirm_host(source_id: int, body: HostIn, request: Request, db: Session = D
            f"Confirmed {host.host_name or host.name} as the host of the AI observability source {s.service_name}",
            before, {"host_asset_id": host.id, "host_link": "confirmed"})
     db.commit()
-    if linked is not None:
+    if linked:
         from grc.modules.ai_inventory.service import sync_after_commit
-        sync_after_commit(db, [linked])
+        sync_after_commit(db, linked)
     findings = rules.sweep(db, tid, s.id)
     db.refresh(s)
     return {**stats.source_view(s, host), "findings_written": findings}
@@ -280,7 +280,7 @@ def evidence_rows(db: Session, tid: int, since: Optional[datetime], rule: Option
 
 
 @router.get("/evidence", description="Rule hits as evidence (metadata only); format=csv downloads them")
-def evidence(range: Optional[Range] = "30d", rule: Optional[Literal["model_allowlist", "risky_tool", "data_leak", "budget"]] = None,
+def evidence(range: Optional[Range] = "30d", rule: Optional[Literal["model_allowlist", "risky_tool", "data_leak", "budget", "unscanned"]] = None,
              source_id: Optional[int] = None, format: Literal["json", "csv"] = "json", db: Session = Depends(get_db),
              user=Depends(require_view)):
     tid = _tenant(db)
