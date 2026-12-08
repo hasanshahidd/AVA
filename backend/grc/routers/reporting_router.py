@@ -957,6 +957,24 @@ SERVER_DATASETS["llm_evaluations"] = _llm_evaluations_spec()
 DATASET_LABELS["llm_evaluations"] = "LLM evaluations"
 
 
+def _ai_observability_evidence_spec() -> "DatasetSpec":
+    """AI Observability rule hits (§8.27 O5) as audit evidence: which rule, which source / AI item / host, the model,
+    tool or kind of data, when, and the finding it raised. Metadata only: never prompt, reply or tool text."""
+    from ..modules.ai_observability.models import AiObsRuleHit
+    cols = [("id", "ID"), ("created_at", "When"), ("rule", "Rule"), ("severity", "Severity"), ("source_id", "Source"),
+            ("host_asset_id", "Host asset"), ("ai_item_ref", "AI item"), ("subject", "Model / tool / data"),
+            ("detail", "Detail"), ("session_id", "Session"), ("turn_id", "Turn"), ("vuln_id", "Finding")]
+    return DatasetSpec(
+        AiObsRuleHit, permissions=["assets:ai_governance:*"], fields=[k for k, _ in cols], labels=dict(cols),
+        search=["subject", "detail", "ai_item_ref"], sortable=["id", "created_at", "rule", "severity", "subject"],
+        filterable={"rule": "badge", "severity": "badge", "subject": "text", "ai_item_ref": "text", "created_at": "date"},
+        default_order=("created_at", "desc"))
+
+
+SERVER_DATASETS["ai_observability_evidence"] = _ai_observability_evidence_spec()
+DATASET_LABELS["ai_observability_evidence"] = "AI observability evidence"
+
+
 def _dataset_label(key: str) -> str:
     return DATASET_LABELS.get(key, key.replace("_", " ").title())
 
@@ -1436,6 +1454,7 @@ AVA_DATASET_ALLOWLIST = [
     "risk_posture", "licenses", "advisories", "ai_inventory", "ai_usage_exposure", "ai_gateway_usage", *_HD_STD, *_HD_LIB,
 ]
 AVA_DATASET_ALLOWLIST.append("llm_evaluations")   # ai_evaluations (§8.22)
+AVA_DATASET_ALLOWLIST.append("ai_observability_evidence")   # ai_observability (§8.27)
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────

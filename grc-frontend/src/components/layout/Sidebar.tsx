@@ -145,6 +145,7 @@ const navigation: NavEntry[] = [
     items: [
       { name: 'LLM Evaluations',           href: '/ai/evaluations',                icon: FlaskConical,  requiredPermissions: ['assets:ai_governance:view'] },
       { name: 'AI Gateway',                href: '/ai/gateway',                    icon: Network,       requiredPermissions: ['assets:ai_governance:view'] },
+      { name: 'AI Observability',          href: '/ai/observability',              icon: Activity,      requiredPermissions: ['assets:ai_governance:view'] },
     ],
   },
   {

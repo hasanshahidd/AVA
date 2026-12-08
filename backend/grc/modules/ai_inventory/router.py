@@ -89,6 +89,17 @@ def _gateway_rows(db: Session, tid: int) -> List[Dict[str, Any]]:
         return []
 
 
+def _otel_rows(db: Session, tid: int) -> List[Dict[str, Any]]:
+    """Unregistered AI found by AI Observability telemetry (plan §8.27 O3): AI items only, never asset totals."""
+    from ..ai_observability.link import inventory_rows
+    try:
+        with db.begin_nested():
+            return inventory_rows(db, tid)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("AI inventory: telemetry sources not listed", exc_info=True)
+        return []
+
+
 def _tenant(db: Session, user: GRCUser) -> int:
     tid = get_user_primary_tenant(user, db)
     if tid is None:
@@ -121,6 +132,7 @@ def list_items(q: Optional[str] = None, category: Optional[str] = None, approval
     rows = _rows(db, hosts_with_ai(db, tid, [host_asset_id] if host_asset_id else None))
     if not host_asset_id:
         rows += _gateway_rows(db, tid)
+        rows += _otel_rows(db, tid)
     if status != "all":
         rows = [r for r in rows if r["status"] == status]
     if q:
@@ -145,6 +157,8 @@ def _find_row(db: Session, tid: int, item_id: str) -> Dict[str, Any]:
     """One row by id: "{host_id}:{key}", or "gateway:{route_id}" for a customer AI gateway route. 400 / 404."""
     if item_id.startswith("gateway:"):
         rows = _gateway_rows(db, tid)
+    elif item_id.startswith("otel:"):      # an unregistered AI app seen by AI Observability (read-only)
+        rows = _otel_rows(db, tid)
     else:
         parts = item_id.split(":", 1)
         if len(parts) != 2 or not parts[0].isdigit():
@@ -160,7 +174,7 @@ def _find_row(db: Session, tid: int, item_id: str) -> Dict[str, Any]:
 def get_item(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     tid = _tenant(db, user)
     row = _find_row(db, tid, item_id)
-    if row["id"].startswith("gateway:"):     # a customer AI gateway route (read-only)
+    if row["id"].startswith(("gateway:", "otel:")):     # gateway route / unregistered telemetry app (read-only)
         return {**row, "approval_detail": None, "catalogue": None, "data_handling": None, "contracts": []}
     e = entry(row["key"]) or {}
     return {**row, "approval_detail": approval_for(db, tid, row["key"], row["host_asset_id"]),

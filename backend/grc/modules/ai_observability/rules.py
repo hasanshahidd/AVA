@@ -1,0 +1,192 @@
+"""Governance rules over AI telemetry (plan §8.27 O5): was the activity ALLOWED?
+
+  model_allowlist  medium  a model call to a model not on the tenant's allow-list ('*' wildcards)
+  risky_tool       high    a shell / file-write tool ran on a host that is production, in PCI scope or internet facing
+  data_leak        high    a secret or personal data in a prompt, reply or tool argument (masking counts; no text kept)
+  budget           medium  a source spent more than its monthly budget (the source's own, else the rule's)
+
+Every hit is a grc_ai_obs_rule_hits row (names and counts only: the evidence dataset). A hit on a source with a
+host also raises a finding through the pentest writer, like the AI inventory's findings: source "otel:ai", on the
+AI item's tracked child when there is one, else the host; the host is in affected_host. Findings are not closed
+automatically (each is a past event); analysts close them in the Vulnerabilities register.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from fnmatch import fnmatchcase
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from . import keys as K
+from .models import AiObsMetricPoint, AiObsRuleHit, AiObsSource, AiObsSpan, AiObsTurn
+
+logger = logging.getLogger(__name__)
+
+RULES = {
+    "model_allowlist": ("medium", "OTEL_MODEL", "AI model outside the allow-list"),
+    "risky_tool": ("high", "OTEL_RISKY_TOOL", "AI agent ran a risky tool on a sensitive host"),
+    "data_leak": ("high", "OTEL_DATA_LEAK", "Secret or personal data sent through an AI tool"),
+    "budget": ("medium", "OTEL_BUDGET", "AI tool over its monthly budget"),
+}
+_FIX = {
+    "model_allowlist": "Point the tool at an approved model, or add the model to the allow-list in AI Observability > "
+                       "Rules after it has been reviewed.",
+    "risky_tool": "Confirm the change was intended. Limit the agent's shell and file-write tools on production, PCI and "
+                  "internet-facing hosts (deny them in the tool's permission settings or require confirmation per call).",
+    "data_leak": "Rotate any exposed secret. Remind the user not to paste credentials or personal data into AI tools, "
+                 "and route the tool through the AI gateway so the guardrails redact it before it leaves.",
+    "budget": "Review the source's sessions in AI Observability, raise the budget if the spend is expected, or limit "
+              "the tool's use.",
+}
+_COST_METRIC = ("cost.usage", "cost_usage")
+_TOKEN_METRIC = ("token.usage", "token_usage")
+
+
+def month_start(now: Optional[datetime] = None) -> datetime:
+    return (now or datetime.utcnow()).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def sensitive_host(host) -> List[str]:
+    """Why the host is sensitive: production, PCI scope, internet facing (empty = not sensitive)."""
+    if host is None:
+        return []
+    why = []
+    if str(getattr(host, "environment", "") or "").lower() in ("production", "prod"):
+        why.append("production")
+    scope = [str(s).upper() for s in (getattr(host, "compliance_scope", None) or []) if s]
+    if getattr(host, "cde_environment", False) or getattr(host, "pci_dss", None) or any("PCI" in s for s in scope) \
+            or str(getattr(host, "regulated_data_type", "") or "").lower() == "pci":
+        why.append("PCI scope")
+    if getattr(host, "internet_facing", False) or getattr(host, "is_internet_facing", False):
+        why.append("internet facing")
+    return why
+
+
+def risky(tool: Optional[str], patterns: List[str]) -> bool:
+    t = (tool or "").lower()
+    return bool(t) and any(fnmatchcase(t, p.lower()) for p in patterns)
+
+
+def spend(db: Session, tenant_id: int, source_id: int, since: datetime) -> Tuple[float, int]:
+    """(USD, tokens) of a source since a time: from span costs and tokens, else from its cost / token metrics."""
+    S, T, M = AiObsSpan, AiObsTurn, AiObsMetricPoint
+    usd, toks = (db.query(func.sum(S.cost_usd), func.coalesce(func.sum(S.tokens_in), 0) + func.coalesce(func.sum(S.tokens_out), 0))
+                 .join(T, T.id == S.turn_id)
+                 .filter(T.tenant_id == tenant_id, T.source_id == source_id, S.started_at >= since).one())
+    usd, toks = float(usd or 0), int(toks or 0)
+    if usd and toks:
+        return usd, toks
+    pts = (db.query(M.name, func.sum(M.value)).filter(M.tenant_id == tenant_id, M.source_id == source_id, M.ts >= since)
+           .group_by(M.name).all())
+    m_usd = sum(v or 0 for n, v in pts if any(n.endswith(x) for x in _COST_METRIC))
+    m_tok = sum(v or 0 for n, v in pts if any(n.endswith(x) for x in _TOKEN_METRIC))
+    return (usd or float(m_usd)), (toks or int(m_tok))
+
+
+class Hits:
+    def __init__(self, db: Session, tenant_id: int):
+        self.db, self.tid = db, tenant_id
+        self.rows: List[Tuple[AiObsRuleHit, AiObsSource]] = []
+
+    def add(self, rule: str, src: AiObsSource, subject: str, detail: str, turn: Optional[AiObsTurn] = None,
+            span_id: Optional[str] = None) -> None:
+        h = AiObsRuleHit(tenant_id=self.tid, rule=rule, severity=RULES[rule][0], source_id=src.id,
+                         session_id=turn.session_id if turn else None, turn_id=turn.id if turn else None, span_id=span_id,
+                         host_asset_id=src.host_asset_id, ai_item_ref=src.ai_item_ref, subject=subject[:200],
+                         detail=detail[:500], created_at=datetime.utcnow())
+        self.db.add(h)
+        if turn is not None:
+            turn.rule_hits = (turn.rule_hits or 0) + 1
+        self.rows.append((h, src))
+
+
+def evaluate(db: Session, batch) -> Hits:
+    """Run the tenant's rules over the batch's new spans and the budgets of its sources. Never commits."""
+    from grc.models import ITAsset
+    rules = batch.cfg["rules"]
+    hits = Hits(db, batch.tid)
+    by_id = {s.id: s for s in batch.sources.values()}
+    host_ids = {s.host_asset_id for s in by_id.values() if s.host_asset_id}
+    hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.id.in_(host_ids or [-1]))}
+    allow = rules["model_allowlist"]
+    tools = rules["risky_tools"]
+    for sp, turn, leak in batch.new_spans:
+        src = by_id.get(turn.source_id)
+        if src is None:
+            continue
+        if allow["enabled"] and allow["models"] and sp.kind == "chat" and sp.model \
+                and not K.model_allowed(sp.model, allow["models"]):
+            hits.add("model_allowlist", src, sp.model, f"Model {sp.model} is not on the allow-list.", turn, sp.span_id)
+        if tools["enabled"] and sp.kind == "execute_tool" and risky(sp.tool_name, tools["tools"]):
+            why = sensitive_host(hosts.get(src.host_asset_id))
+            if why:
+                hits.add("risky_tool", src, sp.tool_name, f"Tool {sp.tool_name} ran on a {', '.join(why)} host "
+                         f"({'failed' if sp.status == 'error' else 'completed'}).", turn, sp.span_id)
+        if rules["data_leak"]["enabled"] and (leak["secrets"] or leak["pii"]):
+            what = [f"{leak['secrets']} secret(s)" if leak["secrets"] else "", f"{leak['pii']} personal-data item(s)" if leak["pii"] else ""]
+            subject = "secret" if leak["secrets"] else "personal data"
+            hits.add("data_leak", src, subject, f"{' and '.join(w for w in what if w)} in the {sp.kind} step "
+                     f"{sp.name} (masked; the text is not kept by this rule).", turn, sp.span_id)
+    _budgets(db, batch, hits, rules["budget"])
+    return hits
+
+
+def _budgets(db: Session, batch, hits: Hits, rule: Dict[str, Any]) -> None:
+    since = month_start()
+    month = since.strftime("%Y-%m")
+    for src in batch.sources.values():
+        limit = src.budget_usd or (rule["usd_per_month"] if rule["enabled"] else None)
+        if not limit:
+            continue
+        done = (db.query(AiObsRuleHit.id).filter(AiObsRuleHit.tenant_id == batch.tid, AiObsRuleHit.source_id == src.id,
+                                                  AiObsRuleHit.rule == "budget", AiObsRuleHit.created_at >= since).first())
+        if done:
+            continue
+        usd, _ = spend(db, batch.tid, src.id, since)
+        if usd >= limit:
+            hits.add("budget", src, month, f"Spent ${usd:,.2f} in {month} against a budget of ${limit:,.2f}.")
+
+
+# ─── findings ────────────────────────────────────────────────────────────────
+
+def _label(src: AiObsSource) -> str:
+    return src.agent_name or src.service_name
+
+
+def write_findings(db: Session, tenant_id: int, hits: Hits) -> int:
+    """One finding per (rule, source, subject) on the AI item / host, via the pentest writer. Commits."""
+    from grc.models import ITAsset
+    from grc.modules.ai_inventory.findings import _row
+    from grc.modules.ai_inventory.service import tracked_children
+    from grc.modules.pentest import service as _pt
+    by_target: Dict[int, Dict[str, Dict[str, Any]]] = {}
+    vids: Dict[int, str] = {}
+    for h, src in hits.rows:
+        host = db.query(ITAsset).filter(ITAsset.id == src.host_asset_id, ITAsset.tenant_id == tenant_id).first() \
+            if src.host_asset_id else None
+        if host is None:
+            continue
+        sev, definition, title = RULES[h.rule]
+        host_label = host.host_name or host.ip_address or host.name or f"asset-{host.id}"
+        key = src.catalogue_key or f"otel-{src.id}"
+        item = {"key": f"{key}|{h.subject}", "name": _label(src), "version": src.service_version}
+        evidence = (f"{_label(src)} on {host_label}: {h.detail} Seen by AI Observability (telemetry source {src.id}"
+                    f"{f', session {h.session_id}, turn {h.turn_id}' if h.turn_id else ''}).")
+        row = _row(host.id, host_label, item, "otel", definition, sev, f"{title}: {h.subject} ({_label(src)})"[:500],
+                   evidence, _FIX[h.rule])
+        target = host.id
+        if src.catalogue_key:
+            kids = tracked_children(db, host, {src.catalogue_key})
+            target = kids[src.catalogue_key].id if src.catalogue_key in kids else host.id
+        by_target.setdefault(target, {})[row["vid"]] = row
+        vids[id(h)] = row["vid"]
+    for h, _ in hits.rows:
+        h.vuln_id = vids.get(id(h))
+    db.commit()
+    written = 0
+    for target, rows in by_target.items():
+        written += _pt._write_rows(db, tenant_id, target, _pt._dedup_findings(list(rows.values())))
+    return written
