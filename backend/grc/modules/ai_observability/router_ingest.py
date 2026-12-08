@@ -21,7 +21,7 @@ from .otlp import KINDS, MAX_BODY_BYTES, OtlpError, decode, inflate
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/otel/v1", tags=["AI observability (OTLP ingest)"])
-_local_windows: Dict[Tuple[int, int], int] = {}
+_local_windows: Dict[Tuple[str, int, int], int] = {}
 
 
 @dataclass
@@ -83,10 +83,11 @@ def over_rate(c: Caller) -> Optional[int]:
         except Exception:  # noqa: BLE001
             limits._redis_failed()
     # shortcut: per-process count while Redis is down (N workers allow N x the limit); Redis is the real limiter
-    for k in [k for k in _local_windows if k[1] != minute]:
+    for k in [k for k in _local_windows if k[2] != minute]:
         _local_windows.pop(k, None)
-    n = _local_windows.get((c.key_id, minute), 0) + 1
-    _local_windows[(c.key_id, minute)] = n
+    w = (c.slug, c.key_id, minute)                  # key ids repeat across tenant databases
+    n = _local_windows.get(w, 0) + 1
+    _local_windows[w] = n
     return wait if n > c.rpm else None
 
 
