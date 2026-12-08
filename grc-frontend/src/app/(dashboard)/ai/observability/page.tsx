@@ -9,7 +9,7 @@ import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { ConfirmHost } from '../../helpdesk/_confirm';
-import { Segmented } from '../gateway/_ui';
+import { Segmented } from '@/components/ai/ui';
 import { QK, RANGES, RANGE_KEYS, getSources, type Range } from './_api';
 import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';

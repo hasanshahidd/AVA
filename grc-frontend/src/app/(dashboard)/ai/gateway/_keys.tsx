@@ -12,7 +12,7 @@ import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, errText, getKeys, getRoutes, type GatewayKey, type KeyBody } from './_api';
-import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from './_ui';
+import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from '@/components/ai/ui';
 
 const EMPTY: KeyBody = {
   name: '', owner: null, app_tag: null, allowed_routes: null, budget_tokens: null, budget_usd: null, budget_mode: 'block',

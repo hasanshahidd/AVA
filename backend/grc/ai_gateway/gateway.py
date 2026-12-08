@@ -56,6 +56,12 @@ class Call:
     confidence: Optional[str] = None
     started: float = field(default_factory=time.perf_counter)
     observe: bool = False          # run and record every rule, enforce none (see begin)
+    request: Any = None            # what was sent (messages, tools): kept for the call log's capture (capture.py)
+    timings: Dict[str, int] = field(default_factory=dict)   # {step: ms since started}, the call log's timeline
+
+
+def _mark(call: Call, step: str) -> None:
+    call.timings[step] = max(0, int((time.perf_counter() - call.started) * 1000))
 
 
 # ----------------------------------------------------------------------------------------- settings
@@ -218,7 +224,10 @@ def begin(kwargs: Dict[str, Any], *, observe: bool = False) -> Tuple[Optional[Ca
     if observe:
         _observe_only(call)
         new = kwargs
+    call.request = {k: new[k] for k in ("messages", "tools") if new.get(k)}
+    _mark(call, "input_guardrails")
     _stop_if_blocked(call)
+    _mark(call, "upstream_sent")
     return call, new
 
 
@@ -226,6 +235,7 @@ def finish(call: Optional[Call], response: Any) -> Any:
     """Output side. Returns the (possibly redacted) response. May raise GuardrailBlocked."""
     if call is None:
         return response
+    _mark(call, "last_token")
     original = response
     if call.stream:
         call.hits.append(rails.hit("audit", "log", "Streamed answer: output checks do not run on streams"))
@@ -263,6 +273,7 @@ def finish(call: Optional[Call], response: Any) -> Any:
     if call.observe:
         _observe_only(call)
         response = original
+    _mark(call, "output_guardrails")
     _stop_if_blocked(call, response)
     _record(call, "success", response)
     return response
@@ -356,8 +367,9 @@ def ensure_table(db) -> None:
     bind = db.get_bind()
     key = str(getattr(bind, "url", id(bind)))
     if key not in _tables_ready:
-        from .models import AIGuardrailEvent
+        from .models import AICallPayload, AIGuardrailEvent
         AIGuardrailEvent.__table__.create(bind=bind, checkfirst=True)
+        AICallPayload.__table__.create(bind=bind, checkfirst=True)
         _tables_ready.add(key)
 
 
@@ -369,17 +381,24 @@ def _record(call: Call, status: str, response: Any, *, error: Optional[BaseExcep
     if not slug:
         logger.warning("AI gateway: no tenant for %s; guardrail event not stored", call.feature)
         return
+    _mark(call, {"failed": "failed", "blocked": "blocked"}.get(status, "returned"))
     try:
         from grc.db import open_tenant_session
         from grc.services.ai_usage import _estimate_cost, _extract_usage
+        from . import capture
         from .models import AIGuardrailEvent
         usage = _extract_usage(response, "chat_completions")
         cost, _version = _estimate_cost(usage["response_model"] or call.model, usage)
         db = open_tenant_session(slug)
         try:
             ensure_table(db)
-            db.add(event_row(AIGuardrailEvent, call, status, usage, cost, error, stage))
+            row = event_row(AIGuardrailEvent, call, status, usage, cost, error, stage)
+            row.trace = {"timings": dict(call.timings), "requested_model": call.model, "stream": call.stream,
+                         "finish_reason": getattr((getattr(response, "choices", None) or [None])[0], "finish_reason", None)}
+            db.add(row)
             db.commit()
+            if capture.wanted(call, stage):   # prompt and reply, masked on a background thread (plan §8.25)
+                capture.submit(slug, getattr(row, "id", None), call.request, capture.reply_of(call, status, response))
         finally:
             db.close()
     except Exception:  # noqa: BLE001 - recording must never break the product's AI feature
@@ -397,7 +416,14 @@ def event_row(model, call: Call, status: str, usage: Dict[str, Any], cost: Any, 
         prompt_tokens=usage["prompt_tokens"], completion_tokens=usage["completion_tokens"],
         total_tokens=usage["total_tokens"], estimated_cost=cost,
         latency_ms=max(0, int((time.perf_counter() - call.started) * 1000)),
+        module_key=call.ctx.module_key or _module(call.callsite),
     )
+
+
+def _module(callsite: Optional[str]) -> Optional[str]:
+    from grc.services.ai_usage import module_for_path
+    rel = (callsite or "").rsplit(":", 1)[0]
+    return module_for_path(rel) if rel.endswith(".py") else None
 
 
 # ----------------------------------------------------------------------------------------- test a prompt

@@ -94,10 +94,11 @@ def _days(v: Any, lo: int, hi: int) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
 
 
-def settings_of(tenant: Any) -> Dict[str, Any]:
-    """capture (prompt and reply, default on), pii_mask (default on for bank tenants), and both retentions."""
+def settings_of(tenant: Any, key: str = SETTINGS_KEY) -> Dict[str, Any]:
+    """capture (prompt and reply, default on), pii_mask (default on for bank tenants), and both retentions.
+    key: the tenant-settings entry (the customer gateway's, or capture.SETTINGS_KEY for CAIVA's own calls)."""
     from ..settings import is_bank_tenant
-    raw = ((getattr(tenant, "settings", None) or {}) if tenant is not None else {}).get(SETTINGS_KEY)
+    raw = ((getattr(tenant, "settings", None) or {}) if tenant is not None else {}).get(key)
     raw = raw if isinstance(raw, dict) else {}
     days, pdays = raw.get("retention_days"), raw.get("payload_retention_days")
     return {"capture": raw.get("capture") is not False,
@@ -108,12 +109,12 @@ def settings_of(tenant: Any) -> Dict[str, Any]:
 
 
 def save_settings(tenant: Any, capture: bool, pii_mask: bool, retention_days: int,
-                  payload_retention_days: int) -> Dict[str, Any]:
+                  payload_retention_days: int, key: str = SETTINGS_KEY) -> Dict[str, Any]:
     if not _days(retention_days, RETENTION_MIN, RETENTION_MAX):
         raise ValueError(f"Keep the request log for {RETENTION_MIN} to {RETENTION_MAX} days.")
     if not _days(payload_retention_days, PAYLOAD_RETENTION_MIN, PAYLOAD_RETENTION_MAX):
         raise ValueError(f"Keep prompts and replies for {PAYLOAD_RETENTION_MIN} to {PAYLOAD_RETENTION_MAX} days.")
     value = {"capture": bool(capture), "pii_mask": bool(pii_mask), "retention_days": retention_days,
              "payload_retention_days": payload_retention_days}
-    tenant.settings = {**(tenant.settings or {}), SETTINGS_KEY: value}    # a new dict: JSON columns track reassignment
+    tenant.settings = {**(tenant.settings or {}), key: value}    # a new dict: JSON columns track reassignment
     return value

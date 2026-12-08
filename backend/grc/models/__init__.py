@@ -72,7 +72,7 @@ from ._89_helpdesk_announcement_models import *  # noqa: F401,F403 - HD portal a
 from ._90_helpdesk_virtual_agent_models import *  # noqa: F401,F403 - HD virtual agent conversations (r18)
 from ._90_helpdesk_ola_models import *  # noqa: F401,F403 - HD OLA targets + OLA/UC legs (r18)
 from ._90_helpdesk_kb_governance_models import *  # noqa: F401,F403 - HD KB version history (r18)
-from ..ai_gateway.models import AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log
+from ..ai_gateway.models import AICallPayload, AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log + captured CAIVA prompts
 from ..ai_gateway.customer.models import *  # noqa: F401,F403 - customer AI gateway keys, routes, request log
 from ._91_netmon_models import NetAlarm, NetEvent, NetIfSample, NetMaintenance, NetMonSettings  # noqa: F401 - network monitoring
 from ._92_netcfg_models import NetConfigDevice, NetConfigVersion, NetDeviceState  # noqa: F401 - config backup, device state

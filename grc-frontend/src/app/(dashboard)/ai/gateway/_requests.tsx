@@ -11,7 +11,7 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, deleteRequests, errText, errorLabel, getRequests, type DeleteLevel, type Facets, type Range, type RequestRow } from './_api';
 import { RANGES } from './_overview';
-import { DecisionChip, Empty, Failed, Loading, OutcomeChip, Segmented, TD, TH, btn, compact, input, ms, usd, when } from './_ui';
+import { DecisionChip, Empty, Failed, Loading, OutcomeChip, Segmented, TD, TH, btn, compact, input, ms, usd, when } from '@/components/ai/ui';
 
 const PAGE_SIZE = 25;
 const FILTERS = ['outcome', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;

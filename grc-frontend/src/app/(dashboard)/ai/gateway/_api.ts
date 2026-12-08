@@ -1,24 +1,23 @@
 /** Customer AI gateway API (/ai-gateway, plan §8.23): types and fetchers for the monitoring page. Private file. */
 import apiClient from '@/lib/api';
+import type { Content, Hit } from '@/components/ai/requestDetail';
+import type { HealthRow, HealthStatus, HealthThresholds } from '@/components/ai/health';
+
+export type { HealthRow, HealthStatus, HealthThresholds };
 
 export type Range = '24h' | '7d' | '30d';
 export type SplitBy = 'key' | 'model' | 'app' | 'user';
 export type Metric = 'requests' | 'tokens' | 'cost';
 
-export type Totals = {
-  requests: number; errors: number; blocked: number; error_rate: number; tokens_in: number; tokens_out: number;
-  cost_usd: number; unpriced_requests: number; p50_ms: number | null; p95_ms: number | null;
-  rpm_avg?: number; rpm_peak?: number;
-};
-export type Point = Totals & { t: string };
-export type Breakdown = Totals & { id: string | number | null; label: string; provider?: string | null };
+import type { Breakdown, Point, Totals } from '@/components/ai/charts';
+
+export type { Breakdown, Point, Totals };
 export type Overview = {
   range: Range; bucket: 'hour' | 'day'; from: string; to: string; totals: Totals; previous: Totals; timeline: Point[];
   breakdown: Record<SplitBy, Breakdown[]>; slowest: RequestRow[]; recent_errors: RequestRow[];
   split?: { by: SplitBy; metric: 'requests' | 'tokens' | 'cost_usd'; groups: string[]; timeline: Record<string, number | string>[] };
 };
 
-export type Hit = { stage: 'prompt' | 'answer'; guardrail: string; mode: string; action: string; would?: string; detail: string; count: number };
 export type RequestRow = {
   id: number; request_id: string; created_at: string; endpoint: 'chat' | 'embeddings' | 'models'; key_id: number | null;
   key_name: string | null; app_tag: string | null; user: string | null; route: string | null; provider: string | null;
@@ -32,17 +31,6 @@ export const STEPS = [
   ['last_token', 'Last token'], ['output_guardrails', 'Output guardrails'], ['returned', 'Returned to the app'],
 ] as const;
 export type Step = (typeof STEPS)[number][0];
-export type ChatMessage = {
-  role: string; content?: string | { type?: string; text?: string }[] | null; name?: string; tool_call_id?: string;
-  tool_calls?: { id?: string; type?: string; function?: { name?: string; arguments?: string } }[];
-};
-export type ToolCall = { id: string | null; name: string | null; arguments: string | null };
-/** A side is a string only when masking failed (MASKING_FAILED): the text was then not stored. */
-export type Content = {
-  request: { messages?: ChatMessage[]; tools?: unknown[]; input?: string[] } | string | null;
-  reply: { content?: string | null; tool_calls?: ToolCall[]; blocked?: boolean; vectors?: number; dimensions?: number } | string | null;
-  request_truncated: boolean; reply_truncated: boolean; pii_masked: boolean; secrets_masked: number;
-};
 export type RequestDetail = RequestRow & {
   error_message: string | null; connection_id: number | null; guardrail_hits: Hit[]; finish_reason: string | null;
   timings: Partial<Record<Step, number>>; tokens_total: number | null; tokens_per_s: number | null;
@@ -80,17 +68,6 @@ export type RouteBody = {
 };
 export type TestResult = { ok: boolean; message: string; model: string | null; latency_ms: number | null };
 
-export type HealthThresholds = {
-  window_minutes: number; degraded_error_rate: number; down_error_rate: number; p95_vs_7d_median: number;
-  last_calls: number; baseline_days: number; min_calls: number;
-};
-export type HealthStatus = 'healthy' | 'degraded' | 'down' | 'low_traffic' | 'idle';
-export type HealthRow = {
-  id: string | number | null; label: string; provider?: string | null; status: HealthStatus; requests: number;
-  counted: number; successes: number; errors: number; error_rate: number; errors_by_class: Record<string, number>;
-  p50_ms: number | null; p95_ms: number | null; p99_ms: number | null; ttft_p50_ms: number | null;
-  tokens_per_s: number | null; baseline_p50_ms: number | null; last_success: string | null; last_error: string | null;
-};
 export type Health = { as_of: string; thresholds: HealthThresholds; routes: HealthRow[]; connections: HealthRow[]; models: HealthRow[] };
 
 export type SettingsBody = { capture: boolean; pii_mask: boolean; retention_days: number; payload_retention_days: number };
@@ -138,15 +115,7 @@ export function gatewayBaseUrl(): string {
   return `${abs}/ai-gateway/v1`;
 }
 
-/** A readable error from an API failure (FastAPI `detail`), with the action named for a 403. */
-export function errText(e: unknown, what = 'save'): string {
-  const r = (e as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
-  if (r?.status === 403) return `You need the permission to ${what} this.`;
-  const d = r?.data?.detail;
-  if (typeof d === 'string') return d;
-  if (Array.isArray(d) && d[0] && typeof d[0] === 'object' && 'msg' in d[0]) return String((d[0] as { msg: unknown }).msg);
-  return `Could not ${what}. Please try again.`;
-}
+export { errText } from '@/components/ai/ui';
 
 export const ERROR_LABEL: Record<string, string> = {
   invalid_api_key: 'Invalid key', key_revoked: 'Key revoked', key_expired: 'Key expired', route_not_found: 'Unknown route',

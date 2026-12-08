@@ -10,7 +10,7 @@ import { BrandLogo } from '@/components/integrations/BrandLogo';
 import { SEV, T, sevOf, utc } from '@/lib/interactive/tokens';
 import { aiItemHref, hostHref, type Range } from './_api';
 
-export { Empty, Failed, Loading, Segmented, TD, TH, btn, compact, input, label, ms, pct, primary, usd, when } from '../gateway/_ui';
+export { Empty, Failed, Loading, Segmented, TD, TH, btn, compact, input, label, ms, pct, primary, usd, when } from '@/components/ai/ui';
 export { Box, DENSE } from '../../admin/ai-guardrails/_box';
 
 export const PALETTE = ['#005B96', '#0EA5E9', '#7C3AED', '#F59E0B', '#10B981', '#DB2777'];

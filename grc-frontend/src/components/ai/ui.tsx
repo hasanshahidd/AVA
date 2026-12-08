@@ -1,6 +1,6 @@
 'use client';
 
-/** Small shared pieces of the AI gateway page: formatting, the segmented control, outcome chips, states. Private. */
+/** Small shared pieces of the AI pages (customer gateway /ai/gateway, CAIVA's own calls /admin/ai-usage): formatting, the segmented control, outcome chips, states. */
 import type { ReactNode } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { T, focusRing, utc } from '@/lib/interactive/tokens';
@@ -26,6 +26,16 @@ export const dateOnly = (s?: string | null) => {
   const d = utc(s);
   return d ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
 };
+
+/** A readable error from an API failure (FastAPI `detail`), with the action named for a 403. */
+export function errText(e: unknown, what = 'save'): string {
+  const r = (e as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
+  if (r?.status === 403) return `You need the permission to ${what} this.`;
+  const d = r?.data?.detail;
+  if (typeof d === 'string') return d;
+  if (Array.isArray(d) && d[0] && typeof d[0] === 'object' && 'msg' in d[0]) return String((d[0] as { msg: unknown }).msg);
+  return `Could not ${what}. Please try again.`;
+}
 
 export function Segmented<V extends string>({ value, options, onChange, label: aria }: {
   value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; label: string;
@@ -126,5 +136,37 @@ export function Field({ k, children }: { k: string; children: ReactNode }) {
       <dt className="text-[11.5px] font-semibold" style={{ color: T.muted }}>{k}</dt>
       <dd className="min-w-0 break-words text-[12.5px]" style={{ color: T.text }}>{children ?? <span style={{ color: T.faint }}>—</span>}</dd>
     </>
+  );
+}
+
+/** A labelled switch with a one-line explanation (settings forms). */
+export function Toggle({ checked, onChange, disabled, title, children }: {
+  checked: boolean; onChange: (v: boolean) => void; disabled: boolean; title: string; children: ReactNode;
+}) {
+  return (
+    <label className={`flex items-start gap-3 ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+      <input type="checkbox" role="switch" className={`mt-1 h-4 w-4 ${focusRing}`} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <span className="min-w-0">
+        <span className="block text-[13px] font-semibold" style={{ color: T.text }}>{title}</span>
+        <span className="block text-[12px]" style={{ color: T.muted }}>{children}</span>
+      </span>
+    </label>
+  );
+}
+
+/** A whole-number days field with its allowed range shown. */
+export function Days({ label, value, min, max, onChange, disabled, hint }: {
+  label: string; value: number; min: number; max: number; onChange: (v: number) => void; disabled: boolean; hint: string;
+}) {
+  return (
+    <label className="flex flex-col gap-1 text-[12.5px] font-semibold" style={{ color: T.text }}>
+      {label}
+      <span className="flex items-center gap-2 font-normal">
+        <input type="number" min={min} max={max} step={1} value={Number.isFinite(value) ? value : ''} disabled={disabled}
+          onChange={(e) => onChange(e.target.value === '' ? NaN : Math.round(Number(e.target.value)))}
+          className={`${input} ${focusRing} w-[90px]`} style={{ borderColor: value >= min && value <= max ? T.border : T.danger }} />
+        <span style={{ color: T.muted }}>days ({min}–{max}). {hint}</span>
+      </span>
+    </label>
   );
 }

@@ -201,26 +201,31 @@ def _callsite_attribution() -> tuple[str, str, str]:
         ):
             continue
         relative = filename.split("/grc/", 1)[1]
-        parts = relative.split("/")
-        if parts[0] == "modules" and len(parts) > 1:
-            module = parts[1]
-        elif parts[0] == "routers":
-            stem = parts[-1].removesuffix("_router.py").removesuffix(".py")
-            module = {
-                "critical_tasks": "tasks",
-                "is_projects": "projects",
-                "audit_plan": "audit",
-                "access_review": "access_review",
-                "certification": "certification",
-                "dashboard": "dashboard",
-            }.get(stem, stem)
-        elif parts[0] == "tasks" and len(parts) > 1:
-            module = parts[1].removesuffix(".py")
-        else:
-            module = parts[0].removesuffix(".py")
         feature = frame.function.strip("_") or "provider_call"
-        return module[:100], feature[:150], f"{relative}:{frame.lineno}"
+        return module_for_path(relative), feature[:150], f"{relative}:{frame.lineno}"
     return "unclassified", "provider_call", "unknown"
+
+
+def module_for_path(relative: str) -> str:
+    """The usage module of a file path relative to backend/grc/ (also used by the AI gateway's call log)."""
+    parts = (relative or "").split("/")
+    if parts[0] == "modules" and len(parts) > 1:
+        module = parts[1]
+    elif parts[0] == "routers":
+        stem = parts[-1].removesuffix("_router.py").removesuffix(".py")
+        module = {
+            "critical_tasks": "tasks",
+            "is_projects": "projects",
+            "audit_plan": "audit",
+            "access_review": "access_review",
+            "certification": "certification",
+            "dashboard": "dashboard",
+        }.get(stem, stem)
+    elif parts[0] == "tasks" and len(parts) > 1:
+        module = parts[1].removesuffix(".py")
+    else:
+        module = parts[0].removesuffix(".py")
+    return module[:100]
 
 
 def _discover_runtime_context(context: AIUsageContext) -> AIUsageContext:

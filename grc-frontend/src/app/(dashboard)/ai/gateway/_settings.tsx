@@ -2,44 +2,14 @@
 
 /** Settings tab: prompt and reply capture, personal-data masking, the two retention periods, the fixed alert
  *  and health rules (read-only), and "Connect your app" with the real address and code samples. */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box } from '../../admin/ai-guardrails/_box';
 import { QK, errText, gatewayBaseUrl, getRoutes, getSettings, type Settings, type SettingsBody } from './_api';
-import { Failed, Field, Loading, Segmented, input, pct, primary } from './_ui';
-
-function Toggle({ checked, onChange, disabled, title, children }: {
-  checked: boolean; onChange: (v: boolean) => void; disabled: boolean; title: string; children: ReactNode;
-}) {
-  return (
-    <label className={`flex items-start gap-3 ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-      <input type="checkbox" role="switch" className={`mt-1 h-4 w-4 ${focusRing}`} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
-      <span className="min-w-0">
-        <span className="block text-[13px] font-semibold" style={{ color: T.text }}>{title}</span>
-        <span className="block text-[12px]" style={{ color: T.muted }}>{children}</span>
-      </span>
-    </label>
-  );
-}
-
-function Days({ label, value, min, max, onChange, disabled, hint }: {
-  label: string; value: number; min: number; max: number; onChange: (v: number) => void; disabled: boolean; hint: string;
-}) {
-  return (
-    <label className="flex flex-col gap-1 text-[12.5px] font-semibold" style={{ color: T.text }}>
-      {label}
-      <span className="flex items-center gap-2 font-normal">
-        <input type="number" min={min} max={max} step={1} value={Number.isFinite(value) ? value : ''} disabled={disabled}
-          onChange={(e) => onChange(e.target.value === '' ? NaN : Math.round(Number(e.target.value)))}
-          className={`${input} ${focusRing} w-[90px]`} style={{ borderColor: value >= min && value <= max ? T.border : T.danger }} />
-        <span style={{ color: T.muted }}>days ({min}–{max}). {hint}</span>
-      </span>
-    </label>
-  );
-}
+import { Days, Failed, Field, Loading, Segmented, Toggle, pct, primary } from '@/components/ai/ui';
 
 function Form({ s }: { s: Settings }) {
   const qc = useQueryClient();
