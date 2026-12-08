@@ -5,10 +5,14 @@
   data_leak        high    a secret or personal data in a prompt, reply or tool argument (masking counts; no text kept)
   budget           medium  a source spent more than its monthly budget (the source's own, else the rule's)
 
-Every hit is a grc_ai_obs_rule_hits row (names and counts only: the evidence dataset). A hit on a source with a
-host also raises a finding through the pentest writer, like the AI inventory's findings: source "otel:ai", on the
-AI item's tracked child when there is one, else the host; the host is in affected_host. Findings are not closed
-automatically (each is a past event); analysts close them in the Vulnerabilities register.
+Every hit is a grc_ai_obs_rule_hits row (names and counts only: the evidence dataset), at most one per (rule,
+source, subject, turn) and 200 per batch. A hit on a source with a linked host (auto from the key's allowed hosts,
+or confirmed by an administrator) also raises a finding through the pentest writer, like the AI inventory's
+findings: source "otel:ai", on the AI item's tracked child when there is one, else the host. A hit on a source
+whose host is only suggested is stored as unconfirmed (risky_tool judges the suggested host) and gets its finding
+when the host is confirmed (sweep). Unlisted models share one finding per source ("unlisted model", the names in
+its evidence), closed automatically once every one of them is allowed; the other findings are past events that
+analysts close in the Vulnerabilities register.
 """
 from __future__ import annotations
 
@@ -17,11 +21,10 @@ from datetime import datetime
 from fnmatch import fnmatchcase
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from . import keys as K
-from .models import AiObsMetricPoint, AiObsRuleHit, AiObsSource, AiObsSpan, AiObsTurn
+from .models import AiObsRuleHit, AiObsSource, AiObsTurn
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +44,9 @@ _FIX = {
     "budget": "Review the source's sessions in AI Observability, raise the budget if the spend is expected, or limit "
               "the tool's use.",
 }
-_COST_METRIC = ("cost.usage", "cost_usage")
-_TOKEN_METRIC = ("token.usage", "token_usage")
+MAX_HITS = 200                    # per batch
+MODEL_BUCKET = "unlisted model"
+SWEEP_BATCH = 1000
 
 
 def month_start(now: Optional[datetime] = None) -> datetime:
@@ -70,33 +74,33 @@ def risky(tool: Optional[str], patterns: List[str]) -> bool:
     return bool(t) and any(fnmatchcase(t, p.lower()) for p in patterns)
 
 
-def spend(db: Session, tenant_id: int, source_id: int, since: datetime) -> Tuple[float, int]:
-    """(USD, tokens) of a source since a time: from span costs and tokens, else from its cost / token metrics."""
-    S, T, M = AiObsSpan, AiObsTurn, AiObsMetricPoint
-    usd, toks = (db.query(func.sum(S.cost_usd), func.coalesce(func.sum(S.tokens_in), 0) + func.coalesce(func.sum(S.tokens_out), 0))
-                 .join(T, T.id == S.turn_id)
-                 .filter(T.tenant_id == tenant_id, T.source_id == source_id, S.started_at >= since).one())
-    usd, toks = float(usd or 0), int(toks or 0)
-    if usd and toks:
-        return usd, toks
-    pts = (db.query(M.name, func.sum(M.value)).filter(M.tenant_id == tenant_id, M.source_id == source_id, M.ts >= since)
-           .group_by(M.name).all())
-    m_usd = sum(v or 0 for n, v in pts if any(n.endswith(x) for x in _COST_METRIC))
-    m_tok = sum(v or 0 for n, v in pts if any(n.endswith(x) for x in _TOKEN_METRIC))
-    return (usd or float(m_usd)), (toks or int(m_tok))
+def month_usd(src: AiObsSource) -> float:
+    """The source's spend this month: its model calls' cost, else its cost metrics (kept at ingest)."""
+    if src.month != month_start().strftime("%Y-%m"):
+        return 0.0
+    return float(src.month_span_usd or 0.0) or float(src.month_metric_usd or 0.0)
 
 
 class Hits:
     def __init__(self, db: Session, tenant_id: int):
         self.db, self.tid = db, tenant_id
         self.rows: List[Tuple[AiObsRuleHit, AiObsSource]] = []
+        self.seen: set = set()
+        self.dropped = 0
 
     def add(self, rule: str, src: AiObsSource, subject: str, detail: str, turn: Optional[AiObsTurn] = None,
-            span_id: Optional[str] = None) -> None:
+            span_id: Optional[str] = None, unconfirmed: bool = False) -> None:
+        key = (rule, src.id, subject[:200], turn.id if turn else None)
+        if key in self.seen:
+            return
+        if len(self.rows) >= MAX_HITS:
+            self.dropped += 1
+            return
+        self.seen.add(key)
         h = AiObsRuleHit(tenant_id=self.tid, rule=rule, severity=RULES[rule][0], source_id=src.id,
                          session_id=turn.session_id if turn else None, turn_id=turn.id if turn else None, span_id=span_id,
-                         host_asset_id=src.host_asset_id, ai_item_ref=src.ai_item_ref, subject=subject[:200],
-                         detail=detail[:500], created_at=datetime.utcnow())
+                         host_asset_id=src.host_asset_id, host_unconfirmed=unconfirmed, ai_item_ref=src.ai_item_ref,
+                         subject=subject[:200], detail=detail[:500], created_at=datetime.utcnow())
         self.db.add(h)
         if turn is not None:
             turn.rule_hits = (turn.rule_hits or 0) + 1
@@ -109,8 +113,8 @@ def evaluate(db: Session, batch) -> Hits:
     rules = batch.cfg["rules"]
     hits = Hits(db, batch.tid)
     by_id = {s.id: s for s in batch.sources.values()}
-    host_ids = {s.host_asset_id for s in by_id.values() if s.host_asset_id}
-    hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.id.in_(host_ids or [-1]))}
+    host_ids = {s.host_asset_id or s.suggested_host_id for s in by_id.values()} - {None}
+    hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.tenant_id == batch.tid, ITAsset.id.in_(host_ids or [-1]))}
     allow = rules["model_allowlist"]
     tools = rules["risky_tools"]
     for sp, turn, leak in batch.new_spans:
@@ -121,32 +125,33 @@ def evaluate(db: Session, batch) -> Hits:
                 and not K.model_allowed(sp.model, allow["models"]):
             hits.add("model_allowlist", src, sp.model, f"Model {sp.model} is not on the allow-list.", turn, sp.span_id)
         if tools["enabled"] and sp.kind == "execute_tool" and risky(sp.tool_name, tools["tools"]):
-            why = sensitive_host(hosts.get(src.host_asset_id))
+            unconfirmed = src.host_asset_id is None
+            why = sensitive_host(hosts.get(src.host_asset_id or src.suggested_host_id))
             if why:
-                hits.add("risky_tool", src, sp.tool_name, f"Tool {sp.tool_name} ran on a {', '.join(why)} host "
-                         f"({'failed' if sp.status == 'error' else 'completed'}).", turn, sp.span_id)
+                hits.add("risky_tool", src, sp.tool_name, f"Tool {sp.tool_name} ran on a {', '.join(why)} host"
+                         f"{' (host not confirmed yet)' if unconfirmed else ''} "
+                         f"({'failed' if sp.status == 'error' else 'completed'}).", turn, sp.span_id, unconfirmed)
         if rules["data_leak"]["enabled"] and (leak["secrets"] or leak["pii"]):
             what = [f"{leak['secrets']} secret(s)" if leak["secrets"] else "", f"{leak['pii']} personal-data item(s)" if leak["pii"] else ""]
             subject = "secret" if leak["secrets"] else "personal data"
             hits.add("data_leak", src, subject, f"{' and '.join(w for w in what if w)} in the {sp.kind} step "
                      f"{sp.name} (masked; the text is not kept by this rule).", turn, sp.span_id)
-    _budgets(db, batch, hits, rules["budget"])
     return hits
 
 
-def _budgets(db: Session, batch, hits: Hits, rule: Dict[str, Any]) -> None:
+def budgets(db: Session, batch, hits: Hits) -> None:
+    """Once per source per month, when its month-to-date spend (kept at ingest) reaches its budget."""
+    rule = batch.cfg["rules"]["budget"]
     since = month_start()
     month = since.strftime("%Y-%m")
     for src in batch.sources.values():
         limit = src.budget_usd or (rule["usd_per_month"] if rule["enabled"] else None)
-        if not limit:
+        usd = month_usd(src)
+        if not limit or usd < limit:
             continue
         done = (db.query(AiObsRuleHit.id).filter(AiObsRuleHit.tenant_id == batch.tid, AiObsRuleHit.source_id == src.id,
                                                   AiObsRuleHit.rule == "budget", AiObsRuleHit.created_at >= since).first())
-        if done:
-            continue
-        usd, _ = spend(db, batch.tid, src.id, since)
-        if usd >= limit:
+        if not done:
             hits.add("budget", src, month, f"Spent ${usd:,.2f} in {month} against a budget of ${limit:,.2f}.")
 
 
@@ -156,37 +161,93 @@ def _label(src: AiObsSource) -> str:
     return src.agent_name or src.service_name
 
 
+def _subject(h: AiObsRuleHit) -> str:
+    return MODEL_BUCKET if h.rule == "model_allowlist" else h.subject
+
+
 def write_findings(db: Session, tenant_id: int, hits: Hits) -> int:
-    """One finding per (rule, source, subject) on the AI item / host, via the pentest writer. Commits."""
+    """One finding per (rule, source, subject) on the AI item / host, via the pentest writer; unlisted models share
+    one. Only hits whose source host is linked (not merely suggested). Commits."""
     from grc.models import ITAsset
     from grc.modules.ai_inventory.findings import _row
     from grc.modules.ai_inventory.service import tracked_children
     from grc.modules.pentest import service as _pt
-    by_target: Dict[int, Dict[str, Dict[str, Any]]] = {}
-    vids: Dict[int, str] = {}
+    host_ids = {src.host_asset_id for h, src in hits.rows if src.host_asset_id and not h.host_unconfirmed}
+    hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.id.in_(host_ids or [-1]))}
+    groups: Dict[Tuple[int, int, str, str], List[AiObsRuleHit]] = {}
+    srcs: Dict[int, AiObsSource] = {}
     for h, src in hits.rows:
-        host = db.query(ITAsset).filter(ITAsset.id == src.host_asset_id, ITAsset.tenant_id == tenant_id).first() \
-            if src.host_asset_id else None
-        if host is None:
+        if h.host_unconfirmed or src.host_asset_id not in hosts:
             continue
-        sev, definition, title = RULES[h.rule]
+        srcs[src.id] = src
+        groups.setdefault((src.host_asset_id, src.id, h.rule, _subject(h)), []).append(h)
+    by_target: Dict[int, Dict[str, Dict[str, Any]]] = {}
+    kids_cache: Dict[Tuple[int, str], int] = {}
+    for (host_id, sid, rule, subject), group in groups.items():
+        host, src = hosts[host_id], srcs[sid]
+        sev, definition, title = RULES[rule]
         host_label = host.host_name or host.ip_address or host.name or f"asset-{host.id}"
         key = src.catalogue_key or f"otel-{src.id}"
-        item = {"key": f"{key}|{h.subject}", "name": _label(src), "version": src.service_version}
-        evidence = (f"{_label(src)} on {host_label}: {h.detail} Seen by AI Observability (telemetry source {src.id}"
+        item = {"key": f"{key}|{subject}", "name": _label(src), "version": src.service_version}
+        h = group[-1]
+        detail = h.detail
+        if rule == "model_allowlist":
+            seen = (db.query(AiObsRuleHit.subject).filter(AiObsRuleHit.tenant_id == tenant_id, AiObsRuleHit.source_id == sid,
+                                                           AiObsRuleHit.rule == rule).distinct().limit(50))
+            names = sorted({g.subject for g in group} | {s for (s,) in seen})
+            detail = f"Model(s) not on the allow-list: {', '.join(names[:20])}{' and more' if len(names) > 20 else ''}."
+        evidence = (f"{_label(src)} on {host_label}: {detail} Seen by AI Observability (telemetry source {src.id}"
                     f"{f', session {h.session_id}, turn {h.turn_id}' if h.turn_id else ''}).")
-        row = _row(host.id, host_label, item, "otel", definition, sev, f"{title}: {h.subject} ({_label(src)})"[:500],
-                   evidence, _FIX[h.rule])
+        row = _row(host.id, host_label, item, "otel", definition, sev, f"{title}: {subject} ({_label(src)})"[:500],
+                   evidence, _FIX[rule])
         target = host.id
         if src.catalogue_key:
-            kids = tracked_children(db, host, {src.catalogue_key})
-            target = kids[src.catalogue_key].id if src.catalogue_key in kids else host.id
+            ck = (host.id, src.catalogue_key)
+            if ck not in kids_cache:
+                kids = tracked_children(db, host, {src.catalogue_key})
+                kids_cache[ck] = kids[src.catalogue_key].id if src.catalogue_key in kids else host.id
+            target = kids_cache[ck]
         by_target.setdefault(target, {})[row["vid"]] = row
-        vids[id(h)] = row["vid"]
-    for h, _ in hits.rows:
-        h.vuln_id = vids.get(id(h))
+        for g in group:
+            g.vuln_id, g.host_asset_id = row["vid"], host.id
     db.commit()
     written = 0
     for target, rows in by_target.items():
         written += _pt._write_rows(db, tenant_id, target, _pt._dedup_findings(list(rows.values())))
     return written
+
+
+def sweep(db: Session, tenant_id: int, source_id: Optional[int] = None) -> int:
+    """Findings for hits stored without one whose source host is now linked (confirmed later, or a failed write).
+    Commits. Returns findings written."""
+    H, S = AiObsRuleHit, AiObsSource
+    q = (db.query(H, S).join(S, S.id == H.source_id)
+         .filter(H.tenant_id == tenant_id, H.vuln_id.is_(None), S.host_asset_id.isnot(None)))
+    if source_id is not None:
+        q = q.filter(S.id == source_id)
+    rows = q.order_by(H.id).limit(SWEEP_BATCH).all()
+    if not rows:
+        return 0
+    hits = Hits(db, tenant_id)
+    for h, src in rows:
+        h.host_unconfirmed = False
+        h.host_asset_id = src.host_asset_id
+        hits.rows.append((h, src))
+    return write_findings(db, tenant_id, hits)
+
+
+def close_allowed_models(db: Session, tenant_id: int, rule: Dict[str, Any]) -> int:
+    """Close the open 'unlisted model' findings whose models are all allowed now (or the rule is off). Commits."""
+    from grc.modules.ai_inventory.findings import close_stale_ai_findings
+    H = AiObsRuleHit
+    by_vid: Dict[str, Tuple[int, set]] = {}
+    for vid, host_id, model in (db.query(H.vuln_id, H.host_asset_id, H.subject)
+                                .filter(H.tenant_id == tenant_id, H.rule == "model_allowlist", H.vuln_id.isnot(None))):
+        by_vid.setdefault(vid, (host_id, set()))[1].add(model)
+    off = not (rule["enabled"] and rule["models"])
+    closed = 0
+    for vid, (host_id, models) in by_vid.items():
+        if host_id and (off or all(K.model_allowed(m, rule["models"]) for m in models)):
+            closed += close_stale_ai_findings(db, tenant_id, host_id, set(), sources=("otel:ai",), only={vid},
+                                              patterns=[vid])
+    return closed

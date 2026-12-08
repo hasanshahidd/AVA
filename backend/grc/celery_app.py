@@ -99,7 +99,7 @@ celery_app = Celery(
         "grc.tasks.helpdesk_directory_sync",  # Help Desk scheduled directory sync: Entra or AD/LDAP (mail-ldap, r5)
         "grc.modules.ai_evaluations.tasks",  # LLM evaluation experiments (long AI work, per-prompt commits)
         "grc.tasks.ai_gateway",  # customer AI gateway request-log retention purge
-        "grc.modules.ai_observability.tasks",  # AI observability: retention purge + online eval jobs
+        "grc.modules.ai_observability.tasks",  # AI observability: retention purge, online eval jobs, findings sweep
     ],
 )
 
@@ -283,6 +283,11 @@ celery_app.conf.update(
         },
         "ai-observability-evals-hourly": {
             "task": "ai_observability.evals_all",
+            "schedule": 60 * 60,
+            "options": {"queue": "parsing"},
+        },
+        "ai-observability-findings-sweep-hourly": {
+            "task": "ai_observability.sweep_findings",
             "schedule": 60 * 60,
             "options": {"queue": "parsing"},
         },
