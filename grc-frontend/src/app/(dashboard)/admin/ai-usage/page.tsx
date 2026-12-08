@@ -3,6 +3,15 @@
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { AiCalls, type CallsDrill } from './_calls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { OneWindow } from '@/components/interactive/OneWindow';
+import { useUrlState } from '@/lib/interactive/nav';
+import { T, focusRing } from '@/lib/interactive/tokens';
+import { ConfirmHost } from '../../helpdesk/_confirm';
+import { CallsTab } from './_requests';
+import { CallDrawer } from './_detail';
+import { TrendsTab } from './_trends';
+import { HealthTab } from './_health';
+import { SettingsTab } from './_settings';
 import {
   adminApi,
   TokenUsageOverview,
@@ -55,7 +64,48 @@ function Trend({ v }: { v: number }) {
 }
 
 /* ================================================================== page */
-export default function TokenUsagePage() {
+// Usage: tokens and budgets by module (unchanged). Call log, Trends, Health and Settings: each AI call CAIVA made
+// in depth (plan §8.25), the same views the customer AI gateway has.
+const TABS = [
+  { key: 'usage', label: 'Usage' }, { key: 'calls', label: 'Call log' }, { key: 'trends', label: 'Trends' },
+  { key: 'health', label: 'Health' }, { key: 'settings', label: 'Settings' },
+] as const;
+type Tab = (typeof TABS)[number]['key'];
+const TAB_KEYS = TABS.map((t) => t.key);
+
+export default function AiUsagePage() {
+  const [tab, setTab] = useUrlState<Tab>('tab', 'usage', TAB_KEYS);
+  const [call, setCall] = useUrlState<string>('call', '');
+  const [preset, setPreset] = useState<{ n: number; f: Record<string, string> }>({ n: 0, f: {} });
+  const openCalls = (f: Record<string, string>) => { setPreset((p) => ({ n: p.n + 1, f })); setTab('calls'); };
+  const openCall = (id: number) => setCall(String(id));
+  const callId = /^\d+$/.test(call) ? Number(call) : null;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" style={{ height: '100%' }} data-ai-usage={tab}>
+      <nav className="mb-2 flex flex-none flex-wrap gap-1 self-start rounded-lg p-1" style={{ background: T.track }} aria-label="AI usage sections">
+        {TABS.map((t) => (
+          <button key={t.key} type="button" onClick={() => setTab(t.key)} aria-current={tab === t.key ? 'page' : undefined} data-ai-usage-tab={t.key}
+            className={`rounded-md px-3.5 py-1.5 text-[13px] font-semibold ${focusRing}`}
+            style={tab === t.key ? { background: '#fff', color: T.base, boxShadow: '0 1px 2px rgba(15,23,42,.08)' } : { color: T.ink2 }}>
+            {t.label}
+          </button>
+        ))}
+      </nav>
+      {tab === 'usage' ? <TokenUsage /> : (
+        <OneWindow className="pr-1">
+          {tab === 'calls' && <CallsTab key={preset.n} preset={preset.f} openCall={openCall} />}
+          {tab === 'trends' && <TrendsTab openCalls={openCalls} openCall={openCall} />}
+          {tab === 'health' && <HealthTab openCalls={openCalls} />}
+          {tab === 'settings' && <SettingsTab />}
+        </OneWindow>
+      )}
+      <CallDrawer id={callId} onClose={() => setCall(null)} />
+      <ConfirmHost />
+    </div>
+  );
+}
+
+function TokenUsage() {
   const [range, setRange] = useState<string>('24h');
   const [data, setData] = useState<TokenUsageOverview | null>(null);
   const [loading, setLoading] = useState(true);

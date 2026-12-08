@@ -3,13 +3,17 @@
 Tenant-local like ai_usage_events. Holds no prompt or answer text: only which guardrails acted, how many
 items were hidden, tokens, cost, time and the decision. Brand-new table: Base.metadata.create_all builds it
 on every tenant DB at engine init (registered in grc/models/__init__.py), and the gateway also creates it on
-first write (checkfirst) so a running prod box needs no manual DDL.
+first write (checkfirst) so a running prod box needs no manual DDL. Columns added later (module_key, trace,
+content_deleted_*) are added to existing tables by capture.ensure_columns at engine init.
+
+grc_ai_call_payloads - the captured prompt and reply of one of CAIVA's own AI calls (plan §8.25), 1:1 with an
+event row; secrets always masked, personal data per tenant setting, 64 KB per side, own retention.
 """
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Column, DateTime, Index, Integer, Numeric, String
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Index, Integer, Numeric, String, Text
 
 from grc.models._00_base import Base
 
@@ -39,5 +43,23 @@ class AIGuardrailEvent(Base):
     total_tokens = Column(Integer, nullable=False, default=0)
     estimated_cost = Column(Numeric(18, 8), nullable=True)
     latency_ms = Column(Integer, nullable=False, default=0)
+    module_key = Column(String(100), nullable=True)                 # usage module (as on /admin/ai-usage)
+    trace = Column(JSON, nullable=True)                             # {timings: {step: ms}, finish_reason, requested_model, stream}
+    content_deleted_by = Column(String(200), nullable=True)         # who deleted the captured prompt and reply
+    content_deleted_at = Column(DateTime, nullable=True)
 
     __table_args__ = (Index("ix_ai_guard_feature_time", "feature_key", "occurred_at"),)
+
+
+class AICallPayload(Base):
+    __tablename__ = "grc_ai_call_payloads"
+
+    id = Column(Integer, primary_key=True)
+    event_id = Column(Integer, ForeignKey("grc_ai_guardrail_events.id", ondelete="CASCADE"), nullable=False, unique=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    request_json = Column(Text, nullable=True)                      # {"messages": [...], "tools": [...]}
+    reply_json = Column(Text, nullable=True)                        # {"content": ..., "tool_calls": [...]} | {"blocked": true}
+    request_truncated = Column(Boolean, nullable=False, default=False)
+    reply_truncated = Column(Boolean, nullable=False, default=False)
+    pii_masked = Column(Boolean, nullable=False, default=False)
+    secrets_masked = Column(Integer, nullable=False, default=0)

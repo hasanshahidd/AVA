@@ -669,6 +669,12 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             ensure_advisory_columns(engine)
         except Exception:
             logger.exception("advisory schema self-heal failed for slug=%s", slug)
+        try:
+            from .ai_gateway.capture import ensure_columns as ensure_ai_call_log_columns
+
+            ensure_ai_call_log_columns(engine)
+        except Exception:
+            logger.exception("AI call log columns ensure failed for slug=%s", slug)
 
 
 def get_tenant_engine(slug: str) -> Engine:
