@@ -1,31 +1,51 @@
 """Idempotent schema self-heal for AI Observability tables that already exist (create_all only makes new tables).
-Called from grc/db.py's per-tenant schema init. PostgreSQL uses IF NOT EXISTS; other databases add what is missing."""
+Called from grc/db.py's per-tenant schema init. Only what is missing is added (checked with the inspector first), and
+every DDL statement waits at most LOCK_TIMEOUT for its lock on PostgreSQL, so a busy table fails this step (logged by
+the caller, retried at the next start) instead of stalling ingest behind it."""
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 
 from sqlalchemy import inspect as sa_inspect, text
 from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
 
+LOCK_TIMEOUT = "5s"
 _FLOAT0 = "DOUBLE PRECISION NOT NULL DEFAULT 0"
 COLUMNS = {
     "grc_ai_obs_keys": [("allowed_hosts", "JSON")],
     "grc_ai_obs_sources": [("host_link", "VARCHAR(12)"), ("suggested_host_id", "INTEGER"), ("host_link_by", "VARCHAR(200)"),
                            ("host_link_at", "TIMESTAMP"), ("linked_at", "TIMESTAMP"), ("month", "VARCHAR(7)"),
-                           ("month_span_usd", _FLOAT0), ("month_metric_usd", _FLOAT0)],
-    "grc_ai_obs_rule_hits": [("host_unconfirmed", "BOOLEAN NOT NULL DEFAULT FALSE")],
+                           ("month_span_usd", _FLOAT0), ("month_metric_usd", _FLOAT0),
+                           ("texts_unscanned", "INTEGER NOT NULL DEFAULT 0"), ("unscanned_at", "TIMESTAMP")],
+    "grc_ai_obs_rule_hits": [("host_unconfirmed", "BOOLEAN NOT NULL DEFAULT FALSE"), ("judged_host_id", "INTEGER"),
+                             ("retired", "BOOLEAN NOT NULL DEFAULT FALSE")],
     "grc_ai_obs_eval_jobs": [("running_until", "TIMESTAMP")],
 }
 INDEXES = [
-    "CREATE INDEX IF NOT EXISTS ix_ai_obs_span_time ON grc_ai_obs_spans (tenant_id, started_at)",
-    "CREATE INDEX IF NOT EXISTS ix_grc_ai_obs_rule_hits_session_id ON grc_ai_obs_rule_hits (session_id)",
+    ("grc_ai_obs_spans", "ix_ai_obs_span_time", "CREATE INDEX IF NOT EXISTS ix_ai_obs_span_time ON grc_ai_obs_spans (tenant_id, started_at)"),
+    ("grc_ai_obs_rule_hits", "ix_grc_ai_obs_rule_hits_session_id",
+     "CREATE INDEX IF NOT EXISTS ix_grc_ai_obs_rule_hits_session_id ON grc_ai_obs_rule_hits (session_id)"),
 ]
-# duplicates first (a retried batch before the unique index existed), then the unique index
+# links made before a host link needed trust (no host_link) become suggestions; ai_item_ref keeps the old host, so the
+# next link check removes the AI item it created there. Nothing else writes host_asset_id without host_link: a no-op after
+DEMOTE_LINKS = ("UPDATE grc_ai_obs_sources SET suggested_host_id = host_asset_id, host_asset_id = NULL, linked_at = NULL "
+                "WHERE host_link IS NULL AND host_asset_id IS NOT NULL")
+# duplicates first (a retried batch before the unique index existed), then the unique index; only while it is missing
+UNIQUE_POINTS_NAME = "uq_ai_obs_metric_series_ts"
 DEDUPE_POINTS = ("DELETE FROM grc_ai_obs_metric_points a USING grc_ai_obs_metric_points b "
                  "WHERE a.series = b.series AND a.ts = b.ts AND a.id > b.id")
-UNIQUE_POINTS = "CREATE UNIQUE INDEX IF NOT EXISTS uq_ai_obs_metric_series_ts ON grc_ai_obs_metric_points (series, ts)"
+UNIQUE_POINTS = f"CREATE UNIQUE INDEX IF NOT EXISTS {UNIQUE_POINTS_NAME} ON grc_ai_obs_metric_points (series, ts)"
+
+
+@contextmanager
+def _begin(engine: Engine, pg: bool):
+    with engine.begin() as conn:
+        if pg:
+            conn.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
+        yield conn
 
 
 def ensure(engine: Engine) -> None:
@@ -33,21 +53,28 @@ def ensure(engine: Engine) -> None:
     if not inspector.has_table("grc_ai_obs_sources"):
         return
     pg = engine.dialect.name == "postgresql"
-    with engine.begin() as conn:
-        for table, cols in COLUMNS.items():
-            if not inspector.has_table(table):
-                continue
+
+    def indexes(table: str) -> set:
+        return {i["name"] for i in inspector.get_indexes(table)} if inspector.has_table(table) else set()
+
+    missing = []
+    for table, cols in COLUMNS.items():
+        if inspector.has_table(table):
             have = {c["name"] for c in inspector.get_columns(table)}
-            for name, ddl in cols:
-                if pg:
-                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {ddl}"))
-                elif name not in have:
-                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl.replace('DOUBLE PRECISION', 'FLOAT')}"))
-        for ddl in INDEXES:
-            conn.execute(text(ddl))
-    if pg:
+            missing += [(table, name, ddl) for name, ddl in cols if name not in have]
+    if missing:
+        with _begin(engine, pg) as conn:
+            for table, name, ddl in missing:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} "
+                                  f"{ddl if pg else ddl.replace('DOUBLE PRECISION', 'FLOAT')}"))
+    with _begin(engine, pg) as conn:
+        for table, name, ddl in INDEXES:
+            if inspector.has_table(table) and name not in indexes(table):
+                conn.execute(text(ddl))
+        conn.execute(text(DEMOTE_LINKS))
+    if pg and UNIQUE_POINTS_NAME not in indexes("grc_ai_obs_metric_points"):
         try:
-            with engine.begin() as conn:
+            with _begin(engine, pg) as conn:
                 conn.execute(text(DEDUPE_POINTS))
                 conn.execute(text(UNIQUE_POINTS))
                 conn.execute(text("DROP INDEX IF EXISTS ix_ai_obs_metric_series"))   # the unique one replaces it

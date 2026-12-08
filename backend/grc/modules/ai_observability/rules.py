@@ -4,13 +4,15 @@
   risky_tool       high    a shell / file-write tool ran on a host that is production, in PCI scope or internet facing
   data_leak        high    a secret or personal data in a prompt, reply or tool argument (masking counts; no text kept)
   budget           medium  a source spent more than its monthly budget (the source's own, else the rule's)
+  unscanned        low     texts past a batch's scan budget were neither scanned nor kept (once per source per day)
 
 Every hit is a grc_ai_obs_rule_hits row (names and counts only: the evidence dataset), at most one per (rule,
 source, subject, turn) and 200 per batch. A hit on a source with a linked host (auto from the key's allowed hosts,
 or confirmed by an administrator) also raises a finding through the pentest writer, like the AI inventory's
 findings: source "otel:ai", on the AI item's tracked child when there is one, else the host. A hit on a source
 whose host is only suggested is stored as unconfirmed (risky_tool judges the suggested host) and gets its finding
-when the host is confirmed (sweep). Unlisted models share one finding per source ("unlisted model", the names in
+when a host is linked (sweep): a risky_tool hit only on the host it was judged on. A hit the sweep can never write
+(its host is gone, or it was judged on another host) is retired so it leaves the sweep's batch. Unlisted models share one finding per source ("unlisted model", the names in
 its evidence), closed automatically once every one of them is allowed; the other findings are past events that
 analysts close in the Vulnerabilities register.
 """
@@ -33,6 +35,7 @@ RULES = {
     "risky_tool": ("high", "OTEL_RISKY_TOOL", "AI agent ran a risky tool on a sensitive host"),
     "data_leak": ("high", "OTEL_DATA_LEAK", "Secret or personal data sent through an AI tool"),
     "budget": ("medium", "OTEL_BUDGET", "AI tool over its monthly budget"),
+    "unscanned": ("low", "OTEL_UNSCANNED", "Some AI content was not scanned (budget)"),
 }
 _FIX = {
     "model_allowlist": "Point the tool at an approved model, or add the model to the allow-list in AI Observability > "
@@ -43,10 +46,13 @@ _FIX = {
                  "and route the tool through the AI gateway so the guardrails redact it before it leaves.",
     "budget": "Review the source's sessions in AI Observability, raise the budget if the spend is expected, or limit "
               "the tool's use.",
+    "unscanned": "Send smaller export batches (the exporter's batch size or timeout), so every prompt and reply fits the "
+                 "per-batch scan budget and is checked for secrets and personal data.",
 }
 MAX_HITS = 200                    # per batch
 MODEL_BUCKET = "unlisted model"
 SWEEP_BATCH = 1000
+UNCONFIRMED_NOTE = " (host not confirmed yet)"
 
 
 def month_start(now: Optional[datetime] = None) -> datetime:
@@ -89,7 +95,7 @@ class Hits:
         self.dropped = 0
 
     def add(self, rule: str, src: AiObsSource, subject: str, detail: str, turn: Optional[AiObsTurn] = None,
-            span_id: Optional[str] = None, unconfirmed: bool = False) -> None:
+            span_id: Optional[str] = None, unconfirmed: bool = False, judged_host_id: Optional[int] = None) -> None:
         key = (rule, src.id, subject[:200], turn.id if turn else None)
         if key in self.seen:
             return
@@ -99,7 +105,8 @@ class Hits:
         self.seen.add(key)
         h = AiObsRuleHit(tenant_id=self.tid, rule=rule, severity=RULES[rule][0], source_id=src.id,
                          session_id=turn.session_id if turn else None, turn_id=turn.id if turn else None, span_id=span_id,
-                         host_asset_id=src.host_asset_id, host_unconfirmed=unconfirmed, ai_item_ref=src.ai_item_ref,
+                         host_asset_id=src.host_asset_id, host_unconfirmed=unconfirmed, judged_host_id=judged_host_id,
+                         ai_item_ref=src.ai_item_ref,
                          subject=subject[:200], detail=detail[:500], created_at=datetime.utcnow())
         self.db.add(h)
         if turn is not None:
@@ -126,17 +133,32 @@ def evaluate(db: Session, batch) -> Hits:
             hits.add("model_allowlist", src, sp.model, f"Model {sp.model} is not on the allow-list.", turn, sp.span_id)
         if tools["enabled"] and sp.kind == "execute_tool" and risky(sp.tool_name, tools["tools"]):
             unconfirmed = src.host_asset_id is None
-            why = sensitive_host(hosts.get(src.host_asset_id or src.suggested_host_id))
+            judged = src.host_asset_id or src.suggested_host_id
+            why = sensitive_host(hosts.get(judged))
             if why:
                 hits.add("risky_tool", src, sp.tool_name, f"Tool {sp.tool_name} ran on a {', '.join(why)} host"
-                         f"{' (host not confirmed yet)' if unconfirmed else ''} "
-                         f"({'failed' if sp.status == 'error' else 'completed'}).", turn, sp.span_id, unconfirmed)
+                         f"{UNCONFIRMED_NOTE if unconfirmed else ''} "
+                         f"({'failed' if sp.status == 'error' else 'completed'}).", turn, sp.span_id, unconfirmed, judged)
         if rules["data_leak"]["enabled"] and (leak["secrets"] or leak["pii"]):
             what = [f"{leak['secrets']} secret(s)" if leak["secrets"] else "", f"{leak['pii']} personal-data item(s)" if leak["pii"] else ""]
             subject = "secret" if leak["secrets"] else "personal data"
             hits.add("data_leak", src, subject, f"{' and '.join(w for w in what if w)} in the {sp.kind} step "
                      f"{sp.name} (masked; the text is not kept by this rule).", turn, sp.span_id)
+    unscanned(db, batch, hits, by_id)
     return hits
+
+
+def unscanned(db: Session, batch, hits: Hits, by_id: Dict[int, AiObsSource]) -> None:
+    """Once per source per day: some of its texts were past the batch's scan budget (counted on the source too)."""
+    since = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    for sid, n in batch.unscanned.items():
+        src = by_id.get(sid)
+        if src is None or (db.query(AiObsRuleHit.id).filter(AiObsRuleHit.tenant_id == batch.tid, AiObsRuleHit.source_id == sid,
+                                                              AiObsRuleHit.rule == "unscanned",
+                                                              AiObsRuleHit.created_at >= since).first()):
+            continue
+        hits.add("unscanned", src, "scan budget", f"{n} text(s) in one export batch were past its scan budget: not "
+                 "checked for secrets or personal data and not kept.", unconfirmed=src.host_asset_id is None)
 
 
 def budgets(db: Session, batch, hits: Hits) -> None:
@@ -217,24 +239,42 @@ def write_findings(db: Session, tenant_id: int, hits: Hits) -> int:
     return written
 
 
+def _writable(h: AiObsRuleHit, host) -> bool:
+    """Whether the stored hit may raise its finding on the source's linked host."""
+    if host is None:
+        return False                                  # the host asset is gone
+    if h.rule != "risky_tool":
+        return True
+    if h.judged_host_id is not None:
+        return h.judged_host_id == host.id            # judged on another (suggested) host: never moved to this one
+    return bool(sensitive_host(host))                 # stored before the judged host was kept: judge the linked one
+
+
 def sweep(db: Session, tenant_id: int, source_id: Optional[int] = None) -> int:
-    """Findings for hits stored without one whose source host is now linked (confirmed later, or a failed write).
-    Commits. Returns findings written."""
+    """Findings for hits stored without one whose source host is now linked (auto or confirmed: never a stale link
+    without trust). Hits that can never be written are retired; a confirmation (source_id) retries that source's
+    retired hits. Commits. Returns findings written."""
+    from grc.models import ITAsset
     H, S = AiObsRuleHit, AiObsSource
     q = (db.query(H, S).join(S, S.id == H.source_id)
-         .filter(H.tenant_id == tenant_id, H.vuln_id.is_(None), S.host_asset_id.isnot(None)))
-    if source_id is not None:
-        q = q.filter(S.id == source_id)
+         .filter(H.tenant_id == tenant_id, H.vuln_id.is_(None), S.host_asset_id.isnot(None), S.host_link.isnot(None)))
+    q = q.filter(S.id == source_id) if source_id is not None else q.filter(H.retired.is_(False))
     rows = q.order_by(H.id).limit(SWEEP_BATCH).all()
     if not rows:
         return 0
+    hosts = {a.id: a for a in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id,
+                                                        ITAsset.id.in_(list({s.host_asset_id for _, s in rows})))}
     hits = Hits(db, tenant_id)
     for h, src in rows:
+        h.retired = not _writable(h, hosts.get(src.host_asset_id))
+        if h.retired:
+            continue
+        if h.host_unconfirmed:
+            h.detail = (h.detail or "").replace(UNCONFIRMED_NOTE, "")
         h.host_unconfirmed = False
         h.host_asset_id = src.host_asset_id
         hits.rows.append((h, src))
     return write_findings(db, tenant_id, hits)
-
 
 def close_allowed_models(db: Session, tenant_id: int, rule: Dict[str, Any]) -> int:
     """Close the open 'unlisted model' findings whose models are all allowed now (or the rule is off). Commits."""

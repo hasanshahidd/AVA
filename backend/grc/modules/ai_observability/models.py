@@ -73,6 +73,8 @@ class AiObsSource(Base):
     month = Column(String(7), nullable=True)                 # YYYY-MM of the counters below
     month_span_usd = Column(Float, nullable=False, default=0.0)     # month-to-date cost from spans
     month_metric_usd = Column(Float, nullable=False, default=0.0)   # month-to-date cost from cost metrics
+    texts_unscanned = Column(Integer, nullable=False, default=0)     # texts past a batch's scan budget (never scanned)
+    unscanned_at = Column(DateTime, nullable=True)                  # the last time that happened
     first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
     last_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
 
@@ -204,7 +206,7 @@ class AiObsRuleHit(Base):
 
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, nullable=False)
-    rule = Column(String(24), nullable=False)                # model_allowlist | risky_tool | data_leak | budget
+    rule = Column(String(24), nullable=False)                # model_allowlist | risky_tool | data_leak | budget | unscanned
     severity = Column(String(12), nullable=False)
     source_id = Column(Integer, nullable=False, index=True)
     session_id = Column(Integer, nullable=True, index=True)
@@ -212,6 +214,8 @@ class AiObsRuleHit(Base):
     span_id = Column(String(32), nullable=True)
     host_asset_id = Column(Integer, nullable=True)
     host_unconfirmed = Column(Boolean, nullable=False, default=False)   # on a suggested host: no finding until confirmed
+    judged_host_id = Column(Integer, nullable=True)          # risky_tool: the host whose sensitivity was judged
+    retired = Column(Boolean, nullable=False, default=False)  # the sweep can never write its finding (host gone / other)
     ai_item_ref = Column(String(200), nullable=True)
     subject = Column(String(200), nullable=True)             # the model, the tool, "secret" / "personal data", the month
     detail = Column(String(500), nullable=True)              # names and counts only, never captured text

@@ -24,7 +24,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import keys as K
@@ -39,6 +39,7 @@ MAX_POINTS = 5000
 MAX_MODELS = 50                   # models_seen per source
 MAX_RESOURCES = 50                # resource blocks per batch
 MAX_SOURCES = 500                 # per tenant; new ones past this fold into the overflow source
+MAX_SOURCES_PER_KEY = 50          # per ingest key; likewise
 MAX_NEW_SESSIONS = 500            # per batch
 MAX_NEW_TURNS = 1000              # per batch
 TEXT_BUDGET = 512 * 1024          # characters scanned per batch
@@ -219,6 +220,9 @@ class Batch:
         self.span_ids: Dict[int, set] = {}                 # turn id -> stored span ids (exporter retries)
         self.new_sessions = self.new_turns = 0
         self.source_count: Optional[int] = None
+        self.key_source_count = 0
+        self.unscanned: Dict[int, int] = defaultdict(int)  # source id -> texts past the scan budget
+        self.month_add: Dict[int, Dict[str, float]] = defaultdict(lambda: {"span": 0.0, "metric": 0.0})
         self.moved_from: set = set()                       # trace-id fallback sessions a turn left
         self.month = datetime.utcnow().strftime("%Y-%m")
 
@@ -250,6 +254,7 @@ class Batch:
             db.flush()
             self.new_sources.add(src.id)
             self.source_count = (self.source_count or 0) + 1
+            self.key_source_count += 1
         src.service_version = _s(res.get("service.version"), 64) or src.service_version
         src.host_ip = ip or src.host_ip
         return self._touch(fp, src, now)
@@ -259,20 +264,38 @@ class Batch:
         src.stream = (self.stream or src.stream)
         if src.key_id is None:
             src.key_id = self.key_id
-        if src.month != self.month:                         # a new month: the budget counters start again
-            src.month, src.month_span_usd, src.month_metric_usd = self.month, 0.0, 0.0
+        if src.month != self.month:
+            self._start_month(src)
         self.models_before.setdefault(src.id, tuple(src.models_seen or []))
         self.sources[fp] = src
         return src
 
+    def _start_month(self, src: AiObsSource) -> None:
+        """A new month (or counters never kept): start them from what is already stored this month. One conditional
+        UPDATE, so a concurrent batch that started the month first is left alone."""
+        S, T, M = AiObsSource, AiObsTurn, AiObsMetricPoint
+        start = datetime.strptime(self.month, "%Y-%m")
+        spans = (select(func.coalesce(func.sum(T.cost_usd), 0.0))
+                 .where(T.source_id == src.id, T.started_at >= start).scalar_subquery())
+        metrics = (select(func.coalesce(func.sum(M.value), 0.0))
+                   .where(M.source_id == src.id, M.ts >= start, or_(*[M.name.like(f"%{x}") for x in COST_METRICS]))
+                   .scalar_subquery())
+        self.db.query(S).filter(S.id == src.id, or_(S.month.is_(None), S.month != self.month)).update(
+            {S.month: self.month, S.month_span_usd: spans, S.month_metric_usd: metrics}, synchronize_session=False)
+        self.db.expire(src, ["month", "month_span_usd", "month_metric_usd"])
+
     def _sources_full(self) -> bool:
+        S = AiObsSource
         if self.source_count is None:
-            self.source_count = (self.db.query(func.count(AiObsSource.id))
-                                 .filter(AiObsSource.tenant_id == self.tid).scalar() or 0)
-        return self.source_count >= MAX_SOURCES
+            self.source_count = self.db.query(func.count(S.id)).filter(S.tenant_id == self.tid).scalar() or 0
+            if self.key_id is not None:
+                self.key_source_count = (self.db.query(func.count(S.id)).filter(
+                    S.tenant_id == self.tid, S.key_id == self.key_id, S.fingerprint != OVERFLOW_FP).scalar() or 0)
+        return self.source_count >= MAX_SOURCES or self.key_source_count >= MAX_SOURCES_PER_KEY
 
     def _overflow(self, now: datetime) -> AiObsSource:
-        """The one source new senders fold into once the tenant has MAX_SOURCES; announced once."""
+        """The one source new senders fold into once the tenant has MAX_SOURCES (or the key MAX_SOURCES_PER_KEY);
+        announced once."""
         S = AiObsSource
         src = self.db.query(S).filter(S.tenant_id == self.tid, S.fingerprint == OVERFLOW_FP).first()
         if src is None:
@@ -282,8 +305,9 @@ class Batch:
             self.db.flush()
             from grc.modules.ai_inventory.service import _emit
             _emit(self.db, self.tid, [(OVERFLOW_EVENT, {
-                "source_id": src.id, "limit": MAX_SOURCES,
-                "message": f"More than {MAX_SOURCES} telemetry sources: new ones are grouped under 'overflow'.",
+                "source_id": src.id, "limit": MAX_SOURCES, "limit_per_key": MAX_SOURCES_PER_KEY,
+                "message": f"More than {MAX_SOURCES} telemetry sources (or {MAX_SOURCES_PER_KEY} for one ingest key): "
+                           "new ones are grouped under 'overflow'.",
                 "link": "/ai/observability?tab=rules"}, "otel:overflow")])
         return self._touch(OVERFLOW_FP, src, now)
 
@@ -376,6 +400,7 @@ class Batch:
         for role, raw in texts[:MAX_TEXTS_PER_SPAN]:
             if self.text_left <= 0:
                 self.counts["texts_unscanned"] += 1          # past the batch budget: counted, never scanned or kept
+                self.unscanned[t.source_id] += 1
                 continue
             masked, cut, n, pii = scan_text(raw, self.cfg["pii_mask"], self.text_left)
             self.text_left -= min(len(raw), TEXT_CAP, self.text_left)
@@ -656,7 +681,7 @@ def _store_point(b: Batch, pt: Dict[str, Any], last: Dict[str, float], stored: s
     model = _s(a.get("model"), 200)
     b.saw_model(src, model)
     if any(pt["name"].endswith(x) for x in COST_METRICS) and pt["ts"].strftime("%Y-%m") == b.month:
-        src.month_metric_usd = (src.month_metric_usd or 0.0) + value
+        b.month_add[src.id]["metric"] += value
     b.db.add(AiObsMetricPoint(tenant_id=b.tid, source_id=src.id, name=pt["name"], ts=pt["ts"], value=value,
                               raw=raw if pt["cumulative"] else None, series=series, kind=_s(a.get("type"), 16),
                               model=model, session_key=_s(a.get("session.id"), 128)))
@@ -708,20 +733,37 @@ def refresh_session(db: Session, s: AiObsSession) -> None:
     s.errors, s.rule_hits = int(r[9]), int(r[10])
 
 
+def _add_counters(b: Batch) -> None:
+    """Month spend and unscanned texts, added in SQL (col = col + x): concurrent batches of one source never lose
+    each other's share. The month guard skips a source whose month another batch has started since."""
+    S = AiObsSource
+    now = datetime.utcnow()
+    for sid, add in b.month_add.items():
+        if add["span"] or add["metric"]:
+            b.db.query(S).filter(S.id == sid, S.month == b.month).update({
+                S.month_span_usd: func.coalesce(S.month_span_usd, 0.0) + add["span"],
+                S.month_metric_usd: func.coalesce(S.month_metric_usd, 0.0) + add["metric"]}, synchronize_session=False)
+    for sid, n in b.unscanned.items():
+        b.db.query(S).filter(S.id == sid).update({S.texts_unscanned: func.coalesce(S.texts_unscanned, 0) + n,
+                                                  S.unscanned_at: now}, synchronize_session=False)
+    for src in b.sources.values():
+        if src.id in b.month_add or src.id in b.unscanned:
+            b.db.expire(src, ["month_span_usd", "month_metric_usd", "texts_unscanned", "unscanned_at"])
+
+
 def finish(b: Batch) -> None:
-    """Recompute the aggregates of every turn and session the batch touched; keep the month's span spend."""
+    """Recompute the aggregates of every turn and session the batch touched; add to the month's spend."""
     b.db.flush()
     sessions = set(b.moved_from)
-    by_id = {src.id: src for src in b.sources.values()}
     for t in b.turns.values():
         if t.id in b.dirty_turns:
             before = t.cost_usd or 0.0
             refresh_turn(b.db, t)
-            src = by_id.get(t.source_id)
-            if src is not None and t.started_at.strftime("%Y-%m") == b.month:
-                src.month_span_usd = max(0.0, (src.month_span_usd or 0.0) + (t.cost_usd or 0.0) - before)
+            if t.started_at.strftime("%Y-%m") == b.month:
+                b.month_add[t.source_id]["span"] += (t.cost_usd or 0.0) - before
             sessions.add(t.session_id)
     b.db.flush()
+    _add_counters(b)
     for sid in sessions:
         s = b.db.get(AiObsSession, sid)
         if s is None:

@@ -1,18 +1,19 @@
 """OTLP/HTTP receiver (/otel/v1/{traces,logs,metrics}; https://<host>/api/otel/v1/... behind nginx).
 
 Order of checks, all before the body is read: the declared size (Content-Length), the caller's recent failed-key
-count (per client IP and per tenant slug: 429 before any key lookup), the ingest key (Bearer, or Basic with the key
-as the password; one "invalid key" answer for every failure; a failed key or unknown tenant is remembered for a
-minute), the key's batch rate limit. The body is then read with a running 10 MB cap, inflated (gzip) under the same
-cap, counted against the key's bytes-per-minute limit and decoded (protobuf or JSON); a malformed or too-deep body
-is a 400. The OTLP success answer is an empty Export*ServiceResponse.
+count per client IP (429 before any key lookup), the ingest key (Bearer, or Basic with the key as the password;
+one "invalid key" answer for every failure; a failed key or unknown tenant is remembered for a minute; a tenant
+whose keys keep failing answers failed calls with 429, never valid ones), the key's batch rate limit. The body is
+then read with a running 10 MB cap, inflated (gzip) under the same cap, counted against the key's bytes-per-minute
+limit and decoded (protobuf or JSON); a malformed or too-deep body is a 400. Its spans, log records and metric
+points count against the key's daily quota. The OTLP success answer is an empty Export*ServiceResponse.
 """
 from __future__ import annotations
 
 import logging
 import time
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -23,13 +24,15 @@ from .otlp import KINDS, MAX_BODY_BYTES, OtlpError, decode, inflate
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/otel/v1", tags=["AI observability (OTLP ingest)"])
-_local_windows: Dict[Tuple[str, int], int] = {}
+_local_windows: Dict[Tuple[str, int, int], int] = {}
 _negative: Dict[str, float] = {}                    # failed key digest / unknown slug -> expiry (epoch seconds)
 NEGATIVE_TTL = 60
 NEGATIVE_MAX = 10_000
 FAILS_PER_IP = 30                                   # failed keys per client IP per minute, then 429
 FAILS_PER_SLUG = 100                                # failed keys per tenant slug per minute, then 429
 BYTES_PER_MINUTE = 64 * 1024 * 1024                 # inflated bytes per key per minute
+ROWS_PER_KEY_PER_DAY = 2_000_000                    # spans + log records + metric points per key per UTC day
+DAY = 86_400
 
 
 @dataclass
@@ -42,6 +45,11 @@ class Caller:
 
 def _invalid() -> JSONResponse:
     return JSONResponse({"error": "invalid ingest key"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+
+
+def _too_many_failures() -> JSONResponse:
+    return JSONResponse({"error": "too many failed ingest keys; retry later"}, status_code=429,
+                        headers={"Retry-After": str(_wait())})
 
 
 def _fail(status: int, message: str) -> JSONResponse:
@@ -96,32 +104,32 @@ def authenticate(authorization: Optional[str], request_slug: Optional[str]) -> O
         db.close()
 
 
-def _bump(name: str, amount: int = 1) -> int:
-    """Add to a per-minute counter and return it (amount 0 reads it). Redis fixed window shared by every API worker
-    (the gateway's client); when Redis is down, a per-process window."""
+def _bump(name: str, amount: int = 1, window: int = 60) -> int:
+    """Add to a fixed-window counter (a minute by default) and return it (amount 0 reads it). Redis window shared by
+    every API worker (the gateway's client); when Redis is down, a per-process window."""
     from grc.ai_gateway.customer import limits
-    minute = int(time.time() // 60)
+    bucket = int(time.time() // window)
     r = limits._redis()
     if r is not None:
         try:
-            w = f"aiobs:{name}:{minute}"
+            w = f"aiobs:{name}:{window}:{bucket}"
             pipe = r.pipeline()
             pipe.incrby(w, amount)
-            pipe.expire(w, 120)
+            pipe.expire(w, window * 2)
             n, _ = pipe.execute()
             return int(n)
         except Exception:  # noqa: BLE001
             limits._redis_failed()
     # shortcut: per-process count while Redis is down (N workers allow N x the limit); Redis is the real limiter
-    for k in [k for k in _local_windows if k[1] != minute]:
+    for k in [k for k in _local_windows if k[1] == window and k[2] != bucket]:
         _local_windows.pop(k, None)
-    w = (name, minute)
+    w = (name, window, bucket)
     _local_windows[w] = _local_windows.get(w, 0) + amount
     return _local_windows[w]
 
 
-def _wait() -> int:
-    return 60 - int(time.time()) % 60 or 1
+def _wait(window: int = 60) -> int:
+    return window - int(time.time()) % window or 1
 
 
 def over_rate(c: Caller) -> Optional[int]:
@@ -142,14 +150,40 @@ def _claimed_slug(authorization: Optional[str]) -> Optional[str]:
     return K.slug_of(raw) if raw else None
 
 
-def too_many_failures(ip: str, slug: Optional[str]) -> bool:
-    return _bump(f"f:ip:{ip}", 0) >= FAILS_PER_IP or bool(slug and _bump(f"f:slug:{slug}", 0) >= FAILS_PER_SLUG)
+def ip_blocked(ip: str) -> bool:
+    """Checked before authentication. Behind nginx this is only per client if uvicorn runs with --proxy-headers and
+    --forwarded-allow-ips set to the proxy; otherwise every caller shares the proxy's address and one limit."""
+    return _bump(f"f:ip:{ip}", 0) >= FAILS_PER_IP
 
 
-def count_failure(ip: str, slug: Optional[str]) -> None:
+def count_failure(ip: str, slug: Optional[str]) -> bool:
+    """Record a failed key; True when its claimed tenant has had too many. Only failed calls ever read the slug
+    counter, so spraying bad keys at a tenant never locks out that tenant's valid keys."""
     _bump(f"f:ip:{ip}")
-    if slug:
-        _bump(f"f:slug:{slug}")
+    return bool(slug and _bump(f"f:slug:{slug}") > FAILS_PER_SLUG)
+
+
+def _list(v: Any) -> list:
+    return v if isinstance(v, list) else []
+
+
+def _dicts(items: Any, key: str) -> list:
+    return [x for i in _list(items) if isinstance(i, dict) for x in _list(i.get(key))]
+
+
+def rows_in(kind: str, data: Dict[str, Any]) -> int:
+    """Spans, log records or metric points in a decoded batch (what the daily quota counts)."""
+    if kind == "traces":
+        return len(_dicts(_dicts(data.get("resourceSpans"), "scopeSpans"), "spans"))
+    if kind == "logs":
+        return len(_dicts(_dicts(data.get("resourceLogs"), "scopeLogs"), "logRecords"))
+    metrics = _dicts(_dicts(data.get("resourceMetrics"), "scopeMetrics"), "metrics")
+    return sum(len(_list(v.get("dataPoints"))) for m in metrics if isinstance(m, dict)
+               for v in m.values() if isinstance(v, dict))
+
+
+def over_daily(c: Caller, n: int) -> bool:
+    return _bump(f"d:{c.slug}:{c.key_id}", n, window=DAY) > ROWS_PER_KEY_PER_DAY
 
 
 async def _read(request: Request) -> bytes:
@@ -188,14 +222,11 @@ async def export(kind: str, request: Request):
         if int(declared) > MAX_BODY_BYTES:
             return _fail(413, "The body is larger than 10 MB.")
     auth, ip = request.headers.get("authorization"), _client_ip(request)
-    slug = _claimed_slug(auth)
-    if too_many_failures(ip, slug):
-        return JSONResponse({"error": "too many failed ingest keys; retry later"}, status_code=429,
-                            headers={"Retry-After": str(_wait())})
+    if ip_blocked(ip):
+        return _too_many_failures()
     caller = await run_in_threadpool(authenticate, auth, _request_slug(request))
     if caller is None:
-        count_failure(ip, slug)
-        return _invalid()
+        return _too_many_failures() if count_failure(ip, _claimed_slug(auth)) else _invalid()
     wait = over_rate(caller)
     if wait:
         return JSONResponse({"error": "rate limit: too many export batches this minute"}, status_code=429,
@@ -210,6 +241,10 @@ async def export(kind: str, request: Request):
         data = decode(kind, ctype, body)
     except OtlpError as e:
         return _fail(e.status, str(e))
+    if over_daily(caller, rows_in(kind, data)):
+        return JSONResponse({"error": f"daily quota: this key has sent more than {ROWS_PER_KEY_PER_DAY} spans, log "
+                                      "records and metric points today; it resets at 00:00 UTC"},
+                            status_code=429, headers={"Retry-After": str(_wait(DAY))})
     stream = (request.headers.get("stream-name") or "").strip()[:64] or None
     try:
         await run_in_threadpool(_store, caller, stream, kind, data)

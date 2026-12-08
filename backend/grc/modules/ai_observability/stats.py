@@ -87,7 +87,9 @@ def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:
             "host_link": s.host_link if s.host_asset_id else None, "host_link_by": s.host_link_by,
             "host_link_at": iso(s.host_link_at), "suggested_host_id": s.suggested_host_id if not s.host_asset_id else None,
             "suggested_host_name": (suggested.host_name or suggested.name) if suggested is not None and not s.host_asset_id else None,
-            "ai_item_ref": s.ai_item_ref, "registered": bool(s.ai_item_ref and not s.ai_item_ref.startswith("otel:")),
+            "ai_item_ref": s.ai_item_ref,
+            "registered": bool(s.host_asset_id and s.ai_item_ref and not s.ai_item_ref.startswith("otel:")),
+            "texts_unscanned": s.texts_unscanned or 0, "unscanned_at": iso(s.unscanned_at),
             "approval": s.approval, "approval_by": s.approval_by, "approval_at": iso(s.approval_at),
             "budget_usd": s.budget_usd, "models": list(s.models_seen or []), "has_traces": bool(s.has_traces),
             "first_seen": iso(s.first_seen), "last_seen": iso(s.last_seen)}
