@@ -15,6 +15,7 @@ Rules this module keeps:
 from __future__ import annotations
 
 import ipaddress
+import logging
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -22,6 +23,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 SEV_POINTS = {"critical": 10.0, "high": 5.0, "medium": 2.0, "low": 1.0, "info": 0.0}
 POINTS_CAP = 20.0          # severity points at which a factor is at its maximum (e.g. 2 critical, or 4 high)
 MAX_LOOKBACK_DAYS = 365    # nothing older is read at all
+logger = logging.getLogger(__name__)
 MAX_HISTORY_ROWS = 2000    # shortcut: newest sync runs read per request; add a rolled-up telemetry table if a tenant outgrows it
 BAD_AGENT = {"missing", "stale", "offline", "inactive", "disconnected", "unhealthy", "not_installed", "uninstalled"}
 RETIRED = {"retired", "decommissioned", "disposed", "end_of_life", "eol"}
@@ -75,16 +77,40 @@ _GENERIC_FACTORS = {"alerts": {"label": "Alerts on the host", "weight": 100, "ki
                                "points": "critical 10 · high 5 · medium 2 · low 1, capped at 20"}}
 
 
+def _rule_words(fdef) -> str:
+    """The scoring rule of a connector field, in plain words."""
+    rule = fdef.score or {}
+    if fdef.type == "date":
+        return f"date passed = {round(float(rule.get('past', 1)) * 100)}% of the weight"
+    if fdef.type == "number":
+        return f"{rule.get('lo')} = 0 → {rule.get('hi')} = full weight"
+    return " · ".join(f"{k} {round(float(v) * 100)}%" for k, v in rule.items())
+
+
+def field_factor_key(provider: str, key: str) -> str:
+    return f"{provider}__{key}"
+
+
 def catalog() -> Dict[str, Dict[str, Any]]:
-    """The static catalog plus a generic "alerts" entry for any category the registry gains later."""
-    out = dict(CATALOG)
+    """The static catalog, a generic "alerts" entry for any category the registry gains later, and one
+    factor per scored connector field (ProviderMeta.asset_fields with a `score`): the data a connector
+    writes on the asset becomes a factor the tenant can switch on and weight, with no code per field."""
+    out = {k: {**v, "factors": dict(v["factors"])} for k, v in CATALOG.items()}
     try:
         from grc.modules.connectors.registry import list_providers
         for p in list_providers():
-            if p.category and p.category not in out and p.category not in NOT_TELEMETRY and not p.internal:
+            if not p.category or p.category in NOT_TELEMETRY or p.internal:
+                continue
+            if p.category not in out:
                 out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": dict(_GENERIC_FACTORS)}
+            for f in p.asset_fields:
+                if f.score:
+                    out[p.category]["factors"][field_factor_key(p.provider, f.key)] = {
+                        "label": f"{p.label}: {f.label}", "weight": float(f.weight), "kind": "field",
+                        "provider": p.provider, "field": f, "source": f"asset.platform_properties.connector_{p.provider}.data.{f.key}",
+                        "points": _rule_words(f)}
     except Exception:  # noqa: BLE001 - the registry is optional for scoring
-        pass
+        logger.warning("telemetry catalog: connector fields skipped", exc_info=True)
     return out
 
 
@@ -423,6 +449,21 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
     return None
 
 
+def _field_factor(f: Dict[str, Any], asset) -> Optional[Tuple[float, str, Optional[datetime]]]:
+    """A connector field written on the asset -> (score, value, observed_at), or None = not measured
+    (the connector does not report this asset, the field is empty, or its value is not scored)."""
+    from grc.services.connector_asset import score_value, section_key
+    pp = getattr(asset, "platform_properties", None)
+    sec = pp.get(section_key(f["provider"])) if isinstance(pp, dict) else None
+    if not isinstance(sec, dict):
+        return None
+    value = (sec.get("data") or {}).get(f["field"].key)
+    score = score_value(f["field"], value)
+    if score is None:
+        return None
+    return score, str(value), _when(sec.get("last_seen")) or _when(sec.get("synced_at"))
+
+
 def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_external: bool = False,
                     cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Every telemetry factor for one asset, with its state (measured | stale | not_measured | off),
@@ -441,7 +482,11 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
         # a device record proves the platform covers the host, so "no detections" is a measured zero
         covered = any(r.get("agent_status") is not None or r.get("isolated") is not None for r in fresh)
         cat_state = "not_measured"
+        pp = getattr(asset, "platform_properties", None)
+        pp = pp if isinstance(pp, dict) else {}
         for fk, f in c["factors"].items():
+            if f["kind"] == "field" and f"connector_{f['provider']}" not in pp:
+                continue   # a connector's fields are listed only on the assets it reports
             fcfg = (ccfg["factors"] or {}).get(fk) or {"enabled": True, "weight": f["weight"]}
             on = bool(ccfg["enabled"]) and bool(fcfg["enabled"])
             row = {"category": ck, "category_label": c["label"], "factor": fk, "key": f"{ck}.{fk}", "label": f["label"],
@@ -451,7 +496,14 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                    "state": "not_measured", "score": None, "value": None, "count": None, "providers": [], "connections": [],
                    "last_seen": None, "telemetry_points": 0.0, "points": 0.0}
             kind = f["kind"]
-            if kind == "attr":
+            if kind == "field":
+                got = _field_factor(f, asset)
+                if got:
+                    score, value, at = got
+                    state = "measured" if (at is None or at >= cutoff) else "stale"
+                    row.update(state=state, score=round(score, 4), value=value, providers=[f["provider"]],
+                               last_seen=at.isoformat() if at else None)
+            elif kind == "attr":
                 got = _attr_factor(ck, fk, asset, index, is_external)
                 if got:
                     score, value, at, provs = got

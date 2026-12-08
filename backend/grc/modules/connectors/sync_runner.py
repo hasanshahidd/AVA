@@ -39,7 +39,7 @@ from .base import (
     TicketingAdapter,
     TranscribeAdapter,
 )
-from .registry import build_adapter
+from .registry import build_adapter, get_provider_meta
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +228,9 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
     if cat == "ticketing":
         return _sync_ticketing(adapter, conn, db)
     if cat in ("siem", "edr", "identity"):  # all SiemAdapter event feeds
-        return adapter.run_sync(since=conn.last_sync_at)
+        result = adapter.run_sync(since=conn.last_sync_at)
+        _write_devices(getattr(adapter, "devices", None) or [], conn, db, result)
+        return result
     if cat == "pentest":
         return adapter.run_sync(since=conn.last_sync_at)
     if cat == "collab":
@@ -500,8 +502,11 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
                     asset = ITAsset(tenant_id=conn.tenant_id,
                                     name=ci.name or ci.host_name or ci.ip_address or ci.source_id or "CI")
                     db.add(asset)
-                _apply_ci(asset, ci, conn.integration_type, source)
+                _apply_ci(asset, ci, conn.integration_type, source, connection_id=conn.id)
                 db.flush()
+                if is_new:
+                    from ...services.connector_asset import _journal_created
+                    _journal_created(db, asset, getattr(get_provider_meta(conn.integration_type), "label", conn.integration_type))
                 if recompute_for_asset:
                     try:
                         recompute_for_asset(db, asset)
@@ -529,39 +534,87 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
 
 
 def _match_ci_asset(db: Session, tenant_id: int, ci):
-    """Find the existing ITAsset a CI refers to. Strongest key first: serial,
-    then MAC, FQDN, hostname, IP, finally case-insensitive name."""
+    """Find the existing ITAsset a CI / EDR device / telemetry record refers to. Strongest key first:
+    serial, MAC, FQDN, host name, IP, finally name. No fuzzy matching.
+
+    * MAC compares without separators, so 00155D010203 = 00:15:5d:01:02:03 = 00-15-5D-01-02-03.
+    * A full name also matches its short host name and the reverse (Defender reports
+      "ws1.corp.local" for the host the agent stored as "ws1"), but only when exactly one asset
+      has that short name, so "ws1" in two domains never picks the wrong one.
+    * Several assets on one exact key (duplicate installs): the most recently seen one.
+    * An IP shared by several assets (NAT, DHCP reuse, CDN) identifies none of them."""
     from sqlalchemy import func
     from ...models import ITAsset
     q = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id)
+
+    def newest(qq):
+        return qq.order_by(ITAsset.last_seen_at.desc().nulls_last(), ITAsset.id.desc()).first()
+
+    def only(qq):
+        rows = qq.limit(2).all()
+        return rows[0] if len(rows) == 1 else None
+
     if ci.serial_number:
-        a = q.filter(ITAsset.serial_number == ci.serial_number).first()
+        a = newest(q.filter(ITAsset.serial_number == ci.serial_number))
         if a:
             return a
-    if ci.mac_address:
-        a = q.filter(func.lower(ITAsset.primary_mac) == ci.mac_address.lower()).first()
+    mac = _mac_key(ci.mac_address)
+    if mac:
+        col = func.lower(func.replace(func.replace(func.replace(ITAsset.primary_mac, ":", ""), "-", ""), ".", ""))
+        a = newest(q.filter(col == mac))
         if a:
             return a
     if ci.fqdn:
-        a = q.filter(func.lower(ITAsset.fqdn) == ci.fqdn.lower()).first()
+        a = newest(q.filter(func.lower(ITAsset.fqdn) == ci.fqdn.lower()))
         if a:
             return a
-    if ci.host_name:
-        a = q.filter(func.lower(ITAsset.host_name) == ci.host_name.lower()).first()
+    host = (ci.host_name or "").strip().lower()
+    if host:
+        a = newest(q.filter(func.lower(ITAsset.host_name) == host))
         if a:
             return a
+        if not _looks_like_ip(host):
+            short = host.split(".", 1)[0]
+            if short != host:   # full name in, short name stored (duplicates of one name = one host),
+                # unless that host already has a full name in another domain
+                from sqlalchemy import or_
+                a = newest(q.filter(func.lower(ITAsset.host_name) == short,
+                                    or_(ITAsset.fqdn.is_(None), ITAsset.fqdn == "", func.lower(ITAsset.fqdn) == host)))
+            else:               # short name in, full name stored: only when every candidate has the same full name
+                esc = short.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                cand = q.filter(func.lower(ITAsset.host_name).like(esc + ".%", escape="\\"))
+                names = {n.lower() for (n,) in cand.with_entities(ITAsset.host_name).distinct().limit(2).all()}
+                a = newest(cand) if len(names) == 1 else None
+            if a:
+                return a
     if ci.ip_address:
-        a = q.filter(ITAsset.ip_address == ci.ip_address).first()
+        a = only(q.filter(ITAsset.ip_address == ci.ip_address))
         if a:
             return a
     if ci.name:
-        a = q.filter(func.lower(ITAsset.name) == ci.name.lower()).first()
+        a = newest(q.filter(func.lower(ITAsset.name) == ci.name.lower()))
         if a:
             return a
     return None
 
 
-def _apply_ci(asset, ci, integration_type: str, source: str) -> None:
+def _mac_key(mac) -> str:
+    """A MAC without separators, lower-case; '' when it is not a 12-hex-digit MAC."""
+    import re
+    m = re.sub(r"[^0-9a-f]", "", str(mac or "").lower())
+    return m if len(m) == 12 and m != "000000000000" else ""
+
+
+def _looks_like_ip(v: str) -> bool:
+    import ipaddress
+    try:
+        ipaddress.ip_address(v)
+        return True
+    except ValueError:
+        return False
+
+
+def _apply_ci(asset, ci, integration_type: str, source: str, connection_id=None) -> None:
     """Copy CI fields onto the asset. Only sets a column when the CI actually
     provides a value (never blanks an existing field). Sets required asset_type
     on create and stamps provenance + the remote CI id."""
@@ -594,6 +647,49 @@ def _apply_ci(asset, ci, integration_type: str, source: str) -> None:
                                   "owner": ci.owner, "criticality": ci.criticality, "environment": ci.environment}
         props["cmdb"] = cmdb
         asset.platform_properties = props
+        # The connector's own card + registered fields (Risk Posture factors), beside the push-back marker above.
+        meta = get_provider_meta(integration_type)
+        if meta:
+            from ...services.connector_asset import pick_fields, write_section
+            data = {"ci_type": ci.ci_type, "status": ci.status, "owner": ci.owner, "criticality": ci.criticality,
+                    "environment": ci.environment, "location": ci.location}
+            data = {k: v for k, v in data.items() if v not in (None, "")}
+            data.update(pick_fields(meta.asset_fields, ci.raw or {}))
+            write_section(asset, provider=integration_type, label=meta.label, category=meta.category,
+                          connection_id=connection_id, record_id=ci.source_id, data=data)
+
+
+# ─── EDR / SIEM / identity device inventory → assets ─────────────────
+
+def _write_devices(devices, conn: IntegrationConnection, db: Session, result: SyncResult) -> None:
+    """Every device an EDR (or any feed with a device list) reports lands on its asset: matched by
+    serial / MAC / FQDN / host name / IP, created when nothing matches. Columns are only filled when
+    empty; the vendor's registered fields go to platform_properties.connector_<provider>."""
+    if not devices:
+        return
+    meta = get_provider_meta(conn.integration_type)
+    if not meta:
+        return
+    from ...services.connector_asset import upsert_reported_asset
+    created = updated = 0
+    for d in devices:
+        try:
+            with db.begin_nested():
+                asset, is_new = upsert_reported_asset(
+                    db, tenant_id=conn.tenant_id, meta=meta, connection_id=conn.id, record_id=d.device_id,
+                    identity={"serial_number": d.serial_number, "mac_address": d.mac_address,
+                              "host_name": d.host_name, "ip_address": d.ip_address, "name": d.host_name},
+                    columns={"host_name": d.host_name, "ip_address": d.ip_address, "primary_mac": d.mac_address,
+                             "serial_number": d.serial_number, "os_version": d.os_name},
+                    raw=d.raw or {}, last_seen=d.last_seen,
+                    extra={"agent_status": d.agent_status, "isolated": d.isolated})
+            if asset is not None:
+                created += 1 if is_new else 0
+                updated += 0 if is_new else 1
+        except Exception as exc:  # noqa: BLE001 - one bad device must not lose the rest
+            result.errors.append(f"device {d.device_id}: {exc}")
+    db.commit()
+    result.details["assets"] = {"devices": len(devices), "created": created, "updated": updated}
 
 
 def _push_assets_as_cis(adapter, conn: IntegrationConnection, db: Session) -> Dict[str, Any]:

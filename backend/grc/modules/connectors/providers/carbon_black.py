@@ -109,6 +109,7 @@ def _device(d: Dict[str, Any]) -> EndpointDevice:
         agent_status=_DEVICE_STATUS.get(status) or agent_status_from_last_seen(seen),
         isolated=bool(d["quarantined"]) if d.get("quarantined") is not None else None,
         last_seen=seen,
+        raw=d,
     )
 
 

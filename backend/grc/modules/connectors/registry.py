@@ -29,6 +29,25 @@ class ProviderField:
     is_credential: bool = True   # secret → encrypted_credentials; otherwise provider_config
 
 
+@dataclass(frozen=True)
+class AssetField:
+    """One vendor field a connector writes onto the asset it reports
+    (platform_properties.connector_<provider>.data.<key>).
+
+    `score` makes the field a Risk Posture factor the tenant can switch on and weight:
+    enum/bool/text -> {lower-cased value: risk 0..1}; date -> {"past": risk} (the date has passed);
+    number -> {"lo": value at risk 0, "hi": value at full risk} (linear, either direction).
+    A value the score does not name is shown, not scored."""
+    key: str                      # stored key
+    label: str
+    path: str                     # dotted key into the vendor record ("device_policies.prevention.applied")
+    type: str = "text"            # text | enum | bool | number | date | list
+    column: Optional[str] = None  # ITAsset column filled from it when that column is empty
+    facet: bool = False           # offered as an inventory filter / count
+    score: Optional[Dict[str, float]] = None
+    weight: float = 20.0          # default factor strength (0-100) when scored
+
+
 @dataclass
 class ProviderMeta:
     provider: str       # unique key — servicenow, splunk, …
@@ -47,6 +66,8 @@ class ProviderMeta:
     # customer-facing connectors UI — the client must not learn it exists, and
     # is never asked for its credentials. Operators configure it platform-side.
     internal: bool = False
+    # Vendor fields kept on the asset (and, when scored, offered as Risk Posture factors).
+    asset_fields: List[AssetField] = field(default_factory=list)
 
 
 # Registry is populated below from each adapter module's
@@ -56,7 +77,11 @@ PROVIDER_REGISTRY: Dict[str, ProviderMeta] = {}
 
 
 def register(meta: ProviderMeta) -> None:
-    """Register a provider. Idempotent — re-registers overwrite."""
+    """Register a provider. Idempotent — re-registers overwrite. Its asset fields come from the
+    one catalogue (asset_fields.py) unless the provider module declares its own."""
+    if not meta.asset_fields:
+        from .asset_fields import ASSET_FIELDS
+        meta.asset_fields = list(ASSET_FIELDS.get(meta.provider, ()))
     PROVIDER_REGISTRY[meta.provider] = meta
 
 

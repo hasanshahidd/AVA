@@ -1114,6 +1114,8 @@ class ITAssetResponse(BaseModel):
     # internal-ad | cloud | code | container), computed via pentest._classify_asset so the
     # hub's 6-lane card and the launcher's lane filter agree by construction.
     fleet_lane: Optional[str] = None
+    # Transient: the connectors that report this asset [{provider, label, category, last_seen}].
+    reported_by: Optional[List[Dict[str, Any]]] = None
 
     class Config:
         from_attributes = True

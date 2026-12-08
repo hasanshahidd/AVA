@@ -167,6 +167,7 @@ def _agent_to_device(a: Dict[str, Any]) -> EndpointDevice:
         agent_status=status,
         isolated=net in ("disconnected", "disconnecting") if net else None,
         last_seen=_parse_ts(a["lastActiveDate"]) if a.get("lastActiveDate") else None,
+        raw=a,
     )
 
 

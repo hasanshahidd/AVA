@@ -32,6 +32,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from grc.modules.sbp_inventory import service as sbp
 from grc.modules.asset_discovery.services.external_probe import fresh_tls
 from grc.modules.sbp_inventory.vendor_feeds import db_label
+from grc.services.connector_asset import reported_by
 
 EXTERNAL = ("Web application", "API", "Remote / admin service", "Domain / subdomain", "Unidentified")
 INTERNAL = ("Server", "Workstation / endpoint", "Database", "Network device",
@@ -58,6 +59,7 @@ DATA_CLASSES = ("restricted", "confidential", "internal", "public")  # most → 
 REGULATED = ("pci", "phi", "pii", "financial", "multiple")           # 'none' counted apart
 ORIGIN_LABELS = (("easm", "External discovery"), ("network_sweep", "Network discovery"),
                  ("connect", "Credentialed connect"), ("agent", "Endpoint agent"),
+                 ("cmdb", "CMDB import"), ("connector", "Security connector"),
                  ("import", "Imported register"), ("manual", "Manual entry"))
 # Security-relevant software families (security_posture.categories), counted as the
 # number of assets that run one — never product/engine names (de-branded).
@@ -455,7 +457,8 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
     team_n = cde_n = ephi_n = in_scope_n = lifecycle_set = env_set = int_hw = 0
     fresh = {"d7": 0, "d30": 0, "d90": 0, "old": 0, "never": 0}
     sec = {"scope": 0, "posture": 0, "av": 0, "edr": 0, "edr_stopped": 0, "protected": 0,
-           "packages": 0, "inventoried": 0}
+           "packages": 0, "inventoried": 0, "edr_connector": 0, "edr_any": 0}
+    conn_c: Counter = Counter()             # connector label -> assets it reports
     cap = {"vcpu": 0, "ram": 0, "disk": 0, "hosts": 0, "val_sum": 0.0, "val_n": 0,
            "cost_sum": 0.0, "cost_n": 0}
     # ── version-level detail (the exec drill-down) ──
@@ -650,6 +653,12 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
                     sw_hosts += 1
                     tg["sw"] = True
             sp = getattr(a, "security_posture", None)
+            rep = reported_by(a)
+            for r in rep:
+                conn_c[r.get("label") or r.get("provider")] += 1
+            edr_conn = any(r.get("category") == "edr" for r in rep)
+            sec["edr_connector"] += edr_conn
+            sec["edr_any"] += edr_conn or bool(isinstance(sp, dict) and sp.get("has_edr"))
             if isinstance(sp, dict) and sp:
                 sec["posture"] += 1
                 tg["posture"] = True
@@ -749,6 +758,9 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
         "scope": sec["scope"], "posture": sec["posture"], "antivirus": sec["av"], "edr": sec["edr"],
         "edr_stopped": sec["edr_stopped"], "protected": sec["protected"], "packages": sec["packages"],
         "inventoried": sec["inventoried"],
+        # EDR seen by a connector (Defender, CrowdStrike, ...) and EDR seen by the agent OR a connector
+        "edr_connector": sec["edr_connector"], "edr_any": sec["edr_any"],
+        "connectors": [{"label": k, "n": n} for k, n in conn_c.most_common()],
         "families": [{"label": lbl, "n": sec_fam.get(k, 0)} for k, lbl in SEC_FAMILIES if sec_fam.get(k)],
     }
     compliance = {

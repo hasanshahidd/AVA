@@ -176,7 +176,10 @@ def test_cmdb_import_matches_journals_and_filters(sdm, db):
         ("Dell", "PowerEdge R750", "London DC1", "10.0.0.5")
     assert a_serial.platform_properties["cmdb"]["broadcom_cmdb"]["ci_type"] == "Server"
 
-    rows = db.query(AuditLog).filter(AuditLog.action == "asset.updated").all()
+    every = db.query(AuditLog).filter(AuditLog.action == "asset.updated").all()
+    made = [r for r in every if r.changes["detail"].startswith("Asset created from")]
+    assert len(made) == 121 and all(r.changes["source"] == "connector" for r in made)   # created assets are journalled
+    rows = [r for r in every if r not in made]
     assert {r.resource_id for r in rows} == {a_serial.id, a_mac.id, a_host.id, a_ip.id}
     assert all(r.changes["source"] == "connector" for r in rows)
     serial_row = next(r for r in rows if r.resource_id == a_serial.id)

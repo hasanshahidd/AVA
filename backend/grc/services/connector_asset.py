@@ -1,0 +1,235 @@
+"""Connector data -> the asset it reports on (one shared writer for CMDB, EDR, cloud, ...).
+
+Each connector owns one section on the asset:
+
+    platform_properties["connector_<provider>"] = {
+        "status": "discovered", "source": "connector", "provider", "label", "category",
+        "connection_id", "record_id", "last_seen", "synced_at",
+        "data": {<the provider's registered asset_fields>},
+    }
+
+The asset page renders it as a card with no extra UI work. Which connectors report an
+asset ("reported by") is simply which of these sections it carries. Registry fields
+with a `score` become Risk Posture factors (risk_posture/telemetry.py). Standard
+columns are only filled when empty, so agent, scan and manual values are never
+overwritten.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+PREFIX = "connector_"
+
+
+def section_key(provider: str) -> str:
+    return f"{PREFIX}{provider}"
+
+
+def _dig(raw: Any, path: str) -> Any:
+    cur = raw
+    for part in path.split("."):
+        if isinstance(cur, dict):
+            cur = cur.get(part)
+        elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            return None
+    return cur
+
+
+def _plain(v: Any) -> Any:
+    """JSON-safe, small: datetimes -> ISO, dicts with a display value -> that value."""
+    if isinstance(v, (datetime, date)):
+        return v.isoformat()
+    if isinstance(v, dict):
+        for k in ("display_value", "name", "value", "@COMMON_NAME", "COMMON_NAME"):
+            if v.get(k) not in (None, ""):
+                return _plain(v[k])
+        return {k: _plain(x) for k, x in list(v.items())[:20]}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in list(v)[:50]]
+    if isinstance(v, str):
+        return v[:500]
+    return v
+
+
+def pick_fields(fields: Iterable[Any], raw: Dict[str, Any]) -> Dict[str, Any]:
+    """The registered fields present in a vendor record (empty values left out)."""
+    out: Dict[str, Any] = {}
+    for f in fields or ():
+        v = _dig(raw or {}, f.path)
+        if v in (None, "", [], {}):
+            continue
+        out[f.key] = _plain(v)
+    return out
+
+
+def _iso(dt: Any) -> Optional[str]:
+    if isinstance(dt, datetime):
+        return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+    return str(dt) if dt else None
+
+
+def write_section(asset, *, provider: str, label: str, category: str, connection_id: Optional[int],
+                  record_id: Optional[str], data: Dict[str, Any], last_seen: Any = None,
+                  extra: Optional[Dict[str, Any]] = None) -> None:
+    """Replace this provider's section on the asset (a new dict, so the JSON column is marked dirty)."""
+    props = dict(getattr(asset, "platform_properties", None) or {})
+    props[section_key(provider)] = {
+        "status": "discovered", "source": "connector", "provider": provider, "label": label,
+        "category": category, "connection_id": connection_id, "record_id": record_id,
+        "last_seen": _iso(last_seen), "synced_at": datetime.now(timezone.utc).isoformat(),
+        "data": dict(data or {}), **(extra or {}),
+    }
+    asset.platform_properties = props
+
+
+def fill_empty(asset, columns: Dict[str, Any]) -> None:
+    """Set a column only when the asset has no value yet and the connector gives one."""
+    for col, val in columns.items():
+        if val in (None, "") or not hasattr(asset, col):
+            continue
+        if getattr(asset, col, None) in (None, ""):
+            setattr(asset, col, val)
+
+
+def reported_by(asset) -> List[Dict[str, Any]]:
+    """[{provider, label, category, last_seen}] for every connector that reports this asset."""
+    pp = getattr(asset, "platform_properties", None)
+    if not isinstance(pp, dict):
+        return []
+    return [{"provider": s.get("provider") or k[len(PREFIX):], "label": s.get("label"), "category": s.get("category"),
+             "last_seen": s.get("last_seen") or s.get("synced_at")}
+            for k, s in pp.items() if k.startswith(PREFIX) and isinstance(s, dict)]
+
+
+def _journal_created(db, asset, label: str) -> None:
+    """New rows are not dirty, so the change journal never sees them: record the creation here."""
+    try:
+        from grc.models import AuditLog
+        from grc.services.asset_change_log import ACTION
+        db.add(AuditLog(tenant_id=asset.tenant_id, user_id=None, action=ACTION, resource_type="it_asset",
+                        resource_id=asset.id,
+                        changes={"detail": f"Asset created from {label}", "source": "connector", "fields": [],
+                                 "sections": {}, "total_fields": 0, "truncated": 0}))
+    except Exception:  # noqa: BLE001 - journalling must never break the sync
+        logger.warning("connector asset creation journal failed", exc_info=True)
+
+
+def upsert_reported_asset(db, *, tenant_id: int, meta, connection_id: Optional[int], record_id: Optional[str],
+                          identity: Dict[str, Any], columns: Dict[str, Any], raw: Dict[str, Any],
+                          last_seen: Any = None, extra: Optional[Dict[str, Any]] = None,
+                          create: bool = True) -> Tuple[Optional[Any], bool]:
+    """Match (serial, MAC, FQDN, host name, IP, name) or create the asset a connector record is
+    about, write the provider's section and fill empty columns. Returns (asset, created)."""
+    from grc.models import ITAsset
+    from grc.modules.connectors.sync_runner import _match_ci_asset
+    host = identity.get("host_name") or None
+    ident = SimpleNamespace(serial_number=identity.get("serial_number") or None,
+                            mac_address=identity.get("mac_address") or None,
+                            fqdn=identity.get("fqdn") or (host if host and "." in host else None),
+                            host_name=host, ip_address=identity.get("ip_address") or None,
+                            name=identity.get("name") or host)
+    if not any((ident.serial_number, ident.mac_address, ident.fqdn, host, ident.ip_address, ident.name)):
+        return None, False
+    asset = _match_ci_asset(db, tenant_id, ident)
+    created = asset is None
+    if created:
+        if not create:
+            return None, False
+        asset = ITAsset(tenant_id=tenant_id, name=ident.name or ident.ip_address or record_id or meta.label,
+                        asset_type="infrastructure", origin_source="connector")
+        db.add(asset)
+    registered = {f.column: _dig(raw, f.path) for f in meta.asset_fields if f.column}
+    fill_empty(asset, {**{k: v for k, v in registered.items() if isinstance(v, (str, int, float))}, **columns})
+    write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
+                  connection_id=connection_id, record_id=record_id,
+                  data=pick_fields(meta.asset_fields, raw), last_seen=last_seen, extra=extra)
+    asset.last_seen_source = f"{meta.category}:{meta.provider}"
+    asset.last_seen_at = datetime.utcnow()
+    db.flush()
+    if created:
+        _journal_created(db, asset, meta.label)
+    return asset, created
+
+
+# ─── Risk Posture: a registered field's value -> risk 0..1 ───────────────────────
+
+def score_value(fdef, value: Any, now: Optional[datetime] = None) -> Optional[float]:
+    """Risk 0..1 for a field value under its registry `score`, or None when the value is not scored."""
+    rule = fdef.score or {}
+    if value is None or not rule:
+        return None
+    if fdef.type == "date":
+        if "past" not in rule:
+            return None
+        try:
+            d = datetime.fromisoformat(str(value).replace("Z", "+00:00")[:32])
+        except ValueError:
+            return None
+        d = d.replace(tzinfo=None) if d.tzinfo is None else d.astimezone(timezone.utc).replace(tzinfo=None)
+        return float(rule["past"]) if d < (now or datetime.utcnow()) else 0.0
+    if fdef.type == "number":
+        try:
+            v, lo, hi = float(value), float(rule["lo"]), float(rule["hi"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if hi == lo:
+            return None
+        return max(0.0, min(1.0, (v - lo) / (hi - lo)))
+    key = str(value).strip().lower()
+    return float(rule[key]) if key in rule else None
+
+
+# ─── Inventory: "reported by" + connector-field facets and filters ───────────────
+
+def _connected_providers(db, tenant_ids) -> List[Any]:
+    from grc.models import IntegrationConnection
+    from grc.modules.connectors.registry import get_provider_meta
+    keys = {k for (k,) in db.query(IntegrationConnection.integration_type)
+            .filter(IntegrationConnection.tenant_id.in_(list(tenant_ids))).distinct()}
+    return [m for m in (get_provider_meta(k) for k in sorted(keys)) if m]
+
+
+def section_present(provider: str):
+    """SQL predicate: the asset carries this connector's section."""
+    from grc.models import ITAsset
+    # as text: a JSON-typed IS NOT NULL is true for a missing key on some backends (JSON_QUOTE(NULL) = 'null')
+    return ITAsset.platform_properties[section_key(provider)].as_string().isnot(None)
+
+
+def field_equals(provider: str, key: str, value: str):
+    """SQL predicate: connector field == value (compared as text)."""
+    from grc.models import ITAsset
+    return ITAsset.platform_properties[(section_key(provider), "data", key)].as_string() == value
+
+
+def facet_counts(db, tenant_ids) -> Dict[str, Any]:
+    """{"reported_by": {provider: {label, count}},
+        "connector_fields": {"<provider>.<key>": {label, provider, values: {value: count}}}}
+    for the connectors this tenant has connected (one grouped query per facet)."""
+    from sqlalchemy import func
+    from grc.models import ITAsset
+    base = lambda *q: db.query(*q).filter(ITAsset.tenant_id.in_(list(tenant_ids)))  # noqa: E731
+    reported: Dict[str, Any] = {}
+    fields: Dict[str, Any] = {}
+    for meta in _connected_providers(db, tenant_ids):
+        n = base(func.count(ITAsset.id)).filter(section_present(meta.provider)).scalar() or 0
+        if not n:
+            continue
+        reported[meta.provider] = {"label": meta.label, "category": meta.category, "count": int(n)}
+        for f in meta.asset_fields:
+            if not f.facet:
+                continue
+            col = ITAsset.platform_properties[(section_key(meta.provider), "data", f.key)].as_string()
+            rows = base(col, func.count(ITAsset.id)).filter(section_present(meta.provider)).group_by(col).all()
+            values = {str(v): int(c) for v, c in rows if v not in (None, "")}
+            if values:
+                fields[f"{meta.provider}.{f.key}"] = {"label": f"{meta.label}: {f.label}", "provider": meta.provider,
+                                                      "values": values}
+    return {"reported_by": reported, "connector_fields": fields}

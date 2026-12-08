@@ -117,6 +117,7 @@ def _sensor_to_device(x: Dict[str, Any]) -> EndpointDevice:
         agent_status=_SENSOR_STATUS.get(status, status or None),
         isolated=bool(x["isolated"]) if x.get("isolated") is not None else None,
         last_seen=parse_ts(seen) if seen else None,
+        raw=x,
     )
 
 

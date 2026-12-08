@@ -82,7 +82,8 @@ class BroadcomCmdbAdapter(CaSdmRestMixin, CmdbAdapter):
 
     def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
         obj, amap, wc = self._ci_object(), self._attr_map(), self._filter()
-        attrs = sorted(set(amap.values()))
+        from ..asset_fields import ASSET_FIELDS  # the vendor fields kept on the asset are requested too
+        attrs = sorted(set(amap.values()) | {f.path for f in ASSET_FIELDS.get(self.provider, ())})
         cis: List[ConfigurationItem] = []
         start = 1
         while True:

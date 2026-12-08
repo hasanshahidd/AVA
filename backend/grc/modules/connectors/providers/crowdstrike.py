@@ -243,6 +243,7 @@ def _host_to_device(h: Dict[str, Any]) -> EndpointDevice:
         agent_status=agent_status_from_last_seen(seen),
         isolated=h.get("status") in ("contained", "lift_containment_pending") if h.get("status") else None,
         last_seen=seen,
+        raw=h,
     )
 
 

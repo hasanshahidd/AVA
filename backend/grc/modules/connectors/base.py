@@ -282,6 +282,8 @@ class EndpointDevice:
     agent_status: Optional[str] = None   # online | offline | stale | ... from the vendor's status / last-seen
     isolated: Optional[bool] = None      # network-contained by the EDR; None = the API doesn't say
     last_seen: Optional[datetime] = None
+    # The vendor's own record; only the provider's registered asset_fields are kept from it (never stored whole).
+    raw: Dict[str, Any] = field(default_factory=dict)
 
 
 def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
@@ -347,8 +349,9 @@ class SiemAdapter(BaseConnectorAdapter):
             logger.exception("SIEM fetch_events failed")
             result.success = False
             result.errors.append(str(exc))
+        self.devices: List[EndpointDevice] = []   # the sync runner writes each one onto its asset
         try:
-            devices = self.fetch_devices()
+            devices = self.devices = self.fetch_devices()
         except Exception as exc:  # noqa: BLE001 — inventory failing must not hide the detections
             logger.exception("EDR fetch_devices failed")
             result.success = False
