@@ -779,10 +779,18 @@ def bulk_delete_assets(
         .filter(ITAsset.id.in_(payload.asset_ids), ITAsset.tenant_id.in_(user_tenants))
         .all()
     )
-    for asset in assets:
-        _purge_asset_references(db, asset)   # same cleanup as single delete — no orphans
-        db.delete(asset)
-    db.commit()
+    try:
+        for asset in assets:
+            _purge_asset_references(db, asset)   # same cleanup as single delete — no orphans
+            db.delete(asset)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.exception("bulk delete of %s assets failed", len(assets))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Could not delete these assets - one is still referenced: {str(exc)[:300]}",
+        )
     return {"deleted": len(assets)}
 
 

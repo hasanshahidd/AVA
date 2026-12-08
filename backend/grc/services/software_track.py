@@ -401,6 +401,12 @@ def _rich(host, name: str, key: Optional[str]) -> Dict[str, Any]:
     return {"kind_label": software_kind(name, key)["label"], "detail": summary(d), "icon": icon_src(d)}
 
 
+def component_names(host) -> set:
+    """Names the host's deep read folded under a program as its installer parts (agent 1.3.7+ 'components')."""
+    progs = ((host.software_details_json or {}).get("programs") or {}) if isinstance(host.software_details_json, dict) else {}
+    return {str(c).strip().lower() for p in progs.values() if isinstance(p, dict) for c in (p.get("components") or []) if c}
+
+
 def untracked_software(host, rich: bool = True) -> List[Dict[str, Any]]:
     """Every software on this host that is not an asset yet, shown under the host in the register at once (owner
     2026-12-07), with what the host's agent read for it when it has: no-login products the agent read first, then
@@ -413,11 +419,12 @@ def untracked_software(host, rich: bool = True) -> List[Dict[str, Any]]:
     facts = pp.get(FACTS) if isinstance(pp.get(FACTS), dict) else {}
     out: List[Dict[str, Any]] = []
     seen = set()
+    parts = component_names(host)   # installer sub-parts (Python's MSI pieces): shown on their program's page, not as rows
     for e in entries:
         name = str(e.get("name") or "").strip()
         rk = host_reads(name, e.get("software_key"))
         ident = rk or e.get("software_key") or name.lower()
-        if not name or e.get("promoted_asset_id") or ident in seen or ident in tracked:
+        if not name or e.get("promoted_asset_id") or ident in seen or ident in tracked or name.lower() in parts:
             continue
         seen.add(ident)
         f = facts.get(rk) if rk and isinstance(facts.get(rk), dict) else None

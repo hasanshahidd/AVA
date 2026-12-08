@@ -10,6 +10,7 @@ import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import apiClient from '@/lib/api';
 import { TrackSoftware } from '@/components/assets/TrackSoftware';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 type Read = {
   key: string; name: string; software_key: string | null; version?: string | null; publisher?: string | null;
@@ -70,9 +71,7 @@ export function UntrackedSoftwareRows({ host, cols, canTrack }: { host: { id: nu
             <td style={td}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 11, paddingLeft: 24 }}>
                 <span aria-hidden style={{ width: 18, flex: 'none', color: '#C4CCD3', textAlign: 'center' }}>└</span>
-                {r.icon
-                  ? <img src={r.icon} alt="" width={26} height={26} style={{ width: 26, height: 26, borderRadius: 7, objectFit: 'contain', flex: 'none' }} />   // its own icon, read from the host
-                  : <span style={{ width: 26, height: 26, borderRadius: 7, fontSize: 12, background: '#EEF1F3', color: '#78838F', display: 'grid', placeItems: 'center', fontWeight: 600, flex: 'none' }}>{r.name.match(/[a-z0-9]/i)?.[0]?.toUpperCase() || '?'}</span>}
+                <BrandLogo kind="software" id={r.key} name={r.name} iconSrc={r.icon} decorative />
                 <div style={{ minWidth: 0 }}>
                   <span style={{ fontWeight: 600, color: '#3A4653' }}>{r.name}</span>
                   <span style={{ display: 'flex', gap: 4, marginTop: 3 }}>

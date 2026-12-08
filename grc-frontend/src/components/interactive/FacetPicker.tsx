@@ -60,8 +60,10 @@ const writeParts = (f: Facet, raw: string, parts: string[]) =>
 /** a facet whose value is typed, not picked */
 const typed = (f: Facet) => !!f.free;
 
-export function FacetPicker({ facets: all, filters, onSet, onClose, counter }: {
+export function FacetPicker({ facets: all, filters, onSet, onClose, counter, top }: {
   facets: Facet[]; filters: Filters; onSet: (key: string, v: string | null) => void; onClose: () => void; counter?: FacetCounter;
+  /** a page's own quick filters, above the facet list (the register's type / criticality / status / scan) */
+  top?: ReactNode;
 }) {
   const facets = all.filter((f) => !f.hidden && (f.pick !== false || filters[f.key]));
   const ref = useRef<HTMLDivElement>(null);
@@ -70,7 +72,8 @@ export function FacetPicker({ facets: all, filters, onSet, onClose, counter }: {
   const cur = facet ? filters[facet.key] ?? '' : '';
   const rest = useMemo(() => clean(Object.fromEntries(Object.entries(filters).filter(([k]) => k !== key))), [filters, key]);
   useEffect(() => {
-    const away = (e: MouseEvent) => { if (!ref.current?.parentElement?.contains(e.target as Node)) onClose(); };
+    // a dropdown of the quick filters lists its options in a portal (.fsel-pop): a click there is not a click away
+    const away = (e: MouseEvent) => { if (!ref.current?.parentElement?.contains(e.target as Node) && !(e.target as Element)?.closest?.('.fsel-pop')) onClose(); };
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('mousedown', away, true);
     window.addEventListener('keydown', esc, true);
@@ -79,7 +82,9 @@ export function FacetPicker({ facets: all, filters, onSet, onClose, counter }: {
   }, [onClose]);
 
   return (
-    <div ref={ref} role="dialog" aria-label="Add filter" data-facet-picker className="absolute right-0 top-[calc(100%+6px)] z-[80] flex w-[460px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[12px] border border-[#E2E5EC] bg-white text-[12px] shadow-[0_14px_36px_-10px_rgba(15,23,42,.30)]">
+    <div ref={ref} role="dialog" aria-label="Add filter" data-facet-picker className="absolute right-0 top-[calc(100%+6px)] z-[80] w-[460px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[12px] border border-[#E2E5EC] bg-white text-[12px] shadow-[0_14px_36px_-10px_rgba(15,23,42,.30)]">
+      {top && <div className="border-b border-[#F1F3F7] p-2.5" data-facet-top>{top}</div>}
+      {facets.length > 0 && <div className="flex">
       <div className="max-h-[340px] w-[168px] shrink-0 overflow-y-auto border-r border-[#F1F3F7] bg-[#FAFBFC] p-1">
         {facets.map((f) => (
           <button key={f.key} type="button" data-facet-key={f.key} onClick={() => setKey(f.key)} className={`${ROW} ${f.key === key ? '!bg-[#EAF2F8] font-semibold text-[#014A81]' : ''}`}>
@@ -92,6 +97,7 @@ export function FacetPicker({ facets: all, filters, onSet, onClose, counter }: {
         {facet && <Body key={facet.key} facet={facet} cur={cur} rest={rest} counter={counter} set={(v) => onSet(facet.key, v)} />}
         {cur && <button type="button" onClick={() => onSet(facet!.key, null)} className="mt-1 cursor-pointer border-0 bg-transparent px-2 py-1 text-[11.5px] font-medium text-[#64748B] hover:text-[#0F172A] hover:underline">Clear {facet!.label.toLowerCase()}</button>}
       </div>
+      </div>}
     </div>
   );
 }

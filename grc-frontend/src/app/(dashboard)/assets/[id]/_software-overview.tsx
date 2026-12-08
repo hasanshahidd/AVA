@@ -20,6 +20,7 @@ import { SoftwareSetupDrawer } from '@/components/assets/SoftwareSetupDrawer';
 import { SoftwareAgentPanel } from '@/components/assets/SoftwareAgentPanel';
 import { Card, Row, MONO } from './_telemetry-cards';
 import { signerName } from './_overview-map';
+import { DeepActivity, DeepFiles, DeepFolders, DeepOverview } from './_software-deep';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type SoftwareProfile = {
@@ -40,13 +41,14 @@ type Folder = { path: string; kind: string; entries?: number | null; items?: { n
   configs?: { file: string; size_kb?: number | null; modified?: string; text?: string }[] };
 export type Deep = {
   read_at?: string | null; via?: string | null; install?: Record<string, string>; icon?: string | null;
+  publisher?: string | null; version?: string | null; uninstall?: string | null; components?: string[];
   files?: any[]; running?: any[]; ports?: number[]; services?: any[]; autostart?: any[]; tasks?: any[]; file_types?: string[]; folders?: Folder[];
   ai?: { row_id?: number; category?: string; running?: boolean | null; listen?: any[]; models?: any[]; mcp_servers?: any[]; users?: string[];
     risk?: number | string | null; approval?: { status?: string } | null } | null;
 };
 
 type Section = { title: string; keys?: string[]; rows?: [string, any][]; empty: 'login' | 'agent' | 'none' | 'deep'; note?: string;
-  blocks?: [string, any][]; folders?: Folder[] };
+  blocks?: [string, any][]; /** drawn by _software-deep (the host's in-depth read) */ view?: 'overview' | 'files' | 'activity' | 'folders' };
 type Page = { key: string; label: string; sections: Section[] };
 
 const sec = (pp: any, k: string) => {
@@ -60,6 +62,8 @@ const pick = (o: any, keys: string[]) => Object.fromEntries(Object.entries(o || 
 /** the pages for one software asset: its kind's pages, then what the host read of it in depth (and AI facts) */
 export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
   const deep = deepPages(p);
+  // a developer tool / generic program has only "version & install path" of its own: the in-depth Overview covers it
+  if (p.deep?.install && (p.kind === 'developer' || p.kind === 'generic')) return deep;
   // not tracked and it needs a login: what the host could read without one comes first
   return !p.asset_id && p.needs_login ? [...deep, ...kindPages(p, pp)] : [...kindPages(p, pp), ...deep];
 }
@@ -80,22 +84,17 @@ function deepPages(p: SoftwareProfile): Page[] {
     ] });
   }
   if (d.install && Object.keys(d.install).length) {
-    pages.push({ key: 'install', label: 'Install', sections: [{ title: 'How it is installed', empty: 'deep', rows: Object.entries(d.install) }] });
+    pages.push({ key: 'install', label: 'Overview', sections: [{ title: 'At a glance', empty: 'deep', view: 'overview' }] });
   }
-  if (d.files?.length) pages.push({ key: 'files', label: 'Files & signature', sections: [{ title: 'Its executables', empty: 'deep', blocks: [['files', d.files]] }] });
-  pages.push({ key: 'activity', label: 'Running & ports', sections: [
-    { title: 'Running now', empty: 'deep', rows: [['Running', d.running?.length ? `yes, ${d.running.length} process${d.running.length > 1 ? 'es' : ''}` : 'no'],
-      ['Listening ports', d.ports?.length ? d.ports.join(', ') : 'none']], blocks: [['processes', d.running]] },
-    ...(d.services?.length ? [{ title: 'Its services', empty: 'deep' as const, blocks: [['services', d.services]] as [string, any][] }] : []),
-  ] });
+  if (d.files?.length) pages.push({ key: 'files', label: 'Files & signature', sections: [{ title: 'Its executables and their signatures', empty: 'deep', view: 'files' }] });
+  pages.push({ key: 'activity', label: 'Running & ports', sections: [{ title: 'What runs and listens', empty: 'deep', view: 'activity' }] });
   if (d.autostart?.length || d.tasks?.length) {
     pages.push({ key: 'autostart', label: 'Startup & tasks', sections: [{ title: 'Starts automatically', empty: 'deep',
       blocks: [['startup entries', d.autostart], ['scheduled tasks', d.tasks]] }] });
   }
   if (d.file_types?.length) pages.push({ key: 'types', label: 'File types', sections: [{ title: 'File types it opens', empty: 'deep', blocks: [['file types', d.file_types]] }] });
   if (d.folders?.length) {
-    pages.push({ key: 'folders', label: 'Files & folders', sections: [{ title: 'Its folders and config files', empty: 'deep', folders: d.folders,
-      note: 'Config files only (never user documents); every password, token and key in them is replaced by *** on the host before it is sent.' }] });
+    pages.push({ key: 'folders', label: 'Files & folders', sections: [{ title: 'Its folders and config files', empty: 'deep', view: 'folders' }] });
   }
   return pages;
 }
@@ -177,32 +176,6 @@ function kindPages(p: SoftwareProfile, pp: any): Page[] {
     sections: [{ title: p.kind === 'developer' ? 'Version and install path' : 'Version, publisher and install path', empty: 'agent', rows: appRows }] }];
 }
 
-/** a program's folders: what sits in each, and its config files (secrets masked on the host) to open */
-function Folders({ v, note }: { v: Folder[]; note?: string }) {
-  return (
-    <div className="space-y-2.5" data-software-folders={v.length}>
-      {note && <p className="m-0 text-[11.5px] text-[#6b7787]">{note}</p>}
-      {v.map((f) => (
-        <div key={f.path} className="rounded-lg border border-[#eef1f3] px-3 py-2">
-          <p className={`m-0 text-[12px] font-semibold text-[#0f1f2b] ${MONO} break-all`}>{f.path}</p>
-          <p className="m-0 text-[11px] text-[#8a95a1]">{f.kind === 'install' ? 'install folder' : f.kind === 'config' ? 'configuration' : 'data folder'}{f.entries != null ? ` · ${f.entries} item${f.entries === 1 ? '' : 's'}` : ''}</p>
-          {!!f.items?.length && (
-            <div className="mt-1.5 flex flex-wrap gap-1">{f.items.slice(0, 25).map((i) => (
-              <span key={i.name} className={`rounded border border-[#e3e8ec] bg-white px-1.5 py-0.5 text-[11px] ${MONO}`} title={[i.size_kb != null && !i.dir ? `${i.size_kb} KB` : null, i.modified].filter(Boolean).join(' · ')}>{i.dir ? `${i.name}/` : i.name}</span>
-            ))}</div>
-          )}
-          {(f.configs || []).map((c) => (
-            <details key={c.file} className="mt-1.5">
-              <summary className="cursor-pointer text-[12px] font-semibold text-[#005B96]">{c.file}<span className="font-normal text-[#8a95a1]">{[c.size_kb != null ? ` · ${c.size_kb} KB` : null, c.modified ? ` · ${c.modified}` : null].join('')}{c.text ? '' : ' · listed, not read'}</span></summary>
-              {c.text && <pre className={`m-0 mt-1 max-h-[320px] overflow-auto whitespace-pre-wrap rounded bg-[#F7F9FA] p-2 text-[11px] text-[#0f1f2b] ${MONO}`}>{c.text}</pre>}
-            </details>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function Value({ v }: { v: any }) {
   if (!Array.isArray(v)) {
     if (v && typeof v === 'object') return <div>{Object.entries(v).filter(([, x]) => has(x)).slice(0, 40).map(([k, x]) => <Row key={k} label={k.replace(/_/g, ' ')} value={typeof x === 'object' ? JSON.stringify(x) : String(x)} />)}</div>;
@@ -281,7 +254,7 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
         const withData = found.filter(([, x]) => has(x!.data) && !errOf(x!.data));
         const notes = found.filter(([, x]) => (!has(x!.data) && x!.note) || errOf(x!.data))
           .map(([k, x]) => `${k.replace(/_/g, ' ')}: ${plainNote(String(x!.note || errOf(x!.data)), p)}`);
-        const empty = !rows.length && !withData.length && !s.folders?.length;
+        const empty = !rows.length && !withData.length && !(s.view && p.deep);
         // reported, and there is nothing (no managed policies, no extensions): say so, not "not collected yet"
         const none = empty && found.some(([, x]) => x!.status === 'discovered' && !x!.note);
         // a card with some rows still says where the missing ones come from
@@ -296,7 +269,8 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
                   <Value v={x!.data} />
                 </div>
               ))}
-              {s.folders?.length ? <Folders v={s.folders} note={s.note} /> : null}
+              {s.view && p.deep && (s.view === 'overview' ? <DeepOverview d={p.deep} version={p.version} publisher={p.publisher} />
+                : s.view === 'files' ? <DeepFiles d={p.deep} /> : s.view === 'activity' ? <DeepActivity d={p.deep} readAt={p.deep.read_at} /> : <DeepFolders d={p.deep} />)}
               {notes.map((n) => <p key={n} className="m-0 mt-1 text-[11.5px] text-[#7a6427]">{n}</p>)}
               {missing.length > 0 && s.empty !== 'none' && (
                 <p className="m-0 mt-1.5 text-[11.5px] text-[#6b7787]" data-software-missing>

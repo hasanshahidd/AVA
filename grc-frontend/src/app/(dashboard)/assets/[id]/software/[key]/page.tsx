@@ -13,6 +13,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { TrackSoftware } from '@/components/assets/TrackSoftware';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 import { softwarePages, SoftwarePage, type SoftwareProfile } from '../../_software-overview';
 
 type Read = { item: { name: string; software_key: string | null; version?: string | null; needs_login: boolean; read_by: string | null; read_at?: string | null };
@@ -40,7 +41,7 @@ export default function UntrackedSoftwarePage() {
       <div className="rounded-xl border border-[#e8ecee] bg-white px-4 py-3">
         <p className="m-0 text-[12px] text-[#6b7787]"><Link href={`/assets/${hostId}`} className="font-semibold text-[#005B96] hover:underline">{p.runs_on.name}</Link> · installed software</p>
         <div className="mt-1 flex flex-wrap items-center gap-2">
-          {p.deep?.icon && <img src={p.deep.icon} alt="" width={28} height={28} className="h-7 w-7 rounded-md object-contain" />}
+          <BrandLogo kind="software" id={decodeURIComponent(key)} name={item.name} iconSrc={p.deep?.icon} size={28} decorative />
           <h1 className="m-0 text-[18px] font-semibold text-[#0f1f2b]">{item.name}</h1>
           {p.version && <span className="text-[13px] text-[#6b7787]">{p.version}</span>}
           <span className="rounded-full bg-[#EEF1F3] px-2 py-0.5 text-[11px] font-semibold text-[#6B7787]">Not tracked</span>
