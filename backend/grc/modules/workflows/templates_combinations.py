@@ -1075,6 +1075,16 @@ TEMPLATES.extend([
                bell("b", "New AI model: {{payload.model}} on {{payload.host_name}}", "Runtime: {{payload.name}}.",
                     "info", link=AI_LINK)],
         edges=[E("trigger", "b")], setup=[PEOPLE]),
+    tpl("ai_evaluation_failed_alert", "LLM failed its evaluation gate", "AI Inventory",
+        "When an LLM evaluation's gate fails, alert the team with the metrics below threshold so someone reviews "
+        "the model before it is used further.",
+        trigger_type="event", event="ai.evaluation_failed",
+        nodes=[T("LLM evaluation failed"),
+               bell("b", "LLM failed its evaluation: {{payload.model}} on {{payload.connection}}",
+                    "Experiment {{payload.experiment_name}} on {{payload.dataset}}: pass rate {{payload.pass_rate}}, "
+                    "below threshold: {{payload.failed_metrics}}.",
+                    "warning", link="/ai/evaluations/{{payload.experiment_id}}")],
+        edges=[E("trigger", "b")], setup=[PEOPLE]),
 ])
 
 # ═════════════ Integrations: outside systems (Phase 5) ═════════════
