@@ -3,7 +3,8 @@
 /**
  * One AI item in full (the register's side panel and the host's AI tab), in the order a reviewer reads it:
  * status + actions (Approve / Reject, Track as asset, Create model connection), what it is, where it runs, who uses
- * it, its risk factors, models, MCP servers, cloud resources, open findings, the approval decision, governance
+ * it, its risk factors, models, MCP servers, cloud resources, model connections + evaluations, gateway usage (AiActivity.tsx),
+ * open findings, the approval decision, governance
  * (criticality, use cases, contracts) and which collectors saw it.
  * Also the small shared pieces: the "AI" badge, approval chip, exposure cell, risk chip.
  */
@@ -15,6 +16,7 @@ import { TrackSoftware } from '@/components/assets/TrackSoftware';
 import { FindingsTotal } from '@/components/interactive/FindingsNum';
 import { usePermissions } from '@/hooks/usePermissions';
 import { assetsApi } from '@/lib/api';
+import { AiActivitySections } from './AiActivity';
 import { AiApprovalDialog } from './AiApprovalDialog';
 import {
   AI_FINDING_FAMILY, aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, approvalApplies, catLabel, FACTORS, fmtWhen,
@@ -443,6 +445,9 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
         </Section>
       )}
       {r.sources?.includes('cloud') && <div className="border-t border-[#EEF1F4] py-2.5"><HostAiServiceStatus hostId={r.host_asset_id} /></div>}
+
+      {/* model connections, latest evaluation per model, gateway traffic + health (plan §8.26) */}
+      <AiActivitySections r={r} />
 
       {!gw && (
         <Section title="Open findings" k="findings" tip="Exposed runtimes, unapproved tools or SDKs and MCP shell access are raised as findings in Vulnerabilities, family AI Discovery.">

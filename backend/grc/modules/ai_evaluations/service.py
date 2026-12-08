@@ -8,11 +8,17 @@ Rules:
   threshold (higher is better) or at or below it (lower is better). Any failing metric -> "fail"; else a metric with
   no scored prompt -> "incomplete"; else "pass". Errors and "n/a" prompts are not scored.
 - Costs come from ai_models.pricing; a call without a known price adds nothing and marks the cost incomplete.
+- Cost guard: an experiment whose estimate is above the tenant's max_experiment_usd (default 25 USD) needs
+  confirm_over_limit; at most MAX_ACTIVE_PER_TENANT experiments are queued or running per tenant.
+
+Data handling: evaluation prompts, context and the model's answers are sent UNREDACTED to the judge's provider
+(guardrails only observe) and stored in grc_ai_eval_results; anyone with assets:ai_governance:view can read them.
 """
 from __future__ import annotations
 
 import csv
 import io
+import itertools
 import json
 import logging
 import math
@@ -36,6 +42,10 @@ MAX_ITEMS = 500
 MAX_TEXT = 8000
 MAX_CONTEXT = 20
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+MAX_DATASET_CHARS = 4 * 1024 * 1024     # all text of one dataset version (JSON create / update and uploads)
+MAX_VERSIONS_KEPT = 20                  # per dataset, plus every version an experiment ran
+MAX_ACTIVE_PER_TENANT = 10              # queued + running experiments
+DEFAULT_MAX_EXPERIMENT_USD = 25.0
 MAX_SCORERS = 12
 MAX_NAME = 160
 CUSTOM_PREFIX = "custom:"
@@ -74,7 +84,7 @@ def _context(v: Any, n: int) -> List[str]:
         if s.startswith("["):
             try:
                 v = json.loads(s)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise Invalid(f"Prompt {n}: context is not a valid JSON list.") from exc
         else:
             v = [s]
@@ -113,6 +123,10 @@ def clean_items(raw: Any) -> List[Dict[str, Any]]:
                     "expected_output": _text(it.get("expected_output"), f"Prompt {n} expected output"),
                     "context": _context(it.get("context"), n),
                     "system": _text(it.get("system"), f"Prompt {n} system prompt")})
+    size = sum(len(it["input"]) + len(it["expected_output"] or "") + len(it["system"] or "") + sum(map(len, it["context"]))
+               for it in out)
+    if size > MAX_DATASET_CHARS:
+        raise Invalid(f"The prompts hold {size:,} characters; a dataset version holds at most {MAX_DATASET_CHARS:,}.")
     return out
 
 
@@ -127,13 +141,16 @@ def parse_upload(filename: str, data: bytes) -> List[Dict[str, Any]]:
         raise Invalid("The file is not UTF-8 text.") from exc
     name = (filename or "").lower()
     rows: List[Any] = []
+    # read one row past MAX_ITEMS at most: clean_items then refuses the file without parsing the rest
     if name.endswith((".jsonl", ".ndjson")):
         for i, line in enumerate(text.splitlines(), 1):
+            if len(rows) > MAX_ITEMS:
+                break
             if not line.strip():
                 continue
             try:
                 rows.append(json.loads(line))
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise Invalid(f"Line {i} is not valid JSON.") from exc
     elif name.endswith(".csv"):
         try:
@@ -141,9 +158,11 @@ def parse_upload(filename: str, data: bytes) -> List[Dict[str, Any]]:
             head = {(h or "").strip().lower(): h for h in reader.fieldnames or []}
             if "input" not in head:
                 raise Invalid("The CSV needs an \"input\" column.")
-            rows = [{k: r.get(h) for k, h in head.items()} for r in reader]
-        except csv.Error as exc:
-            raise Invalid(f"The CSV could not be read: {exc}.") from exc
+            rows = [{k: r.get(h) for k, h in head.items()} for r in itertools.islice(reader, MAX_ITEMS + 1)]
+        except (csv.Error, ValueError, RecursionError) as exc:
+            if isinstance(exc, Invalid):
+                raise
+            raise Invalid("The CSV could not be read.") from exc
     else:
         raise Invalid("Upload a .csv or .jsonl file.")
     return clean_items(rows)
@@ -176,7 +195,22 @@ def add_version(db: Session, ds: AiEvalDataset, items: List[Dict[str, Any]], use
     db.add(v)
     ds.updated_at = datetime.utcnow()
     db.flush()
+    _prune_versions(db, ds)
     return v
+
+
+def _prune_versions(db: Session, ds: AiEvalDataset) -> None:
+    """Keep the latest MAX_VERSIONS_KEPT versions and every version an experiment ran."""
+    old = [vid for (vid,) in db.query(AiEvalDatasetVersion.id).filter(AiEvalDatasetVersion.dataset_id == ds.id)
+           .order_by(AiEvalDatasetVersion.version.desc()).offset(MAX_VERSIONS_KEPT)]
+    if not old:
+        return
+    used = {vid for (vid,) in db.query(AiEvalExperiment.dataset_version_id).filter(
+        AiEvalExperiment.dataset_version_id.in_(old)).distinct()}
+    drop = [vid for vid in old if vid not in used]
+    if drop:
+        db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.id.in_(drop)).delete(synchronize_session=False)
+        db.flush()
 
 
 def _name_free(db: Session, model, tid: int, name: str, own: Optional[int] = None) -> None:
@@ -220,18 +254,19 @@ def update_dataset(db: Session, ds: AiEvalDataset, user_id: Optional[int], name:
 
 
 def dataset_view(db: Session, ds: AiEvalDataset, with_items: bool = False,
-                 version: Optional[AiEvalDatasetVersion] = None) -> Dict[str, Any]:
+                 version: Optional[AiEvalDatasetVersion] = None, experiments: Optional[int] = None) -> Dict[str, Any]:
     v = version or latest_version(db, ds)
     items = (v.items if v else []) or []
     cats: Dict[str, int] = {}
     for it in items:
         cats[it.get("category") or "uncategorised"] = cats.get(it.get("category") or "uncategorised", 0) + 1
+    if experiments is None:
+        experiments = db.query(AiEvalExperiment.id).filter(AiEvalExperiment.tenant_id == ds.tenant_id,
+                                                           AiEvalExperiment.dataset_id == ds.id).count()
     out = {"id": ds.id, "name": ds.name, "description": ds.description, "builtin": bool(ds.builtin),
            "version": v.version if v else None, "version_id": v.id if v else None, "latest_version": ds.latest_version,
            "item_count": len(items), "categories": cats, "with_context": sum(1 for i in items if i.get("context")),
-           "updated_at": _iso(ds.updated_at), "created_at": _iso(ds.created_at),
-           "experiments": (db.query(AiEvalExperiment.id).filter(AiEvalExperiment.tenant_id == ds.tenant_id,
-                                                                AiEvalExperiment.dataset_id == ds.id).count())}
+           "updated_at": _iso(ds.updated_at), "created_at": _iso(ds.created_at), "experiments": experiments}
     if with_items:
         out["items"] = items
         out["versions"] = [{"id": x.id, "version": x.version, "item_count": x.item_count, "note": x.note,
@@ -239,6 +274,19 @@ def dataset_view(db: Session, ds: AiEvalDataset, with_items: bool = False,
                            for x in db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.dataset_id == ds.id)
                            .order_by(AiEvalDatasetVersion.version.desc()).all()]
     return out
+
+
+def dataset_list(db: Session, tid: int) -> List[Dict[str, Any]]:
+    """Every dataset's view in three queries (datasets, their latest versions, experiment counts)."""
+    from sqlalchemy import and_, func
+    rows = db.query(AiEvalDataset).filter(AiEvalDataset.tenant_id == tid).order_by(
+        AiEvalDataset.builtin.desc(), AiEvalDataset.name).all()
+    latest = {v.dataset_id: v for v in db.query(AiEvalDatasetVersion).join(AiEvalDataset, and_(
+        AiEvalDataset.id == AiEvalDatasetVersion.dataset_id, AiEvalDataset.latest_version == AiEvalDatasetVersion.version))
+        .filter(AiEvalDataset.tenant_id == tid)}
+    used = dict(db.query(AiEvalExperiment.dataset_id, func.count(AiEvalExperiment.id)).filter(
+        AiEvalExperiment.tenant_id == tid).group_by(AiEvalExperiment.dataset_id).all())
+    return [dataset_view(db, d, version=latest.get(d.id), experiments=used.get(d.id, 0)) for d in rows]
 
 
 # ─── scorers ─────────────────────────────────────────────────────────────────
@@ -289,7 +337,7 @@ def custom_spec(s: AiEvalScorer) -> Dict[str, Any]:
     return {"key": f"{CUSTOM_PREFIX}{s.id}", "kind": "criteria", "name": s.name, "description": s.description or "",
             "criteria": s.criteria, "steps": list(s.steps or []), "rubric": list(s.rubric or []),
             "uses": list(s.uses or ["input", "output"]), "direction": s.direction, "threshold": float(s.threshold),
-            "needs_context": False, "builtin": False, "id": s.id, "updated_at": _iso(s.updated_at)}
+            "needs_context": "context" in (s.uses or []), "builtin": False, "id": s.id, "updated_at": _iso(s.updated_at)}
 
 
 def all_scorers(db: Session, tid: int) -> List[Dict[str, Any]]:
@@ -366,7 +414,64 @@ def checked_experiment(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str,
             "dataset": ds, "version": version, "scorers": frozen}
 
 
-def new_experiment(db: Session, tid: int, user, checked: Dict[str, Any], source: str = "ui") -> AiEvalExperiment:
+def eval_settings(db: Session, tid: int) -> Dict[str, Any]:
+    from grc.models import Tenant
+    t = db.query(Tenant).filter(Tenant.id == tid).first()
+    own = ((getattr(t, "settings", None) or {}).get("ai_evaluations") or {}) if t else {}
+    cap = own.get("max_experiment_usd")
+    return {"max_experiment_usd": float(cap) if isinstance(cap, (int, float)) and not isinstance(cap, bool)
+            else DEFAULT_MAX_EXPERIMENT_USD}
+
+
+def set_eval_settings(db: Session, tid: int, max_experiment_usd: Any) -> Dict[str, Any]:
+    from grc.models import Tenant
+    if not isinstance(max_experiment_usd, (int, float)) or isinstance(max_experiment_usd, bool) \
+            or not 0 < max_experiment_usd <= 100_000:
+        raise Invalid("The cost limit is a number of US dollars above 0 and at most 100,000.")
+    t = db.query(Tenant).filter(Tenant.id == tid).first()
+    settings = dict(t.settings or {})
+    settings["ai_evaluations"] = {**(settings.get("ai_evaluations") or {}), "max_experiment_usd": float(max_experiment_usd)}
+    t.settings = settings                  # a new dict: JSON columns track reassignment
+    db.flush()
+    return eval_settings(db, tid)
+
+
+def check_queue(db: Session, tid: int) -> None:
+    """Refuse one more experiment while MAX_ACTIVE_PER_TENANT are already queued or running."""
+    active = db.query(AiEvalExperiment.id).filter(AiEvalExperiment.tenant_id == tid,
+                                                  AiEvalExperiment.status.in_(ACTIVE)).count()
+    if active >= MAX_ACTIVE_PER_TENANT:
+        raise Invalid(f"{active} experiments are already queued or running; at most {MAX_ACTIVE_PER_TENANT} at a "
+                      "time. Wait for some to finish, or cancel one.")
+
+
+def check_budget(db: Session, tid: int, est: Dict[str, Any], confirm_over_limit: bool) -> None:
+    """check_queue, then refuse an experiment estimated above the tenant's per-experiment limit unless the caller
+    confirmed it."""
+    check_queue(db, tid)
+    cap = eval_settings(db, tid)["max_experiment_usd"]
+    total = est.get("total_usd")
+    if total is not None and total > cap and not confirm_over_limit:
+        raise Invalid(f"The estimated cost (about ${total:,.2f}) is above this workspace's limit of ${cap:,.2f} per "
+                      "experiment. Use fewer prompts or scorers, a cheaper model, or confirm the run over the limit.")
+
+
+def cost_ceiling(db: Session, e: AiEvalExperiment) -> float:
+    """Where the runner stops an experiment: 1.5 x its estimate or the tenant's limit, whichever is higher."""
+    est = (e.estimate or {}).get("total_usd")
+    return max(eval_settings(db, e.tenant_id)["max_experiment_usd"], 1.5 * est if isinstance(est, (int, float)) else 0.0)
+
+
+def forget_errors(db: Session, e: AiEvalExperiment) -> None:
+    """Before a resume: drop the prompts that errored so they run again; done / errors count what is left."""
+    db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id, AiEvalResult.status == "error").delete(
+        synchronize_session=False)
+    e.done = db.query(AiEvalResult.id).filter(AiEvalResult.experiment_id == e.id).count()
+    e.errors = 0
+
+
+def new_experiment(db: Session, tid: int, user, checked: Dict[str, Any], source: str = "ui",
+                   est: Optional[Dict[str, Any]] = None) -> AiEvalExperiment:
     t, j, ds, v = checked["target"], checked["judge"], checked["dataset"], checked["version"]
     e = AiEvalExperiment(
         tenant_id=tid, name=checked["name"], description=checked["description"], status="queued", source=source,
@@ -375,7 +480,7 @@ def new_experiment(db: Session, tid: int, user, checked: Dict[str, Any], source:
         judge_connection_id=j.id, judge_connection_name=j.name, judge_provider=j.provider,
         judge_model=checked["judge_model"], dataset_id=ds.id, dataset_version_id=v.id, dataset_name=ds.name,
         dataset_version=v.version, scorers=checked["scorers"], total=len(v.items),
-        estimate=estimate(db, tid, checked), created_by=getattr(user, "id", None),
+        estimate=est or estimate(db, tid, checked), created_by=getattr(user, "id", None),
         created_by_name=getattr(user, "email", None) or getattr(user, "username", None))
     db.add(e)
     db.flush()
@@ -603,9 +708,10 @@ def delete_experiment(db: Session, e: AiEvalExperiment) -> None:
 def list_experiments(db: Session, tid: int, *, status: Optional[str] = None, q: Optional[str] = None,
                      model: Optional[str] = None, gate: Optional[str] = None) -> Dict[str, Any]:
     base = db.query(AiEvalExperiment).filter(AiEvalExperiment.tenant_id == tid)
+    from sqlalchemy import func
     counts = {s: 0 for s in STATUSES}
-    for (s,) in base.with_entities(AiEvalExperiment.status).all():
-        counts[s] = counts.get(s, 0) + 1
+    counts.update(dict(base.with_entities(AiEvalExperiment.status, func.count(AiEvalExperiment.id))
+                       .group_by(AiEvalExperiment.status).all()))
     if status:
         base = base.filter(AiEvalExperiment.status == status)
     if gate:

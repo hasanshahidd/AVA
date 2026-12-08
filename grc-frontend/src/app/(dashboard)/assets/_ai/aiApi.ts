@@ -157,6 +157,70 @@ export async function aiItems(status: AiItemScope = 'present'): Promise<AiItemsP
 export const aiItemKey = (id: string) => ['ai-inventory', 'item', id] as const;
 export const aiItem = async (id: string) => (await apiClient.get<AiItemDetail>(`/ai-inventory/items/${encodeURIComponent(id)}`)).data;
 
+/* ─── the item's activity and the AI & LLM Overview (assets:ai_governance:view; backend ai_inventory/overview.py) ── */
+
+/** A latest completed evaluation: names, gate and metric means only. */
+export type AiEvalVerdict = {
+  experiment_id: number; name: string; status: string; gate: 'pass' | 'fail' | 'incomplete' | null; model: string;
+  connection_id: number | null; connection: string | null; provider: string | null; pass_rate: number | null;
+  completed_at: string | null; failed: string[];
+  metrics: { key: string; name: string; mean: number | null; threshold: number | null; direction: 'higher' | 'lower' | null; pass: boolean | null }[];
+};
+/** Gateway metrics of one window (ai_gateway/customer/stats.py _row + p50/p95). */
+export type AiTraffic = { requests: number; errors: number; blocked: number; error_rate: number; tokens_in: number;
+  tokens_out: number; cost_usd: number; unpriced_requests: number; p50_ms: number | null; p95_ms: number | null };
+export type AiRouteHealth = { status: 'healthy' | 'degraded' | 'down' | 'idle'; requests: number; error_rate: number;
+  p95_ms: number | null; last_success: string | null; last_error: string | null };
+export type AiActivity = {
+  item_id: string; as_of: string;
+  connections: { id: number; name: string; provider: string; provider_label: string; models: string[]; source: string; ai_item_ref: string | null }[];
+  evaluations: AiEvalVerdict[];
+  routes: { id: number; name: string; model: string; connection_id: number; enabled: boolean; item_id: string;
+    last_24h: AiTraffic | null; last_7d: AiTraffic | null; health: AiRouteHealth | null }[];
+  traffic: Record<'24h' | '7d', AiTraffic> | null;
+  health_thresholds: Record<string, number> | null;
+};
+export const aiActivityKey = (id: string) => ['ai-inventory', 'activity', id] as const;
+export const aiActivity = async (id: string) => (await apiClient.get<AiActivity>(`/ai-inventory/items/${encodeURIComponent(id)}/activity`)).data;
+
+export type AiOverviewItem = {
+  id: string; name: string; key: string; category: string; category_label: string; host_asset_id: number | null;
+  host_name: string | null; risk: number; exposed: boolean; running: boolean | null; approval: AiApprovalStatus;
+  needs_approval: boolean; unapproved: boolean; sources: AiSource[]; provider: string | null; platform: string;
+  model_count: number; families: string[]; first_seen: string | null; last_seen: string | null;
+};
+export type AiCount = { key: string; count: number; label?: string; items?: number };
+export type AiOverview = {
+  as_of: string;
+  kpis: { items: number; tools: number; models: number; model_entries: number; hosts: number; running: number; exposed: number;
+    unapproved: number; high_risk: number; cloud: number; gateway_routes: number; removed: number };
+  by_category: AiCount[]; by_provider: AiCount[]; by_family: AiCount[]; by_platform: AiCount[]; by_source: AiCount[]; by_approval: AiCount[];
+  hosts: { host_asset_id: number; host_name: string; host_ip: string | null; platform: string; items: number; max_risk: number;
+    exposed: number; unapproved: number; item_ids: string[] }[];
+  hosts_total: number; items: AiOverviewItem[];
+  trend: { week: string; found: number; removed: number; present: number }[];
+  /** null: that part could not be read (its tables missing or unreadable); the rest still shows */
+  events: { id: number; event: string; at: string; item_id?: string; host_asset_id?: number; host_name?: string; key?: string;
+    name?: string; exposed?: boolean; port?: number | null; model?: string; experiment_id?: number; experiment_name?: string;
+    failed_metrics?: string[] }[] | null;
+  evaluations: { models: number; pass: number; fail: number; incomplete: number; active: number; recent: AiEvalVerdict[] } | null;
+  gateway: { range: '7d'; totals: AiTraffic & { rpm_avg?: number }; previous: AiTraffic;
+    timeline: { t: string; requests: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }[];
+    top_models: (AiTraffic & { id: string | null; label: string; provider?: string | null })[];
+    routes: { id: string; label: string; status: AiRouteHealth['status']; requests: number; error_rate: number; p95_ms: number | null;
+      last_success: string | null; last_error: string | null }[];
+    health: Partial<Record<AiRouteHealth['status'], number>>; thresholds: Record<string, number> } | null;
+};
+export const aiOverviewKey = ['ai-inventory', 'overview'] as const;
+export const aiOverview = async () => (await apiClient.get<AiOverview>('/ai-inventory/overview')).data;
+
+/** A link into the register (/assets?tab=ai) with its list filters (?c.aireg.<facet>=…), so the list equals the number. */
+export const registerHref = (filters: Record<string, string> = {}) => {
+  const p = new URLSearchParams({ tab: 'ai' });
+  Object.entries(filters).forEach(([k, v]) => p.set(`c.aireg.${k}`, v));
+  return `/assets?${p.toString()}`;
+};
+
 export async function aiByHost(hostId: number): Promise<AiItem[]> {
   const d = (await apiClient.get<AiItem[] | { rows: AiItem[] }>(`/ai-inventory/by-host/${hostId}`)).data;
   return Array.isArray(d) ? d : d.rows ?? [];

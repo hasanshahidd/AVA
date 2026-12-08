@@ -941,7 +941,16 @@ def _llm_evaluations_spec() -> "DatasetSpec":
         filterable={"status": "badge", "gate": "badge", "source": "badge", "target_model": "text", "name": "text",
                     "dataset_name": "text", "pass_rate": "number", "cost_usd": "number", "created_at": "date",
                     "completed_at": "date"},
-        default_order=("created_at", "desc"))
+        default_order=("created_at", "desc"), row_post=_no_formulas)
+
+
+def _no_formulas(_db: Session, rows: List[Dict[str, Any]]) -> None:
+    """Experiment, model and dataset names are user text: a leading = + - @ is quoted so a CSV / XLSX cell can never
+    run as a spreadsheet formula (the shared exporter does not neutralise them)."""
+    for r in rows:
+        for k, v in r.items():
+            if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                r[k] = "'" + v
 
 
 SERVER_DATASETS["llm_evaluations"] = _llm_evaluations_spec()

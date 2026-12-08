@@ -758,12 +758,19 @@ def set_assessment(db: Session, host, key: str, assessment: Optional[Dict[str, A
 def set_evaluation(db: Session, host, key: str, model: str, record: Dict[str, Any]) -> bool:
     """Store the latest LLM evaluation gate of `model` on the host's AI item `key` (ai_evaluations) and rescore
     the host (the "evaluation" factor; sync_ai_findings then raises or closes the gate finding). Never commits.
-    False when the item is gone."""
+    False when the item is gone, or when it already holds a newer evaluation of the model (results out of order)."""
+    newer = False
+
     def change(it):
+        nonlocal newer
+        held = ((it.get("evaluations") or {}).get(model) or {}).get("evaluated_at") or ""
+        if held > (record.get("evaluated_at") or ""):
+            newer = True
+            return
         evals = {k: v for k, v in (it.get("evaluations") or {}).items() if k != model}
         keep = sorted(evals.items(), key=lambda kv: kv[1].get("evaluated_at") or "")[-(MAX_EVALUATIONS - 1):]
         it["evaluations"] = {**dict(keep), model: dict(record)}
-    if not _change_item(host, key, change):
+    if not _change_item(host, key, change) or newer:
         return False
     rescore(db, host)
     return True

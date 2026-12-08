@@ -5,14 +5,14 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Columns2, Plus, Search, ShieldAlert } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { focusRing, T } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
-import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Point, type Status } from './_api';
+import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Meta, type Point, type Status } from './_api';
 import { BTN, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip, TD, TH } from './_ui';
 
 const STATUSES: Status[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
@@ -96,6 +96,44 @@ function MetricChips({ e }: { e: Experiment }) {
   );
 }
 
+/** The per-experiment cost limit (tenant setting): shown to every reader, changed with admin:settings:edit. */
+function CostLimit({ meta }: { meta?: Meta }) {
+  const qc = useQueryClient();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!meta) return null;
+  const limit = meta.settings?.max_experiment_usd ?? 25;
+  const save = async () => {
+    const v = Number(draft);
+    if (!Number.isFinite(v) || v <= 0 || v > 100000) { setErr('Enter an amount above 0 and at most 100,000.'); return; }
+    setBusy(true); setErr(null);
+    try {
+      await api.saveSettings({ max_experiment_usd: v });
+      await qc.invalidateQueries({ queryKey: KEYS.meta });
+      setDraft(null);
+    } catch (e) { setErr(errText(e, 'change the cost limit')); } finally { setBusy(false); }
+  };
+  if (draft == null) {
+    return (
+      <button type="button" disabled={!meta.can_edit} onClick={() => { setDraft(String(limit)); setErr(null); }} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}
+        title={meta.can_edit ? 'Change the cost limit per experiment' : 'The cost limit per experiment (changing it needs admin:settings:edit)'} data-action="cost-limit">
+        Cost limit {usd(limit)} per experiment
+      </button>
+    );
+  }
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); save(); }} className="flex flex-wrap items-center gap-1.5" data-ai-eval-cost-limit="">
+      <label className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: T.ink2 }}>Cost limit (USD)
+        <input type="number" min={0.01} max={100000} step="0.01" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus className={`${INPUT} w-[110px]`} style={{ borderColor: T.border }} />
+      </label>
+      <button type="submit" disabled={busy} className={PRIMARY} style={{ background: T.base }}>{busy ? 'Saving…' : 'Save'}</button>
+      <button type="button" onClick={() => { setDraft(null); setErr(null); }} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</button>
+      {err && <span role="alert" className="text-[12px]" style={{ color: T.danger }}>{err}</span>}
+    </form>
+  );
+}
+
 export default function EvaluationsPage() {
   const router = useRouter();
   const [status, setStatus] = useUrlState<string>('status', '', undefined, 'replace');
@@ -130,11 +168,20 @@ export default function EvaluationsPage() {
             the real prompts.
             <br /><br />
             A failed gate on a model connected from Inventory → AI raises a finding on the item and counts in its AI
-            risk score; the next passing evaluation closes it. At most two experiments run at a time.
+            risk score; the next passing evaluation closes it. At most two experiments run at a time, and at most ten
+            are queued or running.
+            <br /><br />
+            <b>Cost.</b> An experiment estimated above the workspace&apos;s cost limit needs a confirmation to start. A
+            running experiment stops at 1.5 times its estimate or at the limit, whichever is higher, and when the
+            workspace&apos;s monthly AI limit (AI gateway settings) is used up. Resume continues it.
+            <br /><br />
+            <b>Data handling.</b> Evaluation prompts, their context and the model&apos;s answers are sent unredacted to
+            the judge&apos;s provider and stored with the experiment. Anyone with AI governance view access can read them.
           </>
         )}
         actions={(
           <>
+            <CostLimit meta={meta.data} />
             {picked.length >= 2 && (
               <Link href={`/ai/evaluations/compare?ids=${picked.join(',')}`} className={BTN} style={{ borderColor: T.base, color: T.base }} data-action="compare">
                 <Columns2 size={14} aria-hidden /> Compare {picked.length}
