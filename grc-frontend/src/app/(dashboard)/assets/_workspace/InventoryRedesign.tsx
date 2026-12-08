@@ -394,7 +394,7 @@ export default function InventoryRedesign(p: Props) {
             <Att f={{ ...R, owned: '0' }} n={c.unowned} label="Assets without an owner">unowned</Att>
             <Att f={{ ...R, assessed: '0' }} n={c.needcia} label="Assets without a CIA assessment">unassessed</Att>
             <Att f={{ ...R, stale: '1' }} n={c.stale} label="Assets not seen for 30+ days">stale</Att>
-            <Att f={{ ...R, advisory: '1' }} n={c.advisory} label="Assets affected by a published advisory" hot={c.advisory > 0}>advisory-affected</Att>
+            <Att f={{ ...R, advisory: '1' }} n={c.advisory} label="Assets hit by at least one published advisory (each row's tag counts the advisories on that asset)" hot={c.advisory > 0}>{c.advisory === 1 ? 'asset' : 'assets'} hit by advisories</Att>
           </div>
         </div>
       </section>
