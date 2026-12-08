@@ -40,6 +40,7 @@ export default function UntrackedSoftwarePage() {
       <div className="rounded-xl border border-[#e8ecee] bg-white px-4 py-3">
         <p className="m-0 text-[12px] text-[#6b7787]"><Link href={`/assets/${hostId}`} className="font-semibold text-[#005B96] hover:underline">{p.runs_on.name}</Link> · installed software</p>
         <div className="mt-1 flex flex-wrap items-center gap-2">
+          {p.deep?.icon && <img src={p.deep.icon} alt="" width={28} height={28} className="h-7 w-7 rounded-md object-contain" />}
           <h1 className="m-0 text-[18px] font-semibold text-[#0f1f2b]">{item.name}</h1>
           {p.version && <span className="text-[13px] text-[#6b7787]">{p.version}</span>}
           <span className="rounded-full bg-[#EEF1F3] px-2 py-0.5 text-[11px] font-semibold text-[#6B7787]">Not tracked</span>
@@ -52,11 +53,13 @@ export default function UntrackedSoftwarePage() {
           {item.read_at ? ` Last read by ${p.runs_on.name}’s ${item.read_by === 'credentialed_scan' ? 'credentialed scan' : 'CAIVA agent'} ${new Date(`${item.read_at}Z`).toLocaleString()}.` : ''}
         </p>
       </div>
-      {item.needs_login ? (
+      {item.needs_login && (
         <p className="m-0 rounded-xl border border-[#F6E7C2] bg-[#FFFBF0] px-4 py-3 text-[13px] text-[#7a5a1c]">
-          {item.name} has its own users, so its settings, users and roles need its own login or its own agent. Track it as an asset to add one.
+          {item.name} has its own users, so its databases, schemas, users and roles need its own login or its own agent. Track it as an asset to add one.
+          {p.deep ? ' What the host read without a login (its files, service, ports and config) is below.' : ''}
         </p>
-      ) : (
+      )}
+      {item.needs_login && !p.deep ? null : (
         <>
           <div className="flex gap-5 border-b border-[#e8ecee] px-0.5">
             {pages.map((g) => (

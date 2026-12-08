@@ -122,6 +122,7 @@ const navigation: NavEntry[] = [
     items: [
       { name: 'IT Asset Discovery',        href: '/asset-discovery',               icon: Radar,         requiredPermissions: ['assets:asset_inventory:*'] },
       { name: 'IT Asset Inventory',        href: '/assets',                        icon: Server,        requiredPermissions: ['assets:asset_inventory:*'] },
+      { name: 'AI & LLM Overview',         href: '/assets/ai-overview',            icon: BrainCircuit,  requiredPermissions: ['assets:ai_governance:view'] },
       { name: 'DB & Device Health',        href: '/db-health',                     icon: Database,      requiredPermissions: ['assets:asset_inventory:*'] },
       { name: 'Licenses',                  href: '/licenses',                      icon: KeyRound,      requiredPermissions: ['assets:asset_inventory:*'] },
       { name: 'Assets Risk Posture',       href: '/risk-posture',                  icon: Activity,      requiredPermissions: ['erm:risks:*'] },
@@ -722,7 +723,7 @@ export default function Sidebar() {
     }, []);
   // CAIVA is a cybersecurity-assurance product only. Show just that section; the
   // rest of the cloned GRC nav (Governance, Compliance, ERM, …) is hidden.
-  const CYBER_SECTIONS = new Set(['Performance', 'IT Asset', 'Cybersecurity', 'Help Desk', 'Reports', 'Workflows']);
+  const CYBER_SECTIONS = new Set(['Performance', 'IT Asset', 'Cybersecurity', 'AI Governance', 'Help Desk', 'Reports', 'Workflows']);
   const filteredNavigation: NavEntry[] = loaded
     ? filterEntries(navigation).filter((e) => CYBER_SECTIONS.has(e.name))
     : [];

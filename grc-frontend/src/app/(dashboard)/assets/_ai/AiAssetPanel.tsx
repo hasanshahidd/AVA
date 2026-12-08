@@ -3,7 +3,8 @@
 /**
  * One AI item in full (the register's side panel and the host's AI tab), in the order a reviewer reads it:
  * status + actions (Approve / Reject, Track as asset, Create model connection), what it is, where it runs, who uses
- * it, its risk factors, models, MCP servers, cloud resources, open findings, the approval decision, governance
+ * it, its risk factors, models, MCP servers, cloud resources, model connections + evaluations, gateway usage (AiActivity.tsx),
+ * open findings, the approval decision, governance
  * (criticality, use cases, contracts) and which collectors saw it.
  * Also the small shared pieces: the "AI" badge, approval chip, exposure cell, risk chip.
  */
@@ -15,11 +16,12 @@ import { TrackSoftware } from '@/components/assets/TrackSoftware';
 import { FindingsTotal } from '@/components/interactive/FindingsNum';
 import { usePermissions } from '@/hooks/usePermissions';
 import { assetsApi } from '@/lib/api';
+import { AiActivitySections } from './AiActivity';
 import { AiApprovalDialog } from './AiApprovalDialog';
 import {
   AI_FINDING_FAMILY, aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, approvalApplies, catLabel, FACTORS, fmtWhen,
   hostSoftware, hostSoftwareKey, isGatewayRow, isLoopback, riskBand, SOURCE_HELP, SOURCE_LABEL,
-  type AiApprovalStatus, type AiCloudResource, type AiItem, type AiServiceSection, type AiSource,
+  type AiApprovalStatus, type AiCloudResource, type AiItem, type AiModelEvaluation, type AiServiceSection, type AiSource,
 } from './aiApi';
 
 const CHIP = 'inline-flex items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[10.5px] font-semibold';
@@ -311,6 +313,18 @@ function RiskFactors({ r }: { r: AiItem }) {
   );
 }
 
+/** A model's latest LLM evaluation: pass / fail, linking to the experiment. */
+function EvalChip({ e }: { e: AiModelEvaluation }) {
+  const fail = e.gate === 'fail';
+  const tip = `Latest LLM evaluation "${e.name}"${e.evaluated_at ? `, ${fmtWhen(e.evaluated_at)}` : ''}: ${fail ? `failed on ${(e.failed_names ?? []).join(', ') || 'its thresholds'}` : 'passed every threshold'}. Open the experiment.`;
+  return (
+    <Link href={`/ai/evaluations/${e.experiment_id}`} title={tip} aria-label={tip} data-ai-model-eval={e.gate}
+      className={`${CHIP} ${fail ? 'bg-[#FBEAEA] text-[#B23A3A]' : 'bg-[#E7F5EE] text-[#1F7A54]'} hover:underline`}>
+      {fail ? 'Evaluation failed' : 'Evaluation passed'}
+    </Link>
+  );
+}
+
 export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; canEdit: boolean; canTrack: boolean; onTracked?: () => void }) {
   const canConnect = usePermissions().hasPermission('admin:settings:edit');
   const d = useQuery({ queryKey: aiItemKey(r.id), queryFn: () => aiItem(r.id), staleTime: 60_000 });
@@ -395,11 +409,14 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
       <Section title={`Models (${r.models?.length ?? 0})`} k="models">
         {r.models?.length ? (
           <ul className="m-0 list-none p-0">
-            {/* one row per model; its latest evaluation (F17, plan §8.22) goes on the right of the row once the API returns it */}
+            {/* one row per model; its latest LLM evaluation gate (F17, plan §8.22) on the right of the row */}
             {r.models.map((m) => (
               <li key={`${m.root_label ?? ''}/${m.name}`} className="flex items-baseline justify-between gap-3 border-b border-[#F4F6F8] py-1 text-[12px] last:border-b-0">
                 <span className="min-w-0 font-mono" style={{ overflowWrap: 'anywhere' }}>{m.name}{m.root_label && <span className={`ml-1.5 font-sans text-[11px] ${MUTED}`}>{m.root_label}</span>}</span>
-                <span className="shrink-0 tabular-nums text-[#64748B]">{fmtSize(m.size_bytes)}</span>
+                <span className="flex shrink-0 items-baseline gap-2">
+                  {m.latest_evaluation && <EvalChip e={m.latest_evaluation} />}
+                  <span className="tabular-nums text-[#64748B]">{fmtSize(m.size_bytes)}</span>
+                </span>
               </li>
             ))}
           </ul>
@@ -428,6 +445,9 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
         </Section>
       )}
       {r.sources?.includes('cloud') && <div className="border-t border-[#EEF1F4] py-2.5"><HostAiServiceStatus hostId={r.host_asset_id} /></div>}
+
+      {/* model connections, latest evaluation per model, gateway traffic + health (plan §8.26) */}
+      <AiActivitySections r={r} />
 
       {!gw && (
         <Section title="Open findings" k="findings" tip="Exposed runtimes, unapproved tools or SDKs and MCP shell access are raised as findings in Vulnerabilities, family AI Discovery.">

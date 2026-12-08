@@ -25,6 +25,7 @@ const DATASET_ICONS: Record<string, LucideIcon> = {
   advisories: ShieldAlert,
   ai_inventory: Sparkles,
   ai_usage_exposure: Sparkles,
+  llm_evaluations: Sparkles,
 };
 
 export interface DatasetOption {

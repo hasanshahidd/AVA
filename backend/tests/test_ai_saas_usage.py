@@ -127,6 +127,8 @@ def test_governance_permission_gates():
         dep = r.dependant.dependencies[0].call
         gates[r.path] = dep.__closure__[0].cell_contents
     assert gates == {"/ai-inventory/saas": "assets:ai_governance:view",
+                     "/ai-inventory/overview": "assets:ai_governance:view",
+                     "/ai-inventory/items/{item_id}/activity": "assets:ai_governance:view",
                      "/ai-inventory/saas/users": "assets:ai_governance:view_users",
                      "/ai-inventory/settings": "admin:settings:edit"}
 

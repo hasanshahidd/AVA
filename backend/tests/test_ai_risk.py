@@ -33,8 +33,8 @@ def test_catalog_entry_matches_the_approved_weights():
     c = tel.CATALOG["ai"]
     assert (c["weight"], c["fresh_days"]) == (20, 7)
     assert {k: f["weight"] for k, f in c["factors"].items()} == {
-        "exposure": 25, "approval": 20, "mcp_capability": 15, "model_source": 10, "secrets_exposure": 15,
-        "assessment": 15}   # §8.14 amends the §8.5 list
+        "exposure": 23, "approval": 18, "mcp_capability": 13, "model_source": 9, "secrets_exposure": 13,
+        "assessment": 14, "evaluation": 10}   # §8.14 and §8.22 amend the §8.5 list
     assert sum(f["weight"] for f in c["factors"].values()) == 100
     assert all(f["kind"] == "attr" for f in c["factors"].values())
     from grc.modules.ai_inventory.service import FACTOR_WEIGHTS

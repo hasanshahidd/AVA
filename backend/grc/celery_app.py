@@ -97,6 +97,7 @@ celery_app = Celery(
         "grc.tasks.helpdesk_digest",  # Help Desk per-agent daily digest email (night-b)
         "grc.tasks.helpdesk_itsm_sync",  # Help Desk two-way ITSM sync poll (itsm-sync)
         "grc.tasks.helpdesk_directory_sync",  # Help Desk scheduled directory sync: Entra or AD/LDAP (mail-ldap, r5)
+        "grc.modules.ai_evaluations.tasks",  # LLM evaluation experiments (long AI work, per-prompt commits)
         "grc.tasks.ai_gateway",  # customer AI gateway request-log retention purge
     ],
 )
@@ -189,6 +190,7 @@ celery_app.conf.update(
         "grc.tasks.helpdesk_digest.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_itsm_sync.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_directory_sync.*": {"queue": "parsing"},
+        "grc.modules.ai_evaluations.tasks.*": {"queue": "parsing"},
     },
 
     # ── Beat schedule ────────────────────────────────────────────────────────

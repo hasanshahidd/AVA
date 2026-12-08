@@ -48,7 +48,8 @@ CATEGORIES = ("identity", "hardware", "software", "security", "ownership",
               "business", "procurement", "lifecycle", "platform", "other")
 
 # Bookkeeping columns: they move on every touch and say nothing about the asset.
-_EXCLUDED_COLUMNS = {"id", "tenant_id", "created_at", "first_seen_at", "last_seen_at", "last_seen_source"}
+_EXCLUDED_COLUMNS = {"id", "tenant_id", "created_at", "first_seen_at", "last_seen_at", "last_seen_source",
+                     "software_details_json"}   # re-read hourly; its facts are journalled on the tracked software asset
 
 COLUMN_CATEGORIES: Dict[str, str] = {
     **dict.fromkeys(("name", "description", "asset_type", "asset_role", "platform_kind", "host_name", "fqdn",

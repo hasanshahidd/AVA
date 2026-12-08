@@ -70,6 +70,42 @@ function TestLine({ t }: { t: TestResult }) {
   );
 }
 
+type LatestEval = { id: number; name: string; gate: 'pass' | 'fail' | 'incomplete' | null; pass_rate: number | null; completed_at: string | null; target: { model: string } };
+
+/** The latest completed LLM evaluation of each model of this connection (F17, /ai/evaluations/latest). Hidden without
+ *  the AI governance view permission. */
+function LatestEvaluations({ connectionId }: { connectionId: number }) {
+  const q = useQuery({
+    queryKey: ['ai-evals', 'latest', connectionId], retry: false,
+    queryFn: async () => (await apiClient.get<{ evaluations: LatestEval[] }>('/ai/evaluations/latest', { params: { connection_id: connectionId } })).data.evaluations,
+  });
+  if (q.isError && (q.error as { response?: { status?: number } })?.response?.status === 403) return null;
+  const tone = { pass: [T.success, '#ECFDF5', 'Passed'], fail: [T.danger, '#FDECEC', 'Failed'], incomplete: [T.warning, '#FEF4E4', 'Incomplete'] } as const;
+  return (
+    <div className="flex flex-col gap-1.5 border-t pt-3" style={{ borderColor: T.border }} data-ai-latest-evaluations>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[12px] font-semibold" style={{ color: T.ink2 }}>Latest LLM evaluations</span>
+        <Link href={`/ai/evaluations/new?target=${connectionId}`} className={`text-[11.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Evaluate a model</Link>
+      </div>
+      {q.isLoading && <p className="text-[12px]" style={{ color: T.muted }}>Loading…</p>}
+      {q.isError && <p className="text-[12px]" style={{ color: T.danger }}>Could not load the evaluations.</p>}
+      {q.data && !q.data.length && <p className="text-[12px]" style={{ color: T.muted }}>No model of this connection has been evaluated yet.</p>}
+      {q.data?.map((e) => {
+        const [ink, bg, word] = tone[e.gate ?? 'incomplete'];
+        return (
+          <Link key={e.id} href={`/ai/evaluations/${e.id}`} className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[12px] hover:bg-[#F7FAFC] ${focusRing}`} style={{ borderColor: T.border }}>
+            <span className="min-w-0"><span className="font-mono" style={{ color: T.text, overflowWrap: 'anywhere' }}>{e.target.model}</span>
+              <span className="ml-1.5" style={{ color: T.muted }}>{e.name}</span></span>
+            <span className="shrink-0 rounded-full px-2 py-[1px] text-[10.5px] font-semibold" style={{ color: ink, background: bg }}>
+              {word}{e.pass_rate != null ? ` · ${Math.round(e.pass_rate * 100)}%` : ''}
+            </span>
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
+
 function ConnectionForm({ f, providers, ro, onClose, onSaved }: {
   f: Form; providers: Provider[]; ro: boolean; onClose: () => void; onSaved: (c: Conn | null) => void;
 }) {
@@ -195,6 +231,7 @@ function ConnectionForm({ f, providers, ro, onClose, onSaved }: {
             {test && <TestLine t={test} />}
           </div>
         )}
+        {saved && form.id != null && <LatestEvaluations connectionId={form.id} />}
       </div>
     </RightSlidePanel>
   );

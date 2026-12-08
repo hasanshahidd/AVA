@@ -28,6 +28,13 @@ _SORTS = {"name": lambda r: (r["name"] or "").lower(), "host": lambda r: (r["hos
           "category": lambda r: r["category"] or "", "approval": lambda r: r["approval"]["status"]}
 
 
+def _models(it: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The item's models, each with its latest LLM evaluation gate (ai_evaluations: set_evaluation), or None."""
+    evals = it.get("evaluations") or {}
+    return [{**m, "latest_evaluation": evals.get(m.get("name"))} if isinstance(m, dict) else m
+            for m in it.get("models") or []]
+
+
 def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Optional[str] = None) -> Dict[str, Any]:
     e = entry(it["key"]) or {}
     srcs = it.get("sources") or {}
@@ -38,7 +45,7 @@ def _row(host, it: Dict[str, Any], tracked_id: Optional[int], software_key: Opti
         "key": it["key"], "category": it.get("category"),
         "category_label": category_label(it.get("category")), "name": it.get("name"), "version": it.get("version"),
         "users": it.get("users") or [], "running": it.get("running"), "exposed": bool(it.get("exposed")),
-        "listen": it.get("listen") or [], "models": it.get("models") or [], "model_count": len(it.get("models") or []),
+        "listen": it.get("listen") or [], "models": _models(it), "model_count": len(it.get("models") or []),
         "mcp_servers": it.get("mcp_servers") or [], "approval": {"status": approval_status(it), "conditions": (it.get("approval") or {}).get("conditions")
                                                     if isinstance(it.get("approval"), dict) else None},
         "needs_approval": it.get("category") in TOOL_CATEGORIES, "sources": sorted(srcs), "source_detail": srcs,
@@ -132,21 +139,27 @@ def list_items(q: Optional[str] = None, category: Optional[str] = None, approval
     return {"rows": rows[start:start + limit], "total": len(rows), "counts": counts, "page": page, "limit": limit}
 
 
+def _find_row(db: Session, tid: int, item_id: str) -> Dict[str, Any]:
+    """One row by id: "{host_id}:{key}", or "gateway:{route_id}" for a customer AI gateway route. 400 / 404."""
+    if item_id.startswith("gateway:"):
+        rows = _gateway_rows(db, tid)
+    else:
+        parts = item_id.split(":", 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            raise HTTPException(400, "item id is {host_id}:{key}")
+        rows = _rows(db, hosts_with_ai(db, tid, [int(parts[0])]))
+    row = next((r for r in rows if r["id"] == item_id), None)
+    if row is None:
+        raise HTTPException(404, "AI item not found")
+    return row
+
+
 @router.get("/items/{item_id}")
 def get_item(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     tid = _tenant(db, user)
-    if item_id.startswith("gateway:"):     # a customer AI gateway route (read-only)
-        row = next((r for r in _gateway_rows(db, tid) if r["id"] == item_id), None)
-        if row is None:
-            raise HTTPException(404, "AI item not found")
+    row = _find_row(db, tid, item_id)
+    if row["id"].startswith("gateway:"):     # a customer AI gateway route (read-only)
         return {**row, "approval_detail": None, "catalogue": None, "data_handling": None, "contracts": []}
-    parts = item_id.split(":", 1)
-    if len(parts) != 2 or not parts[0].isdigit():
-        raise HTTPException(400, "item id is {host_id}:{key}")
-    hosts = hosts_with_ai(db, tid, [int(parts[0])])
-    row = next((r for r in _rows(db, hosts) if r["id"] == item_id), None)
-    if row is None:
-        raise HTTPException(404, "AI item not found")
     e = entry(row["key"]) or {}
     return {**row, "approval_detail": approval_for(db, tid, row["key"], row["host_asset_id"]),
             "catalogue": entry(row["key"]), "data_handling": e.get("data_handling"),
@@ -239,7 +252,25 @@ def saas_services(days: int = Query(30, ge=1, le=30), db: Session = Depends(get_
             "connectors": identity_connectors(db, tid)}
 
 
-@saas_router.get("/saas/users", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view_users"))])
+@saas_router.get("/overview", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view"))])
+def ai_overview(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """The AI & LLM Overview (plan §8.26): KPIs, breakdowns, hosts by AI risk, trend, recent AI events, LLM
+    evaluation gates and gateway usage + health. AI items count as AI items only, never as assets."""
+    from .overview import summary
+    tid = _tenant(db, user)
+    hosts = hosts_with_ai(db, tid)
+    return summary(db, tid, _rows(db, hosts) + _gateway_rows(db, tid), hosts)
+
+
+@saas_router.get("/items/{item_id}/activity", dependencies=[Depends(require_tenant_permission("assets:ai_governance:view"))])
+def item_activity(item_id: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """One AI item's model connections, latest evaluation per model and gateway traffic + health of its routes."""
+    from .overview import activity
+    tid = _tenant(db, user)
+    return activity(db, tid, _find_row(db, tid, item_id))
+
+
+@saas_router.get("/saas/users",dependencies=[Depends(require_tenant_permission("assets:ai_governance:view_users"))])
 def saas_users(key: Optional[str] = Query(None, max_length=64), days: int = Query(30, ge=1, le=30),
                db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     """Per user and service. Users are pseudonyms unless the tenant opted in to names."""

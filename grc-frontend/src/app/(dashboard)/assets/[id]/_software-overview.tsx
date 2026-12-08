@@ -33,9 +33,20 @@ export type SoftwareProfile = {
   /** once agent-backed: its CIS scan (started with N rules, or why not) and its vulnerability check */
   checks?: { cis?: { at?: string; rules?: number | null; reason?: string | null } | null;
             vuln?: { status: string; findings?: number | null; started_at?: string | null; finished_at?: string | null } | null };
+  /** the host's in-depth read of this program (agent 1.3.6+ / credentialed scan: agent/details/*) and AI Discovery's facts */
+  deep?: Deep | null;
+};
+type Folder = { path: string; kind: string; entries?: number | null; items?: { name: string; dir?: boolean; size_kb?: number; modified?: string }[];
+  configs?: { file: string; size_kb?: number | null; modified?: string; text?: string }[] };
+export type Deep = {
+  read_at?: string | null; via?: string | null; install?: Record<string, string>; icon?: string | null;
+  files?: any[]; running?: any[]; ports?: number[]; services?: any[]; autostart?: any[]; tasks?: any[]; file_types?: string[]; folders?: Folder[];
+  ai?: { row_id?: number; category?: string; running?: boolean | null; listen?: any[]; models?: any[]; mcp_servers?: any[]; users?: string[];
+    risk?: number | string | null; approval?: { status?: string } | null } | null;
 };
 
-type Section = { title: string; keys?: string[]; rows?: [string, any][]; empty: 'login' | 'agent' | 'none'; note?: string };
+type Section = { title: string; keys?: string[]; rows?: [string, any][]; empty: 'login' | 'agent' | 'none' | 'deep'; note?: string;
+  blocks?: [string, any][]; folders?: Folder[] };
 type Page = { key: string; label: string; sections: Section[] };
 
 const sec = (pp: any, k: string) => {
@@ -46,8 +57,50 @@ const sec = (pp: any, k: string) => {
 const has = (v: any) => v != null && v !== '' && !(Array.isArray(v) && !v.length) && !(typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
 const pick = (o: any, keys: string[]) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => keys.some((x) => k.toLowerCase().includes(x))));
 
-/** the pages for one software asset, from its kind and what was collected */
+/** the pages for one software asset: its kind's pages, then what the host read of it in depth (and AI facts) */
 export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
+  const deep = deepPages(p);
+  // not tracked and it needs a login: what the host could read without one comes first
+  return !p.asset_id && p.needs_login ? [...deep, ...kindPages(p, pp)] : [...kindPages(p, pp), ...deep];
+}
+
+const yes = (v: any) => (v == null ? null : v ? 'yes' : 'no');
+/** Generic for every program (agent/details/*): install facts, files and signature, what runs, startup, file types, folders */
+function deepPages(p: SoftwareProfile): Page[] {
+  const d = p.deep;
+  if (!d) return [];
+  const pages: Page[] = [];
+  const ai = d.ai;
+  if (ai) {
+    pages.push({ key: 'ai', label: 'AI', sections: [
+      { title: 'What AI Discovery found', empty: 'deep', rows: [
+        ['Category', ai.category], ['Running', yes(ai.running)], ['Users', (ai.users || []).join(', ')],
+        ['Approval', ai.approval?.status], ['Risk', ai.risk],
+      ], blocks: [['listening', ai.listen], ['local models', ai.models], ['MCP servers', ai.mcp_servers]] },
+    ] });
+  }
+  if (d.install && Object.keys(d.install).length) {
+    pages.push({ key: 'install', label: 'Install', sections: [{ title: 'How it is installed', empty: 'deep', rows: Object.entries(d.install) }] });
+  }
+  if (d.files?.length) pages.push({ key: 'files', label: 'Files & signature', sections: [{ title: 'Its executables', empty: 'deep', blocks: [['files', d.files]] }] });
+  pages.push({ key: 'activity', label: 'Running & ports', sections: [
+    { title: 'Running now', empty: 'deep', rows: [['Running', d.running?.length ? `yes, ${d.running.length} process${d.running.length > 1 ? 'es' : ''}` : 'no'],
+      ['Listening ports', d.ports?.length ? d.ports.join(', ') : 'none']], blocks: [['processes', d.running]] },
+    ...(d.services?.length ? [{ title: 'Its services', empty: 'deep' as const, blocks: [['services', d.services]] as [string, any][] }] : []),
+  ] });
+  if (d.autostart?.length || d.tasks?.length) {
+    pages.push({ key: 'autostart', label: 'Startup & tasks', sections: [{ title: 'Starts automatically', empty: 'deep',
+      blocks: [['startup entries', d.autostart], ['scheduled tasks', d.tasks]] }] });
+  }
+  if (d.file_types?.length) pages.push({ key: 'types', label: 'File types', sections: [{ title: 'File types it opens', empty: 'deep', blocks: [['file types', d.file_types]] }] });
+  if (d.folders?.length) {
+    pages.push({ key: 'folders', label: 'Files & folders', sections: [{ title: 'Its folders and config files', empty: 'deep', folders: d.folders,
+      note: 'Config files only (never user documents); every password, token and key in them is replaced by *** on the host before it is sent.' }] });
+  }
+  return pages;
+}
+
+function kindPages(p: SoftwareProfile, pp: any): Page[] {
   const summ = pp?.summary?.data || {};
   const swa = pp?.software_agent || {};
   const inv = p.inventory || {};
@@ -124,6 +177,32 @@ export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
     sections: [{ title: p.kind === 'developer' ? 'Version and install path' : 'Version, publisher and install path', empty: 'agent', rows: appRows }] }];
 }
 
+/** a program's folders: what sits in each, and its config files (secrets masked on the host) to open */
+function Folders({ v, note }: { v: Folder[]; note?: string }) {
+  return (
+    <div className="space-y-2.5" data-software-folders={v.length}>
+      {note && <p className="m-0 text-[11.5px] text-[#6b7787]">{note}</p>}
+      {v.map((f) => (
+        <div key={f.path} className="rounded-lg border border-[#eef1f3] px-3 py-2">
+          <p className={`m-0 text-[12px] font-semibold text-[#0f1f2b] ${MONO} break-all`}>{f.path}</p>
+          <p className="m-0 text-[11px] text-[#8a95a1]">{f.kind === 'install' ? 'install folder' : f.kind === 'config' ? 'configuration' : 'data folder'}{f.entries != null ? ` · ${f.entries} item${f.entries === 1 ? '' : 's'}` : ''}</p>
+          {!!f.items?.length && (
+            <div className="mt-1.5 flex flex-wrap gap-1">{f.items.slice(0, 25).map((i) => (
+              <span key={i.name} className={`rounded border border-[#e3e8ec] bg-white px-1.5 py-0.5 text-[11px] ${MONO}`} title={[i.size_kb != null && !i.dir ? `${i.size_kb} KB` : null, i.modified].filter(Boolean).join(' · ')}>{i.dir ? `${i.name}/` : i.name}</span>
+            ))}</div>
+          )}
+          {(f.configs || []).map((c) => (
+            <details key={c.file} className="mt-1.5">
+              <summary className="cursor-pointer text-[12px] font-semibold text-[#005B96]">{c.file}<span className="font-normal text-[#8a95a1]">{[c.size_kb != null ? ` · ${c.size_kb} KB` : null, c.modified ? ` · ${c.modified}` : null].join('')}{c.text ? '' : ' · listed, not read'}</span></summary>
+              {c.text && <pre className={`m-0 mt-1 max-h-[320px] overflow-auto whitespace-pre-wrap rounded bg-[#F7F9FA] p-2 text-[11px] text-[#0f1f2b] ${MONO}`}>{c.text}</pre>}
+            </details>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Value({ v }: { v: any }) {
   if (!Array.isArray(v)) {
     if (v && typeof v === 'object') return <div>{Object.entries(v).filter(([, x]) => has(x)).slice(0, 40).map(([k, x]) => <Row key={k} label={k.replace(/_/g, ' ')} value={typeof x === 'object' ? JSON.stringify(x) : String(x)} />)}</div>;
@@ -166,7 +245,7 @@ export function plainNote(note: string, p: SoftwareProfile): string {
 function HowToGet({ how, p, onLogin, onAgent }: { how: Section['empty']; p: SoftwareProfile; onLogin: () => void; onAgent: () => void }) {
   const btn = 'ml-1 font-semibold text-[#005B96] hover:underline';
   if (!p.asset_id) {   // not tracked yet (its page before it is an asset): nothing to set up from here
-    return <span data-software-why="untracked">{p.needs_login ? 'Needs its own login: track it as an asset to add one.' : `${p.runs_on.name}’s CAIVA agent reads this within the hour, without a login.`}</span>;
+    return <span data-software-why="untracked">{p.needs_login ? 'Needs its own login: track it as an asset to add one.' : `Not read yet. ${p.runs_on.name} needs CAIVA agent 1.3.6 or later (it reads every program every 6 hours) or a credentialed scan.`}</span>;
   }
   if (how === 'login') {
     // its CAIVA agent is connected and reads the database with its own local login: that login is what lacks the rights
@@ -192,7 +271,8 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
   return (
     <div className="grid grid-cols-1 gap-2.5" data-software-page={page.key}>
       {page.sections.map((s) => {
-        const found = (s.keys || []).map((k) => [k, sec(pp, k)] as const).filter(([, x]) => x);
+        const found = [...(s.keys || []).map((k) => [k, sec(pp, k)] as const),
+          ...(s.blocks || []).filter(([, v]) => has(v)).map(([k, v]) => [k, { status: 'discovered', data: v }] as const)].filter(([, x]) => x);
         const rows = (s.rows || []).filter(([, v]) => has(v));
         const errOf = (d: any): string | null => {
           const v = Array.isArray(d) && d.length ? Object.values(d[0] ?? {}).map(String).find((t) => /^(ERROR|FATAL):/i.test(t)) : null;
@@ -201,13 +281,13 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
         const withData = found.filter(([, x]) => has(x!.data) && !errOf(x!.data));
         const notes = found.filter(([, x]) => (!has(x!.data) && x!.note) || errOf(x!.data))
           .map(([k, x]) => `${k.replace(/_/g, ' ')}: ${plainNote(String(x!.note || errOf(x!.data)), p)}`);
-        const empty = !rows.length && !withData.length;
+        const empty = !rows.length && !withData.length && !s.folders?.length;
         // reported, and there is nothing (no managed policies, no extensions): say so, not "not collected yet"
         const none = empty && found.some(([, x]) => x!.status === 'discovered' && !x!.note);
         // a card with some rows still says where the missing ones come from
         const missing = empty ? [] : (s.rows || []).filter(([, v]) => !has(v)).map(([k]) => k.toLowerCase());
         return (
-          <Card key={s.title} title={s.title} meta={none ? 'none found' : empty ? 'not collected yet' : undefined}>
+          <Card key={s.title} title={s.title} meta={none ? 'none found' : empty ? 'not collected yet' : s.empty === 'deep' && p.deep?.read_at ? `read ${String(p.deep.read_at).slice(0, 16).replace('T', ' ')} UTC by ${p.deep.via === 'credentialed_scan' ? 'the credentialed scan' : 'its host’s CAIVA agent'}` : undefined}>
             <div data-software-section={s.title}>
               {rows.map(([k, v]) => <Row key={k} label={k} value={String(v)} />)}
               {withData.map(([k, x]) => (
@@ -216,6 +296,7 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
                   <Value v={x!.data} />
                 </div>
               ))}
+              {s.folders?.length ? <Folders v={s.folders} note={s.note} /> : null}
               {notes.map((n) => <p key={n} className="m-0 mt-1 text-[11.5px] text-[#7a6427]">{n}</p>)}
               {missing.length > 0 && s.empty !== 'none' && (
                 <p className="m-0 mt-1.5 text-[11.5px] text-[#6b7787]" data-software-missing>
@@ -227,7 +308,7 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
                   None. {p.agent?.reported_at ? `Its CAIVA agent's last report (${String(p.agent.reported_at).slice(0, 16).replace('T', ' ')}) found none.` : 'The last report found none.'}
                 </p>
               )}
-              {empty && !none && !notes.length && (   // a specific reason above (e.g. access rules denied) is not repeated generically
+              {empty && !none && !notes.length && s.empty !== 'deep' && (   // a specific reason above (e.g. access rules denied) is not repeated generically
                 <p className="m-0 text-[12px] text-[#6b7787]" data-software-empty>
                   {s.note || <HowToGet how={s.empty} p={p} onLogin={() => setLogin(true)} onAgent={() => setAgent(true)} />}
                 </p>
