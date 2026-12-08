@@ -130,7 +130,7 @@ def test_overview_counts_ai_items_only_and_breaks_them_down(env):
     assert d["gateway"]["totals"]["requests"] == 6 and d["gateway"]["totals"]["errors"] == 1   # every call of the tenant
     assert sum(p["requests"] for p in d["gateway"]["timeline"]) == 6 and d["gateway"]["previous"]["requests"] == 0
     # only enabled routes: no disabled "old-route", no "(none)" group for calls that named no route
-    assert [x["label"] for x in d["gateway"]["routes"]] == ["chat-local"] and d["gateway"]["health"] == {"down": 1}
+    assert [x["label"] for x in d["gateway"]["routes"]] == ["chat-local"] and d["gateway"]["health"] == {"low_traffic": 1}
     text = json.dumps(d)
     assert not [s for s in SECRETS if s in text]
 
@@ -146,7 +146,7 @@ def test_item_activity_joins_connection_evaluations_and_gateway(env):
     assert set(routes) == {"chat-local", "old-route"} and routes["old-route"]["enabled"] is False
     rt = routes["chat-local"]
     assert (rt["last_24h"]["requests"], rt["last_24h"]["errors"]) == (4, 1)
-    assert rt["health"]["status"] == "down" and a["traffic"]["7d"]["tokens_in"] == 50    # 1 of 4 failed: >= 25 %
+    assert rt["health"]["status"] == "low_traffic" and a["traffic"]["7d"]["tokens_in"] == 50    # 4 calls: below the 20-call minimum
     assert not [s for s in SECRETS if s in json.dumps(a)]
     gw = env["api"].get(f"/ai-inventory/items/gateway:{env['route'].id}/activity").json()
     assert [c["id"] for c in gw["connections"]] == [env["conn"].id] and "chat-local" in {x["name"] for x in gw["routes"]}
