@@ -88,6 +88,8 @@ export const LEVELS: Level[] = [
   own('advisories', 'Advisories', 'Advisories', /^\/advisories$/, 'advisories: title, CVE, source, product'),
   own('advisories-history', 'Advisories', 'Match history', /^\/advisories\/history$/, 'match runs'),
 
+  own('ai-observability', 'AI Observability', 'Sessions and insights', /^\/ai\/observability(\/.*)?$/, 'AI sessions, sources and turns'),
+
   own('agents', 'Agents', 'Agents', /^\/admin\/agents$/, 'agents'),
   own('connectors', 'Connectors', 'Connectors', /^\/admin\/connectors$/, 'connections'),
   own('cloud-connectors', 'Connectors', 'Cloud connectors', /^\/admin\/cloud-connectors$/, 'cloud connectors'),

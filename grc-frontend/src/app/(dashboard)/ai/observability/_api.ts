@@ -1,0 +1,180 @@
+/** AI Observability API (/ai-observability, plan §8.27): types and fetchers. Private file. */
+import apiClient from '@/lib/api';
+
+export { errText } from '../gateway/_api';
+
+export type Range = '1h' | '24h' | '7d' | '30d';
+export const RANGES = [{ value: '1h', label: '1 h' }, { value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
+export const RANGE_KEYS: Range[] = ['1h', '24h', '7d', '30d'];
+
+export type Source = {
+  id: number; label: string; service_name: string; service_version: string | null; agent_name: string | null;
+  host_name: string | null; host_ip: string | null; stream: string | null; catalogue_key: string | null;
+  host_asset_id: number | null; host_asset_name: string | null; ai_item_ref: string | null; registered: boolean;
+  approval: 'approved' | 'rejected' | 'unreviewed' | null; approval_by: string | null; approval_at: string | null;
+  budget_usd: number | null; models: string[]; has_traces: boolean; first_seen: string | null; last_seen: string | null;
+  month_cost_usd?: number; month_tokens?: number;
+};
+
+export type Totals = {
+  traces: number; errors: number; error_rate: number; p50_ms: number | null; p95_ms: number | null; cost_usd: number;
+  tokens: number; tokens_in: number; tokens_out: number; cache_read?: number; sessions?: number;
+};
+export type Point = {
+  t: string; traces: number; errors: number; cost_usd: number; tokens_in: number; tokens_out: number;
+  invoke_agent: number; chat: number; execute_tool: number; other: number;
+};
+export type Insights = {
+  range: Range; bucket: 'minute' | 'hour' | 'day'; from: string; to: string; totals: Totals; previous: Totals;
+  timeline: { points: Point[]; services: string[]; requests_by_service: Record<string, number | string>[]; errors_by_service: Record<string, number | string>[] };
+  latency_by_model: { model: string; calls: number; p50_ms: number | null; p90_ms: number | null; p95_ms: number | null; p99_ms: number | null }[];
+  by_model: { model: string; spans: number; tokens_in: number; tokens_out: number; cost_usd: number; errors: number }[];
+  by_source: { source_id: number | null; label: string; host_name: string | null; ai_item_ref: string | null; host_asset_id: number | null; traces: number; errors: number; cost_usd: number; tokens: number }[];
+  health: { key: string; label: string; pct: number | null; hint: string }[];
+  sources: Source[]; gateway_included: boolean;
+};
+
+export type SessionRow = {
+  id: string; kind: 'telemetry' | 'gateway'; source_id: number | null; source: string | null; host_name: string | null;
+  host_asset_id: number | null; ai_item_ref: string | null; user: string | null; session_key: string | null; turns: number;
+  errors: number; duration_ms: number | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null;
+  from_metrics: boolean; status: 'ok' | 'error'; rule_hits: number; started_at: string | null; last_activity: string | null;
+  first_message: string | null; content_deleted: boolean; app_tag?: string | null;
+};
+export type SessionPage = {
+  rows: SessionRow[]; total: number; page: number; page_size: number; sources: Source[]; capture_text: boolean; can_read_content: boolean;
+};
+
+export type Step = {
+  span_id: string; parent_span_id: string | null; kind: 'invoke_agent' | 'chat' | 'execute_tool' | 'other'; name: string;
+  offset_ms: number; duration_ms: number; model: string | null; provider: string | null; agent_name: string | null;
+  tool_name: string | null; tokens_in: number | null; tokens_out: number | null; cache_read: number | null; cache_write: number | null;
+  cost_usd: number | null; cost_source: string | null; status: 'ok' | 'error'; error_type: string | null;
+};
+export type Evaluation = { job_id: number; at: string; judge_model: string; passed: boolean | null;
+  metrics: Record<string, { status: string; score: number | null; passed: boolean | null; reason: string | null; error: string | null }> };
+export type Turn = {
+  id: number | string; idx: number; trace_id: string | null; started_at: string | null; duration_ms: number; model: string | null;
+  spans: number; tool_calls: number; tokens_in: number | null; tokens_out: number | null; cache_read: number | null;
+  cache_write: number | null; cost_usd: number | null; status: 'ok' | 'error'; errors: number; rule_hits: number;
+  has_content: boolean; review_status: 'queued' | 'reviewed' | null;
+  review: { label?: string; score?: number | null; note?: string | null; by?: string; at?: string } | null;
+  evaluation: Evaluation | null; steps?: Step[]; gateway_request_id?: number;
+};
+export type RuleKey = 'model_allowlist' | 'risky_tool' | 'data_leak' | 'budget';
+export type RuleHit = {
+  id: number; rule: RuleKey; severity: string; source_id: number | null; session_id: number | null; turn_id: number | null;
+  span_id: string | null; host_asset_id: number | null; ai_item_ref: string | null; subject: string; detail: string;
+  vuln_id: string | null; created_at: string; finding_id?: number | null; finding_status?: string | null;
+  source?: string | null; host_name?: string | null;
+};
+export type SessionDetail = {
+  session: SessionRow; source: Source | null; can_read_content: boolean; turns: Turn[]; rule_hits: RuleHit[];
+  cards: { turns: number; errors: number; error_rate: number; duration_avg_ms: number | null; duration_max_ms: number | null;
+    duration_total_ms: number; cost_usd: number | null; tokens_in: number | null; tokens_out: number | null; cache_read: number;
+    cache_write: number; cache_share: number | null };
+  ribbon: { turn_id: number | string; idx: number; cost_usd: number | null; duration_ms: number; tokens: number; status: 'ok' | 'error' }[];
+  hotspots: { tools: { tool: string; calls: number; total_ms: number; errors: number }[]; cost: Turn[]; slowest: Turn[] };
+};
+export type TurnContent = {
+  status: 'available' | 'restricted' | 'deleted' | 'not_captured'; deleted_by?: string | null; deleted_at?: string | null;
+  items: { span_id: string; role: 'prompt' | 'reply' | 'tool_input' | 'tool_output'; text: string; truncated: boolean; secrets_masked: number; pii_masked: boolean }[];
+};
+
+export type GraphNode = { id: string; kind: 'agent' | 'subagent' | 'model' | 'tool'; label: string; calls: number; errors: number;
+  source_id?: number; ai_item_ref?: string | null; host_asset_id?: number | null; gateway?: boolean };
+export type GraphEdge = { source: string; target: string; count: number; errors: number; total_ms: number; tokens: number };
+export type Graph = { range: Range; nodes: GraphNode[]; edges: GraphEdge[] };
+export type AgentBehaviour = {
+  id: string; label: string; source_id: number; turns: number; tool_calls: number; tool_errors: number; model_calls: number;
+  loops: number; loop_turns: number[]; max_tools_in_turn: number; avg_tools_per_turn: number; tool_error_rate: number;
+  tool_preferences: { tool: string; calls: number; share: number }[]; failure_patterns: { pattern: string; count: number }[];
+};
+
+export type Rules = {
+  model_allowlist: { enabled: boolean; models: string[] }; risky_tools: { enabled: boolean; tools: string[] };
+  data_leak: { enabled: boolean }; budget: { enabled: boolean; usd_per_month: number | null };
+};
+export type SettingsBody = { capture_text: boolean; pii_mask: boolean; retention_days: number; payload_retention_days: number; rules: Rules };
+export type Settings = SettingsBody & { can_edit: boolean; fixed: {
+  retention_min_days: number; retention_max_days: number; payload_retention_min_days: number; payload_retention_max_days: number;
+  text_cap_kb: number; secrets_always_masked: boolean; default_rpm: number; max_body_mb: number; risky_tools_default: string[] } };
+
+export type IngestKey = { id: number; name: string; prefix: string; last4: string; rpm_limit: number; state: 'active' | 'revoked';
+  revoked_at: string | null; last_used_at: string | null; created_at: string | null };
+export type Guide = { key: string; name: string; env: Record<string, string>; note: string; gen_ai: boolean; kind: 'env' | 'settings' };
+export type Onboarding = { endpoint: string; paths: Record<'traces' | 'logs' | 'metrics', string>; placeholder: string;
+  active_keys: number; guides: Guide[]; auth: string[]; stream_header: string };
+
+export type Discovery = { range: Range; thresholds: { slow_ms: number; expensive_usd: number | null }; total: number;
+  rows: (Turn & { session_id: number; source: string | null; source_id: number; reasons: { kind: string; label: string }[] })[] };
+export type ReviewRow = Turn & { session_id: number; source_id: number; source: string | null };
+export type EvalJob = { id: number; name: string; enabled: boolean; source_id: number | null; judge_connection_id: number;
+  judge_model: string; scorers: string[]; sample_pct: number; max_turns_per_run: number; max_usd_per_day: number;
+  spent_today_usd: number; last_run_at: string | null;
+  last_result: { scored: number; passed: number; failed: number; skipped: number; errors: number; cost_usd: number; stopped: string | null } | null };
+export type EvalJobs = { jobs: EvalJob[]; can_edit: boolean; scorers: { key: string; name: string; kind: string }[];
+  connections: { id: number; name: string; provider: string; models: string[] }[]; limits: { max_turns_per_run: number; max_usd_per_day: number } };
+
+const B = '/ai-observability';
+export const QK = {
+  insights: (r: Range, s: number | null) => ['ai-obs', 'insights', r, s] as const,
+  sessions: (p: Record<string, unknown>) => ['ai-obs', 'sessions', p] as const,
+  session: (id: string) => ['ai-obs', 'session', id] as const,
+  content: (id: number | string) => ['ai-obs', 'content', id] as const,
+  graph: (r: Range, s: number | null) => ['ai-obs', 'graph', r, s] as const,
+  behaviour: (r: Range, s: number | null) => ['ai-obs', 'behaviour', r, s] as const,
+  sources: ['ai-obs', 'sources'] as const,
+  settings: ['ai-obs', 'settings'] as const,
+  evidence: (r: string, rule: string) => ['ai-obs', 'evidence', r, rule] as const,
+  keys: ['ai-obs', 'keys'] as const,
+  onboarding: ['ai-obs', 'onboarding'] as const,
+  discovery: (r: Range) => ['ai-obs', 'discovery', r] as const,
+  review: (s: string) => ['ai-obs', 'review', s] as const,
+  jobs: ['ai-obs', 'eval-jobs'] as const,
+};
+
+const get = async <T>(path: string, params?: Record<string, unknown>) => (await apiClient.get<T>(`${B}${path}`, { params })).data;
+export const getInsights = (range: Range, source_id: number | null) => get<Insights>('/insights', { range, source_id: source_id ?? undefined });
+export const getSessions = (p: Record<string, unknown>) => get<SessionPage>('/sessions', p);
+export const getSession = (id: string) => get<SessionDetail>(`/sessions/${encodeURIComponent(id)}`);
+export const getContent = (turnId: number | string) => get<TurnContent>(`/turns/${turnId}/content`);
+export const getGraph = (range: Range, source_id: number | null) => get<Graph>('/graph', { range, source_id: source_id ?? undefined });
+export const getBehaviour = (range: Range, source_id: number | null) =>
+  get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, source_id: source_id ?? undefined });
+export const getSources = () => get<{ sources: Source[]; can_edit: boolean }>('/sources');
+export const getSettings = () => get<Settings>('/settings');
+export const getEvidence = (range: string, rule: string) =>
+  get<{ rows: RuleHit[]; total: number; by_rule: Record<string, number>; can_edit: boolean }>('/evidence', { range: range || undefined, rule: rule || undefined });
+export const getKeys = () => get<{ keys: IngestKey[]; can_edit: boolean }>('/keys');
+export const getOnboarding = () => get<Onboarding>('/onboarding');
+export const getDiscovery = (range: Range) => get<Discovery>('/discovery', { range });
+export const getReview = (status: 'queued' | 'reviewed') => get<{ rows: ReviewRow[]; can_edit: boolean }>('/review', { status });
+export const getJobs = () => get<EvalJobs>('/eval-jobs');
+
+export const putSettings = async (body: SettingsBody) => (await apiClient.put<Settings>(`${B}/settings`, body)).data;
+export const putSource = async (id: number, body: { approval?: string; budget_usd?: number }) =>
+  (await apiClient.put<Source>(`${B}/sources/${id}`, body)).data;
+export const createKey = async (name: string, rpm_limit: number | null) =>
+  (await apiClient.post<IngestKey & { key: string }>(`${B}/keys`, { name, rpm_limit })).data;
+export const revokeKey = async (id: number) => (await apiClient.post<IngestKey>(`${B}/keys/${id}/revoke`)).data;
+export const deleteSession = async (id: string, level: 'content' | 'session') =>
+  (await apiClient.delete<{ deleted: number }>(`${B}/sessions/${id}`, { params: { level } })).data;
+export const reviewTurn = async (id: number, body: { action: 'queue' | 'done' | 'clear'; label?: string; score?: number | null; note?: string | null }) =>
+  (await apiClient.post<Turn>(`${B}/turns/${id}/review`, body)).data;
+export const turnToDataset = async (id: number, body: { dataset_id?: number; new_name?: string }) =>
+  (await apiClient.post<{ dataset_id: number; dataset_name: string; version: number; items: number }>(`${B}/turns/${id}/dataset`, body)).data;
+export const saveJob = async (id: number | null, body: Record<string, unknown>) =>
+  (id ? await apiClient.put<EvalJob>(`${B}/eval-jobs/${id}`, body) : await apiClient.post<EvalJob>(`${B}/eval-jobs`, body)).data;
+export const deleteJob = async (id: number) => (await apiClient.delete(`${B}/eval-jobs/${id}`)).data;
+export const runJob = async (id: number) => (await apiClient.post(`${B}/eval-jobs/${id}/run`)).data;
+/** A finding raised by a rule becomes a Help Desk ticket the same way as every other finding (Vulnerabilities > Create ticket). */
+export const ticketFor = async (findingId: number) =>
+  (await apiClient.post<{ created?: boolean; ticket?: string; external_ticket_id?: string }>(`/vuln-management/vulnerabilities/${findingId}/push-to-itsm`)).data;
+
+export const RULE_LABEL: Record<RuleKey, string> = {
+  model_allowlist: 'Model outside the allow-list', risky_tool: 'Risky tool on a sensitive host',
+  data_leak: 'Secret or personal data', budget: 'Over the monthly budget',
+};
+export const aiItemHref = (ref: string | null | undefined) => (ref ? `/assets?tab=ai&ai.pick=${encodeURIComponent(ref)}` : null);
+export const hostHref = (id: number | null | undefined) => (id ? `/assets/${id}` : null);
