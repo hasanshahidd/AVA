@@ -3,6 +3,7 @@
 /** One AI call in depth: timeline with ms per step, the conversation and the reply (administrators only; every
  *  opening is audited server-side), tokens in / out / total, cost, latency, guardrail verdicts, feature, callsite
  *  and user, request id, copy as JSON, and the two delete levels. */
+import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
@@ -22,6 +23,8 @@ export function CallDrawer({ id, onClose }: { id: number | null; onClose: () => 
       if (level === 'request') onClose();
     },
   });
+  const { reset } = del;
+  useEffect(() => { reset(); }, [id, reset]);   // a failed delete of one call must not show on the next
   const d = q.data;
   const admin = d != null && d.content_status !== 'restricted';
   const name = d ? `AI call ${d.id}` : '';

@@ -63,7 +63,7 @@ export function CallsTab({ preset, openCall }: { preset: Record<string, string>;
   const [contentText, setContentText] = useState('');
   const q = useDebounced(text.trim());
   const cq = useDebounced(contentText.trim());
-  const [page, setPage] = useState(1);
+  const [paging, setPaging] = useState({ base: '', page: 1 });
   const [sort, setSort] = useState('-occurred_at');
   const [selected, setSelected] = useState<Set<number>>(new Set());
 
@@ -75,7 +75,11 @@ export function CallsTab({ preset, openCall }: { preset: Record<string, string>;
     if (cq) f.content_q = cq;
     return f;
   }, [range, from, to, filters, q, cq]);
-  useEffect(() => { setPage(1); setSelected(new Set()); }, [base]);
+  // A filter change shows page 1 in the same render, so no request goes out for a page the new filter lacks.
+  const baseKey = JSON.stringify(base);
+  const page = paging.base === baseKey ? paging.page : 1;
+  const setPage = (f: (p: number) => number) => setPaging({ base: baseKey, page: f(page) });
+  useEffect(() => { setSelected(new Set()); }, [baseKey]);
   const params = { ...base, page, page_size: PAGE_SIZE, sort };
   const r = useQuery({ queryKey: QK.calls(params), queryFn: () => getCalls(params), placeholderData: keepPreviousData, refetchInterval: 60_000 });
   const d = r.data;
@@ -134,6 +138,11 @@ export function CallsTab({ preset, openCall }: { preset: Record<string, string>;
           </label>
         )}
       </div>
+      {admin && contentText && (
+        <p className="text-[12px]" style={{ color: T.muted }} data-content-search-note>
+          Searching prompt and reply text reads every stored call in the chosen dates, so it can be slow on a very large log. Narrow the dates to speed it up.
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {FILTERS.map((k) => (
           <Pick key={k} label={LABEL[k]} value={filters[k]} options={opts[k]} onChange={(v) => setFilters((f) => ({ ...f, [k]: v || undefined }))} />

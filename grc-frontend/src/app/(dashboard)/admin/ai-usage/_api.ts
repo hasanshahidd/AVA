@@ -28,11 +28,12 @@ export type Overview = {
   breakdown: Record<Dim, Breakdown[]>; slowest: CallRow[]; recent_errors: CallRow[];
 };
 export type Health = { as_of: string; thresholds: HealthThresholds; features: HealthRow[]; models: HealthRow[] };
-export type CaptureBody = { capture: boolean; pii_mask: boolean; payload_retention_days: number };
+export type CaptureBody = { capture: boolean; pii_mask: boolean; payload_retention_days: number; retention_days: number };
 export type CaptureSettings = CaptureBody & {
   can_edit: boolean;
   fixed: {
     payload_retention_min_days: number; payload_retention_max_days: number; payload_cap_kb: number;
+    retention_min_days: number; retention_max_days: number;
     secrets_always_masked: boolean; health: HealthThresholds; not_captured: string[];
   };
 };

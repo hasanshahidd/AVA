@@ -8,7 +8,7 @@ from .connectors import _tenant_loop
 @shared_task(name="ai_gateway.purge_all")
 def ai_gateway_purge_all() -> dict:
     """Daily: delete captured prompts and replies past each tenant's payload retention (default 30 days) and
-    customer-gateway request-log rows past its log retention (default 90 days)."""
+    request-log rows (customer gateway and CAIVA's own calls) past its log retention (default 90 days)."""
     from ..ai_gateway.capture import purge as purge_own
     from ..ai_gateway.customer.stats import purge
     return {"gateway": _tenant_loop(purge, "AI gateway request-log purge"),

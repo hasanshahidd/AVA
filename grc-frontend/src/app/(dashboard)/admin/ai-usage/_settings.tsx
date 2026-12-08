@@ -10,7 +10,10 @@ import { T } from '@/lib/interactive/tokens';
 import { Box } from '../ai-guardrails/_box';
 import { QK, getSettings, putSettings, type CaptureBody, type CaptureSettings } from './_api';
 
-const pick = (x: CaptureSettings): CaptureBody => ({ capture: x.capture, pii_mask: x.pii_mask, payload_retention_days: x.payload_retention_days });
+const pick = (x: CaptureSettings): CaptureBody => ({
+  capture: x.capture, pii_mask: x.pii_mask, payload_retention_days: x.payload_retention_days, retention_days: x.retention_days,
+});
+const within = (v: number, min: number, max: number) => v >= min && v <= max;
 
 function Form({ s }: { s: CaptureSettings }) {
   const qc = useQueryClient();
@@ -18,7 +21,8 @@ function Form({ s }: { s: CaptureSettings }) {
   useEffect(() => setF(pick(s)), [s]);
   const save = useMutation({ mutationFn: () => putSettings(f), onSuccess: (x) => qc.setQueryData(QK.settings, x) });
   const fx = s.fixed;
-  const ok = f.payload_retention_days >= fx.payload_retention_min_days && f.payload_retention_days <= fx.payload_retention_max_days;
+  const ok = within(f.payload_retention_days, fx.payload_retention_min_days, fx.payload_retention_max_days)
+    && within(f.retention_days, fx.retention_min_days, fx.retention_max_days);
   const dirty = JSON.stringify(f) !== JSON.stringify(pick(s));
   const ro = !s.can_edit;
   return (
@@ -34,6 +38,8 @@ function Form({ s }: { s: CaptureSettings }) {
         </Toggle>
         <Days label="Keep prompts and replies for" value={f.payload_retention_days} min={fx.payload_retention_min_days} max={fx.payload_retention_max_days}
           disabled={ro} onChange={(v) => setF({ ...f, payload_retention_days: v })} hint="Then the text is deleted; the call and its metrics stay." />
+        <Days label="Keep the call log for" value={f.retention_days} min={fx.retention_min_days} max={fx.retention_max_days}
+          disabled={ro} onChange={(v) => setF({ ...f, retention_days: v })} hint="Then the call, its metrics and any stored text are deleted." />
         {!ro && (
           <div className="flex items-center justify-end gap-3">
             {save.isSuccess && !dirty && <span role="status" className="text-[12.5px]" style={{ color: T.success }}>Saved.</span>}
@@ -60,6 +66,7 @@ export function SettingsTab() {
           <li>Secrets (keys, passwords, tokens, connection strings) are always masked before storing, whatever the setting above.</li>
           <li>Prompt and reply text is shown only to administrators. Every opening and every delete is recorded in the audit log, without the text.</li>
           <li>The text never appears in global search or in report datasets.</li>
+          <li>The call log is kept at least {fx.retention_min_days} days, so a month of trends and health is always there.</li>
           <li>Never stored here: {fx.not_captured.join('; ')}.</li>
         </ul>
       </Box>
