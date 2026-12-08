@@ -968,7 +968,7 @@ def _ai_observability_evidence_spec() -> "DatasetSpec":
         AiObsRuleHit, permissions=["assets:ai_governance:*"], fields=[k for k, _ in cols], labels=dict(cols),
         search=["subject", "detail", "ai_item_ref"], sortable=["id", "created_at", "rule", "severity", "subject"],
         filterable={"rule": "badge", "severity": "badge", "subject": "text", "ai_item_ref": "text", "created_at": "date"},
-        default_order=("created_at", "desc"))
+        default_order=("created_at", "desc"), row_post=_no_formulas)   # tool / model names come from telemetry
 
 
 SERVER_DATASETS["ai_observability_evidence"] = _ai_observability_evidence_spec()
