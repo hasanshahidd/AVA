@@ -51,7 +51,7 @@ def test_hostile_input_masks_in_linear_time_and_is_capped_before_masking():
     t = time.perf_counter()
     raw, cut, _n = content.prepare({"messages": [{"role": "user", "content": hostile}]}, pii=False)
     assert time.perf_counter() - t < 1 and cut and len(raw.encode()) <= content.PAYLOAD_CAP
-    assert mask_secrets("see postgres://app:Pa55@db.local/x")[0] == f"see postgres://{MASK}:{MASK}@db.local/x"
+    assert masking._rules("see postgres://app:Pa55@db.local/x")[0] == f"see postgres://{MASK}:{MASK}@db.local/x"
 
 
 def test_a_cut_never_leaves_half_a_secret():
