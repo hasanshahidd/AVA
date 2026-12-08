@@ -12,8 +12,8 @@ calls (customer/content.py: masking and the 64 KB cap are reused from there, not
 from __future__ import annotations
 
 import logging
+import queue
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -30,7 +30,28 @@ NOT_CAPTURED = ("customer_gateway", "guardrail_test")
 MAX_PENDING = 200          # captures waiting for the background thread; past this a capture is dropped (logged)
 _CHUNK = 500               # ids per delete statement (bounded bind parameters)
 
-_pool: Optional[ThreadPoolExecutor] = None
+_WORKERS = 2
+
+
+class _DaemonPool:
+    """Two daemon worker threads: unlike ThreadPoolExecutor they never hold up interpreter / worker shutdown
+    (a capture still queued then is lost, the AI call never is)."""
+
+    def __init__(self) -> None:
+        self._q: "queue.SimpleQueue" = queue.SimpleQueue()
+        for i in range(_WORKERS):
+            threading.Thread(target=self._loop, name=f"ai-capture-{i}", daemon=True).start()
+
+    def submit(self, fn, *args) -> None:
+        self._q.put((fn, args))
+
+    def _loop(self) -> None:
+        while True:
+            fn, args = self._q.get()
+            fn(*args)     # _run never raises
+
+
+_pool: Optional[_DaemonPool] = None
 _pending = 0
 _lock = threading.Lock()
 
@@ -95,7 +116,7 @@ def submit(slug: str, event_id: Optional[int], request: Any, reply: Any) -> None
             return
         _pending += 1
         if _pool is None:
-            _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-capture")
+            _pool = _DaemonPool()
         pool = _pool
     try:
         pool.submit(_run, slug, event_id, request, reply)

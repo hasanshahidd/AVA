@@ -191,6 +191,13 @@ def test_capture_queue_is_bounded(monkeypatch):
     assert seen == [] and capture._pending == capture.MAX_PENDING
 
 
+def test_capture_runs_on_daemon_threads_that_never_block_shutdown():
+    import threading
+    done, ran_on = threading.Event(), []
+    capture._DaemonPool().submit(lambda: (ran_on.append(threading.current_thread()), done.set()))
+    assert done.wait(5) and ran_on[0].daemon and ran_on[0].name.startswith("ai-capture")
+
+
 def test_large_prompt_is_truncated_to_the_cap(env):
     ask(env, "word " * 40_000)
     (p,) = payloads(env)
