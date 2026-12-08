@@ -9,7 +9,7 @@ import base64
 import binascii
 import json
 import zlib
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 MAX_BODY_BYTES = 10 * 1024 * 1024        # compressed and inflated
 MAX_ATTR_DEPTH = 8                        # nested array / kvlist attribute values
@@ -96,9 +96,15 @@ def decode(kind: str, content_type: Optional[str], body: bytes) -> Dict[str, Any
 
 # ─── value helpers (both shapes: JSON ints may be strings, enums ints or names) ─
 
-def attr_value(v: Any, depth: int = 0) -> Any:
-    if not isinstance(v, dict) or depth > MAX_ATTR_DEPTH:
+MAX_VALUES = 2048                         # decoded values per attribute set, nested ones included
+MAX_ITEMS = 256                           # keys of one attribute set / items of one array
+
+
+def attr_value(v: Any, depth: int = 0, left: Optional[List[int]] = None) -> Any:
+    left = left if left is not None else [MAX_VALUES]
+    if not isinstance(v, dict) or depth > MAX_ATTR_DEPTH or left[0] <= 0:
         return None
+    left[0] -= 1
     if "stringValue" in v:
         return v["stringValue"]
     if "boolValue" in v:
@@ -114,17 +120,23 @@ def attr_value(v: Any, depth: int = 0) -> Any:
         except (TypeError, ValueError):
             return None
     if "arrayValue" in v:
-        return [attr_value(x, depth + 1) for x in (v["arrayValue"] or {}).get("values") or []][:256]
+        values = (v["arrayValue"] or {}).get("values") if isinstance(v["arrayValue"], dict) else None
+        return [attr_value(x, depth + 1, left) for x in values[:MAX_ITEMS]] if isinstance(values, list) else []
     if "kvlistValue" in v:
-        return attrs((v["kvlistValue"] or {}).get("values"), depth + 1)
+        kv = v["kvlistValue"]
+        return attrs(kv.get("values") if isinstance(kv, dict) else None, depth + 1, left)
     return None
 
 
-def attrs(items: Any, depth: int = 0) -> Dict[str, Any]:
+def attrs(items: Any, depth: int = 0, left: Optional[List[int]] = None) -> Dict[str, Any]:
+    """OTLP key/value list -> dict; at most MAX_ITEMS keys per level and MAX_VALUES values in all (nested too)."""
+    left = left if left is not None else [MAX_VALUES]
     out: Dict[str, Any] = {}
-    for a in (items or [])[:256] if isinstance(items, list) else []:
+    for a in items[:MAX_ITEMS] if isinstance(items, list) else []:
+        if left[0] <= 0:
+            break
         if isinstance(a, dict) and isinstance(a.get("key"), str):
-            out[a["key"][:200]] = attr_value(a.get("value"), depth)
+            out[a["key"][:200]] = attr_value(a.get("value"), depth, left)
     return out
 
 
