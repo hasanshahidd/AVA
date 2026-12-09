@@ -42,7 +42,8 @@ const fmtTokens = (n: number) => {
   return String(n || 0);
 };
 const fmtFull = (n: number) => new Intl.NumberFormat().format(n || 0);
-const money = (n: number) => '$' + (n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (n: number) => (n > 0 && n < 0.01 ? '< $0.01'
+  : '$' + (n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const utilColor = (pct: number) => (pct >= 85 ? C.rust : pct >= 70 ? C.amber : C.green);
 
 const RANGES = [
@@ -545,7 +546,7 @@ function TokenUsage() {
             {drillOpen && <AiCalls drill={drillOpen} onClose={() => dr.clear()} />}
 
             <div style={{ marginTop: 12, fontSize: 11.5, color: C.disabled, textAlign: 'center' }}>
-              Token counts are captured per provider call · cost estimated at the configured blended rate · trends compare against the immediately preceding window.
+              Token counts are captured per provider call · cost estimated at the configured blended rate, except LLM evaluations, the AI gateway and connection tests, which run on your own AI model connections and show their price-list cost (they do not use the monthly quota) · trends compare against the immediately preceding window.
             </div>
           </div></>
         )}

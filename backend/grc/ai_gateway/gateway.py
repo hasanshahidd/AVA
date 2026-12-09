@@ -184,12 +184,14 @@ def usage_totals(slug: str) -> Dict[str, float]:
     from grc.models import AIUsageEvent
     now = datetime.utcnow()
     day, month = now.replace(hour=0, minute=0, second=0, microsecond=0), now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    from grc.services.ai_usage import CONNECTION_SOURCE
+    own = AIUsageEvent.attribution_source != CONNECTION_SOURCE     # calls billed to a tenant's own key: not ours to cap
     db = open_tenant_session(slug)
     try:
-        calls = db.query(func.count(AIUsageEvent.id)).filter(AIUsageEvent.occurred_at >= day).scalar() or 0
+        calls = db.query(func.count(AIUsageEvent.id)).filter(AIUsageEvent.occurred_at >= day, own).scalar() or 0
         tokens, cost = db.query(func.coalesce(func.sum(AIUsageEvent.total_tokens), 0),
                                 func.coalesce(func.sum(AIUsageEvent.estimated_cost), 0)).filter(
-            AIUsageEvent.occurred_at >= month).one()
+            AIUsageEvent.occurred_at >= month, own).one()
         return {"calls_today": float(calls), "tokens_month": float(tokens or 0), "cost_month": float(cost or 0)}
     finally:
         db.close()

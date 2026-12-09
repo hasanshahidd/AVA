@@ -214,3 +214,37 @@ def test_records_failed_attempt_without_breaking_caller(monkeypatch):
     assert event.error_type == "TimeoutError"
     assert "secret" not in (event.usage_metadata or {})
 
+
+
+def test_connection_calls_show_their_real_cost_and_stay_out_of_caivas_quota_and_limits(monkeypatch):
+    from datetime import datetime, timedelta
+    from decimal import Decimal
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from grc.ai_gateway import gateway
+    from grc.models import AIModuleBudget, AITokenBudgetConfig, AIUsageEvent
+    from grc.services import ai_usage_report
+
+    engine = create_engine("sqlite://")
+    for m in (AIUsageEvent, AITokenBudgetConfig, AIModuleBudget):
+        m.__table__.create(engine)
+    db = sessionmaker(bind=engine)()
+    now = datetime.utcnow()
+    then = now - timedelta(minutes=1)
+    db.add_all([
+        AIUsageEvent(module_key="erm", feature_key="risk_suggest", total_tokens=1_000_000, occurred_at=then),
+        AIUsageEvent(module_key="ai_evaluations", feature_key="llm_evaluations", total_tokens=500_000,
+                     estimated_cost=Decimal("0.24"), attribution_source=ai_usage.CONNECTION_SOURCE, occurred_at=then)])
+    db.commit()
+
+    out = ai_usage_report.build_overview(db, "24h", now=now)
+    rate = out["blended_rate_per_million"]
+    costs = {m["module_key"]: m["cost"] for m in out["modules"]}
+    assert costs == {"erm": round(rate, 2), "ai_evaluations": 0.24}
+    assert out["summary"]["total_tokens"] == 1_500_000 and out["summary"]["total_cost"] == pytest.approx(rate + 0.24)
+    assert out["quota"]["cycle_used"] == 1_000_000                    # CAIVA's quota: its own AI only
+    assert {m["label"] for m in out["modules"]} >= {"LLM Evaluations"}
+
+    monkeypatch.setattr("grc.db.open_tenant_session", lambda slug: sessionmaker(bind=engine)())
+    totals = gateway.usage_totals("bank-a")
+    assert totals["tokens_month"] == 1_000_000 and totals["calls_today"] == 1

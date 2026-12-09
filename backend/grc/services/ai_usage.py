@@ -198,6 +198,7 @@ def _callsite_attribution() -> tuple[str, str, str]:
             or filename.endswith("/services/ai_usage.py")
             or filename.endswith("/grc/config.py")
             or "/grc/ai_gateway/" in filename
+            or filename.endswith("/modules/ai_models/adapters.py")
         ):
             continue
         relative = filename.split("/grc/", 1)[1]
@@ -423,3 +424,53 @@ def record_provider_attempt(
     except Exception:
         # Telemetry must never break the product's AI operation.
         return
+
+
+# attribution_source of a call made with a tenant's own AI model connection (LLM evaluations, the customer AI
+# gateway, connection tests): billed to that key, so CAIVA's own AI quota and limits leave it out.
+CONNECTION_SOURCE = "model_connection"
+
+
+def record_connection_call(conn: Any, model: Optional[str], *, usage: Optional[dict] = None,
+                           raw_model: Optional[str] = None, error: Optional[BaseException] = None,
+                           duration_ms: int = 0, api_family: str = "chat_completions",
+                           context: Optional[AIUsageContext] = None) -> None:
+    """Keep one model-connection call with CAIVA's AI usage, priced from the model price list. Never raises.
+    usage: {"input": int|None, "output": int|None} as grc.modules.ai_models.adapters returns it."""
+    if not enabled():
+        return
+    ctx = context or current_context()
+    if not ctx.tenant_slug:
+        logger.debug("AI usage: model-connection call without a tenant context not recorded")
+        return
+    module, feature, callsite = _callsite_attribution()
+    tin, tout = int((usage or {}).get("input") or 0), int((usage or {}).get("output") or 0)
+    try:
+        from ..db import open_tenant_session
+        from ..models import AIUsageEvent
+        from ..modules.ai_models import pricing
+
+        db = open_tenant_session(ctx.tenant_slug)
+        try:
+            cost = (pricing.cost_usd(conn.provider, model, usage, pricing.tenant_overrides(db, getattr(conn, "tenant_id", None)),
+                                     raw_model=raw_model) if usage else None)
+            operation_id = ctx.operation_id or ctx.request_id or uuid.uuid4().hex
+            db.add(AIUsageEvent(
+                request_id=ctx.request_id, operation_id=operation_id, background_job_id=ctx.background_job_id,
+                actor_user_id=ctx.actor_user_id, actor_username=ctx.actor_username, actor_type=ctx.actor_type,
+                module_key=ctx.module_key or module, feature_key=ctx.feature_key or feature,
+                attribution_source=CONNECTION_SOURCE, endpoint=ctx.endpoint, http_method=ctx.http_method,
+                provider=(conn.provider or "unknown")[:50], api_family=api_family, requested_model=model,
+                response_model=raw_model, prompt_tokens=tin, completion_tokens=tout, total_tokens=tin + tout,
+                estimated_cost=Decimal(str(cost)) if cost is not None else None,
+                pricing_version="model price list" if cost is not None else None,
+                status="failed" if error else "success", error_type=type(error).__name__ if error else None,
+                duration_ms=max(0, int(duration_ms or 0)), attempt_number=1,
+                usage_metadata={"callsite": callsite, "connection_id": getattr(conn, "id", None),
+                                "connection": getattr(conn, "name", None)},
+            ))
+            db.commit()
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 - usage telemetry must never break the AI call it describes
+        logger.warning("AI usage: could not record a model-connection call", exc_info=True)

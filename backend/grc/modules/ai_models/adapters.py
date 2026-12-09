@@ -429,11 +429,31 @@ async def _sse(resp: httpx.Response) -> AsyncIterator[str]:
         yield "\n".join(data)
 
 
+def _record(conn: Any, model: str, out: Optional[dict], error: Optional[BaseException], started: float,
+            api_family: str = "chat_completions", context: Any = None) -> None:
+    """Keep the call with the tenant's AI usage (Administration > AI usage), billed to this connection."""
+    from grc.services import ai_usage
+    ai_usage.record_connection_call(conn, model, usage=(out or {}).get("usage"), raw_model=(out or {}).get("raw_model"),
+                                    error=error, duration_ms=round((time.monotonic() - started) * 1000),
+                                    api_family=api_family, context=context)
+
+
 async def _stream(conn: Any, messages: List[dict], model: str, temperature, max_tokens, tools,
-                  timeout: float) -> AsyncIterator[dict]:
+                  timeout: float, context: Any = None) -> AsyncIterator[dict]:
     url, headers, params, body = _prepare(conn, messages, model, temperature, max_tokens, tools, stream=True)
-    key = _key(conn)
     started = time.monotonic()
+    try:
+        async for event in _stream_events(conn, url, headers, params, body, timeout, started):
+            if event["type"] == "done":
+                await anyio.to_thread.run_sync(lambda: _record(conn, model, event, None, started, context=context))
+            yield event
+    except ModelCallError as exc:
+        await anyio.to_thread.run_sync(lambda: _record(conn, model, None, exc, started, context=context))
+        raise
+
+
+async def _stream_events(conn: Any, url, headers, params, body, timeout: float, started: float) -> AsyncIterator[dict]:
+    key = _key(conn)
     async with _aclient(conn, timeout) as client:
         for attempt in range(MAX_RETRIES + 1):
             try:
@@ -472,14 +492,21 @@ def chat(conn: Any, messages: List[dict], *, model: str, temperature: Optional[f
          timeout: float = DEFAULT_TIMEOUT_S):
     """One chat completion (see the module docstring for the shapes). Raises ModelCallError."""
     if stream:
-        return _stream(conn, messages, model, temperature, max_tokens, tools, timeout)
+        from grc.services import ai_usage
+        return _stream(conn, messages, model, temperature, max_tokens, tools, timeout, ai_usage.current_context())
     url, headers, params, body = _prepare(conn, messages, model, temperature, max_tokens, tools, stream=False)
     key = _key(conn)
     started = time.monotonic()
-    with _client(conn, timeout) as client:
-        data = _json(_send(lambda: client.post(url, headers=headers, params=params, json=body), key))
-    result = _anthropic_result(data) if conn.provider == "anthropic" else _openai_result(data)
-    return {**result, "latency_ms": round((time.monotonic() - started) * 1000)}
+    try:
+        with _client(conn, timeout) as client:
+            data = _json(_send(lambda: client.post(url, headers=headers, params=params, json=body), key))
+        result = _anthropic_result(data) if conn.provider == "anthropic" else _openai_result(data)
+    except ModelCallError as exc:
+        _record(conn, model, None, exc, started)
+        raise
+    out = {**result, "latency_ms": round((time.monotonic() - started) * 1000)}
+    _record(conn, model, out, None, started)
+    return out
 
 
 def embed(conn: Any, inputs: List[str], *, model: str, dimensions: Optional[int] = None,
@@ -503,8 +530,15 @@ def embed(conn: Any, inputs: List[str], *, model: str, dimensions: Optional[int]
         body["dimensions"] = dimensions
     key = _key(conn)
     started = time.monotonic()
-    with _client(conn, timeout) as client:
-        data = _json(_send(lambda: client.post(url, headers=headers, params=params, json=body), key))
+    try:
+        with _client(conn, timeout) as client:
+            data = _json(_send(lambda: client.post(url, headers=headers, params=params, json=body), key))
+    except ModelCallError as exc:
+        _record(conn, model, None, exc, started, "embeddings")
+        raise
+    u = data.get("usage") if isinstance(data, dict) and isinstance(data.get("usage"), dict) else {}
+    _record(conn, model, {"usage": {"input": _int(u.get("prompt_tokens")), "output": None},
+                          "raw_model": data.get("model") if isinstance(data, dict) else None}, None, started, "embeddings")
     rows = data.get("data") if isinstance(data, dict) else None
     if not isinstance(rows, list) or len(rows) != len(inputs):
         raise ModelCallError("bad_response", GENERIC)

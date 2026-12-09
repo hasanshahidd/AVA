@@ -651,3 +651,58 @@ def test_create_from_an_ai_item_through_the_api(db):
                                                    "allow_private_network": True, "ai_item_ref": f"{a.id}:cursor"})
     assert bad.status_code == 422
     assert api.get("/ai-models/connections/from-ai-item", params={"item_id": "nope"}).status_code == 404
+
+
+# ─── AI usage: a connection call is kept with Administration > AI usage ─────
+
+@pytest.fixture
+def usage_rows(monkeypatch):
+    from grc.modules.ai_models import pricing
+    rows = []
+
+    class _Session:
+        def add(self, row):
+            rows.append(row)
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+    monkeypatch.setattr("grc.db.open_tenant_session", lambda slug: _Session())
+    monkeypatch.setattr(pricing, "tenant_overrides", lambda db, tid: {})
+    return rows
+
+
+def test_a_connection_call_is_kept_with_ai_usage_at_its_price(service_answers, usage_rows):
+    from grc.modules.ai_models import pricing
+    from grc.services import ai_usage
+    service_answers["handler"] = lambda r: httpx.Response(200, json=OPENAI_ANSWER)
+    with ai_usage.usage_scope(tenant_slug="bank-a", module_key="ai_evaluations", feature_key="llm_evaluations"):
+        chat(conn(), MSGS, model="gpt-4o-mini")
+        service_answers["handler"] = lambda r: httpx.Response(401, json={"error": {"message": "bad key"}})
+        with pytest.raises(adapters.ModelCallError):
+            chat(conn(), MSGS, model="gpt-4o-mini")
+    ok, failed = usage_rows
+    assert (ok.attribution_source, ok.module_key, ok.feature_key, ok.total_tokens, ok.status) == (
+        ai_usage.CONNECTION_SOURCE, "ai_evaluations", "llm_evaluations", 13, "success")
+    price = pricing.cost_usd("openai", "gpt-4o-mini", {"input": 12, "output": 1}, {}, raw_model="gpt-4o-mini-2024-07-18")
+    assert price and float(ok.estimated_cost) == pytest.approx(price)
+    assert (failed.status, failed.total_tokens, failed.estimated_cost) == ("failed", 0, None)
+
+
+def test_a_streamed_connection_call_is_kept_once_it_ends(service_answers, usage_rows):
+    from grc.services import ai_usage
+    service_answers["handler"] = lambda r: httpx.Response(200, text=OLLAMA_STREAM,
+                                                           headers={"content-type": "text/event-stream"})
+    with ai_usage.usage_scope(tenant_slug="bank-a", module_key="ai_gateway", feature_key="customer_gateway"):
+        events = run_stream(conn("ollama"), model="qwen2:0.5b")
+    assert events[-1]["type"] == "done"
+    [row] = usage_rows
+    assert (row.module_key, row.total_tokens, row.status) == ("ai_gateway", 16, "success")
+
+
+def test_a_connection_call_without_a_tenant_is_not_kept(service_answers, usage_rows):
+    service_answers["handler"] = lambda r: httpx.Response(200, json=OPENAI_ANSWER)
+    chat(conn(), MSGS, model="gpt-4o-mini")
+    assert usage_rows == []

@@ -54,6 +54,10 @@ _MODULE_LABELS = {
     "bcm": "Business Continuity",
     "documents": "Documents",
     "unclassified": "Unclassified",
+    "ai_evaluations": "LLM Evaluations",
+    "ai_gateway": "AI Gateway",
+    "ai_models": "AI model connections",
+    "ai_observability": "AI Observability",
 }
 
 # A few fixed colors so the flagship modules match the design; the rest are
@@ -195,11 +199,17 @@ def build_overview(db, range_key: str, now: Optional[datetime] = None) -> dict:
     module_budgets = {b.module_key: int(b.monthly_budget or 0)
                       for b in db.query(AIModuleBudget).all()}
 
-    def cost(tokens: float) -> float:
-        return round((tokens / 1_000_000.0) * rate, 2)
+    # Calls made with a tenant's own model connection (LLM evaluations, the AI gateway) carry their real cost from
+    # the model price list; everything else is estimated at the blended rate.
+    conn_module = _connection_spend(db, start, now, [AIUsageEvent.module_key])
+    conn_feature = _connection_spend(db, start, now, [AIUsageEvent.module_key, AIUsageEvent.feature_key])
+
+    def cost(tokens: float, own: tuple = (0, 0.0)) -> float:
+        return round(((tokens - own[0]) / 1_000_000.0) * rate + own[1], 4 if own[1] else 2)
 
     # ---- range totals + previous-window total (for the headline trend) ----
     cur_tokens, cur_calls, cur_users = _totals(db, start, now)
+    conn_total = (sum(t for t, _ in conn_module.values()), sum(c for _, c in conn_module.values()))
     prev_tokens, _, _ = _totals(db, prev_start, start)
 
     # ---- per-module + per-feature aggregation over the range ----
@@ -211,7 +221,8 @@ def build_overview(db, range_key: str, now: Optional[datetime] = None) -> dict:
     # ---- billing-cycle usage per module (budget windows are always the cycle) ----
     cycle_start = _cycle_start(now, cycle_day)
     cycle_module = {r[0]: r[1] for r in _grouped(db, cycle_start, now, [AIUsageEvent.module_key])}
-    cycle_total = sum(cycle_module.values())
+    # the monthly quota is CAIVA's own AI: tokens billed to a tenant's own model connection do not use it up
+    cycle_total = sum(cycle_module.values()) - sum(t for t, _ in _connection_spend(db, cycle_start, now, [AIUsageEvent.module_key]).values())
 
     features_by_module: dict[str, list] = {}
     for mk, fk, toks in feature_rows:
@@ -226,7 +237,7 @@ def build_overview(db, range_key: str, now: Optional[datetime] = None) -> dict:
                 "feature_key": fk,
                 "label": _humanize(fk),
                 "tokens": int(ft),
-                "cost": cost(ft),
+                "cost": cost(ft, conn_feature.get((mk, fk), (0, 0.0))),
                 "share": _pct(ft, cur_tokens),
                 "trend": _trend(ft, prev_feature.get((mk, fk), 0)),
             }
@@ -237,7 +248,7 @@ def build_overview(db, range_key: str, now: Optional[datetime] = None) -> dict:
             "label": module_label(mk),
             "color": module_color(mk),
             "tokens": int(toks),
-            "cost": cost(toks),
+            "cost": cost(toks, conn_module.get(mk, (0, 0.0))),
             "share": _pct(toks, cur_tokens),
             "trend": _trend(toks, prev_module.get(mk, 0)),
             "budget": budget,
@@ -306,7 +317,7 @@ def build_overview(db, range_key: str, now: Optional[datetime] = None) -> dict:
         "cost_configured": rate > 0,
         "summary": {
             "total_tokens": int(cur_tokens),
-            "total_cost": cost(cur_tokens),
+            "total_cost": cost(cur_tokens, conn_total),
             "calls": int(cur_calls),
             "active_users": int(cur_users),
             "daily_average": int(cur_tokens / range_days),
@@ -355,6 +366,17 @@ def _totals(db, start, end):
         .one()
     )
     return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
+
+
+def _connection_spend(db, start, end, cols) -> dict:
+    """{group key: (tokens, USD)} of the calls billed to a tenant's own model connection."""
+    from .ai_usage import CONNECTION_SOURCE
+    q = (db.query(*cols, func.coalesce(func.sum(AIUsageEvent.total_tokens), 0),
+                  func.coalesce(func.sum(AIUsageEvent.estimated_cost), 0))
+         .filter(AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end,
+                 AIUsageEvent.attribution_source == CONNECTION_SOURCE)
+         .group_by(*cols))
+    return {(tuple(r[:-2]) if len(cols) > 1 else r[0]): (int(r[-2] or 0), float(r[-1] or 0)) for r in q.all()}
 
 
 def _grouped(db, start, end, cols):
