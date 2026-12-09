@@ -427,3 +427,26 @@ def test_apply_surface_keeps_ai_services():
     resolver._apply_surface(a, {"open_ports": [11434],
                                 "fingerprint": {"surface_scan": {"ai_services": [{"key": "ollama"}]}}})
     assert a.platform_properties["surface"]["ai_services"] == [{"key": "ollama"}]
+
+
+# ───────────────────────── application virtualenvs ─────────────────────────
+def test_linux_venv_packages_are_found_by_name_only():
+    out = LINUX_OUT.replace("===AI_MCP===", "===AI_VENV===\ntransformers-4.47.1.dist-info\nrequests-2.31.0.dist-info\n"
+                            "not-a-dist-info\n===AI_MCP===")
+    out = out.replace('[{"name": "transformers", "version": "4.46.0"}, ', "[")  # only the venv has it
+    t = _by_key(aa.parse_ai_linux(out, aa._entries()))["transformers"]
+    assert "venv:transformers" in t["evidence"] and t["version"] == "4.47.1"
+
+
+def test_linux_venv_block_is_read_only_and_ships_no_paths():
+    sh = aa.build_linux_script(aa._entries())
+    assert ssh_safe(sh) == (True, "")
+    venv = sh.split("===AI_VENV===")[1].split("===AI_MCP===")[0]
+    assert "-name '*.dist-info'" in venv and "%f" in venv and "%p" not in venv and "timeout 20 find" in venv
+
+
+def test_windows_venv_batch_is_read_only_and_parsed():
+    b = aa.build_win_batches(aa._entries())[-1]
+    assert "dist-info" in b and ps_safe(b) == (True, "") and len(b) < 2400
+    items = _by_key(aa.parse_ai_windows([json.dumps({"venv": "Transformers-4.40.2.dist-info"})], aa._entries()))
+    assert items["transformers"]["version"] == "4.40.2" and "venv:Transformers" in items["transformers"]["evidence"]

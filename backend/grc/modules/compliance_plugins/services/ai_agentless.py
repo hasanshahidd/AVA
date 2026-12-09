@@ -203,6 +203,23 @@ _MCP_PY = (
 )
 
 
+# Where application virtualenvs live; system site-packages are covered by pip list.
+_VENV_ROOTS_LINUX = ("/opt", "/srv", "/home", "/root", "/var/www", "/usr/local", "/app")
+_VENV_GLOBS_WIN = (r"C:\Users\*\*\*\Lib\site-packages", r"C:\Users\*\*\*\*\Lib\site-packages",
+                   r"C:\*\*\Lib\site-packages", r"C:\*\*\*\Lib\site-packages")
+_DIST_INFO = re.compile(r"^(?P<name>.+?)-(?P<ver>\d[^-]*)\.dist-info$")
+
+
+def _venv_rows(names: Iterable[str]) -> List[Dict[str, str]]:
+    """'langchain_core-0.2.1.dist-info' -> {"name": "langchain_core", "version": "0.2.1"}."""
+    rows = []
+    for n in names:
+        m = _DIST_INFO.match((n or "").strip())
+        if m:
+            rows.append({"name": m.group("name"), "version": m.group("ver")})
+    return rows
+
+
 def build_linux_script(entries: Dict[str, dict]) -> str:
     """One read-only, marker-fenced POSIX script. Every block is time- and size-capped."""
     parts = [
@@ -232,6 +249,12 @@ def build_linux_script(entries: Dict[str, dict]) -> str:
         "echo '===AI_PIP==='",
         "command -v python3 1>/dev/null 2>/dev/null && timeout 20 python3 -m pip list --format=json "
         "2>/dev/null | head -c 400000; echo",
+        # Application virtualenvs: the system pip above never sees them. Ships the
+        # *.dist-info directory NAME only (package-version), never its path.
+        "echo '===AI_VENV==='",
+        "for d in " + " ".join(_VENV_ROOTS_LINUX) + "; do [ -d \"$d\" ] && timeout 20 find \"$d\" -xdev "
+        "-maxdepth 10 -type d -name '*.dist-info' -path '*-packages/*' -printf '%f\\n' 2>/dev/null ; done "
+        "| sort -u | head -n 5000",
         "echo '===AI_MCP==='",
         "command -v python3 1>/dev/null 2>/dev/null && timeout 10 python3 -c '"
         + _MCP_PY % (json.dumps([[c, g] for c, _k, lin, _w in _MCP_CLIENTS for g in lin]), _PKG_RE)
@@ -292,6 +315,10 @@ _PS_MISC = (
     "if($g){{$o.gpu=(& $g.Source --query-gpu=name,memory.total --format=csv,noheader,nounits) -join \"`n\";"
     "$o.gpuproc=(& $g.Source --query-compute-apps=process_name --format=csv,noheader) -join \"`n\"}}"
 )
+_PS_VENV = (
+    "$o.venv=@(Get-ChildItem -Path {globs} -Directory -Filter *.dist-info | "
+    "Select-Object -ExpandProperty Name -Unique | Select-Object -First 5000)"
+)
 
 
 def _ps_list(values: Iterable[str]) -> str:
@@ -322,6 +349,7 @@ def build_win_batches(entries: Dict[str, dict]) -> List[str]:
         + _chunked(_PS_PATHS, sorted({g for g, _k in _path_index(entries, "win")}), "globs")
         + _chunked(_PS_MODELS, roots, "roots")
         + [_PS_HEAD + _PS_MISC.format(clients=_ps_list(clients)) + _PS_FOOT]
+        + [_PS_HEAD + _PS_VENV.format(globs=_ps_list(_VENV_GLOBS_WIN)) + _PS_FOOT]
     )
 
 
@@ -437,7 +465,7 @@ def parse_ai_linux(stdout: str, entries: Optional[Dict[str, dict]] = None) -> Di
     entries = entries if entries is not None else _entries()
     s = _sections(stdout)
     obs: Dict[str, Any] = {"proc": [], "listen": [], "http": [], "paths": [], "packages": [],
-                           "models": [], "pip": "", "mcp": [], "gpu": [], "gpuproc": []}
+                           "models": [], "pip": "", "venv": [], "mcp": [], "gpu": [], "gpuproc": []}
     for line in s.get("PROC", "").splitlines():
         parts = line.split("\t")  # user, comm, basename(argv[0])
         obs["proc"] += [(p, parts[0].strip()) for p in parts[1:3] if p]
@@ -457,6 +485,7 @@ def parse_ai_linux(stdout: str, entries: Optional[Dict[str, dict]] = None) -> Di
         if len(f) == 3 and f[1].isdigit():
             obs["models"].append((f[0], f[2], int(f[1])))
     obs["pip"] = s.get("PIP", "")
+    obs["venv"] = _venv_rows(s.get("VENV", "").splitlines())
     for line in s.get("MCP", "").splitlines():
         f = line.split("\t")
         if len(f) == 5:
@@ -496,6 +525,7 @@ def parse_ai_windows(stdouts: List[str], entries: Optional[Dict[str, dict]] = No
         "models": [(str(x.get("r")), str(x.get("n")), int(x.get("s") or 0))
                    for x in _lst(d.get("models")) if isinstance(x, dict)],
         "pip": d.get("pip") or "",
+        "venv": _venv_rows(str(x) for x in _lst(d.get("venv"))),
         "mcp": [(str(x.get("c") or ""), str(x.get("u") or ""), str(x.get("n") or "")[:80],
                  str(x.get("m") or "")[:40], str(x.get("a") or "")[:80])
                 for x in _lst(d.get("mcp")) if isinstance(x, dict)],
@@ -620,6 +650,12 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
             it = item(key)
             ev(it, f"pip:{row['name']}")
             it["version"] = it["version"] or (str(row.get("version"))[:40] if row.get("version") else None)
+    for row in obs.get("venv") or []:
+        key = pip_idx.get(_norm_pip(row["name"]))
+        if key:
+            it = item(key)
+            ev(it, f"venv:{row['name']}")
+            it["version"] = it["version"] or row["version"][:40]
 
     for client, user, name, cmd, pkg in obs["mcp"]:
         key = next((k for c, keys, _l, _w in _MCP_CLIENTS if c == client for k in keys if k in entries), None)
