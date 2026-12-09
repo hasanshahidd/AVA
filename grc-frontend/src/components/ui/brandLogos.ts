@@ -1,7 +1,6 @@
 /**
  * Which vendored brand mark (public/logos/<stem>.svg, listed with source + licence in public/logos/manifest.json)
- * stands for a product. One map for the whole product; BrandLogo draws it. Pure data + resolvers (no React), so
- * scripts/brandLogos.selfcheck.mjs can test it.
+ * stands for a product. One map for the whole product; BrandLogo draws it. Pure data + resolvers (no React).
  *
  * Keys: AI = the AI catalogue key (backend ai_inventory/catalogue.py) or a model-connection provider key
  * (ai_models/adapters.py PROVIDERS); software = the software-agent LIB key (routers/software_agents_router.py),
@@ -129,7 +128,8 @@ export const SOFTWARE_NAME_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/libreoffice/, 'libreoffice'], [/adobe|acrobat/, 'adobe'], [/filezilla/, 'filezilla'], [/openvpn/, 'openvpn'], [/wireguard/, 'wireguard'],
   [/forti/, 'fortinet'], [/cisco|anyconnect/, 'cisco'], [/keepass/, 'keepassxc'], [/bitwarden/, 'bitwarden'], [/1password/, '1password'],
   [/tomcat/, 'tomcat'], [/nginx/, 'nginx'], [/\bapache\b/, 'apache'], [/veeam/, 'veeam'], [/nvidia/, 'nvidia'], [/oracle/, 'oracle'],
-  [/^microsoft\b|^windows\b/, 'microsoft'],
+  [/^aws\b|amazon web services/, 'aws'], [/pgadmin/, 'postgresql'], [/^visual studio\b/, 'microsoft'],
+  [/\bmicrosoft\b|^windows\b|^(security )?update for .*windows/, 'microsoft'],   // 'Security Update for Microsoft Office', Windows updates
 ];
 
 const CLOUD_RULES: ReadonlyArray<readonly [RegExp, string]> = [
@@ -158,6 +158,38 @@ export function genericAiIcon(id?: string | null, category?: string | null): Gen
   const key = (id || '').trim().toLowerCase();
   if (AI_LOGOS[key]) return null;
   return AI_GENERIC[key] ?? GENERIC_CATEGORY[category || ''] ?? null;
+}
+
+/** The publisher's mark by the same rules ("Microsoft Corporation", "Oracle America"), or null. */
+export function publisherLogoFile(publisher?: string | null): string | null {
+  const stem = firstMatch(SOFTWARE_NAME_RULES, low(publisher));
+  return stem ? `${LOGO_DIR}${stem}.svg` : null;
+}
+
+/**
+ * Simple Icons (CC0, simple-icons@16.40.0): every mark in public/logos/si/<slug>.svg (brand colour filled in) and
+ * public/logos/si/index.json, normalised title/alias -> slug, built by scripts/build-si-logos.py, which leaves out
+ * titles that are ordinary words in program names ("Update", "Studio", ...). Used for software no rule above names.
+ */
+export const SI_DIR = '/logos/si/';
+const CORP = /\b(inc|incorporated|corporation|corp|ltd|limited|llc|gmbh|ag|sa|s a|co|company|bv|b v|oy|ab|plc|pty|srl|spa|kg|software|technologies|technology|systems|labs|team|foundation|project|contributors|developers)\b/g;
+/** Same normalisation as scripts/build-si-logos.py `norm` (the index keys). */
+export const productKey = (s?: string | null) => (s || '').toLowerCase().replace(/\(.*?\)/g, ' ')
+  .replace(/\b(v?\d[\w.]*|x64|x86|amd64|arm64|64-bit|32-bit|64 bit|32 bit)\b/g, ' ')
+  .replace(/[^a-z0-9+#]+/g, ' ').replace(/\s+/g, ' ').trim();
+/** The first 4, 3, 2 and 1 words. */
+const leading = (text: string) => {
+  const w = text.split(' ').filter(Boolean);
+  return Array.from({ length: Math.min(4, w.length) }, (_, i) => w.slice(0, Math.min(4, w.length) - i).join(' '));
+};
+/** The Simple Icons file for a program: its name's leading words, then "... by <vendor>", then its publisher. */
+export function siLogoFile(index: Readonly<Record<string, string>> | null, name?: string | null, publisher?: string | null): string | null {
+  if (!index) return null;
+  const n = productKey(name);
+  const by = n.match(/\b(?:by|from) (.+)$/)?.[1];
+  const pub = productKey(publisher).replace(CORP, ' ').replace(/\s+/g, ' ').trim();
+  for (const c of [...leading(n), ...(by ? leading(by) : []), ...leading(pub)]) if (index[c]) return `${SI_DIR}${index[c]}.svg`;
+  return null;
 }
 
 const PNG_DATA_URL = 'data:image/png;base64,';

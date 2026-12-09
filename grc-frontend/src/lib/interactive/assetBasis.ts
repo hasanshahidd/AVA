@@ -41,6 +41,8 @@ export type AssetRec = Partial<Omit<ITAsset, 'id' | 'name'>> & {
   os_normalized?: string | null; os_family?: string | null; os_version?: string | null; manufacturer?: string | null; model?: string | null;
   /** connectors that report this asset (GET /assets) */
   reported_by?: { provider: string; label?: string | null; category?: string | null }[] | null;
+  /** hosts: names of the software on it that is not an asset yet (GET /assets), so search finds a host by what it runs */
+  software_names?: string[] | null;
 };
 
 /* ---------- derivations (moved here from the register so both sides share them) ---------- */
@@ -212,6 +214,7 @@ export const SEARCH_FIELDS: { key: string; label: string; get: (a: AssetRec) => 
   { key: 'vendor', label: 'Vendor / model', get: (a) => [a.vendor, a.manufacturer, a.model] },
   { key: 'location', label: 'Location / subnet', get: (a) => [a.location, a.network_segment] },
   { key: 'kind', label: 'Class / kind', get: (a) => [a.tags?.cls, a.tags?.sub, a.device_type] },
+  { key: 'software', label: 'Installed software', get: (a) => a.software_names ?? [] },
 ];
 
 /** The rows a filter set means (see the bases in the header). Pure. */

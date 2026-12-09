@@ -1036,6 +1036,8 @@ class ITAssetResponse(BaseModel):
     software_way: Optional[str] = None
     # transient, hosts only: software read on it that is not an asset yet (services/software_track.untracked_software)
     software_untracked: Optional[int] = None
+    # transient, hosts only: those programs' names, so the register search finds a host by what is installed on it
+    software_names: Optional[List[str]] = None
     owner_id: Optional[int]
     owner_name: Optional[str] = None
     custodian: Optional[str] = None

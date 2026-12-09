@@ -11,6 +11,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import apiClient from '@/lib/api';
 import { TrackSoftware } from '@/components/assets/TrackSoftware';
 import { BrandLogo } from '@/components/ui/BrandLogo';
+import { Mark, matches } from '@/lib/interactive/mark';
 
 type Read = {
   key: string; name: string; software_key: string | null; version?: string | null; publisher?: string | null;
@@ -40,7 +41,7 @@ const FIRST = 15;
 const chip = (bg: string, fg: string): React.CSSProperties => ({ background: bg, color: fg, borderRadius: 999, padding: '1px 7px', fontSize: 10.5, fontWeight: 600, whiteSpace: 'nowrap' });
 const td: React.CSSProperties = { padding: '9px 10px', borderBottom: '1px solid #EEF1F3', verticalAlign: 'middle', background: '#FBFCFD' };
 
-export function UntrackedSoftwareRows({ host, cols, canTrack }: { host: { id: number; name?: string; ip_address?: string | null }; cols: number; canTrack: boolean }) {
+export function UntrackedSoftwareRows({ host, cols, canTrack, q: search = '' }: { host: { id: number; name?: string; ip_address?: string | null }; cols: number; canTrack: boolean; q?: string }) {
   const qc = useQueryClient();
   const [all, setAll] = useState(false);
   const router = useRouter();
@@ -51,13 +52,16 @@ export function UntrackedSoftwareRows({ host, cols, canTrack }: { host: { id: nu
   });
   if (q.isLoading) return <tr><td colSpan={cols} style={{ ...td, color: '#78838F', paddingLeft: 70 }}>Loading the software on {host.name}…</td></tr>;
   if (q.isError) return <tr><td colSpan={cols} style={{ ...td, color: '#A32B2B', paddingLeft: 70 }}>Could not load the software on {host.name}.</td></tr>;
-  const items = q.data ?? [];
+  const every = q.data ?? [];
+  // opened by a search: only the software that matches it
+  const items = search ? every.filter((r) => matches(search, r.name)) : every;
   const shown = all ? items : items.slice(0, FIRST);
   return (
     <>
       <tr data-untracked-head={host.id}>
         <td colSpan={cols} style={{ ...td, paddingLeft: 70, fontSize: 11.5, color: '#6B7787' }}>
-          Not tracked yet: {items.length} software on {host.name}. Shown here, but not counted in the inventory, dashboards or risk until tracked as an asset.
+          {search ? `Not tracked yet: ${items.length} of ${every.length} software on ${host.name} match “${search}”.`
+            : `Not tracked yet: ${items.length} software on ${host.name}.`} Shown here, but not counted in the inventory, dashboards or risk until tracked as an asset.
         </td>
       </tr>
       {shown.map((r) => {
@@ -71,9 +75,9 @@ export function UntrackedSoftwareRows({ host, cols, canTrack }: { host: { id: nu
             <td style={td}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 11, paddingLeft: 24 }}>
                 <span aria-hidden style={{ width: 18, flex: 'none', color: '#C4CCD3', textAlign: 'center' }}>└</span>
-                <BrandLogo kind="software" id={r.key} name={r.name} iconSrc={r.icon} decorative />
+                <BrandLogo kind="software" id={r.key} name={r.name} iconSrc={r.icon} publisher={r.publisher} decorative />
                 <div style={{ minWidth: 0 }}>
-                  <span style={{ fontWeight: 600, color: '#3A4653' }}>{r.name}</span>
+                  <span style={{ fontWeight: 600, color: '#3A4653' }}><Mark text={r.name} q={search} /></span>
                   <span style={{ display: 'flex', gap: 4, marginTop: 3 }}>
                     <span style={chip('#EEF1F3', '#6B7787')}>Not tracked</span>
                     {(() => {

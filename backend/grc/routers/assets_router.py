@@ -579,7 +579,9 @@ def list_assets(
         from ..services.software_track import untracked_software
         for a in assets:
             if str(a.asset_type or "").lower() != "application" and (a.detected_software_json or (a.platform_properties or {}).get("software_facts")):
-                a.software_untracked = len(untracked_software(a, rich=False))
+                _sw = untracked_software(a, rich=False)
+                a.software_untracked = len(_sw)
+                a.software_names = [r["name"] for r in _sw]
     except Exception as e:  # noqa: BLE001
         logger.warning("software_untracked not computed: %s", e)
     try:

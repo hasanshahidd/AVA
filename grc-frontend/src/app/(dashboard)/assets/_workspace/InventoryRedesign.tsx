@@ -27,6 +27,7 @@ import type { ITAsset } from '@/types';
 import { Search, Download, Plus, AlertTriangle, Eye, Pencil, Trash2, Plug, X } from 'lucide-react';
 import '../inventory-redesign.css';
 import { Drill, FilterChips, LegendRows, SavedViews, SmartSearch, StackBar, TileMenu, merge, updateUrl, usePageFilters, useUrlFilters, useUrlSmartSearch, type Filters } from '@/components/interactive';
+import { matches } from '@/lib/interactive/mark';
 import { LANE_LABEL, agentManaged, applyAssetFilters, critOf, fetchEstateTags, fetchRiskBands, hasCia, laneOf, modeOf, withTags } from '@/lib/interactive/assetBasis';
 import { writeNs } from '@/lib/interactive/filters';
 import { NotApplied, notAppliedKeys } from '@/components/interactive/NotApplied';
@@ -300,6 +301,8 @@ export default function InventoryRedesign(p: Props) {
   // Nest external subdomains under their apex, and software tracked as an asset under its host (parent_asset_id;
   // key "host:<id>"). A parent row gets a ▸ toggle + an "N subs" / "N software" badge; children are inserted right
   // after it only when it's expanded. Children are still register rows: every count and filter is unchanged.
+  // a search that hits a host's installed software opens that host's software list, filtered to the hits
+  const swQ = search.matchOn.length && !search.matchOn.includes('software') ? '' : search.q.trim();
   const { orderedRows, subCount, childApexOf, hiddenSubs } = useMemo(() => {
     const present = new Map<string, any>();
     for (const a of rows) { const n = dnsName(a); if (n && isExternalRow(a)) present.set(n, a); }
@@ -331,10 +334,11 @@ export default function InventoryRedesign(p: Props) {
         else if (!g.startsWith('host:')) hidden += kids.get(g)!.length;
       }
       // software on the host that is not an asset yet: listed under it at once, never counted (owner 2026-12-07)
-      if (openApex.has(`host:${a.id}`) && ((a as any).software_untracked ?? 0) > 0) display.push({ __untracked: a });
+      const swHit = !!swQ && ((a as any).software_names ?? []).some((n: string) => matches(swQ, n));
+      if ((openApex.has(`host:${a.id}`) || swHit) && ((a as any).software_untracked ?? 0) > 0) display.push({ __untracked: a, q: swHit ? swQ : '' });
     }
     return { orderedRows: display, subCount: counts, childApexOf: childOf, hiddenSubs: hidden };
-  }, [rows, openApex]);
+  }, [rows, openApex, swQ]);
 
   const sColor = score == null ? '#78838F' : score >= 80 ? '#186A49' : score >= 55 ? '#8A5A0C' : '#A32B2B';
   const sBg = score == null ? '#E4E9ED' : score >= 80 ? '#D3EEE1' : score >= 55 ? '#F6E7C2' : '#F7D8D8';
@@ -520,7 +524,7 @@ export default function InventoryRedesign(p: Props) {
                     ) : rows.length === 0 ? (
                       <tr><td colSpan={13} style={{ ...td, textAlign: 'center', color: '#78838F', padding: 26 }}>No assets match this view.</td></tr>
                     ) : orderedRows.map((a) => {
-                      if (a.__untracked) return <UntrackedSoftwareRows key={`untracked-${a.__untracked.id}`} host={a.__untracked} cols={13} canTrack={!!p.canCreate} />;
+                      if (a.__untracked) return <UntrackedSoftwareRows key={`untracked-${a.__untracked.id}`} host={a.__untracked} cols={13} canTrack={!!p.canCreate} q={a.q} />;
                       const tl = TILE[typeKey(a)] || { bg: '#E4E9ED', fg: '#78838F' };
                       const ck = CRIT[critOf(a)];
                       const st = (a.status || '').toLowerCase();

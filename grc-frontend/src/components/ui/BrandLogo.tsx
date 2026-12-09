@@ -6,9 +6,9 @@
  * lettermark. The tile never changes size, so a logo that loads or fails never moves the row. Logos sit on a white
  * tile with a hairline ring, so black marks stay readable on any page background.
  */
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Cpu, FileBox, Package, Plug, Puzzle, type LucideIcon } from 'lucide-react';
-import { brandLogoFile, genericAiIcon, lettermark, safeIconSrc, type BrandKind, type GenericIcon } from './brandLogos';
+import { SI_DIR, brandLogoFile, genericAiIcon, lettermark, publisherLogoFile, safeIconSrc, siLogoFile, type BrandKind, type GenericIcon } from './brandLogos';
 
 const GLYPH: Record<GenericIcon, LucideIcon> = { gpu: Cpu, models: FileBox, extension: Puzzle, library: Package, api: Plug };
 /** The register rows' letter tile (assets/_workspace: 26 px, radius 7, 12 px semibold), scaled for other sizes. */
@@ -26,6 +26,8 @@ export type BrandLogoProps = {
   size?: number;
   /** the program's own icon from a scan: used only when it is a `data:image/png;base64,` URL */
   iconSrc?: string | null;
+  /** software: its publisher, matched when the name is not */
+  publisher?: string | null;
   /** the AI catalogue category, so an unbranded library or model file gets its category glyph */
   category?: string | null;
   /** accessible name (default: "<name> logo") */
@@ -35,15 +37,37 @@ export type BrandLogoProps = {
   className?: string;
 };
 
+// one fetch of the Simple Icons index (~100 KB) per page load, only once a software tile has no other mark
+type SiIndex = Record<string, string>;
+let siLoaded: SiIndex | null = null;
+let siLoading: Promise<SiIndex> | null = null;
+const loadSi = () => (siLoading ??= fetch(`${SI_DIR}index.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}))
+  .then((m: SiIndex) => (siLoaded = m)));
+function useSiIndex(wanted: boolean): SiIndex | null {
+  const [index, setIndex] = useState<SiIndex | null>(siLoaded);
+  useEffect(() => {
+    if (!wanted || index) return;
+    let live = true;
+    loadSi().then((m) => { if (live) setIndex(m); });
+    return () => { live = false; };
+  }, [wanted, index]);
+  return index;
+}
+
 const noop = () => () => {};
 const useDpr = () => useSyncExternalStore(noop, () => window.devicePixelRatio || 1, () => 1);
 
-export function BrandLogo({ kind, id, name, size = 26, iconSrc, category, label, decorative = false, className = '' }: BrandLogoProps) {
+export function BrandLogo({ kind, id, name, size = 26, iconSrc, publisher, category, label, decorative = false, className = '' }: BrandLogoProps) {
   const [failed, setFailed] = useState<string[]>([]);
   const dpr = useDpr();
   const logo = brandLogoFile(kind, id, name);
   const scanned = safeIconSrc(iconSrc);
-  const src = [logo, scanned].find((s): s is string => !!s && !failed.includes(s)) ?? null;
+  // software no rule names and no scan drew: its publisher's mark, then Simple Icons by name / publisher
+  const bare = kind === 'software' && !logo && !scanned;
+  const pubLogo = bare ? publisherLogoFile(publisher) : null;
+  const si = useSiIndex(bare && !pubLogo);
+  const siLogo = bare && !pubLogo ? siLogoFile(si, name, publisher) : null;
+  const src = [logo, scanned, pubLogo, siLogo].find((s): s is string => !!s && !failed.includes(s)) ?? null;
   const glyph = !src && kind === 'ai' ? genericAiIcon(id, category) : null;
   const radius = Math.round((size * 7) / 26);
   const a11y = decorative ? { 'aria-hidden': true as const } : { role: 'img', 'aria-label': label ?? `${name} logo` };
