@@ -671,8 +671,9 @@ async def embeddings(authorization: Optional[str], request_slug: Optional[str], 
         rec.request_body = {"input": inputs}
         rec.mark("upstream_sent", started)
         try:
-            result = await run_in_threadpool(lambda: adapters.embed(target.conn, inputs, model=target.model,
-                                                                    dimensions=parsed["dimensions"], timeout=UPSTREAM_TIMEOUT_S))
+            with _scope(caller):     # the scope makes the adapter keep this call on AI usage under the gateway
+                result = await run_in_threadpool(lambda: adapters.embed(target.conn, inputs, model=target.model,
+                                                                        dimensions=parsed["dimensions"], timeout=UPSTREAM_TIMEOUT_S))
         except ModelCallError as e:
             raise upstream_error(e)
         rec.mark("last_token", started)
@@ -733,7 +734,8 @@ async def chat(authorization: Optional[str], request_slug: Optional[str], user_r
 async def _chat_once(caller, target, rec, call, msgs, kw, rid, created, started):
     rec.mark("upstream_sent", started)
     try:
-        result = await run_in_threadpool(lambda: adapters.chat(target.conn, msgs, timeout=UPSTREAM_TIMEOUT_S, **kw))
+        with _scope(caller):
+            result = await run_in_threadpool(lambda: adapters.chat(target.conn, msgs, timeout=UPSTREAM_TIMEOUT_S, **kw))
     except ModelCallError as e:
         raise upstream_error(e)
     rec.mark("first_token", started)
@@ -771,7 +773,8 @@ async def _collect(target, msgs, kw, rec: Rec, started: float) -> Dict[str, Any]
 async def _chat_buffered(caller, target, rec, call, msgs, kw, rid, created, started, include_usage):
     rec.guardrail_mode = "buffered"
     rec.mark("upstream_sent", started)
-    result = await _collect(target, msgs, kw, rec, started)
+    with _scope(caller):            # the stream takes the scope when it is opened, inside _collect
+        result = await _collect(target, msgs, kw, rec, started)
     rec.usage(result)
     out, ahits = await run_in_threadpool(guard_answer, caller, call, _completion(rid, created, target.route_name, result))
     rec.hits += ahits
@@ -786,7 +789,8 @@ async def _chat_buffered(caller, target, rec, call, msgs, kw, rid, created, star
 async def _chat_passthrough(caller, target, rec, call, msgs, kw, rid, created, started, include_usage):
     rec.guardrail_mode = "observed"
     rec.mark("upstream_sent", started)
-    agen = adapters.chat(target.conn, msgs, stream=True, timeout=UPSTREAM_TIMEOUT_S, **kw)
+    with _scope(caller):
+        agen = adapters.chat(target.conn, msgs, stream=True, timeout=UPSTREAM_TIMEOUT_S, **kw)
     try:
         first = await agen.__anext__()          # connect / HTTP errors still answer as a proper error status
     except ModelCallError as e:

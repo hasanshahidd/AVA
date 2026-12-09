@@ -30,7 +30,7 @@ from grc.ai_gateway.customer.models import (AiGatewayKey, AiGatewayKeyUsage, AiG
                                            AiGatewayReservation, AiGatewayRoute)
 from grc.ai_gateway.models import AIGuardrailEvent
 from grc.ai_gateway.settings import default_settings
-from grc.models import AuditLog, GRCUser, Permission, Role, RolePermission, Tenant, UserRole, get_db
+from grc.models import AIUsageEvent, AuditLog, GRCUser, Permission, Role, RolePermission, Tenant, UserRole, get_db
 from grc.modules.ai_models import adapters
 from grc.modules.ai_models.models import AiModelConnection
 from grc.modules.workflows.models import WfEvent
@@ -65,7 +65,7 @@ def _tenant_db(slug, tid, name):
     eng = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, AiGatewayKey,
               AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, AiGatewayKeyUsage, AiGatewayReservation, WfEvent,
-              AIGuardrailEvent):
+              AIGuardrailEvent, AIUsageEvent):
         m.__table__.create(eng, checkfirst=True)
     make = sessionmaker(bind=eng, expire_on_commit=False)
     s = make()
@@ -753,3 +753,17 @@ def test_route_rename_keeps_key_access_and_test_call(env):
     t = api(env).post(f"/ai-gateway/routes/{rid}/test").json()
     assert t["ok"] is True
     assert api(env).post("/ai-gateway/routes", json={"name": "bad name", "connection_id": cid, "model": "m"}).status_code == 422
+
+
+def test_every_gateway_call_is_kept_on_ai_usage_under_the_gateway(env):
+    from grc.models import AIUsageEvent
+    no_answer_rules(env)
+    k = setup_gateway(env)
+    client = sdk(env, k["key"])
+    client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "hi"}])
+    env["handler"] = lambda r: httpx.Response(200, text=_sse(["Hel", "lo"]), headers={"content-type": "text/event-stream"})
+    list(client.chat.completions.create(model="chat-default", stream=True, messages=[{"role": "user", "content": "hi"}]))
+    got = [(u.module_key, u.feature_key, u.attribution_source, u.total_tokens, u.actor_type)
+           for u in env["dbs"]["bank-a"]().query(AIUsageEvent).order_by(AIUsageEvent.id).all()]
+    assert got == [("ai_gateway", "customer_gateway", "model_connection", 17, "api_key"),
+                   ("ai_gateway", "customer_gateway", "model_connection", 12, "api_key")]
