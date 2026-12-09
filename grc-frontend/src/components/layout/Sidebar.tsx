@@ -115,7 +115,7 @@ const extractModuleFromPerm = (perm: string): string => {
 
 const navigation: NavEntry[] = [
   // Cross-product home — no perm gate: always visible.
-  { name: 'Performance', href: '/dashboard', icon: LayoutDashboard },
+  { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
   {
     name: 'IT Asset',
     icon: Server,
@@ -724,7 +724,7 @@ export default function Sidebar() {
     }, []);
   // CAIVA is a cybersecurity-assurance product only. Show just that section; the
   // rest of the cloned GRC nav (Governance, Compliance, ERM, …) is hidden.
-  const CYBER_SECTIONS = new Set(['Performance', 'IT Asset', 'Cybersecurity', 'AI Governance', 'Help Desk', 'Reports', 'Workflows']);
+  const CYBER_SECTIONS = new Set(['Dashboard', 'IT Asset', 'Cybersecurity', 'AI Governance', 'Help Desk', 'Reports', 'Workflows']);
   const filteredNavigation: NavEntry[] = loaded
     ? filterEntries(navigation).filter((e) => CYBER_SECTIONS.has(e.name))
     : [];

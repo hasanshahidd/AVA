@@ -66,7 +66,8 @@ type Estate = {
   governance?: { criticality: Crit; environment: Named[]; data_classification: Named[] };
   provenance?: { origin: Named[]; managed: number; discovered: number; baseline: number };
   ownership?: { owned: number; unowned: number; with_team: number; teams: Named[] };
-  security?: { scope: number; posture: number; antivirus: number; edr: number; edr_stopped: number; protected: number; packages: number; inventoried: number; families: Named[] };
+  security?: { scope: number; posture: number; antivirus: number; edr: number; edr_stopped: number; protected: number; packages: number; inventoried: number; families: Named[];
+    edr_connector?: number; edr_any?: number; connectors?: Named[] };
   compliance?: { cde: number; ephi: number; in_scope: number; regulated: Named[]; regulated_none: number; scopes: Named[] };
   freshness?: { buckets: Named[]; stale: number };
   completeness?: { total: number; dims: { key: string; label: string; n: number; of: number; scope: string }[] };
@@ -1499,6 +1500,8 @@ function CoverageCard({ q, className }: { q: Q<Estate>; className: string }) {
               {[
                 { label: 'Antivirus present', n: sec.antivirus, of: secScope },
                 { label: 'EDR running', n: sec.edr, of: secScope },
+                ...(sec.edr_connector ? [{ label: 'EDR reported by a connector', n: sec.edr_connector, of: secScope },
+                  { label: 'EDR covered (agent or connector)', n: sec.edr_any ?? sec.edr, of: secScope }] : []),
                 { label: 'Endpoint protected', n: sec.protected, of: secScope },
                 { label: 'CIS benchmarked', n: d.coverage.cis, of: secScope },
               ].map((r) => <CovRow key={r.label} label={r.label} n={r.n} of={r.of} bare />)}
@@ -1507,6 +1510,12 @@ function CoverageCard({ q, className }: { q: Q<Estate>; className: string }) {
               <Eyebrow>Security-relevant software · hosts running one</Eyebrow>
               {sec.families?.length ? <BarList rows={bars(sec.families)} max={secScope} fill /> : <p className="m-0 text-[11.5px] text-[#64748B]">No security tooling catalogued yet.</p>}
             </div>
+            {(sec.connectors?.length ?? 0) > 0 && (
+              <div className="mt-3 border-t border-[#EEF1F5] pt-3">
+                <Eyebrow>Reported by connectors · internal hosts</Eyebrow>
+                <BarList rows={bars(sec.connectors ?? [])} max={secScope} fill />
+              </div>
+            )}
           </>
         ) : null;
         const domains: { key: string; label: string; blurb: string; rows: (CovDim | undefined)[]; params: ReactNode }[] = [

@@ -91,7 +91,7 @@ def parse_windows(raw: str) -> Dict[str, Dict[str, Any]]:
     out: Dict[str, Dict[str, Any]] = {}
     for p in _as_list(data):
         if isinstance(p, dict) and p.get("name"):
-            for k in ("files", "running", "ports", "services", "autostart", "tasks", "file_types", "folders"):
+            for k in ("files", "running", "ports", "services", "autostart", "tasks", "file_types", "folders", "components"):
                 if k in p:
                     p[k] = _as_list(p[k])          # PowerShell writes a one-item array as the item
             for f in p.get("folders") or []:
@@ -274,13 +274,16 @@ def profile_deep(host, name: Optional[str], software_key: Optional[str] = None) 
     if not d and not ai:
         return None
     d = d or {}
-    install = {"Installed on": d.get("install_date"), "Scope": d.get("scope"), "Architecture": d.get("architecture"),
+    when = str(d.get("install_date") or "")
+    when = f"{when[:4]}-{when[4:6]}-{when[6:8]}" if re.fullmatch(r"\d{8}", when) else (when or None)   # Windows writes 20261110
+    install = {"Installed on": when, "Scope": d.get("scope"), "Architecture": d.get("architecture"),
                "Install folder": d.get("install_location"), "Size": f"{int(d['size_kb']) // 1024} MB" if str(d.get("size_kb") or "").isdigit() and int(d["size_kb"]) >= 1024 else (f"{d['size_kb']} KB" if d.get("size_kb") else None),
                "Installer": d.get("installer"), "Bundle id": d.get("bundle_id"), "Support link": d.get("url") or d.get("help"),
                "Update link": d.get("update_url")}
     out = {"read_at": d.get("read_at"), "via": d.get("via"), "install": {k: v for k, v in install.items() if v},
            "icon": icon_src(d),
-           **{k: d.get(k) for k in ("files", "running", "ports", "services", "autostart", "tasks", "file_types", "folders")}}
+           "publisher": d.get("publisher"), "version": d.get("version"), "uninstall": d.get("uninstall"),
+           **{k: d.get(k) for k in ("files", "running", "ports", "services", "autostart", "tasks", "file_types", "folders", "components")}}
     if ai:
         out["ai"] = ai
     return out

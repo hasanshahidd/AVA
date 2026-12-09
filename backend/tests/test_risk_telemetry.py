@@ -216,7 +216,9 @@ def _sync(db, tenant_id, category, provider, payload, days_old=0, status="succes
 
 @pytest.mark.parametrize("rec,asset_id", [
     ({"host": "srv01"}, 1), ({"host": "10.0.0.5"}, 1), ({"ip": "10.0.0.5"}, 1), ({"host": "web.bank.example"}, 2),
-    ({"serial": "SN-1"}, 2), ({"mac": "aa:bb:cc:00:11:22"}, 2), ({"host": "srv01.corp.local"}, None),
+    ({"serial": "SN-1"}, 2), ({"mac": "aa:bb:cc:00:11:22"}, 2), ({"mac": "AABBCC001122"}, 2),
+    ({"host": "srv01.corp.local"}, 1),      # EDRs report the full DNS name of a host stored by its short name
+    ({"host": "web.corp.local"}, None),     # ...but never across domains: "web" is web.bank.example
     ({"host": "127.0.0.1"}, None), ({"host": "unknown-host"}, None), ({}, None),
 ])
 def test_match_uses_the_connector_matcher_and_never_guesses(db, rec, asset_id):

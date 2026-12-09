@@ -224,6 +224,7 @@ def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool]) -> EndpointD
         agent_status=_HEALTH.get(health.lower(), health.lower() or None),
         isolated=bool(isolated),  # no successful Isolate on record = not isolated
         last_seen=_parse_ts(m["lastSeen"]) if m.get("lastSeen") else None,
+        raw=m,
     )
 
 

@@ -121,6 +121,7 @@ def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
         agent_status=status,
         isolated=(iso == "isolated") if iso else None,
         last_seen=seen,
+        raw=e,
     )
 
 

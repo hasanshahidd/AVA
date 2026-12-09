@@ -32,7 +32,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import AppFilter, AppGrant, ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import aware, host_of, ok, parse_ts, probe, require_http_url, same_origin
 
@@ -128,6 +128,23 @@ class OktaAdapter(SiemAdapter):
                     out.append(AppGrant(name, str(app["id"]), hosts, who, []))
         return out
 
+    # ─── device list: Okta Devices API ────────────────────────────────
+    devices_optional = True  # needs okta.devices.read; the System Log syncs without it
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        base = require_http_url(self.console_url, "Okta org URL")
+        rows: List[Dict[str, Any]] = []
+        resp = self._get("/api/v1/devices", params={"limit": 200})
+        for _ in range(_MAX_PAGES):
+            page = ok(VENDOR, resp, "devices read").json()
+            page = [r for r in page if isinstance(r, dict)] if isinstance(page, list) else []
+            rows.extend(page)
+            nxt = (resp.links.get("next") or {}).get("url")
+            if not page or not nxt or len(rows) >= limit or not same_origin(nxt, base):
+                break
+            resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=60)
+        return [_device(r) for r in rows[:limit]]
+
 
 def _app_hosts(settings: Any, depth: int = 0) -> List[str]:
     """DNS names in an app's settings (SWA login URL, SAML ACS / audience, OIDC redirect URIs ...)."""
@@ -142,6 +159,18 @@ def _app_hosts(settings: Any, depth: int = 0) -> List[str]:
         elif isinstance(v, (dict, list)):
             found.update(_app_hosts(v, depth + 1))
     return sorted(found)
+
+
+def _device(r: Dict[str, Any]) -> EndpointDevice:
+    p = r.get("profile") if isinstance(r.get("profile"), dict) else {}
+    seen = parse_ts(r["lastUpdated"]) if r.get("lastUpdated") else None
+    return EndpointDevice(
+        device_id=str(r.get("id")), host_name=p.get("displayName"),
+        serial_number=p.get("serialNumber") or None,
+        os_name=" ".join(x for x in (p.get("platform"), p.get("osVersion")) if x) or None,
+        last_seen=seen, raw=r)
+
+
 
 
 # Okta event types whose outcome says whether MFA was satisfied.

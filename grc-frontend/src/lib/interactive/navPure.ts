@@ -64,7 +64,7 @@ export function nextState(kind: 'push' | 'replace', cur: NavState | null | undef
 type Namer = (m: RegExpExecArray, p: URLSearchParams) => string;
 const tabName = (p: URLSearchParams, names: Record<string, string>, fallback: string) => names[p.get('tab') ?? ''] ?? fallback;
 const PAGES: [RegExp, Namer][] = [
-  [/^\/dashboard$/, () => 'Performance'],
+  [/^\/dashboard$/, () => 'Dashboard'],
   [/^\/assets$/, (_m, p) => tabName(p, { overview: 'Inventory overview', inventory: 'Inventory register', history: 'Inventory changes', compare: 'Compare assets', compliance: p.get('cis') === 'hierarchy' ? 'Benchmark hierarchy' : 'CIS dashboard', cis: 'CIS dashboard' }, 'IT Asset Inventory')],
   [/^\/assets\/([^/]+)\/history$/, (m) => `Asset #${m[1]} history`],
   [/^\/assets\/criticality-assessments/, () => 'Criticality assessments'],

@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import find_cves, http_error, iso_z, parse_ts
 
@@ -129,6 +129,69 @@ class WazuhAdapter(SiemAdapter):
             if len(batch) < size:
                 break
         return [_hit_to_event(h) for h in hits[:limit]]
+
+    # ─── device list: manager API agents + their SCA (CIS) score ──────
+    devices_optional = True  # the indexer alerts still sync when the manager user cannot list agents
+
+    def _mget(self, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Manager API GET; one re-login on 401 (JWTs live 15 minutes)."""
+        for attempt in (0, 1):
+            resp = requests.get(f"{self.console_url}{path}", headers=self._headers(), params=params,
+                                verify=self.verify_ssl, timeout=60)
+            if resp.status_code == 401 and attempt == 0:
+                self.oauth_tokens.pop("jwt", None)
+                continue
+            if resp.status_code != 200:
+                raise http_error(f"Wazuh GET {path}", resp)
+            return resp.json() or {}
+        return {}
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        agents: List[Dict[str, Any]] = []
+        while len(agents) < limit:
+            data = self._mget("/agents", {"limit": _PAGE, "offset": len(agents)}).get("data") or {}
+            batch = [a for a in data.get("affected_items") or [] if isinstance(a, dict)]
+            agents.extend(batch)
+            if len(batch) < _PAGE:
+                break
+        out = []
+        for a in agents[:limit]:
+            if str(a.get("id")) == "000":  # the manager itself, not an endpoint
+                continue
+            if len(out) < _SCA_MAX:
+                a = {**a, "sca": self._sca(str(a.get("id")))}
+            out.append(_agent_to_device(a))
+        return out
+
+    def _sca(self, agent_id: str) -> Optional[Dict[str, Any]]:
+        """The agent's worst SCA policy result (lowest score); None when SCA has not run."""
+        try:
+            items = (self._mget(f"/sca/{agent_id}").get("data") or {}).get("affected_items") or []
+        except Exception:  # noqa: BLE001 - a missing SCA result must not drop the agent
+            return None
+        scored = [p for p in items if isinstance(p, dict) and p.get("score") is not None]
+        if not scored:
+            return None
+        worst = min(scored, key=lambda p: float(p.get("score") or 0))
+        return {"score": worst.get("score"), "name": worst.get("name"), "policy_id": worst.get("policy_id"),
+                "pass": worst.get("pass"), "fail": worst.get("fail")}
+
+
+# shortcut: SCA is one call per agent, so only the first 1000 agents get a score; page it in the background if estates grow past that.
+_SCA_MAX = 1000
+_AGENT_STATUS = {"active": "online", "disconnected": "offline", "never_connected": "missing", "pending": "pending"}
+
+
+def _agent_to_device(a: Dict[str, Any]) -> EndpointDevice:
+    os_ = a.get("os") if isinstance(a.get("os"), dict) else {}
+    ip = a.get("ip") if a.get("ip") not in (None, "", "any") else None
+    seen = a.get("lastKeepAlive")
+    return EndpointDevice(
+        device_id=str(a.get("id")), host_name=a.get("name"), ip_address=ip,
+        os_name=" ".join(x for x in (os_.get("name"), os_.get("version")) if x) or None,
+        agent_status=_AGENT_STATUS.get(str(a.get("status") or "").lower()),
+        last_seen=parse_ts(seen) if seen and not str(seen).startswith("9999") else None,
+        raw=a)
 
 
 def _hit_to_event(hit: Dict[str, Any]) -> SecurityEvent:

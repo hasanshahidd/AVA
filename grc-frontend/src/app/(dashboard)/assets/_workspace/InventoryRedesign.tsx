@@ -19,6 +19,10 @@ import InventoryScorecard from '@/components/dashboard/InventoryScorecard';
 import { RowActionsMenu } from './RowActionsMenu';
 import { UntrackedSoftwareRows } from './UntrackedSoftwareRows';
 import { FilterSelect } from './FilterSelect';
+import { FilterField, FilterGrid } from './FilterGrid';
+import { StickyTable } from './StickyTable';
+import { BrandLogo } from '@/components/ui/BrandLogo';
+import { brandLogoFile, type BrandKind } from '@/components/ui/brandLogos';
 import type { ITAsset } from '@/types';
 import { Search, Download, Plus, AlertTriangle, Eye, Pencil, Trash2, Plug, X } from 'lucide-react';
 import '../inventory-redesign.css';
@@ -48,6 +52,16 @@ interface Props {
   hideHead?: boolean;
 }
 
+/** Which logo a register row shows: tracked software by its product, a cloud asset by its provider, anything with an OS by it. */
+function logoOf(a: ITAsset): { kind: BrandKind; id: string | null; name: string } | null {
+  const x = a as any;
+  // a host named for the product it runs ("CAIVA production PostgreSQL") shows that product
+  if (String(a.asset_type || '').toLowerCase() !== 'application' && brandLogoFile('software', null, a.name)) return { kind: 'software', id: null, name: a.name || '' };
+  if (String(a.asset_type || '').toLowerCase() === 'application') return { kind: 'software', id: x.software_key ?? x.os_normalized ?? null, name: String(a.name || '').split(' @ ')[0] };
+  if (/cloud/.test(String(a.asset_type || '').toLowerCase())) return { kind: 'cloud', id: x.vendor ?? x.cloud_provider ?? null, name: a.name || '' };
+  const os = [x.os_family, x.os_version, x.os_normalized].filter(Boolean).join(' ');
+  return os ? { kind: 'os', id: os, name: os } : null;
+}
 const typeKey = (a: ITAsset) => (a.asset_type || '').toLowerCase().replace(/[ _-]/g, '');
 // a tracked software asset (nested under its host) reads "Software · <kind>"; display only, its lane is unchanged
 const SW_KIND: [RegExp, string][] = [
@@ -223,6 +237,22 @@ export default function InventoryRedesign(p: Props) {
   // Rows = the page's own asset list (so optimistic edits show at once) joined with the estate tags.
   const tagsQ = useQuery({ queryKey: ['assets', 'estate-tags'], queryFn: fetchEstateTags, staleTime: 30_000 });
   const all = useMemo(() => withTags(assets, tagsQ.data, affected), [assets, tagsQ.data, affected]);
+  // owner 2026-12-07: deleting an apex domain deletes the subdomains folded under it (from every row, not only the
+  // filtered ones), so they never resurface as top-level rows
+  const subsOf = (a: ITAsset): number[] => {
+    const n = dnsName(a);
+    if (!n || !isExternalRow(a) || registrableDomain(n) !== n) return [];
+    return all.filter((x) => x.id !== a.id && isExternalRow(x) && dnsName(x) !== n && registrableDomain(dnsName(x)) === n).map((x) => x.id);
+  };
+  const deleteRow = (a: ITAsset) => {
+    const subs = subsOf(a);
+    if (!subs.length || !p.onBulkDelete) { p.onDelete(a); return; }
+    if (confirm(`Delete ${a.name} and its ${subs.length} subdomain${subs.length > 1 ? 's' : ''}? This can't be undone.`)) p.onBulkDelete([a.id, ...subs]);
+  };
+  const deleteSelected = (ids: number[]) => {
+    const subs = Array.from(new Set(ids.flatMap((id) => { const a = all.find((x) => x.id === id); return a ? subsOf(a) : []; }))).filter((id) => !ids.includes(id));
+    if (confirm(`Delete ${ids.length} asset(s)${subs.length ? ` and ${subs.length} subdomain(s) under them` : ''}? This can't be undone.`)) p.onBulkDelete!([...ids, ...subs]);
+  };
   // The count rule: a number = the rows the shared basis returns for (page cross-filter, overridden by
   // that number's own datum) — exactly what its drill opens. Headline numbers are on the rolled-up
   // basis (one registrable domain = one asset), so their datum carries rollup=1.
@@ -364,7 +394,7 @@ export default function InventoryRedesign(p: Props) {
             <Att f={{ ...R, owned: '0' }} n={c.unowned} label="Assets without an owner">unowned</Att>
             <Att f={{ ...R, assessed: '0' }} n={c.needcia} label="Assets without a CIA assessment">unassessed</Att>
             <Att f={{ ...R, stale: '1' }} n={c.stale} label="Assets not seen for 30+ days">stale</Att>
-            <Att f={{ ...R, advisory: '1' }} n={c.advisory} label="Assets affected by a published advisory" hot={c.advisory > 0}>advisory-affected</Att>
+            <Att f={{ ...R, advisory: '1' }} n={c.advisory} label="Assets hit by at least one published advisory (each row's tag counts the advisories on that asset)" hot={c.advisory > 0}>{c.advisory === 1 ? 'asset' : 'assets'} hit by advisories</Att>
           </div>
         </div>
       </section>
@@ -379,11 +409,14 @@ export default function InventoryRedesign(p: Props) {
               <button className={'seg' + (tab === 'reg' ? ' on' : '')} onClick={() => setTab('reg')}>Register</button>
               <button className={'seg' + (tab === 'ins' ? ' on' : '')} onClick={() => setTab('ins')}>Insights</button>
             </div>
-            <SmartSearch entity="assets" value={search} onChange={setSearch} placeholder="Search assets…  ( / )" chips={false} className="min-w-[260px] flex-1" />
-            {/* One named control per filter dimension — no lumped "Views" grab-bag.
-                Column-backed filters (Type/Criticality/Status) sit beside the
-                non-column ones (Scan posture, and the Internet/PCI flag chips). */}
-            <FilterSelect title="Filter by type (scan lane)" value={fType} onChange={(v) => f.set('lane', v || null)}
+            {/* owner 2026-12-07: ONE Filters button. Type, criticality, status and scan (unchanged dropdowns) sit at the top of
+                the search bar's Filters panel, above its other facets; its count includes them. Internet-facing and PCI stay chips. */}
+            <SmartSearch entity="assets" value={search} onChange={setSearch} placeholder="Search assets…  ( / )" chips={false} className="min-w-[260px] flex-1"
+              panelTopActive={[fType, fCrit, fStatus].filter(Boolean).length + (mode !== 'all' ? 1 : 0)}
+              panelTop={<FilterGrid active={[fType, fCrit, fStatus].filter(Boolean).length + (mode !== 'all' ? 1 : 0) > 0}
+                onClear={() => { updateUrl((u) => { for (const k of ['lane', 'criticality', 'status']) u.delete(`f.${k}`); }); setMode('all'); setSel(new Set()); }}>
+              <FilterField label="Type">
+                <FilterSelect title="Filter by type (scan lane)" value={fType} onChange={(v) => f.set('lane', v || null)}
               options={[
                 { value: '', label: `All types (${c.total})` },
                 { value: 'web', label: `External / Web (${c.byLane('web')})` },
@@ -394,7 +427,9 @@ export default function InventoryRedesign(p: Props) {
                 { value: 'repo', label: `Code / Repo (${c.byLane('repo')})` },
                 { value: 'container', label: `Container / K8s (${c.byLane('container')})` },
               ]} />
-            <FilterSelect title="Filter by criticality" value={fCrit} onChange={(v) => f.set('criticality', v || null)}
+              </FilterField>
+              <FilterField label="Criticality">
+                <FilterSelect title="Filter by criticality" value={fCrit} onChange={(v) => f.set('criticality', v || null)}
               options={[
                 { value: '', label: 'All criticality' },
                 { value: 'critical', label: `Critical (${c.mix.critical})` },
@@ -402,14 +437,18 @@ export default function InventoryRedesign(p: Props) {
                 { value: 'medium', label: `Medium (${c.mix.medium})` },
                 { value: 'low', label: `Low (${c.mix.low})` },
               ]} />
-            <FilterSelect title="Filter by status" value={fStatus} onChange={(v) => f.set('status', v || null)}
+              </FilterField>
+              <FilterField label="Status">
+                <FilterSelect title="Filter by status" value={fStatus} onChange={(v) => f.set('status', v || null)}
               options={[
                 { value: '', label: 'All status' },
                 { value: 'active', label: 'Active' },
                 { value: 'inactive', label: 'Inactive' },
                 { value: 'decommissioned', label: 'Decommissioned' },
               ]} />
-            <FilterSelect title="Filter by scan posture" value={mode} onChange={(v) => { setMode(v); setSel(new Set()); }}
+              </FilterField>
+              <FilterField label="Scan">
+                <FilterSelect title="Filter by scan posture" value={mode} onChange={(v) => { setMode(v); setSel(new Set()); }}
               options={[
                 { value: 'all', label: `All scans (${c.total})` },
                 { value: 'easm', label: `EASM · external (${c.easmN})` },
@@ -418,26 +457,25 @@ export default function InventoryRedesign(p: Props) {
                 { value: 'agent', label: `Agent (${c.agentN})` },
                 { value: 'uncredential', label: `Uncredentialed (${c.uncredN})` },
               ]} />
+              </FilterField>
+              </FilterGrid>} />
             <button type="button" className={'fchip' + (f.bool('internet_facing') ? ' on' : '')} onClick={() => f.set('internet_facing', f.bool('internet_facing') ? null : '1')} title="Internet-facing only">Internet-facing ({c.internet})</button>
             <button type="button" className={'fchip' + (f.bool('pci') ? ' on' : '')} onClick={() => f.set('pci', f.bool('pci') ? null : '1')} title="PCI scope only">PCI scope ({c.cde})</button>
+            <SavedViews scope="assets.register" current={{ f: f.filters, r: r.filters }}
+              onApply={(v) => updateUrl((u) => { writeNs(u, 'f', (v.f ?? {}) as Filters); writeNs(u, 'r', (v.r ?? {}) as Filters); })} />
           </div>
 
           {/* compare mode lives in the URL (?r.compare=<ids>), so a copied link reopens the same comparison */}
           {r.list('compare').length >= 2 && <AssetCompare assets={r.list('compare').map((id) => all.find((a) => String(a.id) === id)).filter((a): a is typeof all[number] => !!a)} onClose={() => r.set('compare', null)} />}
           <FilterChips entity="assets" label="Page filtered by" floating />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '-6px 0 8px', minHeight: 22, fontSize: 12, color: 'var(--muted)' }}>
-            {/* Views sits on the count line: on its own it wrapped to a line of its own and left a gap above the table */}
-            <SavedViews scope="assets.register" current={{ f: f.filters, r: r.filters }}
-              onApply={(v) => updateUrl((u) => { writeNs(u, 'f', (v.f ?? {}) as Filters); writeNs(u, 'r', (v.r ?? {}) as Filters); })} />
-            <FilterChips entity="assets" filters={Object.fromEntries(Object.entries(f.filters).filter(([k]) => !notAppliedKeys('assets', f.filters).includes(k)))} onRemove={(k) => f.set(k, null)} onClear={() => f.clear()} />
-            <NotApplied entity="assets" filters={f.filters} onRemove={(k) => f.set(k, null)} />
-            <span style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}>
-              <b className="num" data-register-total={rows.length} style={{ color: 'var(--ink)' }}><Drill entity="assets" scope="none" filters={eff} count={rows.length} label="Rows of this register" variant="text" as="span">{rows.length.toLocaleString()}</Drill></b> {f.bool('rollup') ? (rows.length === 1 ? 'asset' : 'assets') : (rows.length === 1 ? 'host' : 'hosts')}
-              {!f.bool('rollup') && hiddenSubs > 0 ? <> in <Drill entity="assets" scope="none" filters={{ ...eff, rollup: '1' }} count={rows.length - hiddenSubs} label="Register rows, subdomains folded under their domain" variant="text" as="span">{(rows.length - hiddenSubs).toLocaleString()}</Drill> rows (subdomains folded under their domain)</> : null}
-            </span>
-          </div>
+          {Object.keys(f.filters).length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '-6px 0 8px', fontSize: 12, color: 'var(--muted)' }}>
+              <FilterChips entity="assets" filters={Object.fromEntries(Object.entries(f.filters).filter(([k]) => !notAppliedKeys('assets', f.filters).includes(k)))} onRemove={(k) => f.set(k, null)} onClear={() => f.clear()} />
+              <NotApplied entity="assets" filters={f.filters} onRemove={(k) => f.set(k, null)} />
+            </div>
+          )}
           {tab === 'reg' ? (
-            <div className="card fade" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <div className="card fade" style={{ display: 'flex', flexDirection: 'column' }}>
               {selIds.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', background: '#22303B', color: '#fff', fontSize: 12 }}>
                   <b style={{ marginRight: 6 }}>{selIds.length} selected</b>
@@ -448,24 +486,22 @@ export default function InventoryRedesign(p: Props) {
                   {p.onBulkUpdate && p.canEdit && <button className="bulkb" onClick={() => p.onBulkUpdate!(selIds, { cde_environment: false })}>Remove PCI</button>}
                   {p.onBulkUpdate && p.canEdit && <button className="bulkb" onClick={() => p.onBulkUpdate!(selIds, { ephi_environment: true })}>Mark HIPAA</button>}
                   {p.onBulkUpdate && p.canEdit && <button className="bulkb" onClick={() => p.onBulkUpdate!(selIds, { ephi_environment: false })}>Remove HIPAA</button>}
-                  {p.onBulkDelete && p.canDelete && <button className="bulkb danger" onClick={() => { if (confirm(`Delete ${selIds.length} asset(s)? This can't be undone.`)) p.onBulkDelete!(selIds); }}>Delete</button>}
+                  {p.onBulkDelete && p.canDelete && <button className="bulkb danger" onClick={() => deleteSelected(selIds)}>Delete</button>}
                   <span style={{ flex: 1 }} /><button className="bulkb" onClick={() => setSel(new Set())}>Deselect all</button>
                 </div>
               )}
-              <div style={{ overflowY: 'auto', overflowX: 'auto', maxHeight: '58vh' }}>
+              <div>
                 {mode === 'uncredential' ? (
                   <UncredentialView rows={rows} onOpen={p.onView} />
                 ) : (
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, tableLayout: 'auto' }}>
-                  <thead><tr>
+                <StickyTable tableStyle={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, tableLayout: 'auto' }} head={<tr>
                     <th style={{ ...th, width: 34 }}><input type="checkbox" checked={allChecked} onChange={(e) => setSel(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())} style={{ accentColor: '#fff', width: 15, height: 15 }} /></th>
                     {HEADS.map((h) => headCell(h))}
                     <th style={{ ...th, width: 34 }}>PCI</th>
                     <th style={{ ...th, width: 44 }}>HIPAA</th>
                     {headCell(HEAD_OWN, true)}
                     <th style={{ ...th, width: 34 }}></th>
-                  </tr></thead>
-                  <tbody>
+                  </tr>}>
                     {p.loading ? (
                       <tr><td colSpan={13} style={{ ...td, textAlign: 'center', color: '#78838F', padding: 26 }}>Loading…</td></tr>
                     ) : rows.length === 0 ? (
@@ -494,7 +530,12 @@ export default function InventoryRedesign(p: Props) {
                                   onClick={(e) => { e.stopPropagation(); setOpenApex((s) => { const n = new Set(s); if (n.has(gKey)) n.delete(gKey); else n.add(gKey); return n; }); }}
                                   style={{ width: 18, height: 18, flex: 'none', border: 'none', background: 'transparent', cursor: 'pointer', color: '#78838F', fontSize: 12, lineHeight: 1, transform: apexOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s' }}>▸</button>
                               ) : <span aria-hidden style={{ width: 18, flex: 'none', color: '#C4CCD3', textAlign: 'center' }}>{isChild ? '└' : ''}</span>}{/* every row keeps the arrow slot, so icons and names line up in one column */}
-                              <span style={{ width: 26, height: 26, borderRadius: 7, fontSize: 12, background: tl.bg, color: tl.fg, display: 'grid', placeItems: 'center', fontWeight: 600, flex: 'none' }}>{(a.name || '?').match(/[a-z0-9]/i)?.[0]?.toUpperCase() || '?'}</span>
+                              {(() => {
+                                const lg = logoOf(a);
+                                return lg && brandLogoFile(lg.kind, lg.id, lg.name)
+                                  ? <BrandLogo kind={lg.kind} id={lg.id} name={lg.name} decorative />
+                                  : <span style={{ width: 26, height: 26, borderRadius: 7, fontSize: 12, background: tl.bg, color: tl.fg, display: 'grid', placeItems: 'center', fontWeight: 600, flex: 'none' }}>{(a.name || '?').match(/[a-z0-9]/i)?.[0]?.toUpperCase() || '?'}</span>;
+                              })()}
                               <div style={{ minWidth: 0 }}>
                                 <span style={{ fontWeight: 600, color: '#0F1F2B' }}>{a.name}</span>
                                 <span style={{ display: 'flex', flexWrap: 'nowrap', gap: 4, marginTop: 3 }}>
@@ -578,14 +619,13 @@ export default function InventoryRedesign(p: Props) {
                               { key: 'view', label: 'View', icon: Eye, onClick: () => p.onView(a) },
                               { key: 'connect', label: 'Connect', icon: Plug, onClick: () => p.onConnect(a), hidden: !canConnect(a) },
                               { key: 'edit', label: 'Edit', icon: Pencil, onClick: () => p.onEdit(a), hidden: !p.canEdit },
-                              { key: 'delete', label: 'Delete', icon: Trash2, onClick: () => p.onDelete(a), variant: 'danger', hidden: !p.canDelete },
+                              { key: 'delete', label: 'Delete', icon: Trash2, onClick: () => deleteRow(a), variant: 'danger', hidden: !p.canDelete },
                             ]} />
                           </td>
                         </tr>
                       );
                     })}
-                  </tbody>
-                </table>
+                </StickyTable>
                 )}
               </div>
               <div style={{ padding: '12px 16px', fontSize: 11.5, color: 'var(--muted2)', borderTop: '1px solid var(--bd2)' }}>{mode === 'uncredential' ? 'Credential-free discovery view — click a device for the captured detail; Apply credentials to pull full richness.' : <>Empty cells are honest — <b style={{ color: '#55606D' }}>Assign owner</b>, <b style={{ color: '#55606D' }}>—</b> and <b style={{ color: '#55606D' }}>Never</b> mean the fact isn&rsquo;t set.</>}</div>

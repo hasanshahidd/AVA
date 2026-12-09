@@ -2504,6 +2504,14 @@ def delete_credential(
     ).first()
     if not c:
         raise HTTPException(404, "Credential not found")
-    db.delete(c)
-    db.commit()
+    try:
+        # assets that scanned with this login fall back to a scan without one (they keep their data)
+        db.query(ITAsset).filter(ITAsset.credential_profile_id == c.id, ITAsset.tenant_id == tid) \
+            .update({ITAsset.credential_profile_id: None}, synchronize_session=False)
+        db.delete(c)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.exception("saved login %s delete failed", cred_id)
+        raise HTTPException(409, f"Could not delete this login - it is still referenced: {str(exc)[:300]}")
     return None

@@ -99,3 +99,18 @@ def test_icons_are_re_encoded_png_and_junk_is_dropped():
     assert sd.clean_icon(_b64("<svg onload=alert(1)>")) is None and sd.clean_icon("not base64!") is None
     p = sd.parse("linux", "F\tgimp\tbin\t/usr/bin/gimp\nICON\tgimp\t" + base64.b64encode(buf.getvalue()).decode())
     assert sd.icon_src(p["gimp"]).startswith("data:image/png;base64,")
+
+
+def test_installer_parts_fold_under_their_program_and_leave_the_host_list():
+    # agent 1.3.7 sends Python's MSI pieces as the program's components; the host's list stops showing them as rows
+    from grc.services.software_track import untracked_software
+    raw = json.dumps([{"name": "Python 3.12.10 (64-bit)", "version": "3.12.10", "install_date": "20261110",
+                       "components": "Python 3.12.10 pip Bootstrap (64-bit)"}])
+    host = SimpleNamespace(software_details_json=None, platform_properties={}, detected_software_json=[
+        {"name": "Python 3.12.10 (64-bit)"}, {"name": "Python 3.12.10 pip Bootstrap (64-bit)"}, {"name": "Git"}])
+    sd.store(host, "windows", raw, "host_agent")
+    names = [r["name"] for r in untracked_software(host, rich=False)]
+    assert names == ["Git", "Python 3.12.10 (64-bit)"]
+    deep = sd.profile_deep(host, "Python 3.12.10 (64-bit)")
+    assert deep["components"] == ["Python 3.12.10 pip Bootstrap (64-bit)"]
+    assert deep["install"]["Installed on"] == "2026-11-10"

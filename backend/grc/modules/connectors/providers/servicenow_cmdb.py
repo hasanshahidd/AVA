@@ -27,7 +27,9 @@ _FIELDS = ("sys_id,name,host_name,fqdn,ip_address,mac_address,serial_number,manu
            "model_id,os,os_version,location,operational_status,sys_class_name,"
            # owner / environment ("Used for") / criticality (cmdb_ci_service's busines_criticality,
            # ServiceNow's own spelling); fields a class lacks are simply absent from the reply.
-           "owned_by,used_for,busines_criticality")
+           "owned_by,used_for,busines_criticality,"
+           # kept on the asset (connectors/asset_fields.py)
+           "install_status,warranty_expiration,support_group,assignment_group,department,virtual,last_discovered")
 
 
 class ServiceNowCmdbAdapter(CmdbAdapter):

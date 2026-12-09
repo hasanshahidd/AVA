@@ -29,7 +29,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import AppFilter, AppGrant, ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import aware, host_of, ok, probe, same_origin
 
@@ -191,6 +191,21 @@ class EntraAdapter(SiemAdapter):
                     out.append(AppGrant(name, sp.get("appId"), hosts, upn[pid], scopes))
         return out
 
+    # ─── device list: Intune managed devices ──────────────────────────
+    devices_optional = True  # needs DeviceManagementManagedDevices.Read.All + Intune; sign-ins sync without it
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        rows: List[Dict[str, Any]] = []
+        url: Optional[str] = "/deviceManagement/managedDevices"
+        params: Optional[Dict[str, Any]] = {"$top": min(limit, _GRAPH_MAX_PAGE)}
+        for _ in range(_MAX_PAGES):
+            body = ok(VENDOR, self._get(url, params=params), "Intune managed devices read").json()
+            rows.extend(r for r in body.get("value") or [] if isinstance(r, dict))
+            url, params = body.get("@odata.nextLink"), None
+            if not url or len(rows) >= limit or not same_origin(url, _GRAPH_BASE):
+                break
+        return [_managed_device(r) for r in rows[:limit]]
+
 
 _SP_SELECT = "id,appId,displayName,homepage,loginUrl,replyUrls,info"
 
@@ -201,6 +216,18 @@ def _sp_hosts(sp: Dict[str, Any]) -> List[str]:
     info = sp.get("info") if isinstance(sp.get("info"), dict) else {}
     urls = [sp.get("homepage"), sp.get("loginUrl"), *(sp.get("replyUrls") or []), *info.values()]
     return sorted({h.lower() for h in (host_of(u) for u in urls if isinstance(u, str) and "." in u) if h})
+
+
+def _managed_device(r: Dict[str, Any]) -> EndpointDevice:
+    seen = _parse_ts(r["lastSyncDateTime"]) if r.get("lastSyncDateTime") else None
+    mac = r.get("ethernetMacAddress") or r.get("wiFiMacAddress")
+    return EndpointDevice(
+        device_id=str(r.get("id")), host_name=r.get("deviceName"), mac_address=mac or None,
+        serial_number=r.get("serialNumber") or None,
+        os_name=" ".join(x for x in (r.get("operatingSystem"), r.get("osVersion")) if x) or None,
+        agent_status=agent_status_from_last_seen(seen), last_seen=seen, raw=r)
+
+
 
 
 def _parse_ts(value: Any) -> datetime:

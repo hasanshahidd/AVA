@@ -364,6 +364,15 @@ _FLEET_LANE_BY_TARGET = {
 }
 
 
+def _reported_by(asset):
+    """The connectors that report this asset (transient list field)."""
+    try:
+        from ..services.connector_asset import reported_by
+        return reported_by(asset) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _fleet_lane(asset):
     """The AI-Pentest CANONICAL lane key for an asset — web | windows | linux | network | ad | cloud |
     k8s | repo | database — via pentest._lane_for_target, THE 9-lane resolver the pentest launcher filters
@@ -469,6 +478,8 @@ def list_assets(
     scan_mode: Optional[str] = Query(None, description="Discovery category filter: easm | credential | uncredential (see _scan_mode)."),
     stale_only: bool = Query(False, description="When true, return assets where last_seen_at is older than `stale_days` (default 30)."),
     stale_days: int = Query(30, ge=1, le=365),
+    reported_by: Optional[str] = Query(None, description="Only assets this connector reports (provider key, e.g. defender)."),
+    connector_field: Optional[str] = Query(None, description="provider.field=value, e.g. defender.risk_score=High"),
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
@@ -533,6 +544,17 @@ def list_assets(
             (ITAsset.last_seen_at == None) | (ITAsset.last_seen_at < cutoff)  # noqa: E711
         )
 
+    if reported_by or connector_field:
+        from ..services.connector_asset import field_equals, section_present
+        if reported_by:
+            query = query.filter(section_present(reported_by))
+        if connector_field:
+            path, sep, value = connector_field.partition("=")
+            provider, dot, key = path.partition(".")
+            if not (sep and dot and provider and key):
+                raise HTTPException(status_code=422, detail="connector_field must look like provider.field=value")
+            query = query.filter(field_equals(provider, key, value))
+
     assets = query.order_by(ITAsset.created_at.desc()).offset(skip).limit(limit).all()
     # Attach the computed surface fields transiently (same pattern as open_findings)
     # so the response_model picks them up without new columns on ITAsset.
@@ -540,6 +562,7 @@ def list_assets(
         a.scan_depth, a.open_ports, a.device_type = _surface_fields(a)
         a.scan_mode = _scan_mode(a)
         a.fleet_lane = _fleet_lane(a)
+        a.reported_by = _reported_by(a)
     try:
         from ..services.software_setup import software_way
         _apps = [a for a in assets if a.parent_asset_id and str(a.asset_type or "").lower() == "application"]
@@ -620,7 +643,7 @@ def asset_facets(
         )
         return {str(v): int(c) for v, c in rows if v is not None and v != ""}
 
-    return {
+    out: Dict[str, Any] = {
         "type": _counts("asset_type"),
         "criticality": _counts("criticality"),
         "status": _counts("status"),
@@ -628,6 +651,12 @@ def asset_facets(
         "environment": _counts("environment"),
         "data_classification": _counts("data_classification"),
     }
+    try:   # which connectors report how many assets, and their facetable fields
+        from ..services.connector_asset import facet_counts
+        out.update(facet_counts(db, user_tenants))
+    except Exception as e:  # noqa: BLE001 - a connector facet must never break the toolbar
+        logger.warning("connector facets not computed: %s", e)
+    return out
 
 
 @router.patch("/bulk")
@@ -779,10 +808,18 @@ def bulk_delete_assets(
         .filter(ITAsset.id.in_(payload.asset_ids), ITAsset.tenant_id.in_(user_tenants))
         .all()
     )
-    for asset in assets:
-        _purge_asset_references(db, asset)   # same cleanup as single delete — no orphans
-        db.delete(asset)
-    db.commit()
+    try:
+        for asset in assets:
+            _purge_asset_references(db, asset)   # same cleanup as single delete — no orphans
+            db.delete(asset)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.exception("bulk delete of %s assets failed", len(assets))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Could not delete these assets - one is still referenced: {str(exc)[:300]}",
+        )
     return {"deleted": len(assets)}
 
 
@@ -2551,6 +2588,22 @@ def get_asset_detail(
                 "affected_port": vuln.affected_port,
                 "cvss_score": vuln.cvss_score,
                 "discovered_at": vuln.discovered_at,
+                # Register-parity analyst fields — the SAME columns the Vulnerabilities
+                # register row carries, so the asset tab's findings table shows (and
+                # derives Priority Before/After from) identical numbers. Pure field
+                # pass-through: the FE reuses the register's lib cells, so nothing can drift.
+                "epss_score": getattr(vuln, "epss_score", None),
+                "epss_percentile": getattr(vuln, "epss_percentile", None),
+                "kev_flag": getattr(vuln, "kev_flag", None),
+                "composite_priority": getattr(vuln, "composite_priority", None),
+                "public_exploit_count": getattr(vuln, "public_exploit_count", None),
+                "exploitdb_count": getattr(vuln, "exploitdb_count", None),
+                "due_date": vuln.due_date,
+                # vuln's OWN created_at for the SLA horizon fallback (the "created_at"
+                # key above is the LINK's timestamp); the register's SlaCell reads this.
+                "vuln_created_at": vuln.created_at,
+                "assigned_to": vuln.assigned_to,
+                "assignee_name": vuln.assignee.display_name if vuln.assignee else None,
             })
 
     # DISTINCT open findings — same dedup_key fold as the pentest view / register, so

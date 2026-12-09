@@ -48,6 +48,12 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     tenant_id = get_user_primary_tenant(current_user, db)
     cat = tel.catalog()
     providers = tel._providers_by_category()
+    # Connector-field factors are offered only for connectors this tenant has connected.
+    from grc.models import IntegrationConnection
+    mine = {p for (p,) in db.query(IntegrationConnection.integration_type)
+            .filter(IntegrationConnection.tenant_id == tenant_id).distinct()}
+    cat = {ck: {**c, "factors": {fk: f for fk, f in c["factors"].items() if f.get("kind") != "field" or f["provider"] in mine}}
+           for ck, c in cat.items()}
     return {
         "config": tel.resolve_config(db, tenant_id),
         "defaults": tel.default_config(cat),

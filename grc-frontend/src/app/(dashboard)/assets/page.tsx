@@ -139,6 +139,7 @@ export default function AssetsPage() {
       queryClient.invalidateQueries({ queryKey: ['assets'] });
       queryClient.invalidateQueries({ queryKey: ['asset-facets'] });
     },
+    onError: (e: any) => alert(e?.response?.data?.detail || 'Could not delete these assets.'),
   });
 
   // Bulk field update — used by the register's "Set …" actions.

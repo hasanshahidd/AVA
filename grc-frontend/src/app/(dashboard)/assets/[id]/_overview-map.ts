@@ -257,7 +257,9 @@ function buildDeep(pp: any, kind: string, linux = false): { groups: any[]; notes
 
   const build = (key: string) => {
     const enh = sectionBlocks(key, dataOf(pp[key]));
-    return { key, title: humanize(key === 'os' ? 'operating_system' : key), status: statusOf(pp[key]), ...enh, ...(enh.sectionExtra || {}) };
+    // connector sections (connector_<provider>) carry their product name
+    const title = key.startsWith('connector_') && pp[key]?.label ? String(pp[key].label) : humanize(key === 'os' ? 'operating_system' : key);
+    return { key, title, status: statusOf(pp[key]), ...enh, ...(enh.sectionExtra || {}) };
   };
   const groups: { key: string; label: string; sections: any[] }[] = [];
   const plan = linux ? LINUX_GROUPS : (KIND_GROUPS[kind] || KIND_GROUPS.server);
@@ -267,6 +269,10 @@ function buildDeep(pp: any, kind: string, linux = false): { groups: any[]; notes
     g.keys.forEach((k) => used.add(k));   // reserve, so a blocked section isn't double-counted in Other
     if (present.length) groups.push({ key: g.title.toLowerCase().replace(/[^a-z]+/g, '') || g.title, label: g.title, sections: present.map(build) });
   }
+  // What each connected platform (EDR, CMDB, ...) reports about this asset, one card per connector.
+  const connectors = sectionKeys.filter((k) => k.startsWith('connector_') && !used.has(k) && contentful(k));
+  connectors.forEach((k) => used.add(k));
+  if (connectors.length) groups.push({ key: 'connectors', label: 'Connectors', sections: connectors.map(build) });
   const rest = sectionKeys.filter((k) => !used.has(k) && contentful(k));
   if (rest.length) groups.push({ key: 'other', label: 'Other', sections: rest.map(build) });
   return { groups, notes: { denied, absent } };

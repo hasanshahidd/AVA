@@ -1,0 +1,811 @@
+{
+ "note": "Vendored brand marks. Licences cover the SVG drawings; the marks remain trademarks of their owners and are used only to identify the product. See THIRD_PARTY_NOTICES.",
+ "files": [
+  {
+   "file": "1password.svg",
+   "brand": "1Password",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/1password.svg",
+   "licence": "CC0-1.0",
+   "colour": "#145FE4"
+  },
+  {
+   "file": "adobe.svg",
+   "brand": "Adobe",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/adobe-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "almalinux.svg",
+   "brand": "AlmaLinux",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/almalinux.svg",
+   "licence": "CC0-1.0",
+   "colour": "#000000"
+  },
+  {
+   "file": "alpinelinux.svg",
+   "brand": "Alpine Linux",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/alpinelinux.svg",
+   "licence": "CC0-1.0",
+   "colour": "#0D597F"
+  },
+  {
+   "file": "android.svg",
+   "brand": "Android",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/android.svg",
+   "licence": "CC0-1.0",
+   "colour": "#3DDC84"
+  },
+  {
+   "file": "anthropic.svg",
+   "brand": "Anthropic",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/anthropic.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "anydesk.svg",
+   "brand": "AnyDesk",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/anydesk.svg",
+   "licence": "CC0-1.0",
+   "colour": "#EF443B"
+  },
+  {
+   "file": "apache.svg",
+   "brand": "Apache",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/apache.svg",
+   "licence": "CC0-1.0",
+   "colour": "#D22128"
+  },
+  {
+   "file": "apple.svg",
+   "brand": "Apple",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/apple.svg",
+   "licence": "CC0-1.0",
+   "colour": "#000000"
+  },
+  {
+   "file": "archlinux.svg",
+   "brand": "Arch Linux",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/archlinux.svg",
+   "licence": "CC0-1.0",
+   "colour": "#1793D1"
+  },
+  {
+   "file": "aws.svg",
+   "brand": "Amazon Web Services",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/aws-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "azure-ai.svg",
+   "brand": "Azure AI / Azure OpenAI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/azureai-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "azure.svg",
+   "brand": "Microsoft Azure",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/azure-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "bedrock.svg",
+   "brand": "Amazon Bedrock",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/bedrock-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "bitwarden.svg",
+   "brand": "Bitwarden",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/bitwarden.svg",
+   "licence": "CC0-1.0",
+   "colour": "#175DDC"
+  },
+  {
+   "file": "cassandra.svg",
+   "brand": "Apache Cassandra",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/apachecassandra.svg",
+   "licence": "CC0-1.0",
+   "colour": "#1287B1"
+  },
+  {
+   "file": "centos.svg",
+   "brand": "CentOS",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/centos.svg",
+   "licence": "CC0-1.0",
+   "colour": "#262577"
+  },
+  {
+   "file": "chrome.svg",
+   "brand": "Google Chrome",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/googlechrome.svg",
+   "licence": "CC0-1.0",
+   "colour": "#4285F4"
+  },
+  {
+   "file": "cisco.svg",
+   "brand": "Cisco",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/cisco.svg",
+   "licence": "CC0-1.0",
+   "colour": "#1BA0D7"
+  },
+  {
+   "file": "claude-code.svg",
+   "brand": "Claude Code",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/claudecode-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "claude.svg",
+   "brand": "Claude",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/claude-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "cline.svg",
+   "brand": "Cline",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/cline.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "cohere.svg",
+   "brand": "Cohere",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/cohere-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "comfyui.svg",
+   "brand": "ComfyUI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/comfyui-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "copilot.svg",
+   "brand": "Microsoft Copilot",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/copilot-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "crewai.svg",
+   "brand": "CrewAI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/crewai-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "cursor.svg",
+   "brand": "Cursor",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/cursor.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "datadog.svg",
+   "brand": "Datadog",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/datadog.svg",
+   "licence": "CC0-1.0",
+   "colour": "#632CA6"
+  },
+  {
+   "file": "debian.svg",
+   "brand": "Debian",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/debian.svg",
+   "licence": "CC0-1.0",
+   "colour": "#A81D33"
+  },
+  {
+   "file": "deepseek.svg",
+   "brand": "DeepSeek",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/deepseek-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "docker.svg",
+   "brand": "Docker",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/docker.svg",
+   "licence": "CC0-1.0",
+   "colour": "#6172FF"
+  },
+  {
+   "file": "dotnet.svg",
+   "brand": ".NET",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/dotnet.svg",
+   "licence": "CC0-1.0",
+   "colour": "#512BD4"
+  },
+  {
+   "file": "elasticsearch.svg",
+   "brand": "Elasticsearch",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/elasticsearch.svg",
+   "licence": "CC0-1.0",
+   "colour": "#005571"
+  },
+  {
+   "file": "fedora.svg",
+   "brand": "Fedora",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/fedora.svg",
+   "licence": "CC0-1.0",
+   "colour": "#51A2DA"
+  },
+  {
+   "file": "filezilla.svg",
+   "brand": "FileZilla",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/filezilla.svg",
+   "licence": "CC0-1.0",
+   "colour": "#BF0000"
+  },
+  {
+   "file": "firefox.svg",
+   "brand": "Firefox Browser",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/firefoxbrowser.svg",
+   "licence": "CC0-1.0",
+   "colour": "#FF7139"
+  },
+  {
+   "file": "fortinet.svg",
+   "brand": "Fortinet",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/fortinet.svg",
+   "licence": "CC0-1.0",
+   "colour": "#EE3124"
+  },
+  {
+   "file": "freebsd.svg",
+   "brand": "FreeBSD",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/freebsd.svg",
+   "licence": "CC0-1.0",
+   "colour": "#AB2B28"
+  },
+  {
+   "file": "gemini.svg",
+   "brand": "Google Gemini",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/gemini-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "gemma.svg",
+   "brand": "Gemma",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/gemma-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "git.svg",
+   "brand": "Git",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/git.svg",
+   "licence": "CC0-1.0",
+   "colour": "#F03C2E"
+  },
+  {
+   "file": "github-copilot.svg",
+   "brand": "GitHub Copilot",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/githubcopilot.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "google-cloud.svg",
+   "brand": "Google Cloud",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/googlecloud-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "groq.svg",
+   "brand": "Groq",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/groq.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "huggingface.svg",
+   "brand": "Hugging Face",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/huggingface-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "ibm.svg",
+   "brand": "IBM",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/ibm.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "java.svg",
+   "brand": "Java",
+   "source": "Devicon (devicon@2.18.0)",
+   "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/java/java-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "kafka.svg",
+   "brand": "Apache Kafka",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/apachekafka.svg",
+   "licence": "CC0-1.0",
+   "colour": "#231F20"
+  },
+  {
+   "file": "kalilinux.svg",
+   "brand": "Kali Linux",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/kalilinux.svg",
+   "licence": "CC0-1.0",
+   "colour": "#557C94"
+  },
+  {
+   "file": "keepassxc.svg",
+   "brand": "KeePassXC",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/keepassxc.svg",
+   "licence": "CC0-1.0",
+   "colour": "#6CAC4D"
+  },
+  {
+   "file": "kubernetes.svg",
+   "brand": "Kubernetes",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/kubernetes.svg",
+   "licence": "CC0-1.0",
+   "colour": "#326CE5"
+  },
+  {
+   "file": "langchain.svg",
+   "brand": "LangChain",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/langchain-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "libreoffice.svg",
+   "brand": "LibreOffice",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/libreoffice.svg",
+   "licence": "CC0-1.0",
+   "colour": "#18A303"
+  },
+  {
+   "file": "linux.svg",
+   "brand": "Linux",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/linux.svg",
+   "licence": "CC0-1.0",
+   "colour": "#1F2328"
+  },
+  {
+   "file": "linuxmint.svg",
+   "brand": "Linux Mint",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/linuxmint.svg",
+   "licence": "CC0-1.0",
+   "colour": "#86BE43"
+  },
+  {
+   "file": "llamaindex.svg",
+   "brand": "LlamaIndex",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/llamaindex-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "lmstudio.svg",
+   "brand": "LM Studio",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/lmstudio.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "mariadb.svg",
+   "brand": "MariaDB",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/mariadb.svg",
+   "licence": "CC0-1.0",
+   "colour": "#003545"
+  },
+  {
+   "file": "mcp.svg",
+   "brand": "Model Context Protocol",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/mcp.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "meta.svg",
+   "brand": "Meta (Llama)",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/meta-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "microsoft.svg",
+   "brand": "Microsoft",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/microsoft-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "mistral.svg",
+   "brand": "Mistral AI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/mistral-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "mongodb.svg",
+   "brand": "MongoDB",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/mongodb.svg",
+   "licence": "CC0-1.0",
+   "colour": "#47A248"
+  },
+  {
+   "file": "mssql.svg",
+   "brand": "Microsoft SQL Server",
+   "source": "Devicon (devicon@2.18.0)",
+   "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/microsoftsqlserver/microsoftsqlserver-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "mysql.svg",
+   "brand": "MySQL",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/mysql.svg",
+   "licence": "CC0-1.0",
+   "colour": "#4479A1"
+  },
+  {
+   "file": "nginx.svg",
+   "brand": "NGINX",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/nginx.svg",
+   "licence": "CC0-1.0",
+   "colour": "#009639"
+  },
+  {
+   "file": "nodejs.svg",
+   "brand": "Node.js",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/nodedotjs.svg",
+   "licence": "CC0-1.0",
+   "colour": "#5FA04E"
+  },
+  {
+   "file": "nvidia.svg",
+   "brand": "NVIDIA",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/nvidia-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "ollama.svg",
+   "brand": "Ollama",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/ollama.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "onnx.svg",
+   "brand": "ONNX",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/onnx.svg",
+   "licence": "CC0-1.0",
+   "colour": "#005CED"
+  },
+  {
+   "file": "open-webui.svg",
+   "brand": "Open WebUI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/openwebui.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "openai.svg",
+   "brand": "OpenAI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/openai.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "opensuse.svg",
+   "brand": "openSUSE",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/opensuse.svg",
+   "licence": "CC0-1.0",
+   "colour": "#73BA25"
+  },
+  {
+   "file": "openvpn.svg",
+   "brand": "OpenVPN",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/openvpn.svg",
+   "licence": "CC0-1.0",
+   "colour": "#EA7E20"
+  },
+  {
+   "file": "oracle.svg",
+   "brand": "Oracle",
+   "source": "Devicon (devicon@2.18.0)",
+   "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/oracle/oracle-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "paloaltonetworks.svg",
+   "brand": "Palo Alto Networks",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/paloaltonetworks.svg",
+   "licence": "CC0-1.0",
+   "colour": "#F04E23"
+  },
+  {
+   "file": "perplexity.svg",
+   "brand": "Perplexity",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/perplexity-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "postgresql.svg",
+   "brand": "PostgreSQL",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/postgresql.svg",
+   "licence": "CC0-1.0",
+   "colour": "#4169E1"
+  },
+  {
+   "file": "python.svg",
+   "brand": "Python",
+   "source": "Devicon (devicon@2.18.0)",
+   "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/python/python-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "pytorch.svg",
+   "brand": "PyTorch",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/pytorch.svg",
+   "licence": "CC0-1.0",
+   "colour": "#EE4C2C"
+  },
+  {
+   "file": "qwen.svg",
+   "brand": "Qwen",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/qwen-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "rabbitmq.svg",
+   "brand": "RabbitMQ",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/rabbitmq.svg",
+   "licence": "CC0-1.0",
+   "colour": "#FF6600"
+  },
+  {
+   "file": "redhat.svg",
+   "brand": "Red Hat",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/redhat.svg",
+   "licence": "CC0-1.0",
+   "colour": "#EE0000"
+  },
+  {
+   "file": "redis.svg",
+   "brand": "Redis",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/redis.svg",
+   "licence": "CC0-1.0",
+   "colour": "#FF4438"
+  },
+  {
+   "file": "replicate.svg",
+   "brand": "Replicate",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/replicate.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "rockylinux.svg",
+   "brand": "Rocky Linux",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/rockylinux.svg",
+   "licence": "CC0-1.0",
+   "colour": "#10B981"
+  },
+  {
+   "file": "roo-code.svg",
+   "brand": "Roo Code",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/roocode.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "safari.svg",
+   "brand": "Safari",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/safari.svg",
+   "licence": "CC0-1.0",
+   "colour": "#006CFF"
+  },
+  {
+   "file": "slack.svg",
+   "brand": "Slack",
+   "source": "Devicon (devicon@2.18.0)",
+   "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/slack/slack-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "suse.svg",
+   "brand": "SUSE",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/suse.svg",
+   "licence": "CC0-1.0",
+   "colour": "#0C322C"
+  },
+  {
+   "file": "teamviewer.svg",
+   "brand": "TeamViewer",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/teamviewer.svg",
+   "licence": "CC0-1.0",
+   "colour": "#050A52"
+  },
+  {
+   "file": "tensorflow.svg",
+   "brand": "TensorFlow",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/tensorflow.svg",
+   "licence": "CC0-1.0",
+   "colour": "#FF6F00"
+  },
+  {
+   "file": "tomcat.svg",
+   "brand": "Apache Tomcat",
+   "source": "Devicon (devicon@2.18.0)",
+   "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/tomcat/tomcat-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "ubuntu.svg",
+   "brand": "Ubuntu",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/ubuntu.svg",
+   "licence": "CC0-1.0",
+   "colour": "#E95420"
+  },
+  {
+   "file": "veeam.svg",
+   "brand": "Veeam",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/veeam.svg",
+   "licence": "CC0-1.0",
+   "colour": "#00B336"
+  },
+  {
+   "file": "vercel.svg",
+   "brand": "Vercel",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/vercel.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "vertex-ai.svg",
+   "brand": "Vertex AI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/vertexai-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "virtualbox.svg",
+   "brand": "VirtualBox",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/virtualbox.svg",
+   "licence": "CC0-1.0",
+   "colour": "#2F61B4"
+  },
+  {
+   "file": "vllm.svg",
+   "brand": "vLLM",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/vllm-color.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "vmware.svg",
+   "brand": "VMware",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/vmware.svg",
+   "licence": "CC0-1.0",
+   "colour": "#607078"
+  },
+  {
+   "file": "vscode.svg",
+   "brand": "Visual Studio Code",
+   "source": "Devicon (devicon@2.18.0)",
+   "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/vscode/vscode-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "whatsapp.svg",
+   "brand": "WhatsApp",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/whatsapp.svg",
+   "licence": "CC0-1.0",
+   "colour": "#25D366"
+  },
+  {
+   "file": "windows.svg",
+   "brand": "Microsoft Windows",
+   "source": "Devicon (devicon@2.18.0)",
+   "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/windows11/windows11-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "windsurf.svg",
+   "brand": "Windsurf (Codeium)",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/windsurf.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "wireguard.svg",
+   "brand": "WireGuard",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/wireguard.svg",
+   "licence": "CC0-1.0",
+   "colour": "#88171A"
+  },
+  {
+   "file": "xai.svg",
+   "brand": "xAI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/xai.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "zoom.svg",
+   "brand": "Zoom",
+   "source": "Simple Icons (simple-icons@16.40.0)",
+   "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/zoom.svg",
+   "licence": "CC0-1.0",
+   "colour": "#0B5CFF"
+  }
+ ]
+}

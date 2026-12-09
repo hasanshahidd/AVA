@@ -1,0 +1,36 @@
+Third-party brand marks in this folder (see manifest.json for the source and licence of each file).
+
+The licences below cover the SVG drawings only. Every mark remains a trademark of its owner and is shown only to
+identify the owner's product; no endorsement is implied.
+
+--------------------------------------------------------------------------------
+Simple Icons (simple-icons) - 57 files - CC0 1.0 Universal (public domain dedication)
+https://github.com/simple-icons/simple-icons
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+Lobe Icons (@lobehub/icons-static-svg) - 42 files - MIT License
+https://github.com/lobehub/lobe-icons
+Copyright (c) 2023 LobeHub
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+Devicon - 8 files - MIT License
+https://github.com/devicons/devicon
+Copyright (c) 2015 konpa
+--------------------------------------------------------------------------------
+
+MIT License (applies to the Lobe Icons and Devicon files above)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

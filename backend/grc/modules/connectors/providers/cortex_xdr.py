@@ -117,6 +117,7 @@ def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
         # AGENT_ISOLATED, or a pending lift (still isolated until it completes)
         isolated=iso in ("AGENT_ISOLATED", "AGENT_PENDING_ISOLATION_CANCELLATION") if iso else None,
         last_seen=parse_ts(e["last_seen"]) if e.get("last_seen") else None,
+        raw=e,
     )
 
 

@@ -119,7 +119,7 @@ if (typeof window !== 'undefined') {
 
 const btn = 'inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-white px-2.5 text-[12px] font-medium text-[#334155] hover:bg-[#F6F7FB] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
 
-export function SmartSearch({ value, onChange, entity, facets: facetsProp, searchFields: fieldsProp, placeholder, slash = true, chips = true, everywhere = true, className = '', children, counter: counterProp }: {
+export function SmartSearch({ value, onChange, entity, facets: facetsProp, searchFields: fieldsProp, placeholder, slash = true, chips = true, everywhere = true, className = '', children, counter: counterProp, panelTop, panelTopActive }: {
   value: SmartSearchState; onChange: (next: SmartSearchState) => void;
   /** Take facets + search fields from a registered entity… */
   entity?: EntityKey;
@@ -132,6 +132,8 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
   children?: ReactNode;
   /** Value counts for the "+ Filter" picker of a bar that is not an entity (see localCounter). */
   counter?: FacetCounter;
+  /** A page's own quick filters, shown at the top of the Filters panel, and how many of them are set (counted on the button). */
+  panelTop?: ReactNode; panelTopActive?: number;
 }) {
   const def = entity ? getEntity(entity) : undefined;
   const facets = facetsProp ?? def?.facets ?? [];
@@ -166,7 +168,7 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
   } : undefined);
   const setFilter = (key: string, v: string | null) => onChange({ ...value, q: text, filters: clean({ ...value.filters, [key]: v ?? '' }) });
   const list = chipsFor({ facets }, value.filters);
-  const nFilters = list.length;   // the chips shown (a hidden basis filter is not one the user picked)
+  const nFilters = list.length + (panelTopActive ?? 0);   // the chips shown (a hidden basis filter is not one the user picked)
   /** Cross-level search: this bar's text and filters, taken to the global palette (every module). */
   const goEverywhere = () => {
     const c = carry(def?.key, value.filters, (k) => facets.find((f) => f.key === k)?.label ?? k);
@@ -204,12 +206,12 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
             <ListFilter size={13} aria-hidden /><span className="sr-only">Match on</span><span className="max-w-[96px] truncate">{matchLabel}</span>
           </button>
         )}
-        {facets.length > 0 && (
+        {(facets.length > 0 || panelTop) && (
           <span className="relative">
             <button type="button" className={btn} onClick={() => setPicker((o) => !o)} aria-haspopup="dialog" aria-expanded={picker} data-bar-filters title="Filter this list">
               <SlidersHorizontal size={13} aria-hidden />Filters{nFilters > 0 && <span className="rounded-full bg-[#005B96] px-1.5 text-[10.5px] leading-[16px] text-white">{nFilters}</span>}
             </button>
-            {picker && <FacetPicker facets={facets} filters={value.filters} onSet={setFilter} onClose={() => setPicker(false)} counter={counter} />}
+            {picker && <FacetPicker facets={facets} filters={value.filters} onSet={setFilter} onClose={() => setPicker(false)} counter={counter} top={panelTop} />}
           </span>
         )}
         {children}

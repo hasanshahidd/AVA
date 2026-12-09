@@ -137,6 +137,7 @@ def _device(item: Dict[str, Any], detail: Dict[str, Any]) -> EndpointDevice:
         agent_status=_STATE.get(detail.get("state")),
         isolated=None,  # not exposed by the GravityZone endpoint APIs
         last_seen=parse_ts(detail["lastSeen"]) if detail.get("lastSeen") else None,
+        raw={**item, **detail},
     )
 
 

@@ -110,7 +110,16 @@ const ALERT_TONE: Record<string, string> = {
   info: 'border-slate-200 bg-slate-50 text-slate-700',
 };
 
-export function AlertsPanel({ assetId, canEdit }: { assetId: number; canEdit?: boolean }) {
+export function AlertsPanel({ assetId, canEdit, compact }: { assetId: number; canEdit?: boolean; compact?: boolean }) {
+  // `compact` tightens this card for dense tabs (e.g. the asset Vulnerabilities tab).
+  // Default (undefined) keeps the original spacing everywhere else — no cross-page change.
+  const hdrPad = compact ? 'px-4 py-2.5' : 'px-5 py-3.5';
+  const bodyPad = compact ? 'p-3' : 'p-4';
+  const itemPad = compact ? 'px-3 py-2' : 'px-4 py-3';
+  const titleSz = compact ? 'text-[13px]' : 'text-[14.5px]';
+  const aTitleSz = compact ? 'text-[12.5px]' : 'text-[13.5px]';
+  const aDetailSz = compact ? 'text-[11.5px]' : 'text-[12.5px]';
+  const gridGap = compact ? 'gap-2' : 'gap-2.5';
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: ['asset-alerts', assetId],
@@ -125,12 +134,12 @@ export function AlertsPanel({ assetId, canEdit }: { assetId: number; canEdit?: b
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white">
-      <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3.5">
+      <div className={`flex items-center gap-2 border-b border-slate-100 ${hdrPad}`}>
         <ShieldAlert size={15} className="text-slate-500" />
-        <span className="text-[14.5px] font-semibold text-slate-900">Alerts</span>
+        <span className={`${titleSz} font-semibold text-slate-900`}>Alerts</span>
         <span className="ml-auto text-[11.5px] text-slate-400">derived from live data · no alert is stored</span>
       </div>
-      <div className="p-4">
+      <div className={bodyPad}>
         {q.isLoading ? (
           <p className="text-[13px] text-slate-400">Loading…</p>
         ) : items.length === 0 ? (
@@ -138,25 +147,25 @@ export function AlertsPanel({ assetId, canEdit }: { assetId: number; canEdit?: b
             <Radar size={14} /> Nothing needs attention on this asset right now.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className={`grid grid-cols-1 md:grid-cols-2 ${gridGap}`}>
             {items.map((a: any, i: number) => {
               const resolved = a.status === 'resolved';
               return (
                 <div
                   key={i}
-                  className={`flex items-start gap-2.5 rounded-lg border px-4 py-3 ${ALERT_TONE[a.severity] ?? ALERT_TONE.info} ${resolved ? 'opacity-60' : ''}`}
+                  className={`flex items-start gap-2.5 rounded-lg border ${itemPad} ${ALERT_TONE[a.severity] ?? ALERT_TONE.info} ${resolved ? 'opacity-60' : ''}`}
                 >
                   <AlertTriangle size={15} className="mt-0.5 flex-none" />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13.5px] font-semibold">{a.title}</span>
+                      <span className={`${aTitleSz} font-semibold`}>{a.title}</span>
                       {a.status && a.status !== 'open' && (
                         <span className="rounded-full bg-white/70 px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider">
                           {a.status}
                         </span>
                       )}
                     </div>
-                    <div className="text-[12.5px] opacity-90">{a.detail}</div>
+                    <div className={`${aDetailSz} opacity-90`}>{a.detail}</div>
                     {(a.acknowledged_by_name || a.resolved_by_name) && (
                       <div className="mt-1 text-[11.5px] opacity-70">
                         {resolved

@@ -1301,7 +1301,8 @@ function Credentials() {
   const [editing, setEditing] = useState<DbLogin | null>(null);
   const creds = useQuery({ queryKey: ['disc-creds'], queryFn: async () => (await discoveryApi.listCredentials()).data.credentials as any[] });
   const refresh = () => qc.invalidateQueries({ queryKey: ['disc-creds'] });
-  const del = useMutation({ mutationFn: (id: number) => discoveryApi.deleteCredential(id), onSuccess: refresh });
+  const del = useMutation({ mutationFn: (id: number) => discoveryApi.deleteCredential(id), onSuccess: refresh,
+    onError: (e: any) => alert(e?.response?.data?.detail || 'Could not delete this login.') });
   const list = creds.data ?? [];
   const byCat: Record<string, any[]> = {};
   for (const c of list) { const k = c.category || 'host'; (byCat[k] ||= []).push(c); }

@@ -282,6 +282,8 @@ class EndpointDevice:
     agent_status: Optional[str] = None   # online | offline | stale | ... from the vendor's status / last-seen
     isolated: Optional[bool] = None      # network-contained by the EDR; None = the API doesn't say
     last_seen: Optional[datetime] = None
+    # The vendor's own record; only the provider's registered asset_fields are kept from it (never stored whole).
+    raw: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -320,6 +322,8 @@ def agent_status_from_last_seen(last_seen: Optional[datetime], *, stale_after_da
 class SiemAdapter(BaseConnectorAdapter):
     """Inbound: pull active-exploit / alert events from a SIEM."""
     category = "siem"
+    # SIEM / identity feeds whose device list is extra: a missing device permission is noted, never fails the events sync.
+    devices_optional: bool = False
 
     @abstractmethod
     def fetch_events(
@@ -367,12 +371,17 @@ class SiemAdapter(BaseConnectorAdapter):
             logger.exception("SIEM fetch_events failed")
             result.success = False
             result.errors.append(str(exc))
+        self.devices: List[EndpointDevice] = []   # the sync runner writes each one onto its asset
         try:
-            devices = self.fetch_devices()
+            devices = self.devices = self.fetch_devices()
         except Exception as exc:  # noqa: BLE001 — inventory failing must not hide the detections
-            logger.exception("EDR fetch_devices failed")
-            result.success = False
-            result.errors.append(f"devices: {exc}")
+            if self.devices_optional:
+                logger.warning("%s device list skipped: %s", self.provider, exc)
+                result.details["devices_error"] = str(exc)[:500]
+            else:
+                logger.exception("EDR fetch_devices failed")
+                result.success = False
+                result.errors.append(f"devices: {exc}")
         else:
             if devices:
                 result.details["devices"] = [
