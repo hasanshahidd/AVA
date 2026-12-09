@@ -118,3 +118,23 @@ def test_azure_resource_id_is_parsed():
     m = _azure_meta("/subscriptions/sub-1/resourceGroups/rg-pay/providers/Microsoft.Compute/virtualMachines/vm1")
     assert m == {"provider": "azure", "subscription_id": "sub-1", "resource_group": "rg-pay",
                  "resource_type": "Microsoft.Compute/virtualMachines"}
+
+
+# ─── CMDB: Lansweeper / iTop ask for the fields they keep ─────────────
+
+def test_lansweeper_and_itop_request_every_registered_field():
+    from grc.modules.connectors.asset_fields import ASSET_FIELDS
+    from grc.modules.connectors.providers.itop import _SERVER_FIELDS
+    from grc.modules.connectors.providers.lansweeper import _FIELDS
+    assert {f.path for f in ASSET_FIELDS["lansweeper"]} <= set(_FIELDS)
+    assert {f.path.removeprefix("fields.") for f in ASSET_FIELDS["itop"]} <= set(_SERVER_FIELDS.split(","))
+
+
+def test_itop_warranty_lands_and_scores():
+    from grc.modules.connectors.registry import get_provider_meta
+    from grc.services.connector_asset import pick_fields, score_value
+    meta = get_provider_meta("itop")
+    data = pick_fields(meta.asset_fields, {"fields": {"end_of_warranty": "2024-01-31", "asset_number": "", "cpu": "8"}})
+    assert data == {"warranty_end": "2024-01-31", "cpu": "8"}
+    warranty = next(f for f in meta.asset_fields if f.key == "warranty_end")
+    assert score_value(warranty, data["warranty_end"]) == 0.5

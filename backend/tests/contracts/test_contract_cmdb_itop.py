@@ -14,7 +14,8 @@ from tests.vendor_mock import VendorMock
 
 USER, PASSWORD = "rest-caiva", "itop-pass-1"
 SERVER_FIELDS = {"name", "status", "org_name", "business_criticity", "serialnumber", "brand_name", "model_name",
-                 "location_name", "osfamily_name", "osversion_name", "managementip", "finalclass"}
+                 "location_name", "osfamily_name", "osversion_name", "managementip", "finalclass",
+                 "asset_number", "purchase_date", "end_of_warranty", "move2production", "cpu", "ram"}
 
 
 def _srv(i):

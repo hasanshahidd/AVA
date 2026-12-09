@@ -184,6 +184,23 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("priority", "Priority", "Priority", "enum", facet=True),
         F("last_scan", "Last scan", "LastScanDate", "date"),
     ],
+    "lansweeper": [  # the GraphQL `fields` list asks for exactly these (providers/lansweeper.py)
+        F("warranty_end", "Warranty expires", "assetCustom.warrantyDate", "date", score={"past": 0.5}, weight=10),
+        F("purchased", "Purchased", "assetCustom.purchaseDate", "date"),
+        F("department", "Department", "assetCustom.department", "enum", facet=True),
+        F("domain", "Domain", "assetBasicInfo.domain", "enum", facet=True),
+        F("first_seen", "First seen", "assetBasicInfo.firstSeen", "date"),
+        F("last_seen", "Last seen by Lansweeper", "assetBasicInfo.lastSeen", "date"),
+    ],
+    "itop": [  # requested by name in output_fields (providers/itop.py), inside obj["fields"]
+        F("warranty_end", "Warranty expires", "fields.end_of_warranty", "date", score={"past": 0.5}, weight=10),
+        F("purchased", "Purchased", "fields.purchase_date", "date"),
+        F("in_production_since", "In production since", "fields.move2production", "date"),
+        F("asset_number", "Asset number", "fields.asset_number"),
+        F("business_criticity", "Business criticality", "fields.business_criticity", "enum", facet=True),
+        F("cpu", "CPU", "fields.cpu"),
+        F("ram", "RAM", "fields.ram"),
+    ],
     "device42": [
         F("asset_no", "Asset number", "asset_no"),
         F("virtual_subtype", "Virtualisation", "virtual_subtype", "enum", facet=True),

@@ -35,7 +35,9 @@ _VERSION = "1.3"
 _PAGE = 200
 _DEFAULT_CLASS = "Server"
 _SERVER_FIELDS = ("name,status,org_name,business_criticity,serialnumber,brand_name,model_name,location_name,"
-                  "osfamily_name,osversion_name,managementip,finalclass")
+                  "osfamily_name,osversion_name,managementip,finalclass,"
+                  # kept on the asset (asset_fields.py): standard PhysicalDevice / Server attributes
+                  "asset_number,purchase_date,end_of_warranty,move2production,cpu,ram")
 
 
 class ItopAdapter(CmdbAdapter):
