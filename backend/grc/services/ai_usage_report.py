@@ -71,7 +71,7 @@ _MODULE_COLORS = {
     "incident": "#55606B",
 }
 
-_ACRONYMS = {"ai": "AI", "kri": "KRI", "soc2": "SOC 2", "soc": "SOC", "pii": "PII",
+_ACRONYMS = {"ai": "AI", "llm": "LLM", "kri": "KRI", "soc2": "SOC 2", "soc": "SOC", "pii": "PII",
              "kpi": "KPI", "sla": "SLA", "rcsa": "RCSA", "bia": "BIA", "id": "ID"}
 
 
