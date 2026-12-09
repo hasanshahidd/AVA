@@ -252,6 +252,11 @@ def ok(r):
     return r
 
 
+def made(r):
+    assert r.status_code == 201, r.text
+    return r
+
+
 def vulns(state, slug=None):
     return q(state, lambda db: db.query(Vulnerability).filter(Vulnerability.source == "otel:ai").all(), slug)
 
@@ -1301,7 +1306,7 @@ def test_session_send_to_review_skips_turns_already_in_review(env):
     assert {t.session_id for t in turns} == {sid}
     c = env["client"]
     ok(c.post(f"/ai-observability/turns/{turns[0].id}/review", json={"action": "queue"}))      # into General
-    sq = ok(c.post("/ai-observability/review-queues", json={"name": "Escalations", "score_configs": ["label"]})).json()
+    sq = made(c.post("/ai-observability/review-queues", json={"name": "Escalations", "score_configs": ["label"]})).json()
     out = ok(c.post(f"/ai-observability/sessions/{sid}/review", json={"queue_id": sq["id"]})).json()
     assert (out["queued"], out["skipped"], out["queue"]) == (2, 1, "Escalations")
     assert ok(c.post(f"/ai-observability/sessions/{sid}/review", json={"queue_id": sq["id"]})).json()["queued"] == 0
@@ -1321,7 +1326,7 @@ def test_review_fills_the_queues_score_types_and_its_dataset(env):
     tone = _scorer_row(env, "Tone", "category", ["helpful", "neutral", "harmful"], ["helpful", "neutral"])
     ds = _dataset_row(env)
     c = env["client"]
-    sq = ok(c.post("/ai-observability/review-queues", json={"name": "Golden set", "dataset_id": ds,
+    sq = made(c.post("/ai-observability/review-queues", json={"name": "Golden set", "dataset_id": ds,
                                                            "score_configs": ["label", polite, tone]})).json()
     for t in (good, bad):
         ok(c.post(f"/ai-observability/turns/{t}/review", json={"action": "queue", "queue_id": sq["id"]}))
@@ -1358,7 +1363,7 @@ def test_auto_feed_queues_discovery_turns_once(env):
         db.commit()
     q(env, mark)
     c = env["client"]
-    sq = ok(c.post("/ai-observability/review-queues", json={"name": "Failures", "score_configs": ["label"],
+    sq = made(c.post("/ai-observability/review-queues", json={"name": "Failures", "score_configs": ["label"],
                                                            "auto_feed": ["error"]})).json()
     ok(c.post(f"/ai-observability/turns/{e2}/review", json={"action": "queue"}))
     ok(c.post(f"/ai-observability/turns/{e2}/review", json={"action": "clear"}))      # someone took it out
@@ -1376,14 +1381,14 @@ def test_evaluate_session_on_demand_within_the_cost_cap_and_text(env, monkeypatc
     monkeypatch.setattr(runner, "make_judge", lambda conn, model, meter: None)
     monkeypatch.setattr(M, "score", lambda spec, case, judge: {"status": "scored", "score": 0.9, "passed": True})
     queued = []
-    monkeypatch.setattr(tasks.evaluate_session, "delay", lambda *a: queued.append(a))
+    monkeypatch.setattr(tasks, "evaluate_session", SimpleNamespace(delay=lambda *a: queued.append(a)))
     key = new_key(env)
     ok(post(env, "traces", trace(session="dark", prompt="hidden", reply="hidden"), key))      # text capture is off
     settings(env, capture_text=True)
     for _ in range(2):
         ok(post(env, "traces", trace(session="lit", prompt="What is 6 x 7?", reply="42"), key))
     c = env["client"]
-    job = ok(c.post("/ai-observability/eval-jobs", json={"name": "Quality", "judge_connection_id": _judge_conn(env),
+    job = made(c.post("/ai-observability/eval-jobs", json={"name": "Quality", "judge_connection_id": _judge_conn(env),
                                                         "judge_model": "gpt-4o-mini", "scorers": ["answer_relevancy"],
                                                         "max_usd_per_day": 2.0})).json()
     cursor = q(env, lambda db: db.get(AiObsEvalJob, job["id"]).last_turn_id)

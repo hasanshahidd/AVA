@@ -1,9 +1,10 @@
 'use client';
 
 /** Review & discovery (plan §8.27 O6): turns worth a look (errors, slow, expensive, rule hits, failed online
- *  evaluation), the review queue with a label and score, "add to an evaluation dataset" (needs captured text), and
- *  the online evaluation jobs that score new turns with the LLM Evaluations scorers within a daily cost cap. */
-import { useState } from 'react';
+ *  evaluation), named review queues (each with its score configs, an optional dataset reviewed turns go to and an
+ *  hourly auto-feed from Discovery), "add to an evaluation dataset" (needs captured text), the online evaluation
+ *  quality over time, and the eval jobs that score new turns with the LLM Evaluations scorers within a daily cost cap. */
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Play, Plus } from 'lucide-react';
@@ -12,8 +13,10 @@ import { T, focusRing } from '@/lib/interactive/tokens';
 import { alertDialog, confirmDialog } from '../../helpdesk/_confirm';
 import { KEYS as EVAL_KEYS, api as evalApi } from '../evaluations/_api';
 import {
-  QK, deleteJob, errText, getDiscovery, getJobs, getReview, reviewTurn, runJob, saveJob, turnToDataset, type EvalJob, type Range, type Turn,
+  FEED_LABEL, QK, deleteJob, deleteQueue, errText, getDiscovery, getJobs, getQueues, getReview, reviewTurn, runJob, saveJob, saveQueue, turnToDataset,
+  type EvalJob, type FeedKind, type Range, type ReviewQueue, type ReviewQueues, type ReviewRow, type ScoreConfig, type ScoreValue, type Turn,
 } from './_api';
+import { QualityTrend } from './_quality';
 import { Box, DENSE, Empty, Failed, Loading, Segmented, TD, TH, btn, input, label, ms, primary, usd, when } from './_ui';
 
 const REASON_C: Record<string, string> = { error: T.danger, slow: T.warning, expensive: '#7C3AED', rule: '#9A3412', evaluation: T.danger };
@@ -45,68 +48,178 @@ function DatasetPanel({ turn, onClose }: { turn: Turn | null; onClose: () => voi
   );
 }
 
-function ReviewForm({ turn, onDone }: { turn: Turn; onDone: () => void }) {
-  const [lbl, setLbl] = useState<'good' | 'bad' | 'unsure'>('good');
-  const [score, setScore] = useState('');
+const field = `${input} ${focusRing}`;
+const LABEL_OPTS = [{ value: 'good', label: 'Good' }, { value: 'bad', label: 'Bad' }, { value: 'unsure', label: 'Unsure' }] as const;
+
+/** The queue's score configs as inputs: the label (good / bad / unsure), the 0-10 score, and scorers as a number
+ *  (0-1), pass / fail or a label. */
+function ReviewForm({ turn, configs, onDone }: { turn: Turn; configs: ScoreConfig[]; onDone: () => void }) {
+  const [vals, setVals] = useState<Record<string, ScoreValue | ''>>(() => ({ label: 'good' }));
   const [note, setNote] = useState('');
+  const set = (k: string, v: ScoreValue | '') => setVals((x) => ({ ...x, [k]: v }));
   const save = useMutation({
-    mutationFn: () => reviewTurn(Number(turn.id), { action: 'done', label: lbl, score: score === '' ? null : Number(score), note: note || null }),
-    onSuccess: onDone, onError: (e) => alertDialog(errText(e)),
+    mutationFn: () => {
+      const scores: Record<string, ScoreValue> = {};
+      configs.filter((c) => c.key !== 'label' && c.key !== 'score' && vals[c.key] !== '' && vals[c.key] != null).forEach((c) => { scores[c.key] = vals[c.key] as ScoreValue; });
+      const has = (k: string) => configs.some((c) => c.key === k);
+      return reviewTurn(Number(turn.id), { action: 'done', label: has('label') ? String(vals.label) : null,
+        score: has('score') && vals.score !== '' && vals.score != null ? Number(vals.score) : null, scores, note: note || null });
+    },
+    onSuccess: async (r) => { onDone(); if (r.dataset_note) await alertDialog(r.dataset_note, 'Review saved'); },
+    onError: (e) => alertDialog(errText(e)),
   });
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-      <Segmented label="Label" value={lbl} options={[{ value: 'good', label: 'Good' }, { value: 'bad', label: 'Bad' }, { value: 'unsure', label: 'Unsure' }] as const} onChange={setLbl} />
-      <input type="number" min={0} max={10} step={1} value={score} onChange={(e) => setScore(e.target.value)} placeholder="0-10" aria-label="Score"
-        className={`${input} ${focusRing} w-16 !py-0.5`} style={{ borderColor: T.border }} />
-      <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} placeholder="Note" aria-label="Note" className={`${input} ${focusRing} w-48 !py-0.5`} style={{ borderColor: T.border }} />
+      {configs.map((c) => {
+        const v = vals[c.key] ?? '';
+        if (c.key === 'label') return <Segmented key={c.key} label="Label" value={String(v) as 'good' | 'bad' | 'unsure'} options={LABEL_OPTS} onChange={(x) => set('label', x)} />;
+        if (c.score_type === 'boolean') return (
+          <span key={c.key} className="inline-flex items-center gap-1 text-[12px]" style={{ color: T.ink2 }}>{c.name}
+            <Segmented label={c.name} value={(v === true ? 'pass' : v === false ? 'fail' : '') as 'pass' | 'fail'}
+              options={[{ value: 'pass', label: 'Pass' }, { value: 'fail', label: 'Fail' }] as const} onChange={(x) => set(c.key, x === 'pass')} /></span>);
+        if (c.score_type === 'category') return (
+          <select key={c.key} value={String(v)} onChange={(e) => set(c.key, e.target.value)} aria-label={c.name} className={`${field} !py-0.5`} style={{ borderColor: T.border }}>
+            <option value="">{c.name}…</option>{(c.categories ?? []).map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>);
+        const max = c.max ?? 1;
+        return <input key={c.key} type="number" min={c.min ?? 0} max={max} step={max > 1 ? 1 : 0.05} value={String(v)} onChange={(e) => set(c.key, e.target.value === '' ? '' : Number(e.target.value))}
+          placeholder={c.key === 'score' ? '0-10' : `${c.name} 0-1`} aria-label={c.name} title={c.name} className={`${field} ${c.key === 'score' ? 'w-16' : 'w-28'} !py-0.5`} style={{ borderColor: T.border }} />;
+      })}
+      <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} placeholder="Note" aria-label="Note" className={`${field} w-40 !py-0.5`} style={{ borderColor: T.border }} />
       <button type="submit" className={`${btn} !py-0.5`} style={{ borderColor: T.base, color: T.base }} disabled={save.isPending}>Save</button>
     </form>
   );
 }
 
-function Queue({ toDataset }: { toDataset: (t: Turn) => void }) {
+/** A reviewed turn's values: label, 0-10 score, then each scorer's value. */
+function ReviewResult({ t, configs }: { t: ReviewRow; configs: ScoreConfig[] }) {
+  const r = t.review;
+  const name = (k: string) => configs.find((c) => c.key === k)?.name ?? k;
+  const extra = Object.entries(r?.scores ?? {}).map(([k, v]) => `${name(k)} ${v === true ? 'pass' : v === false ? 'fail' : String(v)}`);
+  return (
+    <span className="text-[12px]"><b>{r?.label}</b>{r?.score != null ? `${r?.label ? ' · ' : ''}${r.score}/10` : ''}{extra.length ? `${r?.label || r?.score != null ? ' · ' : ''}${extra.join(' · ')}` : ''}{r?.note ? ` · ${r.note}` : ''}
+      <span className="block text-[11px]" style={{ color: T.muted }}>{r?.by} · {when(r?.at)}</span></span>
+  );
+}
+
+type QueueForm = { name: string; score_configs: string[]; dataset_id: string; auto_feed: FeedKind[] };
+
+function QueuePanel({ queue, meta, onClose, onSaved }: { queue: ReviewQueue | null; meta: ReviewQueues; onClose: () => void; onSaved: (id: number | null) => void }) {
+  const ds = useQuery({ queryKey: EVAL_KEYS.datasets, queryFn: evalApi.datasets });
+  const [f, setF] = useState<QueueForm>(() => queue ? { name: queue.name, score_configs: queue.score_configs, dataset_id: queue.dataset_id ? String(queue.dataset_id) : '', auto_feed: queue.auto_feed }
+    : { name: '', score_configs: ['label'], dataset_id: '', auto_feed: [] });
+  const toggle = <K extends 'score_configs' | 'auto_feed'>(k: K, v: QueueForm[K][number], on: boolean) =>
+    setF((x) => ({ ...x, [k]: on ? [...x[k], v] : (x[k] as string[]).filter((y) => y !== v) }));
+  const save = useMutation({
+    mutationFn: () => saveQueue(queue?.id ?? null, { ...f, name: f.name.trim(), dataset_id: f.dataset_id ? Number(f.dataset_id) : null }),
+    onSuccess: (r) => onSaved(r.id),
+  });
+  const del = useMutation({ mutationFn: () => deleteQueue(queue!.id), onSuccess: () => onSaved(null) });
+  const review = meta.configs.filter((c) => c.key === 'label' || c.key === 'score');
+  const scorers = meta.configs.filter((c) => c.key !== 'label' && c.key !== 'score');
+  const kind = (c: ScoreConfig) => (c.score_type === 'boolean' ? 'pass / fail' : c.score_type === 'category' ? (c.categories ?? []).join(', ') : c.key === 'score' ? '0 to 10' : '0 to 1');
+  const box = (c: ScoreConfig) => (
+    <label key={c.key} className="flex min-w-0 items-center gap-1.5 text-[12.5px]"><input type="checkbox" className={focusRing} checked={f.score_configs.includes(c.key)} onChange={(e) => toggle('score_configs', c.key, e.target.checked)} />
+      <span className="truncate">{c.name}</span><span className="shrink-0 text-[11px]" style={{ color: T.muted }}>{kind(c)}</span></label>);
+  return (
+    <RightSlidePanel isOpen onClose={onClose} title={queue ? `Edit ${queue.name}` : 'New review queue'} subtitle="What reviewers fill in, where reviewed turns go and what feeds the queue">
+      <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        {(save.isError || del.isError) && <Failed message={errText(save.error ?? del.error, 'save the queue')} />}
+        <label className={label}>Name<input className={field} style={{ borderColor: T.border }} value={f.name} maxLength={120} required disabled={queue?.general}
+          onChange={(e) => setF((x) => ({ ...x, name: e.target.value }))} /></label>
+        <fieldset><legend className="mb-1 text-[12px] font-semibold">Scores the reviewer fills in</legend>
+          <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">{review.map(box)}</div>
+          {scorers.length > 0 && <><p className="mb-1 mt-2 text-[11.5px] font-semibold" style={{ color: T.muted }}>LLM Evaluations scorers</p>
+            <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">{scorers.map(box)}</div></>}
+        </fieldset>
+        <label className={label}>Add reviewed turns to a dataset
+          <select className={field} style={{ borderColor: T.border }} value={f.dataset_id} onChange={(e) => setF((x) => ({ ...x, dataset_id: e.target.value }))}>
+            <option value="">No dataset</option>
+            {(ds.data?.datasets ?? []).filter((d) => !d.builtin).map((d) => <option key={d.id} value={String(d.id)}>{d.name}</option>)}
+          </select></label>
+        <p className="-mt-2 text-[12px]" style={{ color: T.muted }}>Needs captured text. A turn reviewed as healthy keeps its reply as the expected answer; any other keeps its prompt only.</p>
+        <fieldset><legend className="mb-1 text-[12px] font-semibold">Feed the queue every hour with the last day&apos;s turns that are</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">{meta.feed_kinds.map((k) => (
+            <label key={k} className="flex items-center gap-1.5 text-[12.5px]"><input type="checkbox" className={focusRing} checked={f.auto_feed.includes(k)} onChange={(e) => toggle('auto_feed', k, e.target.checked)} /> {FEED_LABEL[k]}</label>))}</div>
+        </fieldset>
+        <div className="flex items-center gap-2">
+          <button type="submit" className={`${primary} w-fit`} style={{ background: T.base }} disabled={save.isPending || !f.name.trim() || !f.score_configs.length}>{queue ? 'Save' : 'Create queue'}</button>
+          {queue && !queue.general && <button type="button" className={btn} style={{ borderColor: T.border, color: T.danger }} disabled={del.isPending}
+            onClick={async () => { if (await confirmDialog({ message: `Delete the queue ${queue.name}? Its turns move to General.`, danger: true, confirmLabel: 'Delete' })) del.mutate(); }}>Delete queue</button>}
+        </div>
+      </form>
+    </RightSlidePanel>
+  );
+}
+
+function Queue({ queueId, setQueueId, toDataset }: { queueId: number | null; setQueueId: (id: number | null) => void; toDataset: (t: Turn) => void }) {
   const qc = useQueryClient();
   const [status, setStatus] = useState<'queued' | 'reviewed'>('queued');
-  const q = useQuery({ queryKey: QK.review(status), queryFn: () => getReview(status) });
-  const done = () => qc.invalidateQueries({ queryKey: ['ai-obs', 'review'] });
+  const [edit, setEdit] = useState<{ queue: ReviewQueue | null; n: number } | null>(null);
+  const meta = useQuery({ queryKey: QK.queues, queryFn: getQueues });
+  const current = meta.data?.queues.find((x) => x.id === queueId) ?? meta.data?.queues[0];
+  const q = useQuery({ queryKey: QK.review(status, current?.id), queryFn: () => getReview(status, current?.id), enabled: !!current });
+  const done = () => { qc.invalidateQueries({ queryKey: ['ai-obs', 'review'] }); qc.invalidateQueries({ queryKey: QK.queues }); };
+  const canEdit = !!meta.data?.can_edit;
   return (
-    <Box title="Review queue" sub="Turns sent for a human look, from a session or from the list below"
-      right={<Segmented label="Queue" value={status} options={[{ value: 'queued', label: 'To review' }, { value: 'reviewed', label: 'Reviewed' }] as const} onChange={setStatus} />}>
-      {q.isLoading ? <Loading what="the review queue" /> : q.isError || !q.data ? <Failed message="Could not load the review queue." onRetry={() => q.refetch()} /> : q.data.rows.length === 0 ? (
-        <Empty title={status === 'queued' ? 'Nothing to review' : 'Nothing reviewed yet'}>{status === 'queued' ? 'Send a turn to review from a session or from the turns worth a look.' : ''}</Empty>
+    <Box title="Review queues" sub={current ? `${current.queued} to review, ${current.reviewed} reviewed${current.auto_feed.length ? ` · fed hourly with ${current.auto_feed.map((k) => FEED_LABEL[k].toLowerCase()).join(', ')}` : ''}` : 'Turns sent for a human look, from a session or from the list above'}
+      right={(
+        <div className="flex flex-wrap items-center gap-2">
+          <select value={String(current?.id ?? '')} onChange={(e) => setQueueId(Number(e.target.value))} aria-label="Review queue" data-obs-queue-picker
+            className={`rounded-md border bg-white px-2 py-1 text-[12.5px] ${focusRing}`} style={{ borderColor: T.border }}>
+            {(meta.data?.queues ?? []).map((x) => <option key={x.id} value={String(x.id)}>{x.name} ({x.queued})</option>)}
+          </select>
+          {canEdit && current && <button type="button" className={btn} style={{ borderColor: T.border }} onClick={() => setEdit({ queue: current, n: Date.now() })}>Edit</button>}
+          {canEdit && <button type="button" className={btn} style={{ borderColor: T.border }} onClick={() => setEdit({ queue: null, n: Date.now() })}><Plus size={12} className="mr-0.5 inline" aria-hidden />New queue</button>}
+          <Segmented label="Status" value={status} options={[{ value: 'queued', label: 'To review' }, { value: 'reviewed', label: 'Reviewed' }] as const} onChange={setStatus} />
+        </div>
+      )}>
+      {meta.isLoading || q.isLoading ? <Loading what="the review queue" /> : meta.isError || q.isError || !q.data ? <Failed message="Could not load the review queue." onRetry={() => { meta.refetch(); q.refetch(); }} /> : q.data.rows.length === 0 ? (
+        <Empty title={status === 'queued' ? 'Nothing to review' : 'Nothing reviewed yet'}>{status === 'queued' ? 'Send a turn or a whole session to review, or let the queue feed itself from Discovery.' : ''}</Empty>
       ) : (
-        <table className={`w-full ${DENSE}`}>
-          <thead><tr><th className={TH}>Turn</th><th className={TH}>Source</th><th className={`${TH} text-right`}>Duration</th><th className={`${TH} text-right`}>Cost</th><th className={TH}>{status === 'queued' ? 'Review' : 'Result'}</th><th className={TH} /></tr></thead>
-          <tbody>{q.data.rows.map((t) => (
-            <tr key={String(t.id)} className="border-t" style={{ borderColor: T.line }}>
-              <td className={TD}><Link href={`/ai/observability/sessions/${t.session_id}`} className="font-semibold hover:underline" style={{ color: T.base }}>{when(t.started_at)}</Link>
-                <span className="block text-[11px]" style={{ color: T.muted }}>{t.model ?? ''}</span></td>
-              <td className={TD}>{t.source ?? '—'}</td>
-              <td className={`${TD} text-right tabular-nums`}>{ms(t.duration_ms)}</td>
-              <td className={`${TD} text-right tabular-nums`}>{usd(t.cost_usd)}</td>
-              <td className={TD}>{status === 'queued' ? (q.data.can_edit ? <ReviewForm turn={t} onDone={done} /> : 'Waiting') : (
-                <span className="text-[12px]"><b>{t.review?.label}</b>{t.review?.score != null ? ` · ${t.review.score}/10` : ''}{t.review?.note ? ` · ${t.review.note}` : ''}
-                  <span className="block text-[11px]" style={{ color: T.muted }}>{t.review?.by} · {when(t.review?.at)}</span></span>)}</td>
-              <td className={`${TD} text-right`}>{q.data.can_edit && t.has_content && <button type="button" className={btn} style={{ borderColor: T.border }} onClick={() => toDataset(t)}>Add to dataset</button>}</td>
-            </tr>))}</tbody>
-        </table>
+        <div className="overflow-x-auto">
+          <table className={`w-full ${DENSE}`}>
+            <thead><tr><th className={TH}>Turn</th><th className={TH}>Source</th><th className={`${TH} text-right`}>Duration</th><th className={`${TH} text-right`}>Cost</th><th className={TH}>{status === 'queued' ? 'Review' : 'Result'}</th><th className={TH} /></tr></thead>
+            <tbody>{q.data.rows.map((t) => (
+              <tr key={String(t.id)} className="border-t" style={{ borderColor: T.line }}>
+                <td className={TD}><Link href={`/ai/observability/sessions/${t.session_id}`} className="font-semibold hover:underline" style={{ color: T.base }}>{when(t.started_at)}</Link>
+                  <span className="block text-[11px]" style={{ color: T.muted }}>{t.model ?? ''}</span></td>
+                <td className={TD}>{t.source ?? '—'}</td>
+                <td className={`${TD} text-right tabular-nums`}>{ms(t.duration_ms)}</td>
+                <td className={`${TD} text-right tabular-nums`}>{usd(t.cost_usd)}</td>
+                <td className={TD}>{status === 'queued' ? (q.data.can_edit ? <ReviewForm turn={t} configs={q.data.configs} onDone={done} /> : 'Waiting') : <ReviewResult t={t} configs={q.data.configs} />}</td>
+                <td className={`${TD} text-right`}>{q.data.can_edit && t.has_content && !current?.dataset_id && <button type="button" className={btn} style={{ borderColor: T.border }} onClick={() => toDataset(t)}>Add to dataset</button>}</td>
+              </tr>))}</tbody>
+          </table>
+        </div>
       )}
+      {edit && meta.data && <QueuePanel key={edit.n} queue={edit.queue} meta={meta.data} onClose={() => setEdit(null)}
+        onSaved={(id) => { setEdit(null); setQueueId(id); done(); }} />}
     </Box>
   );
 }
 
-function Discovery({ range, toDataset }: { range: Range; toDataset: (t: Turn) => void }) {
+function Discovery({ range, kind, setKind, queue, toDataset }: { range: Range; kind: FeedKind | ''; setKind: (k: FeedKind | '') => void; queue: ReviewQueue | undefined; toDataset: (t: Turn) => void }) {
   const qc = useQueryClient();
   const [rng, setRng] = useState<Range>(range === '1h' || range === '24h' ? '7d' : range);
-  const q = useQuery({ queryKey: QK.discovery(rng), queryFn: () => getDiscovery(rng) });
-  const queue = useMutation({ mutationFn: (id: number) => reviewTurn(id, { action: 'queue' }), onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-obs'] }),
+  const q = useQuery({ queryKey: QK.discovery(rng, kind), queryFn: () => getDiscovery(rng, kind || null) });
+  const send = useMutation({ mutationFn: (id: number) => reviewTurn(id, { action: 'queue', queue_id: queue?.id ?? null }), onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-obs'] }),
     onError: (e) => alertDialog(errText(e)) });
   const d = q.data;
   return (
     <Box title="Turns worth a look" sub={d ? `Failed, slower than ${ms(d.thresholds.slow_ms)}, ${d.thresholds.expensive_usd != null ? `costing ${usd(d.thresholds.expensive_usd)} or more, ` : ''}with rule hits or a failed evaluation · ${d.total} found` : undefined}
-      right={<Segmented label="Range" value={rng} options={[{ value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const} onChange={setRng} />}>
+      right={(
+        <div className="flex flex-wrap items-center gap-2">
+          <select value={kind} onChange={(e) => setKind(e.target.value as FeedKind | '')} aria-label="Reason" data-obs-discovery-kind
+            className={`rounded-md border bg-white px-2 py-1 text-[12.5px] ${focusRing}`} style={{ borderColor: T.border }}>
+            <option value="">Every reason</option>
+            {(Object.keys(FEED_LABEL) as FeedKind[]).map((k) => <option key={k} value={k}>{FEED_LABEL[k]}</option>)}
+          </select>
+          <Segmented label="Range" value={rng} options={[{ value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const} onChange={setRng} />
+        </div>
+      )}>
       {q.isLoading ? <Loading what="turns" /> : q.isError || !d ? <Failed message="Could not load the turns." onRetry={() => q.refetch()} /> : d.rows.length === 0 ? (
-        <Empty title="Nothing unhealthy">No failed, slow, expensive or rule-breaking turns in this range.</Empty>
+        <Empty title="Nothing unhealthy">{kind ? `No turns with this reason (${FEED_LABEL[kind].toLowerCase()}) in this range.` : 'No failed, slow, expensive or rule-breaking turns in this range.'}</Empty>
       ) : (
         <div className="overflow-x-auto">
           <table className={`w-full ${DENSE}`}>
@@ -122,7 +235,8 @@ function Discovery({ range, toDataset }: { range: Range; toDataset: (t: Turn) =>
                 <td className={`${TD} text-right tabular-nums`}>{usd(t.cost_usd)}</td>
                 <td className={`${TD} whitespace-nowrap text-right`}>
                   {t.review_status ? <span className="text-[11.5px]" style={{ color: T.muted }}>{t.review_status === 'queued' ? 'In review' : 'Reviewed'}</span>
-                    : <button type="button" className={btn} style={{ borderColor: T.border }} disabled={queue.isPending} onClick={() => queue.mutate(Number(t.id))}>Send to review</button>}
+                    : <button type="button" className={btn} style={{ borderColor: T.border }} disabled={send.isPending} title={queue ? `Adds it to the ${queue.name} queue` : undefined}
+                      onClick={() => send.mutate(Number(t.id))}>Send to review</button>}
                   {t.has_content && <button type="button" className={`${btn} ml-1`} style={{ borderColor: T.border }} onClick={() => toDataset(t)}>Add to dataset</button>}
                 </td>
               </tr>))}</tbody>
@@ -224,10 +338,17 @@ function Jobs() {
 
 export function ReviewTab({ range }: { range: Range }) {
   const [turn, setTurn] = useState<Turn | null>(null);
+  const [queueId, setQueueId] = useState<number | null>(null);
+  const [kind, setKind] = useState<FeedKind | ''>('');
+  const disc = useRef<HTMLDivElement>(null);
+  const queues = useQuery({ queryKey: QK.queues, queryFn: getQueues });
+  const queue = queues.data?.queues.find((x) => x.id === queueId) ?? queues.data?.queues[0];
+  const showFailing = () => { setKind('evaluation'); disc.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
   return (
     <div className="flex flex-col gap-3">
-      <Discovery range={range} toDataset={setTurn} />
-      <Queue toDataset={setTurn} />
+      <div ref={disc} className="scroll-mt-2"><Discovery range={range} kind={kind} setKind={setKind} queue={queue} toDataset={setTurn} /></div>
+      <Queue queueId={queueId} setQueueId={setQueueId} toDataset={setTurn} />
+      <QualityTrend showFailing={showFailing} />
       <Jobs />
       <DatasetPanel turn={turn} onClose={() => setTurn(null)} />
     </div>

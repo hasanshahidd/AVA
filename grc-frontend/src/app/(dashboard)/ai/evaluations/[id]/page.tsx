@@ -43,7 +43,9 @@ function MeanBar({ m }: { m: FullSummary }) {
         {m.mean != null && <div className="h-full rounded-full" style={{ width: `${v * 100}%`, background: color }} />}
         <div className="absolute -top-0.5 h-3 w-[2px]" style={{ left: `calc(${m.threshold * 100}% - 1px)`, background: T.text }} title={`Threshold ${m.threshold}`} />
       </div>
-      <span className="w-10 shrink-0 text-right text-[12px] font-semibold tabular-nums" style={{ color }}>{score(m.mean)}</span>
+      <span className="w-10 shrink-0 text-right text-[12px] font-semibold tabular-nums" style={{ color }}>{m.score_type && m.score_type !== 'numeric' && m.mean != null ? `${Math.round(m.mean * 100)}%` : score(m.mean)}</span>
+      {m.distribution && <span className="shrink-0 text-[11px]" style={{ color: T.muted }} title="How many answers got each label">
+        {Object.entries(m.distribution).map(([k, n]) => `${k} ${n}`).join(' · ')}</span>}
     </div>
   );
 }
@@ -52,7 +54,7 @@ function ScoreCell({ r }: { r?: MetricResult }) {
   if (!r) return <span style={{ color: T.faint }}>—</span>;
   if (r.status === 'error') return <Chip ink={T.danger} bg="#FDECEC" title={r.error}>error</Chip>;
   if (r.status === 'n/a') return <span className="text-[11px]" style={{ color: T.faint }} title="Needs context: this prompt has none">n/a</span>;
-  return <span className="font-semibold tabular-nums" style={{ color: r.passed ? T.success : T.danger }} title={r.reason}>{score(r.score)}</span>;
+  return <span className="font-semibold tabular-nums" style={{ color: r.passed ? T.success : T.danger }} title={r.reason}>{r.label ?? score(r.score)}</span>;
 }
 
 function ResultPanel({ r, e, onClose }: { r: Result; e: ExperimentFull; onClose: () => void }) {

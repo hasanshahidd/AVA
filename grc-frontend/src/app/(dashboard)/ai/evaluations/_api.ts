@@ -7,11 +7,14 @@ export type Status = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 export type Gate = 'pass' | 'fail' | 'incomplete';
 export type Direction = 'higher' | 'lower';
 export type Use = 'system' | 'input' | 'output' | 'expected' | 'context';
+/** numeric: 0-1 against the threshold; boolean: pass / fail; category: one of its labels (healthy ones pass). For the last two the threshold is the share of answers that must pass. */
+export type ScoreType = 'numeric' | 'boolean' | 'category';
 
 export type Scorer = {
   key: string; kind: 'metric' | 'criteria'; name: string; description: string; direction: Direction; threshold: number;
   needs_context: boolean; builtin: boolean; criteria?: string; steps?: string[];
   rubric?: { min: number; max: number; outcome: string }[]; uses?: Use[]; id?: number; updated_at?: string | null;
+  score_type?: ScoreType; categories?: string[]; healthy?: string[];
 };
 export type Conn = { id: number; name: string; provider: string; provider_label: string; models: string[]; ai_item_ref: string | null; source: string };
 export type Dataset = {
@@ -28,7 +31,8 @@ export type Meta = {
   settings: Settings;
   limits: { max_running: number; max_items: number; max_scorers: number };
 };
-export type MetricSummary = { name: string; mean: number | null; pass: boolean | null; threshold: number; direction: Direction };
+export type MetricSummary = { name: string; mean: number | null; pass: boolean | null; threshold: number; direction: Direction;
+  score_type?: ScoreType; distribution?: Record<string, number> | null };
 export type Guardrails = { would_block?: number; flagged?: number; by_guardrail?: Record<string, number> };
 export type Experiment = {
   id: number; name: string; status: Status; source: 'ui' | 'ci'; gate: Gate | null;
@@ -46,7 +50,7 @@ export type ExperimentFull = Experiment & {
 };
 /** One guardrail verdict, recorded in observe mode (runner._slim): action "observed", would = what enforcing would do. */
 export type Hit = { guardrail: string; action: string; would?: string; detail?: string; count?: number };
-export type MetricResult = { status: 'scored' | 'error' | 'n/a'; score?: number; reason?: string; passed?: boolean; error?: string };
+export type MetricResult = { status: 'scored' | 'error' | 'n/a'; score?: number; reason?: string; passed?: boolean; error?: string; label?: string };
 export type Result = {
   id: number; idx: number; item_id: string | null; category: string | null; input: string; expected_output: string | null;
   context: string[]; output: string | null; status: 'scored' | 'error'; error: string | null; finish_reason: string | null;
