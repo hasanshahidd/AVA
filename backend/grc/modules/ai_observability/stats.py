@@ -536,7 +536,8 @@ def data_health(db: Session, turns, spans, srcs: Dict[int, AiObsSource]) -> List
          "hint": "session.id / gen_ai.conversation.id missing: each turn is then its own session."},
         {"key": "host", "label": "Sources not matched to an asset", "pct": share(
             sum(1 for sid in used if srcs.get(sid) and not srcs[sid].host_asset_id), len(used)),
-         "hint": "Send host.name (or host.ip) as a resource attribute so the source links to its host and AI item."},
+         "hint": "Send host.name (or host.ip) as a resource attribute. A host found that way is only suggested: confirm it "
+                 "under Rules & findings > Sources, or list it in the ingest key's Allowed hosts to link automatically."},
     ]
 
 
