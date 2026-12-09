@@ -196,7 +196,7 @@ export default function InventoryRedesign(p: Props) {
   }, []);
   // The toolbar selects are views of f.* (one value each); `mode` folds scan_mode + agent into the old five options.
   const one = (k: string) => (f.list(k).length === 1 && !f.list(k)[0].startsWith('!') ? f.list(k)[0] : '');
-  const fType = one('lane'), fCrit = one('criticality'), fStatus = one('status');
+  const fType = one('lane'), fCrit = one('criticality'), fStatus = one('status'), fRep = one('reported_by');
   const mode = f.bool('agent') === true ? 'agent' : one('scan_mode') === 'credential' && f.bool('agent') === false ? 'agentless' : one('scan_mode') || 'all';
   const setMode = (v: string) => f.patch({
     scan_mode: v === 'agentless' ? 'credential' : ['easm', 'credential', 'uncredential'].includes(v) ? v : null,
@@ -256,6 +256,15 @@ export default function InventoryRedesign(p: Props) {
   // The count rule: a number = the rows the shared basis returns for (page cross-filter, overridden by
   // that number's own datum) — exactly what its drill opens. Headline numbers are on the rolled-up
   // basis (one registrable domain = one asset), so their datum carries rollup=1.
+  // "Reported by" choices = the connectors that actually report something here, with their asset counts.
+  const reporterOpts = useMemo(() => {
+    const m = new Map<string, { label: string; n: number }>();
+    for (const a of all) for (const r of a.reported_by ?? []) {
+      const k = String(r.provider).toLowerCase();
+      m.set(k, { label: r.label || r.provider, n: (m.get(k)?.n ?? 0) + 1 });
+    }
+    return [...m.entries()].sort((x, y) => y[1].n - x[1].n).map(([value, { label, n }]) => ({ value, label: `${label} (${n})` }));
+  }, [all]);
   const c = useMemo(() => {
     const n = (datum: Filters) => applyAssetFilters(all, merge(pf.filters, { ...R, ...datum })).length;
     return {
@@ -412,9 +421,9 @@ export default function InventoryRedesign(p: Props) {
             {/* owner 2026-12-07: ONE Filters button. Type, criticality, status and scan (unchanged dropdowns) sit at the top of
                 the search bar's Filters panel, above its other facets; its count includes them. Internet-facing and PCI stay chips. */}
             <SmartSearch entity="assets" value={search} onChange={setSearch} placeholder="Search assets…  ( / )" chips={false} className="min-w-[260px] flex-1"
-              panelTopActive={[fType, fCrit, fStatus].filter(Boolean).length + (mode !== 'all' ? 1 : 0)}
-              panelTop={<FilterGrid active={[fType, fCrit, fStatus].filter(Boolean).length + (mode !== 'all' ? 1 : 0) > 0}
-                onClear={() => { updateUrl((u) => { for (const k of ['lane', 'criticality', 'status']) u.delete(`f.${k}`); }); setMode('all'); setSel(new Set()); }}>
+              panelTopActive={[fType, fCrit, fStatus, fRep].filter(Boolean).length + (mode !== 'all' ? 1 : 0)}
+              panelTop={<FilterGrid active={[fType, fCrit, fStatus, fRep].filter(Boolean).length + (mode !== 'all' ? 1 : 0) > 0}
+                onClear={() => { updateUrl((u) => { for (const k of ['lane', 'criticality', 'status', 'reported_by']) u.delete(`f.${k}`); }); setMode('all'); setSel(new Set()); }}>
               <FilterField label="Type">
                 <FilterSelect title="Filter by type (scan lane)" value={fType} onChange={(v) => f.set('lane', v || null)}
               options={[
@@ -446,6 +455,10 @@ export default function InventoryRedesign(p: Props) {
                 { value: 'inactive', label: 'Inactive' },
                 { value: 'decommissioned', label: 'Decommissioned' },
               ]} />
+              </FilterField>
+              <FilterField label="Reported by">
+                <FilterSelect title="Filter by the connector that reports the asset" value={fRep} onChange={(v) => f.set('reported_by', v || null)}
+              options={[{ value: '', label: 'Any source' }, ...reporterOpts]} />
               </FilterField>
               <FilterField label="Scan">
                 <FilterSelect title="Filter by scan posture" value={mode} onChange={(v) => { setMode(v); setSel(new Set()); }}

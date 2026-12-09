@@ -495,6 +495,7 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
 # "not onboarded", not "an EDR that died", so it never counts as a stopped agent.
 _BUILTIN_EDR_SERVICES = {"sense"}
 _SIG_OK_DAYS, _SIG_BAD_DAYS = 1, 14
+_SIG_UNKNOWN_DAYS = 65535  # Defender's "never updated / unknown" value
 
 
 def _endpoint_factor(fkey: str, pp: Dict[str, Any], asset) -> Optional[Tuple[float, str, Optional[datetime], List[str]]]:
@@ -503,6 +504,8 @@ def _endpoint_factor(fkey: str, pp: Dict[str, Any], asset) -> Optional[Tuple[flo
         blk = pp.get(key)
         return blk.get("data") if isinstance(blk, dict) and blk.get("status") == "discovered" and isinstance(blk.get("data"), dict) else None
     d, sp = data("defender"), data("security_products")
+    if d is not None and str(d.get("engine_version") or "") in ("", "0.0.0.0")             and (d.get("signature_age_days") or 0) >= _SIG_UNKNOWN_DAYS:
+        d = None  # Get-MpComputerStatus answered with its blank placeholder: the read failed, not "Defender off"
     at, src = getattr(asset, "last_seen_at", None), ["host agent"]
     if fkey == "av_off":
         if d is None and sp is None:

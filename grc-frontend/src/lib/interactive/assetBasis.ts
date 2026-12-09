@@ -39,6 +39,8 @@ export type AssetRec = Partial<Omit<ITAsset, 'id' | 'name'>> & {
   id: number; name: string; tags?: EstateTags; advisories?: number;
   is_internet_facing?: boolean | null; owning_team?: string | null; owning_team_name?: string | null; dns_aliases?: string[] | null;
   os_normalized?: string | null; os_family?: string | null; os_version?: string | null; manufacturer?: string | null; model?: string | null;
+  /** connectors that report this asset (GET /assets) */
+  reported_by?: { provider: string; label?: string | null; category?: string | null }[] | null;
 };
 
 /* ---------- derivations (moved here from the register so both sides share them) ---------- */
@@ -171,6 +173,7 @@ export const ASSET_FACETS: Facet[] = [
   { key: 'rollup', label: 'Roll-up', type: 'bool', trueLabel: 'One row per domain', falseLabel: 'Every host' },
   { key: 'scope', label: 'Scope', type: 'enum', options: [{ value: 'all', label: 'All hosts, sweep-only included' }] },
   { key: 'id', label: 'Asset', type: 'text', pick: false },
+  { key: 'reported_by', label: 'Reported by', type: 'enum', pick: false },   // its own dropdown in the register's Filters panel
 ];
 
 /** A row's value on a dimension as the filter string that selects it ('none' = no value; bool = '1' / '0'). */
@@ -193,6 +196,13 @@ const passList = (v: string, f: string) => {
   return (!inc.length || inc.includes(v)) && !exc.includes(v);
 };
 
+/** An asset reported by several connectors matches if any of them is picked, and drops if any is excluded. */
+const passAny = (vs: string[], f: string) => {
+  const inc = dec.include(f).map((x) => x.toLowerCase()), exc = dec.exclude(f).map((x) => x.toLowerCase());
+  return (!inc.length || vs.some((v) => inc.includes(v))) && !vs.some((v) => exc.includes(v));
+};
+export const reporters = (a: AssetRec) => (a.reported_by ?? []).map((r) => String(r.provider).toLowerCase());
+
 export const SEARCH_FIELDS: { key: string; label: string; get: (a: AssetRec) => (string | null | undefined)[] }[] = [
   { key: 'name', label: 'Name', get: (a) => [a.name] },
   { key: 'host_name', label: 'Host name', get: (a) => [a.host_name, ...(a.dns_aliases ?? [])] },
@@ -213,6 +223,7 @@ export function applyAssetFilters<T extends AssetRec>(all: T[], f: Filters, q?: 
   for (const [key, raw] of Object.entries(f)) {
     const d = DIM.get(key);
     if (key === 'id') tests.push((a) => passList(String(a.id), raw));
+    else if (key === 'reported_by') tests.push((a) => passAny(reporters(a), raw));
     else if (!d) continue;                                  // scope / rollup / q / match / unknown keys
     else if (d.type === 'bool') { const want = dec.bool(raw); tests.push((a) => !!d.get(a) === want); }
     else tests.push((a) => passList(assetValue(a, key), raw));
