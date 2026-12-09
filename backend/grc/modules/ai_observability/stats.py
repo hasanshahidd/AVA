@@ -803,14 +803,15 @@ def _spans_with_turns(db: Session, tid: int, since: datetime, until: datetime, s
     return by
 
 
-def _owner(r, idx: Dict[str, Any], root: str) -> str:
-    """The agent that ran a step: the nearest invoke_agent ancestor with a name, else the source."""
+def _owner(r, idx: Dict[str, Any], root: str, alias: Optional[str] = None) -> str:
+    """The agent that ran a step: the nearest invoke_agent ancestor with a name, else the source. An agent named
+    like its source's service (`alias`: claude-code in claude-code) IS the source, not a sub-agent of it."""
     seen, p = set(), r.parent_span_id
     while p and p in idx and p not in seen:
         seen.add(p)
         a = idx[p]
         if a.kind == "invoke_agent" and a.agent_name:
-            return f"agent:{a.agent_name}"
+            return root if a.agent_name == alias else f"agent:{a.agent_name}"
         p = a.parent_span_id
     return root
 
@@ -844,9 +845,10 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
                     host_name=s.host_name if s else None)
         idx = {r.span_id: r for r in turn_spans}
         for r in turn_spans:
-            owner = _owner(r, idx, root)
+            owner = _owner(r, idx, root, s.service_name if s else None)
             err = r.status == "error"
-            if r.kind == "invoke_agent" and r.agent_name and f"agent:{r.agent_name}" != owner:
+            if (r.kind == "invoke_agent" and r.agent_name and f"agent:{r.agent_name}" != owner
+                    and not (owner == root and s and r.agent_name == s.service_name)):
                 edge(owner, node(f"agent:{r.agent_name}", "subagent", r.agent_name), err, r.duration_ms)
             elif r.kind == "chat" and r.model:
                 edge(owner, node(f"model:{r.model}", "model", r.model), err, r.duration_ms, (r.tokens_in or 0) + (r.tokens_out or 0))
@@ -875,7 +877,7 @@ def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None, 
         idx = {r.span_id: r for r in spans}
         seq: Dict[str, List[Any]] = defaultdict(list)
         for r in spans:
-            seq[_owner(r, idx, root)].append(r)
+            seq[_owner(r, idx, root, s.service_name if s else None)].append(r)
         for owner, rs in seq.items():
             label = owner.split(":", 1)[1] if owner.startswith("agent:") else (source_label(s) if s else "unknown")
             a = agents.setdefault(owner, {"id": owner, "label": label, "source_id": sid, "turns": 0, "tool_calls": 0,

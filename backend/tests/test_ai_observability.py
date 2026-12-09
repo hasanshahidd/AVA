@@ -1559,3 +1559,17 @@ def test_quality_trend_and_discovery_of_failed_evaluations(env):
     assert ok(c.get("/ai-observability/quality?range=24h&job_id=8")).json()["totals"]["scored"] == 0
     rows = ok(c.get("/ai-observability/discovery?range=24h&kind=evaluation")).json()["rows"]
     assert [r["id"] for r in rows] == [bad]
+
+
+def test_an_agent_named_like_its_service_is_the_source_not_its_own_sub_agent(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(session="s-main"), key))
+    ok(post(env, "traces", set_attr(trace(session="s-rev"), "a1", "gen_ai.agent.name", "reviewer"), key))
+    c = env["client"]
+    g = c.get("/ai-observability/graph?range=24h").json()
+    ids = {n["id"] for n in g["nodes"]}
+    assert "agent:claude-code" not in ids and "agent:reviewer" in ids
+    root = next(n["id"] for n in g["nodes"] if n["id"].startswith("source:"))
+    assert any(e["source"] == root and e["target"].startswith("model:") for e in g["edges"])
+    kinds = {a["id"]: a["kind"] for a in c.get("/ai-observability/behaviour?range=24h").json()["agents"]}
+    assert kinds == {root: "agent", "agent:reviewer": "subagent"}
