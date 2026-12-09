@@ -185,3 +185,16 @@ def test_qradar_asset_model_lands_on_assets(db, monkeypatch):
     assert db01.ip_address == "10.2.0.7" and db01.primary_mac == "00:50:56:AA:BB:01"
     assert "Jane" not in str(db01.platform_properties)  # owner names are personal data: never kept
     assert len(m.requests_to("/api/asset_model/assets")) == 2  # paged by the Range header
+
+
+def test_itop_without_the_extra_attributes_still_imports(monkeypatch):
+    from tests.contracts import test_contract_cmdb_itop as c
+    from grc.modules.connectors.providers.itop import _BASE_FIELDS
+    monkeypatch.setattr(c, "SERVER_FIELDS", set(_BASE_FIELDS.split(",")))  # a trimmed iTop data model
+    gen = c.itop.__wrapped__(monkeypatch)
+    m, _ = next(gen)
+    try:
+        cis = c._a(m.base).fetch_cis()
+    finally:
+        m.stop()
+    assert len(cis) == 449 and cis[0].serial_number == "IT-1"
