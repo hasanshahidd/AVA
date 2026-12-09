@@ -7,19 +7,22 @@ import Link from 'next/link';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
-import { QK, getSessions, type Range, type SessionRow } from './_api';
+import { QK, getSessions, type Filters, type Range, type SessionRow } from './_api';
 import { Box, DENSE, Empty, Failed, ItemLinks, Loading, Segmented, StatusDot, TD, TH, btn, compact, ms, primary, usd, when } from './_ui';
 
 const SORTS = [
   { value: '-last_activity', label: 'Latest' }, { value: '-cost', label: 'Cost' }, { value: '-tokens', label: 'Tokens' },
-  { value: '-duration', label: 'Duration' }, { value: '-errors', label: 'Errors' },
+  { value: '-turns', label: 'Most turns' }, { value: '-duration', label: 'Duration' }, { value: '-errors', label: 'Errors' },
 ] as const;
+/** A long session id cut to its start; the full id is in the title. */
+const shortId = (s: string) => (s.length > 14 ? `${s.slice(0, 12)}…` : s);
 type Sort = (typeof SORTS)[number]['value'];
 const STATUS = [{ value: '', label: 'All' }, { value: 'ok', label: 'OK' }, { value: 'error', label: 'With errors' }] as const;
 type Status = (typeof STATUS)[number]['value'];
 
 function Row({ r }: { r: SessionRow }) {
   const href = `/ai/observability/sessions/${encodeURIComponent(r.id)}`;
+  const sid = r.session_key ?? r.id;
   return (
     <tr className="border-t hover:bg-[#F8FAFC]" style={{ borderColor: T.line }} data-session={r.id}>
       <td className={`${TD} min-w-[220px] max-w-[380px]`}>
@@ -29,15 +32,19 @@ function Row({ r }: { r: SessionRow }) {
         </Link>
         {r.first_message
           ? <p className="truncate text-[11.5px]" style={{ color: T.muted }} title={r.first_message}>{r.first_message}</p>
-          : <p className="truncate text-[11px] font-mono" style={{ color: T.faint }}>{r.session_key ?? r.app_tag ?? ''}</p>}
+          : r.prompt_length != null && <p className="text-[11.5px]" style={{ color: T.muted }} title="Length of the first prompt; its text is not captured">Prompt {r.prompt_length.toLocaleString()} chars</p>}
+        <p className="truncate font-mono text-[11px]" style={{ color: T.faint }} title={`Session ID: ${sid}`}>
+          {shortId(sid)}{r.app_tag ? <span className="font-sans"> · {r.app_tag}</span> : null}
+        </p>
       </td>
       <td className={TD}><ItemLinks aiItemRef={r.ai_item_ref} hostId={r.host_asset_id} hostName={r.host_name} /></td>
       <td className={`${TD} font-mono text-[11px]`} style={{ color: T.muted }} title="Salted hash of the user's e-mail or account id">{r.user ?? '—'}</td>
       <td className={`${TD} text-right tabular-nums`}>{compact(r.turns)}</td>
       <td className={TD}><StatusDot status={r.status} />{r.rule_hits ? <span className="ml-2 text-[11px] font-semibold" style={{ color: '#9A3412' }}>{r.rule_hits} rule hit{r.rule_hits > 1 ? 's' : ''}</span> : null}</td>
       <td className={`${TD} text-right tabular-nums`}>{ms(r.duration_ms)}</td>
-      <td className={`${TD} text-right tabular-nums`} title={r.from_metrics ? 'From the source\'s metrics' : undefined}>
-        {compact((r.tokens_in ?? 0) + (r.tokens_out ?? 0))}{r.from_metrics ? '*' : ''}
+      <td className={`${TD} text-right tabular-nums`} title={`${(r.tokens_in ?? 0).toLocaleString()} in, ${(r.tokens_out ?? 0).toLocaleString()} out${r.from_metrics ? ' (from the source\'s metrics)' : ''}`}>
+        <span className="whitespace-nowrap" style={{ color: T.muted }}>{compact(r.tokens_in ?? 0)} → {compact(r.tokens_out ?? 0)}</span>{' '}
+        <span className="whitespace-nowrap font-semibold">= {compact((r.tokens_in ?? 0) + (r.tokens_out ?? 0))}{r.from_metrics ? '*' : ''}</span>
       </td>
       <td className={`${TD} text-right tabular-nums`}>{usd(r.cost_usd)}</td>
       <td className={`${TD} whitespace-nowrap`}>{when(r.last_activity)}</td>
@@ -45,15 +52,15 @@ function Row({ r }: { r: SessionRow }) {
   );
 }
 
-export function SessionsTab({ range, sourceId, goConnect }: { range: Range; sourceId: number | null; goConnect: () => void }) {
+export function SessionsTab({ range, filters, goConnect }: { range: Range; filters: Filters; goConnect: () => void }) {
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<Status>('');
   const [sort, setSort] = useState<Sort>('-last_activity');
   const [page, setPage] = useState(1);
   useEffect(() => { const t = setTimeout(() => { setQ(text.trim()); setPage(1); }, 300); return () => clearTimeout(t); }, [text]);
-  useEffect(() => setPage(1), [range, sourceId, status, sort]);
-  const params = { range, q: q || undefined, source_id: sourceId ?? undefined, status: status || undefined, sort, page, page_size: 25 };
+  useEffect(() => setPage(1), [range, filters, status, sort]);
+  const params = { range, q: q || undefined, ...filters, status: status || undefined, sort, page, page_size: 25 };
   const s = useQuery({ queryKey: QK.sessions(params), queryFn: () => getSessions(params), placeholderData: keepPreviousData });
   const d = s.data;
   const pages = d ? Math.max(1, Math.ceil(d.total / d.page_size)) : 1;

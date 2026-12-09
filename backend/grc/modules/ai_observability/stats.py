@@ -19,20 +19,25 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from .models import AiObsMetricPoint, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
 
-RANGES = {"1h": (timedelta(hours=1), "minute"), "24h": (timedelta(hours=24), "hour"),
-          "7d": (timedelta(days=7), "hour"), "30d": (timedelta(days=30), "day")}
+RANGES = {"15m": (timedelta(minutes=15), "minute"), "1h": (timedelta(hours=1), "minute"),
+          "24h": (timedelta(hours=24), "hour"), "7d": (timedelta(days=7), "hour"), "30d": (timedelta(days=30), "day")}
 ROW_CAP = 100_000                 # turns / spans read for one chart (shortcut: Python bucketing; SQL rollups past this)
 GATEWAY = "AI gateway"
 _COST = ("cost.usage", "cost_usage")
 _TOKENS = ("token.usage", "token_usage")
+_CLI_SESSIONS = ("session.count", "session_count")
 LOOP_RUN = 3                      # the same tool this many times in a row within a turn = a loop
 MAX_MERGE = 10_000                # sessions read to merge one page with the gateway's
 _NOT_ERRORS = ("rate_limited", "concurrency_limited")
+DEFAULT_STREAM = "default"        # a source sent without a stream-name header is on the default stream
+TOP_MODELS = 6                    # models drawn on their own in the trend charts; the rest are "Other"
+OTHER, UNKNOWN_MODEL = "Other", "Unknown model"
+AGENT_DAYS = 30                   # sub-agent names offered as a filter: those seen in this many days
 
 
 def gw_error(r) -> bool:
@@ -99,6 +104,17 @@ def sources(db: Session, tid: int) -> List[AiObsSource]:
     return db.query(AiObsSource).filter(AiObsSource.tenant_id == tid).order_by(AiObsSource.last_seen.desc()).all()
 
 
+def _span_agents(db: Session, tid: int) -> Dict[int, List[str]]:
+    """{source id: the sub-agent names (span gen_ai.agent.name) its turns ran in the last AGENT_DAYS days}."""
+    S, T = AiObsSpan, AiObsTurn
+    out: Dict[int, List[str]] = defaultdict(list)
+    for sid, name in (db.query(T.source_id, S.agent_name).join(T, T.id == S.turn_id)
+                      .filter(S.tenant_id == tid, S.started_at >= datetime.utcnow() - timedelta(days=AGENT_DAYS),
+                              S.agent_name.isnot(None)).distinct().limit(500)):
+        out[sid].append(name)
+    return out
+
+
 def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
     from grc.models import ITAsset
     rows = sources(db, tid)
@@ -106,12 +122,38 @@ def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
     hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.tenant_id == tid, ITAsset.id.in_(ids or [-1]))}
     month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     spent = effective(db, tid, month, None)
+    agents = _span_agents(db, tid)
     out = []
     for s in rows:
         v = source_view(s, hosts.get(s.host_asset_id), hosts.get(s.suggested_host_id))
         v["month_cost_usd"], v["month_tokens"] = spent.get(s.id, (0.0, 0))
+        v["agents"] = sorted(agents.get(s.id, []))
         out.append(v)
     return out
+
+
+# ─── filters: source, stream, sub-agent ──────────────────────────────────────
+
+def scope_ids(db: Session, tid: int, source_id: Optional[int], stream: Optional[str]) -> Optional[List[int]]:
+    """The source ids a view is limited to (None = every source). A source without a stream is on "default"."""
+    if not source_id and not stream:
+        return None
+    q = db.query(AiObsSource.id).filter(AiObsSource.tenant_id == tid)
+    if source_id:
+        q = q.filter(AiObsSource.id == source_id)
+    if stream:
+        q = q.filter(func.coalesce(AiObsSource.stream, DEFAULT_STREAM) == stream)
+    return [r[0] for r in q]
+
+
+def _scoped(q, tid: int, since: datetime, sids: Optional[List[int]], agent: Optional[str]):
+    """Limit a query on turns to the sources and to the turns in which the sub-agent ran a step."""
+    T, S = AiObsTurn, AiObsSpan
+    if sids is not None:
+        q = q.filter(T.source_id.in_(sids or [-1]))
+    if agent:   # a turn's steps start at or after the turn, so the span time bound uses the span index
+        q = q.filter(T.id.in_(select(S.turn_id).where(S.tenant_id == tid, S.agent_name == agent, S.started_at >= since)))
+    return q
 
 
 # ─── tokens and cost: spans, else metrics ────────────────────────────────────
@@ -125,7 +167,8 @@ def _metric_sums(db: Session, tid: int, since: datetime, until: Optional[datetim
         q = q.filter(M.ts < until)
     if source_ids is not None:
         q = q.filter(M.source_id.in_(list(source_ids) or [-1]))
-    out: Dict[Any, Dict[str, float]] = defaultdict(lambda: {"cost": 0.0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0})
+    out: Dict[Any, Dict[str, float]] = defaultdict(lambda: {"cost": 0.0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0,
+                                                            "active_s": None, "cli_sessions": None})
     for row in q.group_by(*group, M.name, M.kind).all():
         key = (row[0], row[1]) if by_session else row[0]
         name, kind, v = row[-3], (row[-2] or "").lower(), float(row[-1] or 0)
@@ -137,11 +180,15 @@ def _metric_sums(db: Session, tid: int, since: datetime, until: Optional[datetim
                  "cachecreation": "cache_write", "cache_creation": "cache_write"}.get(kind.replace("-", ""))
             if k:
                 d[k] += int(v)
+        elif "active_time" in name:              # Claude Code's active time (seconds, by type user / cli)
+            d["active_s"] = (d["active_s"] or 0.0) + v
+        elif name.endswith(_CLI_SESSIONS):       # Claude Code's CLI sessions started
+            d["cli_sessions"] = (d["cli_sessions"] or 0) + int(v)
     return out
 
 
 def turn_sums(db: Session, tid: int, since: datetime, until: Optional[datetime],
-              source_id: Optional[int] = None) -> Dict[int, Dict[str, Any]]:
+              sids: Optional[List[int]] = None, agent: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
     """{source id: turns, errors, cost, in, out, cache_read} of the turns that started in the window (SQL)."""
     T = AiObsTurn
     q = (db.query(T.source_id, func.count(T.id), func.coalesce(func.sum(case((T.status == "error", 1), else_=0)), 0),
@@ -150,8 +197,7 @@ def turn_sums(db: Session, tid: int, since: datetime, until: Optional[datetime],
          .filter(T.tenant_id == tid, T.started_at >= since))
     if until is not None:
         q = q.filter(T.started_at < until)
-    if source_id:
-        q = q.filter(T.source_id == source_id)
+    q = _scoped(q, tid, since, sids, agent)
     return {r[0]: {"turns": int(r[1]), "errors": int(r[2]), "cost": float(r[3] or 0), "in": int(r[4]), "out": int(r[5]),
                    "cache_read": int(r[6])} for r in q.group_by(T.source_id).all()}
 
@@ -184,7 +230,7 @@ def _combine(sums, mets, use) -> Dict[int, Tuple[float, int]]:
 def effective(db: Session, tid: int, since: datetime, until: Optional[datetime],
               source_id: Optional[int] = None) -> Dict[int, Tuple[float, int]]:
     """{source id: (USD, tokens)} in the window: turn sums, else metric sums (metric_use)."""
-    sums = turn_sums(db, tid, since, until, source_id)
+    sums = turn_sums(db, tid, since, until, [source_id] if source_id else None)
     mets = _metric_sums(db, tid, since, until, [source_id] if source_id else None)
     return _combine(sums, mets, metric_use(sums, mets))
 
@@ -217,40 +263,45 @@ def gw_session_id(r) -> str:
 
 # ─── Insights ────────────────────────────────────────────────────────────────
 
-def _turn_rows(db: Session, tid: int, since: datetime, until: datetime, source_id: Optional[int]):
+def _turn_rows(db: Session, tid: int, since: datetime, until: datetime, sids: Optional[List[int]], agent: Optional[str]):
     T = AiObsTurn
     q = db.query(T.id, T.source_id, T.started_at, T.duration_ms, T.tokens_in, T.tokens_out, T.cost_usd, T.status,
                  T.model, T.session_id).filter(T.tenant_id == tid, T.started_at >= since, T.started_at < until)
-    if source_id:
-        q = q.filter(T.source_id == source_id)
-    return q.order_by(T.started_at.desc()).limit(ROW_CAP).all()
+    return _scoped(q, tid, since, sids, agent).order_by(T.started_at.desc()).limit(ROW_CAP).all()
 
 
-def _span_rows(db: Session, tid: int, since: datetime, until: datetime, source_id: Optional[int]):
+def _span_rows(db: Session, tid: int, since: datetime, until: datetime, sids: Optional[List[int]], agent: Optional[str]):
     S, T = AiObsSpan, AiObsTurn
     q = (db.query(S.kind, S.model, S.duration_ms, S.tokens_in, S.tokens_out, S.cost_usd, S.status, S.agent_name,
-                  S.started_at, S.tool_name, T.source_id)
+                  S.started_at, S.tool_name, T.source_id, S.turn_id)
          .join(T, T.id == S.turn_id).filter(S.tenant_id == tid, S.started_at >= since, S.started_at < until))
-    if source_id:
-        q = q.filter(T.source_id == source_id)
-    return q.order_by(S.started_at.desc()).limit(ROW_CAP).all()
+    return _scoped(q, tid, since, sids, agent).order_by(S.started_at.desc()).limit(ROW_CAP).all()
 
 
-def _window(db: Session, tid: int, since: datetime, until: datetime, source_id: Optional[int], gw_on: bool):
-    """Everything one window's cards need: SQL sums per source, metric sums and their use, gateway rows."""
-    sums = turn_sums(db, tid, since, until, source_id)
-    mets = _metric_sums(db, tid, since, until, [source_id] if source_id else None)
+def _window(db: Session, tid: int, since: datetime, until: datetime, sids: Optional[List[int]], agent: Optional[str],
+            gw_on: bool):
+    """Everything one window's cards need: SQL sums per source, metric sums and their use, gateway rows. Metrics
+    carry no sub-agent, so a sub-agent filter leaves them out."""
+    sums = turn_sums(db, tid, since, until, sids, agent)
+    mets = {} if agent else _metric_sums(db, tid, since, until, sids)
     use = metric_use(sums, mets)
     gw = _gw_rows(db, tid, since, until) if gw_on else []
     return sums, mets, use, gw
 
 
-def _totals(db: Session, tid: int, since: datetime, until: datetime, source_id: Optional[int], w, turns) -> Dict[str, Any]:
+def _metric_total(mets, key: str):
+    """The sum of an activity metric over the sources (None when no source sent it)."""
+    vals = [m[key] for m in mets.values() if m[key] is not None]
+    return sum(vals) if vals else None
+
+
+def _totals(db: Session, tid: int, since: datetime, until: datetime, sids: Optional[List[int]], agent: Optional[str], w,
+            turns) -> Dict[str, Any]:
     sums, mets, use, gw = w
     T = AiObsTurn
     sq = db.query(func.count(func.distinct(T.session_id))).filter(T.tenant_id == tid, T.started_at >= since, T.started_at < until)
-    if source_id:
-        sq = sq.filter(T.source_id == source_id)
+    sq = _scoped(sq, tid, since, sids, agent)
+    active = _metric_total(mets, "active_s")
     n = sum(t["turns"] for t in sums.values()) + len(gw)
     errs = sum(t["errors"] for t in sums.values()) + sum(1 for r in gw if gw_error(r))
     lat = [t.duration_ms for t in turns] + [r.latency_ms for r in gw if r.latency_ms is not None]
@@ -263,21 +314,24 @@ def _totals(db: Session, tid: int, since: datetime, until: datetime, source_id: 
             "tokens": sum(t for _, t in eff.values()) + sum((r.tokens_in or 0) + (r.tokens_out or 0) for r in gw),
             "tokens_in": tok["in"] + sum(r.tokens_in or 0 for r in gw),
             "tokens_out": tok["out"] + sum(r.tokens_out or 0 for r in gw), "cache_read": int(tok["cache_read"]),
-            "sessions": int(sq.scalar() or 0) + len({gw_session_id(r) for r in gw})}
+            "sessions": int(sq.scalar() or 0) + len({gw_session_id(r) for r in gw}),
+            "active_time_s": round(active, 1) if active is not None else None,
+            "cli_sessions": _metric_total(mets, "cli_sessions")}
 
 
 def insights(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
-             now: Optional[datetime] = None) -> Dict[str, Any]:
+             now: Optional[datetime] = None, stream: Optional[str] = None, agent: Optional[str] = None) -> Dict[str, Any]:
     since, until, unit = window(rng, now)
     prev_since = since - (until - since)
-    gw_on = include_gateway and not source_id
-    turns = _turn_rows(db, tid, since, until, source_id)
-    spans = _span_rows(db, tid, since, until, source_id)
-    w = _window(db, tid, since, until, source_id, gw_on)
+    sids = scope_ids(db, tid, source_id, stream)
+    gw_on = include_gateway and sids is None and not agent      # the gateway has no stream and no sub-agents
+    turns = _turn_rows(db, tid, since, until, sids, agent)
+    spans = _span_rows(db, tid, since, until, sids, agent)
+    w = _window(db, tid, since, until, sids, agent, gw_on)
     sums, mets, use, gw = w
-    totals = _totals(db, tid, since, until, source_id, w, turns)
-    p_turns = _turn_rows(db, tid, prev_since, since, source_id)
-    previous = _totals(db, tid, prev_since, since, source_id, _window(db, tid, prev_since, since, source_id, gw_on), p_turns)
+    totals = _totals(db, tid, since, until, sids, agent, w, turns)
+    p_turns = _turn_rows(db, tid, prev_since, since, sids, agent)
+    previous = _totals(db, tid, prev_since, since, sids, agent, _window(db, tid, prev_since, since, sids, agent, gw_on), p_turns)
     srcs = {s.id: s for s in sources(db, tid)}
     return {"range": rng, "bucket": unit, "from": iso(since), "to": iso(until), "totals": totals, "previous": previous,
             "timeline": _timeline(db, tid, since, until, unit, turns, spans, gw, use, srcs),
@@ -292,8 +346,14 @@ def _timeline(db, tid, since, until, unit, turns, spans, gw, use, srcs) -> Dict[
                "invoke_agent": 0, "chat": 0, "execute_tool": 0, "other": 0} for t in steps}
     by_service: Dict[datetime, Counter] = defaultdict(Counter)
     errs_service: Dict[datetime, Counter] = defaultdict(Counter)
+    m_cost: Dict[datetime, Counter] = defaultdict(Counter)       # per bucket, per model: cost and tokens
+    m_tok: Dict[datetime, Counter] = defaultdict(Counter)
+    tids = {t.id for t in turns}
+    # a turn's usage is its model calls' (ingest.refresh_turn): split by their model; a turn without one by its own
+    chat_turns = {s.turn_id for s in spans if s.kind == "chat" and s.turn_id in tids}
     for t in turns:
-        b = pts.get(_floor(t.started_at, unit))
+        k = _floor(t.started_at, unit)
+        b = pts.get(k)
         if b is None:
             continue
         u = use.get(t.source_id, ())
@@ -301,19 +361,32 @@ def _timeline(db, tid, since, until, unit, turns, spans, gw, use, srcs) -> Dict[
         b["errors"] += t.status == "error"
         if "cost" not in u:
             b["cost_usd"] += t.cost_usd or 0
+            if t.id not in chat_turns:
+                m_cost[k][t.model or UNKNOWN_MODEL] += t.cost_usd or 0
         if "tokens" not in u:
             b["tokens_in"] += t.tokens_in or 0
             b["tokens_out"] += t.tokens_out or 0
+            if t.id not in chat_turns:
+                m_tok[k][t.model or UNKNOWN_MODEL] += (t.tokens_in or 0) + (t.tokens_out or 0)
         name = source_label(srcs[t.source_id]) if t.source_id in srcs else "unknown"
-        by_service[_floor(t.started_at, unit)][name] += 1
+        by_service[k][name] += 1
         if t.status == "error":
-            errs_service[_floor(t.started_at, unit)][name] += 1
+            errs_service[k][name] += 1
     for s in spans:
-        b = pts.get(_floor(s.started_at, unit))
-        if b is not None:
-            b[s.kind if s.kind in ("invoke_agent", "chat", "execute_tool") else "other"] += 1
+        k = _floor(s.started_at, unit)
+        b = pts.get(k)
+        if b is None:
+            continue
+        b[s.kind if s.kind in ("invoke_agent", "chat", "execute_tool") else "other"] += 1
+        if s.turn_id in chat_turns and s.kind == "chat":
+            u = use.get(s.source_id, ())
+            if "cost" not in u:
+                m_cost[k][s.model or UNKNOWN_MODEL] += s.cost_usd or 0
+            if "tokens" not in u:
+                m_tok[k][s.model or UNKNOWN_MODEL] += (s.tokens_in or 0) + (s.tokens_out or 0)
     for r in gw:
-        b = pts.get(_floor(r.created_at, unit))
+        k = _floor(r.created_at, unit)
+        b = pts.get(k)
         if b is None:
             continue
         b["traces"] += 1
@@ -322,26 +395,56 @@ def _timeline(db, tid, since, until, unit, turns, spans, gw, use, srcs) -> Dict[
         b["tokens_in"] += r.tokens_in or 0
         b["tokens_out"] += r.tokens_out or 0
         b["chat"] += 1
-        by_service[_floor(r.created_at, unit)][GATEWAY] += 1
+        m = r.upstream_model or r.model or UNKNOWN_MODEL
+        m_cost[k][m] += r.cost_usd or 0
+        m_tok[k][m] += (r.tokens_in or 0) + (r.tokens_out or 0)
+        by_service[k][GATEWAY] += 1
         if gw_error(r):
-            errs_service[_floor(r.created_at, unit)][GATEWAY] += 1
+            errs_service[k][GATEWAY] += 1
     if use:     # tokens / cost of sources that carry them only as metrics
         M = AiObsMetricPoint
-        for sid, name, kind, ts, v in (db.query(M.source_id, M.name, M.kind, M.ts, M.value)
-                                       .filter(M.tenant_id == tid, M.source_id.in_(list(use)), M.ts >= since, M.ts < until)
-                                       .order_by(M.ts.desc()).limit(ROW_CAP).all()):
-            b = pts.get(_floor(ts, unit))
+        for sid, name, kind, model, ts, v in (db.query(M.source_id, M.name, M.kind, M.model, M.ts, M.value)
+                                              .filter(M.tenant_id == tid, M.source_id.in_(list(use)), M.ts >= since, M.ts < until)
+                                              .order_by(M.ts.desc()).limit(ROW_CAP).all()):
+            k = _floor(ts, unit)
+            b = pts.get(k)
             if b is None:
                 continue
-            k = (kind or "").lower()
+            kd = (kind or "").lower()
             if any(name.endswith(x) for x in _COST) and "cost" in use[sid]:
                 b["cost_usd"] += v or 0
-            elif any(name.endswith(x) for x in _TOKENS) and k in ("input", "output") and "tokens" in use[sid]:
-                b["tokens_in" if k == "input" else "tokens_out"] += int(v or 0)
+                m_cost[k][model or UNKNOWN_MODEL] += v or 0
+            elif any(name.endswith(x) for x in _TOKENS) and kd in ("input", "output") and "tokens" in use[sid]:
+                b["tokens_in" if kd == "input" else "tokens_out"] += int(v or 0)
+                m_tok[k][model or UNKNOWN_MODEL] += int(v or 0)
     services = [n for n, _ in sum((c for c in by_service.values()), Counter()).most_common(6)]
     return {"points": [{**p, "cost_usd": round(p["cost_usd"], 6)} for p in pts.values()], "services": services,
             "requests_by_service": [{"t": iso(t), **{n: by_service[t].get(n, 0) for n in services}} for t in steps],
-            "errors_by_service": [{"t": iso(t), **{n: errs_service[t].get(n, 0) for n in services}} for t in steps]}
+            "errors_by_service": [{"t": iso(t), **{n: errs_service[t].get(n, 0) for n in services}} for t in steps],
+            **_model_series(steps, m_cost, m_tok)}
+
+
+def _model_series(steps: List[datetime], m_cost: Dict[datetime, Counter], m_tok: Dict[datetime, Counter]) -> Dict[str, Any]:
+    """Cost and tokens per bucket split by model: the TOP_MODELS biggest (by tokens, then cost) and "Other"."""
+    tok, cost = Counter(), Counter()
+    for c in m_tok.values():
+        tok.update(c)
+    for c in m_cost.values():
+        cost.update(c)
+    ranked = sorted((m for m in set(tok) | set(cost) if tok[m] or cost[m]), key=lambda m: (-tok[m], -cost[m], m))
+    top = ranked[:TOP_MODELS]
+    models = top + ([OTHER] if len(ranked) > TOP_MODELS else [])
+
+    def series(by: Dict[datetime, Counter], digits: Optional[int]) -> List[Dict[str, Any]]:
+        out = []
+        for t in steps:
+            c = by.get(t, Counter())
+            row = {m: c.get(m, 0) for m in top}
+            if len(models) > len(top):
+                row[OTHER] = sum(v for m, v in c.items() if m not in top)
+            out.append({"t": iso(t), **({m: round(v, digits) for m, v in row.items()} if digits else row)})
+        return out
+    return {"models": models, "cost_by_model": series(m_cost, 6), "tokens_by_model": series(m_tok, None)}
 
 
 def _latency_by_model(spans, gw) -> List[Dict[str, Any]]:
@@ -450,6 +553,17 @@ def _first_messages(db: Session, tid: int, session_ids: List[int]) -> Dict[int, 
     return out
 
 
+def _first_prompt_lengths(db: Session, tid: int, session_ids: List[int]) -> Dict[int, int]:
+    """{session id: the prompt length (characters) of its first turn that reported one}: metadata, never the text."""
+    T = AiObsTurn
+    out: Dict[int, int] = {}
+    for sid, n in (db.query(T.session_id, T.prompt_length)
+                   .filter(T.tenant_id == tid, T.session_id.in_(session_ids or [-1]), T.prompt_length.isnot(None))
+                   .order_by(T.started_at.asc(), T.id.asc()).all()):
+        out.setdefault(sid, n)
+    return out
+
+
 def session_row(s: AiObsSession, src: Optional[AiObsSource], m: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     tin, tout, cost = s.tokens_in, s.tokens_out, s.cost_usd
     from_metrics = False
@@ -463,7 +577,7 @@ def session_row(s: AiObsSession, src: Optional[AiObsSource], m: Optional[Dict[st
             "turns": s.turns, "errors": s.errors, "duration_ms": s.duration_ms, "tokens_in": tin, "tokens_out": tout,
             "cost_usd": cost, "from_metrics": from_metrics, "status": "error" if s.errors else "ok",
             "rule_hits": s.rule_hits, "started_at": iso(s.started_at), "last_activity": iso(s.last_at),
-            "first_message": None, "content_deleted": bool(s.content_deleted_at)}
+            "first_message": None, "prompt_length": None, "content_deleted": bool(s.content_deleted_at)}
 
 
 def _gw_sessions(rows) -> List[Dict[str, Any]]:
@@ -477,7 +591,7 @@ def _gw_sessions(rows) -> List[Dict[str, Any]]:
                            "user": _uhash(r.user_ref) if r.user_ref else None, "session_key": None, "turns": 0, "errors": 0,
                            "duration_ms": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "from_metrics": False,
                            "status": "ok", "rule_hits": 0, "started_at": iso(r.created_at), "last_activity": iso(r.created_at),
-                           "first_message": None, "content_deleted": False, "app_tag": r.app_tag}
+                           "first_message": None, "prompt_length": None, "content_deleted": False, "app_tag": r.app_tag}
         d["turns"] += 1
         d["errors"] += gw_error(r)
         d["duration_ms"] += r.latency_ms or 0
@@ -499,12 +613,17 @@ _SORTS = {"last_activity": lambda r: r["last_activity"] or "", "cost": lambda r:
 
 
 def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_id: Optional[int], status: Optional[str],
-                  include_gateway: bool, page: int, page_size: int, sort: str, with_text: bool) -> Dict[str, Any]:
+                  include_gateway: bool, page: int, page_size: int, sort: str, with_text: bool,
+                  stream: Optional[str] = None, agent: Optional[str] = None) -> Dict[str, Any]:
     since, until, _ = window(rng)
     S = AiObsSession
     qry = db.query(S).filter(S.tenant_id == tid, S.last_at >= since)
-    if source_id:
-        qry = qry.filter(S.source_id == source_id)
+    sids = scope_ids(db, tid, source_id, stream)
+    if sids is not None:
+        qry = qry.filter(S.source_id.in_(sids or [-1]))
+    if agent:   # sessions in which the sub-agent ran a step in the window
+        qry = qry.filter(S.id.in_(_scoped(db.query(AiObsTurn.session_id).filter(AiObsTurn.tenant_id == tid),
+                                          tid, since, None, agent)))
     if status == "error":
         qry = qry.filter(S.errors > 0)
     elif status == "ok":
@@ -526,7 +645,7 @@ def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_i
     total = qry.order_by(None).count()
     ordered = qry.order_by(col.desc() if desc else col.asc(), S.id.desc() if desc else S.id.asc())
     gw: List[Dict[str, Any]] = []
-    if include_gateway and not source_id:
+    if include_gateway and sids is None and not agent:
         gw = _gw_sessions(_gw_rows(db, tid, since, until))
         if needle:
             gw = [g for g in gw if needle in (g["source"] or "").lower() or needle == (g["user"] or "") or needle in (g.get("app_tag") or "").lower()]
@@ -544,6 +663,10 @@ def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_i
     else:
         page_rows = out
     total += len(gw)
+    lengths = _first_prompt_lengths(db, tid, [int(r["id"]) for r in page_rows if r["kind"] == "telemetry"])
+    for r in page_rows:
+        if r["kind"] == "telemetry":
+            r["prompt_length"] = lengths.get(int(r["id"]))
     if with_text:
         firsts = _first_messages(db, tid, [int(r["id"]) for r in page_rows if r["kind"] == "telemetry"])
         for r in page_rows:
@@ -568,6 +691,7 @@ def turn_view(t: AiObsTurn, idx: int) -> Dict[str, Any]:
             "model": t.model, "spans": t.spans, "tool_calls": t.tool_calls, "tokens_in": t.tokens_in, "tokens_out": t.tokens_out,
             "cache_read": t.cache_read, "cache_write": t.cache_write, "cost_usd": t.cost_usd, "status": t.status,
             "errors": t.errors, "rule_hits": t.rule_hits, "has_content": bool(t.has_content),
+            "prompt_length": t.prompt_length,
             "review_status": t.review_status, "review": t.review, "evaluation": t.evaluation}
 
 
@@ -643,7 +767,8 @@ def gateway_session_detail(db: Session, tid: int, sid: str) -> Optional[Dict[str
                       "started_at": iso(r.created_at), "duration_ms": r.latency_ms or 0, "model": m, "spans": 1,
                       "tool_calls": 0, "tokens_in": r.tokens_in or 0, "tokens_out": r.tokens_out or 0, "cache_read": 0,
                       "cache_write": 0, "cost_usd": r.cost_usd, "status": "error" if gw_error(r) else "ok",
-                      "errors": int(gw_error(r)), "rule_hits": 0, "has_content": False, "review_status": None,
+                      "errors": int(gw_error(r)), "rule_hits": 0, "has_content": False, "prompt_length": None,
+                      "review_status": None,
                       "review": None, "evaluation": None,
                       "steps": [{"span_id": str(r.id), "parent_span_id": None, "kind": "chat", "name": f"chat {m or ''}".strip(),
                                  "offset_ms": 0, "duration_ms": r.latency_ms or 0, "model": m, "provider": r.provider,
@@ -665,13 +790,13 @@ def hit_view(h: AiObsRuleHit) -> Dict[str, Any]:
 
 # ─── Agent graph and behaviour ───────────────────────────────────────────────
 
-def _spans_with_turns(db: Session, tid: int, since: datetime, until: datetime, source_id: Optional[int]):
+def _spans_with_turns(db: Session, tid: int, since: datetime, until: datetime, sids: Optional[List[int]],
+                      agent: Optional[str]):
     S, T = AiObsSpan, AiObsTurn
     q = (db.query(S.turn_id, S.span_id, S.parent_span_id, S.kind, S.name, S.model, S.tool_name, S.agent_name, S.status,
                   S.error_type, S.duration_ms, S.started_at, S.tokens_in, S.tokens_out, T.source_id)
          .join(T, T.id == S.turn_id).filter(T.tenant_id == tid, T.started_at >= since, T.started_at < until))
-    if source_id:
-        q = q.filter(T.source_id == source_id)
+    q = _scoped(q, tid, since, sids, agent)
     by: Dict[int, list] = defaultdict(list)
     for r in q.order_by(S.turn_id, S.started_at, S.id).limit(ROW_CAP).all():
         by[r.turn_id].append(r)
@@ -690,8 +815,10 @@ def _owner(r, idx: Dict[str, Any], root: str) -> str:
     return root
 
 
-def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True) -> Dict[str, Any]:
+def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
+          stream: Optional[str] = None, agent: Optional[str] = None) -> Dict[str, Any]:
     since, until, _ = window(rng)
+    sids = scope_ids(db, tid, source_id, stream)
     srcs = {s.id: s for s in sources(db, tid)}
     nodes: Dict[str, Dict[str, Any]] = {}
     edges: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -709,7 +836,7 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
         e["tokens"] += tokens
         if err:
             nodes[b]["errors"] += 1
-    for turn_spans in _spans_with_turns(db, tid, since, until, source_id).values():
+    for turn_spans in _spans_with_turns(db, tid, since, until, sids, agent).values():
         sid = turn_spans[0].source_id
         s = srcs.get(sid)
         root = node(f"source:{sid}", "agent", source_label(s) if s else "unknown", source_id=sid,
@@ -726,7 +853,7 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
             elif r.kind == "execute_tool":
                 t = r.tool_name or r.name
                 edge(owner, node(f"tool:{t}", "tool", t), err, r.duration_ms)
-    if include_gateway and not source_id:
+    if include_gateway and sids is None and not agent:
         for r in _gw_rows(db, tid, since, until):
             k = node(f"gwkey:{r.key_id}", "agent", f"{GATEWAY}: {r.key_name or 'key'}", gateway=True)
             m = r.upstream_model or r.model
@@ -735,11 +862,13 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
     return {"range": rng, "nodes": list(nodes.values()), "edges": sorted(edges.values(), key=lambda e: -e["count"])}
 
 
-def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None) -> Dict[str, Any]:
+def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None, stream: Optional[str] = None,
+              agent: Optional[str] = None) -> Dict[str, Any]:
     since, until, _ = window(rng)
     srcs = {s.id: s for s in sources(db, tid)}
     agents: Dict[str, Dict[str, Any]] = {}
-    for turn_id, spans in _spans_with_turns(db, tid, since, until, source_id).items():
+    sids = scope_ids(db, tid, source_id, stream)
+    for turn_id, spans in _spans_with_turns(db, tid, since, until, sids, agent).items():
         sid = spans[0].source_id
         s = srcs.get(sid)
         root = f"source:{sid}"
@@ -775,6 +904,8 @@ def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None) 
                     a["tool_errors"] += r.kind == "execute_tool"
     out = []
     for a in agents.values():
+        if agent and a["id"] != f"agent:{agent}":
+            continue                             # a sub-agent filter shows that sub-agent only
         total = sum(a["tools"].values())
         out.append({**{k: v for k, v in a.items() if k not in ("tools", "failures")},
                     "avg_tools_per_turn": round(a["tool_calls"] / a["turns"], 2) if a["turns"] else 0,

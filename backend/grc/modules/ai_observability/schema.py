@@ -23,6 +23,7 @@ COLUMNS = {
     "grc_ai_obs_rule_hits": [("host_unconfirmed", "BOOLEAN NOT NULL DEFAULT FALSE"), ("judged_host_id", "INTEGER"),
                              ("retired", "BOOLEAN NOT NULL DEFAULT FALSE")],
     "grc_ai_obs_eval_jobs": [("running_until", "TIMESTAMP")],
+    "grc_ai_obs_turns": [("prompt_length", "INTEGER")],
 }
 INDEXES = [
     ("grc_ai_obs_spans", "ix_ai_obs_span_time", "CREATE INDEX IF NOT EXISTS ix_ai_obs_span_time ON grc_ai_obs_spans (tenant_id, started_at)"),

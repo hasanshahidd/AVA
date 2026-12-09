@@ -3,14 +3,15 @@
 /** AI Governance > AI Observability (plan §8.27): what AI agents and LLM apps did (from their OpenTelemetry data and
  *  the AI gateway's request log), and whether it was allowed. Insights, sessions, the agent graph and behaviour,
  *  governance rules with their findings, review and discovery, and the onboarding of new sources with ingest keys. */
-import { useQuery } from '@tanstack/react-query';
-import { Activity } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Activity, RefreshCw } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { ConfirmHost } from '../../helpdesk/_confirm';
-import { Segmented } from '@/components/ai/ui';
-import { QK, RANGES, RANGE_KEYS, getSources, type Range } from './_api';
+import { Segmented, btn } from '@/components/ai/ui';
+import { DEFAULT_STREAM, QK, RANGES, RANGE_KEYS, getSources, type Filters, type Range } from './_api';
 import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';
 import { GraphTab, BehaviourTab } from './_agents';
@@ -26,14 +27,33 @@ const TABS = [
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
 const SCOPED: Tab[] = ['insights', 'sessions', 'graph', 'behaviour', 'review'];
+const REFRESH = [{ ms: 0, label: 'Off' }, { ms: 30_000, label: '30 s' }, { ms: 60_000, label: '1 min' }, { ms: 300_000, label: '5 min' }];
+const SELECT = `max-w-[260px] rounded-md border bg-white px-2 py-1 text-[12.5px] font-normal ${focusRing}`;
+const FILTER_LABEL = 'flex items-center gap-1.5 text-[12px] font-semibold';
 
 export default function AiObservabilityPage() {
   const [tab, setTab] = useUrlState<Tab>('tab', 'insights', TAB_KEYS);
   const [range, setRange] = useUrlState<Range>('range', '24h', RANGE_KEYS, 'replace');
   const [src, setSrc] = useUrlState<string>('source', '', undefined, 'replace');
+  const [stream, setStream] = useUrlState<string>('stream', '', undefined, 'replace');
+  const [agent, setAgent] = useUrlState<string>('agent', '', undefined, 'replace');
+  const [every, setEvery] = useState(0);
+  const qc = useQueryClient();
+  const fetching = useIsFetching({ queryKey: ['ai-obs'] }) > 0;
   const sources = useQuery({ queryKey: QK.sources, queryFn: getSources });
   const sourceId = /^\d+$/.test(src) ? Number(src) : null;
   const scoped = SCOPED.includes(tab);
+  const filters = useMemo<Filters>(() => ({ source_id: sourceId ?? undefined, stream: stream || undefined, agent: agent || undefined }), [sourceId, stream, agent]);
+  const all = useMemo(() => sources.data?.sources ?? [], [sources.data]);
+  const streams = useMemo(() => Array.from(new Set(all.map((s) => s.stream ?? DEFAULT_STREAM))).sort(), [all]);
+  const inStream = all.filter((s) => !stream || (s.stream ?? DEFAULT_STREAM) === stream);
+  const agents = Array.from(new Set([...inStream.filter((s) => !sourceId || s.id === sourceId).flatMap((s) => s.agents ?? []), ...(agent ? [agent] : [])])).sort();
+  // Auto-refresh refetches the open tab's data (only while the page is visible); Refresh does it once.
+  useEffect(() => {
+    if (!every) return undefined;
+    const t = setInterval(() => { if (document.visibilityState === 'visible') qc.invalidateQueries({ queryKey: ['ai-obs'] }); }, every);
+    return () => clearInterval(t);
+  }, [every, qc]);
 
   return (
     <div className="flex min-h-0 flex-col" data-ai-observability={tab}>
@@ -59,21 +79,51 @@ export default function AiObservabilityPage() {
       {scoped && (
         <div className="flex flex-wrap items-center gap-2 pb-3">
           {tab !== 'review' && <Segmented label="Time range" value={range} options={RANGES} onChange={(v) => setRange(v)} />}
-          <label className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: T.ink2 }}>
+          <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
             Source
             <select value={src} onChange={(e) => setSrc(e.target.value || null)} className={`rounded-md border bg-white px-2 py-1 text-[12.5px] font-normal ${focusRing}`}
               style={{ borderColor: T.border }} data-obs-source-filter>
-              <option value="">All sources{tab !== 'review' && tab !== 'behaviour' ? ' and the AI gateway' : ''}</option>
-              {(sources.data?.sources ?? []).map((s) => <option key={s.id} value={String(s.id)}>{s.label}{s.host_name ? ` · ${s.host_name}` : ''}</option>)}
+              <option value="">All sources{tab !== 'review' && tab !== 'behaviour' && !stream && !agent ? ' and the AI gateway' : ''}</option>
+              {inStream.map((s) => <option key={s.id} value={String(s.id)}>{s.label}{s.host_name ? ` · ${s.host_name}` : ''}</option>)}
             </select>
           </label>
+          {tab !== 'review' && (streams.length > 1 || stream) && (
+            <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
+              Stream
+              <select value={stream} onChange={(e) => setStream(e.target.value || null)} className={SELECT} style={{ borderColor: T.border }} data-obs-stream-filter>
+                <option value="">All streams</option>
+                {Array.from(new Set([...streams, ...(stream ? [stream] : [])])).map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label>
+          )}
+          {tab !== 'review' && agents.length > 0 && (
+            <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
+              Sub-agent
+              <select value={agent} onChange={(e) => setAgent(e.target.value || null)} className={SELECT} style={{ borderColor: T.border }} data-obs-agent-filter>
+                <option value="">All agents</option>
+                {agents.map((a) => <option key={a} value={a}>{a}</option>)}
+              </select>
+            </label>
+          )}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
+              Auto-refresh
+              <select value={every} onChange={(e) => setEvery(Number(e.target.value))} className={SELECT} style={{ borderColor: T.border }} data-obs-auto-refresh>
+                {REFRESH.map((o) => <option key={o.ms} value={o.ms}>{o.label}</option>)}
+              </select>
+            </label>
+            <button type="button" className={`${btn} inline-flex items-center gap-1.5 bg-white`} style={{ borderColor: T.border, color: T.ink2 }}
+              onClick={() => qc.invalidateQueries({ queryKey: ['ai-obs'] })} disabled={fetching} data-obs-refresh>
+              <RefreshCw size={13} aria-hidden className={fetching ? 'animate-spin' : ''} style={{ color: T.base }} />{fetching ? 'Refreshing' : 'Refresh'}
+            </button>
+          </div>
         </div>
       )}
       <OneWindow className="pr-1">
-        {tab === 'insights' && <InsightsTab range={range} sourceId={sourceId} openSessions={() => setTab('sessions')} goConnect={() => setTab('onboarding')} />}
-        {tab === 'sessions' && <SessionsTab range={range} sourceId={sourceId} goConnect={() => setTab('onboarding')} />}
-        {tab === 'graph' && <GraphTab range={range} sourceId={sourceId} />}
-        {tab === 'behaviour' && <BehaviourTab range={range} sourceId={sourceId} />}
+        {tab === 'insights' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={() => setTab('onboarding')} />}
+        {tab === 'sessions' && <SessionsTab range={range} filters={filters} goConnect={() => setTab('onboarding')} />}
+        {tab === 'graph' && <GraphTab range={range} filters={filters} />}
+        {tab === 'behaviour' && <BehaviourTab range={range} filters={filters} />}
         {tab === 'rules' && <RulesTab />}
         {tab === 'review' && <ReviewTab range={range} />}
         {tab === 'onboarding' && <OnboardingTab />}

@@ -130,6 +130,7 @@ class AiObsTurn(Base):
     errors = Column(Integer, nullable=False, default=0)
     rule_hits = Column(Integer, nullable=False, default=0)
     has_content = Column(Boolean, nullable=False, default=False)
+    prompt_length = Column(Integer, nullable=True)               # characters of the user prompt (sent even with text off)
     review_status = Column(String(12), nullable=True)            # queued | reviewed
     review = Column(JSON, nullable=True)                         # {label, score, note, by, at}
     evaluation = Column(JSON, nullable=True)                     # {job_id, at, metrics{key:{score,passed}}, passed}
