@@ -27,7 +27,8 @@ export default function TelemetryCard() {
   const risk = useQuery({ queryKey: ['risk-posture.telemetry.risk'], queryFn: () => loadRisk(), enabled: pf.active, staleTime: 30_000 });
   const s = q.data;
   const n = (datum: Filters) => (s ? applyTelemetryFilters(s.assets, merge(pf.filters, datum), risk.data ?? [], pf.filters.q).length : 0);
-  const connected = s ? s.categories.filter((c) => c.connections.length > 0 || c.records > 0) : [];
+  // AI discovery measures hosts from the agent and scans, not a connector: a category that measures any host counts as connected
+  const connected = s ? s.categories.filter((c) => c.connections.length > 0 || c.records > 0 || c.measured + c.stale > 0) : [];
   const empty = !!s && connected.length === 0;
 
   return (
