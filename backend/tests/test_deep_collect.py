@@ -115,7 +115,7 @@ def test_wmi_collect_stays_windows_and_reads_defender(monkeypatch):
     monkeypatch.setattr(ai, "collect_linux_deep", lambda c: linux.append("deep") or {})
     monkeypatch.setattr(dc, "decrypt_secret", lambda s: "pw")
     monkeypatch.setattr(ai, "collect_windows_wmi", lambda c: ([], {"os_version": "Microsoft Windows 11 Pro"}))
-    rows = {"MSFT_MpComputerStatus": [{"AntivirusEnabled": "True", "RealTimeProtectionEnabled": "False"}],
+    rows = {"MSFT_MpComputerStatus": [{"AntivirusEnabled": "True", "RealTimeProtectionEnabled": "False", "AMEngineVersion": "1.1.26110.6"}],
             "AntiVirusProduct": [{"displayName": "Windows Defender", "productState": 0x61100},
                                  {"displayName": "Old AV", "productState": 0x60110}],
             "Win32_Service": [{"Name": "Sense", "State": "Stopped"}]}
@@ -140,3 +140,13 @@ def test_wmi_collect_stays_windows_and_reads_defender(monkeypatch):
     assert [(x["enabled"], x["up_to_date"]) for x in av] == [(True, True), (False, False)]
     assert a.security_posture["antivirus_products"] == ["Windows Defender"]
     assert a.security_posture["edr_stopped"] == ["Microsoft Defender for Endpoint"]
+
+
+def test_blank_defender_status_is_unreadable_not_antivirus_off():
+    """Defender's blank placeholder (engine 0.0.0.0) - seen from an agent on prod 2026-12-09 - is an unreadable
+    section, never antivirus/real-time/tamper off. The PS probe asks WMI before giving up."""
+    from grc.modules.compliance_plugins.services import agentless_inventory as ai
+    blank = {"AntivirusEnabled": "False", "AMEngineVersion": "0.0.0.0", "AntivirusSignatureAge": 65535}
+    secs = ai._wmi_security_sections(lambda ns, wql: [blank] if "MpComputerStatus" in wql else [])
+    assert secs["defender"]["status"] != "discovered" and not secs["defender"].get("data")
+    assert "MSFT_MpComputerStatus" in ai._WIN_DEEP_PS and "Defender status unreadable" in ai._WIN_DEEP_PS

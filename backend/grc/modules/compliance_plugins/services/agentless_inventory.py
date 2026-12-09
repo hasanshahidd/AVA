@@ -618,7 +618,12 @@ $out.services = S {
 }
 
 $out.defender = S {
-  $m = Get-MpComputerStatus -ErrorAction Stop
+  # A busy/starting Defender can answer with its blank placeholder (engine 0.0.0.0, signature age 65535,
+  # every flag false): ask WMI directly, and if that is blank too say "unreadable" - never report zeros.
+  $blank = { param($x) -not $x -or "$($x.AMEngineVersion)" -in @('', '0.0.0.0') }
+  $m = Get-MpComputerStatus -ErrorAction SilentlyContinue
+  if (& $blank $m) { $m = Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpComputerStatus -ErrorAction SilentlyContinue }
+  if (& $blank $m) { throw 'Defender status unreadable (Get-MpComputerStatus and WMI returned blank)' }
   @{
     antivirus_enabled   = [bool]$m.AntivirusEnabled
     realtime_protection = [bool]$m.RealTimeProtectionEnabled
@@ -981,6 +986,8 @@ def _wmi_security_sections(q) -> dict[str, dict]:
         m = q("root/Microsoft/Windows/Defender",
               "SELECT AntivirusEnabled,RealTimeProtectionEnabled,AntispywareEnabled,IsTamperProtected,"
               "AMEngineVersion,AntivirusSignatureVersion,AntivirusSignatureAge FROM MSFT_MpComputerStatus")[0]
+        if str(m.get("AMEngineVersion") or "") in ("", "0.0.0.0"):
+            raise RuntimeError("Defender status unreadable (blank MSFT_MpComputerStatus)")
         return {
             "antivirus_enabled": _wmi_bool(m.get("AntivirusEnabled")),
             "realtime_protection": _wmi_bool(m.get("RealTimeProtectionEnabled")),
