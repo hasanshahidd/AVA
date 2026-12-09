@@ -288,6 +288,15 @@ ASSET_FIELDS: Dict[str, List[F]] = {
     ],
 }
 
+# QRadar asset model (GET /api/asset_model/assets), flattened by providers/qradar.py. Not scored: the
+# vulnerability count is QRadar's own scanner view, already the vuln dimension.
+ASSET_FIELDS["qradar"] = [
+    F("vulnerability_count", "QRadar vulnerabilities", "vulnerability_count", "number"),
+    F("risk_score_sum", "QRadar risk score (sum)", "risk_score_sum", "number"),
+    F("asset_type", "QRadar asset type", "asset_type", "enum", facet=True),
+    F("unified_name", "QRadar name", "unified_name"),
+]
+
 # ─── Pentest / DAST / bug bounty: confirmed exploits, summed per asset by the sync runner ─────────
 # Not scored here: Risk Posture already counts confirmed exploits from the sync history ("pentest" category).
 _PENTEST = [

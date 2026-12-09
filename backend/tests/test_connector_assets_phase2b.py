@@ -138,3 +138,50 @@ def test_itop_warranty_lands_and_scores():
     assert data == {"warranty_end": "2024-01-31", "cpu": "8"}
     warranty = next(f for f in meta.asset_fields if f.key == "warranty_end")
     assert score_value(warranty, data["warranty_end"]) == 0.5
+
+
+# ─── QRadar asset model ───────────────────────────────────────────────
+
+QR_ASSETS = [
+    {"id": 1, "vulnerability_count": 12, "risk_score_sum": 74.5,
+     "interfaces": [{"mac_address": "00:50:56:AA:BB:01", "ip_addresses": [{"value": "10.2.0.7", "type": "IPV4"}]}],
+     "hostnames": [{"name": "db01.bank.local", "type": "DNS"}],
+     "properties": [{"name": "Unified Name", "value": "db01"}, {"name": "Asset Type", "value": "Server"},
+                    {"name": "Business Owner", "value": "Jane Doe"}]},
+    {"id": 2, "interfaces": [{"ip_addresses": [{"value": "10.2.0.8"}]}], "hostnames": [], "properties": []},
+    {"id": 3, "interfaces": [], "hostnames": [{"name": "kiosk-3"}], "properties": []},
+]
+
+
+def test_qradar_asset_model_lands_on_assets(db, monkeypatch):
+    from grc.modules.connectors.providers import qradar
+    from grc.modules.connectors.providers.qradar import QRadarAdapter
+    from tests.vendor_mock import VendorMock
+    monkeypatch.setattr(qradar, "_PAGE", 2)
+    auth = lambda r: r.headers.get("sec") == "tok" and r.headers.get("version") == "16.0"  # noqa: E731
+
+    def ranged(rows):
+        def reply(r):
+            lo, hi = (int(x) for x in r.headers["range"][6:].split("-"))
+            page = rows[lo:hi + 1]
+            return 200, page, {"Content-Range": f"items {lo}-{lo + len(page) - 1}/{len(rows)}"}
+        return reply
+
+    m = VendorMock()
+    m.route("GET", "/api/siem/offenses", auth=auth, query={"filter", "sort"}, required={"filter"}, reply=ranged([]))
+    m.route("GET", "/api/asset_model/assets", auth=auth, reply=ranged(QR_ASSETS))
+    m.start(monkeypatch)
+    try:
+        db.add(ITAsset(tenant_id=1, name="db01", asset_type="infrastructure", host_name="db01.bank.local"))
+        db.commit()
+        res = sync_runner._dispatch_sync(QRadarAdapter(console_url=m.base, credentials={"sec_token": "tok"}),
+                                         _conn("qradar", "siem"), db)
+    finally:
+        m.stop()
+    assert res.success and res.details["assets"] == {"devices": 3, "created": 2, "updated": 1}
+    db01 = db.query(ITAsset).filter_by(name="db01").one()
+    sec = db01.platform_properties["connector_qradar"]
+    assert sec["data"] == {"vulnerability_count": 12, "risk_score_sum": 74.5, "unified_name": "db01", "asset_type": "Server"}
+    assert db01.ip_address == "10.2.0.7" and db01.primary_mac == "00:50:56:AA:BB:01"
+    assert "Jane" not in str(db01.platform_properties)  # owner names are personal data: never kept
+    assert len(m.requests_to("/api/asset_model/assets")) == 2  # paged by the Range header

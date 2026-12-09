@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import epoch, find_cves, http_error
 
@@ -72,26 +72,36 @@ class QRadarAdapter(SiemAdapter):
         if since:
             flt.append(f"last_updated_time>={int(epoch(since) * 1000)}")
         params: Dict[str, Any] = {"filter": " AND ".join(flt), "sort": "-last_updated_time"}
+        return [_offense_to_event(r) for r in self._ranged("/api/siem/offenses", params, limit)]
+
+    def _ranged(self, path: str, params: Optional[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+        """Every row of a QRadar list, paged by the Range: items=a-b header (Content-Range: items a-b/total)."""
         limit = max(1, limit)
         rows: List[Dict[str, Any]] = []
-        while len(rows) < limit:  # Range: items=a-b; Content-Range: items a-b/total
+        while len(rows) < limit:
             lo = len(rows)
             hi = lo + min(_PAGE, limit - lo) - 1
             resp = requests.get(
-                f"{self.console_url}/api/siem/offenses",
+                f"{self.console_url}{path}",
                 headers={**self._headers(), "Range": f"items={lo}-{hi}"},
                 params=params,
                 verify=self.verify_ssl,
                 timeout=60,
             )
             if resp.status_code not in (200, 206):
-                raise http_error("QRadar /siem/offenses", resp)
+                raise http_error(f"QRadar {path.removeprefix('/api')}", resp)
             batch = [r for r in resp.json() or [] if isinstance(r, dict)]
             rows.extend(batch)
             total = _range_total(resp.headers.get("Content-Range"))
             if len(batch) < hi - lo + 1 or (total is not None and len(rows) >= total):
                 break
-        return [_offense_to_event(r) for r in rows[:limit]]
+        return rows[:limit]
+
+    # ─── device list: the QRadar asset model ──────────────────────────
+    devices_optional = True  # needs the Assets capability on the token; offenses sync without it
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        return [_asset_to_device(a) for a in self._ranged("/api/asset_model/assets", None, limit)]
 
 
 def _offense_to_event(it: Dict[str, Any]) -> SecurityEvent:
@@ -109,6 +119,21 @@ def _offense_to_event(it: Dict[str, Any]) -> SecurityEvent:
         message=(it.get("description") or "").strip() or None,
         raw=it,
     )
+
+
+def _asset_to_device(a: Dict[str, Any]) -> EndpointDevice:
+    """An asset-model record: identity from its interfaces / hostnames, a few properties kept by name."""
+    nics = [n for n in a.get("interfaces") or [] if isinstance(n, dict)]
+    ips = [ip.get("value") for n in nics for ip in n.get("ip_addresses") or [] if isinstance(ip, dict) and ip.get("value")]
+    names = [h.get("name") for h in a.get("hostnames") or [] if isinstance(h, dict) and h.get("name")]
+    props = {p.get("name"): p.get("value") for p in a.get("properties") or [] if isinstance(p, dict) and p.get("name")}
+    raw = {"vulnerability_count": a.get("vulnerability_count"), "risk_score_sum": a.get("risk_score_sum"),
+           "unified_name": props.get("Unified Name"), "asset_type": props.get("Asset Type")}
+    return EndpointDevice(
+        device_id=str(a.get("id")), host_name=names[0] if names else props.get("Given Name"),
+        ip_address=ips[0] if ips else None,
+        mac_address=next((n.get("mac_address") for n in nics if n.get("mac_address")), None),
+        raw=raw)
 
 
 def _range_total(value: Optional[str]) -> Optional[int]:
