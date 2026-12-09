@@ -203,7 +203,25 @@ def _criticality_from_rows(rows) -> tuple:
     return best, best_score, exposed
 
 
-def recompute_composite_priority(vuln: Vulnerability, db: Session, asset_rows=None) -> Optional[float]:
+def proven_finding_ids(db: Session, vuln_ids) -> set:
+    """Findings with an exploit confirmed on their asset (CAIVA's pentest engine or a connected
+    pentest tool), in one query. The same evidence the register's red "Exploited" tag reads."""
+    ids = [str(i) for i in vuln_ids if i is not None]
+    if not ids:
+        return set()
+    try:
+        from sqlalchemy import or_
+        from ....models import PentestExploitResult as R
+        rows = (db.query(R.finding_id).filter(R.finding_id.in_(ids), or_(R.confirmed.is_(True), R.access_proven.is_(True)))
+                .distinct().all())
+        return {int(r[0]) for r in rows if str(r[0]).isdigit()}
+    except Exception:  # noqa: BLE001 - the score degrades to public-exploit evidence, never breaks
+        logger.warning("proven-exploit lookup failed", exc_info=True)
+        return set()
+
+
+def recompute_composite_priority(vuln: Vulnerability, db: Session, asset_rows=None,
+                                 proven: Optional[bool] = None) -> Optional[float]:
     """Compute + store the 7-signal composite priority for one vulnerability from
     its already-stored fields and linked asset — WITHOUT fetching external feeds.
 
@@ -227,6 +245,7 @@ def recompute_composite_priority(vuln: Vulnerability, db: Session, asset_rows=No
         exploit_maturity=_maturity_from_exploits(vuln),
         attack_vector=_vector_from_cvss(vuln),
         internet_exposed=exposed,
+        proven=(vuln.id in proven_finding_ids(db, [vuln.id])) if proven is None else proven,
     )
     vuln.composite_priority = priority
     return priority
@@ -241,7 +260,7 @@ def composite_priority_breakdown(vuln: Vulnerability, db: Session) -> dict:
         asset_criticality=_resolve_asset_criticality(db, vuln),
         asset_criticality_score=_resolve_asset_criticality_score(db, vuln),
         exploit_maturity=_maturity_from_exploits(vuln), attack_vector=_vector_from_cvss(vuln),
-        internet_exposed=_internet_exposed(db, vuln),
+        internet_exposed=_internet_exposed(db, vuln), proven=vuln.id in proven_finding_ids(db, [vuln.id]),
     )
 
 
@@ -293,9 +312,10 @@ def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000)
             return 0
 
     scored = 0
+    proven = proven_finding_ids(db, [v.id for v in rows])
     for v in rows:
         try:
-            if recompute_composite_priority(v, db, asset_rows.get(v.id, [])) is not None:
+            if recompute_composite_priority(v, db, asset_rows.get(v.id, []), proven=v.id in proven) is not None:
                 scored += 1
         except Exception:
             logger.exception("composite backfill: recompute failed for vuln %s", getattr(v, "id", None))
@@ -347,6 +367,7 @@ def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
             exploit_maturity=_maturity_from_exploits(vuln),
             attack_vector=_vector_from_cvss(vuln),
             internet_exposed=_internet_exposed(db, vuln),
+            proven=vuln.id in proven_finding_ids(db, [vuln.id]),
         )
         vuln.composite_priority = priority
         summary["composite_priority"] = priority

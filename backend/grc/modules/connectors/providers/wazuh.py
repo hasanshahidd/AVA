@@ -14,6 +14,7 @@ with from/size; vulnerability detector alerts carry their CVE in
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -154,14 +155,11 @@ class WazuhAdapter(SiemAdapter):
             agents.extend(batch)
             if len(batch) < _PAGE:
                 break
-        out = []
-        for a in agents[:limit]:
-            if str(a.get("id")) == "000":  # the manager itself, not an endpoint
-                continue
-            if len(out) < _SCA_MAX:
-                a = {**a, "sca": self._sca(str(a.get("id")))}
-            out.append(_agent_to_device(a))
-        return out
+        endpoints = [a for a in agents[:limit] if str(a.get("id")) != "000"]  # 000 = the manager itself
+        # SCA is one call per agent; a few in parallel keeps a 5000-agent estate to about a minute.
+        with ThreadPoolExecutor(max_workers=_SCA_WORKERS) as pool:
+            scores = list(pool.map(lambda a: self._sca(str(a.get("id"))), endpoints))
+        return [_agent_to_device({**a, "sca": sca}) for a, sca in zip(endpoints, scores)]
 
     def _sca(self, agent_id: str) -> Optional[Dict[str, Any]]:
         """The agent's worst SCA policy result (lowest score); None when SCA has not run."""
@@ -177,8 +175,7 @@ class WazuhAdapter(SiemAdapter):
                 "pass": worst.get("pass"), "fail": worst.get("fail")}
 
 
-# shortcut: SCA is one call per agent, so only the first 1000 agents get a score; page it in the background if estates grow past that.
-_SCA_MAX = 1000
+_SCA_WORKERS = 8
 _AGENT_STATUS = {"active": "online", "disconnected": "offline", "never_connected": "missing", "pending": "pending"}
 
 

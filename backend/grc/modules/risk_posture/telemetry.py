@@ -79,6 +79,20 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "evaluation":       {"label": "LLM failed its evaluation gate", "weight": 10, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.evaluation",
                              "points": "bias / toxicity gate failed = full · other gate failed 60% · passed = 0 · never evaluated = not measured"},
     }},
+    # What the CAIVA agent / credentialed scan reads on the host itself (Get-MpComputerStatus,
+    # SecurityCenter2, EDR service state): no connector needed.
+    "endpoint": {"label": "Endpoint protection (host read)", "weight": 30, "fresh_days": 14, "factors": {
+        "av_off":          {"label": "No active antivirus", "weight": 40, "kind": "attr", "source": "asset.platform_properties.defender / security_products.antivirus",
+                            "points": "no enabled antivirus = full"},
+        "realtime_off":    {"label": "Defender real-time protection off", "weight": 30, "kind": "attr", "source": "asset.platform_properties.defender.realtime_protection",
+                            "points": "off = full"},
+        "signatures_old":  {"label": "Antivirus definitions out of date", "weight": 15, "kind": "attr", "source": "asset.platform_properties.defender.signature_age_days",
+                            "points": "1 day or less = 0, rising to full at 14 days"},
+        "tamper_off":      {"label": "Defender tamper protection off", "weight": 10, "kind": "attr", "source": "asset.platform_properties.defender.tamper_protected",
+                            "points": "off = full"},
+        "edr_stopped":     {"label": "Installed EDR agent not running", "weight": 25, "kind": "attr", "source": "asset.platform_properties.security_products.edr_xdr",
+                            "points": "any installed EDR stopped = full"},
+    }},
     # Off by default: the outside-in model already scores TLS and transport for external assets, so
     # switching this on counts them a second time. The tenant may still choose to.
     "easm_source": {"label": "EASM", "weight": 10, "fresh_days": 30, "enabled": False, "factors": {
@@ -463,6 +477,8 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
             return (1.0 if ep.get("tls_expired") else 0.0), ("certificate expired" if ep.get("tls_expired") else "certificate valid"), at, ["external probe"]
         live, https = bool(ep.get("live")), bool(ep.get("https_available") or ep.get("scheme") == "https")
         return (1.0 if live and not https else 0.0), ("live without HTTPS" if live and not https else "HTTPS" if https else "not responding"), at, ["external probe"]
+    if cat_key == "endpoint":
+        return _endpoint_factor(fkey, pp, asset)
     if cat_key == "ai":
         blk = pp.get("ai") if isinstance(pp.get("ai"), dict) else pp.get("ai_rollup")
         if not isinstance(blk, dict) or blk.get("status") == "removed":
@@ -472,6 +488,44 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
             return None
         who = blk.get("riskiest_key") or blk.get("key") or "AI"
         return float(s), f"{who}: {'none' if s <= 0 else 'full' if s >= 1 else f'{s:.0%}'}", _when(blk.get("scored_at")), ["AI discovery"]
+    return None
+
+
+# Windows ships the Defender for Endpoint sensor service (Sense) on every machine; stopped it means
+# "not onboarded", not "an EDR that died", so it never counts as a stopped agent.
+_BUILTIN_EDR_SERVICES = {"sense"}
+_SIG_OK_DAYS, _SIG_BAD_DAYS = 1, 14
+
+
+def _endpoint_factor(fkey: str, pp: Dict[str, Any], asset) -> Optional[Tuple[float, str, Optional[datetime], List[str]]]:
+    """The host's own antivirus / EDR read -> (score, value, observed_at, providers), None = not read."""
+    def data(key):
+        blk = pp.get(key)
+        return blk.get("data") if isinstance(blk, dict) and blk.get("status") == "discovered" and isinstance(blk.get("data"), dict) else None
+    d, sp = data("defender"), data("security_products")
+    at, src = getattr(asset, "last_seen_at", None), ["host agent"]
+    if fkey == "av_off":
+        if d is None and sp is None:
+            return None
+        av = [a.get("name") for a in (sp or {}).get("antivirus") or [] if isinstance(a, dict) and a.get("enabled")]
+        on = bool((d or {}).get("antivirus_enabled")) or bool(av)
+        return (0.0 if on else 1.0), (", ".join(av) or "Microsoft Defender") if on else "none enabled", at, src
+    if fkey == "edr_stopped":
+        agents = [e for e in (sp or {}).get("edr_xdr") or []
+                  if isinstance(e, dict) and str(e.get("service") or "").lower() not in _BUILTIN_EDR_SERVICES]
+        if not agents:
+            return None
+        stopped = [e.get("product") or e.get("service") for e in agents if not e.get("running")]
+        return (1.0 if stopped else 0.0), (f"stopped: {', '.join(stopped)}" if stopped else "running"), at, src
+    if d is None or not d.get("antivirus_enabled"):
+        return None  # Defender's own switches only matter while Defender is the antivirus
+    if fkey == "realtime_off" and d.get("realtime_protection") is not None:
+        return (0.0 if d["realtime_protection"] else 1.0), ("on" if d["realtime_protection"] else "off"), at, src
+    if fkey == "tamper_off" and d.get("tamper_protected") is not None:
+        return (0.0 if d["tamper_protected"] else 1.0), ("on" if d["tamper_protected"] else "off"), at, src
+    if fkey == "signatures_old" and isinstance(d.get("signature_age_days"), (int, float)):
+        days = float(d["signature_age_days"])
+        return max(0.0, min(1.0, (days - _SIG_OK_DAYS) / (_SIG_BAD_DAYS - _SIG_OK_DAYS))), f"{days:g} days old", at, src
     return None
 
 

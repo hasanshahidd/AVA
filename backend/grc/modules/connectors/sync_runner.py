@@ -745,7 +745,49 @@ def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, ro
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
                   connection_id=conn.id, record_id=new[-1].source_id, data=data, last_seen=latest,
                   extra={"exploit_ids": (seen + [c.source_id for c in new])[-_EXPLOIT_IDS_KEEP:]})
+    try:
+        with db.begin_nested():  # the finding mark-up must never lose the asset section above
+            _mark_proven(db, conn, meta, asset, new)
+    except Exception:  # noqa: BLE001
+        logger.warning("%s: marking proven findings failed", meta.provider, exc_info=True)
     return 1
+
+
+# A finding in one of these states is done with; an old confirmation must not reopen its priority.
+_FINDING_CLOSED = ("resolved", "remediated", "verified", "closed", "accepted", "false_positive",
+                   "auto_closed_decommissioned", "auto_closed_fixed")
+
+
+def _mark_proven(db: Session, conn: IntegrationConnection, meta, asset, confirms) -> None:
+    """Each CVE the tool confirmed -> the asset's open finding for it gets a confirmed exploit result
+    (what the register's red "Exploited" tag reads) and its priority re-scored (proven floor)."""
+    from sqlalchemy import func
+    from ...models import PentestExploitResult, Vulnerability, VulnerabilityAssetLink
+    from ..vuln_management.enrichment.enrichment_service import recompute_composite_priority
+    by_cve = {cve.upper(): c for c in confirms for cve in (c.cve_ids or []) if cve}
+    if not by_cve:
+        return
+    vulns = (db.query(Vulnerability)
+             .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
+             .filter(VulnerabilityAssetLink.asset_id == asset.id, Vulnerability.tenant_id == conn.tenant_id,
+                     func.upper(Vulnerability.cve_id).in_(list(by_cve)),
+                     func.coalesce(Vulnerability.status, "open").notin_(_FINDING_CLOSED))
+             .all())
+    for v in vulns:
+        c = by_cve[v.cve_id.upper()]
+        proof = f"{meta.label} confirmation {c.source_id}"
+        exists = (db.query(PentestExploitResult.id)
+                  .filter(PentestExploitResult.finding_id == str(v.id), PentestExploitResult.proof == proof).first())
+        if not exists:
+            at = c.timestamp.replace(tzinfo=None) if c.timestamp and c.timestamp.tzinfo else c.timestamp
+            db.add(PentestExploitResult(
+                tenant_id=conn.tenant_id, asset_id=asset.id, finding_id=str(v.id), cve_id=v.cve_id,
+                title=c.exploit_name or v.title, severity=getattr(v, "severity", None), tool=meta.label[:60],
+                status="executed", confirmed=True, cve_specific=True, proof=proof,
+                outcome=f"Exploit confirmed on this asset by {meta.label} (external pentest).",
+                target=(c.target_host or c.target_ip or "")[:255] or None, created_at=at))
+            db.flush()
+        recompute_composite_priority(v, db, proven=True)
 
 
 def _push_assets_as_cis(adapter, conn: IntegrationConnection, db: Session) -> Dict[str, Any]:
