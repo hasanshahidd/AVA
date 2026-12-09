@@ -441,9 +441,15 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
         asset = db.get(ITAsset, agent.asset_id)
     host = (body.hostname or agent.hostname or "").strip()
     if asset is None and host:
+        # The host itself, never one of its software children ("PostgreSQL 18 @ HOST" carries the same host_name):
+        # binding the host agent to a child put the PC's inventory on the database row (prod 2026-12-09).
+        from sqlalchemy import or_
         asset = (db.query(ITAsset)
                  .filter(ITAsset.tenant_id == agent.tenant_id,
-                         ITAsset.host_name == host).first())
+                         ITAsset.host_name == host,
+                         ITAsset.parent_asset_id.is_(None),
+                         or_(ITAsset.asset_type.is_(None), ITAsset.asset_type != "application"))
+                 .order_by(ITAsset.id).first())
     if asset is None:
         asset = ITAsset(
             tenant_id=agent.tenant_id, name=host or f"agent-{agent.id}",
