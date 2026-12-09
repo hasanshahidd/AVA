@@ -28,6 +28,9 @@ _FIELDS = [
     "assetBasicInfo.mac", "assetBasicInfo.fqdn", "assetCustom.serialNumber",
     "assetCustom.manufacturer", "assetCustom.model", "assetCustom.location",
     "assetCustom.stateName", "operatingSystem.caption",
+    # kept on the asset (asset_fields.py): freshness, warranty, ownership
+    "assetBasicInfo.firstSeen", "assetBasicInfo.lastSeen", "assetBasicInfo.domain",
+    "assetCustom.purchaseDate", "assetCustom.warrantyDate", "assetCustom.department",
 ]
 
 

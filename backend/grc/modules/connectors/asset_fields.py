@@ -184,6 +184,23 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("priority", "Priority", "Priority", "enum", facet=True),
         F("last_scan", "Last scan", "LastScanDate", "date"),
     ],
+    "lansweeper": [  # the GraphQL `fields` list asks for exactly these (providers/lansweeper.py)
+        F("warranty_end", "Warranty expires", "assetCustom.warrantyDate", "date", score={"past": 0.5}, weight=10),
+        F("purchased", "Purchased", "assetCustom.purchaseDate", "date"),
+        F("department", "Department", "assetCustom.department", "enum", facet=True),
+        F("domain", "Domain", "assetBasicInfo.domain", "enum", facet=True),
+        F("first_seen", "First seen", "assetBasicInfo.firstSeen", "date"),
+        F("last_seen", "Last seen by Lansweeper", "assetBasicInfo.lastSeen", "date"),
+    ],
+    "itop": [  # requested by name in output_fields (providers/itop.py), inside obj["fields"]
+        F("warranty_end", "Warranty expires", "fields.end_of_warranty", "date", score={"past": 0.5}, weight=10),
+        F("purchased", "Purchased", "fields.purchase_date", "date"),
+        F("in_production_since", "In production since", "fields.move2production", "date"),
+        F("asset_number", "Asset number", "fields.asset_number"),
+        F("business_criticity", "Business criticality", "fields.business_criticity", "enum", facet=True),
+        F("cpu", "CPU", "fields.cpu"),
+        F("ram", "RAM", "fields.ram"),
+    ],
     "device42": [
         F("asset_no", "Asset number", "asset_no"),
         F("virtual_subtype", "Virtualisation", "virtual_subtype", "enum", facet=True),
@@ -270,3 +287,24 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("model", "Model", "profile.model", column="model"),
     ],
 }
+
+# QRadar asset model (GET /api/asset_model/assets), flattened by providers/qradar.py. Not scored: the
+# vulnerability count is QRadar's own scanner view, already the vuln dimension.
+ASSET_FIELDS["qradar"] = [
+    F("vulnerability_count", "QRadar vulnerabilities", "vulnerability_count", "number"),
+    F("risk_score_sum", "QRadar risk score (sum)", "risk_score_sum", "number"),
+    F("asset_type", "QRadar asset type", "asset_type", "enum", facet=True),
+    F("unified_name", "QRadar name", "unified_name"),
+]
+
+# ─── Pentest / DAST / bug bounty: confirmed exploits, summed per asset by the sync runner ─────────
+# Not scored here: Risk Posture already counts confirmed exploits from the sync history ("pentest" category).
+_PENTEST = [
+    F("exploit_count", "Confirmed exploits", "exploit_count", "number"),
+    F("last_exploited", "Last confirmed", "last_exploited", "date"),
+    F("cves", "CVEs exploited", "cves", "list"),
+    F("exploits", "Exploits / findings", "exploits", "list"),
+]
+for _p in ("metasploit", "core_impact", "nodezero", "acunetix", "burp_enterprise", "invicti",
+           "bugcrowd", "hackerone", "cobalt"):
+    ASSET_FIELDS[_p] = list(_PENTEST)

@@ -226,6 +226,9 @@ class GcpSccConnector(CloudConnectorBase):
             asset_type="cloud",
             vendor="gcp",
             location=getattr(resource, "location", None),
+            metadata={"provider": "gcp", "resource_type": getattr(resource, "type_", None) or getattr(resource, "type", None),
+                      "project": getattr(resource, "project_display_name", None),
+                      "resource_name": resource_name},
         )
         if was_new:
             result.assets_new += 1

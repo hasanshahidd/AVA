@@ -49,6 +49,9 @@ WEIGHT_EXPOSURE = 0.10
 WEIGHT_ASSET = 0.10
 
 KEV_FLOOR = 8.0
+# PROVEN FLOOR: an exploit confirmed on THIS asset by a pentest (CAIVA's engine or a
+# connected pentest / DAST / bug-bounty tool) outranks "exploited somewhere" (KEV).
+PROVEN_FLOOR = 9.0
 
 # How weaponised a public exploit is. Unknown gets 0.3 — some latent risk,
 # not zero, because absence of evidence is not evidence of absence.
@@ -108,6 +111,7 @@ def compute_composite_priority(
     exploit_maturity: Optional[str] = None,
     attack_vector: Optional[str] = None,
     internet_exposed: Optional[bool] = None,
+    proven: Optional[bool] = None,
 ) -> Optional[float]:
     """Compute the 0-10 priority score from enrichment fields.
 
@@ -126,11 +130,14 @@ def compute_composite_priority(
         cvss_score is None
         and epss_score is None
         and not kev_flag
+        and not proven
         and not asset_criticality
         and asset_criticality_score is None
     ):
         return None
 
+    if proven:
+        exploit_maturity = "weaponized"
     cvss_component = WEIGHT_CVSS * _safe_float(cvss_score)
     epss_component = WEIGHT_EPSS * (_safe_float(epss_score) * 10.0)
     kev_component = WEIGHT_KEV * (10.0 if kev_flag else 0.0)
@@ -159,6 +166,8 @@ def compute_composite_priority(
     # Known-exploited bugs are urgent regardless of the other signals.
     if kev_flag and priority < KEV_FLOOR:
         priority = KEV_FLOOR
+    if proven and priority < PROVEN_FLOOR:
+        priority = PROVEN_FLOOR
     # Clamp defensively in case a caller passes out-of-range inputs.
     return max(0.0, min(10.0, round(priority, 2)))
 
@@ -173,6 +182,7 @@ def composite_breakdown(
     exploit_maturity: Optional[str] = None,
     attack_vector: Optional[str] = None,
     internet_exposed: Optional[bool] = None,
+    proven: Optional[bool] = None,
 ) -> dict:
     """The SAME formula as compute_composite_priority, itemised on a 0-100 scale for the
     finding page ("After" card), so the list score and the detail breakdown can never differ."""
@@ -180,6 +190,8 @@ def composite_breakdown(
         asset_score = max(0.0, min(10.0, _safe_float(asset_criticality_score)))
     else:
         asset_score = _ASSET_CRITICALITY_SCORE.get((asset_criticality or "").lower().strip(), _DEFAULT_ASSET_SCORE)
+    if proven:
+        exploit_maturity = "weaponized"
     mat = _MATURITY_WEIGHT.get(_norm(exploit_maturity), _DEFAULT_MATURITY)
     vec = _VECTOR_WEIGHT.get(_norm(attack_vector), _DEFAULT_VECTOR)
     rows = [
@@ -194,14 +206,17 @@ def composite_breakdown(
     subtotal = sum(r[1] for r in rows)
     kev_floor = bool(kev_flag and subtotal < KEV_FLOOR * 10)
     total = KEV_FLOOR * 10 if kev_floor else subtotal
+    proven_floor = bool(proven and total < PROVEN_FLOOR * 10)
+    total = PROVEN_FLOOR * 10 if proven_floor else total
     return {
         "components": [{"key": k, "pts": round(p, 1), "max": round(m)} for k, p, m in rows],
         "subtotal": round(subtotal, 1),
         "kev_floor_applied": kev_floor,
+        "proven_floor_applied": proven_floor,
         "total": max(0.0, min(100.0, round(total, 1))),
         "inputs": {"exploit_maturity": _norm(exploit_maturity) or None, "attack_vector": _norm(attack_vector) or None,
                    "asset_criticality": asset_criticality, "asset_score": asset_score,
-                   "internet_exposed": bool(internet_exposed)},
+                   "internet_exposed": bool(internet_exposed), "proven": bool(proven)},
     }
 
 

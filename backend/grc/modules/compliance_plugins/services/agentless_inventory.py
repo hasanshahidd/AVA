@@ -650,7 +650,7 @@ $out.security_products = S {
     $s = Get-Service -Name $known[$n] -ErrorAction SilentlyContinue
     if ($s) { $edr += @{ product = $n; type = 'EDR/XDR'; service = "$($s.Name)"; status = "$($s.Status)"; running = ("$($s.Status)" -eq 'Running') } }
   }
-  @{ antivirus = $av; edr_xdr = $edr; edr_present = ($edr.Count -gt 0) }
+  @{ antivirus = $av; edr_xdr = $edr; edr_present = (@($edr | Where-Object { $_.running }).Count -gt 0) }
 }
 
 $out.bitlocker = S {
@@ -1012,7 +1012,7 @@ def _wmi_security_sections(q) -> dict[str, dict]:
             name, state = str(r.get("Name") or ""), str(r.get("State") or "")
             edr.append({"product": product.get(name.lower(), name), "type": "EDR/XDR", "service": name,
                         "status": state, "running": state == "Running"})
-        return {"antivirus": av, "edr_xdr": edr, "edr_present": bool(edr)}
+        return {"antivirus": av, "edr_xdr": edr, "edr_present": any(e["running"] for e in edr)}
 
     return {"defender": collect_section(defender), "security_products": collect_section(security_products)}
 

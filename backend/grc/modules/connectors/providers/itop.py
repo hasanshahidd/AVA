@@ -34,8 +34,11 @@ LABEL = "iTop"
 _VERSION = "1.3"
 _PAGE = 200
 _DEFAULT_CLASS = "Server"
-_SERVER_FIELDS = ("name,status,org_name,business_criticity,serialnumber,brand_name,model_name,location_name,"
-                  "osfamily_name,osversion_name,managementip,finalclass")
+_BASE_FIELDS = ("name,status,org_name,business_criticity,serialnumber,brand_name,model_name,location_name,"
+                "osfamily_name,osversion_name,managementip,finalclass")
+# + kept on the asset (asset_fields.py): standard PhysicalDevice / Server attributes. A trimmed data model
+# that lacks one rejects the whole read, so fetch_cis falls back to the base list.
+_SERVER_FIELDS = _BASE_FIELDS + ",asset_number,purchase_date,end_of_warranty,move2production,cpu,ram"
 
 
 class ItopAdapter(CmdbAdapter):
@@ -71,7 +74,17 @@ class ItopAdapter(CmdbAdapter):
     def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
         # `since` ignored: a full read is cheap at this cap and the upsert is idempotent.
         cls = self._class()
-        fields = _SERVER_FIELDS if cls == _DEFAULT_CLASS else "*"  # other classes: their own attribute set
+        if cls != _DEFAULT_CLASS:
+            return self._read(cls, "*", limit)  # other classes: their own attribute set
+        try:
+            return self._read(cls, _SERVER_FIELDS, limit)
+        except RuntimeError as exc:
+            if "attribute" not in str(exc).lower():
+                raise
+            logger.warning("iTop: extra Server attributes unavailable, reading the base set: %s", exc)
+            return self._read(cls, _BASE_FIELDS, limit)
+
+    def _read(self, cls: str, fields: str, limit: int) -> List[ConfigurationItem]:
         cis: List[ConfigurationItem] = []
         page = 1
         while len(cis) < limit:

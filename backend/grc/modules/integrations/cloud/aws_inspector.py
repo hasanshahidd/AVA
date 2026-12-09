@@ -254,6 +254,7 @@ class AwsInspectorConnector(CloudConnectorBase):
                             ip_address=inst.get("PrivateIpAddress"),
                             vendor="aws",
                             location=region,
+                            metadata=_ec2_meta(inst, region),
                         )
                         if was_new:
                             result.assets_new += 1
@@ -280,6 +281,10 @@ class AwsInspectorConnector(CloudConnectorBase):
                         asset_type="cloud",
                         vendor="aws",
                         location=region,
+                        metadata={"provider": "aws", "service": "ecr", "region": region,
+                                  "uri": repo.get("repositoryUri"),
+                                  "scan_on_push": (repo.get("imageScanningConfiguration") or {}).get("scanOnPush"),
+                                  "created": str(repo.get("createdAt") or "") or None},
                     )
                     if was_new:
                         result.assets_new += 1
@@ -305,6 +310,10 @@ class AwsInspectorConnector(CloudConnectorBase):
                         asset_type="cloud",
                         vendor="aws",
                         location=region,
+                        metadata={"provider": "aws", "service": "lambda", "region": region,
+                                  "runtime": fn.get("Runtime"), "memory_mb": fn.get("MemorySize"),
+                                  "last_modified": fn.get("LastModified"),
+                                  "vpc_id": (fn.get("VpcConfig") or {}).get("VpcId")},
                     )
                     if was_new:
                         result.assets_new += 1
@@ -420,3 +429,20 @@ class AwsInspectorConnector(CloudConnectorBase):
                 result.vulnerabilities_updated += 1
         except Exception as exc:
             result.errors.append(f"finding_upsert_failed:{exc.__class__.__name__}")
+
+
+_TAGS_KEEP = 50
+
+
+def _ec2_meta(inst: Dict[str, Any], region: str) -> Dict[str, Any]:
+    """The EC2 instance's own details for the asset (no user data, no key material)."""
+    return {
+        "provider": "aws", "service": "ec2", "region": region,
+        "instance_id": inst.get("InstanceId"), "instance_type": inst.get("InstanceType"),
+        "image_id": inst.get("ImageId"), "platform": inst.get("PlatformDetails") or inst.get("Platform"),
+        "state": (inst.get("State") or {}).get("Name"), "vpc_id": inst.get("VpcId"),
+        "subnet_id": inst.get("SubnetId"), "public_ip": inst.get("PublicIpAddress"),
+        "availability_zone": (inst.get("Placement") or {}).get("AvailabilityZone"),
+        "launch_time": str(inst.get("LaunchTime") or "") or None,
+        "tags": {t.get("Key"): t.get("Value") for t in (inst.get("Tags") or [])[:_TAGS_KEEP] if t.get("Key")},
+    }
