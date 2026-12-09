@@ -307,6 +307,8 @@ def agent_status_from_last_seen(last_seen: Optional[datetime], *, stale_after_da
 class SiemAdapter(BaseConnectorAdapter):
     """Inbound: pull active-exploit / alert events from a SIEM."""
     category = "siem"
+    # SIEM / identity feeds whose device list is extra: a missing device permission is noted, never fails the events sync.
+    devices_optional: bool = False
 
     @abstractmethod
     def fetch_events(
@@ -353,9 +355,13 @@ class SiemAdapter(BaseConnectorAdapter):
         try:
             devices = self.devices = self.fetch_devices()
         except Exception as exc:  # noqa: BLE001 — inventory failing must not hide the detections
-            logger.exception("EDR fetch_devices failed")
-            result.success = False
-            result.errors.append(f"devices: {exc}")
+            if self.devices_optional:
+                logger.warning("%s device list skipped: %s", self.provider, exc)
+                result.details["devices_error"] = str(exc)[:500]
+            else:
+                logger.exception("EDR fetch_devices failed")
+                result.success = False
+                result.errors.append(f"devices: {exc}")
         else:
             if devices:
                 result.details["devices"] = [

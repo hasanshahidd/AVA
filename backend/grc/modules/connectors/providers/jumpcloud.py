@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import FETCH_TIMEOUT, iso_z, ok, parse_ts, probe
 
@@ -71,6 +71,37 @@ class JumpCloudAdapter(SiemAdapter):
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
         since = since or datetime.now(timezone.utc) - timedelta(days=1)
         return [_to_event(r) for r in self._events(since, limit)[:limit]]
+
+    # ─── device list: JumpCloud systems ───────────────────────────────
+    devices_optional = True
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        rows: List[Dict[str, Any]] = []
+        for _ in range(_MAX_PAGES):
+            resp = requests.get(f"{CONSOLE_API}/systems", headers=self._headers(), verify=self.verify_ssl,
+                                timeout=FETCH_TIMEOUT, params={"limit": _SYS_PAGE, "skip": len(rows)})
+            body = ok(VENDOR, resp, "systems read").json() or {}
+            batch = [r for r in body.get("results") or [] if isinstance(r, dict)]
+            rows.extend(batch)
+            if len(batch) < _SYS_PAGE or len(rows) >= limit:
+                break
+        return [_system_to_device(r) for r in rows[:limit]]
+
+
+_SYS_PAGE = 100  # the v1 /systems page ceiling
+
+
+def _system_to_device(r: Dict[str, Any]) -> EndpointDevice:
+    # remoteIP is the public / NAT address many systems share, so only a local interface address identifies the host
+    ip = next((n.get("address") for n in r.get("networkInterfaces") or []
+               if isinstance(n, dict) and n.get("family") == "IPv4" and not n.get("internal") and n.get("address")), None)
+    seen = parse_ts(r["lastContact"]) if r.get("lastContact") else None
+    return EndpointDevice(
+        device_id=str(r.get("_id") or r.get("id")), host_name=r.get("hostname") or r.get("displayName"),
+        ip_address=ip, serial_number=r.get("serialNumber") or None,
+        os_name=" ".join(x for x in (r.get("os"), r.get("version")) if x) or None,
+        agent_status="online" if r.get("active") else agent_status_from_last_seen(seen) or "offline",
+        last_seen=seen, raw=r)
 
 
 def _to_event(row: Dict[str, Any]) -> SecurityEvent:
