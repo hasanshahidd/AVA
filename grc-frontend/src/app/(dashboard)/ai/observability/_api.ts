@@ -56,13 +56,13 @@ export type Step = {
   cost_usd: number | null; cost_source: string | null; status: 'ok' | 'error'; error_type: string | null;
 };
 export type Evaluation = { job_id: number; at: string; judge_model: string; passed: boolean | null;
-  metrics: Record<string, { status: string; score: number | null; passed: boolean | null; reason: string | null; error: string | null }> };
+  metrics: Record<string, { status: string; score: number | null; passed: boolean | null; reason: string | null; error: string | null; label?: string | null }> };
 export type Turn = {
   id: number | string; idx: number; trace_id: string | null; started_at: string | null; duration_ms: number; model: string | null;
   spans: number; tool_calls: number; tokens_in: number | null; tokens_out: number | null; cache_read: number | null;
   cache_write: number | null; cost_usd: number | null; status: 'ok' | 'error'; errors: number; rule_hits: number;
   has_content: boolean; review_status: 'queued' | 'reviewed' | null;
-  review: { label?: string; score?: number | null; note?: string | null; by?: string; at?: string } | null;
+  review: { label?: string | null; score?: number | null; scores?: Record<string, ScoreValue> | null; note?: string | null; by?: string; at?: string } | null;
   evaluation: Evaluation | null; steps?: Step[]; gateway_request_id?: number;
 };
 export type RuleKey = 'model_allowlist' | 'risky_tool' | 'data_leak' | 'budget' | 'unscanned';
@@ -110,9 +110,23 @@ export type Guide = { key: string; name: string; env: Record<string, string>; no
 export type Onboarding = { endpoint: string; paths: Record<'traces' | 'logs' | 'metrics', string>; placeholder: string;
   active_keys: number; guides: Guide[]; auth: string[]; stream_header: string };
 
-export type Discovery = { range: Range; thresholds: { slow_ms: number; expensive_usd: number | null }; total: number;
+export type FeedKind = 'error' | 'slow' | 'expensive' | 'rule' | 'evaluation';
+export const FEED_LABEL: Record<FeedKind, string> = { error: 'Errors', slow: 'Slow', expensive: 'Expensive', rule: 'Rule hits', evaluation: 'Failed evaluation' };
+export type Discovery = { range: Range; kind: FeedKind | null; thresholds: { slow_ms: number; expensive_usd: number | null }; total: number;
   rows: (Turn & { session_id: number; source: string | null; source_id: number; reasons: { kind: string; label: string }[] })[] };
 export type ReviewRow = Turn & { session_id: number; source_id: number; source: string | null };
+export type ScoreValue = number | boolean | string;
+/** What a reviewer fills in: the review label and 0-10 score, or an LLM Evaluations scorer (numeric 0-1, pass / fail, a label). */
+export type ScoreConfig = { key: string; name: string; score_type: 'numeric' | 'boolean' | 'category'; categories?: string[]; healthy?: string[];
+  min?: number; max?: number; threshold?: number; direction?: 'higher' | 'lower' };
+export type ReviewQueue = { id: number; name: string; general: boolean; score_configs: string[]; dataset_id: number | null;
+  auto_feed: FeedKind[]; queued: number; reviewed: number };
+export type ReviewQueues = { queues: ReviewQueue[]; configs: ScoreConfig[]; feed_kinds: FeedKind[]; can_edit: boolean };
+export type ReviewPage = { rows: ReviewRow[]; queue: ReviewQueue; configs: ScoreConfig[]; can_edit: boolean };
+export type Quality = { range: Range; bucket: 'minute' | 'hour' | 'day'; job_id: number | null;
+  points: ({ t: string; scored: number; passed: number; failed: number } & Record<string, number | string>)[];
+  scorers: { key: string; name: string; scored: number }[]; jobs: { id: number; name: string }[];
+  totals: { scored: number; passed: number; failed: number; pass_rate: number | null } };
 export type EvalJob = { id: number; name: string; enabled: boolean; source_id: number | null; judge_connection_id: number;
   judge_model: string; scorers: string[]; sample_pct: number; max_turns_per_run: number; max_usd_per_day: number;
   spent_today_usd: number; last_run_at: string | null;
@@ -133,8 +147,10 @@ export const QK = {
   evidence: (r: string, rule: string) => ['ai-obs', 'evidence', r, rule] as const,
   keys: ['ai-obs', 'keys'] as const,
   onboarding: ['ai-obs', 'onboarding'] as const,
-  discovery: (r: Range) => ['ai-obs', 'discovery', r] as const,
-  review: (s: string) => ['ai-obs', 'review', s] as const,
+  discovery: (r: Range, kind?: string) => ['ai-obs', 'discovery', r, kind ?? ''] as const,
+  review: (s: string, queueId?: number | null) => ['ai-obs', 'review', s, queueId ?? null] as const,
+  queues: ['ai-obs', 'review-queues'] as const,
+  quality: (r: Range, job: number | null) => ['ai-obs', 'quality', r, job] as const,
   jobs: ['ai-obs', 'eval-jobs'] as const,
 };
 
@@ -152,8 +168,10 @@ export const getEvidence = (range: string, rule: string) =>
   get<{ rows: RuleHit[]; total: number; by_rule: Record<string, number>; can_edit: boolean }>('/evidence', { range: range || undefined, rule: rule || undefined });
 export const getKeys = () => get<{ keys: IngestKey[]; can_edit: boolean }>('/keys');
 export const getOnboarding = () => get<Onboarding>('/onboarding');
-export const getDiscovery = (range: Range) => get<Discovery>('/discovery', { range });
-export const getReview = (status: 'queued' | 'reviewed') => get<{ rows: ReviewRow[]; can_edit: boolean }>('/review', { status });
+export const getDiscovery = (range: Range, kind?: FeedKind | null) => get<Discovery>('/discovery', { range, kind: kind || undefined });
+export const getReview = (status: 'queued' | 'reviewed', queueId?: number | null) => get<ReviewPage>('/review', { status, queue_id: queueId ?? undefined });
+export const getQueues = () => get<ReviewQueues>('/review-queues');
+export const getQuality = (range: Range, jobId: number | null) => get<Quality>('/quality', { range, job_id: jobId ?? undefined });
 export const getJobs = () => get<EvalJobs>('/eval-jobs');
 
 export const putSettings = async (body: SettingsBody) => (await apiClient.put<Settings>(`${B}/settings`, body)).data;
@@ -166,8 +184,16 @@ export const confirmHost = async (id: number, host_asset_id?: number) =>
 export const revokeKey = async (id: number) => (await apiClient.post<IngestKey>(`${B}/keys/${id}/revoke`)).data;
 export const deleteSession = async (id: string, level: 'content' | 'session') =>
   (await apiClient.delete<{ deleted: number }>(`${B}/sessions/${id}`, { params: { level } })).data;
-export const reviewTurn = async (id: number, body: { action: 'queue' | 'done' | 'clear'; label?: string; score?: number | null; note?: string | null }) =>
-  (await apiClient.post<Turn>(`${B}/turns/${id}/review`, body)).data;
+export const reviewTurn = async (id: number, body: { action: 'queue' | 'done' | 'clear'; queue_id?: number | null; label?: string | null; score?: number | null;
+  scores?: Record<string, ScoreValue>; note?: string | null }) =>
+  (await apiClient.post<Turn & { dataset: { dataset_name: string; version: number } | null; dataset_note: string | null }>(`${B}/turns/${id}/review`, body)).data;
+export const saveQueue = async (id: number | null, body: { name: string; score_configs: string[]; dataset_id: number | null; auto_feed: FeedKind[] }) =>
+  (id ? await apiClient.put<ReviewQueue>(`${B}/review-queues/${id}`, body) : await apiClient.post<ReviewQueue>(`${B}/review-queues`, body)).data;
+export const deleteQueue = async (id: number) => (await apiClient.delete<{ deleted: number; moved: number }>(`${B}/review-queues/${id}`)).data;
+export const sessionToReview = async (id: string, queue_id: number) =>
+  (await apiClient.post<{ queued: number; skipped: number; queue: string }>(`${B}/sessions/${id}/review`, { queue_id })).data;
+export const evaluateSession = async (id: string, job_id: number, scorer: string | null) =>
+  (await apiClient.post<{ queued: boolean; turns: number }>(`${B}/sessions/${id}/evaluate`, { job_id, scorer })).data;
 export const turnToDataset = async (id: number, body: { dataset_id?: number; new_name?: string }) =>
   (await apiClient.post<{ dataset_id: number; dataset_name: string; version: number; items: number }>(`${B}/turns/${id}/dataset`, body)).data;
 export const saveJob = async (id: number | null, body: Record<string, unknown>) =>

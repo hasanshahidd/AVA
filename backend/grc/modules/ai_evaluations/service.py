@@ -326,18 +326,35 @@ def checked_scorer(body: Dict[str, Any]) -> Dict[str, Any]:
         raise Invalid(f"A scorer reads the output and any of: {', '.join(metrics.USES)}.")
     if body.get("direction", "higher") not in ("higher", "lower"):
         raise Invalid("Direction is higher or lower.")
+    kind = body.get("score_type") or "numeric"
+    if kind not in metrics.SCORE_TYPES:
+        raise Invalid("The score type is numeric, boolean or category.")
+    labels: List[str] = []
+    healthy: List[str] = []
+    if kind == "category":
+        raw = body.get("categories")
+        labels = list(dict.fromkeys(t for t in (_text(c, "A label", 40) for c in (raw if isinstance(raw, list) else []))
+                                    if t))
+        if not 2 <= len(labels) <= 12:
+            raise Invalid("A category scorer has 2 to 12 labels.")
+        healthy = [h for h in labels if h in (body.get("healthy") or [])]
+        if not healthy or len(healthy) == len(labels):
+            raise Invalid("Mark the labels that count as healthy: at least one, and not all of them.")
     return {"name": _text(body.get("name"), "Name", 120, required=True),
             "description": _text(body.get("description"), "Description", 500),
             "criteria": _text(body.get("criteria"), "Criteria", 4000, required=True), "steps": steps,
-            "rubric": _rubric(body.get("rubric")), "uses": list(dict.fromkeys(uses)),
-            "threshold": _threshold(body.get("threshold", 0.5)), "direction": body.get("direction", "higher")}
+            "rubric": _rubric(body.get("rubric")) if kind == "numeric" else [], "uses": list(dict.fromkeys(uses)),
+            "threshold": _threshold(body.get("threshold", 0.5)),
+            "direction": body.get("direction", "higher") if kind == "numeric" else "higher",
+            "score_type": kind, "categories": labels or None, "healthy": healthy or None}
 
 
 def custom_spec(s: AiEvalScorer) -> Dict[str, Any]:
     return {"key": f"{CUSTOM_PREFIX}{s.id}", "kind": "criteria", "name": s.name, "description": s.description or "",
             "criteria": s.criteria, "steps": list(s.steps or []), "rubric": list(s.rubric or []),
             "uses": list(s.uses or ["input", "output"]), "direction": s.direction, "threshold": float(s.threshold),
-            "needs_context": "context" in (s.uses or []), "builtin": False, "id": s.id, "updated_at": _iso(s.updated_at)}
+            "needs_context": "context" in (s.uses or []), "builtin": False, "id": s.id, "updated_at": _iso(s.updated_at),
+            "score_type": s.score_type or "numeric", "categories": list(s.categories or []), "healthy": list(s.healthy or [])}
 
 
 def all_scorers(db: Session, tid: int) -> List[Dict[str, Any]]:
@@ -566,7 +583,12 @@ def summarise(db: Session, e: AiEvalExperiment) -> None:
             "scored": len(scored), "errors": sum(1 for v in vals if v.get("status") == "error"),
             "not_applicable": sum(1 for v in vals if v.get("status") == "n/a"),
             "passed": sum(1 for v in scored if v.get("passed")), "failed": sum(1 for v in scored if not v.get("passed")),
-            "pass": None if mean is None else metrics.passes(spec["direction"], mean, float(spec["threshold"]))}
+            "pass": None if mean is None else metrics.passes(spec["direction"], mean, float(spec["threshold"])),
+            # boolean: mean = pass rate; category: mean = healthy share, plus how often each label was picked
+            "score_type": spec.get("score_type") or "numeric"}
+        if spec.get("score_type") == "category":
+            summary[spec["key"]]["distribution"] = {c: sum(1 for v in scored if v.get("label") == c)
+                                                    for c in spec.get("categories") or []}
     e.summary = summary
     judged = [r for r in rows if r.passed is not None]
     e.pass_rate = round(sum(1 for r in judged if r.passed) / len(judged), 4) if judged else None
@@ -603,7 +625,8 @@ def experiment_view(e: AiEvalExperiment, full: bool = False) -> Dict[str, Any]:
                        "version_id": e.dataset_version_id},
            "total": e.total, "done": e.done, "errors": e.errors, "pass_rate": e.pass_rate,
            "metrics": {k: {"name": m["name"], "mean": m["mean"], "pass": m["pass"], "threshold": m["threshold"],
-                           "direction": m["direction"]} for k, m in (e.summary or {}).items()},
+                           "direction": m["direction"], "score_type": m.get("score_type") or "numeric",
+                           "distribution": m.get("distribution")} for k, m in (e.summary or {}).items()},
            "cost_usd": e.cost_usd, "cost_complete": bool(e.cost_complete), "tokens_in": e.tokens_in,
            "tokens_out": e.tokens_out, "cancel_requested": bool(e.cancel_requested), "error": e.error,
            "guardrails": e.guardrails or {}, "created_by": e.created_by_name, "created_at": _iso(e.created_at),

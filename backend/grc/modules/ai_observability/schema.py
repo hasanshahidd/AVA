@@ -23,6 +23,10 @@ COLUMNS = {
     "grc_ai_obs_rule_hits": [("host_unconfirmed", "BOOLEAN NOT NULL DEFAULT FALSE"), ("judged_host_id", "INTEGER"),
                              ("retired", "BOOLEAN NOT NULL DEFAULT FALSE")],
     "grc_ai_obs_eval_jobs": [("running_until", "TIMESTAMP")],
+    "grc_ai_obs_turns": [("queue_id", "INTEGER")],
+    # F17 scorers (no ensure of their own): score types; existing scorers stay numeric
+    "grc_ai_eval_scorers": [("score_type", "VARCHAR(10) NOT NULL DEFAULT 'numeric'"), ("categories", "JSON"),
+                            ("healthy", "JSON")],
 }
 INDEXES = [
     ("grc_ai_obs_spans", "ix_ai_obs_span_time", "CREATE INDEX IF NOT EXISTS ix_ai_obs_span_time ON grc_ai_obs_spans (tenant_id, started_at)"),

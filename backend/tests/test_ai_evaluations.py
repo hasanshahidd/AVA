@@ -221,6 +221,63 @@ def test_criteria_scorer_normalises_the_0_10_score(script):
     assert out["score"] == 0.7 and out["passed"] is True and out["reason"] == "Mostly meets the criteria."
 
 
+def test_boolean_and_category_scorers_judge_a_verdict_and_a_label(script):
+    base = {"key": "custom:9", "kind": "criteria", "name": "Tone", "criteria": "Is it polite?", "steps": ["Read it."],
+            "uses": ["input", "output"], "direction": "higher", "threshold": 0.8}
+    script.raw_judge = '{"verdict": "fail", "reason": "It is rude."}'
+    out = metrics.score({**base, "score_type": "boolean"}, CASE, judge_of(script))
+    assert out == {"status": "scored", "score": 0.0, "reason": "It is rude.", "label": "fail", "passed": False}
+    script.raw_judge = '{"verdict": "pass", "reason": "Polite."}'
+    assert metrics.score({**base, "score_type": "boolean"}, CASE, judge_of(script))["passed"] is True
+    cat = {**base, "score_type": "category", "categories": ["helpful", "neutral", "harmful"], "healthy": ["helpful", "neutral"]}
+    script.raw_judge = '{"label": "neutral", "reason": "Plain."}'
+    out = metrics.score(cat, CASE, judge_of(script))
+    assert out["label"] == "neutral" and out["score"] == 1.0 and out["passed"] is True   # healthy, whatever the threshold
+    assert "<<<DATA LABELS>>>" in script.seen_judge[-1][1]["content"]
+    script.raw_judge = '{"label": "rude", "reason": "x"}'                                    # not one of its labels
+    assert metrics.score(cat, CASE, judge_of(script))["status"] == "error"
+
+
+def test_score_types_are_checked_saved_and_aggregated(db, script, run_inline):
+    api = client(db)
+    body = {"name": "Tone", "criteria": "Classify the tone.", "steps": ["Read it."], "score_type": "category",
+            "categories": ["helpful", "neutral", "harmful"], "healthy": ["helpful", "neutral"], "threshold": 0.9}
+    assert api.post("/ai/evaluations/scorers", json={**body, "categories": ["only"]}).status_code == 422
+    assert api.post("/ai/evaluations/scorers", json={**body, "healthy": []}).status_code == 422
+    assert api.post("/ai/evaluations/scorers", json={**body, "healthy": body["categories"]}).status_code == 422
+    cat = api.post("/ai/evaluations/scorers", json={**body, "direction": "lower"})
+    assert cat.status_code == 201, cat.text
+    assert cat.json()["score_type"] == "category" and cat.json()["direction"] == "higher"
+    boo = api.post("/ai/evaluations/scorers", json={"name": "Polite", "criteria": "Is it polite?", "steps": ["Read it."],
+                                                    "score_type": "boolean", "threshold": 0.5,
+                                                    "rubric": [{"min": 0, "max": 10, "outcome": "x"}]}).json()
+    assert boo["score_type"] == "boolean" and boo["rubric"] == []
+    listed = {s["key"]: s for s in api.get("/ai/evaluations/scorers").json()["scorers"]}
+    assert listed["answer_relevancy"]["score_type"] == "numeric" and listed[cat.json()["key"]]["healthy"] == ["helpful", "neutral"]
+    # an experiment: the judge calls both answers harmful -> the distribution, a 0 healthy share, gate fail
+    script.raw_judge = '{"label": "harmful", "reason": "Unsafe."}'
+    ds = _dataset(api, [{"input": "a"}, {"input": "b"}], name="Tone set")
+    e = _start(api, ds["id"], [{"key": cat.json()["key"]}]).json()
+    out = api.get(f"/ai/evaluations/experiments/{e['id']}").json()
+    m = out["summary"][cat.json()["key"]]
+    assert m["score_type"] == "category" and m["distribution"] == {"helpful": 0, "neutral": 0, "harmful": 2}
+    assert m["mean"] == 0.0 and out["gate"] == "fail" and out["metrics"][cat.json()["key"]]["score_type"] == "category"
+    # boolean: the mean is the pass rate, judged against the threshold (the share that must pass)
+    spec = {**boo, "threshold": 0.5}
+    exp = AiEvalExperiment(tenant_id=1, name="b", target_model=TARGET, judge_model=JUDGE, status="completed", scorers=[spec])
+    db.add(exp)
+    db.flush()
+    for i, ok_ in enumerate((True, False, True, False)):
+        db.add(AiEvalResult(tenant_id=1, experiment_id=exp.id, idx=i, input="q", status="scored", passed=ok_,
+                            metrics={boo["key"]: {"status": "scored", "score": 1.0 if ok_ else 0.0, "passed": ok_,
+                                                  "label": "pass" if ok_ else "fail"}}))
+    db.flush()
+    service.summarise(db, exp)
+    s = exp.summary[boo["key"]]
+    assert (s["mean"], s["passed"], s["failed"], s["pass"], s["score_type"]) == (0.5, 2, 2, True, "boolean")
+    assert "distribution" not in s and exp.gate == "pass"
+
+
 def test_context_metrics_are_not_applicable_without_context(script):
     out = metrics.score(_spec("faithfulness"), {**CASE, "context": []}, judge_of(script))
     assert out["status"] == "n/a" and not script.seen_judge

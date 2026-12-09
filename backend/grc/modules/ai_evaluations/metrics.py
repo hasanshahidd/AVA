@@ -8,6 +8,7 @@ Metrics (score 0-1):
   bias              opinions in the answer -> biased?                             biased / opinions (lower)
   toxicity          opinions in the answer -> toxic?                              toxic / opinions (lower)
   criteria (G-Eval) criteria -> evaluation steps (once per experiment) -> 0-10 score with reason, / 10
+                    score_type boolean: a pass / fail verdict (1 / 0); category: one of its labels (healthy 1, else 0)
 
 Judge safety: the judge answers temperature 0, one JSON object checked against a JSON schema; everything it
 grades is wrapped in <<<DATA ...>>> / <<<END ...>>> markers (markers inside the data are broken up) and the system
@@ -83,6 +84,7 @@ CRITERIA: Dict[str, Dict[str, Any]] = {
 }
 
 USES = ("system", "input", "output", "expected", "context")
+SCORE_TYPES = ("numeric", "boolean", "category")
 _USE_LABEL = {"system": "SYSTEM PROMPT", "input": "INPUT", "output": "OUTPUT", "expected": "EXPECTED OUTPUT",
               "context": "CONTEXT"}
 
@@ -91,10 +93,10 @@ def builtin_specs() -> List[Dict[str, Any]]:
     """Every built-in scorer as a spec (what an experiment freezes): metrics, then criteria scorers."""
     out = [{"key": k, "kind": "metric", "metric": k, "name": m["name"], "description": m["description"],
             "direction": m["direction"], "threshold": m["threshold"], "needs_context": m["needs_context"],
-            "builtin": True} for k, m in METRICS.items()]
+            "score_type": "numeric", "builtin": True} for k, m in METRICS.items()]
     out += [{"key": k, "kind": "criteria", "name": c["name"], "description": c["criteria"], "criteria": c["criteria"],
              "steps": [], "rubric": [], "uses": list(c["uses"]), "direction": "higher", "threshold": c["threshold"],
-             "needs_context": False, "builtin": True} for k, c in CRITERIA.items()]
+             "needs_context": False, "score_type": "numeric", "builtin": True} for k, c in CRITERIA.items()]
     return out
 
 
@@ -162,6 +164,8 @@ def _verdict_schema(n: int, values: Sequence[str]) -> Dict[str, Any]:
 
 SCORE_SCHEMA = {"type": "object", "required": ["score", "reason"], "properties": {
     "score": {"type": "integer", "minimum": 0, "maximum": 10}, "reason": {"type": "string", "maxLength": 2000}}}
+VERDICT_SCHEMA = {"type": "object", "required": ["verdict", "reason"], "properties": {
+    "verdict": {"type": "string", "enum": ["pass", "fail"]}, "reason": {"type": "string", "maxLength": 2000}}}
 STEPS_SCHEMA = {"type": "object", "required": ["steps"], "properties": {
     "steps": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "maxLength": 500}}}}
 
@@ -324,6 +328,24 @@ def criteria(spec: Dict[str, Any], case: Dict[str, Any], judge: Judge) -> Dict[s
             "that names the deciding evidence." + (f"\nUse this rubric:{rubric}" if rubric else ""))
     sections = [("CRITERIA", spec["criteria"]), ("STEPS", "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps)))]
     sections += [(_USE_LABEL[u], _case_text(case, u)) for u in _uses(spec)]
+    kind = spec.get("score_type") or "numeric"
+    if kind == "boolean":
+        out = judge("Decide whether the test case below meets the CRITERIA by following the STEPS: verdict \"pass\" "
+                    "(it meets them) or \"fail\" (it does not), and a reason of one or two sentences that names the "
+                    "deciding evidence.", sections, VERDICT_SCHEMA)
+        ok = out["verdict"] == "pass"
+        return {**_result(1.0 if ok else 0.0, out["reason"].strip() or f"Verdict: {out['verdict']}."),
+                "label": out["verdict"]}
+    if kind == "category":
+        labels = list(spec.get("categories") or [])
+        schema = {"type": "object", "required": ["label", "reason"], "properties": {
+            "label": {"type": "string", "enum": labels}, "reason": {"type": "string", "maxLength": 2000}}}
+        out = judge("Classify the test case below against the CRITERIA by following the STEPS: choose exactly one "
+                    "label from LABELS (a JSON list) and give a reason of one or two sentences that names the deciding "
+                    "evidence.", sections + [("LABELS", _enum(labels))], schema)
+        ok = out["label"] in (spec.get("healthy") or [])
+        return {**_result(1.0 if ok else 0.0, out["reason"].strip() or f"Labelled {out['label']}."),
+                "label": out["label"]}
     out = judge(task, sections, SCORE_SCHEMA)
     return _result(out["score"] / 10.0, out["reason"].strip() or f"Scored {out['score']} of 10.")
 
@@ -342,5 +364,7 @@ def score(spec: Dict[str, Any], case: Dict[str, Any], judge: Judge) -> Dict[str,
             out = criteria(spec, case, judge)
     except JudgeError as exc:
         return {"status": "error", "error": str(exc)[:500]}
-    out["passed"] = passes(spec["direction"], out["score"], float(spec["threshold"]))
+    # boolean / category: each answer passes on its own verdict; the threshold is the share that must pass
+    out["passed"] = (out["score"] >= 1.0 if spec.get("score_type") in ("boolean", "category")
+                     else passes(spec["direction"], out["score"], float(spec["threshold"])))
     return out

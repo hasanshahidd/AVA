@@ -18,8 +18,9 @@ def purge_all() -> dict:
 
 
 def run_jobs(db: Session, tid: int) -> dict:
-    """Every enabled eval job of a tenant, one after the other; one job's failure never stops the others."""
-    from .evals import run_job
+    """Every enabled eval job of a tenant, one after the other; one job's failure never stops the others. Then the
+    review queues' auto-feed (after the jobs, so turns that just failed their evaluation are fed this hour)."""
+    from .evals import auto_feed, run_job
     from .models import AiObsEvalJob
     out = {}
     for job in db.query(AiObsEvalJob).filter(AiObsEvalJob.tenant_id == tid, AiObsEvalJob.enabled.is_(True)).all():
@@ -28,6 +29,11 @@ def run_jobs(db: Session, tid: int) -> dict:
         except Exception:  # noqa: BLE001
             db.rollback()
             logger.exception("AI observability: eval job %s failed", job.id)
+    try:
+        out["auto_feed"] = auto_feed(db, tid)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("AI observability: review queue auto-feed failed")
     return out
 
 
@@ -53,5 +59,18 @@ def run_one(tenant_slug: str, tenant_id: int, job_id: int) -> dict:
     try:
         job = db.query(AiObsEvalJob).filter(AiObsEvalJob.tenant_id == tenant_id, AiObsEvalJob.id == job_id).first()
         return run_job(db, tenant_id, job) if job is not None else {"stopped": "job not found"}
+    finally:
+        db.close()
+
+
+@shared_task(name="ai_observability.evaluate_session")
+def evaluate_session(tenant_slug: str, tenant_id: int, job_id: int, session_id: int, scorer: str | None = None) -> dict:
+    from grc.db import open_tenant_session
+    from .evals import evaluate_session as run
+    from .models import AiObsEvalJob
+    db = open_tenant_session(tenant_slug)
+    try:
+        job = db.query(AiObsEvalJob).filter(AiObsEvalJob.tenant_id == tenant_id, AiObsEvalJob.id == job_id).first()
+        return run(db, tenant_id, job, session_id, scorer) if job is not None else {"stopped": "job not found"}
     finally:
         db.close()

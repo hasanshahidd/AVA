@@ -109,6 +109,9 @@ class ScorerIn(BaseModel):
     uses: List[str] = Field(default_factory=lambda: ["input", "output"], max_length=5)
     threshold: float = Field(0.5, ge=0, le=1)
     direction: Literal["higher", "lower"] = "higher"
+    score_type: Literal["numeric", "boolean", "category"] = "numeric"
+    categories: List[str] = Field(default_factory=list, max_length=12)     # category: the labels
+    healthy: List[str] = Field(default_factory=list, max_length=12)        # category: the labels that pass
 
 
 # ─── helpers ─────────────────────────────────────────────────────────────────

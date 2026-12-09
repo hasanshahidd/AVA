@@ -472,42 +472,159 @@ def onboarding(request: Request, db: Session = Depends(get_db), user=Depends(req
 
 # ─── review, discovery, datasets ─────────────────────────────────────────────
 
+FeedKind = Literal["error", "slow", "expensive", "rule", "evaluation"]
+
+
 @router.get("/discovery", description="Unhealthy turns: errors, slow, expensive, rule hits, failed online evaluation")
-def discovery(range: Range = "7d", source_id: Optional[int] = None, db: Session = Depends(get_db),
-              user=Depends(require_view)):
-    return stats.discovery(db, _tenant(db), range, source_id)
+def discovery(range: Range = "7d", source_id: Optional[int] = None, kind: Optional[FeedKind] = None,
+              db: Session = Depends(get_db), user=Depends(require_view)):
+    return stats.discovery(db, _tenant(db), range, source_id, kind=kind)
 
 
-@router.get("/review", description="The review queue (queued) or the reviewed turns")
-def review_queue(status: Literal["queued", "reviewed"] = "queued", db: Session = Depends(get_db),
-                 user=Depends(require_view)):
+@router.get("/quality", description="Online evaluation scores over time per scorer, and the turns that failed")
+def quality(range: Range = "7d", job_id: Optional[int] = None, db: Session = Depends(get_db),
+            user=Depends(require_view)):
+    return stats.quality(db, _tenant(db), range, job_id)
+
+
+def _queue(db: Session, tid: int, queue_id: Optional[int]):
+    q = evals.get_queue(db, tid, queue_id)
+    if q is None:
+        raise HTTPException(404, "Review queue not found")
+    return q
+
+
+@router.get("/review-queues", description="The named review queues with their counts, and the score configs to bind")
+def list_queues(db: Session = Depends(get_db), user=Depends(require_view)):
+    from sqlalchemy import func
+    from .models import AiObsReviewQueue
     tid = _tenant(db)
-    rows = (db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.review_status == status)
-            .order_by(AiObsTurn.started_at.desc()).limit(500).all())
+    general = evals.general_queue(db, tid)
+    db.commit()
+    T = AiObsTurn
+    counts: Dict[Any, int] = {}
+    for qid, st, n in (db.query(T.queue_id, T.review_status, func.count(T.id))
+                       .filter(T.tenant_id == tid, T.review_status.isnot(None)).group_by(T.queue_id, T.review_status)):
+        counts[(qid or general.id, st)] = counts.get((qid or general.id, st), 0) + n     # no queue = General
+    rows = db.query(AiObsReviewQueue).filter(AiObsReviewQueue.tenant_id == tid).order_by(AiObsReviewQueue.id).all()
+    rows.sort(key=lambda q: (q.id != general.id, q.name.lower()))
+    return {"queues": [evals.queue_view(q, counts) for q in rows], "configs": list(evals.score_configs(db, tid).values()),
+            "feed_kinds": list(evals.FEED_KINDS), "can_edit": check_permission(user, db, EDIT)}
+
+
+@router.post("/review-queues", status_code=201)
+def create_queue(body: Dict[str, Any], request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    from .models import AiObsReviewQueue
+    tid = _tenant(db)
+    evals.general_queue(db, tid)
+    try:
+        fields = evals.check_queue(db, tid, body)
+    except evals.Invalid as e:
+        raise HTTPException(422, str(e))
+    q = AiObsReviewQueue(tenant_id=tid, created_by=user.id, **fields)
+    db.add(q)
+    db.flush()
+    _audit(request, db, user, tid, "create", "ai_observability_review_queue", q.id, q.name,
+           f"Created the AI observability review queue {q.name}", after=fields)
+    db.commit()
+    return evals.queue_view(q)
+
+
+@router.put("/review-queues/{queue_id}")
+def update_queue(queue_id: int, body: Dict[str, Any], request: Request, db: Session = Depends(get_db),
+                 user=Depends(require_edit)):
+    tid = _tenant(db)
+    q = _queue(db, tid, queue_id)
+    try:
+        fields = evals.check_queue(db, tid, body, q)
+    except evals.Invalid as e:
+        raise HTTPException(422, str(e))
+    before = evals.queue_view(q)
+    for k, v in fields.items():
+        setattr(q, k, v)
+    _audit(request, db, user, tid, "update", "ai_observability_review_queue", q.id, q.name,
+           f"Changed the AI observability review queue {q.name}", before, fields)
+    db.commit()
+    return evals.queue_view(q)
+
+
+@router.delete("/review-queues/{queue_id}", description="Delete a queue; its turns move to General (never lost)")
+def delete_queue(queue_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    q = _queue(db, tid, queue_id)
+    if q.name == evals.GENERAL:
+        raise HTTPException(409, "General is the default queue and cannot be deleted.")
+    general = evals.general_queue(db, tid)
+    moved = db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.queue_id == q.id) \
+        .update({"queue_id": general.id}, synchronize_session=False)
+    _audit(request, db, user, tid, "delete", "ai_observability_review_queue", q.id, q.name,
+           f"Deleted the AI observability review queue {q.name} ({moved} turn(s) moved to General)",
+           before=evals.queue_view(q))
+    db.delete(q)
+    db.commit()
+    return {"deleted": queue_id, "moved": moved}
+
+
+@router.get("/review", description="A review queue's turns to review (queued) or reviewed; no queue = General")
+def review_queue(status: Literal["queued", "reviewed"] = "queued", queue_id: Optional[int] = None,
+                 db: Session = Depends(get_db), user=Depends(require_view)):
+    from sqlalchemy import or_
+    tid = _tenant(db)
+    q = _queue(db, tid, queue_id)
+    db.commit()
+    T = AiObsTurn
+    mine = or_(T.queue_id == q.id, T.queue_id.is_(None)) if q.name == evals.GENERAL else T.queue_id == q.id
+    rows = (db.query(T).filter(T.tenant_id == tid, T.review_status == status, mine)
+            .order_by(T.started_at.desc()).limit(500).all())
     srcs = {s.id: s for s in stats.sources(db, tid)}
     return {"rows": [{**stats.turn_view(t, 0), "session_id": t.session_id, "source_id": t.source_id,
                       "source": stats.source_label(srcs[t.source_id]) if t.source_id in srcs else None} for t in rows],
+            "queue": evals.queue_view(q), "configs": evals.queue_configs(db, tid, q),
             "can_edit": check_permission(user, db, EDIT)}
 
 
 class ReviewIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["queue", "done", "clear"]
+    queue_id: Optional[int] = None                   # queue: the queue (default General)
     label: Optional[Literal["good", "bad", "unsure"]] = None
     score: Optional[float] = Field(None, ge=0, le=10)
+    # done: the queue's other score configs, by key (a number, true / false or a label; evals.check_values checks them)
+    scores: Optional[Dict[str, Any]] = Field(None, max_length=evals.MAX_CONFIGS)
     note: Optional[str] = Field(None, max_length=1000)
 
 
-@router.post("/turns/{turn_id}/review")
-def review_turn(turn_id: int, body: ReviewIn, db: Session = Depends(get_db), user=Depends(require_edit)):
+@router.post("/turns/{turn_id}/review", description="Queue, review (fill the queue's scores) or clear a turn. A queue "
+                                                    "with a dataset gets the reviewed turn")
+def review_turn(turn_id: int, body: ReviewIn, request: Request, db: Session = Depends(get_db),
+                user=Depends(require_edit)):
     tid = _tenant(db)
     t = _turn(db, tid, turn_id)
+    q = _queue(db, tid, body.queue_id if body.action == "queue" else t.queue_id)
+    configs = evals.queue_configs(db, tid, q)
     try:
-        evals.review(t, body.action, _who(user), body.label, body.score, body.note)
+        values = evals.review(t, body.action, _who(user), body.label, body.score, body.note, queue=q,
+                              scores=body.scores, configs=configs)
     except evals.Invalid as e:
+        db.rollback()
         raise HTTPException(422, str(e))
+    out = {**stats.turn_view(t, 0), "dataset": None, "dataset_note": None}
+    if body.action == "done" and q.dataset_id:
+        if not t.has_content:
+            out["dataset_note"] = "Not added to the queue's dataset: this turn has no captured text."
+        else:
+            try:
+                with db.begin_nested():
+                    out["dataset"] = evals.add_to_dataset(db, tid, t, user.id, q.dataset_id, None,
+                                                          with_expected=evals.healthy(configs, values))
+                _audit(request, db, user, tid, "update", "ai_eval_dataset", out["dataset"]["dataset_id"],
+                       out["dataset"]["dataset_name"], f"Added reviewed AI observability turn {t.id} to the evaluation "
+                       f"dataset {out['dataset']['dataset_name']} (queue {q.name})",
+                       after={"turn_id": t.id, "version": out["dataset"]["version"]})
+            except evals.Invalid as e:                    # the review stands; the dataset step says why it was skipped
+                out["dataset_note"] = f"Not added to the queue's dataset: {e}"
     db.commit()
-    return stats.turn_view(t, 0)
+    return out
 
 
 class DatasetIn(BaseModel):
@@ -533,6 +650,21 @@ def turn_to_dataset(turn_id: int, body: DatasetIn, request: Request, db: Session
            after={"turn_id": t.id, "version": out["version"]})
     db.commit()
     return out
+
+
+class SessionReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    queue_id: Optional[int] = None                   # default General
+
+
+@router.post("/sessions/{sid}/review", description="Queue every turn of the session not in review yet into a queue")
+def session_to_review(sid: int, body: SessionReviewIn, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    s = _session(db, tid, sid)
+    q = _queue(db, tid, body.queue_id)
+    out = evals.queue_session(db, tid, s.id, q, _who(user))
+    db.commit()
+    return {**out, "queue": q.name}
 
 
 # ─── eval jobs ───────────────────────────────────────────────────────────────
@@ -619,3 +751,42 @@ def run_job_now(job_id: int, db: Session = Depends(get_db), user=Depends(require
     except Exception:  # noqa: BLE001
         raise HTTPException(503, "The job queue is not reachable; the hourly run will pick the job up.")
     return {"queued": True}
+
+
+class EvaluateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job_id: int                                       # its judge, caps and lease (and its scorers, unless one is picked)
+    scorer: Optional[str] = Field(None, max_length=40)
+
+
+@router.post("/sessions/{sid}/evaluate", description="Score the session's turns now with an eval job's judge and "
+                                                    "scorers (or one scorer), within the job's caps; runs queued")
+def evaluate_session(sid: int, body: EvaluateIn, request: Request, db: Session = Depends(get_db),
+                     user=Depends(require_edit)):
+    from grc.modules.ai_evaluations.service import all_scorers
+    tid = _tenant(db)
+    s = _session(db, tid, sid)
+    j = _job(db, tid, body.job_id)
+    if body.scorer and body.scorer not in {x["key"] for x in all_scorers(db, tid) if not x.get("needs_context")}:
+        raise HTTPException(422, "Choose one of the scorers (those that need context cannot score live turns).")
+    n = db.query(AiObsTurn.id).filter(AiObsTurn.tenant_id == tid, AiObsTurn.session_id == s.id,
+                                      AiObsTurn.has_content.is_(True)).count()
+    if n == 0:
+        raise HTTPException(422, "This session has no captured text, so a judge has nothing to read. Turn on text "
+                                 "capture in Connect & keys to evaluate new sessions.")
+    if j.running_until and j.running_until > datetime.utcnow():
+        raise HTTPException(429, "This job is running now; try again when it finishes.")
+    blocked = evals.can_spend(db, tid, j)
+    if blocked:
+        raise HTTPException(409, blocked)
+    n = min(n, j.max_turns_per_run)
+    from .tasks import evaluate_session as task
+    try:
+        task.delay(K.tenant_row(db).slug, tid, j.id, s.id, body.scorer)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(503, "The job queue is not reachable; try again in a moment.")
+    _audit(request, db, user, tid, "run", "ai_observability_eval_job", j.id, j.name,
+           f"Queued an evaluation of {n} turn(s) of AI observability session {s.id} with the eval job {j.name}",
+           after={"session_id": s.id, "scorer": body.scorer, "turns": n})
+    db.commit()
+    return {"queued": True, "turns": n}
