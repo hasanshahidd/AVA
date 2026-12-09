@@ -1,4 +1,3 @@
-import asyncio
 import os
 import sys
 from fastapi import FastAPI
@@ -150,23 +149,10 @@ async def audit_log_middleware(request: Request, call_next):
 
     request_payload = None
     if request.method.upper() not in {"GET", "DELETE", "HEAD", "OPTIONS"}:
+        # Starlette replays this cached body to the route itself; request._receive stays the server's own, so a
+        # StreamingResponse's disconnect poll (AI gateway stream=True, report exports) waits for a real disconnect
+        # instead of being handed the body again ("Unexpected message received: http.request").
         body = await request.body()
-        received = False
-
-        async def receive():
-            nonlocal received
-            if received:
-                # Body already replayed. A StreamingResponse (e.g. the report
-                # export CSV/XLSX/PDF) polls receive() for client disconnects
-                # while streaming; returning a replayed http.request here crashes
-                # it with "Unexpected message received: http.request". Block so the
-                # poll waits quietly — the server cancels it when the response
-                # completes (or the client really disconnects).
-                await asyncio.Event().wait()
-            received = True
-            return {"type": "http.request", "body": body, "more_body": False}
-
-        request._receive = receive
         request_payload = await parse_request_payload(request, body)
 
     try:

@@ -142,7 +142,22 @@ def find(text: str, entities: List[str]) -> List[Hit]:
         for ent in entities:
             for rx in st["fallback_re"].get(ent, []):
                 hits.extend(Hit(ent, m.start(), m.end(), 0.8) for m in rx.finditer(text))
-    return _dedupe(hits)
+    return _dedupe([h for h in hits if not _prompt_verb(text, h)])
+
+
+# spaCy tags a capitalised instruction that opens a sentence as a name ("Summarise what a WAF does" -> <PERSON>),
+# always at 0.85, so the score threshold cannot drop it: one such word starting a sentence is not a person.
+_PROMPT_VERBS = frozenset(
+    "summarise summarize explain describe list give write draft rewrite translate compare analyse analyze tell show "
+    "create generate review check find classify extract convert outline suggest recommend define name answer "
+    "provide fix improve simplify shorten expand evaluate rate score identify detect validate verify".split())
+_SENTENCE_START = re.compile(r"(?:^|[.!?:;\n]\s*)$")
+
+
+def _prompt_verb(text: str, h: Hit) -> bool:
+    word = text[h.start:h.end]
+    return (h.entity == "PERSON" and word.isalpha() and word.lower() in _PROMPT_VERBS
+            and bool(_SENTENCE_START.search(text[max(0, h.start - 3):h.start])))
 
 
 def _dedupe(hits: List[Hit]) -> List[Hit]:

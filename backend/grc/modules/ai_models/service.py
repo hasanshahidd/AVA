@@ -26,6 +26,7 @@ from .models import AiModelConnection
 MAX_NAME_CHARS = 120
 MAX_MODELS = 200
 TEST_PROMPT = "Reply with the word OK."
+TEST_MAX_TOKENS = 16    # 1 is too few for models that spend tokens thinking first: they refuse with "limit reached"
 TEST_TIMEOUT_S = 15.0
 _MODEL_FILE = (".gguf", ".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".onnx")
 
@@ -199,7 +200,7 @@ def update(db: Session, c: AiModelConnection, fields: Dict[str, Any], api_key: O
 # ─── Test and model lists ────────────────────────────────────────────────────
 
 def test(c: AiModelConnection, model: Optional[str] = None) -> Dict[str, Any]:
-    """One real 1-token request: {ok, message, model, latency_ms}. Uses ``model``, else the first declared model,
+    """One real short request: {ok, message, model, latency_ms}. Uses ``model``, else the first declared model,
     else the first one the service lists."""
     try:
         if not model:
@@ -207,9 +208,12 @@ def test(c: AiModelConnection, model: Optional[str] = None) -> Dict[str, Any]:
         if not model:
             return {"ok": False, "message": "Enter a model name: the service lists none.", "model": None,
                     "latency_ms": None}
-        out = adapters.chat(c, [{"role": "user", "content": TEST_PROMPT}], model=model, max_tokens=1,
+        out = adapters.chat(c, [{"role": "user", "content": TEST_PROMPT}], model=model, max_tokens=TEST_MAX_TOKENS,
                             timeout=TEST_TIMEOUT_S)
     except ModelCallError as exc:
+        if "output limit was reached" in str(exc):     # the key and model were accepted: only the short test answer ran out
+            return {"ok": True, "message": "The service accepted the key and model (the short test answer hit its token limit).",
+                    "model": model, "latency_ms": None}
         return {"ok": False, "message": str(exc), "model": model, "latency_ms": None}
     shown = out["raw_model"] if isinstance(out["raw_model"], str) and out["raw_model"].strip() else model
     return {"ok": True, "message": f"The service answered in {out['latency_ms']} ms.", "model": shown[:200],

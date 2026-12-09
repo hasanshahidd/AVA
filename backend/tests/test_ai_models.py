@@ -464,7 +464,18 @@ def test_test_makes_one_real_one_token_call(db, service_answers):
     t = api.post(f"/ai-models/connections/{cid}/test")
     assert t.json()["ok"] is True and t.json()["model"] == "gpt-4o-mini-2024-07-18"
     sent = body(service_answers["seen"][0])
-    assert sent["model"] == "gpt-4o-mini" and sent["max_completion_tokens"] == 1
+    assert sent["model"] == "gpt-4o-mini" and sent["max_completion_tokens"] == 16
+
+
+def test_test_counts_a_token_limit_refusal_as_reachable(db, service_answers):
+    api = client(db)
+    cid = _create(api).json()["id"]
+    msg = "Could not finish the message because max_tokens or model output limit was reached."
+    service_answers["handler"] = lambda req: httpx.Response(400, json={"error": {"message": msg, "type": "invalid_request_error"}})
+    t = api.post(f"/ai-models/connections/{cid}/test").json()
+    assert t["ok"] is True and "accepted the key" in t["message"]
+    service_answers["handler"] = lambda req: httpx.Response(400, json={"error": {"message": "model not found", "type": "x"}})
+    assert api.post(f"/ai-models/connections/{cid}/test").json()["ok"] is False
 
 
 def test_a_key_belongs_to_its_provider_and_address(db):
