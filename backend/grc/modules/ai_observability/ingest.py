@@ -585,6 +585,8 @@ def _log_event(b: Batch, src: AiObsSource, res: Dict[str, Any], rec: Dict[str, A
              "duration_ms": 0, "model": None, "provider": None, "agent_name": None, "tool_name": None, "tokens_in": None,
              "tokens_out": None, "cache_read": None, "cache_write": None, "cost_usd": None, "cost_source": None,
              "status": "ok", "error_type": None}
+        if _int(a.get("prompt_length")) is not None:     # sent even when the prompt text is not
+            t.prompt_length = _int(a["prompt_length"])
         b.add_span(t, f, [("prompt", _as_text(a["prompt"]))] if a.get("prompt") else [])
         return
     if ev in ("api_request", "api_error"):

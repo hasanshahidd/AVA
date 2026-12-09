@@ -29,7 +29,7 @@ EDIT = "admin:settings:edit"
 router = APIRouter(prefix="/ai-observability", tags=["AI observability"])
 require_view = require_permission(VIEW)
 require_edit = require_permission(EDIT)
-Range = Literal["1h", "24h", "7d", "30d"]
+Range = Literal["15m", "1h", "24h", "7d", "30d"]
 MAX_DELETE_IDS = 1000
 AUDIT_IDS = 5000
 PLACEHOLDER_KEY = "<your CAIVA ingest key>"
@@ -66,19 +66,21 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 
 @router.get("/insights", description="Cards, trends, latency by model, requests and errors, by model, data health")
 def insights(range: Range = "24h", source_id: Optional[int] = None, gateway: bool = True,
+             stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.insights(db, _tenant(db), range, source_id, gateway)
+    return stats.insights(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent)
 
 
 @router.get("/sessions", description="Sessions (telemetry and AI gateway), searchable and paged")
 def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200), source_id: Optional[int] = None,
              status: Optional[Literal["ok", "error"]] = None, gateway: bool = True, page: int = Query(1, ge=1),
              page_size: int = Query(25, ge=1, le=100), sort: str = Query("-last_activity", max_length=20),
+             stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     text = check_permission(user, db, EDIT)
     out = stats.sessions_list(db, tid, rng=range, q=q, source_id=source_id, status=status, include_gateway=gateway,
-                              page=page, page_size=page_size, sort=sort, with_text=text)
+                              page=page, page_size=page_size, sort=sort, with_text=text, stream=stream, agent=agent)
     return {**out, "capture_text": K.settings_of(K.tenant_row(db))["capture_text"], "can_read_content": text}
 
 
@@ -167,14 +169,16 @@ def delete_sessions(body: BulkDelete, request: Request, db: Session = Depends(ge
 
 @router.get("/graph", description="Agents, sub-agents, models and tools, with call counts")
 def agent_graph(range: Range = "24h", source_id: Optional[int] = None, gateway: bool = True,
+                stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
                 db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.graph(db, _tenant(db), range, source_id, gateway)
+    return stats.graph(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent)
 
 
 @router.get("/behaviour", description="Per agent: tool preferences, loops and failure patterns")
-def agent_behaviour(range: Range = "24h", source_id: Optional[int] = None, db: Session = Depends(get_db),
-                    user=Depends(require_view)):
-    return stats.behaviour(db, _tenant(db), range, source_id)
+def agent_behaviour(range: Range = "24h", source_id: Optional[int] = None,
+                    stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
+                    db: Session = Depends(get_db), user=Depends(require_view)):
+    return stats.behaviour(db, _tenant(db), range, source_id, stream=stream, agent=agent)
 
 
 # ─── sources ─────────────────────────────────────────────────────────────────
@@ -456,6 +460,11 @@ def onboarding_guides(endpoint: str) -> List[Dict[str, Any]]:
         g("collector", "OpenTelemetry Collector", {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
                                                    "OTEL_EXPORTER_OTLP_HEADERS": auth},
           "Use the otlphttp exporter with endpoint above and headers.Authorization set to the Bearer key.", False),
+        g("crewai", "CrewAI", {"OTEL_SERVICE_NAME": "<your crew's name>", "OTEL_TRACES_EXPORTER": "otlp", **common, **res},
+          "CrewAI has no export variable of its own: these are the standard OpenTelemetry variables. pip install "
+          "opentelemetry-distro opentelemetry-exporter-otlp and an OpenTelemetry instrumentation for CrewAI (for "
+          "example opentelemetry-instrumentation-crewai or openinference-instrumentation-crewai), then run your crew "
+          "with opentelemetry-instrument python app.py, or call CrewAIInstrumentor().instrument() at start-up."),
     ]
 
 

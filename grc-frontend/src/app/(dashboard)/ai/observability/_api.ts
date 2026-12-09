@@ -3,9 +3,13 @@ import apiClient from '@/lib/api';
 
 export { errText } from '../gateway/_api';
 
-export type Range = '1h' | '24h' | '7d' | '30d';
-export const RANGES = [{ value: '1h', label: '1 h' }, { value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
-export const RANGE_KEYS: Range[] = ['1h', '24h', '7d', '30d'];
+export type Range = '15m' | '1h' | '24h' | '7d' | '30d';
+export const RANGES = [{ value: '15m', label: '15 min' }, { value: '1h', label: '1 h' }, { value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
+export const RANGE_KEYS: Range[] = ['15m', '1h', '24h', '7d', '30d'];
+/** The Source / Stream / Sub-agent filters of the monitoring tabs (unset = all). */
+export type Filters = { source_id?: number; stream?: string; agent?: string };
+/** A source sent without a stream-name header is on this stream. */
+export const DEFAULT_STREAM = 'default';
 
 export type Source = {
   id: number; label: string; service_name: string; service_version: string | null; agent_name: string | null;
@@ -18,11 +22,15 @@ export type Source = {
   host_link: 'auto' | 'confirmed' | null; host_link_by: string | null; suggested_host_id: number | null;
   suggested_host_name: string | null; key_id: number | null;
   texts_unscanned: number; unscanned_at: string | null;
+  /** Sub-agent names (span gen_ai.agent.name) its turns ran in the last 30 days (the /sources list only). */
+  agents?: string[];
 };
 
 export type Totals = {
   traces: number; errors: number; error_rate: number; p50_ms: number | null; p95_ms: number | null; cost_usd: number;
   tokens: number; tokens_in: number; tokens_out: number; cache_read?: number; sessions?: number;
+  /** Claude Code's active time (seconds) and CLI sessions: null when no source sent those metrics. */
+  active_time_s?: number | null; cli_sessions?: number | null;
 };
 export type Point = {
   t: string; traces: number; errors: number; cost_usd: number; tokens_in: number; tokens_out: number;
@@ -30,7 +38,9 @@ export type Point = {
 };
 export type Insights = {
   range: Range; bucket: 'minute' | 'hour' | 'day'; from: string; to: string; totals: Totals; previous: Totals;
-  timeline: { points: Point[]; services: string[]; requests_by_service: Record<string, number | string>[]; errors_by_service: Record<string, number | string>[] };
+  timeline: { points: Point[]; services: string[]; requests_by_service: Record<string, number | string>[]; errors_by_service: Record<string, number | string>[];
+    /** Up to 6 models, then "Other": the keys of cost_by_model / tokens_by_model. */
+    models: string[]; cost_by_model: Record<string, number | string>[]; tokens_by_model: Record<string, number | string>[] };
   latency_by_model: { model: string; calls: number; p50_ms: number | null; p90_ms: number | null; p95_ms: number | null; p99_ms: number | null }[];
   by_model: { model: string; spans: number; tokens_in: number; tokens_out: number; cost_usd: number; errors: number }[];
   by_source: { source_id: number | null; label: string; host_name: string | null; ai_item_ref: string | null; host_asset_id: number | null; traces: number; errors: number; cost_usd: number; tokens: number }[];
@@ -44,6 +54,8 @@ export type SessionRow = {
   errors: number; duration_ms: number | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null;
   from_metrics: boolean; status: 'ok' | 'error'; rule_hits: number; started_at: string | null; last_activity: string | null;
   first_message: string | null; content_deleted: boolean; app_tag?: string | null;
+  /** Characters of the first prompt (sent even when prompt text is not). */
+  prompt_length?: number | null;
 };
 export type SessionPage = {
   rows: SessionRow[]; total: number; page: number; page_size: number; sources: Source[]; capture_text: boolean; can_read_content: boolean;
@@ -61,7 +73,7 @@ export type Turn = {
   id: number | string; idx: number; trace_id: string | null; started_at: string | null; duration_ms: number; model: string | null;
   spans: number; tool_calls: number; tokens_in: number | null; tokens_out: number | null; cache_read: number | null;
   cache_write: number | null; cost_usd: number | null; status: 'ok' | 'error'; errors: number; rule_hits: number;
-  has_content: boolean; review_status: 'queued' | 'reviewed' | null;
+  has_content: boolean; prompt_length?: number | null; review_status: 'queued' | 'reviewed' | null;
   review: { label?: string; score?: number | null; note?: string | null; by?: string; at?: string } | null;
   evaluation: Evaluation | null; steps?: Step[]; gateway_request_id?: number;
 };
@@ -122,12 +134,12 @@ export type EvalJobs = { jobs: EvalJob[]; can_edit: boolean; scorers: { key: str
 
 const B = '/ai-observability';
 export const QK = {
-  insights: (r: Range, s: number | null) => ['ai-obs', 'insights', r, s] as const,
+  insights: (r: Range, f: Filters) => ['ai-obs', 'insights', r, f] as const,
   sessions: (p: Record<string, unknown>) => ['ai-obs', 'sessions', p] as const,
   session: (id: string) => ['ai-obs', 'session', id] as const,
   content: (id: number | string) => ['ai-obs', 'content', id] as const,
-  graph: (r: Range, s: number | null) => ['ai-obs', 'graph', r, s] as const,
-  behaviour: (r: Range, s: number | null) => ['ai-obs', 'behaviour', r, s] as const,
+  graph: (r: Range, f: Filters) => ['ai-obs', 'graph', r, f] as const,
+  behaviour: (r: Range, f: Filters) => ['ai-obs', 'behaviour', r, f] as const,
   sources: ['ai-obs', 'sources'] as const,
   settings: ['ai-obs', 'settings'] as const,
   evidence: (r: string, rule: string) => ['ai-obs', 'evidence', r, rule] as const,
@@ -139,13 +151,13 @@ export const QK = {
 };
 
 const get = async <T>(path: string, params?: Record<string, unknown>) => (await apiClient.get<T>(`${B}${path}`, { params })).data;
-export const getInsights = (range: Range, source_id: number | null) => get<Insights>('/insights', { range, source_id: source_id ?? undefined });
+export const getInsights = (range: Range, f: Filters) => get<Insights>('/insights', { range, ...f });
 export const getSessions = (p: Record<string, unknown>) => get<SessionPage>('/sessions', p);
 export const getSession = (id: string) => get<SessionDetail>(`/sessions/${encodeURIComponent(id)}`);
 export const getContent = (turnId: number | string) => get<TurnContent>(`/turns/${turnId}/content`);
-export const getGraph = (range: Range, source_id: number | null) => get<Graph>('/graph', { range, source_id: source_id ?? undefined });
-export const getBehaviour = (range: Range, source_id: number | null) =>
-  get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, source_id: source_id ?? undefined });
+export const getGraph = (range: Range, f: Filters) => get<Graph>('/graph', { range, ...f });
+export const getBehaviour = (range: Range, f: Filters) =>
+  get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, ...f });
 export const getSources = () => get<{ sources: Source[]; can_edit: boolean }>('/sources');
 export const getSettings = () => get<Settings>('/settings');
 export const getEvidence = (range: string, rule: string) =>

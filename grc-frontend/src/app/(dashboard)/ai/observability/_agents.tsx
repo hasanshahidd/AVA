@@ -10,7 +10,7 @@ import { Background, BackgroundVariant, Controls, Handle, MarkerType, Position, 
 import '@xyflow/react/dist/style.css';
 import { Bot, Cpu, Network, Wrench, type LucideIcon } from 'lucide-react';
 import { T } from '@/lib/interactive/tokens';
-import { QK, getBehaviour, getGraph, type Graph, type GraphNode, type Range } from './_api';
+import { QK, getBehaviour, getGraph, type Filters, type Graph, type GraphNode, type Range } from './_api';
 import { Box, DENSE, Empty, Failed, ItemLinks, Loading, TD, TH, compact, pct } from './_ui';
 
 const COLUMN = { agent: 0, subagent: 1, model: 2, tool: 2 } as const;
@@ -55,8 +55,8 @@ function layout(g: Graph): { nodes: Node<NodeData>[]; edges: Edge[] } {
   return { nodes, edges };
 }
 
-export function GraphTab({ range, sourceId }: { range: Range; sourceId: number | null }) {
-  const q = useQuery({ queryKey: QK.graph(range, sourceId), queryFn: () => getGraph(range, sourceId) });
+export function GraphTab({ range, filters }: { range: Range; filters: Filters }) {
+  const q = useQuery({ queryKey: QK.graph(range, filters), queryFn: () => getGraph(range, filters) });
   const flow = useMemo(() => (q.data ? layout(q.data) : null), [q.data]);
   if (q.isLoading) return <Loading what="the agent graph" />;
   if (q.isError || !q.data || !flow) return <Failed message="Could not load the agent graph." onRetry={() => q.refetch()} />;
@@ -92,8 +92,8 @@ export function GraphTab({ range, sourceId }: { range: Range; sourceId: number |
   );
 }
 
-export function BehaviourTab({ range, sourceId }: { range: Range; sourceId: number | null }) {
-  const q = useQuery({ queryKey: QK.behaviour(range, sourceId), queryFn: () => getBehaviour(range, sourceId) });
+export function BehaviourTab({ range, filters }: { range: Range; filters: Filters }) {
+  const q = useQuery({ queryKey: QK.behaviour(range, filters), queryFn: () => getBehaviour(range, filters) });
   if (q.isLoading) return <Loading what="agent behaviour" />;
   if (q.isError || !q.data) return <Failed message="Could not load agent behaviour." onRetry={() => q.refetch()} />;
   if (!q.data.agents.length) return <Box title="Agent behaviour"><Empty title="No agent activity in this range">Behaviour is read from traces with tool calls.</Empty></Box>;

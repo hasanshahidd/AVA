@@ -14,7 +14,7 @@ import {
   QK, RULE_LABEL, deleteSession, errText, getContent, getSession, reviewTurn, ticketFor, type RuleHit, type SessionDetail, type Step, type Turn,
 } from '../../_api';
 import {
-  Box, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Loading, SevChip, SourceMark, StatusDot, TD, TH, btn,
+  Box, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Loading, Segmented, SevChip, SourceMark, StatusDot, TD, TH, btn,
   compact, ms, pct, usd, when,
 } from '../../_ui';
 
@@ -34,15 +34,19 @@ function tree(steps: Step[]): { s: Step; depth: number }[] {
   return out;
 }
 
-function Ribbon({ d, onPick }: { d: SessionDetail; onPick: (idx: number) => void }) {
-  const max = Math.max(1, ...d.ribbon.map((r) => r.duration_ms));
+const RIBBON = [{ value: 'duration', label: 'Duration' }, { value: 'cost', label: 'Cost' }, { value: 'tokens', label: 'Tokens' }] as const;
+type RibbonMetric = (typeof RIBBON)[number]['value'];
+const ribbonValue = (r: SessionDetail['ribbon'][number], m: RibbonMetric) => (m === 'duration' ? r.duration_ms : m === 'cost' ? r.cost_usd ?? 0 : r.tokens);
+
+function Ribbon({ d, metric, onPick }: { d: SessionDetail; metric: RibbonMetric; onPick: (idx: number) => void }) {
+  const max = Math.max(0, ...d.ribbon.map((r) => ribbonValue(r, metric))) || 1;
   return (
-    <div className="flex h-12 items-end gap-0.5 overflow-x-auto px-4 py-2" role="list" aria-label="Turns by duration" data-obs-ribbon>
+    <div className="flex h-12 items-end gap-0.5 overflow-x-auto px-4 py-2" role="list" aria-label={`Turns by ${metric}`} data-obs-ribbon={metric}>
       {d.ribbon.map((r) => (
         <button key={String(r.turn_id)} type="button" role="listitem" onClick={() => onPick(r.idx)}
           title={`Turn ${r.idx}: ${ms(r.duration_ms)}, ${compact(r.tokens)} tokens, ${usd(r.cost_usd)}${r.status === 'error' ? ', failed' : ''}`}
           className={`w-2.5 shrink-0 rounded-sm ${focusRing}`}
-          style={{ height: `${Math.max(12, (r.duration_ms / max) * 100)}%`, background: r.status === 'error' ? T.danger : T.base, opacity: 0.85 }} />
+          style={{ height: `${Math.max(12, (ribbonValue(r, metric) / max) * 100)}%`, background: r.status === 'error' ? T.danger : T.base, opacity: 0.85 }} />
       ))}
     </div>
   );
@@ -119,6 +123,7 @@ function TurnBlock({ t, open, toggle, canEdit, sessionId }: { t: Turn; open: boo
         <span className="text-[12px]" style={{ color: T.muted }}>{when(t.started_at)}</span>
         <StatusDot status={t.status} />
         <span className="text-[12px] tabular-nums" style={{ color: T.ink2 }}>{ms(t.duration_ms)} · {t.spans} steps · {t.tool_calls} tools · {compact((t.tokens_in ?? 0) + (t.tokens_out ?? 0))} tokens · {usd(t.cost_usd)}</span>
+        {t.prompt_length != null && <span className="text-[12px] tabular-nums" style={{ color: T.muted }} title="Length of the user's prompt (sent even when its text is not)">prompt {t.prompt_length.toLocaleString()} chars</span>}
         {t.model && <span className="text-[12px] font-semibold" style={{ color: T.ink2 }}>{t.model}</span>}
         {t.rule_hits > 0 && <span className="text-[11.5px] font-semibold" style={{ color: '#9A3412' }}>{t.rule_hits} rule hit{t.rule_hits > 1 ? 's' : ''}</span>}
         {t.evaluation && <span className="text-[11.5px] font-semibold" style={{ color: t.evaluation.passed === false ? T.danger : T.success }}>
@@ -174,6 +179,7 @@ export default function SessionPage() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: QK.session(sid), queryFn: () => getSession(sid) });
   const [open, setOpen] = useState<Record<number, boolean>>({});
+  const [ribbon, setRibbon] = useState<RibbonMetric>('duration');
   const del = useMutation({
     mutationFn: (level: 'content' | 'session') => deleteSession(sid, level),
     onSuccess: (_r, level) => { qc.invalidateQueries({ queryKey: ['ai-obs'] }); if (level === 'session') router.push('/ai/observability?tab=sessions'); },
@@ -226,7 +232,10 @@ export default function SessionPage() {
               { label: 'Cost', value: usd(d.cards.cost_usd), sub: d.session.from_metrics ? 'from metrics' : 'sent or priced' },
             ].map((k) => <KpiTile key={k.label} k={k} />)}
           </div>
-          <Box title="Turns" sub="Each bar is a turn, its height the duration; red = failed. Click to open it."><Ribbon d={d} onPick={pick} /></Box>
+          <Box title="Turns" sub={`Each bar is a turn, its height the ${RIBBON.find((o) => o.value === ribbon)?.label.toLowerCase()}; red = failed. Click to open it.`}
+            right={<Segmented label="Bar height" value={ribbon} options={RIBBON} onChange={setRibbon} />}>
+            <Ribbon d={d} metric={ribbon} onPick={pick} />
+          </Box>
           <div className="grid gap-3 xl:grid-cols-3">
             <Box title="Tool hotspots" sub="Most used tools">
               {d.hotspots.tools.length ? (

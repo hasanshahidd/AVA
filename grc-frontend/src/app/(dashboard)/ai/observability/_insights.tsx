@@ -1,22 +1,43 @@
 'use client';
 
-/** Insights: cards against the previous period, requests and errors over time by source, steps by kind, tokens in
- *  and out, latency percentiles by model, spend and tokens by model and by source, and the data-health checks. Tokens
- *  and cost come from the spans, or from the source's metrics when its spans carry none. */
-import { useMemo } from 'react';
+/** Insights: cards against the previous period (plus Claude Code's active time and CLI sessions when sent), requests
+ *  and errors over time by source, steps by kind, tokens and cost over time by model (tokens also in and out), latency
+ *  percentiles by model, spend and tokens by model and by source, and the data-health checks. Tokens and cost come
+ *  from the spans, or from the source's metrics when its spans carry none. */
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from 'recharts';
 import { T, focusRing } from '@/lib/interactive/tokens';
-import { QK, getInsights, type Insights, type Range } from './_api';
+import { QK, getInsights, type Filters, type Insights, type Range } from './_api';
 import {
-  AXIS, Box, Chart, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Legend, Loading, PALETTE, TD, TH, TIP,
+  AXIS, Box, Chart, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Legend, Loading, PALETTE, Segmented, TD, TH, TIP,
   btn, compact, ms, pct, primary, tickOf, tipLabel, usd, type Kpi,
 } from './_ui';
+
+const OTHER_COLOR = '#94A3B8';
+const TOKEN_VIEWS = [{ value: 'model', label: 'By model' }, { value: 'io', label: 'In / out' }] as const;
+type TokenView = (typeof TOKEN_VIEWS)[number]['value'];
+type ModelColor = { label: string; color: string };
+/** A model name as a data key: a function, as a string key would read the dots in "gpt-4.1" as a path. */
+const byName = (name: string) => (row: Record<string, number | string>) => row[name];
+
+/** Seconds as "2 h 05 m", "12 m" or "40 s". */
+function hm(s: number): string {
+  if (s < 60) return `${Math.round(s)} s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} m` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} m`;
+}
 
 function kpis(d: Insights): Kpi[] {
   const t = d.totals;
   const p = d.previous;
+  const activity: Kpi[] = [
+    ...(t.active_time_s != null ? [{ label: 'Active time', value: hm(t.active_time_s), now: t.active_time_s, before: p.active_time_s, goodUp: null,
+      hint: 'Time people actively used Claude Code (its active-time metric)' }] : []),
+    ...(t.cli_sessions != null ? [{ label: 'CLI sessions', value: compact(t.cli_sessions), now: t.cli_sessions, before: p.cli_sessions, goodUp: null,
+      hint: 'Claude Code sessions started (its session-count metric)' }] : []),
+  ];
   return [
     { label: 'Traces', value: compact(t.traces), now: t.traces, before: p.traces, goodUp: null, hint: 'One trace = one turn of an agent (or one gateway request)' },
     { label: 'Sessions', value: compact(t.sessions ?? 0), sub: `${compact(d.sources.length)} source${d.sources.length === 1 ? '' : 's'} sending` },
@@ -26,6 +47,7 @@ function kpis(d: Insights): Kpi[] {
     { label: 'Tokens', value: compact(t.tokens), now: t.tokens, before: p.tokens, goodUp: null,
       hint: `${t.tokens_in.toLocaleString()} in, ${t.tokens_out.toLocaleString()} out${t.cache_read ? `, ${t.cache_read.toLocaleString()} read from cache` : ''}` },
     { label: 'Cost', value: usd(t.cost_usd), now: t.cost_usd, before: p.cost_usd, goodUp: false, hint: 'Sent by the tool, else priced from the model price list' },
+    ...activity,
   ];
 }
 
@@ -61,30 +83,34 @@ function StepsChart({ d }: { d: Insights }) {
   );
 }
 
-function TokensChart({ d }: { d: Insights }) {
+function TokensChart({ d, view, models }: { d: Insights; view: TokenView; models: ModelColor[] }) {
   return (
     <Chart name="tokens">
-      <AreaChart data={d.timeline.points} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+      <AreaChart data={view === 'model' ? d.timeline.tokens_by_model : d.timeline.points} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
         <CartesianGrid stroke="#EEF1F5" vertical={false} />
         <XAxis dataKey="t" tick={AXIS} tickLine={false} axisLine={false} tickFormatter={tickOf(d.bucket, d.range)} minTickGap={28} />
         <YAxis tick={AXIS} tickLine={false} axisLine={false} width={44} tickFormatter={(v) => compact(Number(v))} />
         <Tooltip labelFormatter={tipLabel} contentStyle={TIP} formatter={(v, n) => [compact(Number(v)), String(n)]} />
-        <Area type="monotone" dataKey="tokens_in" name="Tokens in" stroke="#005B96" fill="#005B96" fillOpacity={0.16} strokeWidth={1.5} isAnimationActive={false} />
-        <Area type="monotone" dataKey="tokens_out" name="Tokens out" stroke="#0EA5E9" fill="#0EA5E9" fillOpacity={0.16} strokeWidth={1.5} isAnimationActive={false} />
+        {view === 'model' ? models.map((m) => (
+          <Area key={m.label} type="monotone" dataKey={byName(m.label)} name={m.label} stackId="m" stroke={m.color} fill={m.color} fillOpacity={0.18} strokeWidth={1.5} isAnimationActive={false} />
+        )) : <>
+          <Area type="monotone" dataKey="tokens_in" name="Tokens in" stroke="#005B96" fill="#005B96" fillOpacity={0.16} strokeWidth={1.5} isAnimationActive={false} />
+          <Area type="monotone" dataKey="tokens_out" name="Tokens out" stroke="#0EA5E9" fill="#0EA5E9" fillOpacity={0.16} strokeWidth={1.5} isAnimationActive={false} />
+        </>}
       </AreaChart>
     </Chart>
   );
 }
 
-function CostChart({ d }: { d: Insights }) {
+function CostChart({ d, models }: { d: Insights; models: ModelColor[] }) {
   return (
     <Chart name="cost">
-      <BarChart data={d.timeline.points} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+      <BarChart data={d.timeline.cost_by_model} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
         <CartesianGrid stroke="#EEF1F5" vertical={false} />
         <XAxis dataKey="t" tick={AXIS} tickLine={false} axisLine={false} tickFormatter={tickOf(d.bucket, d.range)} minTickGap={28} />
         <YAxis tick={AXIS} tickLine={false} axisLine={false} width={48} tickFormatter={(v) => usd(Number(v))} />
-        <Tooltip labelFormatter={tipLabel} contentStyle={TIP} formatter={(v) => [usd(Number(v)), 'Cost']} />
-        <Bar dataKey="cost_usd" name="Cost" fill="#7C3AED" isAnimationActive={false} />
+        <Tooltip labelFormatter={tipLabel} contentStyle={TIP} formatter={(v, n) => [usd(Number(v)), String(n)]} />
+        {models.map((m) => <Bar key={m.label} dataKey={byName(m.label)} name={m.label} stackId="m" fill={m.color} isAnimationActive={false} />)}
       </BarChart>
     </Chart>
   );
@@ -109,10 +135,13 @@ function Health({ d }: { d: Insights }) {
   );
 }
 
-export function InsightsTab({ range, sourceId, openSessions, goConnect }: { range: Range; sourceId: number | null; openSessions: () => void; goConnect: () => void }) {
-  const q = useQuery({ queryKey: QK.insights(range, sourceId), queryFn: () => getInsights(range, sourceId) });
+export function InsightsTab({ range, filters, openSessions, goConnect }: { range: Range; filters: Filters; openSessions: () => void; goConnect: () => void }) {
+  const q = useQuery({ queryKey: QK.insights(range, filters), queryFn: () => getInsights(range, filters) });
+  const [tokenView, setTokenView] = useState<TokenView>('model');
   const d = q.data;
   const svc = useMemo(() => (d ? d.timeline.services.map((s, i) => ({ label: s, color: PALETTE[i % PALETTE.length] })) : []), [d]);
+  // one colour per model, the same in the token and cost charts
+  const models = useMemo<ModelColor[]>(() => (d?.timeline.models ?? []).map((m, i) => ({ label: m, color: m === 'Other' ? OTHER_COLOR : PALETTE[i % PALETTE.length] })), [d]);
   if (q.isLoading) return <Loading what="insights" />;
   if (q.isError || !d) return <Failed message="Could not load the insights." onRetry={() => q.refetch()} />;
   if (!d.sources.length && !d.totals.traces) {
@@ -126,16 +155,23 @@ export function InsightsTab({ range, sourceId, openSessions, goConnect }: { rang
       </Box>
     );
   }
+  const tiles = kpis(d);
   return (
     <div className="flex flex-col gap-3" data-obs-insights>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">{kpis(d).map((k) => <KpiTile key={k.label} k={k} />)}</div>
+      <div className={`grid grid-cols-2 gap-2 ${tiles.length > 7 ? 'sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9' : 'sm:grid-cols-4 xl:grid-cols-7'}`}>
+        {tiles.map((k) => <KpiTile key={k.label} k={k} />)}
+      </div>
       <div className="grid gap-3 xl:grid-cols-2">
         <Box title="Requests over time" sub="Traces per source"><Legend items={svc} /><ServiceChart d={d} data={d.timeline.requests_by_service} name="requests" /></Box>
         <Box title="Errors over time" sub="Turns with a failed step, per source"><Legend items={svc} /><ServiceChart d={d} data={d.timeline.errors_by_service} name="errors" /></Box>
         <Box title="Steps over time" sub="Agent invocations, model calls and tool calls">
           <Legend items={(['invoke_agent', 'chat', 'execute_tool', 'other'] as const).map((k) => ({ label: KIND_LABEL[k], color: KIND_COLOR[k] }))} /><StepsChart d={d} />
         </Box>
-        <Box title="Tokens over time" sub="Prompt (in) and reply (out)"><Legend items={[{ label: 'Tokens in', color: '#005B96' }, { label: 'Tokens out', color: '#0EA5E9' }]} /><TokensChart d={d} /></Box>
+        <Box title="Tokens over time" sub={tokenView === 'model' ? 'Prompt and reply tokens by model' : 'Prompt (in) and reply (out)'}
+          right={<Segmented label="Tokens view" value={tokenView} options={TOKEN_VIEWS} onChange={setTokenView} />}>
+          <Legend items={tokenView === 'model' ? models : [{ label: 'Tokens in', color: '#005B96' }, { label: 'Tokens out', color: '#0EA5E9' }]} />
+          <TokensChart d={d} view={tokenView} models={models} />
+        </Box>
       </div>
       <div className="grid gap-3 xl:grid-cols-2">
         <Box title="Latency by model" sub="Model-call duration percentiles">
@@ -189,7 +225,7 @@ export function InsightsTab({ range, sourceId, openSessions, goConnect }: { rang
         </Box>
         <Box title="Data health" sub="Share of the incoming data missing a field the views need"><Health d={d} /></Box>
       </div>
-      <Box title="Cost over time"><CostChart d={d} /></Box>
+      <Box title="Cost over time" sub="By model"><Legend items={models} /><CostChart d={d} models={models} /></Box>
     </div>
   );
 }

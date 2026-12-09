@@ -1055,6 +1055,7 @@ def test_schema_ensure_adds_the_new_columns_to_existing_tables():
         c.execute(text("CREATE TABLE grc_ai_obs_spans (id INTEGER PRIMARY KEY, tenant_id INTEGER, started_at TIMESTAMP)"))
         c.execute(text("CREATE TABLE grc_ai_obs_rule_hits (id INTEGER PRIMARY KEY, session_id INTEGER)"))
         c.execute(text("CREATE TABLE grc_ai_obs_eval_jobs (id INTEGER PRIMARY KEY)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_turns (id INTEGER PRIMARY KEY)"))
     schema.ensure(eng)
     schema.ensure(eng)                                      # idempotent
     cols = {t: {c["name"] for c in inspect(eng).get_columns(t)} for t in schema.COLUMNS}
@@ -1206,3 +1207,127 @@ def test_a_run_only_releases_its_own_lease(env):
         db.refresh(job)
         return job.running_until == theirs
     assert q(env, go)
+
+
+# ─── Monitor filters, per-model trends, activity metrics, prompt length ─────
+
+def set_attr(t, span, key, value):
+    """Set one attribute on the span of a trace() payload whose id starts with `span` (a1 = the root agent)."""
+    for sp in t["resourceSpans"][0]["scopeSpans"][0]["spans"]:
+        if sp["spanId"] == span * 8:
+            sp["attributes"] = [a for a in sp["attributes"] if a["key"] != key] + kv({key: value})
+    return t
+
+
+def activity(*, host="ws01", active=(1800.0, 600.0), sessions=2):
+    """Claude Code's activity metrics: active time (seconds, by type) and CLI sessions, as deltas."""
+    now = str(time.time_ns())
+
+    def m(name, points):
+        return {"name": name, "sum": {"aggregationTemporality": 1, "isMonotonic": True, "dataPoints": [
+            {"attributes": kv(a), "startTimeUnixNano": now, "timeUnixNano": now, "asDouble": float(v)} for v, a in points]}}
+    return {"resourceMetrics": [{"resource": {"attributes": kv({"service.name": "claude-code", "host.name": host})},
+                                 "scopeMetrics": [{"metrics": [
+                                     m("claude_code.active_time.total", [(active[0], {"type": "user"}), (active[1], {"type": "cli"})]),
+                                     m("claude_code.session.count", [(sessions, {})])]}]}]}
+
+
+def test_stream_filter_treats_no_stream_as_default(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(host="ws01", session="s-prod"), key, headers={"stream-name": "prod"}))
+    ok(post(env, "traces", trace(host="ws05", session="s-none"), key))           # no header: stream stays null
+    assert q(env, lambda db: sorted((s.host_name, s.stream) for s in db.query(AiObsSource).all())) == [("ws01", "prod"), ("ws05", None)]
+    c = env["client"]
+    for stream, host_, session in (("prod", "ws01", "s-prod"), ("default", "ws05", "s-none")):
+        ins = c.get(f"/ai-observability/insights?range=24h&stream={stream}").json()
+        assert ins["totals"]["traces"] == 1 and ins["gateway_included"] is False
+        assert [r["host_name"] for r in ins["by_source"]] == [host_]
+        rows = c.get(f"/ai-observability/sessions?range=24h&stream={stream}").json()["rows"]
+        assert [r["session_key"] for r in rows] == [session]
+        g = c.get(f"/ai-observability/graph?range=24h&stream={stream}").json()
+        assert [n["host_name"] for n in g["nodes"] if n["id"].startswith("source:")] == [host_]
+        sid = ins["by_source"][0]["source_id"]
+        assert {a["source_id"] for a in c.get(f"/ai-observability/behaviour?range=24h&stream={stream}").json()["agents"]} == {sid}
+    assert c.get("/ai-observability/insights?range=24h&stream=nope").json()["totals"]["traces"] == 0
+    assert c.get("/ai-observability/insights?range=24h").json()["totals"]["traces"] == 2
+
+
+def test_sub_agent_filter(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(session="s-main"), key))
+    ok(post(env, "traces", set_attr(trace(session="s-rev", model="claude-haiku-4-5"), "a1", "gen_ai.agent.name", "reviewer"), key))
+    ok(post(env, "metrics", metrics(host="ws01", session="s-main"), key))
+    c = env["client"]
+    srcs = c.get("/ai-observability/sources").json()["sources"]
+    assert srcs[0]["agents"] == ["claude-code", "reviewer"]
+    ins = c.get("/ai-observability/insights?range=24h&agent=reviewer").json()
+    assert ins["totals"]["traces"] == 1 and ins["totals"]["sessions"] == 1 and ins["totals"]["tokens"] == 3200
+    assert [m["model"] for m in ins["by_model"]] == ["claude-haiku-4-5"]       # metrics carry no sub-agent: left out
+    assert [r["session_key"] for r in c.get("/ai-observability/sessions?range=24h&agent=reviewer").json()["rows"]] == ["s-rev"]
+    ids = {n["id"] for n in c.get("/ai-observability/graph?range=24h&agent=reviewer").json()["nodes"]}
+    assert "agent:reviewer" in ids and "agent:claude-code" not in ids
+    assert [a["id"] for a in c.get("/ai-observability/behaviour?range=24h&agent=reviewer").json()["agents"]] == ["agent:reviewer"]
+    assert c.get("/ai-observability/insights?range=24h&agent=nobody").json()["totals"]["traces"] == 0
+
+
+def test_cost_and_token_trends_are_split_by_model(env):
+    key = new_key(env)
+    ok(post(env, "traces", set_attr(trace(session="mix"), "d4", "gen_ai.request.model", "claude-haiku-4-5"), key))
+    ok(post(env, "traces", trace(session="other", model="gpt-4o"), key))
+    tl = env["client"].get("/ai-observability/insights?range=24h").json()["timeline"]
+    assert set(tl["models"]) == {MODEL, "claude-haiku-4-5", "gpt-4o"} and "Other" not in tl["models"]
+    total = {m: sum(p[m] for p in tl["tokens_by_model"]) for m in tl["models"]}
+    assert total == {MODEL: 1500, "claude-haiku-4-5": 1700, "gpt-4o": 3200}      # a mixed turn splits by its model calls
+    for p, tk, cs in zip(tl["points"], tl["tokens_by_model"], tl["cost_by_model"]):
+        assert sum(tk[m] for m in tl["models"]) == p["tokens_in"] + p["tokens_out"]
+        assert sum(cs[m] for m in tl["models"]) == pytest.approx(p["cost_usd"], abs=1e-5)
+
+
+def test_more_than_six_models_fold_into_other():
+    from collections import Counter
+    from datetime import datetime
+    from grc.modules.ai_observability import stats
+    now = datetime(2026, 12, 9, 10, 0)
+    out = stats._model_series([now], {}, {now: Counter({f"m{i}": 100 - i for i in range(8)})})
+    assert out["models"] == [f"m{i}" for i in range(6)] + ["Other"]
+    assert out["tokens_by_model"][0]["Other"] == (100 - 6) + (100 - 7)
+
+
+def test_activity_metric_cards_only_when_sent(env):
+    key = new_key(env)
+    c = env["client"]
+    ok(post(env, "traces", trace(), key))
+    t = c.get("/ai-observability/insights?range=24h").json()["totals"]
+    assert t["active_time_s"] is None and t["cli_sessions"] is None
+    ok(post(env, "metrics", activity(), key))
+    t = c.get("/ai-observability/insights?range=24h").json()["totals"]
+    assert t["active_time_s"] == 2400.0 and t["cli_sessions"] == 2
+    assert t["tokens"] == 3200                                            # activity metrics are not tokens
+    assert c.get("/ai-observability/insights?range=24h&stream=other").json()["totals"]["active_time_s"] is None
+    assert c.get("/ai-observability/insights?range=24h&agent=claude-code").json()["totals"]["cli_sessions"] is None
+
+
+def test_fifteen_minute_range(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(), key))
+    c = env["client"]
+    ins = c.get("/ai-observability/insights?range=15m").json()
+    assert ins["bucket"] == "minute" and ins["totals"]["traces"] == 1 and 15 <= len(ins["timeline"]["points"]) <= 16
+    assert c.get("/ai-observability/sessions?range=15m").json()["total"] == 1
+    assert c.get("/ai-observability/graph?range=15m").status_code == 200
+    assert c.get("/ai-observability/insights?range=5m").status_code == 422
+
+
+def test_prompt_length_is_stored_without_the_text(env):
+    key = new_key(env)
+    now = str(time.time_ns())
+    a = {"event.name": "user_prompt", "session.id": "sess-pl", "prompt.id": "p9", "prompt_length": 1234}
+    logs = {"resourceLogs": [{"resource": {"attributes": kv({"service.name": "claude-code", "host.name": "ws01"})},
+                              "scopeLogs": [{"logRecords": [{"timeUnixNano": now, "body": {"stringValue": "claude_code.user_prompt"},
+                                                             "attributes": kv(a)}]}]}]}
+    ok(post(env, "logs", logs, key))
+    assert q(env, lambda db: (db.query(AiObsTurn).one().prompt_length, db.query(AiObsPayload).count())) == (1234, 0)
+    c = env["client"]
+    row = c.get("/ai-observability/sessions?range=24h").json()["rows"][0]
+    assert row["prompt_length"] == 1234 and row["first_message"] is None
+    assert c.get(f"/ai-observability/sessions/{row['id']}").json()["turns"][0]["prompt_length"] == 1234
