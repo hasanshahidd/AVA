@@ -232,7 +232,9 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
         _write_devices(getattr(adapter, "devices", None) or [], conn, db, result)
         return result
     if cat == "pentest":
-        return adapter.run_sync(since=conn.last_sync_at)
+        result = adapter.run_sync(since=conn.last_sync_at)
+        _write_exploits(getattr(adapter, "exploits", None) or [], conn, db, result)
+        return result
     if cat == "collab":
         return adapter.run_sync()
     if cat == "transcribe":
@@ -690,6 +692,60 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
             result.errors.append(f"device {d.device_id}: {exc}")
     db.commit()
     result.details["assets"] = {"devices": len(devices), "created": created, "updated": updated}
+
+
+_EXPLOIT_IDS_KEEP = 500  # ids remembered per asset so an overlapping re-sync never counts a confirmation twice
+
+
+def _write_exploits(confirms, conn: IntegrationConnection, db: Session, result: SyncResult) -> None:
+    """Confirmed exploits land on the asset they hit (matched only: a pentest target outside the
+    inventory is not created). Each sync pulls only new confirmations, so they add to what the asset
+    already carries. Display only: Risk Posture scores them from the sync history, never twice."""
+    meta = get_provider_meta(conn.integration_type)
+    if not confirms or not meta:
+        return
+    groups: Dict[tuple, list] = {}
+    for c in confirms:
+        if c.target_host or c.target_ip:
+            groups.setdefault(((c.target_host or "").lower() or None, c.target_ip or None), []).append(c)
+    matched = 0
+    for (host, ip), rows in groups.items():
+        try:
+            with db.begin_nested():
+                matched += _apply_exploits(db, conn, meta, host, ip, rows)
+        except Exception as exc:  # noqa: BLE001 - one target must not lose the rest
+            result.errors.append(f"exploit target {host or ip}: {exc}")
+    db.commit()
+    result.details["assets"] = {"targets": len(groups), "matched": matched}
+
+
+def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, rows) -> int:
+    """Merge one target's new confirmations into its asset's section; 1 when the target is an asset."""
+    from types import SimpleNamespace
+    from ...services.connector_asset import _iso, section_key, write_section
+    asset = _match_ci_asset(db, conn.tenant_id, SimpleNamespace(
+        serial_number=None, mac_address=None, fqdn=host if host and "." in host else None,
+        host_name=host, ip_address=ip, name=host))
+    if asset is None:
+        return 0
+    old = (asset.platform_properties or {}).get(section_key(meta.provider)) or {}
+    seen = list(old.get("exploit_ids") or [])
+    new = [c for c in rows if c.source_id not in seen]
+    if not new:
+        return 1
+    data = dict(old.get("data") or {})
+    latest = max([_iso(c.timestamp) for c in new if c.timestamp] + [data.get("last_exploited") or ""]) or None
+    data.update({
+        "exploit_count": int(data.get("exploit_count") or 0) + len(new),
+        "last_exploited": latest,
+        "cves": sorted({*(data.get("cves") or []), *(v for c in new for v in c.cve_ids or [])})[:100],
+        "exploits": list(dict.fromkeys([*(c.exploit_name for c in new if c.exploit_name),
+                                        *(data.get("exploits") or [])]))[:20],
+    })
+    write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
+                  connection_id=conn.id, record_id=new[-1].source_id, data=data, last_seen=latest,
+                  extra={"exploit_ids": (seen + [c.source_id for c in new])[-_EXPLOIT_IDS_KEEP:]})
+    return 1
 
 
 def _push_assets_as_cis(adapter, conn: IntegrationConnection, db: Session) -> Dict[str, Any]:

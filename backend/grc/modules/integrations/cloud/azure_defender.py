@@ -224,6 +224,7 @@ class AzureDefenderConnector(CloudConnectorBase):
             asset_type="cloud",
             vendor="microsoft",
             location=None,
+            metadata=_azure_meta(resource_id),
         )
         if was_new:
             result.assets_new += 1
@@ -285,3 +286,16 @@ class AzureDefenderConnector(CloudConnectorBase):
             result.vulnerabilities_new += 1
         else:
             result.vulnerabilities_updated += 1
+
+
+def _azure_meta(resource_id: str) -> Dict[str, Any]:
+    """Subscription, resource group and resource type, read from the ARM id itself."""
+    parts = resource_id.strip("/").split("/")
+    low = [p.lower() for p in parts]
+
+    def after(key: str):
+        return parts[low.index(key) + 1] if key in low and low.index(key) + 1 < len(parts) else None
+    provider = after("providers")
+    rtype = parts[low.index("providers") + 2] if provider and low.index("providers") + 2 < len(parts) else None
+    return {"provider": "azure", "subscription_id": after("subscriptions"), "resource_group": after("resourcegroups"),
+            "resource_type": f"{provider}/{rtype}" if provider and rtype else None}

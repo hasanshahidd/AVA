@@ -424,14 +424,16 @@ class PenTestAdapter(BaseConnectorAdapter):
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
-            confirms = self.fetch_exploits(since=since)
+            confirms = self.exploits = self.fetch_exploits(since=since)
             result.items_pulled = len(confirms)
             result.details["exploits"] = [
                 {
                     "id": c.source_id,
                     "host": c.target_host,
+                    "ip": c.target_ip,
                     "cves": c.cve_ids,
                     "exploit": c.exploit_name,
+                    "timestamp": _iso_utc(c.timestamp),
                 }
                 for c in confirms
             ]

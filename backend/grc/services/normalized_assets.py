@@ -43,6 +43,22 @@ MANUAL_FIELDS = frozenset({
 })
 
 
+CLOUD_SECTION = "cloud_resource"
+
+
+def _store_cloud_meta(asset, metadata: Optional[Dict[str, Any]]) -> None:
+    """The provider's resource details (type, network, tags ...) as the asset page's "Cloud resource"
+    section, merged so a sync that knows less never erases what another one wrote."""
+    meta = {k: v for k, v in (metadata or {}).items() if v not in (None, "", [], {})}
+    if not meta:
+        return
+    props = dict(getattr(asset, "platform_properties", None) or {})
+    prev = (props.get(CLOUD_SECTION) or {}).get("data") or {}
+    props[CLOUD_SECTION] = {"status": "discovered", "source": "cloud", "data": {**prev, **meta},
+                            "synced_at": datetime.utcnow().isoformat()}
+    asset.platform_properties = props
+
+
 @change_source("connector")
 def upsert_cloud_asset(
     db: Session,
@@ -117,6 +133,7 @@ def upsert_cloud_asset(
             existing.last_seen_source = source
         if hasattr(existing, "lifecycle_state") and not existing.lifecycle_state:
             existing.lifecycle_state = "active"
+        _store_cloud_meta(existing, metadata)
         # Recompute the derived criticality_score since classification or
         # internet_facing may have flipped on this run (rare for cloud
         # sources, but cheap insurance).
@@ -144,6 +161,7 @@ def upsert_cloud_asset(
         asset.last_seen_source = source
     if hasattr(asset, "lifecycle_state"):
         asset.lifecycle_state = "active"
+    _store_cloud_meta(asset, metadata)
     try:
         from .asset_criticality import recompute_for_asset
         recompute_for_asset(asset)

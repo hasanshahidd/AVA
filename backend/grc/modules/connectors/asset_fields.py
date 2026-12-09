@@ -270,3 +270,15 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("model", "Model", "profile.model", column="model"),
     ],
 }
+
+# ─── Pentest / DAST / bug bounty: confirmed exploits, summed per asset by the sync runner ─────────
+# Not scored here: Risk Posture already counts confirmed exploits from the sync history ("pentest" category).
+_PENTEST = [
+    F("exploit_count", "Confirmed exploits", "exploit_count", "number"),
+    F("last_exploited", "Last confirmed", "last_exploited", "date"),
+    F("cves", "CVEs exploited", "cves", "list"),
+    F("exploits", "Exploits / findings", "exploits", "list"),
+]
+for _p in ("metasploit", "core_impact", "nodezero", "acunetix", "burp_enterprise", "invicti",
+           "bugcrowd", "hackerone", "cobalt"):
+    ASSET_FIELDS[_p] = list(_PENTEST)

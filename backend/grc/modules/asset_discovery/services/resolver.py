@@ -319,6 +319,11 @@ def _apply_surface(asset: ITAsset, raw: Dict[str, Any]) -> None:
     for k in ("services", "smb", "tls_certs", "snmp_host_resources", "ai_services", "provenance"):
         if enrich.get(k):
             surface[k] = enrich[k]
+    # EASM vendors (Shodan / Censys / FOFA ...) put their services and CPEs at the top of the raw;
+    # the sweep's own probe (versions included) wins when both exist.
+    for k in ("services", "cpes"):
+        if raw.get(k) and k not in surface:
+            surface[k] = raw[k]
     surface = {k: v for k, v in surface.items() if v is not None}
     if not surface:
         return
