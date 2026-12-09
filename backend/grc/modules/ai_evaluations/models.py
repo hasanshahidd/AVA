@@ -47,7 +47,9 @@ class AiEvalDatasetVersion(Base):
 
 
 class AiEvalScorer(Base):
-    """A tenant-defined G-Eval criteria scorer: what to judge (criteria), optional steps, threshold and direction."""
+    """A tenant-defined G-Eval criteria scorer: what to judge (criteria), optional steps, threshold and direction.
+    Score type: numeric (0-10 / 10), boolean (pass = 1, fail = 0) or category (a healthy label = 1, else 0); for the
+    last two the threshold is the share of answers that must pass."""
 
     __tablename__ = "grc_ai_eval_scorers"
 
@@ -61,6 +63,9 @@ class AiEvalScorer(Base):
     uses = Column(JSON, nullable=True)                  # which of input / output / expected / context it reads
     threshold = Column(Float, nullable=False, default=0.5)
     direction = Column(String(8), nullable=False, default="higher")   # higher | lower is better
+    score_type = Column(String(10), nullable=False, default="numeric")   # numeric | boolean | category
+    categories = Column(JSON, nullable=True)            # category: the labels the judge picks from
+    healthy = Column(JSON, nullable=True)               # category: the labels that count as healthy (pass)
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

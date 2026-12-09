@@ -917,7 +917,9 @@ def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None, 
 
 # ─── Discovery: unhealthy turns ──────────────────────────────────────────────
 
-def discovery(db: Session, tid: int, rng: str, source_id: Optional[int] = None, limit: int = 200) -> Dict[str, Any]:
+def discovery(db: Session, tid: int, rng: str, source_id: Optional[int] = None, limit: int = 200,
+              kind: Optional[str] = None) -> Dict[str, Any]:
+    """Turns with a reason to look (kind: only those with that reason)."""
     since, until, _ = window(rng)
     T = AiObsTurn
     q = db.query(T).filter(T.tenant_id == tid, T.started_at >= since, T.started_at < until)
@@ -941,8 +943,51 @@ def discovery(db: Session, tid: int, rng: str, source_id: Optional[int] = None, 
             why.append({"kind": "rule", "label": f"{t.rule_hits} rule hit(s)"})
         if t.evaluation and t.evaluation.get("passed") is False:
             why.append({"kind": "evaluation", "label": "failed its online evaluation"})
-        if why:
+        if why and (kind is None or any(w["kind"] == kind for w in why)):
             s = srcs.get(t.source_id)
             out.append({**turn_view(t, 0), "session_id": t.session_id, "source": source_label(s) if s else None,
                         "source_id": t.source_id, "reasons": why})
-    return {"range": rng, "thresholds": {"slow_ms": slow, "expensive_usd": pricey}, "total": len(out), "rows": out[:limit]}
+    return {"range": rng, "kind": kind, "thresholds": {"slow_ms": slow, "expensive_usd": pricey}, "total": len(out),
+            "rows": out[:limit]}
+
+
+# ─── Quality: online evaluation scores over time ─────────────────────────────
+
+def quality(db: Session, tid: int, rng: str, job_id: Optional[int] = None) -> Dict[str, Any]:
+    """Per bucket of the turns' start time: each scorer's mean score (0-1) and the turns that failed their online
+    evaluation, from the turns' stored evaluations (scheduled jobs and "Evaluate session" alike)."""
+    from grc.modules.ai_evaluations.service import all_scorers
+    from .models import AiObsEvalJob
+    since, until, unit = window(rng)
+    T = AiObsTurn
+    rows = (db.query(T.started_at, T.evaluation).filter(T.tenant_id == tid, T.started_at >= since, T.started_at < until,
+                                                        T.evaluation.isnot(None))
+            .order_by(T.started_at.desc()).limit(ROW_CAP).all())
+    buckets = {b: {"scored": 0, "passed": 0, "failed": 0, "sums": defaultdict(float), "counts": Counter()}
+               for b in _steps(since, until, unit)}
+    seen: Counter = Counter()
+    for started, ev in rows:
+        if not ev or (job_id and ev.get("job_id") != job_id):
+            continue
+        b = buckets.get(_floor(started, unit))
+        if b is None:
+            continue
+        b["scored"] += 1
+        b["passed"] += ev.get("passed") is True
+        b["failed"] += ev.get("passed") is False
+        for k, m in (ev.get("metrics") or {}).items():
+            if (m or {}).get("status") == "scored" and m.get("score") is not None:
+                b["sums"][k] += m["score"]
+                b["counts"][k] += 1
+                seen[k] += 1
+    names = {s["key"]: s["name"] for s in all_scorers(db, tid)}
+    points = [{"t": iso(t), "scored": b["scored"], "passed": b["passed"], "failed": b["failed"],
+               **{k: round(b["sums"][k] / n, 4) for k, n in b["counts"].items()}} for t, b in buckets.items()]
+    scored, failed = sum(p["scored"] for p in points), sum(p["failed"] for p in points)
+    passed = sum(p["passed"] for p in points)
+    jobs = db.query(AiObsEvalJob.id, AiObsEvalJob.name).filter(AiObsEvalJob.tenant_id == tid).order_by(AiObsEvalJob.name)
+    return {"range": rng, "bucket": unit, "job_id": job_id, "points": points,
+            "scorers": [{"key": k, "name": names.get(k, k), "scored": n} for k, n in seen.most_common()],
+            "jobs": [{"id": i, "name": n} for i, n in jobs],
+            "totals": {"scored": scored, "passed": passed, "failed": failed,
+                       "pass_rate": round(passed / (passed + failed), 4) if passed + failed else None}}

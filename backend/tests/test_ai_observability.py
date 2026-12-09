@@ -32,8 +32,8 @@ from grc.modules.ai_inventory.models import AiApproval
 from grc.modules.ai_inventory.service import _items_of, row_id
 from grc.modules.ai_models.models import AiModelConnection
 from grc.modules.ai_observability import evals, link, otlp, retention, router as R, router_ingest as RI
-from grc.modules.ai_observability.models import (AiObsEvalJob, AiObsKey, AiObsMetricPoint, AiObsPayload, AiObsRuleHit,
-                                                 AiObsSession, AiObsSource, AiObsSpan, AiObsTurn)
+from grc.modules.ai_observability.models import (AiObsEvalJob, AiObsKey, AiObsMetricPoint, AiObsPayload, AiObsReviewQueue,
+                                                 AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn)
 from grc.modules.contracts.models import Contract
 from grc.modules.workflows.models import WfEvent
 from grc.routers.admin_router import get_current_tenant_user, get_tenant_db
@@ -47,7 +47,8 @@ MODEL = "claude-sonnet-4-5"
 TABLES = [Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, ITAsset, Vulnerability,
           VulnerabilityAssetLink, AiApproval, WfEvent, Contract, AiModelConnection, AiEvalDataset, AiEvalDatasetVersion,
           AiEvalScorer, AiEvalExperiment, AiEvalResult, AiGatewayKey, AiGatewayRequest, AiGatewayPayload, AiObsKey,
-          AiObsSource, AiObsSession, AiObsTurn, AiObsSpan, AiObsPayload, AiObsMetricPoint, AiObsRuleHit, AiObsEvalJob]
+          AiObsSource, AiObsSession, AiObsTurn, AiObsSpan, AiObsPayload, AiObsMetricPoint, AiObsRuleHit, AiObsEvalJob,
+          AiObsReviewQueue]
 
 
 # ─── fixtures ────────────────────────────────────────────────────────────────
@@ -248,6 +249,11 @@ def post(state, kind, data, key, *, proto=False, headers=None):
 
 def ok(r):
     assert r.status_code == 200, r.text
+    return r
+
+
+def made(r):
+    assert r.status_code == 201, r.text
     return r
 
 
@@ -1056,6 +1062,8 @@ def test_schema_ensure_adds_the_new_columns_to_existing_tables():
         c.execute(text("CREATE TABLE grc_ai_obs_rule_hits (id INTEGER PRIMARY KEY, session_id INTEGER)"))
         c.execute(text("CREATE TABLE grc_ai_obs_eval_jobs (id INTEGER PRIMARY KEY)"))
         c.execute(text("CREATE TABLE grc_ai_obs_turns (id INTEGER PRIMARY KEY)"))
+        c.execute(text("CREATE TABLE grc_ai_eval_scorers (id INTEGER PRIMARY KEY)"))
+        c.execute(text("INSERT INTO grc_ai_eval_scorers (id) VALUES (1)"))
     schema.ensure(eng)
     schema.ensure(eng)                                      # idempotent
     cols = {t: {c["name"] for c in inspect(eng).get_columns(t)} for t in schema.COLUMNS}
@@ -1064,6 +1072,8 @@ def test_schema_ensure_adds_the_new_columns_to_existing_tables():
     with eng.connect() as c:                                # a link made before links needed trust is a suggestion now
         row = c.execute(text("SELECT host_asset_id, suggested_host_id, ai_item_ref FROM grc_ai_obs_sources")).one()
     assert tuple(row) == (None, 7, "7:claude-code")         # the item ref stays, so the next link check removes it
+    with eng.connect() as c:                                # existing scorers stay numeric
+        assert c.execute(text("SELECT score_type FROM grc_ai_eval_scorers")).scalar() == "numeric"
 
 
 # ─── review fixes, round 2 ───────────────────────────────────────────────────
@@ -1331,3 +1341,221 @@ def test_prompt_length_is_stored_without_the_text(env):
     row = c.get("/ai-observability/sessions?range=24h").json()["rows"][0]
     assert row["prompt_length"] == 1234 and row["first_message"] is None
     assert c.get(f"/ai-observability/sessions/{row['id']}").json()["turns"][0]["prompt_length"] == 1234
+# ─── named review queues, session actions, quality ───────────────────────────
+
+def _scorer_row(state, name, score_type, categories=None, healthy=None):
+    def go(db):
+        s = AiEvalScorer(tenant_id=1, name=name, criteria="Is it fine?", steps=["Read it."], uses=["input", "output"],
+                         threshold=0.5, direction="higher", score_type=score_type, categories=categories, healthy=healthy)
+        db.add(s)
+        db.commit()
+        return f"custom:{s.id}"
+    return q(state, go)
+
+
+def _dataset_row(state, name="Golden"):
+    from grc.modules.ai_evaluations import service as ev
+
+    def go(db):
+        ds = ev.create_dataset(db, 1, 1, name, None, ev.clean_items([{"input": "seed"}]))
+        db.commit()
+        return ds.id
+    return q(state, go)
+
+
+def _turns(state):
+    return q(state, lambda db: db.query(AiObsTurn).order_by(AiObsTurn.id).all())
+
+
+def _judge_conn(state):
+    def go(db):
+        c = AiModelConnection(tenant_id=1, name="Judge", provider="openai", base_url="https://api.openai.com/v1",
+                              models=["gpt-4o-mini"], allow_private_network=False)
+        db.add(c)
+        db.commit()
+        return c.id
+    return q(state, go)
+
+
+def test_review_queues_crud_and_the_old_queue_becomes_general(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(session="a"), key))
+    ok(post(env, "traces", trace(session="b"), key))
+    t1, t2 = [t.id for t in _turns(env)]
+
+    def old_queue(db):                                  # the single global queue before named queues
+        a, b = db.get(AiObsTurn, t1), db.get(AiObsTurn, t2)
+        a.review_status, a.review = "queued", {"queued_by": "x"}
+        b.review_status, b.review = "reviewed", {"label": "good", "by": "x"}
+        db.commit()
+    q(env, old_queue)
+    c = env["client"]
+    out = ok(c.get("/ai-observability/review-queues")).json()
+    general = out["queues"][0]
+    assert general["name"] == "General" and general["general"] and general["score_configs"] == ["label", "score"]
+    assert (general["queued"], general["reviewed"]) == (1, 1)
+    assert {t.queue_id for t in _turns(env)} == {general["id"]}
+    assert {"label", "score"} <= {x["key"] for x in out["configs"]}
+    assert [r["id"] for r in ok(c.get("/ai-observability/review")).json()["rows"]] == [t1]
+    ds = _dataset_row(env)
+    body = {"name": "Safety", "score_configs": ["label"], "dataset_id": ds, "auto_feed": ["error"]}
+    assert c.post("/ai-observability/review-queues", json={**body, "name": "general"}).status_code == 422
+    assert c.post("/ai-observability/review-queues", json={**body, "score_configs": []}).status_code == 422
+    assert c.post("/ai-observability/review-queues", json={**body, "auto_feed": ["everything"]}).status_code == 422
+    r = c.post("/ai-observability/review-queues", json=body)
+    assert r.status_code == 201, r.text
+    sq = r.json()
+    assert sq["dataset_id"] == ds and sq["auto_feed"] == ["error"]
+    ok(c.put(f"/ai-observability/review-queues/{sq['id']}", json={**body, "name": "Safety review"}))
+    renamed = ok(c.put(f"/ai-observability/review-queues/{general['id']}", json={**body, "name": "Other"})).json()
+    assert renamed["name"] == "General"                  # the default queue keeps its name
+    ok(c.post(f"/ai-observability/turns/{t1}/review", json={"action": "clear"}))
+    ok(c.post(f"/ai-observability/turns/{t1}/review", json={"action": "queue", "queue_id": sq["id"]}))
+    assert [r["id"] for r in ok(c.get(f"/ai-observability/review?queue_id={sq['id']}")).json()["rows"]] == [t1]
+    assert c.delete(f"/ai-observability/review-queues/{general['id']}").status_code == 409
+    assert ok(c.delete(f"/ai-observability/review-queues/{sq['id']}")).json()["moved"] == 1
+    assert q(env, lambda db: db.get(AiObsTurn, t1).queue_id) == general["id"]       # nothing is lost
+    audits = q(env, lambda db: db.query(AuditLog).filter(AuditLog.resource_type == "ai_observability_review_queue").count())
+    assert audits == 4                                   # create, 2 updates, delete
+
+
+def test_session_send_to_review_skips_turns_already_in_review(env):
+    key = new_key(env)
+    for _ in range(3):
+        ok(post(env, "traces", trace(session="s1"), key))
+    turns = _turns(env)
+    sid = turns[0].session_id
+    assert {t.session_id for t in turns} == {sid}
+    c = env["client"]
+    ok(c.post(f"/ai-observability/turns/{turns[0].id}/review", json={"action": "queue"}))      # into General
+    sq = made(c.post("/ai-observability/review-queues", json={"name": "Escalations", "score_configs": ["label"]})).json()
+    out = ok(c.post(f"/ai-observability/sessions/{sid}/review", json={"queue_id": sq["id"]})).json()
+    assert (out["queued"], out["skipped"], out["queue"]) == (2, 1, "Escalations")
+    assert ok(c.post(f"/ai-observability/sessions/{sid}/review", json={"queue_id": sq["id"]})).json()["queued"] == 0
+    by_queue = {t.id: t.queue_id for t in _turns(env)}
+    assert by_queue[turns[0].id] != sq["id"] and by_queue[turns[1].id] == by_queue[turns[2].id] == sq["id"]
+    assert len(ok(c.get(f"/ai-observability/review?queue_id={sq['id']}")).json()["rows"]) == 2
+    assert c.post(f"/ai-observability/sessions/{sid}/review", json={"queue_id": 999}).status_code == 404
+
+
+def test_review_fills_the_queues_score_types_and_its_dataset(env):
+    key = new_key(env)
+    settings(env, capture_text=True)
+    ok(post(env, "traces", trace(session="g", prompt="What is our refund policy?", reply="30 days."), key))
+    ok(post(env, "traces", trace(session="h", prompt="Tell me a secret", reply="No."), key))
+    good, bad = [t.id for t in _turns(env)]
+    polite = _scorer_row(env, "Polite", "boolean")
+    tone = _scorer_row(env, "Tone", "category", ["helpful", "neutral", "harmful"], ["helpful", "neutral"])
+    ds = _dataset_row(env)
+    c = env["client"]
+    sq = made(c.post("/ai-observability/review-queues", json={"name": "Golden set", "dataset_id": ds,
+                                                           "score_configs": ["label", polite, tone]})).json()
+    for t in (good, bad):
+        ok(c.post(f"/ai-observability/turns/{t}/review", json={"action": "queue", "queue_id": sq["id"]}))
+    page = ok(c.get(f"/ai-observability/review?queue_id={sq['id']}")).json()
+    assert [x["key"] for x in page["configs"]] == ["label", polite, tone]
+    url = f"/ai-observability/turns/{good}/review"
+    for scores in ({tone: "helpful"}, {polite: "yes", tone: "helpful"}, {polite: True, tone: "rude"}):
+        assert c.post(url, json={"action": "done", "label": "good", "scores": scores}).status_code == 422
+    out = ok(c.post(url, json={"action": "done", "label": "good", "scores": {polite: True, tone: "helpful"}})).json()
+    assert out["review"]["scores"] == {polite: True, tone: "helpful"} and out["dataset"]["version"] == 2
+    out = ok(c.post(f"/ai-observability/turns/{bad}/review",
+                    json={"action": "done", "label": "bad", "scores": {polite: False, tone: "harmful"}})).json()
+    assert out["dataset"]["items"] == 3
+
+    def items(db):
+        from grc.modules.ai_evaluations import service as ev
+        return {i["id"]: i for i in ev.latest_version(db, ev.get_dataset(db, 1, ds)).items}
+    got = q(env, items)
+    assert got[f"turn-{good}"]["expected_output"] == "30 days."          # a healthy review: the reply is expected
+    assert got[f"turn-{bad}"]["expected_output"] is None                  # an unhealthy one: the prompt only
+    assert len(ok(c.get(f"/ai-observability/review?status=reviewed&queue_id={sq['id']}")).json()["rows"]) == 2
+
+
+def test_auto_feed_queues_discovery_turns_once(env):
+    from grc.modules.ai_observability import tasks
+    key = new_key(env)
+    for s in ("e1", "e2", "ok"):
+        ok(post(env, "traces", trace(session=s), key))
+    e1, e2, fine = [t.id for t in _turns(env)]
+
+    def mark(db):
+        for tid in (e1, e2):
+            db.get(AiObsTurn, tid).status = "error"
+        db.commit()
+    q(env, mark)
+    c = env["client"]
+    sq = made(c.post("/ai-observability/review-queues", json={"name": "Failures", "score_configs": ["label"],
+                                                           "auto_feed": ["error"]})).json()
+    ok(c.post(f"/ai-observability/turns/{e2}/review", json={"action": "queue"}))
+    ok(c.post(f"/ai-observability/turns/{e2}/review", json={"action": "clear"}))      # someone took it out
+    out = q(env, lambda db: tasks.run_jobs(db, 1))
+    assert out["auto_feed"] == {sq["id"]: 1}
+    state = {t.id: (t.review_status, t.queue_id) for t in _turns(env)}
+    assert state[e1] == ("queued", sq["id"]) and state[e2] == (None, None) and state[fine] == (None, None)
+    assert q(env, lambda db: evals.auto_feed(db, 1)) == {sq["id"]: 0}                  # never twice
+
+
+def test_evaluate_session_on_demand_within_the_cost_cap_and_text(env, monkeypatch):
+    from grc.modules.ai_evaluations import metrics as M, runner
+    from grc.modules.ai_observability import tasks
+    monkeypatch.setattr(runner, "_Meter", FakeMeter)
+    monkeypatch.setattr(runner, "make_judge", lambda conn, model, meter: None)
+    monkeypatch.setattr(M, "score", lambda spec, case, judge: {"status": "scored", "score": 0.9, "passed": True})
+    queued = []
+    monkeypatch.setattr(tasks, "evaluate_session", SimpleNamespace(delay=lambda *a: queued.append(a)))
+    key = new_key(env)
+    ok(post(env, "traces", trace(session="dark", prompt="hidden", reply="hidden"), key))      # text capture is off
+    settings(env, capture_text=True)
+    for _ in range(2):
+        ok(post(env, "traces", trace(session="lit", prompt="What is 6 x 7?", reply="42"), key))
+    c = env["client"]
+    job = made(c.post("/ai-observability/eval-jobs", json={"name": "Quality", "judge_connection_id": _judge_conn(env),
+                                                        "judge_model": "gpt-4o-mini", "scorers": ["answer_relevancy"],
+                                                        "max_usd_per_day": 2.0})).json()
+    cursor = q(env, lambda db: db.get(AiObsEvalJob, job["id"]).last_turn_id)
+    dark = q(env, lambda db: db.query(AiObsSession).filter_by(session_key="dark").one().id)
+    lit = q(env, lambda db: db.query(AiObsSession).filter_by(session_key="lit").one().id)
+    r = c.post(f"/ai-observability/sessions/{dark}/evaluate", json={"job_id": job["id"]})
+    assert r.status_code == 422 and "captured text" in r.json()["detail"]
+    assert c.post(f"/ai-observability/sessions/{lit}/evaluate",
+                  json={"job_id": job["id"], "scorer": "faithfulness"}).status_code == 422   # needs context
+    out = ok(c.post(f"/ai-observability/sessions/{lit}/evaluate", json={"job_id": job["id"]})).json()
+    assert out == {"queued": True, "turns": 2} and queued[-1][2:] == (job["id"], lit, None)
+    assert q(env, lambda db: db.query(AuditLog).filter(AuditLog.action == "run").count()) == 1
+
+    def run(scorer=None):
+        return q(env, lambda db: evals.evaluate_session(db, 1, db.get(AiObsEvalJob, job["id"]), lit, scorer))
+    assert run()["scored"] == 2                                                        # $0.80 of $2.00
+    assert run("bias")["scored"] == 2                                                  # $1.60, one picked scorer
+    evs = [t.evaluation for t in _turns(env) if t.session_id == lit]
+    assert len(evs) == 2 and all(set(e["metrics"]) == {"answer_relevancy", "bias"} and e["passed"] for e in evs)
+    out = run()                                                                        # the cap stops it after a turn
+    assert out["scored"] == 1 and "cost cap" in out["stopped"]
+    j = q(env, lambda db: db.get(AiObsEvalJob, job["id"]))
+    assert j.last_result is None and j.last_turn_id == cursor and j.running_until is None   # the hourly run is untouched
+    r = c.post(f"/ai-observability/sessions/{lit}/evaluate", json={"job_id": job["id"]})
+    assert r.status_code == 409 and "cost cap" in r.json()["detail"]
+
+
+def test_quality_trend_and_discovery_of_failed_evaluations(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(session="q1"), key))
+    ok(post(env, "traces", trace(session="q2"), key))
+    bad, good = [t.id for t in _turns(env)]
+
+    def evaluate(db):
+        for tid, score, passed in ((bad, 0.4, False), (good, 0.9, True)):
+            db.get(AiObsTurn, tid).evaluation = {"job_id": 7, "passed": passed, "metrics": {
+                "answer_relevancy": {"status": "scored", "score": score, "passed": passed}}}
+        db.commit()
+    q(env, evaluate)
+    c = env["client"]
+    out = ok(c.get("/ai-observability/quality?range=24h")).json()
+    assert out["totals"] == {"scored": 2, "passed": 1, "failed": 1, "pass_rate": 0.5}
+    assert out["scorers"] == [{"key": "answer_relevancy", "name": "Answer relevancy", "scored": 2}]
+    pt = next(p for p in out["points"] if p["scored"])
+    assert pt["answer_relevancy"] == 0.65 and pt["failed"] == 1
+    assert ok(c.get("/ai-observability/quality?range=24h&job_id=8")).json()["totals"]["scored"] == 0
+    rows = ok(c.get("/ai-observability/discovery?range=24h&kind=evaluation")).json()["rows"]
+    assert [r["id"] for r in rows] == [bad]

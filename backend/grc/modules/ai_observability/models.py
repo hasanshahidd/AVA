@@ -10,6 +10,7 @@ grc_ai_obs_payloads      prompt / reply / tool text of a turn: only when the ten
 grc_ai_obs_metric_points metric samples (e.g. claude_code.token.usage) as deltas, so sums are true.
 grc_ai_obs_rule_hits     governance rule hits (metadata only): the evidence dataset and the findings' source.
 grc_ai_obs_eval_jobs     scheduled online evaluations of new turns with F17 scorers.
+grc_ai_obs_review_queues named human review queues: score configs to fill, a target dataset, an auto-feed filter.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from sqlalchemy import (JSON, BigInteger, Boolean, Column, DateTime, Float, Fore
 from grc.models._00_base import Base
 
 __all__ = ["AiObsKey", "AiObsSource", "AiObsSession", "AiObsTurn", "AiObsSpan", "AiObsPayload", "AiObsMetricPoint",
-           "AiObsRuleHit", "AiObsEvalJob"]
+           "AiObsRuleHit", "AiObsEvalJob", "AiObsReviewQueue"]
 
 
 class AiObsKey(Base):
@@ -132,7 +133,8 @@ class AiObsTurn(Base):
     has_content = Column(Boolean, nullable=False, default=False)
     prompt_length = Column(Integer, nullable=True)               # characters of the user prompt (sent even with text off)
     review_status = Column(String(12), nullable=True)            # queued | reviewed
-    review = Column(JSON, nullable=True)                         # {label, score, note, by, at}
+    queue_id = Column(Integer, nullable=True)                    # the review queue it is in (one at a time)
+    review = Column(JSON, nullable=True)                         # {label, score, scores{key: value}, note, by, at}
     evaluation = Column(JSON, nullable=True)                     # {job_id, at, metrics{key:{score,passed}}, passed}
 
     __table_args__ = (UniqueConstraint("tenant_id", "source_id", "trace_id", name="uq_ai_obs_turn_trace"),
@@ -248,3 +250,18 @@ class AiObsEvalJob(Base):
     last_result = Column(JSON, nullable=True)                # {scored, passed, failed, skipped, errors, cost_usd}
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class AiObsReviewQueue(Base):
+    __tablename__ = "grc_ai_obs_review_queues"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    score_configs = Column(JSON, nullable=False, default=list)   # keys: evals.REVIEW_CONFIGS or F17 scorer keys
+    dataset_id = Column(Integer, nullable=True)                  # F17 dataset reviewed turns are added to
+    auto_feed = Column(JSON, nullable=True)                      # Discovery kinds the hourly job queues here
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_ai_obs_queue_name"),)

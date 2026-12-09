@@ -11,7 +11,7 @@ import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { focusRing, T } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../../admin/ai-guardrails/_box';
 import { ConfirmHost, confirmDialog } from '../../../helpdesk/_confirm';
-import { api, errText, KEYS, when, type Direction, type Scorer, type Use } from '../_api';
+import { api, errText, KEYS, when, type Direction, type Scorer, type ScoreType, type Use } from '../_api';
 import { BTN, Chip, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY, TD, TH } from '../_ui';
 
 const USES: { key: Use; label: string }[] = [
@@ -19,21 +19,30 @@ const USES: { key: Use; label: string }[] = [
   { key: 'context', label: 'Context' }, { key: 'system', label: 'System prompt' },
 ];
 type Band = { min: number; max: number; outcome: string };
-type Draft = { id: number | null; name: string; description: string; criteria: string; steps: string[]; rubric: Band[]; uses: Use[]; threshold: number; direction: Direction };
-const blank = (): Draft => ({ id: null, name: '', description: '', criteria: '', steps: [], rubric: [], uses: ['input', 'output'], threshold: 0.6, direction: 'higher' });
+type Draft = { id: number | null; name: string; description: string; criteria: string; steps: string[]; rubric: Band[]; uses: Use[]; threshold: number; direction: Direction;
+  score_type: ScoreType; categories: string; healthy: string[] };
+const blank = (): Draft => ({ id: null, name: '', description: '', criteria: '', steps: [], rubric: [], uses: ['input', 'output'], threshold: 0.6, direction: 'higher',
+  score_type: 'numeric', categories: '', healthy: [] });
+const TYPES: { value: ScoreType; label: string }[] = [
+  { value: 'numeric', label: 'Score from 0 to 10 (shown as 0 to 1)' }, { value: 'boolean', label: 'Pass or fail' }, { value: 'category', label: 'One of your labels' },
+];
+const labelsOf = (s: string) => Array.from(new Set(s.split(',').map((x) => x.trim()).filter(Boolean)));
 
 function ScorerEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: () => void; onSaved: () => void }) {
   const [d, setD] = useState<Draft>(draft);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const set = (p: Partial<Draft>) => { setD({ ...d, ...p }); setMsg(null); };
+  const numeric = d.score_type === 'numeric';
+  const labels = labelsOf(d.categories);
   const save = async () => {
     setBusy(true); setMsg(null);
     try {
       await api.saveScorer(d.id, {
         name: d.name.trim(), description: d.description.trim() || null, criteria: d.criteria.trim(),
-        steps: d.steps.map((s) => s.trim()).filter(Boolean), rubric: d.rubric.map((b) => ({ ...b, outcome: b.outcome.trim() })),
-        uses: d.uses, threshold: d.threshold, direction: d.direction,
+        steps: d.steps.map((s) => s.trim()).filter(Boolean), rubric: numeric ? d.rubric.map((b) => ({ ...b, outcome: b.outcome.trim() })) : [],
+        uses: d.uses, threshold: d.threshold, direction: numeric ? d.direction : 'higher', score_type: d.score_type,
+        categories: d.score_type === 'category' ? labels : [], healthy: d.score_type === 'category' ? d.healthy.filter((h) => labels.includes(h)) : [],
       });
       onSaved();
     } catch (e) { setMsg(errText(e, 'save the scorer')); setBusy(false); }
@@ -56,6 +65,26 @@ function ScorerEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: () =
           <textarea value={d.criteria} onChange={(e) => set({ criteria: e.target.value })} rows={4} maxLength={4000} className={INPUT} style={{ borderColor: T.border, color: T.text }}
             placeholder="The answer cites the relevant policy section and never promises an outcome the bank cannot guarantee." />
         </label>
+        <label className={LABEL}>The judge answers with
+          <select value={d.score_type} onChange={(e) => set({ score_type: e.target.value as ScoreType })} className={INPUT} style={{ borderColor: T.border, color: T.text }} data-scorer-type>
+            {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+          </select>
+        </label>
+        {d.score_type === 'category' && (
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="text-[12px] font-semibold">Labels (2 to 12, comma separated) and which count as healthy</legend>
+            <input value={d.categories} onChange={(e) => set({ categories: e.target.value })} maxLength={600} placeholder="helpful, neutral, harmful" aria-label="Labels" className={INPUT} style={{ borderColor: T.border, color: T.text }} />
+            {labels.length > 0 && (
+              <div className="flex flex-wrap gap-3">
+                {labels.map((l) => (
+                  <label key={l} className="flex items-center gap-1.5 text-[12.5px]">
+                    <input type="checkbox" checked={d.healthy.includes(l)} onChange={(e) => set({ healthy: e.target.checked ? [...d.healthy, l] : d.healthy.filter((x) => x !== l) })} />{l}
+                  </label>
+                ))}
+              </div>
+            )}
+          </fieldset>
+        )}
         <fieldset className="flex flex-col gap-1.5">
           <legend className="text-[12px] font-semibold">The judge reads</legend>
           <div className="flex flex-wrap gap-3">
@@ -80,7 +109,7 @@ function ScorerEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: () =
           ))}
           {d.steps.length < 8 && <button type="button" onClick={() => set({ steps: [...d.steps, ''] })} className={`${BTN} self-start`} style={{ borderColor: T.border, color: T.base }}><Plus size={13} aria-hidden /> Add step</button>}
         </fieldset>
-        <fieldset className="flex flex-col gap-1.5">
+        {numeric && <fieldset className="flex flex-col gap-1.5">
           <legend className="text-[12px] font-semibold">Rubric (optional): what each band of the 0-10 score means</legend>
           {d.rubric.map((b, i) => (
             <div key={i} className="flex flex-wrap items-center gap-1.5">
@@ -95,15 +124,15 @@ function ScorerEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: () =
             <button type="button" onClick={() => { const lo = d.rubric.length ? Math.min(10, Math.max(...d.rubric.map((b) => b.max)) + 1) : 0; set({ rubric: [...d.rubric, { min: lo, max: Math.min(10, lo + 2), outcome: '' }] }); }}
               className={`${BTN} self-start`} style={{ borderColor: T.border, color: T.base }}><Plus size={13} aria-hidden /> Add band</button>
           )}
-        </fieldset>
+        </fieldset>}
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className={LABEL}>Direction
+          {numeric && <label className={LABEL}>Direction
             <select value={d.direction} onChange={(e) => set({ direction: e.target.value as Direction })} className={INPUT} style={{ borderColor: T.border, color: T.text }}>
               <option value="higher">Higher is better (the mean must be at least the threshold)</option>
               <option value="lower">Lower is better (the mean must be at most the threshold)</option>
             </select>
-          </label>
-          <label className={LABEL}>Default threshold (0 to 1)
+          </label>}
+          <label className={LABEL}>{numeric ? 'Default threshold (0 to 1)' : 'Pass rate needed (0 to 1): the share of answers that must pass'}
             <input type="number" min={0} max={1} step={0.05} value={d.threshold} onChange={(e) => set({ threshold: Math.min(1, Math.max(0, Number(e.target.value))) })} className={`${INPUT} tabular-nums`} style={{ borderColor: T.border, color: T.text }} />
           </label>
         </div>
@@ -174,15 +203,18 @@ export default function ScorersPage() {
                               <div style={{ overflowWrap: 'anywhere' }}>{s.kind === 'criteria' && !s.builtin ? s.criteria : s.description}</div>
                               {!s.builtin && s.description && <div className="text-[11.5px]" style={{ color: T.muted }}>{s.description}</div>}
                               {!!s.steps?.length && <div className="text-[11px]" style={{ color: T.muted }}>{s.steps.length} fixed evaluation step{s.steps.length === 1 ? '' : 's'}</div>}
+                              {s.score_type === 'category' && <div className="text-[11px]" style={{ color: T.muted }}>Labels: {(s.categories ?? []).join(', ')}</div>}
                               {!!s.rubric?.length && <div className="text-[11px]" style={{ color: T.muted }}>Rubric: {s.rubric.map((b) => `${b.min}-${b.max} ${b.outcome}`).join(' · ')}</div>}
                             </td>
                             <td className={`${TD} text-[11.5px]`}>{s.kind === 'metric' ? (s.needs_context ? 'Answer, context' : 'Prompt, answer') : (s.uses ?? []).map((u) => USES.find((x) => x.key === u)?.label ?? u).join(', ')}</td>
-                            <td className={`${TD} tabular-nums`}>{s.direction === 'higher' ? '≥' : '≤'} {s.threshold}<div className="text-[11px]" style={{ color: T.muted }}>{s.direction === 'higher' ? 'higher is better' : 'lower is better'}</div></td>
+                            <td className={`${TD} tabular-nums`}>{!s.score_type || s.score_type === 'numeric' ? <>{s.direction === 'higher' ? '≥' : '≤'} {s.threshold}<div className="text-[11px]" style={{ color: T.muted }}>{s.direction === 'higher' ? 'higher is better' : 'lower is better'}</div></>
+                              : <>{Math.round(s.threshold * 100)}% pass<div className="text-[11px]" style={{ color: T.muted }}>{s.score_type === 'boolean' ? 'pass or fail' : `healthy: ${(s.healthy ?? []).join(', ')}`}</div></>}</td>
                             {title === 'Your scorers' && (
                               <td className={`${TD} text-right`}>
                                 {canEdit && (
                                   <span className="inline-flex gap-1">
-                                    <button type="button" onClick={() => setEditor({ id: s.id ?? null, name: s.name, description: s.description ?? '', criteria: s.criteria ?? '', steps: s.steps ?? [], rubric: s.rubric ?? [], uses: s.uses ?? ['input', 'output'], threshold: s.threshold, direction: s.direction })}
+                                    <button type="button" onClick={() => setEditor({ id: s.id ?? null, name: s.name, description: s.description ?? '', criteria: s.criteria ?? '', steps: s.steps ?? [], rubric: s.rubric ?? [], uses: s.uses ?? ['input', 'output'], threshold: s.threshold, direction: s.direction,
+                                      score_type: s.score_type ?? 'numeric', categories: (s.categories ?? []).join(', '), healthy: s.healthy ?? [] })}
                                       className={BTN} style={{ borderColor: T.base, color: T.base }}>Edit</button>
                                     <button type="button" onClick={() => remove(s)} className={BTN} style={{ borderColor: T.border, color: T.danger }} aria-label={`Delete ${s.name}`}><Trash2 size={13} aria-hidden /></button>
                                   </span>

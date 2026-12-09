@@ -17,6 +17,7 @@ import {
   Box, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Loading, Segmented, SevChip, SourceMark, StatusDot, TD, TH, btn,
   compact, ms, pct, usd, when,
 } from '../../_ui';
+import { SessionActions } from '../../_session_actions';
 
 /** Steps as a tree: children under their parent span, in time order. */
 function tree(steps: Step[]): { s: Step; depth: number }[] {
@@ -214,7 +215,8 @@ export default function SessionPage() {
               </div>
             </div>
             {d.can_read_content && d.session.kind === 'telemetry' && (
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <SessionActions d={d} sid={sid} />
                 <button type="button" className={btn} style={{ borderColor: T.border }} disabled={del.isPending || d.session.content_deleted} onClick={() => ask('content')}>Delete captured text</button>
                 <button type="button" className={btn} style={{ borderColor: T.danger, color: T.danger }} disabled={del.isPending} onClick={() => ask('session')}>Delete session</button>
               </div>
