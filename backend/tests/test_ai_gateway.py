@@ -423,12 +423,13 @@ class _NamesEveryCapital:
         import re as _re
         from types import SimpleNamespace
         return [SimpleNamespace(entity_type="PERSON", start=m.start(), end=m.end(), score=0.85)
-                for m in _re.finditer(r"\b[A-Z][a-z]+\b", text)]
+                for m in _re.finditer(r"\b[A-Z](?:[a-z]+|[A-Z0-9-]*[0-9][A-Z0-9-]*)\b", text)]
 
 
-def test_an_instruction_opening_a_sentence_is_not_a_person(monkeypatch):
+def test_instructions_and_technical_ids_are_not_people(monkeypatch):
     from grc.ai_gateway import detectors
     real = detectors._load()
     monkeypatch.setattr(detectors, "_load", lambda: {**real, "analyzer": _NamesEveryCapital()})
-    text = "Summarise what a WAF does. Explain it to Sarah.\nList the steps Alice took."
+    text = ("Summarise what a WAF does. Explain it to Sarah.\nList the steps Alice took on DESKTOP-CE3EFJB "
+            "for CVE-2021-44228 and KB5034441.")
     assert [text[h.start:h.end] for h in detectors.find(text, ["PERSON"])] == ["Sarah", "Alice"]

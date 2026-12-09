@@ -142,11 +142,12 @@ def find(text: str, entities: List[str]) -> List[Hit]:
         for ent in entities:
             for rx in st["fallback_re"].get(ent, []):
                 hits.extend(Hit(ent, m.start(), m.end(), 0.8) for m in rx.finditer(text))
-    return _dedupe([h for h in hits if not _prompt_verb(text, h)])
+    return _dedupe([h for h in hits if not _not_a_name(text, h)])
 
 
-# spaCy tags a capitalised instruction that opens a sentence as a name ("Summarise what a WAF does" -> <PERSON>),
-# always at 0.85, so the score threshold cannot drop it: one such word starting a sentence is not a person.
+# spaCy's PERSON is always 0.85, so the score threshold cannot drop its misses on a security product's prompts:
+# a technical id ("CVE-2021-44228", "KB5034441", "DESKTOP-CE3EFJB" -> <PERSON>) and a capitalised instruction that
+# opens a sentence ("Summarise what a WAF does"). Names have no digits; one such word starting a sentence is no name.
 _PROMPT_VERBS = frozenset(
     "summarise summarize explain describe list give write draft rewrite translate compare analyse analyze tell show "
     "create generate review check find classify extract convert outline suggest recommend define name answer "
@@ -154,9 +155,13 @@ _PROMPT_VERBS = frozenset(
 _SENTENCE_START = re.compile(r"(?:^|[.!?:;\n]\s*)$")
 
 
-def _prompt_verb(text: str, h: Hit) -> bool:
+def _not_a_name(text: str, h: Hit) -> bool:
+    if h.entity != "PERSON":
+        return False
     word = text[h.start:h.end]
-    return (h.entity == "PERSON" and word.isalpha() and word.lower() in _PROMPT_VERBS
+    if any(ch.isdigit() for ch in word):
+        return True
+    return (word.isalpha() and word.lower() in _PROMPT_VERBS
             and bool(_SENTENCE_START.search(text[max(0, h.start - 3):h.start])))
 
 
