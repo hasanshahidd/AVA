@@ -127,7 +127,7 @@ def make_beat(db: Session, e: AiEvalExperiment) -> Callable[[], None]:
 
 
 def make_judge(conn, model: str, meter: _Meter, beat: Callable[[], None] = lambda: None) -> metrics.Judge:
-    def judge(task: str, sections, schema: Dict[str, Any]) -> Dict[str, Any]:
+    def ask(task: str, sections, schema: Dict[str, Any]) -> Dict[str, Any]:
         beat()
         try:
             out, _hits = call_model(conn, metrics.judge_messages(task, sections, schema), model,
@@ -138,6 +138,16 @@ def make_judge(conn, model: str, meter: _Meter, beat: Callable[[], None] = lambd
         if out.get("finish_reason") == "length":
             raise metrics.JudgeError("The judge's answer was cut off before it finished.")
         return metrics.parse_judge(out.get("text"), schema)
+
+    def judge(task: str, sections, schema: Dict[str, Any]) -> Dict[str, Any]:
+        # A judge model now and then answers in the wrong shape (about 1 call in 13 on gpt-4o): ask once more
+        # before the scorer counts as an error. A failed call or a cut-off answer is not retried.
+        try:
+            return ask(task, sections, schema)
+        except metrics.JudgeError as exc:
+            if "expected format" not in str(exc) and "not valid JSON" not in str(exc) and "JSON object" not in str(exc):
+                raise
+            return ask(task, sections, schema)
     return judge
 
 

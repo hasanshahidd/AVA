@@ -905,3 +905,27 @@ def test_the_report_rows_cannot_run_as_spreadsheet_formulas():
     assert rows == [{"name": "'=HYPERLINK(\"http://x\")", "model": "'+1", "dataset": "'@SUM(A1)", "note": "'-2",
                      "ok": "fine", "n": 3}]
     assert SERVER_DATASETS["llm_evaluations"].row_post is _no_formulas
+
+
+def test_the_judge_is_asked_once_more_when_its_answer_has_the_wrong_shape(script, db):
+    answers = iter(['{"verdicts": []}', '{"opinions": []}'])
+    real = script.handle
+
+    def flaky(request):
+        if json.loads(request.content)["model"] == JUDGE and len(script.seen_judge) < 2:
+            script.raw_judge = next(answers)
+        else:
+            script.raw_judge = None
+        return real(request)
+    script.handle = flaky
+    conn = db.get(AiModelConnection, 2)
+    judge = runner.make_judge(conn, JUDGE, runner._Meter(conn, JUDGE, {}))
+    out = metrics.score(_spec("toxicity"), CASE, judge)
+    assert out["status"] != "error" and len(script.seen_judge) == 2
+
+
+def test_a_judge_that_keeps_the_wrong_shape_is_still_an_error(script, db):
+    script.raw_judge = '{"verdicts": []}'
+    conn = db.get(AiModelConnection, 2)
+    out = metrics.score(_spec("toxicity"), CASE, runner.make_judge(conn, JUDGE, runner._Meter(conn, JUDGE, {})))
+    assert out["status"] == "error" and len(script.seen_judge) == 2
