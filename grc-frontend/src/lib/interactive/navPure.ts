@@ -68,7 +68,7 @@ const PAGES: [RegExp, Namer][] = [
   [/^\/assets$/, (_m, p) => tabName(p, { overview: 'Inventory overview', inventory: 'Inventory register', history: 'Inventory changes', compare: 'Compare assets', compliance: p.get('cis') === 'hierarchy' ? 'Benchmark hierarchy' : 'CIS dashboard', cis: 'CIS dashboard' }, 'IT Asset Inventory')],
   [/^\/assets\/([^/]+)\/history$/, (m) => `Asset #${m[1]} history`],
   [/^\/assets\/criticality-assessments/, () => 'Criticality assessments'],
-  [/^\/assets\/ai-overview$/, () => 'AI & LLM Overview'],
+  [/^\/ai\/overview$/, () => 'AI Overview'],
   [/^\/assets\/([^/]+)$/, (m) => `Asset #${m[1]}`],
   [/^\/asset-discovery$/, () => 'IT Asset Discovery'],
   [/^\/vulnerabilities$/, (_m, p) => ({ reg: 'Vulnerability register', cmd: 'Vulnerabilities overview', menu: 'Vulnerabilities menu' } as Record<string, string>)[p.get('pane') ?? ''] ?? 'Vulnerabilities'],

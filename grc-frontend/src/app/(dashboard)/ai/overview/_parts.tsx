@@ -1,15 +1,15 @@
 'use client';
 
-/** Pieces of the AI & LLM Overview: KPI tiles, panels, clickable breakdown bars, the discovery trend, the hosts
+/** Pieces of the AI Overview: KPI tiles, panels, clickable breakdown bars, the discovery trend, the hosts
  *  list, the evaluation and gateway panels and the recent AI events. Data: GET /ai-inventory/overview (aiApi.ts). */
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis, Area, AreaChart } from 'recharts';
 import type { LucideIcon } from 'lucide-react';
 import { T, focusRing, utc } from '@/lib/interactive/tokens';
-import { RiskChip } from '../_ai/AiAssetPanel';
-import { HealthChip, compact, pct, usd } from '../_ai/AiActivity';
-import { fmtWhen, riskBand, type AiOverview, type AiOverviewItem } from '../_ai/aiApi';
+import { RiskChip } from '../../assets/_ai/AiAssetPanel';
+import { HealthChip, compact, pct, usd } from '../../assets/_ai/AiActivity';
+import { fmtWhen, riskBand, type AiOverview, type AiOverviewItem } from '../../assets/_ai/aiApi';
 
 export const MUTED = 'text-[#94A3B8]';
 export const LINK = `text-[#005B96] hover:underline ${focusRing}`;
