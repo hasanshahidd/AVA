@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.3.8"
+const agentVersion = "1.3.9"
 
 type state struct {
 	APIToken string `json:"api_token"`
