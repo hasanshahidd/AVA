@@ -50,15 +50,18 @@ _MODEL_ROOTS = (
      (r"C:\Users\*\AppData\Local\nomic.ai\GPT4All",)),
 )
 
+# Hugging Face weights are local model files (the agent files them the same way); "huggingface" is the cloud service.
+_MODEL_KEY = {"huggingface": "model-files"}
+
 # MCP client configs: (client label, catalogue keys to attach to, linux globs, windows globs).
 _MCP_CLIENTS = (
     ("claude", ("claude",), ("/home/*/.config/Claude/claude_desktop_config.json",),
      (r"C:\Users\*\AppData\Roaming\Claude\claude_desktop_config.json",)),
-    ("claude_code", ("claude_code", "claude"), ("/home/*/.claude.json", "/root/.claude.json"),
+    ("claude_code", ("claude-code", "claude"), ("/home/*/.claude.json", "/root/.claude.json"),
      (r"C:\Users\*\.claude.json",)),
     ("cursor", ("cursor",), ("/home/*/.cursor/mcp.json", "/root/.cursor/mcp.json"),
      (r"C:\Users\*\.cursor\mcp.json",)),
-    ("vscode", ("vscode", "copilot"), ("/home/*/.config/Code/User/mcp.json",),
+    ("vscode", ("mcp-config", "github-copilot"), ("/home/*/.config/Code/User/mcp.json",),
      (r"C:\Users\*\AppData\Roaming\Code\User\mcp.json",)),
     ("windsurf", ("windsurf",), ("/home/*/.codeium/windsurf/mcp_config.json",),
      (r"C:\Users\*\.codeium\windsurf\mcp_config.json",)),
@@ -113,10 +116,14 @@ def _strs(v: Any) -> List[str]:
 
 
 def _sig(entry: dict, osname: str, word: str) -> List[str]:
-    """Signature strings of one kind ("process", "path", "pip") for an OS, read from any
-    field whose name contains the word, in the OS block or at the top level."""
+    """Signature strings of one kind ("process", "path", "pip") for an OS: the catalogue's own fields
+    (procs, paths{win,linux}, pip) first, then any field whose name contains the word, in the OS block
+    or at the top level."""
+    paths = entry.get("paths")
+    out: List[str] = (_strs(entry.get("procs")) if word == "process" else
+                      _strs(paths.get("win" if osname == "win" else "linux")) if word == "path" and isinstance(paths, dict)
+                      else [])
     blocks = [entry.get(osname), entry.get("windows" if osname == "win" else osname), entry]
-    out: List[str] = []
     for b in blocks:
         if isinstance(b, dict):
             for k, v in b.items():
@@ -134,9 +141,17 @@ def _norm_pip(name: str) -> str:
     return re.sub(r"[-_.]+", "-", (name or "").strip().lower())
 
 
+def _own_fp_paths(entry: dict, port: Optional[int] = None) -> List[str]:
+    """The entry's own loopback fingerprint paths (catalogue fingerprints [{port, path}], for one port when
+    given), without the generic defaults: only these may claim a port no matched process owns."""
+    fps = [f.get("path") for f in entry.get("fingerprints") or []
+           if isinstance(f, dict) and (port is None or f.get("port") == port)]
+    paths = [p for p in _strs(fps) + _strs(entry.get("fingerprint_paths")) if _PATH_OK.match(p)]
+    return list(dict.fromkeys(paths))
+
+
 def _fp_paths(entry: dict) -> List[str]:
-    paths = [p for p in _strs(entry.get("fingerprint_paths")) if _PATH_OK.match(p)]
-    return paths or list(_DEFAULT_FP_PATHS)
+    return _own_fp_paths(entry) or list(_DEFAULT_FP_PATHS)
 
 
 def _http_targets(entries: Dict[str, dict]) -> List[tuple]:
@@ -598,7 +613,7 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
         key = port_key.get(port)
         if not key:  # attribute an unowned port only through a catalogue entry whose fingerprint answered
             cands = [k for k in _match_port(port) if k in entries]
-            key = next((k for k in cands if set(_fp_paths(entries[k])) & set(answers)), None)
+            key = next((k for k in cands if set(_own_fp_paths(entries[k], port)) & set(answers)), None)
         if not key:
             continue
         it = item(key)
@@ -633,6 +648,7 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
                 ev(item(key), f"package:{name[:80]}")
 
     for label, fname, size in obs["models"]:
+        label = _MODEL_KEY.get(label, label)
         if label in entries:
             it = item(label)
             m = {"name": fname[:160], "size_bytes": size, "root_label": label}

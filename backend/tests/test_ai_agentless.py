@@ -450,3 +450,48 @@ def test_windows_venv_batch_is_read_only_and_parsed():
     assert "dist-info" in b and ps_safe(b) == (True, "") and len(b) < 2400
     items = _by_key(aa.parse_ai_windows([json.dumps({"venv": "Transformers-4.40.2.dist-info"})], aa._entries()))
     assert items["transformers"]["version"] == "4.40.2" and "venv:Transformers" in items["transformers"]["evidence"]
+
+
+REAL_LINUX_OUT = """===AI_PROC===
+alice\tlms\tlms
+root\tollama_llama_server\tollama_llama_server
+===AI_LISTEN===
+LISTEN 0 4096 0.0.0.0:1234 0.0.0.0:* users:(("lms",pid=7,fd=3))
+LISTEN 0 4096 127.0.0.1:11434 0.0.0.0:*
+LISTEN 0 100 0.0.0.0:8080 0.0.0.0:* users:(("java",pid=9,fd=4))
+===AI_HTTP===
+@@ 11434 /api/tags
+{"models":[{"name":"llama3:8b","size":4661224676}]}
+@@ 8080 /v1/models
+{"data":[{"id":"some-model","object":"model"}]}
+===AI_PATHS===
+/usr/local/bin/ollama
+===AI_MODELS===
+huggingface\t500000000\tmodel.safetensors
+===AI_MCP===
+claude_code\talice\tfilesystem\tnpx\t@modelcontextprotocol/server-filesystem
+vscode\talice\tgit\tuvx\tmcp-server-git
+===AI_END===
+"""
+
+
+def test_real_catalogue_matches_like_the_agent(monkeypatch):
+    """Against the shipped catalogue (no fake): process aliases, install paths, each product's own probe paths,
+    and MCP / model files filed under the same keys the agent uses."""
+    from grc.modules.ai_inventory import catalogue
+    monkeypatch.setattr(aa, "_cat", lambda: catalogue)
+    items = _by_key(aa.parse_ai_linux(REAL_LINUX_OUT, aa._entries()))
+    lm = items["lmstudio"]                                  # "lms" is an alias, not the key
+    assert lm["running"] is True and {"port": 1234, "bind": "0.0.0.0"} in lm["listen"] and "alice" in lm["users"]
+    ol = items["ollama"]                                    # helper process alias + install path + its own /api/tags
+    assert ol["running"] is True and any(e.startswith("path:") for e in ol["evidence"])
+    assert {"port": 11434, "bind": "127.0.0.1"} in ol["listen"] and any(m.get("name") == "llama3:8b" for m in ol["models"])
+    # 8080 answered /v1/models with a model list: claimed only by a product whose own fingerprint is (8080, /v1/models)
+    owners = [k for k, it in items.items() if {"port": 8080, "bind": "0.0.0.0"} in it["listen"]]
+    assert len(owners) == 1 and (8080, "/v1/models") in {(f["port"], f["path"]) for f in aa._entries()[owners[0]]["fingerprints"]}
+    web = _by_key(aa.parse_ai_linux(REAL_LINUX_OUT.replace('{"data":[{"id":"some-model","object":"model"}]}', "<html>Tomcat</html>"),
+                                    aa._entries()))
+    assert not any({"port": 8080, "bind": "0.0.0.0"} in it["listen"] for it in web.values())   # a web page is no AI server
+    assert [m["name"] for m in items["model-files"]["models"]] == ["model.safetensors"] and "huggingface" not in items
+    assert items["claude-code"]["mcp_servers"][0]["name"] == "filesystem"
+    assert items["mcp-config"]["mcp_servers"][0]["name"] == "git"
