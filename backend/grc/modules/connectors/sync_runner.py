@@ -661,7 +661,7 @@ def _apply_ci(asset, ci, integration_type: str, source: str, connection_id=None)
             data = {k: v for k, v in data.items() if v not in (None, "")}
             data.update(pick_fields(meta.asset_fields, ci.raw or {}))
             write_section(asset, provider=integration_type, label=meta.label, category=meta.category,
-                          connection_id=connection_id, record_id=ci.source_id, data=data)
+                          connection_id=connection_id, record_id=ci.source_id, data=data, raw=ci.raw)
 
 
 # ─── EDR / SIEM / identity device inventory → assets ─────────────────

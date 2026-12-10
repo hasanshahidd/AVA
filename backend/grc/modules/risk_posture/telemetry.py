@@ -556,6 +556,9 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
     recs = index["by_asset"].get(asset.id, [])
     factors: List[Dict[str, Any]] = []
     by_category: Dict[str, str] = {}
+    # providers whose connection is connected now; an index without connection info (tests, callers) filters nothing
+    connected = ({c["provider"] for c in index["connections"] if c.get("is_active") and c.get("status") == "connected"}
+                 if "connections" in index else None)
     for ck, c in cat.items():
         ccfg = cfg["categories"].get(ck) or {"enabled": True, "weight": c["weight"], "fresh_days": c["fresh_days"], "factors": {}}
         cutoff = now - timedelta(days=int(ccfg["fresh_days"]))
@@ -568,8 +571,8 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
         pp = getattr(asset, "platform_properties", None)
         pp = pp if isinstance(pp, dict) else {}
         for fk, f in c["factors"].items():
-            if f["kind"] == "field" and f"connector_{f['provider']}" not in pp:
-                continue   # a connector's fields are listed only on the assets it reports
+            if f["kind"] == "field" and (f"connector_{f['provider']}" not in pp or (connected is not None and f["provider"] not in connected)):
+                continue   # a connector's fields count only on the assets it reports, and only while it is connected
             fcfg = (ccfg["factors"] or {}).get(fk) or {"enabled": True, "weight": f["weight"]}
             on = bool(ccfg["enabled"]) and bool(fcfg["enabled"])
             row = {"category": ck, "category_label": c["label"], "factor": fk, "key": f"{ck}.{fk}", "label": f["label"],

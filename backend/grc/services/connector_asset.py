@@ -75,16 +75,49 @@ def _iso(dt: Any) -> Optional[str]:
     return str(dt) if dt else None
 
 
+# Keys that name a person; dropped from the full vendor record (owner rule: no personal data on assets).
+_PERSONAL = ("email", "mail", "upn", "userprincipalname", "username", "user_name", "loggedonuser", "logged_on",
+             "lastloggedon", "last_logged", "phone", "firstname", "first_name", "lastname", "last_name",
+             "fullname", "full_name", "displayname_user", "password", "secret", "token", "apikey", "api_key")
+_MAX_ALL_FIELDS = 600
+
+
+def _personal(key: str) -> bool:
+    k = key.lower().replace("-", "").replace(" ", "")
+    return any(p in k for p in _PERSONAL)
+
+
+def flatten_record(raw: Any, prefix: str = "", out: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Every value the vendor sent, as {dotted.path: value}: nested objects are walked, lists of
+    scalars kept whole, lists of objects indexed. Personal and secret keys are dropped."""
+    out = {} if out is None else out
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if len(out) >= _MAX_ALL_FIELDS:
+                break
+            if _personal(str(k)):
+                continue
+            flatten_record(v, f"{prefix}.{k}" if prefix else str(k), out)
+    elif isinstance(raw, (list, tuple)) and any(isinstance(x, (dict, list)) for x in raw):
+        for i, x in enumerate(list(raw)[:50]):
+            flatten_record(x, f"{prefix}.{i}", out)
+    elif prefix and raw not in (None, "", [], {}):
+        out[prefix] = _plain(raw)
+    return out
+
+
 def write_section(asset, *, provider: str, label: str, category: str, connection_id: Optional[int],
                   record_id: Optional[str], data: Dict[str, Any], last_seen: Any = None,
-                  extra: Optional[Dict[str, Any]] = None) -> None:
-    """Replace this provider's section on the asset (a new dict, so the JSON column is marked dirty)."""
+                  extra: Optional[Dict[str, Any]] = None, raw: Optional[Dict[str, Any]] = None) -> None:
+    """Replace this provider's section on the asset (a new dict, so the JSON column is marked dirty).
+    `raw` is the vendor's whole record: kept flattened in `all_fields` so nothing it sends is lost."""
     props = dict(getattr(asset, "platform_properties", None) or {})
     props[section_key(provider)] = {
         "status": "discovered", "source": "connector", "provider": provider, "label": label,
         "category": category, "connection_id": connection_id, "record_id": record_id,
         "last_seen": _iso(last_seen), "synced_at": datetime.now(timezone.utc).isoformat(),
         "data": dict(data or {}), **(extra or {}),
+        **({"all_fields": flatten_record(raw)} if isinstance(raw, dict) and raw else {}),
     }
     asset.platform_properties = props
 
@@ -149,7 +182,7 @@ def upsert_reported_asset(db, *, tenant_id: int, meta, connection_id: Optional[i
     fill_empty(asset, {**{k: v for k, v in registered.items() if isinstance(v, (str, int, float))}, **columns})
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
                   connection_id=connection_id, record_id=record_id,
-                  data=pick_fields(meta.asset_fields, raw), last_seen=last_seen, extra=extra)
+                  data=pick_fields(meta.asset_fields, raw), last_seen=last_seen, extra=extra, raw=raw)
     asset.last_seen_source = f"{meta.category}:{meta.provider}"
     asset.last_seen_at = datetime.utcnow()
     db.flush()

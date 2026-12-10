@@ -3191,6 +3191,18 @@ export interface ConnectorRow {
   created_at: string | null;
 }
 
+export interface ConnectorPageField { key: string; label: string; type: string; value: unknown; reported: boolean; facet: boolean; scored: boolean; weight: number | null; risk: number | null }
+export interface ConnectorAssetPage {
+  provider: string; label: string; category: string;
+  connection: { id: number; name: string; status: string; last_sync_at: string | null };
+  record_id: string | null; last_seen: string | null; synced_at: string | null; agent_status?: string | null; isolated?: boolean | null;
+  fields_total: number; fields_reported: number; risk: { scored: number; measured: number; at_risk: number };
+  groups: { title: string; fields: ConnectorPageField[] }[];
+  all_fields: { path: string; value: unknown }[];
+  alerts: { id: string; kind: string; title: string; severity: string | null; observed_at: string | null; cves: string[] }[];
+  alerts_total?: number;
+}
+
 export const connectorsApi = {
   listProviders: (category?: string) => apiClient.get<{
     encryption_enabled: boolean;
@@ -3224,6 +3236,8 @@ export const connectorsApi = {
     queued: boolean; connector_id?: number; inline?: boolean; result?: Record<string, unknown>;
   }>(`/connectors/${id}/sync`),
   remove: (id: number) => apiClient.delete(`/connectors/${id}`),
+  /** one page per CONNECTED connector that reports this asset: its whole field template, everything it sent, its alerts */
+  assetPages: (assetId: number) => apiClient.get<{ pages: ConnectorAssetPage[]; not_reporting: { provider: string; label: string; category: string }[] }>(`/connectors/asset-pages/${assetId}`),
   oauthStart: (provider: string, connectorId: number) => apiClient.get<{
     authorize_url: string; state: string;
   }>('/connectors/oauth/start', { params: { provider, connector_id: connectorId } }),

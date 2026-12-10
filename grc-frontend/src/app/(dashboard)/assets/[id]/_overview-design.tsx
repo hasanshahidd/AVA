@@ -22,6 +22,8 @@ import { isLinux } from './_overview-map';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { AssetQ, Spec } from './_card-defs';
 import { SmartSearch, EMPTY_SEARCH } from '@/components/interactive/SmartSearch';
+import { connectorsApi, type ConnectorAssetPage } from '@/lib/api';
+import { ConnectorPage } from './_connector-page';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -83,12 +85,21 @@ export default function AssetOverview({ A, surface, riskProfile, software }: { A
     return {
       hardware: secsOf(['hardware', 'network']),
       software: [...secsOf(['system', 'packagesservices']), ...A.deep.filter((g: any) => !known.includes(g.key)).flatMap((g: any) => g.sections || []).filter((s: any) => !claimed.has(s.key))],
-      security: secsOf(['security', 'accountsaccess', 'accounts', 'connectors']),   // EDR / CMDB / SIEM cards: what each connected platform reports
+      security: secsOf(['security', 'accountsaccess', 'accounts']),   // connectors get their own pages (below)
     };
   }, [A, claimed]);
 
   // a software asset: its own pages by kind, never the host's hardware / network / security telemetry
   const swPages = useMemo(() => (software?.is_software ? softwarePages(software, pp) : null), [software, pp]);
+  // one page per CONNECTED connector that reports this asset (the backend drops disconnected ones)
+  const assetId: number | undefined = A.raw?.asset?.id;
+  const [cPages, setCPages] = useState<ConnectorAssetPage[]>([]);
+  useEffect(() => {
+    if (!assetId || swPages) { setCPages([]); return; }
+    let live = true;
+    connectorsApi.assetPages(assetId).then((r) => { if (live) setCPages(r.data?.pages || []); }).catch(() => { if (live) setCPages([]); });
+    return () => { live = false; };
+  }, [assetId, swPages]);
   const tabs: { key: string; label: string; sub?: string }[] = swPages
     ? [{ key: 'this', label: 'This software' }, ...swPages.map((g) => ({ key: 'sw:' + g.key, label: g.label }))]
     : surface
@@ -96,9 +107,11 @@ export default function AssetOverview({ A, surface, riskProfile, software }: { A
     : hostCurated
       ? [{ key: 'hardware', label: 'Hardware telemetry' }, { key: 'software', label: 'Software telemetry' }, { key: 'security', label: 'Security telemetry' }]
       : A.deep.length
-        ? A.deep.map((g: any) => ({ key: 'g:' + g.key, label: g.pill || g.label, sub: g.sub }))
+        ? A.deep.filter((g: any) => g.key !== 'connectors').map((g: any) => ({ key: 'g:' + g.key, label: g.pill || g.label, sub: g.sub }))
         : [{ key: 'telemetry', label: A.external ? 'Outside-in telemetry' : 'Telemetry' }];
   if (A.thisSoftware && !swPages) tabs.unshift({ key: 'this', label: 'This software' });
+  if (tabs.length === 0) tabs.push({ key: 'telemetry', label: 'Telemetry' });
+  cPages.forEach((p) => tabs.push({ key: 'c:' + p.provider, label: p.label, sub: `What ${p.label} reports for this asset` }));
   if (A.manual?.length) tabs.push({ key: 'ownership', label: 'Ownership & context' });
   // the telemetry page lives in the URL (?a.ov=software), so a link, Back and the asset-wide search all land on it
   const a = useUrlFilters('a');
@@ -240,6 +253,7 @@ export default function AssetOverview({ A, surface, riskProfile, software }: { A
       {active === 'hardware' && <><HardwareCards A={A} /><SectionCards secs={hostDoms.hardware} /></>}
       {active === 'software' && <><SoftwareCards A={A} /><SectionCards secs={hostDoms.software} /></>}
       {active === 'security' && <><SecurityCards A={A} review={review} /><SectionCards secs={hostDoms.security} /></>}
+      {active.startsWith('c:') && (() => { const pg = cPages.find((p) => 'c:' + p.provider === active); return pg ? <ConnectorPage page={pg} /> : null; })()}
       {active.startsWith('g:') && <div className="-mt-2.5"><SectionCards secs={(A.deep.find((g: any) => 'g:' + g.key === active) || { sections: [] }).sections} /></div>}
       {active === 'telemetry' && (
         A.external

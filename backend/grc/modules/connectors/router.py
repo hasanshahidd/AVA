@@ -194,6 +194,24 @@ def get_providers(
 
 # ─── Connector CRUD ─────────────────────────────────────────────────
 
+@router.get("/asset-pages/{asset_id}")
+def connector_asset_pages(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """One rich page per CONNECTED connector that reports this asset: its whole field template
+    (reported or not), grouped, with what counts in Risk Posture. Disconnected connectors show nothing."""
+    from ...models import ITAsset
+    from ...routers.auth_router import get_user_tenants
+    from ...services.connector_pages import asset_pages
+    tenants = get_user_tenants(current_user, db) or []
+    asset = db.query(ITAsset).filter(ITAsset.id == asset_id, ITAsset.tenant_id.in_(tenants)).first()
+    if asset is None:
+        raise HTTPException(status_code=404, detail="asset not found in this tenant")
+    return asset_pages(db, asset)
+
+
 @router.get("")
 def list_connectors(
     db: Session = Depends(get_db),
