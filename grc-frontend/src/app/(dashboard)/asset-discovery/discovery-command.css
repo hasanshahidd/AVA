@@ -14,7 +14,7 @@
   --red:#AE3B47;--red-soft:#F7E9EA;
   --shadow:0 1px 2px rgba(20,28,24,.035),0 12px 26px -20px rgba(20,28,24,.15);
   --shadow-sm:0 1px 2px rgba(20,28,24,.04),0 4px 11px -9px rgba(20,28,24,.1);
-  --disp:"Inter Tight",-apple-system,"Segoe UI",sans-serif;--ui:"Inter",-apple-system,"Segoe UI",sans-serif;--mono:ui-monospace,"SFMono-Regular",Menlo,monospace;
+  --disp:"Inter Tight",var(--font-poppins),-apple-system,"Segoe UI",sans-serif;--ui:"Inter",var(--font-poppins),-apple-system,"Segoe UI",sans-serif;--mono:var(--font-mono),ui-monospace,"SFMono-Regular",Menlo,monospace;
   font-family:var(--ui);color:var(--ink);
 }
 .disc-cc h2,.disc-cc h3{font-family:var(--disp);font-weight:700;letter-spacing:-.02em}

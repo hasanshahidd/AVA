@@ -1813,8 +1813,8 @@ const C = {
   fillNeutral: '#f0eee6', bCard: '#e4e2d9', bToggle: '#e0ded5', bTab: '#dddbd2', bInput: '#d8d6cc',
   bLine: '#ece9e0', bRow: '#f0eee6', bCheck: '#c3c1b6',
 };
-const FONT = "'Sora', sans-serif";
-const MONO = "'IBM Plex Mono', monospace";
+const FONT = "'Sora', var(--font-poppins), sans-serif";
+const MONO = "'IBM Plex Mono', var(--font-mono), monospace";
 const CS_ICONS = { discover: '⊹', connect: '⚡', add: '+', search: '⌕', chevron: '▾', host: '🖥', ip: '⧉' };
 const CS_GRID = '44px 1.7fr 1.15fr .95fr 1.35fr 1.15fr 118px';
 

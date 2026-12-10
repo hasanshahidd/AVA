@@ -4,9 +4,8 @@
  * the GRC app (slate/teal) is untouched. Token values map 1:1 from
  * design_handoff_asset_management/design-tokens.json.
  */
-/* Public Sans is the UI face of the AssetOverview design handoff; IBM Plex Mono
-   carries its technical values. Both loaded here alongside the suite's own faces. */
-@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Public+Sans:wght@400;500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+/* No web-font @import: banks may block fonts.googleapis.com. Each stack falls back to the app's
+   self-hosted next/font faces (--font-poppins / --font-mono from the root layout). */
 
 .asset-suite {
   /* background */
@@ -65,14 +64,14 @@
   --as-r-control: 8px;
   --as-r-control-sm: 7px;
 
-  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-family: 'IBM Plex Sans', var(--font-poppins), system-ui, sans-serif;
   color: var(--as-ink);
   background: var(--as-bg);
   -webkit-font-smoothing: antialiased;
 }
 
 /* type helpers */
-.asset-suite .as-mono { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+.asset-suite .as-mono { font-family: 'IBM Plex Mono', var(--font-mono), ui-monospace, monospace; }
 .asset-suite h1.as-h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.4px; color: var(--as-ink); }
 .asset-suite .as-sub { margin: 6px 0 0; font-size: 13.5px; color: var(--as-secondary); }
 .asset-suite .as-label { font-size: 10.5px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--as-muted); }
@@ -82,7 +81,7 @@
 .asset-suite .as-divider { border-color: var(--as-divider); }
 
 /* controls */
-.asset-suite .as-btn { font-family: 'IBM Plex Sans', sans-serif; border-radius: var(--as-r-control); font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .15s ease, border-color .15s ease, color .15s ease; }
+.asset-suite .as-btn { font-family: 'IBM Plex Sans', var(--font-poppins), sans-serif; border-radius: var(--as-r-control); font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .15s ease, border-color .15s ease, color .15s ease; }
 .asset-suite .as-btn-primary { background: var(--as-accent); color: var(--as-accent-ink); border: none; padding: 6px 14px; }
 .asset-suite .as-btn-primary:hover { background: var(--as-accent-hover); }
 .asset-suite .as-btn-secondary { background: var(--as-card); color: var(--as-primary); border: 1px solid var(--as-input); padding: 8px 13px; }
@@ -97,12 +96,12 @@
 
 /* segmented toggle (Inventory | CIS Benchmark) */
 .asset-suite .as-seg { display: inline-flex; background: var(--as-card); border: 1px solid var(--as-input); border-radius: var(--as-r-control); padding: 2px; gap: 2px; }
-.asset-suite .as-seg button { border: none; background: transparent; border-radius: 6px; padding: 5px 13px; font-size: 12.5px; font-weight: 600; color: var(--as-muted); cursor: pointer; white-space: nowrap; font-family: 'IBM Plex Sans', sans-serif; transition: background .15s ease, color .15s ease; }
+.asset-suite .as-seg button { border: none; background: transparent; border-radius: 6px; padding: 5px 13px; font-size: 12.5px; font-weight: 600; color: var(--as-muted); cursor: pointer; white-space: nowrap; font-family: 'IBM Plex Sans', var(--font-poppins), sans-serif; transition: background .15s ease, color .15s ease; }
 .asset-suite .as-seg button:hover { color: var(--as-ink); }
 .asset-suite .as-seg button.is-active { background: var(--as-ink); color: #fff; }
 
 /* inputs / selects — strip browser chrome to match the handoff */
-.asset-suite input, .asset-suite select { font-family: 'IBM Plex Sans', sans-serif; color: var(--as-ink); }
+.asset-suite input, .asset-suite select { font-family: 'IBM Plex Sans', var(--font-poppins), sans-serif; color: var(--as-ink); }
 .asset-suite input::placeholder { color: var(--as-placeholder); }
 .asset-suite select.as-select { appearance: none; -webkit-appearance: none; background-color: var(--as-card); border: 1px solid var(--as-input); border-radius: var(--as-r-control-sm); padding: 7px 28px 7px 11px; font-size: 12.5px; color: var(--as-primary); background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%234E554F' stroke-width='1.6' stroke-linecap='round'/></svg>"); background-repeat: no-repeat; background-position: right 10px center; }
 .asset-suite .as-input { background: var(--as-card); border: 1px solid var(--as-input); border-radius: var(--as-r-control-sm); padding: 8px 11px; font-size: 12.5px; color: var(--as-ink); outline: none; }
@@ -122,7 +121,7 @@
 
 /* Register (shared DataTable) warmed to the handoff palette, scoped to the suite */
 .asset-suite table thead tr { background: var(--as-subtle) !important; border-bottom: 1px solid var(--as-border) !important; }
-.asset-suite table thead th { color: var(--as-muted) !important; font-family: 'IBM Plex Sans', sans-serif; font-weight: 600; }
+.asset-suite table thead th { color: var(--as-muted) !important; font-family: 'IBM Plex Sans', var(--font-poppins), sans-serif; font-weight: 600; }
 .asset-suite table tbody tr { border-bottom: 1px solid var(--as-row) !important; }
 .asset-suite table tbody tr:hover { background: var(--as-subtle) !important; }
 .asset-suite table tbody td { color: var(--as-secondary); }
@@ -178,6 +177,6 @@
 .asset-suite.discovery-suite h1,
 .asset-suite.discovery-suite h2,
 .asset-suite.discovery-suite table thead th {
-  font-family: 'Sora', 'IBM Plex Sans', system-ui, sans-serif;
+  font-family: 'Sora', 'IBM Plex Sans', var(--font-poppins), system-ui, sans-serif;
 }
-.asset-suite.discovery-suite .as-mono { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+.asset-suite.discovery-suite .as-mono { font-family: 'IBM Plex Mono', var(--font-mono), ui-monospace, monospace; }

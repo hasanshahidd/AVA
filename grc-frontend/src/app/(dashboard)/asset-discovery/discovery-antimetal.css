@@ -7,7 +7,6 @@
  * command-center / radar / floating-card layout is applied in the JSX in a
  * later, separately-reviewed stage.
  */
-@import url('https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700;800&family=Inter:wght@400;500;600&display=swap');
 
 .asset-suite.discovery-suite {
   /* backgrounds — cool neutral, not warm cream */
@@ -54,7 +53,7 @@
   --as-r-control: 10px;
   --as-r-control-sm: 9px;
 
-  font-family: 'Inter', system-ui, sans-serif;
+  font-family: 'Inter', var(--font-poppins), system-ui, sans-serif;
   /* soft dot-grid ground */
   background-color: var(--as-bg);
   background-image: radial-gradient(#DCE1E1 1.05px, transparent 1.05px);
@@ -67,7 +66,7 @@
 .asset-suite.discovery-suite h2,
 .asset-suite.discovery-suite h3,
 .asset-suite.discovery-suite h1.as-h1 {
-  font-family: 'Inter Tight', system-ui, sans-serif;
+  font-family: 'Inter Tight', var(--font-poppins), system-ui, sans-serif;
   letter-spacing: -0.02em;
 }
 
