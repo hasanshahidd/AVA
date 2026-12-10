@@ -544,10 +544,14 @@ def _match_ci_asset(db: Session, tenant_id: int, ci):
       "ws1.corp.local" for the host the agent stored as "ws1"), but only when exactly one asset
       has that short name, so "ws1" in two domains never picks the wrong one.
     * Several assets on one exact key (duplicate installs): the most recently seen one.
-    * An IP shared by several assets (NAT, DHCP reuse, CDN) identifies none of them."""
-    from sqlalchemy import func
+    * An IP shared by several assets (NAT, DHCP reuse, CDN) identifies none of them.
+    * MAC, FQDN, host name and IP never pick a software child ("PostgreSQL 18 @ HOST" carries the
+      host's name and address): those keys identify the host itself."""
+    from sqlalchemy import func, or_
     from ...models import ITAsset
     q = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id)
+    hosts = q.filter(ITAsset.parent_asset_id.is_(None),
+                     or_(ITAsset.asset_type.is_(None), ITAsset.asset_type != "application"))
 
     def newest(qq):
         return qq.order_by(ITAsset.last_seen_at.desc().nulls_last(), ITAsset.id.desc()).first()
@@ -563,34 +567,33 @@ def _match_ci_asset(db: Session, tenant_id: int, ci):
     mac = _mac_key(ci.mac_address)
     if mac:
         col = func.lower(func.replace(func.replace(func.replace(ITAsset.primary_mac, ":", ""), "-", ""), ".", ""))
-        a = newest(q.filter(col == mac))
+        a = newest(hosts.filter(col == mac))
         if a:
             return a
     if ci.fqdn:
-        a = newest(q.filter(func.lower(ITAsset.fqdn) == ci.fqdn.lower()))
+        a = newest(hosts.filter(func.lower(ITAsset.fqdn) == ci.fqdn.lower()))
         if a:
             return a
     host = (ci.host_name or "").strip().lower()
     if host:
-        a = newest(q.filter(func.lower(ITAsset.host_name) == host))
+        a = newest(hosts.filter(func.lower(ITAsset.host_name) == host))
         if a:
             return a
         if not _looks_like_ip(host):
             short = host.split(".", 1)[0]
             if short != host:   # full name in, short name stored (duplicates of one name = one host),
                 # unless that host already has a full name in another domain
-                from sqlalchemy import or_
-                a = newest(q.filter(func.lower(ITAsset.host_name) == short,
+                a = newest(hosts.filter(func.lower(ITAsset.host_name) == short,
                                     or_(ITAsset.fqdn.is_(None), ITAsset.fqdn == "", func.lower(ITAsset.fqdn) == host)))
             else:               # short name in, full name stored: only when every candidate has the same full name
                 esc = short.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                cand = q.filter(func.lower(ITAsset.host_name).like(esc + ".%", escape="\\"))
+                cand = hosts.filter(func.lower(ITAsset.host_name).like(esc + ".%", escape="\\"))
                 names = {n.lower() for (n,) in cand.with_entities(ITAsset.host_name).distinct().limit(2).all()}
                 a = newest(cand) if len(names) == 1 else None
             if a:
                 return a
     if ci.ip_address:
-        a = only(q.filter(ITAsset.ip_address == ci.ip_address))
+        a = only(hosts.filter(ITAsset.ip_address == ci.ip_address))
         if a:
             return a
     if ci.name:
