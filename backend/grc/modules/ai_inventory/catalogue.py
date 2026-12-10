@@ -248,7 +248,7 @@ _PIP = [("openai", "OpenAI SDK"), ("anthropic", "Anthropic SDK"), ("transformers
         ("sentence-transformers", "Sentence Transformers"), ("huggingface-hub", "Hugging Face Hub client"),
         ("diffusers", "Diffusers"), ("google-generativeai", "Google Generative AI SDK"), ("mistralai", "Mistral AI SDK"),
         ("cohere", "Cohere SDK"), ("litellm", "LiteLLM"), ("crewai", "CrewAI"), ("pyautogen", "AutoGen"),
-        ("mcp", "MCP Python SDK"), ("chromadb", "Chroma"), ("google-genai", "Google Gen AI SDK")]
+        ("mcp", "MCP Python SDK"), ("chromadb", "Chroma"), ("google-genai", "Google Gen AI SDK"), ("langgraph", "LangGraph")]
 ENTRIES += [_e(f"py-{p}", n, "python_library", "various", "local", "Library used to build or call AI models.", pip=[p])
             for p, n in _PIP]
 

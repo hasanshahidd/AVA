@@ -3,6 +3,7 @@
 /** Overview tab: totals against the previous period, traffic split by key / model / app / user, latency and
  *  errors, tokens in vs out, cost, the top keys / apps / users / models, the slowest requests and recent errors.
  *  Clicking a row opens the request log filtered to it, or the request itself. */
+import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Area, AreaChart, CartesianGrid, Tooltip, XAxis, YAxis } from 'recharts';
 import {
@@ -42,6 +43,11 @@ function TrafficChart({ d, metric }: { d: Overview; metric: Metric }) {
   );
 }
 
+/** A toolbar group's visible name, so each switch says what it changes. */
+function Labeled({ text, children }: { text: string; children: ReactNode }) {
+  return <span className="inline-flex items-center gap-1.5"><span className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{text}</span>{children}</span>;
+}
+
 function RequestList({ title, rows, empty, onOpen, kind }: {
   title: string; rows: RequestRow[]; empty: string; onOpen: (id: number) => void; kind: 'slow' | 'error';
 }) {
@@ -49,7 +55,7 @@ function RequestList({ title, rows, empty, onOpen, kind }: {
     <Box title={title}>
       {rows.length ? (
         <table className={`w-full table-fixed border-collapse ${DENSE}`}>
-          <colgroup><col style={{ width: 126 }} /><col /><col style={{ width: kind === 'slow' ? 76 : 170 }} /></colgroup>
+          <colgroup><col style={{ width: 126 }} /><col /><col style={{ width: kind === 'slow' ? 92 : 220 }} /></colgroup>
           <thead><tr><th className={TH}>When</th><th className={TH}>Key · route</th><th className={`${TH} ${kind === 'slow' ? 'text-right' : ''}`}>{kind === 'slow' ? 'Latency' : 'Error'}</th></tr></thead>
           <tbody>
             {rows.map((r) => (
@@ -59,7 +65,7 @@ function RequestList({ title, rows, empty, onOpen, kind }: {
                     className={`text-left hover:underline ${focusRing}`} style={{ color: T.base }}>{when(r.created_at)}</button>
                 </td>
                 <td className={`${TD} truncate`} title={`${r.key_name ?? ''} · ${r.route ?? ''}`}>{r.key_name ?? '—'} <span style={{ color: T.muted }}>· {r.route ?? '—'}</span></td>
-                <td className={`${TD} ${kind === 'slow' ? 'text-right tabular-nums' : 'truncate'}`}>
+                <td className={`${TD} ${kind === 'slow' ? 'whitespace-nowrap text-right tabular-nums' : 'truncate'}`}>
                   {kind === 'slow' ? ms(r.latency_ms) : (
                     <span className="inline-flex max-w-full items-center gap-1.5">
                       <OutcomeChip outcome={r.outcome} code={r.status_code} />
@@ -83,10 +89,10 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
   const q = useQuery({ queryKey: QK.overview(range, by, metric), queryFn: () => getOverview(range, by, metric), refetchInterval: 60_000 });
   const d = q.data;
   const controls = (
-    <div className="flex flex-wrap items-center gap-2" data-overview-controls>
-      <Segmented label="Time range" value={range} options={RANGES} onChange={setRange} />
-      <Segmented label="Measure" value={metric} options={METRICS} onChange={setMetric} />
-      <Segmented label="Split the chart by" value={by} options={SPLITS} onChange={setBy} />
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2" data-overview-controls>
+      <Labeled text="Period"><Segmented label="Time range" value={range} options={RANGES} onChange={setRange} /></Labeled>
+      <Labeled text="Show"><Segmented label="Measure" value={metric} options={METRICS} onChange={setMetric} /></Labeled>
+      <Labeled text="Split by"><Segmented label="Split the chart by" value={by} options={SPLITS} onChange={setBy} /></Labeled>
     </div>
   );
   if (q.isError) return <div className="flex flex-col gap-3">{controls}<Failed message={errText(q.error, 'view')} onRetry={() => q.refetch()} /></div>;
@@ -131,7 +137,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
               <CostChart timeline={d.timeline} bucket={d.bucket} range={d.range} />
             </Box>
           </div>
-          <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid min-w-0 gap-3 md:grid-cols-2">
             <BreakdownTable title={`Top keys by ${rankBy}`} rows={d.breakdown.key} onPick={pick('key')} />
             <BreakdownTable title={`Top apps by ${rankBy}`} rows={d.breakdown.app} onPick={pick('app')} />
             <BreakdownTable title={`Top users by ${rankBy}`} rows={d.breakdown.user} onPick={pick('user')} />

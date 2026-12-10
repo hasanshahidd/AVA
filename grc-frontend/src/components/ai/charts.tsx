@@ -37,7 +37,7 @@ export function KpiTile({ k }: { k: Kpi }) {
     <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border bg-white px-3 py-2" style={{ borderColor: T.border }} data-kpi={k.label} title={k.hint}>
       <span className="truncate text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{k.label}</span>
       <span className="truncate text-[19px] font-bold leading-tight tabular-nums" style={{ color: T.text }}>{k.value}</span>
-      <span className="flex items-center gap-0.5 truncate text-[11px] tabular-nums" style={{ color: good == null ? T.muted : good ? T.success : T.danger }}>
+      <span className="flex min-w-0 items-center gap-0.5 text-[11px] leading-snug tabular-nums" style={{ color: good == null ? T.muted : good ? T.success : T.danger }}>
         {k.sub ?? (d == null ? 'no earlier data' : <>{d > 0 ? <ArrowUpRight size={12} aria-hidden /> : <ArrowDownRight size={12} aria-hidden />}
           {Math.abs(d * 100).toFixed(d !== 0 && Math.abs(d) < 0.1 ? 1 : 0)}% vs previous</>)}
       </span>

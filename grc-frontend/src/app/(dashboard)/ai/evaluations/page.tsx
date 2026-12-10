@@ -88,9 +88,9 @@ function MetricChips({ e }: { e: Experiment }) {
     <div className="flex flex-wrap gap-1">
       {ms.map(([k, m]) => (
         <span key={k} title={`${m.name}: ${score(m.mean)} (needs ${m.direction === 'higher' ? 'at least' : 'at most'} ${m.threshold})`}
-          className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-[1px] text-[10.5px] font-semibold"
+          className="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded px-1.5 py-[1px] text-[10.5px] font-semibold"
           style={{ background: m.pass == null ? T.subtle : m.pass ? '#ECFDF5' : '#FDECEC', color: m.pass == null ? T.muted : m.pass ? T.success : T.danger }}>
-          {m.name} <span className="tabular-nums">{score(m.mean)}</span>
+          <span className="truncate">{m.name}</span> <span className="shrink-0 tabular-nums">{score(m.mean)}</span>
         </span>
       ))}
     </div>
@@ -199,13 +199,13 @@ export default function EvaluationsPage() {
           <Performance />
           <Box title={`Experiments (${total})`} data-ai-eval-list=""
             sub={picked.length === 1 ? 'Pick one more experiment to compare.' : picked.length ? undefined : 'Tick two or more to compare them side by side.'}>
-            <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: T.border }}>
-              <form role="search" onSubmit={(e) => { e.preventDefault(); setQuery(qText.trim()); }} className="relative min-w-[200px] flex-1">
+            <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 lg:flex-nowrap" style={{ borderColor: T.border }}>
+              <form role="search" onSubmit={(e) => { e.preventDefault(); setQuery(qText.trim()); }} className="relative min-w-[160px] flex-1">
                 <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: T.faint }} aria-hidden />
                 <input value={qText} onChange={(e) => { setQText(e.target.value); if (!e.target.value) setQuery(''); }} onBlur={() => setQuery(qText.trim())}
                   placeholder="Search name, model, connection or dataset" aria-label="Search experiments" className={`${INPUT} w-full pl-8`} style={{ borderColor: T.border }} />
               </form>
-              <div role="group" aria-label="Status" className="flex flex-wrap gap-1">
+              <div role="group" aria-label="Status" className="flex shrink-0 flex-wrap gap-1 lg:flex-nowrap">
                 {(['', ...STATUSES] as const).map((s) => {
                   const on = status === s;
                   const n = s ? list.data?.counts?.[s] ?? 0 : total;
@@ -218,10 +218,10 @@ export default function EvaluationsPage() {
                   );
                 })}
               </div>
-              <select value={gate} onChange={(e) => setGate(e.target.value || null)} aria-label="Gate" className={`${INPUT} py-1 text-[12px]`} style={{ borderColor: T.border }}>
+              <select value={gate} onChange={(e) => setGate(e.target.value || null)} aria-label="Gate" className={`${INPUT} shrink-0 py-1 text-[12px]`} style={{ borderColor: T.border }}>
                 <option value="">Any gate</option><option value="pass">Gate passed</option><option value="fail">Gate failed</option><option value="incomplete">Gate incomplete</option>
               </select>
-              <select value={model} onChange={(e) => setModel(e.target.value || null)} aria-label="Model" className={`${INPUT} max-w-[200px] py-1 text-[12px]`} style={{ borderColor: T.border }}>
+              <select value={model} onChange={(e) => setModel(e.target.value || null)} aria-label="Model" className={`${INPUT} max-w-[200px] shrink-0 py-1 text-[12px]`} style={{ borderColor: T.border }}>
                 <option value="">Every model</option>
                 {(list.data?.models ?? []).map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
@@ -230,14 +230,15 @@ export default function EvaluationsPage() {
               : list.isLoading ? <Loading what="the experiments" />
                 : (
                   <div className="overflow-x-auto">
-                    <table className={`w-full min-w-[980px] table-fixed border-collapse ${DENSE}`} data-ai-eval-table>
+                    <table className={`w-full min-w-[1100px] table-fixed border-collapse ${DENSE}`} data-ai-eval-table>
                       <colgroup>
-                        <col style={{ width: 34 }} /><col style={{ width: '21%' }} /><col style={{ width: '15%' }} /><col style={{ width: 118 }} />
-                        <col style={{ width: 104 }} /><col style={{ width: 62 }} /><col /><col style={{ width: 70 }} /><col style={{ width: 64 }} /><col style={{ width: 118 }} />
+                        {/* fixed widths so the scorers column (the rest, >= 212 px at the table's minimum) never squeezes its chips into Guard */}
+                        <col style={{ width: 34 }} /><col style={{ width: 200 }} /><col style={{ width: 150 }} /><col style={{ width: 104 }} />
+                        <col style={{ width: 100 }} /><col style={{ width: 56 }} /><col /><col style={{ width: 60 }} /><col style={{ width: 64 }} /><col style={{ width: 120 }} />
                       </colgroup>
                       <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
                         <th className={TH}><span className="sr-only">Compare</span></th><th className={TH}>Experiment</th><th className={TH}>Model</th>
-                        <th className={TH}>Status</th><th className={TH}>Gate</th><th className={`${TH} text-right`}>Pass</th><th className={TH}>Scorers (mean)</th>
+                        <th className={TH}>Status</th><th className={TH}>Gate</th><th className={`${TH} text-right`}>Pass</th><th className={`${TH} whitespace-nowrap`}>Scorers (mean)</th>
                         <th className={`${TH} text-right`} title="Prompts your CAIVA guardrails would have blocked">Guard</th><th className={`${TH} text-right`}>Cost</th><th className={TH}>Started</th>
                       </tr></thead>
                       <tbody>

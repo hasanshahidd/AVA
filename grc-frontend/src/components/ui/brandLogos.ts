@@ -29,7 +29,7 @@ export const AI_LOGOS: Readonly<Record<string, string>> = {
   'mcp-config': 'mcp',
   // SDKs and libraries: the brand of the project or of the service they call
   'py-openai': 'openai', 'py-anthropic': 'anthropic', 'py-transformers': 'huggingface', 'py-torch': 'pytorch',
-  'py-tensorflow': 'tensorflow', 'py-langchain': 'langchain', 'py-llama-index': 'llamaindex', 'py-ollama': 'ollama',
+  'py-tensorflow': 'tensorflow', 'py-langchain': 'langchain', 'py-langgraph': 'langchain', 'py-llama-index': 'llamaindex', 'py-ollama': 'ollama',
   'py-huggingface-hub': 'huggingface', 'py-diffusers': 'huggingface', 'py-google-generativeai': 'gemini',
   'py-google-genai': 'gemini', 'py-mistralai': 'mistral', 'py-cohere': 'cohere', 'py-crewai': 'crewai',
   'py-pyautogen': 'microsoft', 'py-mcp': 'mcp',
