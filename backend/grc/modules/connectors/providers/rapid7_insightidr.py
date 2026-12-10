@@ -6,6 +6,9 @@ Pulls open investigations from the Insight platform:
 
 Auth: an Insight platform API key (organisation or user key) sent as
 `X-Api-Key`. Connectivity is proven with the platform's `/validate` endpoint.
+
+Device list: POST /idr/v1/assets/_search (0-based `index` / `size` <= 1000). The asset model
+carries only `rrn` and `name`, so an asset is matched (or created) by its name alone.
 """
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import find_cves, http_error, iso_z, parse_ts, sev_word
 
@@ -72,6 +75,31 @@ class InsightIdrAdapter(SiemAdapter):
                 break
             params["index"] += 1
         return events[:limit]
+
+    devices_optional = True  # a key without asset read rights still syncs investigations
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        headers = {"X-Api-Key": self._headers()["X-Api-Key"], "Accept": "application/json",
+                   "Content-Type": "application/json"}
+        assets: List[Dict[str, Any]] = []
+        index = 0
+        while len(assets) < limit:
+            resp = requests.post(f"{self._base()}/idr/v1/assets/_search", headers=headers,
+                                 params={"index": index, "size": _ASSET_PAGE},
+                                 json={"search": [], "sort": [{"field": "name", "order": "ASC"}]},
+                                 verify=self.verify_ssl, timeout=60)
+            if resp.status_code != 200:
+                raise http_error("Rapid7 InsightIDR assets", resp)
+            body = resp.json() or {}
+            assets.extend(a for a in body.get("data") or [] if isinstance(a, dict) and a.get("name"))
+            if index + 1 >= int((body.get("metadata") or {}).get("total_pages") or 1):
+                break
+            index += 1
+        return [EndpointDevice(device_id=str(a.get("rrn") or a["name"]), host_name=a["name"], raw=a)
+                for a in assets[:limit]]
+
+
+_ASSET_PAGE = 1000  # documented `size` maximum of the asset search
 
 
 def _inv_to_event(inv: Dict[str, Any]) -> SecurityEvent:

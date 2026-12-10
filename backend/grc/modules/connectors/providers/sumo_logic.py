@@ -11,6 +11,10 @@ SecurityEvent:
 The Search Job API is cookie-bound, so every call goes through one
 `requests.Session`. Auth: Access ID + Access Key (HTTP basic). The default
 query reads Cloud SIEM signals (`_index=sec_signal`); override it per tenant.
+
+Device list: the Installed Collectors, GET /api/v1/collectors?filter=installed (offset/limit
+pages), each one a host with its OS, collector version and heartbeat (`alive` turns false
+after 30 minutes without one). Needs the Manage or View Collectors capability.
 """
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import (find_cves, http_error, iso_z, parse_ts, require, sev_from_score,
                       sev_word, since_or_default)
@@ -106,6 +110,36 @@ class SumoLogicAdapter(SiemAdapter):
         query = self.config.get("query") or _DEFAULT_QUERY
         rows = self._run_job(self._session(), query, since_or_default(since), max(1, min(limit, 10000)))
         return [_row_to_event(r) for r in rows]
+
+    devices_optional = True  # needs the View Collectors capability; the search still syncs without it
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        s = self._session()
+        collectors: List[Dict[str, Any]] = []
+        while len(collectors) < limit:
+            count = min(_COLLECTOR_PAGE, limit - len(collectors))
+            resp = s.get(f"{self.console_url}/api/v1/collectors", timeout=60,
+                         params={"filter": "installed", "limit": count, "offset": len(collectors)})
+            if resp.status_code != 200:
+                raise http_error("Sumo Logic collectors", resp)
+            batch = [c for c in (resp.json() or {}).get("collectors") or [] if isinstance(c, dict)]
+            collectors.extend(batch)
+            if len(batch) < count:
+                break
+        return [_collector_to_device(c) for c in collectors[:limit]]
+
+
+_COLLECTOR_PAGE = 1000  # the documented default `limit`
+
+
+def _collector_to_device(c: Dict[str, Any]) -> EndpointDevice:
+    seen = c.get("lastSeenAlive")
+    return EndpointDevice(
+        device_id=str(c.get("id")), host_name=c.get("hostName") or c.get("name"),
+        os_name=" ".join(str(x) for x in (c.get("osName"), c.get("osVersion")) if x) or None,
+        agent_status={True: "online", False: "offline"}.get(c.get("alive")),
+        last_seen=parse_ts(seen) if seen else None,
+        raw={**c, "last_seen_alive": parse_ts(seen).isoformat() if seen else None})  # epoch ms as a date
 
 
 def _row_to_event(row: Dict[str, Any]) -> SecurityEvent:
