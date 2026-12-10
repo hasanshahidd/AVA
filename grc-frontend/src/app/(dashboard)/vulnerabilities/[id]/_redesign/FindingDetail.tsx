@@ -125,7 +125,7 @@ function computeScore(v: any, asset: any) {
     const row = (k: string, label: string, evidence: string) => ({ label, evidence, pts: +(c[k]?.pts ?? 0), max: +(c[k]?.max ?? 0) });
     const sgroups: any[] = [
       { key: 'severity', label: 'Severity — the flaw itself', c: '#6A54C9', rows: [
-        row('cvss', 'CVSS severity', cvss != null ? `CVSS ${cvss} / 10` : 'no CVSS stored'),
+        row('cvss', 'CVSS severity', cvss != null ? `CVSS ${cvss} / 10` : inp.cvss_estimated ? `est. ${inp.cvss_used}/10 · ${SEVMETA[normSev(v?.severity)].label} severity (no CVSS)` : 'no CVSS stored'),
       ] },
       { key: 'exploit', label: "Exploitability — likelihood it's used", c: '#C0682F', rows: [
         row('epss', 'Exploit probability', epss != null ? `EPSS ${(epss * 100).toFixed(1)}%` : 'not enriched'),

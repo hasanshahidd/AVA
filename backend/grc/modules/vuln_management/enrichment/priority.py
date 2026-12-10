@@ -88,6 +88,19 @@ _ASSET_CRITICALITY_SCORE = {
 }
 _DEFAULT_ASSET_SCORE = 5.0  # Medium — used when no asset is linked.
 
+# CVSS stand-in for a finding with a severity but no numeric score (same midpoints as the
+# finding page's "Before" estimate and risk_posture._SEVERITY_CVSS_FLOOR). Without it a
+# Critical finding with no stored CVSS scored 0/20 on severity.
+_SEVERITY_CVSS = {"critical": 9.5, "high": 8.0, "medium": 5.5, "low": 2.5, "info": 0.0}
+
+
+def _effective_cvss(cvss_score, severity) -> tuple:
+    """(cvss used by the formula, estimated?) — a stored score always wins."""
+    if cvss_score is not None:
+        return _safe_float(cvss_score), False
+    est = _SEVERITY_CVSS.get((severity or "").lower().strip())
+    return (est, True) if est is not None else (0.0, False)
+
 
 def _norm(value) -> str:
     """Lower-case and underscore-join, so "Proof of Concept" == "proof_of_concept"."""
@@ -112,6 +125,7 @@ def compute_composite_priority(
     attack_vector: Optional[str] = None,
     internet_exposed: Optional[bool] = None,
     proven: Optional[bool] = None,
+    severity: Optional[str] = None,
 ) -> Optional[float]:
     """Compute the 0-10 priority score from enrichment fields.
 
@@ -133,12 +147,13 @@ def compute_composite_priority(
         and not proven
         and not asset_criticality
         and asset_criticality_score is None
+        and not _SEVERITY_CVSS.get((severity or "").lower().strip())  # info carries no estimate
     ):
         return None
 
     if proven:
         exploit_maturity = "weaponized"
-    cvss_component = WEIGHT_CVSS * _safe_float(cvss_score)
+    cvss_component = WEIGHT_CVSS * _effective_cvss(cvss_score, severity)[0]
     epss_component = WEIGHT_EPSS * (_safe_float(epss_score) * 10.0)
     kev_component = WEIGHT_KEV * (10.0 if kev_flag else 0.0)
     maturity_component = WEIGHT_MATURITY * (
@@ -183,6 +198,7 @@ def composite_breakdown(
     attack_vector: Optional[str] = None,
     internet_exposed: Optional[bool] = None,
     proven: Optional[bool] = None,
+    severity: Optional[str] = None,
 ) -> dict:
     """The SAME formula as compute_composite_priority, itemised on a 0-100 scale for the
     finding page ("After" card), so the list score and the detail breakdown can never differ."""
@@ -194,8 +210,9 @@ def composite_breakdown(
         exploit_maturity = "weaponized"
     mat = _MATURITY_WEIGHT.get(_norm(exploit_maturity), _DEFAULT_MATURITY)
     vec = _VECTOR_WEIGHT.get(_norm(attack_vector), _DEFAULT_VECTOR)
+    cvss_eff, cvss_estimated = _effective_cvss(cvss_score, severity)
     rows = [
-        ("cvss", WEIGHT_CVSS * _safe_float(cvss_score) * 10, WEIGHT_CVSS * 100),
+        ("cvss", WEIGHT_CVSS * cvss_eff * 10, WEIGHT_CVSS * 100),
         ("epss", WEIGHT_EPSS * _safe_float(epss_score) * 100, WEIGHT_EPSS * 100),
         ("maturity", WEIGHT_MATURITY * mat * 100, WEIGHT_MATURITY * 100),
         ("kev", WEIGHT_KEV * (100.0 if kev_flag else 0.0), WEIGHT_KEV * 100),
@@ -216,7 +233,8 @@ def composite_breakdown(
         "total": max(0.0, min(100.0, round(total, 1))),
         "inputs": {"exploit_maturity": _norm(exploit_maturity) or None, "attack_vector": _norm(attack_vector) or None,
                    "asset_criticality": asset_criticality, "asset_score": asset_score,
-                   "internet_exposed": bool(internet_exposed), "proven": bool(proven)},
+                   "internet_exposed": bool(internet_exposed), "proven": bool(proven),
+                   "cvss_estimated": cvss_estimated, "cvss_used": cvss_eff},
     }
 
 

@@ -712,6 +712,14 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             ensure_ai_call_log_columns(engine)
         except Exception:
             logger.exception("AI call log columns ensure failed for slug=%s", slug)
+        try:
+            from sqlalchemy.orm import Session as _Session
+            from .modules.vuln_management.enrichment.enrichment_service import rescore_after_formula_change
+
+            with _Session(bind=engine) as _s:
+                rescore_after_formula_change(_s)
+        except Exception:
+            logger.exception("composite priority re-score failed for slug=%s", slug)
 
 
 def get_tenant_engine(slug: str) -> Engine:

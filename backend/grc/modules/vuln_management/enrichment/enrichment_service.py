@@ -246,6 +246,7 @@ def recompute_composite_priority(vuln: Vulnerability, db: Session, asset_rows=No
         attack_vector=_vector_from_cvss(vuln),
         internet_exposed=exposed,
         proven=(vuln.id in proven_finding_ids(db, [vuln.id])) if proven is None else proven,
+        severity=vuln.severity,
     )
     vuln.composite_priority = priority
     return priority
@@ -261,6 +262,7 @@ def composite_priority_breakdown(vuln: Vulnerability, db: Session) -> dict:
         asset_criticality_score=_resolve_asset_criticality_score(db, vuln),
         exploit_maturity=_maturity_from_exploits(vuln), attack_vector=_vector_from_cvss(vuln),
         internet_exposed=_internet_exposed(db, vuln), proven=vuln.id in proven_finding_ids(db, [vuln.id]),
+        severity=vuln.severity,
     )
 
 
@@ -293,7 +295,11 @@ def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000)
     except Exception:
         logger.exception("composite backfill: query failed")
         return 0
+    return _score_rows(db, rows)
 
+
+def _score_rows(db: Session, rows) -> int:
+    """Score + commit `rows` with batched asset/proof lookups. Returns rows scored."""
     # One link query for the whole batch instead of three per row (was ~3,000 queries / ~11 s
     # per register load on a tenant whose NULL rows are mostly un-scorable and so never converge).
     asset_rows: dict = {}
@@ -327,6 +333,38 @@ def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000)
             db.rollback()
             return 0
     return scored
+
+
+# Bump when the formula's inputs change for existing rows. r8 (not r7's "composite_priority_r6") so a
+# database already re-scored by r7 re-scores its proven rows once more under main's 9.0 proven floor.
+RESCORE_MARKER = "composite_priority_r8"
+
+
+def rescore_after_formula_change(db: Session) -> int:
+    """Once per tenant DB: re-score the rows the formula change moves (no numeric CVSS -> severity
+    estimate; exploit proven on the asset -> proven floor). The marker is written in the same
+    transaction as the scores, so a failed run retries on the next start."""
+    from sqlalchemy import text as _t
+    from ....models import PentestExploitResult as R
+    db.execute(_t("create table if not exists grc_data_fixes "
+                  "(name varchar(80) primary key, applied_at timestamp not null default current_timestamp)"))
+    if db.execute(_t("insert into grc_data_fixes(name) values (:n) on conflict do nothing returning name"),
+                  {"n": RESCORE_MARKER}).first() is None:
+        db.rollback()
+        return 0
+    try:
+        with db.begin_nested():  # table absent on an old tenant -> no proven rows, still re-score NULL-CVSS ones
+            found = db.query(R.finding_id).filter((R.confirmed.is_(True)) | (R.access_proven.is_(True))).distinct().all()
+    except Exception:  # noqa: BLE001
+        logger.warning("proven-exploit lookup failed", exc_info=True)
+        found = []
+    proven = {int(f) for (f,) in found if str(f).isdigit()}
+    rows = db.query(Vulnerability).filter(
+        (Vulnerability.cvss_score.is_(None)) | (Vulnerability.id.in_(proven or {-1}))).all()
+    n = _score_rows(db, rows)
+    db.commit()  # marker commits even when no row needed a new score
+    logger.info("composite priority re-scored %d finding(s) after the formula change", n)
+    return n
 
 
 def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
@@ -368,6 +406,7 @@ def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
             attack_vector=_vector_from_cvss(vuln),
             internet_exposed=_internet_exposed(db, vuln),
             proven=vuln.id in proven_finding_ids(db, [vuln.id]),
+            severity=vuln.severity,
         )
         vuln.composite_priority = priority
         summary["composite_priority"] = priority
