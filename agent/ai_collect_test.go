@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"testing"
@@ -298,5 +299,37 @@ func TestAICoreErrMeansNoBlock(t *testing.T) {
 	}
 	if collectAINoCatalogue := (*collectors.AICatalogue)(nil); collectAINoCatalogue.On() {
 		t.Fatal("no catalogue = no ai block")
+	}
+}
+
+func TestVenvSitePackagesFromRunningPython(t *testing.T) {
+	root := t.TempDir()
+	venv := filepath.Join(root, "proj", ".venv")
+	bin, sp := filepath.Join(venv, "bin"), filepath.Join(venv, "lib", "python3.12", "site-packages")
+	if runtime.GOOS == "windows" {
+		bin, sp = filepath.Join(venv, "Scripts"), filepath.Join(venv, "Lib", "site-packages")
+	}
+	for _, d := range []string{bin, filepath.Join(sp, "openai-2.1.0.dist-info"), filepath.Join(root, "sys", "bin")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(venv, "pyvenv.cfg"), []byte("home = x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	procs := []collectors.AIProc{
+		{PID: -1, Name: "python", User: `PC\alice`, Path: filepath.Join(bin, "python.exe")},
+		{PID: -1, Name: "python", Path: filepath.Join(bin, "python.exe")},             // same venv twice
+		{PID: -1, Name: "python", Path: filepath.Join(root, "sys", "bin", "python3")}, // no pyvenv.cfg
+		{PID: -1, Name: "node", Path: filepath.Join(bin, "node.exe")},                 // not python
+	}
+	got := aiVenvSitePackages(runtime.GOOS, procs)
+	if len(got) != 1 || got[0].Path != sp || got[0].User != `PC\alice` {
+		t.Fatalf("want only %s for alice, got %+v", sp, got)
+	}
+	idx := &aiIndex{pip: map[string][]string{"openai": {"py-openai"}}}
+	found := aiReadSitePkgs(idx, got[0])
+	if len(found) != 1 || found[0].key != "py-openai" || found[0].version != "2.1.0" {
+		t.Fatalf("want py-openai 2.1.0, got %+v", found)
 	}
 }
