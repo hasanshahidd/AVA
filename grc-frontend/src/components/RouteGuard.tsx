@@ -20,7 +20,8 @@ const ADMIN_PERMS = [
 ];
 // NOT listed on purpose: /admin/agents, /admin/discover, /admin/connectors, /admin/cloud-connectors
 // and /admin/integrations — Discovery opens those for non-admin asset roles.
-const ADMIN_PAGES = ['organization', 'users', 'roles', 'teams', 'departments', 'password-policy', 'audit-logs', 'usage', 'ai-usage'];
+const ADMIN_PAGES = ['organization', 'users', 'roles', 'teams', 'departments', 'password-policy', 'audit-logs', 'usage', 'ai-usage', 'ai-guardrails', 'ai-provider'];
+// Also NOT listed: /admin/ai-models (assets:ai_governance:view) and /admin/advisory-automation (assets:asset_inventory:view) — their APIs serve non-admin roles.
 
 const ROUTE_PERMS: { prefix: string; perms: string[]; exact?: boolean }[] = [
   { prefix: '/admin', perms: ADMIN_PERMS, exact: true },   // the tabbed Administration page itself
