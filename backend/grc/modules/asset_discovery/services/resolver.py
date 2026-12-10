@@ -206,6 +206,7 @@ def _merge_into(db: Session, asset: ITAsset, obs: DiscoveryObservation) -> None:
     # Refresh surface evidence (open ports / banners / credential-free bucket-B
     # enrichment) — observation, not a curated field, so a re-scan keeps it current.
     _apply_surface(asset, raw)
+    _apply_connectors(asset, raw)
 
 
 # ── Discovery classification -> inventory mapping ───────────────────────────
@@ -333,6 +334,24 @@ def _apply_surface(asset: ITAsset, raw: Dict[str, Any]) -> None:
     asset.platform_properties = pp
 
 
+@change_source("discovery")
+def _apply_connectors(asset: ITAsset, raw: Dict[str, Any]) -> None:
+    """Each EASM source's registered fields + full record for this name (raw['connectors'], kept by
+    external_collect) -> its own connector_<provider> card, as EDR / CMDB connectors write theirs."""
+    sections = raw.get("connectors")
+    if not isinstance(sections, dict):
+        return
+    from grc.modules.connectors.registry import get_provider_meta
+    from grc.services.connector_asset import write_section
+    for provider, sec in sections.items():
+        meta = get_provider_meta(provider)
+        if not meta or not isinstance(sec, dict) or not (sec.get("data") or sec.get("raw")):
+            continue
+        write_section(asset, provider=provider, label=meta.label, category=meta.category,
+                      connection_id=sec.get("connection_id"), record_id=sec.get("record_id"),
+                      data=sec.get("data") or {}, last_seen=datetime.utcnow(), raw=sec.get("raw"))
+
+
 def _create_from(db: Session, tenant_id: int, obs: DiscoveryObservation) -> ITAsset:
     """Create a new asset from an observation, tagged as discovered, carrying the
     protocol-aware classification so a network device / printer / DNS box keeps
@@ -359,6 +378,7 @@ def _create_from(db: Session, tenant_id: int, obs: DiscoveryObservation) -> ITAs
     )
     _apply_classification(asset, cls, fill_only=False)
     _apply_surface(asset, raw)  # keep the sweep's open-ports/banners for the surface view
+    _apply_connectors(asset, raw)
     # Store the CIDR/scope this host was swept from so the Uncredential inventory
     # view can group by it. network_segment is the authoritative CIDR field; the
     # sweep writes scope into obs.raw['scope'] (executor). EASM (domain) obs carry

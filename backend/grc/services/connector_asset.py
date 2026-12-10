@@ -77,8 +77,10 @@ def _iso(dt: Any) -> Optional[str]:
 
 def write_section(asset, *, provider: str, label: str, category: str, connection_id: Optional[int],
                   record_id: Optional[str], data: Dict[str, Any], last_seen: Any = None,
-                  extra: Optional[Dict[str, Any]] = None) -> None:
+                  extra: Optional[Dict[str, Any]] = None, raw: Optional[Dict[str, Any]] = None) -> None:
     """Replace this provider's section on the asset (a new dict, so the JSON column is marked dirty)."""
+    # shortcut: `raw` (the full vendor record) is accepted but not stored on this branch; the main
+    # checkout's write_section keeps it as section["all_fields"]. Take main's body on merge.
     props = dict(getattr(asset, "platform_properties", None) or {})
     props[section_key(provider)] = {
         "status": "discovered", "source": "connector", "provider": provider, "label": label,

@@ -831,6 +831,16 @@ def _run_external_job(
     # backoff here if flakiness bites in production.
     observations = collect_domain(scope.value, sources=sources)
 
+    # The connector each source's asset card came from (raw['connectors'], written by the resolver).
+    if any((d.get("raw") or {}).get("connectors") for d in observations):
+        conn_ids = dict(db.query(IntegrationConnection.integration_type, IntegrationConnection.id).filter(
+            IntegrationConnection.tenant_id == run.tenant_id,
+            IntegrationConnection.category == "easm_source",
+            IntegrationConnection.is_active.is_(True)).all())
+        for d in observations:
+            for provider, sec in ((d.get("raw") or {}).get("connectors") or {}).items():
+                sec["connection_id"] = conn_ids.get(provider)
+
     now = datetime.utcnow()
     for d in observations:
         db.add(DiscoveryObservation(
