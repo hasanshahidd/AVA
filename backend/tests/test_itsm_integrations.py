@@ -169,6 +169,32 @@ def test_generic_payload_is_signed_and_teams_card_shape(db):
     assert content["type"] == "AdaptiveCard" and content["actions"][0]["url"].endswith("/5")
 
 
+def test_delivery_uses_the_connector_url_guard_and_hides_the_remote_body(db, monkeypatch):
+    from grc.modules.connectors import guarded_http
+    monkeypatch.delenv("ALLOW_PRIVATE_CONNECTOR_HOSTS", raising=False)
+    sent = []
+
+    def fake(session, method, url, **kw):
+        sent.append(url)
+        r = guarded_http.Response()
+        r.status_code, r.reason, r._content = 500, "Internal Server Error", b"stack trace with secrets " * 50
+        return r
+    monkeypatch.setattr(guarded_http, "_dispatch", fake)
+    for target in ("http://127.0.0.1:8080/x", "http://169.254.169.254/latest", "https://10.0.0.5/itsm"):
+        view, _ = D.create_webhook(db, TID, {"name": "x", "url": target, "events": ["ticket_created"]}, None)
+        status, error = D.deliver(db.get(ItsmWebhook, view["id"]), "test", {"id": 0})
+        assert status == "blocked" and "ALLOW_PRIVATE_CONNECTOR_HOSTS" in error
+    assert sent == []
+    # an on-prem ITSM named in the allow-list is reached, like a connector; the error is a short status line
+    monkeypatch.setenv("ALLOW_PRIVATE_CONNECTOR_HOSTS", "10.0.0.5")
+    status, error = D.deliver(db.get(ItsmWebhook, view["id"]), "test", {"id": 0})
+    assert sent == ["https://10.0.0.5/itsm"] and status == "HTTP 500"
+    assert error == "the endpoint answered HTTP 500 Internal Server Error"
+    monkeypatch.setenv("ALLOW_PRIVATE_CONNECTOR_HOSTS", "169.254.169.254")
+    v2, _ = D.create_webhook(db, TID, {"name": "m", "url": "http://169.254.169.254/x", "events": ["ticket_created"]}, None)
+    assert D.deliver(db.get(ItsmWebhook, v2["id"]), "test", {"id": 0})[0] == "blocked"  # metadata: never
+
+
 def test_emit_only_for_subscribed_enabled_hooks(db, monkeypatch):
     started = []
     monkeypatch.setattr(D.threading, "Thread", lambda target, args, daemon: type(

@@ -18,10 +18,11 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-import requests
 from sqlalchemy.orm import Session, sessionmaker
 
 from grc.crypto import decrypt_secret, encrypt_secret
+from grc.modules.connectors import guarded_http as requests  # SSRF guard + pinned connect, as connectors use
+from grc.modules.connectors.url_guard import UnsafeURL
 
 from .models import ItsmWebhook
 
@@ -165,14 +166,17 @@ def build_request(w: ItsmWebhook, event: str, t: dict) -> Tuple[str, bytes, dict
 # ── delivery ────────────────────────────────────────────────────────────────
 
 def deliver(w: ItsmWebhook, event: str, t: dict) -> Tuple[str, Optional[str]]:
-    """POST once. Returns (status, error)."""
+    """POST once. Returns (status, error). The error is a short status line, never the remote body
+    or the exception text (either can echo the URL, and a Teams URL is a bearer secret)."""
     try:
         url, body, headers = build_request(w, event, t)
         r = requests.post(url, data=body, headers=headers, timeout=TIMEOUT, allow_redirects=False)
         ok = 200 <= r.status_code < 300
-        return f"HTTP {r.status_code}", None if ok else (r.text or "")[:500]
+        return f"HTTP {r.status_code}", None if ok else f"the endpoint answered HTTP {r.status_code} {r.reason or ''}".strip()[:120]
+    except UnsafeURL as exc:
+        return "blocked", str(exc)[:300]
     except Exception as exc:  # noqa: BLE001
-        return "failed", str(exc)[:500]
+        return "failed", f"could not be delivered ({type(exc).__name__})"
 
 
 def _record(make_session, wid: int, status: str, error: Optional[str]) -> None:
