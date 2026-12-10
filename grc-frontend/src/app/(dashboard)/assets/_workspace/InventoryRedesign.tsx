@@ -564,6 +564,8 @@ export default function InventoryRedesign(p: Props) {
                                           style={chip('#EEF1F3', '#6B7787')} data-software-way={(a as any).software_way}>{(a as any).software_way === 'agentless' ? 'Agentless' : 'Agentless · no login'}</span>)
                                     : agentManaged(a)
                                     ? <span title="Managed by an installed CAIVA agent (local collector)" style={chip('#CFF2E7', '#0B6B4F')}>Agent</span>
+                                    : (a as any).agent_coverage
+                                    ? <span title={`Same machine as the installed agent on ${(a as any).agent_coverage.name} — covered, not agentless`} onClick={(e) => { e.stopPropagation(); router.push(`/assets/${(a as any).agent_coverage.asset_id}`); }} style={{ ...chip('#CFF2E7', '#0B6B4F'), cursor: 'pointer' }}>Agent: {(a as any).agent_coverage.name}</span>
                                     : a.scan_depth === 'surface'
                                       ? <span title="Found by network discovery — no credentials" style={chip('#EEF1F3', '#6B7787')}>Agentless</span>
                                       : a.scan_depth === 'credentialed'
@@ -671,6 +673,7 @@ export default function InventoryRedesign(p: Props) {
 // Credential-free: we show only what the sweep captured; clicking a device opens
 // the detail pop-up. Promotion to full richness happens via the Connect Wizard.
 function UncredentialView({ rows, onOpen }: { rows: ITAsset[]; onOpen: (a: ITAsset) => void }) {
+  const router = useRouter();
   const groups = useMemo(() => {
     const m = new Map<string, ITAsset[]>();
     for (const a of rows) { const k = a.network_segment || 'Unknown subnet'; const arr = m.get(k) ?? []; arr.push(a); m.set(k, arr); }
@@ -702,6 +705,7 @@ function UncredentialView({ rows, onOpen }: { rows: ITAsset[]; onOpen: (a: ITAss
                       <td style={{ ...td, paddingLeft: 42 }}>
                         <span style={{ fontWeight: 600, color: '#0F1F2B' }}>{a.host_name || a.name || a.ip_address || 'Unknown host'}</span>
                         {a.device_type ? <span style={{ marginLeft: 8, fontSize: 9, fontWeight: 600, color: '#55606D', background: '#EEF1F3', borderRadius: 999, padding: '1px 7px', textTransform: 'capitalize' }}>{a.device_type}</span> : null}
+                        {(a as any).agent_coverage ? <span title={`Same machine as the installed agent on ${(a as any).agent_coverage.name} — covered, not just agentless`} onClick={(e) => { e.stopPropagation(); router.push(`/assets/${(a as any).agent_coverage.asset_id}`); }} style={{ marginLeft: 8, fontSize: 9, fontWeight: 600, color: '#0B6B4F', background: '#CFF2E7', borderRadius: 999, padding: '1px 7px', cursor: 'pointer' }}>Agent: {(a as any).agent_coverage.name}</span> : null}
                       </td>
                       <td style={{ ...td, width: 150 }}><span className="mono" style={{ color: '#3A4653' }}>{a.ip_address || '—'}</span></td>
                       <td style={td}>

@@ -334,6 +334,48 @@ def _surface_fields(asset):
     return depth, ports, honest_device_type(surface.get("device_type") or dc.get("device_type"), ports)
 
 
+def _agent_coverage_index(db, tenant_ids):
+    """One query per request: the tenant's ACTIVE-agent assets, keyed by normalised
+    MAC and by IP, plus the set of those agent asset ids. Lets a read serializer mark
+    a duplicate sweep/credentialed row (same machine, separate row) as covered by an
+    installed agent WITHOUT merging or deleting anything. Returns ({}, {}, set()) on
+    any failure so the register never breaks over this."""
+    try:
+        from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
+        from grc.models import ComplianceAgent
+        rows = (db.query(ITAsset.id, ITAsset.name, ITAsset.primary_mac, ITAsset.ip_address)
+                .join(ComplianceAgent, ComplianceAgent.asset_id == ITAsset.id)
+                .filter(ITAsset.tenant_id.in_(tenant_ids),
+                        ComplianceAgent.status == "active").all())
+        by_mac, by_ip, ids = {}, {}, set()
+        for r in rows:
+            ids.add(r.id)
+            cov = {"asset_id": r.id, "name": r.name}
+            m = normalize_mac(r.primary_mac)
+            if m:
+                by_mac.setdefault(m, cov)
+            if r.ip_address:
+                by_ip.setdefault(r.ip_address.strip(), cov)
+        return by_mac, by_ip, ids
+    except Exception:  # noqa: BLE001
+        logger.warning("agent coverage index failed", exc_info=True)
+        return {}, {}, set()
+
+
+def _agent_coverage_for(asset, index):
+    """The covering active-agent asset for `asset`, or None. MAC first (DHCP reuses
+    IPs); IP only when the row carries no MAC. Never marks an agent's own asset."""
+    by_mac, by_ip, ids = index
+    if getattr(asset, "id", None) in ids:
+        return None
+    from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
+    m = normalize_mac(getattr(asset, "primary_mac", None))
+    if m:
+        return by_mac.get(m)
+    ip = (getattr(asset, "ip_address", None) or "").strip()
+    return by_ip.get(ip) if ip else None
+
+
 # ── Discovery category model — THE frontend contract ─────────────────────────
 # scan_mode is the AUTHORITATIVE way an asset's discovery mode is exactly one of
 #   easm | credential | uncredential   (or None for non-discovery assets:
@@ -565,11 +607,13 @@ def list_assets(
     assets = query.order_by(ITAsset.created_at.desc()).offset(skip).limit(limit).all()
     # Attach the computed surface fields transiently (same pattern as open_findings)
     # so the response_model picks them up without new columns on ITAsset.
+    _cov_index = _agent_coverage_index(db, user_tenants)
     for a in assets:
         a.scan_depth, a.open_ports, a.device_type = _surface_fields(a)
         a.scan_mode = _scan_mode(a)
         a.fleet_lane = _fleet_lane(a)
         a.reported_by = _reported_by(a)
+        a.agent_coverage = _agent_coverage_for(a, _cov_index)
     try:
         from ..services.software_setup import software_way
         _apps = [a for a in assets if a.parent_asset_id and str(a.asset_type or "").lower() == "application"]
@@ -1824,6 +1868,7 @@ def get_asset(
         "scan_depth": _d_scan_depth,
         "open_ports": _d_open_ports,
         "device_type": _d_device_type,
+        "agent_coverage": _agent_coverage_for(asset, _agent_coverage_index(db, [asset.tenant_id])),
         "dns_aliases": asset.dns_aliases,
         "linked_controls": [link.normalized_control_id for link in asset.control_links],
         "linked_risks": [link.risk_id for link in asset.risk_links],

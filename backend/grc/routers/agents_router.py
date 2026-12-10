@@ -430,16 +430,77 @@ def _apply_deep_identity(asset: ITAsset, pp: Dict[str, Any]) -> None:
         asset.ip_address = ip
 
 
+def _parse_deep_sections(body: ReportIn) -> Dict[str, Any]:
+    """Parse the agent's deep-probe stdout into {section: {status,data}} with the
+    SAME parser the credentialed path uses. Empty on no deep / parse error."""
+    if not body.deep:
+        return {}
+    fam = (body.os_family or "").lower()
+    try:
+        from grc.modules.compliance_plugins.services.agentless_inventory import (
+            _parse_deep_windows, _parse_deep_linux, _parse_deep_mac,
+        )
+        if fam == "windows":
+            return _parse_deep_windows(body.deep) or {}
+        if fam in ("linux", "unix"):
+            return _parse_deep_linux(body.deep) or {}
+        if fam in ("darwin", "macos"):
+            return _parse_deep_mac(body.deep) or {}
+    except Exception:  # noqa: BLE001 - a parse hiccup must never fail the report
+        import logging
+        logging.getLogger(__name__).warning("agent deep-probe parse failed (os_family=%s)", fam, exc_info=True)
+        return {}
+    return {}
+
+
+def _reported_mac(sections: Dict[str, Any]) -> Optional[str]:
+    """The host's own MAC from the deep probe's network section — the gateway-bearing
+    interface if identifiable, else the first interface that carries one — normalised
+    the same way discovery keys MACs, so an agent host maps onto the sweep's existing
+    row for the same machine. None when the probe reported no MAC."""
+    from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
+    net = sections.get("network") if isinstance(sections.get("network"), dict) else {}
+    data = net.get("data") if isinstance(net.get("data"), dict) else {}
+    ifaces = data.get("interfaces") if isinstance(data.get("interfaces"), list) else []
+    for nic in ifaces:
+        if isinstance(nic, dict) and any(nic.get("gateway") or []) and nic.get("mac"):
+            m = normalize_mac(nic.get("mac"))
+            if m:
+                return m
+    for nic in ifaces:
+        if isinstance(nic, dict) and nic.get("mac"):
+            m = normalize_mac(nic.get("mac"))
+            if m:
+                return m
+    return None
+
+
 @change_source("agent")
 def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportIn, now: datetime) -> int:
     """Land the agent's locally-collected inventory on an ITAsset — additive,
     mirroring the agentless credentialed path (platform_properties + software).
     Matches the agent's linked asset, else by hostname within the tenant, else
     creates one. Returns the asset id."""
+    from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
     asset: Optional[ITAsset] = None
+    sections = _parse_deep_sections(body)
+    reported_mac = _reported_mac(sections)
     if agent.asset_id:
         asset = db.get(ITAsset, agent.asset_id)
     host = (body.hostname or agent.hostname or "").strip()
+    # MAC-first dedup: the machine the network sweep already recorded (matched on
+    # MAC, never IP — DHCP reuses IPs) must stay ONE asset, so the agent attaches to
+    # that row instead of creating a second "Agentless" duplicate for the same host.
+    # Host rows only (never a software child, same rule as the hostname match below).
+    if asset is None and reported_mac:
+        for _cand in (db.query(ITAsset)
+                      .filter(ITAsset.tenant_id == agent.tenant_id,
+                              ITAsset.primary_mac.isnot(None),
+                              ITAsset.parent_asset_id.is_(None))
+                      .order_by(ITAsset.id).all()):
+            if normalize_mac(_cand.primary_mac) == reported_mac:
+                asset = _cand
+                break
     if asset is None and host:
         # The host itself, never one of its software children ("PostgreSQL 18 @ HOST" carries the same host_name):
         # binding the host agent to a child put the PC's inventory on the database row (prod 2026-12-09).
@@ -460,6 +521,10 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
         )
         db.add(asset)
         db.flush()
+    # Give the agent host its own MAC when the row has none, so discovery's
+    # _agent_covers and a later re-enrolment both key on it (no overwrite).
+    if reported_mac and not asset.primary_mac:
+        asset.primary_mac = reported_mac
     # Fill blanks only for curated identity; always refresh observed telemetry.
     # A link-local 169.254.x address is a disconnected adapter, never the host's address.
     if body.ip_address and not asset.ip_address and not _is_link_local(body.ip_address):
@@ -491,23 +556,9 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
     # Overview then renders an agent host exactly like an agentless credentialed
     # scan. A parse hiccup must never fail the report.
     if body.deep:
-        fam = (body.os_family or "").lower()
-        try:
-            from grc.modules.compliance_plugins.services.agentless_inventory import (
-                _parse_deep_windows, _parse_deep_linux, _parse_deep_mac,
-            )
-            if fam == "windows":
-                sections = _parse_deep_windows(body.deep)
-            elif fam in ("linux", "unix"):
-                sections = _parse_deep_linux(body.deep)
-            elif fam in ("darwin", "macos"):
-                sections = _parse_deep_mac(body.deep)
-            else:
-                sections = {}
-            for k, v in (sections or {}).items():
-                pp[k] = v
-        except Exception:
-            pass
+        # sections were parsed once at the top (reused here so we don't parse twice).
+        for k, v in (sections or {}).items():
+            pp[k] = v
         _apply_deep_identity(asset, pp)
     # Local recon (ground truth from the host itself): namespaced under 'recon'
     # so the pentest arming can read authoritative open ports/services. Projected
