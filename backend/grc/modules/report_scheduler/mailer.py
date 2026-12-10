@@ -102,16 +102,16 @@ def resolve_smtp(db: Session, tenant_id: int) -> Optional[SmtpSettings]:
                 username=cfg.smtp_username or "",
                 password=pw,
                 from_email=cfg.from_email or "noreply@ava.app",
-                from_name=cfg.from_name or "Ava",
+                from_name=cfg.from_name or "CAIVA",
                 use_tls=bool(cfg.use_tls),
                 source="tenant",
             )
 
-    # 2) environment fallback (identical rule to workflow send_email: all three required)
+    # 2) environment fallback: a host is enough (bank mail relays commonly need no login)
     env_host = os.environ.get("SMTP_HOST", "")
     env_user = os.environ.get("SMTP_USER", "")
     env_pass = os.environ.get("SMTP_PASSWORD", "")
-    if env_host and env_user and env_pass:
+    if env_host:
         try:
             env_port = int(os.environ.get("SMTP_PORT", "587") or "587")
         except ValueError:
@@ -121,8 +121,8 @@ def resolve_smtp(db: Session, tenant_id: int) -> Optional[SmtpSettings]:
             port=env_port,
             username=env_user,
             password=env_pass,
-            from_email=os.environ.get("SMTP_FROM_EMAIL") or env_user,
-            from_name="Ava",
+            from_email=os.environ.get("SMTP_FROM_EMAIL") or env_user or "noreply@ava.app",
+            from_name="CAIVA",
             use_tls=env_port != 465,
             source="env",
         )
@@ -144,7 +144,7 @@ def resolve_smtp(db: Session, tenant_id: int) -> Optional[SmtpSettings]:
                 username=acc.smtp_user or "",
                 password=pw,
                 from_email=acc.email_id or acc.smtp_user or "noreply@ava.app",
-                from_name=acc.from_name or "Ava",
+                from_name=acc.from_name or "CAIVA",
                 use_tls=use_tls,
                 source="helpdesk",
             )
@@ -216,8 +216,15 @@ def send_with_attachment(
         if smtp.use_tls:
             with smtplib.SMTP(smtp.host, smtp.port, timeout=SMTP_TIMEOUT_SECONDS) as server:
                 server.ehlo()
-                server.starttls(context=ssl.create_default_context())
-                server.ehlo()
+                # Same rule as Help Desk mail._open_smtp: upgrade when STARTTLS is offered; a relay
+                # without TLS is used in plain text only when there is no login to send.
+                if server.has_extn("starttls"):
+                    server.starttls(context=ssl.create_default_context())
+                    server.ehlo()
+                elif smtp.username and smtp.password:
+                    raise smtplib.SMTPException(
+                        "the mail server does not offer STARTTLS; refusing to send the password unencrypted"
+                    )
                 _login(server, smtp)
                 refused = server.sendmail(envelope_from, recipients, raw)
         else:

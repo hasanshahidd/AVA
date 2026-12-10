@@ -122,7 +122,7 @@ def _ensure_plan(db: Session, vuln) -> bool:
         title=f"Remediate {vuln.vuln_id or vuln.id}",
         summary=("Created when this finding was assigned as an in-platform CTEM task. Approval is the "
                  "workflow gate; a scanner re-scan is still the proof the weak spot is gone."),
-        fix_artifact="Fix on the host, then wait for the next Nessus scan to verify.",
+        fix_artifact="Fix on the host, then wait for the next re-scan (CAIVA's own or Nessus) to verify.",
         rationale="Finding mobilised via the CTEM workflow.", source="workflow", status="recommended"))
     db.flush()
     return True
@@ -232,7 +232,7 @@ def mobilise_finding(db: Session, *, tenant_id: int, scope, vuln_id: int, assign
                "assignee_user_id": assignee.id, "approver_user_id": approver.id if approver else None,
                "user_id": actor_user_id, "title": title, "assignee_message": assignee_msg,
                "summary": (f"'{title}' is assigned to {_user_label(assignee)} to fix (scope: {scope.name}). "
-                           f"Proof of fixed stays a Nessus re-scan.")}
+                           f"Proof of fixed stays a re-scan (CAIVA's own or Nessus).")}
 
     wf = ensure_workflow(db, tenant_id)
     run = engine.start_run(db, wf, trigger_type="manual", payload=payload, event_name=TRIGGER,

@@ -8,7 +8,23 @@ import PermissionGuard from '@/components/ui/PermissionGuard';
 // /assets/60, etc. and see the whole security posture. This maps the current path to the SAME
 // required permission the nav uses and renders PermissionGuard's 403 block when the user lacks it.
 // Longest-prefix match wins so /assets/60 resolves to the /assets rule.
-const ROUTE_PERMS: { prefix: string; perms: string[] }[] = [
+
+// Administration. The sidebar offers it to administrators only, but a typed /admin URL still drew
+// the admin shell for anyone (a Help Desk requester saw empty tabs while the data calls 403'd).
+// Administrators pass through PermissionGuard's isAdmin; a custom role passes if it holds any
+// admin:* permission the admin API accepts. This only adds the 403 screen — the backend checks
+// are unchanged and still decide every data call.
+const ADMIN_PERMS = [
+  'admin:users:*', 'admin:roles:*', 'admin:permissions:*', 'admin:organization:*', 'admin:settings:*',
+  'admin:audit_logs:*', 'admin:integrations:*', 'admin:integrations_sso:*', 'admin:tenants:*',
+];
+// NOT listed on purpose: /admin/agents, /admin/discover, /admin/connectors, /admin/cloud-connectors
+// and /admin/integrations — Discovery opens those for non-admin asset roles.
+const ADMIN_PAGES = ['organization', 'users', 'roles', 'teams', 'departments', 'password-policy', 'audit-logs', 'usage', 'ai-usage'];
+
+const ROUTE_PERMS: { prefix: string; perms: string[]; exact?: boolean }[] = [
+  { prefix: '/admin', perms: ADMIN_PERMS, exact: true },   // the tabbed Administration page itself
+  ...ADMIN_PAGES.map((page) => ({ prefix: `/admin/${page}`, perms: ADMIN_PERMS })),
   { prefix: '/asset-discovery', perms: ['assets:asset_inventory:*'] },
   { prefix: '/assets', perms: ['assets:asset_inventory:*'] },
   { prefix: '/licenses', perms: ['assets:asset_inventory:*'] },
@@ -28,7 +44,7 @@ const ROUTE_PERMS: { prefix: string; perms: string[] }[] = [
 
 function requiredFor(pathname: string): string[] | null {
   const match = ROUTE_PERMS
-    .filter(({ prefix }) => pathname === prefix || pathname.startsWith(`${prefix}/`))
+    .filter(({ prefix, exact }) => pathname === prefix || (!exact && pathname.startsWith(`${prefix}/`)))
     .sort((a, b) => b.prefix.length - a.prefix.length)[0];
   return match ? match.perms : null;
 }

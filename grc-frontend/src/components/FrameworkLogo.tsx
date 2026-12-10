@@ -1,9 +1,8 @@
 'use client';
 
-// Renders the real brand logo for a framework (ISO, PCI-DSS, SOC 2, NIST, …)
-// pulled from the Clearbit logo CDN by the framework's owning-org domain, with
-// a Google-favicon fallback and finally a clean initials badge if both fail or
-// the framework has no known brand. No bundled assets, no broken <img> icons.
+// Renders the brand logo for a framework (ISO, PCI-DSS, SOC 2, NIST, …) from the
+// logo files bundled in /public/frameworks, or a clean initials badge when no
+// bundled logo exists. Never loads anything from an outside host.
 
 import { useState } from 'react';
 
@@ -59,6 +58,13 @@ const DOMAIN_RULES: Array<[RegExp, string]> = [
   [/csa\s*ccm|cloud security alliance/i, 'cloudsecurityalliance.org'],
 ];
 
+// Domains with a logo file shipped in /public/frameworks/<domain>.png.
+const BUNDLED = new Set([
+  'aicpa.org', 'cisecurity.org', 'enisa.europa.eu', 'esma.europa.eu', 'gdpr.eu',
+  'hhs.gov', 'hitrustalliance.net', 'isaca.org', 'iso.org', 'nist.gov',
+  'pcisecuritystandards.org', 'sama.gov.sa', 'sbp.org.pk', 'sec.gov',
+]);
+
 function domainFor(name: string): string {
   for (const [re, domain] of DOMAIN_RULES) {
     if (re.test(name)) return domain;
@@ -86,13 +92,12 @@ export function FrameworkLogo({
    *  (marquees), where lazy-loading makes icons pop in and out. */
   eager?: boolean;
 }) {
-  // Ava: start at the Google favicon service (1) — it reliably returns each
-  // org's real logo. 2 = Clearbit, 3 = initials badge. (Bundled /public assets
-  // only exist for a handful of frameworks, so we skip that stage.)
-  const [stage, setStage] = useState<0 | 1 | 2 | 3>(1);
+  // Bundled logo only, else the initials badge: the product runs on closed bank
+  // networks, so it must never fetch a logo from an outside service.
+  const [failed, setFailed] = useState(false);
   const domain = domainFor(name);
 
-  if (!domain || stage === 3) {
+  if (!BUNDLED.has(domain) || failed) {
     return (
       <span
         className={`flex shrink-0 items-center justify-center rounded bg-slate-100 font-bold text-slate-600 ${className}`}
@@ -105,11 +110,7 @@ export function FrameworkLogo({
     );
   }
 
-  const src = stage === 0
-    ? `/frameworks/${domain}.png`
-    : stage === 1
-      ? `https://www.google.com/s2/favicons?sz=128&domain=${domain}`
-      : `https://logo.clearbit.com/${domain}`;
+  const src = `/frameworks/${domain}.png`;
 
   return (
     <img
@@ -123,7 +124,7 @@ export function FrameworkLogo({
       loading={eager ? 'eager' : 'lazy'}
       decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setStage((s) => (s + 1) as 0 | 1 | 2 | 3)}
+      onError={() => setFailed(true)}
     />
   );
 }

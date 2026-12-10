@@ -563,10 +563,12 @@ export default function InventoryRedesign(p: Props) {
                                       : <span title={(a as any).software_way === 'agentless' ? 'Read without an agent, with its own saved login' : "Tracked without an agent or a login: its version goes through the installed-software CVE matcher, and the host's scans"}
                                           style={chip('#EEF1F3', '#6B7787')} data-software-way={(a as any).software_way}>{(a as any).software_way === 'agentless' ? 'Agentless' : 'Agentless · no login'}</span>)
                                     : agentManaged(a)
-                                    ? <span title="Managed by an installed Ava agent (local collector)" style={chip('#CFF2E7', '#0B6B4F')}>Agent</span>
-                                    : (a.scan_depth ?? 'credentialed') === 'surface'
+                                    ? <span title="Managed by an installed CAIVA agent (local collector)" style={chip('#CFF2E7', '#0B6B4F')}>Agent</span>
+                                    : a.scan_depth === 'surface'
                                       ? <span title="Found by network discovery — no credentials" style={chip('#EEF1F3', '#6B7787')}>Agentless</span>
-                                      : <span title="Credentialed remote scan (deep)" style={chip('#E7F0F8', '#28578F')}>Credentialed</span>}
+                                      : a.scan_depth === 'credentialed'
+                                        ? <span title="Credentialed remote scan (deep)" style={chip('#E7F0F8', '#28578F')}>Credentialed</span>
+                                        : null /* manual / imported, no login: no depth claim */}
                                   {nTracked > 0 ? <span style={chip('#E4EDF6', '#3A5A80')} data-group-count={gKey} title={isHost ? 'Software tracked as its own asset' : undefined}>{isHost ? `${nTracked} software` : `${nTracked} sub${nTracked > 1 ? 's' : ''}`}</span> : null}
                                   {nUntracked > 0 ? <span style={chip('#EEF1F3', '#6B7787')} data-untracked-count={a.id} title="Software on this host that is not an asset yet: open the arrow to see it. Not counted until tracked.">{nUntracked} not tracked</span> : null}
                                   {a.internet_facing ? <span title="Internet-facing" style={chip('#DBE8FA', '#28578F')}>Internet</span> : null}

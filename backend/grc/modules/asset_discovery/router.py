@@ -1110,6 +1110,35 @@ def list_discovered_devices(
             if _nm and not _looks_ip(_nm):
                 _by_name.setdefault(_nm.strip().lower(), _a)
 
+    from .services.fingerprint import honest_device_type as _honest_dt
+    # Hosts an ACTIVE endpoint agent reports from. The agent enrols as its OWN asset row, so the
+    # sweep's row for the same machine (same IP/MAC) would otherwise read "Uncredentialed" and
+    # offer Connect although the agent already covers it. Read-only annotation.
+    from grc.models import ComplianceAgent
+    _agent_asset_ids = {r[0] for r in db.query(ComplianceAgent.asset_id).filter(
+        ComplianceAgent.tenant_id == tid, ComplianceAgent.status == "active",
+        ComplianceAgent.asset_id.isnot(None)).all()}
+    _agent_ips: set = set()
+    _agent_macs: set = set()
+    for _a in _assets_all:
+        if _a.id not in _agent_asset_ids:
+            continue
+        _agent_ips.update(i for i in [_a.ip_address] + list(getattr(_a, "known_ips", None) or []) if i)
+        _pp = _a.platform_properties if isinstance(_a.platform_properties, dict) else {}
+        _net = (((_pp.get("agent") or {}).get("inventory") or {}).get("network") or {})
+        for _mc in [getattr(_a, "primary_mac", None)] + list(_net.get("macs") or []):
+            _mc = _norm_mac(_mc)
+            if _mc:
+                _agent_macs.add(_mc)
+
+    def _agent_covers(o: DiscoveryObservation, asset: Optional[ITAsset]) -> bool:
+        if asset is not None and asset.id in _agent_asset_ids:
+            return True
+        _om = _norm_mac(o.mac_address)
+        if _om and _agent_macs:
+            return _om in _agent_macs          # both sides know their MAC -> MAC decides
+        return bool(o.ip_address and o.ip_address in _agent_ips)
+
     def _match_known_asset(o: DiscoveryObservation) -> Tuple[Optional[ITAsset], Optional[str]]:
         obs_mac = _norm_mac(o.mac_address)
         cand = _by_mac.get(obs_mac) if obs_mac else None
@@ -1173,12 +1202,15 @@ def list_discovered_devices(
             "in_inventory": bool(asset),
             # In inventory WITH a working login (credentialed). An adopted-but-uncredentialed
             # sweep host is in_inventory yet not managed — it still waits for a password.
-            "managed": bool(asset and (getattr(asset, "discovery_state", None) or "") == "managed"),
+            # An agent-covered host counts as managed too (no login needed — never "Uncredentialed").
+            "managed": bool(asset and ((getattr(asset, "discovery_state", None) or "") == "managed"
+                                       or _agent_covers(o, asset))),
+            "agent_managed": _agent_covers(o, asset),
             # Defensive: if the asset a device was merged/created into has since
             # been deleted, the row is orphaned — report it as 'unclaimed' so it
             # counts as "needs login", never a ghost "in inventory".
             "resolution": ("unclaimed" if (o.resolution in ("merged", "created") and asset is None) else o.resolution),
-            "device_type": raw.get("device_type"),
+            "device_type": _honest_dt(raw.get("device_type"), eff_ports),
             "os_guess": raw.get("os_guess"),
             "vendor": raw.get("vendor"),
             "name": o.host_name or o.fqdn or o.ip_address,
@@ -1316,6 +1348,24 @@ def _resolve_host_profile(db, tid, body, *, name, kind, ip, current_user):
     return prof
 
 
+def _shelve_unproven_login(db, tid, prof_id, body) -> None:
+    """A Connect that FAILED must not leave the login it just typed in ACTIVE: an active
+    profile scoped to the host makes every later scan and label claim "credentialed"
+    (pentest _applicable_profiles) although nothing ever authenticated. Deactivate it
+    unless it was a reused saved login (credential_id) or it already authenticated an
+    asset (credential_profile_id). A retry re-activates it (the upsert sets is_active)."""
+    if getattr(body, "credential_id", None):
+        return
+    prof = db.get(CredentialProfile, prof_id)
+    if prof is None or not prof.is_active:
+        return
+    if db.query(ITAsset.id).filter(ITAsset.tenant_id == tid,
+                                   ITAsset.credential_profile_id == prof_id).first():
+        return
+    prof.is_active = False
+    db.commit()
+
+
 @router.post("/devices/{observation_id}/connect")
 def connect_discovered_device(
     observation_id: int,
@@ -1371,6 +1421,7 @@ def connect_discovered_device(
         if obs2 is not None:
             obs2.resolution_note = f"login failed: {reason}"
             db.commit()
+        _shelve_unproven_login(db, tid, result["credential_id"], body)
         result["error"] = reason
     return result
 
@@ -1535,6 +1586,7 @@ def connect_discovered_service(
         obs2 = db.get(DiscoveryObservation, observation_id)
         if obs2 is not None:
             obs2.resolution_note = f"{kind} connect failed: {reason}"; db.commit()
+        _shelve_unproven_login(db, tid, result["credential_id"], body)
         result["error"] = reason
     return result
 
@@ -1599,6 +1651,7 @@ def reconnect_asset(
                        "software": info.get("software")})
     except Exception as exc:  # noqa: BLE001
         db.rollback()
+        _shelve_unproven_login(db, tid, result["credential_id"], body)
         result["error"] = str(exc)[:300]
     return result
 

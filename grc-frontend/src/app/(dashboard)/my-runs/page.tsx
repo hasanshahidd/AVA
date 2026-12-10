@@ -158,9 +158,11 @@ export default function MyRunsPage() {
         (yourEmail && u.user.email?.toLowerCase() === yourEmail),
     );
     const total = data?.total_rules ?? 0;
-    const yourScanned = me?.scanned ?? 0;
+    // Product rule: pass % = passed / (passed + failed) — evaluated rules only
+    // (skipped / errored / never-scanned are not counted), same as the asset page.
+    const yourScanned = (me?.passed ?? 0) + (me?.failed ?? 0);
     const yourPassed = me?.passed ?? 0;
-    const yourPassRate = yourScanned > 0 ? Math.round((yourPassed / yourScanned) * 100) : null;
+    const yourPassRate = yourScanned > 0 ? Math.round((yourPassed / yourScanned) * 1000) / 10 : null;
     return { total, yourScanned, yourPassed, yourPassRate, yourFailed: me?.failed ?? 0 };
   }, [summaryQ.data]);
 
@@ -217,7 +219,7 @@ export default function MyRunsPage() {
           value={kpi.yourPassRate == null ? "—" : `${kpi.yourPassRate}%`}
           hint={
             kpi.yourScanned > 0
-              ? `${fmtNum(kpi.yourPassed)} of ${fmtNum(kpi.yourScanned)} latest-runs passed`
+              ? `${fmtNum(kpi.yourPassed)} of ${fmtNum(kpi.yourScanned)} evaluated rules passed`
               : "no scans yet"
           }
           tone={
@@ -336,7 +338,7 @@ export default function MyRunsPage() {
                         <div className="text-sm font-semibold tabular-nums text-slate-900">
                           {row.passed}{" "}
                           <span className="font-normal text-slate-400">/</span>{" "}
-                          {total}
+                          {row.passed + row.failed}
                         </div>
                         <div className="text-[11px] tabular-nums text-slate-500">
                           {row.pass_pct.toFixed(1)}% passing

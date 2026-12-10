@@ -61,7 +61,11 @@ export const laneOf = (a: AssetRec): string => {
   if (t === 'repository' || REPO_RE.test(name) || REPO_RE.test(host)) return 'repo';
   if (t === 'container' || t === 'kubernetes' || t === 'k8s') return 'container';
   if (t === 'cloud') return 'cloud';
-  if (t === 'database' || ports.some((p) => [1433, 1521, 3306, 5432, 6379, 27017].includes(p))) return 'database';
+  // A DB port makes the row "Database" only on a dedicated DB box: SSH/SMB plus 3+ other services
+  // is a general server that also runs a database (same rule as backend fingerprint._is_general_server).
+  const DB_PORTS = [1433, 1521, 3306, 5432, 6379, 27017];
+  const generalServer = ports.some((p) => [22, 445, 139].includes(p)) && ports.filter((p) => !DB_PORTS.includes(p)).length >= 3;
+  if (t === 'database' || (!generalServer && ports.some((p) => DB_PORTS.includes(p)))) return 'database';
   if (ports.some((p) => [88, 389, 636].includes(p))) return 'ad';
   if (t === 'web' || a.scan_mode === 'easm' || (!!a.internet_facing && DOMAIN_RE.test(name) && !IP_RE.test(name))) return 'web';
   return 'host';

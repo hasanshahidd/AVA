@@ -1450,7 +1450,7 @@ def download_agent_binary(os_family: str):
 
 def _linux_installer(url: str, token: str, tenant: str) -> str:
     return f"""#!/bin/sh
-# Ava Compliance Agent installer (Linux). Downloads the agent, installs it as a
+# CAIVA Compliance Agent installer (Linux). Downloads the agent, installs it as a
 # systemd service, enrolls, and sends the first inventory to the cloud.
 set -e
 AVA_URL="{url}"
@@ -1479,7 +1479,7 @@ elif command -v yum >/dev/null 2>&1; then
 fi
 cat > /etc/systemd/system/ava-agent.service <<UNIT
 [Unit]
-Description=Ava Compliance Agent
+Description=CAIVA Compliance Agent
 After=network-online.target
 Wants=network-online.target
 [Service]
@@ -1495,12 +1495,12 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now ava-agent
-echo "Ava agent installed and started. It will appear in your console shortly."
+echo "CAIVA agent installed and started. It will appear in your console shortly."
 """
 
 
 def _windows_installer(url: str, token: str, tenant: str) -> str:
-    return f"""# Ava Compliance Agent installer (Windows). Run in an elevated PowerShell.
+    return f"""# CAIVA Compliance Agent installer (Windows). Run in an elevated PowerShell.
 $ErrorActionPreference = "Stop"
 # Not elevated -> the locked agent folder gives a bare "Access denied" later; say so now. (throw, not exit: iex runs in the user's shell)
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {{ throw "Run this in PowerShell opened as Administrator (right-click PowerShell > Run as administrator), then paste the same command again." }}
@@ -1557,18 +1557,18 @@ $cfg = @{{ URL = $AvaUrl; Tenant = $AvaTenant; Enroll = $AvaEnroll; Proxy = $env
 # Real Windows service: auto-start at boot AND auto-restart on crash (SCM failure
 # actions). 'create' no-ops if it already exists; 'config' then updates it.
 $bin = "`"$dir\\ava-agent.exe`""
-sc.exe create AvaAgent binPath= $bin start= auto obj= LocalSystem DisplayName= "Ava Compliance Agent" 2>$null | Out-Null
+sc.exe create AvaAgent binPath= $bin start= auto obj= LocalSystem DisplayName= "CAIVA Compliance Agent" 2>$null | Out-Null
 sc.exe config AvaAgent binPath= $bin start= auto obj= LocalSystem | Out-Null
 sc.exe failure AvaAgent reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
-sc.exe description AvaAgent "Ava Compliance Agent - inventory + CIS hardening checks" | Out-Null
+sc.exe description AvaAgent "CAIVA Compliance Agent - inventory + CIS hardening checks" | Out-Null
 sc.exe start AvaAgent | Out-Null
-Write-Host "Ava agent installed as an auto-restarting Windows service. It will appear in your console shortly."
+Write-Host "CAIVA agent installed as an auto-restarting Windows service. It will appear in your console shortly."
 """
 
 
 def _macos_installer(url: str, token: str, tenant: str) -> str:
     return f"""#!/bin/sh
-# Ava Compliance Agent installer (macOS). Downloads the agent, installs it as a
+# CAIVA Compliance Agent installer (macOS). Downloads the agent, installs it as a
 # LaunchDaemon, enrolls, and sends the first inventory to the cloud. macOS agents
 # report hardware/software inventory; local CIS (OpenSCAP) is Linux-only.
 set -e
@@ -1608,7 +1608,7 @@ cat > /Library/LaunchDaemons/io.caiva.agent.plist <<PLIST
 </plist>
 PLIST
 launchctl load -w /Library/LaunchDaemons/io.caiva.agent.plist
-echo "Ava agent installed and started. It will appear in your console shortly."
+echo "CAIVA agent installed and started. It will appear in your console shortly."
 """
 
 

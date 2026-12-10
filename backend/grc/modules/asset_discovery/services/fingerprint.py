@@ -597,6 +597,23 @@ _EMBEDDED_WEB_SIGNS = (
 )
 
 
+_DB_PORTS = frozenset({5432, 3306, 1433, 1521, 27017, 6379, 9200})
+_GENERAL_SERVER_MIN_OTHER_PORTS = 3   # this many non-DB services open => a general server, not "a database"
+
+
+def _is_general_server(op) -> bool:
+    """SSH/SMB plus 3+ non-database services open: a general-purpose server that happens to
+    run a database (e.g. Metasploitable: ssh, telnet, http, smb, mysql, postgres)."""
+    op = set(op or [])
+    return bool(op & {22, 445, 139}) and len(op - _DB_PORTS) >= _GENERAL_SERVER_MIN_OTHER_PORTS
+
+
+def honest_device_type(device_type, open_ports):
+    """Read-time correction for rows classified BEFORE the general-server rule existed: a stored
+    'database' on a general server reads as 'host'. Nothing is rewritten in the database."""
+    return "host" if device_type == "database" and _is_general_server(open_ports) else device_type
+
+
 def classify(open_ports: List[int], fp: Dict[str, Any]) -> Dict[str, Any]:
     """Decide device_type / os_guess from FINGERPRINTS first, ports last.
 
@@ -682,6 +699,12 @@ def classify(open_ports: List[int], fp: Dict[str, Any]) -> Dict[str, Any]:
         (6443, "cluster", "kubernetes"),
         (636, "directory", "ldaps"),    (389, "directory", "ldap"),
     ):
+        # A general-purpose server that ALSO runs a database (SSH/SMB + web + telnet … next
+        # to MySQL/Postgres) is a host, not "a database": with 3+ other services open, fall
+        # through to the host rules below. A dedicated DB box (DB port ± SSH) is unchanged.
+        # (Needs an SSH/SMB port so the fall-through always lands on a "host" rule.)
+        if _dtype == "database" and _is_general_server(op):
+            continue
         if _port in op:
             return _r(_dtype, None, None, 0.7, [f"port:{_label}"], product_override=_label)
 

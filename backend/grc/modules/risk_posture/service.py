@@ -23,6 +23,7 @@ Weights (default — tunable later via tenant settings):
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import func, or_, cast, String
 from sqlalchemy.orm import Session
@@ -44,6 +45,8 @@ from grc.modules.it_assets.asset_rollup import (
     unit_key_for as _rollup_unit_key,
 )
 from grc.modules.vuln_management._adhoc_filter import is_uncredentialed_sweep
+
+logger = logging.getLogger(__name__)
 
 # ─── Tunables ───────────────────────────────────────────────────────────────
 
@@ -1248,14 +1251,23 @@ def compute_asset_risk(
         contributions: Dict[str, float] = {k: 0.0 for k in components}
         data_quality = 0.0
     else:
+        # No scan evidence at all (no CIS result, no vulnerability data): what is left is
+        # assumption only — CIA derived from criticality, "no controls linked" = full gap.
+        # Renormalising those up to 100% scored a never-scanned imported asset 66.7 and
+        # ranked it above hosts with proven-exploited criticals. Without scan evidence the
+        # known dimensions keep their REAL weight (denominator = all weights); the weights
+        # themselves are untouched, and any scanned asset is scored exactly as before.
+        has_scan_evidence = "cis" in known_keys or "vuln" in known_keys
+        score_denominator = effective_weight_sum if has_scan_evidence else (
+            sum(weights[k] for k in components) or effective_weight_sum)
         composite_unit = sum(
             weights[k] * components[k]["score"] for k in known_keys
-        ) / effective_weight_sum
+        ) / score_denominator
         composite = round(composite_unit * 100, 1)
         composite_band = _band_for(composite)
         # Contributions are reported relative to the renormalized weighting
         contributions = {
-            k: round(weights[k] / effective_weight_sum * components[k]["score"] * 100, 1)
+            k: round(weights[k] / score_denominator * components[k]["score"] * 100, 1)
             if components[k].get("known") else 0.0
             for k in components
         }
@@ -1377,6 +1389,32 @@ def _persist_risk_snapshots(db: Session, tenant_id: int, rows: List[Dict[str, An
         db.commit()
 
 
+def _proven_exploited_asset_ids(db: Session, tenant_id: int) -> set:
+    """Assets carrying an OPEN finding that a pentest exploit actually landed on
+    (confirmed / access proven — the same proof the priority score uses)."""
+    from grc.models import PentestExploitResult as R
+    try:
+        landed = {int(f) for (f,) in db.query(R.finding_id).filter(
+            R.tenant_id == tenant_id, or_(R.confirmed.is_(True), R.access_proven.is_(True))).distinct().all()
+            if str(f).isdigit()}
+        if not landed:
+            return set()
+        return {aid for (aid,) in (
+            db.query(VulnerabilityAssetLink.asset_id)
+            .join(Vulnerability, Vulnerability.id == VulnerabilityAssetLink.vulnerability_id)
+            .filter(
+                Vulnerability.tenant_id == tenant_id,
+                Vulnerability.id.in_(landed),
+                func.lower(func.coalesce(Vulnerability.status, "open")).notin_(TERMINAL_VULN_STATUSES),
+            )
+            .distinct().all()
+        )}
+    except Exception:  # noqa: BLE001 - no proof signal, never break the dashboard
+        logger.warning("proven-exploited asset lookup failed", exc_info=True)
+        db.rollback()
+        return set()
+
+
 def compute_tenant_posture(
     db: Session, tenant_id: int,
     owner_id: Optional[int] = None,
@@ -1462,8 +1500,11 @@ def compute_tenant_posture(
             "total_risks": (r["components"].get("risk") or {}).get("total_linked"),
             "sweep_only": is_uncredentialed_sweep(a),   # found by a sweep, never logged into
         })
-    sweep_hosts = [r for r in rows if r["sweep_only"]]
-    rows = [r for r in rows if not r["sweep_only"]]
+    # ONE exception to keeping sweep hosts apart: a host with an open finding a pentest exploit
+    # actually landed on is proven risk and must be ranked, connected or not (it hid MSF2).
+    _proven = _proven_exploited_asset_ids(db, tenant_id)
+    sweep_hosts = [r for r in rows if r["sweep_only"] and r["id"] not in _proven]
+    rows = [r for r in rows if not r["sweep_only"] or r["id"] in _proven]
 
     # Sort: unknown scores last (None), then by score desc
     def sort_key(row: Dict[str, Any]):

@@ -501,7 +501,9 @@ def per_user_summary(
             "failed": failed,
             "errored": errored,
             "scanned": scanned,
-            "pass_pct": round(passed / total_rules * 100, 1) if total_rules else 0,
+            # Product rule: pass % = passed / (passed + failed) over EVALUATED rules only.
+            # Dividing by the whole library (20,801 rules) read "1%" for a host scoring 96%.
+            "pass_pct": round(passed / (passed + failed) * 100, 1) if (passed + failed) else 0,
         })
     # Sort: people who've scanned (passed desc), then non-scanners alphabetically.
     rows.sort(key=lambda r: (-r["scanned"], -r["passed"], r["user"].get("display_name") or ""))

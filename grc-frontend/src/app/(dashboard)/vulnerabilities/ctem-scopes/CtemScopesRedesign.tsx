@@ -369,6 +369,8 @@ export default function CtemScopesRedesign() {
     queryFn: async () => (await vulnManagementApi.controlLinks.listEvidenceForControl(ctrlPopup!.id)).data as any,
   });
 
+  // Blocks a second submit in the same tick, before `isPending` has re-rendered the button.
+  const assignLock = useRef(false);
   const mobiliseMutation = useMutation({
     mutationFn: (body: { scopeId: number; vulnerability_id: number; assignee_user_id: number; approver_user_id?: number }) =>
       ctemScopesApi.mobilise(body.scopeId, {
@@ -376,8 +378,19 @@ export default function CtemScopesRedesign() {
         assignee_user_id: body.assignee_user_id,
         approver_user_id: body.approver_user_id,
       }),
-    onSuccess: () => { setError(null); setAssigning(null); setAssigneeId(''); setApproverId(''); qc.invalidateQueries({ queryKey: ['ctem.scope-findings'] }); invalidate(); },
+    onSuccess: (res: any, body) => {
+      // Show the new owner on the row AT ONCE. The refetch below reloads the whole scope
+      // (seconds on a big one) and until it landed the row still offered "Assign" — which
+      // is how one fix got assigned twice. The server's answer says who really owns it.
+      const ownerId = res?.data?.assignee_user_id ?? body.assignee_user_id;
+      const who = (tenantUsers ?? []).find((u) => u.id === ownerId);
+      qc.setQueriesData({ queryKey: ['ctem.scope-findings'] }, (old: any) => (Array.isArray(old)
+        ? old.map((v: any) => (v.id === body.vulnerability_id ? { ...v, assigned_to: ownerId, assignee_name: who?.display_name || who?.email || v.assignee_name || 'Assigned' } : v))
+        : old));
+      setError(null); setAssigning(null); setAssigneeId(''); setApproverId(''); invalidate();
+    },
     onError: (e: any) => setError(e?.response?.data?.detail || 'Failed to assign this fix'),
+    onSettled: () => { assignLock.current = false; },
   });
   const mapControls = useMutation({
     mutationFn: async () => { await vulnManagementApi.vulnerabilities.aiProposalsGenerate(s!.id); },
@@ -1145,7 +1158,7 @@ export default function CtemScopesRedesign() {
               <span style={{ color: AMBER }}>Fix applied — claimed</span><span style={{ flex: 1, height: 2, background: '#EAEEF1', borderRadius: 2 }} />
               <span style={{ color: MUTED }}>Re-scan verifies · pending</span>
             </div>
-            <div style={{ fontSize: 9.5, color: FAINT, marginTop: 5 }}>The owner&apos;s &ldquo;done&rdquo; is only a claim — the finding closes when the next Nessus re-scan no longer sees it.</div>
+            <div style={{ fontSize: 9.5, color: FAINT, marginTop: 5 }}>The owner&apos;s &ldquo;done&rdquo; is only a claim — the finding closes when the next re-scan (CAIVA&apos;s own or Nessus) no longer sees it.</div>
           </div>
         )}
       </div>
@@ -1172,7 +1185,7 @@ export default function CtemScopesRedesign() {
     // which both use closedVerified. The live scopeFixed list may show fewer
     // (it drops informational + is current-cycle) — a note covers the gap.
     const fixedCount = s.closedVerified ?? (scopeFixed ? fixedReal.length : 0);
-    const head = sectionDesc(<>One owner per fix. Assign creates a workflow task + email with the fix package. Nobody closes by hand — a <b>Nessus re-scan</b> that no longer sees the finding is the only proof.</>);
+    const head = sectionDesc(<>One owner per fix. Assign creates a workflow task + email with the fix package. Nobody closes by hand — a <b>re-scan</b> (CAIVA&apos;s own or Nessus) that no longer sees the finding is the proof.</>);
     const tabBtn = (id: typeof mobFilter, label: string, n: number, tone?: [string, string, string]) => {
       const on = mobFilter === id;
       const st = tone && on ? { background: tone[0], color: tone[1], border: `1px solid ${tone[2]}` } : { background: on ? INK : '#EEF1F3', color: on ? '#fff' : '#6B7787', border: '1px solid transparent' };
@@ -1197,7 +1210,7 @@ export default function CtemScopesRedesign() {
     if (mobFilter === 'fixed') {
       return <>{head}{tabs}
         {!scopeFixed ? <p style={{ padding: '10px 0', textAlign: 'center', fontSize: 12, color: FAINT }}>Loading…</p>
-          : fixedReal.length === 0 ? <div style={{ border: `1px solid ${BORDER}`, borderRadius: 11, background: '#F7F9FA', padding: '9px 12px', fontSize: 11.5, color: '#475569' }}>Nothing closed yet. When a Nessus re-scan no longer sees a finding it lands here automatically — no one closes it by hand.</div>
+          : fixedReal.length === 0 ? <div style={{ border: `1px solid ${BORDER}`, borderRadius: 11, background: '#F7F9FA', padding: '9px 12px', fontSize: 11.5, color: '#475569' }}>Nothing closed yet. When a re-scan (CAIVA&apos;s own or Nessus) no longer sees a finding it lands here automatically — no one closes it by hand.</div>
           : <>{fixedReal.map((v: any) => (
             <div key={v.id} style={{ display: 'flex', alignItems: 'center', gap: 11, border: '1px solid #BFE9DD', background: '#F7FDF9', borderRadius: 11, padding: '11px 13px', marginBottom: 8 }}>
               <Pill bg={GREENBG} c={GREEN}>✓ Scanner-verified</Pill>
@@ -1375,7 +1388,7 @@ export default function CtemScopesRedesign() {
             <p className="text-[13px] font-semibold text-slate-900">Assign this fix</p>
             <p className="text-[12px] text-slate-500">
               <b className="text-slate-800">{assigning.title}</b> — pick the one person who owns fixing this on the host.
-              They get an in-app (and email) notify and stay on the hook until a Nessus re-scan shows the weak spot is gone.
+              They get an in-app (and email) notify and stay on the hook until a re-scan (CAIVA&apos;s own or Nessus) shows the weak spot is gone.
               That re-scan is the proof of fixed — not this assignment.
             </p>
             <div>
@@ -1396,7 +1409,7 @@ export default function CtemScopesRedesign() {
                     <input autoFocus value={assigneeQuery} onChange={(e) => setAssigneeQuery(e.target.value)} placeholder="Type a name or the person’s email…" className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
                     <div className="mt-1 max-h-44 overflow-auto rounded-lg border border-slate-100">
                       {matches.length === 0
-                        ? <p className="px-3 py-2 text-[12px] text-slate-400">No platform user matches “{assigneeQuery}”. A fix must be owned by a platform user — that account&apos;s email gets the task notification, and the Nessus re-scan closes it against them. Add the person in user management first, then assign.</p>
+                        ? <p className="px-3 py-2 text-[12px] text-slate-400">No platform user matches “{assigneeQuery}”. A fix must be owned by a platform user — that account&apos;s email gets the task notification, and the re-scan closes it against them. Add the person in user management first, then assign.</p>
                         : matches.map((u) => (
                           <button key={u.id} type="button" onClick={() => setAssigneeId(String(u.id))} className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-50">
                             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[10px] font-semibold text-slate-600">{String(u.display_name || u.email || '?').slice(0, 2).toUpperCase()}</span>
@@ -1421,11 +1434,15 @@ export default function CtemScopesRedesign() {
             </details>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => assigneeId && mobiliseMutation.mutate({
-                  scopeId: s.id, vulnerability_id: assigning.id,
-                  assignee_user_id: Number(assigneeId),
-                  approver_user_id: approverId ? Number(approverId) : undefined,
-                })}
+                onClick={() => {
+                  if (!assigneeId || assignLock.current) return;
+                  assignLock.current = true;
+                  mobiliseMutation.mutate({
+                    scopeId: s.id, vulnerability_id: assigning.id,
+                    assignee_user_id: Number(assigneeId),
+                    approver_user_id: approverId ? Number(approverId) : undefined,
+                  });
+                }}
                 disabled={mobiliseMutation.isPending || !assigneeId}
                 className="rounded-lg bg-primary-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-700 disabled:opacity-50">
                 {mobiliseMutation.isPending ? 'Assigning…' : 'Assign & notify'}
@@ -1506,7 +1523,7 @@ export default function CtemScopesRedesign() {
               <div style={{ marginTop: 12 }}>
                 <div style={SK} title="Controls crosswalked to mitigate this finding — the fix to implement">Addressed by</div>
                 <div style={{ marginTop: 4 }}>{peek.linked_control_codes.map((c: string) => <span key={c} style={{ display: 'inline-flex', background: VIOLETBG, color: VIOLET, borderRadius: 7, padding: '2px 8px', fontSize: 10.5, fontWeight: 600, margin: '2px 4px 0 0' }}>{c}</span>)}</div>
-                <div style={{ fontSize: 10, color: FAINT, marginTop: 6 }}>A control link is the fix to implement — it does <b>not</b> close this finding or lower its score. Only a Nessus re-scan closes it.</div>
+                <div style={{ fontSize: 10, color: FAINT, marginTop: 6 }}>A control link is the fix to implement — it does <b>not</b> close this finding or lower its score. Only a re-scan (CAIVA&apos;s own or Nessus) closes it.</div>
               </div>
             )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>

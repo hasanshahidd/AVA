@@ -80,6 +80,9 @@ class FakeSMTP:
     def ehlo(self):
         pass
 
+    def has_extn(self, name):
+        return True
+
     def starttls(self, context=None):
         pass
 

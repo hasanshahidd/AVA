@@ -3,6 +3,7 @@ import smtplib
 import logging
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.utils import formataddr
 from typing import Optional, Any
 from datetime import datetime
 
@@ -18,7 +19,8 @@ class EmailService:
     
     @classmethod
     def is_smtp_configured(cls) -> bool:
-        return all([cls.SMTP_HOST, cls.SMTP_USER, cls.SMTP_PASSWORD])
+        # A host is enough: bank mail relays commonly need no login (SMTP_USER/PASSWORD empty).
+        return bool(cls.SMTP_HOST)
     
     @classmethod
     def _get_base_styles(cls) -> str:
@@ -59,15 +61,18 @@ class EmailService:
     @classmethod
     def _send_email(cls, to_email: str, subject: str, html_content: str) -> bool:
         if not cls.is_smtp_configured():
-            logger.info(f"[EMAIL SIMULATED] To: {to_email}")
-            logger.info(f"[EMAIL SIMULATED] Subject: {subject}")
-            logger.info(f"[EMAIL SIMULATED] Content: Email logged (SMTP not configured)")
+            logger.warning(
+                f"[EMAIL SKIPPED] no email server is configured (SMTP_HOST is empty) - "
+                f"email not sent. To: {to_email}, Subject: {subject}"
+            )
             return True
         
         try:
             msg = MIMEMultipart("alternative")
             msg["Subject"] = subject
-            msg["From"] = cls.SMTP_FROM_EMAIL
+            # the wizard's From address is optional: never send with an empty sender
+            from_addr = cls.SMTP_FROM_EMAIL or cls.SMTP_USER or "noreply@ava.app"
+            msg["From"] = formataddr(("CAIVA", from_addr))
             msg["To"] = to_email
             
             text_content = f"Subject: {subject}\n\nPlease view this email in an HTML-compatible email client."
@@ -78,10 +83,22 @@ class EmailService:
             msg.attach(part1)
             msg.attach(part2)
             
-            with smtplib.SMTP(cls.SMTP_HOST, cls.SMTP_PORT) as server:
-                server.starttls()
-                server.login(cls.SMTP_USER, cls.SMTP_PASSWORD)
-                server.sendmail(cls.SMTP_FROM_EMAIL, to_email, msg.as_string())
+            # Same rule as Help Desk mail._open_smtp: upgrade when the server offers STARTTLS;
+            # a relay without TLS is used in plain text only when there is no login to send.
+            use_login = bool(cls.SMTP_USER and cls.SMTP_PASSWORD)
+            with smtplib.SMTP(cls.SMTP_HOST, cls.SMTP_PORT, timeout=15) as server:
+                server.ehlo()
+                if server.has_extn("starttls"):
+                    server.starttls()
+                    server.ehlo()
+                elif use_login:
+                    raise RuntimeError(
+                        "the mail server does not offer STARTTLS; refusing to send the password "
+                        "unencrypted (use a relay that needs no login)"
+                    )
+                if use_login:
+                    server.login(cls.SMTP_USER, cls.SMTP_PASSWORD)
+                server.sendmail(from_addr, to_email, msg.as_string())
             
             logger.info(f"[EMAIL SENT] To: {to_email}, Subject: {subject}")
             return True

@@ -315,16 +315,23 @@ def get_rule_based_cia_recommendation(request: CIARecommendationRequest):
 def _surface_fields(asset):
     """(scan_depth, open_ports, device_type) for an asset — all derived, not stored.
     scan_depth is 'surface' iff the asset is an unmanaged (evidence-only) row we never
-    logged into, else 'credentialed'. open_ports/device_type come from the sweep's
+    logged into, 'credentialed' when a login authenticated, else None. open_ports/device_type come from the sweep's
     surface evidence in platform_properties['surface'] (stamped at adopt time),
     falling back to the discovery_classification device_type."""
     pp = getattr(asset, "platform_properties", None)
     pp = pp if isinstance(pp, dict) else {}
     surface = pp.get("surface") if isinstance(pp.get("surface"), dict) else {}
     dc = pp.get("discovery_classification") if isinstance(pp.get("discovery_classification"), dict) else {}
-    depth = "surface" if getattr(asset, "discovery_state", None) == "unmanaged" else "credentialed"
+    # 'credentialed' only when a login really authenticated (managed) or the asset carries its
+    # own saved login. A manual / imported row with no login is neither -> None (no depth claim).
+    _state = getattr(asset, "discovery_state", None)
+    depth = ("surface" if _state == "unmanaged"
+             else "credentialed" if (_state == "managed" or getattr(asset, "credential_profile_id", None))
+             else None)
     ports = surface.get("open_ports")
-    return depth, (ports if isinstance(ports, list) else None), (surface.get("device_type") or dc.get("device_type"))
+    ports = ports if isinstance(ports, list) else None
+    from grc.modules.asset_discovery.services.fingerprint import honest_device_type
+    return depth, ports, honest_device_type(surface.get("device_type") or dc.get("device_type"), ports)
 
 
 # ── Discovery category model — THE frontend contract ─────────────────────────

@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, Mail, Sparkles } from 'lucide-react';
 import { MascotFront, MascotSide } from '@/components/auth/mascots';
+import { FrameworkLogo } from '@/components/FrameworkLogo';
 import './login.css';
 
 // Bare IPv4 hosts (e.g. 68.183.198.54 in IP-only deployments) split into
@@ -64,7 +65,6 @@ const SOURCES: [name: string, desc: string, domain: string][] = [
   ['OWASP', 'App security', 'owasp.org'],
   ['NIST CSF', 'Cyber framework', 'nist.gov'],
 ];
-const fav = (domain: string) => `https://www.google.com/s2/favicons?sz=128&domain=${domain}`;
 
 const CHIPS = ['IT Asset Discovery', 'Asset Inventory', 'Vulnerabilities', 'CTEM', 'AI Pentest', 'CIS Benchmarks', 'Risk Posture', 'Exposure Monitoring', 'Exploit Alerts', 'CVEs', 'Connectors', 'Reporting'];
 
@@ -112,12 +112,6 @@ export default function LoginPage() {
   }, []);
   const intro = stage !== 'done';
   const bgLive = stage !== 'curtain';
-
-  // Warm the favicon cache while the curtain still hides the marquee, so
-  // mounting it paints from memory instead of popping in mid-slide.
-  useEffect(() => {
-    SOURCES.forEach(([, , domain]) => { const img = new Image(); img.src = fav(domain); });
-  }, []);
 
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
@@ -460,10 +454,10 @@ function MarqueeRow({ variant }: { variant: 'onWhite' | 'onBlue' }) {
     // browser shrinks it to its minimum width, where the favicon <img> (max-width:100%) counts as 0. Each chip then
     // came out about 22px narrower than its content and the label ran past the chip's right edge.
     <div className="lg-marq-slow flex w-max shrink-0 gap-2 py-0.5">
-      {[...SOURCES, ...SOURCES].map(([n, d, dom], i) => (
+      {[...SOURCES, ...SOURCES].map(([n, d], i) => (
         <div key={i} className={clsx('flex shrink-0 items-center gap-2 whitespace-nowrap rounded-[11px] border py-1 pl-1 pr-3 backdrop-blur-md', chip)}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={fav(dom)} alt="" className="h-[22px] w-[22px] max-w-none shrink-0 rounded-[6px] bg-white p-0.5" />
+          {/* Bundled logo or initials badge: no request leaves the bank's network. */}
+          <FrameworkLogo name={n} size={22} className="max-w-none rounded-[6px] bg-white" eager />
           <span className="flex flex-col text-left leading-tight">
             <span className={clsx('text-[.68rem] font-semibold', onWhite ? 'text-white' : 'text-[#0A0B1A]')}>{n}</span>
             <span className={clsx('text-[.56rem]', onWhite ? 'text-white/80' : 'text-[#475569]')}>{d}</span>

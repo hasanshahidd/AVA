@@ -468,7 +468,10 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   const per = comp.vuln.effective_risk?.per_vuln ?? [];
   const kev = per.filter((v) => v.kev_flag).length;
   const known = (k: keyof Internal['components']) => comp[k].known;
-  const effWeight = (['vuln', 'cis', 'cia', 'ctrl', 'risk'] as const).reduce((s, k) => s + (known(k) ? d.weights[k] : 0), 0) || 1;
+  // Mirrors risk_posture/service.py: with no scan evidence (no CIS, no vulnerability data) the
+  // known dimensions keep their real weight — the score is NOT renormalised up to 100%.
+  const scanEvidence = known('vuln') || known('cis');
+  const effWeight = (['vuln', 'cis', 'cia', 'ctrl', 'risk'] as const).reduce((s, k) => s + (known(k) || !scanEvidence ? d.weights[k] : 0), 0) || 1;
   const effPct = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk') => Math.round((d.weights[k] / effWeight) * 100);
 
   const DIMS: { key: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk'; label: string; desc: string }[] = [
@@ -548,14 +551,14 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
       </div>
 
       {/* Why this score — real known dims as weighted bars, unknowns muted */}
-      <Card title="Why this score" sub={`weighted dimensions · unknowns excluded & weights renormalise · total ${d.score ?? '—'}/100 · bar = dimension severity, number = points added`} grow>
+      <Card title="Why this score" sub={`weighted dimensions · ${scanEvidence ? 'unknowns excluded & weights renormalise' : 'not scanned yet · no renormalising'} · total ${d.score ?? '—'}/100 · bar = dimension severity, number = points added`} grow>
         {DIMS.map((dim) => {
           const c = comp[dim.key];
           if (!c.known) return <MutedRow key={dim.key} label={dim.label} weight={`${Math.round(d.weights[dim.key] * 100)}%`} note="not assessed → excluded" link={dimLink(dim.key, true)} />;
           const pct = Math.round((c.score ?? 0) * 100);
           return <Hbar key={dim.key} label={dim.label} sub={`${effPct(dim.key)}% of live weight · ${dim.desc}`} pct={pct} pts={d.contributions[dim.key]} col={sevCol(pct)} ev={evidence(dim.key)} link={dimLink(dim.key, false)} />;
         })}
-        <div style={{ fontSize: 10, color: FAINT, marginTop: 8 }}>Excluded dimensions are left out of the score rather than counted as zero, so the number isn&apos;t artificially low. Data quality {d.data_quality}% · {d.known_dimensions.length} of 5 signals known.</div>
+        <div style={{ fontSize: 10, color: FAINT, marginTop: 8 }}>{scanEvidence ? <>Excluded dimensions are left out of the score rather than counted as zero, so the number isn&apos;t artificially low.</> : <>Not scanned yet — no CIS or vulnerability data, so the score rests on business value and control coverage at their normal weight and is not scaled up. Scan this asset to measure it.</>} Data quality {d.data_quality}% · {d.known_dimensions.length} of 5 signals known.</div>
       </Card>
       <AssetTelemetry assetId={asset.id} name={asset.name} telemetry={(d as any).telemetry} points={(d.contributions as Record<string, number>).telemetry} />
 
