@@ -49,3 +49,36 @@ def test_existing_host_is_matched_even_when_a_child_is_older(db):
     db.add(pc)
     db.commit()
     assert _report(db, SimpleNamespace(id=1, tenant_id=1, asset_id=None, hostname="DESKTOP-CE3EFJB")) == pc.id
+
+
+def test_agent_takes_the_asset_defender_created_in_lowercase(db):
+    # Defender's computerDnsName is lowercase; the agent reports the Windows name in capitals
+    pc = ITAsset(tenant_id=1, name="desktop-ce3efjb", asset_type="infrastructure", host_name="desktop-ce3efjb",
+                 origin_source="connector")
+    db.add(pc)
+    db.commit()
+    assert _report(db, SimpleNamespace(id=2, tenant_id=1, asset_id=None, hostname="DESKTOP-CE3EFJB")) == pc.id
+    assert db.query(ITAsset).count() == 1
+
+
+def test_agent_short_name_takes_the_full_name_defender_stored(db):
+    pc = ITAsset(tenant_id=1, name="desktop-ce3efjb.corp.local", asset_type="infrastructure",
+                 host_name="desktop-ce3efjb.corp.local")
+    db.add(pc)
+    db.commit()
+    assert _report(db, SimpleNamespace(id=3, tenant_id=1, asset_id=None, hostname="DESKTOP-CE3EFJB")) == pc.id
+
+
+def test_connector_device_never_lands_on_a_software_child(db):
+    from grc.modules.connectors.sync_runner import _match_ci_asset
+    child = ITAsset(tenant_id=1, name="PostgreSQL 18 @ DESKTOP-CE3EFJB", asset_type="application",
+                    host_name="DESKTOP-CE3EFJB", ip_address="192.168.1.20")
+    db.add(child)
+    db.commit()
+    device = SimpleNamespace(serial_number=None, mac_address=None, fqdn=None, host_name="desktop-ce3efjb",
+                             ip_address="192.168.1.20", name="desktop-ce3efjb")
+    assert _match_ci_asset(db, 1, device) is None   # no host yet: the sync creates it
+    pc = ITAsset(tenant_id=1, name="DESKTOP-CE3EFJB", asset_type="infrastructure", host_name="DESKTOP-CE3EFJB")
+    db.add(pc)
+    db.commit()
+    assert _match_ci_asset(db, 1, device).id == pc.id

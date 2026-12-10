@@ -7,7 +7,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Columns2, Plus, Search, ShieldAlert } from 'lucide-react';
+import { Columns2, MessagesSquare, Plus, Search, ShieldAlert } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { focusRing, T } from '@/lib/interactive/tokens';
@@ -15,6 +15,7 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Meta, type Point, type Status } from './_api';
 import { BTN, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip, TD, TH } from './_ui';
 import { BrandLogo } from '@/components/ui/BrandLogo';
+import { SOURCE_NAME, SOURCE_SHORT, SourceMark } from './_real';
 
 const STATUSES: Status[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
 const RANGES = ['7', '30', '90'] as const;
@@ -88,9 +89,9 @@ function MetricChips({ e }: { e: Experiment }) {
     <div className="flex flex-wrap gap-1">
       {ms.map(([k, m]) => (
         <span key={k} title={`${m.name}: ${score(m.mean)} (needs ${m.direction === 'higher' ? 'at least' : 'at most'} ${m.threshold})`}
-          className="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded px-1.5 py-[1px] text-[10.5px] font-semibold"
+          className="inline-flex max-w-full items-start gap-1 rounded px-1.5 py-[1px] text-[10.5px] font-semibold leading-snug"
           style={{ background: m.pass == null ? T.subtle : m.pass ? '#ECFDF5' : '#FDECEC', color: m.pass == null ? T.muted : m.pass ? T.success : T.danger }}>
-          <span className="truncate">{m.name}</span> <span className="shrink-0 tabular-nums">{score(m.mean)}</span>
+          <span>{m.name}</span> <span className="shrink-0 tabular-nums">{score(m.mean)}</span>
         </span>
       ))}
     </div>
@@ -156,7 +157,7 @@ export default function EvaluationsPage() {
 
   return (
     <div className="flex min-h-0 flex-col" data-ai-evaluations>
-      <EvalHeader title="LLM evaluations" sub="Run a model over a set of prompts and let an AI judge score every answer."
+      <EvalHeader title="LLM evaluations" sub="Score a model on a set of test prompts, or the replies your AI apps really gave, with an AI judge."
         how={(
           <>
             An <b>experiment</b> sends every prompt of a dataset to the model under test, then a second model, the
@@ -175,6 +176,10 @@ export default function EvaluationsPage() {
             <b>Cost.</b> An experiment estimated above the workspace&apos;s cost limit needs a confirmation to start. A
             running experiment stops at 1.5 times its estimate or at the limit, whichever is higher, and when the
             workspace&apos;s monthly AI limit (AI gateway settings) is used up. Resume continues it.
+            <br /><br />
+            <b>Real usage.</b> An experiment can instead score the prompts and replies your apps already exchanged, stored
+            by the AI gateway or captured by AI Observability. No model is called; only the judge runs. That text is
+            shown only to users with the admin:settings:edit permission.
             <br /><br />
             <b>Data handling.</b> Evaluation prompts, their context and the model&apos;s answers are sent unredacted to
             the judge&apos;s provider and stored with the experiment. Anyone with AI governance view access can read them.
@@ -230,11 +235,11 @@ export default function EvaluationsPage() {
               : list.isLoading ? <Loading what="the experiments" />
                 : (
                   <div className="overflow-x-auto">
-                    <table className={`w-full min-w-[1100px] table-fixed border-collapse ${DENSE}`} data-ai-eval-table>
+                    <table className={`w-full min-w-[980px] table-fixed border-collapse ${DENSE}`} data-ai-eval-table>
                       <colgroup>
-                        {/* fixed widths so the scorers column (the rest, >= 212 px at the table's minimum) never squeezes its chips into Guard */}
-                        <col style={{ width: 34 }} /><col style={{ width: 200 }} /><col style={{ width: 150 }} /><col style={{ width: 104 }} />
-                        <col style={{ width: 100 }} /><col style={{ width: 56 }} /><col /><col style={{ width: 60 }} /><col style={{ width: 64 }} /><col style={{ width: 120 }} />
+                        {/* fixed widths: at the 980 px minimum (fits a 1280 px screen) the scorers column keeps 166 px; long scorer names wrap inside their chip */}
+                        <col style={{ width: 34 }} /><col style={{ width: 176 }} /><col style={{ width: 136 }} /><col style={{ width: 96 }} />
+                        <col style={{ width: 92 }} /><col style={{ width: 52 }} /><col /><col style={{ width: 56 }} /><col style={{ width: 64 }} /><col style={{ width: 108 }} />
                       </colgroup>
                       <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
                         <th className={TH}><span className="sr-only">Compare</span></th><th className={TH}>Experiment</th><th className={TH}>Model</th>
@@ -251,9 +256,14 @@ export default function EvaluationsPage() {
                             </td>
                             <td className={TD}>
                               <Link href={`/ai/evaluations/${e.id}`} onClick={(ev) => ev.stopPropagation()} className={`font-semibold text-[#0F172A] hover:underline ${focusRing}`} style={{ overflowWrap: 'anywhere' }}>{e.name}</Link>
-                              <div className="text-[11px]" style={{ color: T.muted }}>{e.dataset.name} v{e.dataset.version}{e.source === 'ci' && <span className="ml-1.5 rounded bg-[#EEF2FF] px-1 font-semibold text-[#4338CA]">CI</span>}</div>
+                              <div className="text-[11px]" style={{ color: T.muted }}>{e.data_source ? <span className="inline-flex items-center gap-1 rounded bg-[#ECFDF5] px-1 font-semibold text-[#047857]" title={`Real usage: ${SOURCE_NAME[e.data_source]}`}><MessagesSquare size={11} aria-hidden />Real usage</span> : <>{e.dataset.name} v{e.dataset.version}</>}{e.source === 'ci' && <span className="ml-1.5 rounded bg-[#EEF2FF] px-1 font-semibold text-[#4338CA]">CI</span>}</div>
                             </td>
-                            <td className={TD}><div className="flex items-center gap-1.5 font-mono text-[11.5px]" style={{ overflowWrap: 'anywhere' }}><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={16} decorative />{e.target.model}</div><div className="text-[11px]" style={{ color: T.muted }}>{e.target.connection}</div></td>
+                            <td className={TD}>{e.data_source
+                              ? <><div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: T.text }} title={SOURCE_NAME[e.data_source]}><SourceMark src={e.data_source} size={16} /><span className="truncate">{SOURCE_SHORT[e.data_source]}</span></div>
+                                <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]" style={{ color: T.muted }}>{e.target.model === 'as-used'
+                                  ? 'Models as used'
+                                  : <><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={14} decorative /><span className="truncate font-mono" title={e.target.model}>{e.target.model}</span></>}</div></>
+                              : <><div className="flex items-center gap-1.5 font-mono text-[11.5px]" style={{ overflowWrap: 'anywhere' }}><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={16} decorative />{e.target.model}</div><div className="text-[11px]" style={{ color: T.muted }}>{e.target.connection}</div></>}</td>
                             <td className={TD}>
                               <StatusChip s={e.status} cancelling={e.cancel_requested} />
                               {ACTIVE.includes(e.status) && <div className="mt-1"><Progress done={e.done} total={e.total} /></div>}

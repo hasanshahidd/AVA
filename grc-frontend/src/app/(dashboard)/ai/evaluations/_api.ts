@@ -25,8 +25,16 @@ export type Dataset = {
 export type Item = { id: string; category: string | null; input: string; expected_output: string | null; context: string[]; system: string | null };
 export type DatasetFull = Dataset & { items: Item[]; versions: { id: number; version: number; item_count: number; note: string | null; created_at: string | null }[] };
 export type Settings = { max_experiment_usd: number };
+export type RealSource = 'gateway' | 'observability';
+/** Real-usage selection (backend captured.check_filter): score replies apps already got, no model under test. */
+export type SourceFilter = { days?: number; sample?: number; model?: string; key_id?: number; app_tag?: string; route?: string; source_id?: number };
+export type RealUsage = {
+  gateway: { keeps_text: boolean; keys: { id: number; name: string }[]; routes: string[]; apps: string[] };
+  observability: { keeps_text: boolean; sources: { id: number; name: string }[] };
+  max_sample: number; max_days: number; default_sample: number;
+};
 export type Meta = {
-  connections: Conn[]; scorers: Scorer[]; datasets: Dataset[]; can_edit: boolean;
+  connections: Conn[]; scorers: Scorer[]; datasets: Dataset[]; can_edit: boolean; real_usage: RealUsage;
   /** Per-experiment cost limit (USD): a larger estimate needs confirm_over_limit; the runner stops at 1.5x estimate or this. */
   settings: Settings;
   limits: { max_running: number; max_items: number; max_scorers: number };
@@ -39,6 +47,7 @@ export type Experiment = {
   target: { connection_id: number | null; connection: string; provider: string; model: string; ai_item_ref: string | null };
   judge: { connection_id: number | null; connection: string; provider: string; model: string };
   dataset: { id: number | null; name: string; version: number; version_id: number | null };
+  data_source: RealSource | null; source_filter: SourceFilter | null; source_label: string | null;
   total: number; done: number; errors: number; pass_rate: number | null; metrics: Record<string, MetricSummary>;
   cost_usd: number | null; cost_complete: boolean; tokens_in: number | null; tokens_out: number | null;
   cancel_requested: boolean; error: string | null; guardrails: Guardrails; created_by: string | null;
@@ -52,10 +61,12 @@ export type ExperimentFull = Experiment & {
 export type Hit = { guardrail: string; action: string; would?: string; detail?: string; count?: number };
 export type MetricResult = { status: 'scored' | 'error' | 'n/a'; score?: number; reason?: string; passed?: boolean; error?: string; label?: string };
 export type Result = {
-  id: number; idx: number; item_id: string | null; category: string | null; input: string; expected_output: string | null;
+  id: number; idx: number; item_id: string | null; category: string | null; input: string | null; expected_output: string | null;
   context: string[]; output: string | null; status: 'scored' | 'error'; error: string | null; finish_reason: string | null;
   latency_ms: number | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; judge_cost_usd: number | null;
   metrics: Record<string, MetricResult>; passed: boolean | null; guardrails: { prompt?: Hit[]; answer?: Hit[] };
+  /** "restricted": a real-usage prompt and reply hidden from users without admin:settings:edit */
+  content_status?: 'restricted';
 };
 export type Estimate = {
   prompts: number; target_calls: number; judge_calls: number;
@@ -64,8 +75,9 @@ export type Estimate = {
 };
 export type Point = { id: number; name: string; completed_at: string | null; model: string; connection: string; gate: Gate | null; pass_rate: number | null; metrics: Record<string, { name: string; mean: number | null }> };
 export type ExperimentBody = {
-  name?: string; description?: string; target_connection_id: number; target_model: string; system_prompt?: string | null;
-  judge_connection_id: number; judge_model: string; dataset_id: number; dataset_version?: number | null;
+  name?: string; description?: string; target_connection_id?: number; target_model?: string; system_prompt?: string | null;
+  judge_connection_id: number; judge_model: string; dataset_id?: number; dataset_version?: number | null;
+  data_source?: RealSource; source_filter?: SourceFilter;
   scorers: { key: string; threshold?: number | null }[];
   confirm_over_limit?: boolean;
 };

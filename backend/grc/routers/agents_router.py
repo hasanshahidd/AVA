@@ -502,15 +502,14 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
                 asset = _cand
                 break
     if asset is None and host:
-        # The host itself, never one of its software children ("PostgreSQL 18 @ HOST" carries the same host_name):
-        # binding the host agent to a child put the PC's inventory on the database row (prod 2026-12-09).
-        from sqlalchemy import or_
-        asset = (db.query(ITAsset)
-                 .filter(ITAsset.tenant_id == agent.tenant_id,
-                         ITAsset.host_name == host,
-                         ITAsset.parent_asset_id.is_(None),
-                         or_(ITAsset.asset_type.is_(None), ITAsset.asset_type != "application"))
-                 .order_by(ITAsset.id).first())
+        # The connectors' matcher: any case, short vs full name (Defender reports "desktop-ce3efjb" for the
+        # agent's "DESKTOP-CE3EFJB"), never a software child carrying the host's name (prod 2026-12-09).
+        # No IP: a DHCP-reused address must not bind this PC to another machine's asset.
+        from types import SimpleNamespace
+        from grc.modules.connectors.sync_runner import _match_ci_asset
+        asset = _match_ci_asset(db, agent.tenant_id, SimpleNamespace(
+            serial_number=None, mac_address=None, fqdn=host if "." in host else None,
+            host_name=host, ip_address=None, name=host))
     if asset is None:
         asset = ITAsset(
             tenant_id=agent.tenant_id, name=host or f"agent-{agent.id}",

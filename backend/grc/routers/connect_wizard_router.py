@@ -291,6 +291,18 @@ def linux_script(token: str):
     return _build_linux_script(token, handshake_url, payload["tenant_id"])
 
 
+def _existing_host(db: Session, tenant_id: int, typed: str) -> Optional[ITAsset]:
+    """The host a connector or agent already created, typed as its IP ("192.168.1.20" for Defender's
+    "desktop-ce3efjb") or its short/full name. An IP binds only when exactly one host has it."""
+    from types import SimpleNamespace
+    from grc.modules.connectors.sync_runner import _looks_like_ip, _match_ci_asset
+    is_ip = _looks_like_ip(typed)
+    found = _match_ci_asset(db, tenant_id, SimpleNamespace(
+        serial_number=None, mac_address=None, fqdn=None if is_ip or "." not in typed else typed,
+        host_name=None if is_ip else typed, ip_address=typed if is_ip else None, name=None))
+    return found if found is not None and found.asset_type != "application" else None
+
+
 @router.post("/handshake")
 def handshake(body: HandshakeIn, db: Session = Depends(get_db)):
     """Called by the customer's machine at the end of the install script.
@@ -980,6 +992,8 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                 )
                 .first()
             )
+        if asset is None and hn and target_asset_type == "infrastructure":
+            asset = _existing_host(db, tenant_id, hn)
     # Block B/D — always probe OS at handshake time, even if the asset
     # already exists. Banker may have onboarded the asset previously with
     # vague CMDB OS data ("Windows 11") — we want to refresh to the exact

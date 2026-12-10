@@ -19,7 +19,7 @@ from grc.modules.ai_models import service as conn_service
 from grc.modules.itsm_integrations.api_core import Ctx, need
 from grc.routers.admin_router import check_permission, require_permission
 
-from . import report, runner, service
+from . import captured, report, runner, service
 from .models import AiEvalDataset, AiEvalDatasetVersion, AiEvalExperiment, AiEvalResult, AiEvalScorer
 
 logger = logging.getLogger(__name__)
@@ -47,13 +47,16 @@ class ExperimentIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Optional[str] = Field(None, max_length=200)
     description: Optional[str] = Field(None, max_length=2000)
-    target_connection_id: int
-    target_model: str = Field(..., max_length=200)
+    # a dataset run names the model under test and the dataset; a real-usage run (data_source) names neither
+    target_connection_id: Optional[int] = None
+    target_model: Optional[str] = Field(None, max_length=200)
     system_prompt: Optional[str] = Field(None, max_length=service.MAX_TEXT)
     judge_connection_id: int
     judge_model: str = Field(..., max_length=200)
-    dataset_id: int
+    dataset_id: Optional[int] = None
     dataset_version: Optional[int] = Field(None, ge=1)
+    data_source: Optional[Literal["gateway", "observability"]] = None
+    source_filter: Optional[Dict[str, Any]] = None
     scorers: List[ScorerPick] = Field(..., min_length=1, max_length=service.MAX_SCORERS)
     confirm_over_limit: bool = False      # run although the estimate is above the per-experiment cost limit
 
@@ -197,7 +200,7 @@ def _config(e: AiEvalExperiment) -> Dict[str, Any]:
     return {"name": e.name, "description": e.description, "target_connection_id": e.target_connection_id,
             "target_model": e.target_model, "system_prompt": e.system_prompt,
             "judge_connection_id": e.judge_connection_id, "judge_model": e.judge_model, "dataset_id": e.dataset_id,
-            "dataset_version": e.dataset_version,
+            "dataset_version": e.dataset_version, "data_source": e.data_source, "source_filter": e.source_filter,
             "scorers": [{"key": s["key"], "threshold": s["threshold"]} for s in e.scorers or []]}
 
 
@@ -213,6 +216,7 @@ def meta(db: Session = Depends(get_db), user=Depends(require_view)):
                             for c in conn_service.listed(db, tid)],
             "scorers": service.all_scorers(db, tid),
             "datasets": service.dataset_list(db, tid),
+            "real_usage": captured.options(db, tid),
             "settings": service.eval_settings(db, tid),
             "can_edit": check_permission(user, db, EDIT),
             "limits": {"max_running": runner.MAX_RUNNING_PER_TENANT, "max_items": service.MAX_ITEMS,
@@ -303,6 +307,15 @@ def get_experiment(exp_id: int, db: Session = Depends(get_db), user=Depends(requ
     return service.experiment_view(_experiment(db, _tenant(db), exp_id), full=True)
 
 
+def _result_view_for(e: AiEvalExperiment, user, db: Session):
+    """result_view, without the prompt and reply of a real-usage experiment for users who may not read captured
+    text where it was captured (gateway / observability: admin:settings:edit)."""
+    if not e.data_source or check_permission(user, db, EDIT):
+        return service.result_view
+    return lambda r: {**service.result_view(r), "input": None, "output": None, "system": None,
+                      "content_status": "restricted"}
+
+
 @router.get("/experiments/{exp_id}/results")
 def results(exp_id: int, filter: str = Query("all", max_length=12), category: Optional[str] = Query(None, max_length=40),
             offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
@@ -310,6 +323,7 @@ def results(exp_id: int, filter: str = Query("all", max_length=12), category: Op
     if filter not in _RESULT_FILTERS:
         raise HTTPException(422, f"filter is one of {', '.join(_RESULT_FILTERS)}")
     e = _experiment(db, _tenant(db), exp_id)
+    view = _result_view_for(e, user, db)
     q = db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id)
     if category:
         q = q.filter(AiEvalResult.category == category)
@@ -321,10 +335,10 @@ def results(exp_id: int, filter: str = Query("all", max_length=12), category: Op
             "flagged": lambda r: any(h.get("action") == "observed" for s in ("prompt", "answer")
                                      for h in r["guardrails"].get(s) or [])}.get(filter)
     if pick is None:                        # all / failed / passed: filtered and paged in SQL
-        return {"total": q.count(), "results": [service.result_view(r) for r in q.offset(offset).limit(limit)],
+        return {"total": q.count(), "results": [view(r) for r in q.offset(offset).limit(limit)],
                 "categories": cats}
     # errors inside metrics and observed guardrail hits live in JSON columns: filtered here (one experiment, <= 500 rows)
-    rows = [v for v in (service.result_view(r) for r in q) if pick(v)]
+    rows = [v for v in (view(r) for r in q) if pick(v)]
     return {"total": len(rows), "results": rows[offset:offset + limit], "categories": cats}
 
 
@@ -390,6 +404,8 @@ def delete_experiment(exp_id: int, request: Request, db: Session = Depends(get_d
 def export(exp_id: int, format: str = Query("pdf", max_length=8), db: Session = Depends(get_db),
            user=Depends(require_view)):
     e = _experiment(db, _tenant(db), exp_id)
+    if e.data_source and not check_permission(user, db, EDIT):
+        raise HTTPException(403, "This experiment holds real prompts and replies; exporting it needs admin:settings:edit.")
     rows = db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id).order_by(AiEvalResult.idx).all()
     try:
         data, media, ext = report.build(e, rows, format)

@@ -495,6 +495,8 @@ _AI_GATEWAY_COLUMNS = {     # columns added after the gateway tables first shipp
     "grc_ai_gateway_requests": [("usage_estimated", "BOOLEAN NOT NULL DEFAULT FALSE"), ("finish_reason", "VARCHAR(20)"),
                                 ("timings", "JSON"), ("content_deleted_by", "VARCHAR(200)"),
                                 ("content_deleted_at", "TIMESTAMP")],
+    # LLM evaluations of real usage (ai_evaluations/captured.py)
+    "grc_ai_eval_experiments": [("data_source", "VARCHAR(16)"), ("source_filter", "JSON"), ("source_refs", "JSON")],
 }
 
 
