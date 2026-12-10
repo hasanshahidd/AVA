@@ -180,7 +180,8 @@ def test_a_category_added_to_the_registry_later_is_picked_up(monkeypatch):
     from grc.modules.connectors import registry
     monkeypatch.setitem(registry.PROVIDER_REGISTRY, "newndr", registry.ProviderMeta(provider="newndr", label="New NDR", category="ndr", description="", auth_method="api_key"))
     cat = tel.catalog()
-    assert "alerts" in cat["ndr"]["factors"] and "ticketing" not in cat and "vuln_scanner" not in cat
+    assert "alerts" in cat["ndr"]["factors"] and "vuln_scanner" not in cat
+    assert "alerts" not in cat["ticketing"]["factors"]   # ticketing scores only the fields it writes on the asset
     assert tel.validate_config({"categories": {"ndr": {"weight": 12}}}, cat)["categories"]["ndr"]["weight"] == 12
 
 

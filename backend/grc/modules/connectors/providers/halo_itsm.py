@@ -32,6 +32,8 @@ from typing import Any, Dict, List, Optional
 from .. import guarded_http as requests
 
 from ..base import (
+    AssetTicket,
+    ConfigurationItem,
     ConnectionTestResult,
     ExternalComment,
     ExternalRecord,
@@ -46,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 _HTTP_TIMEOUT = 30
 _TOKEN_SKEW_SECONDS = 60  # refresh a little before real expiry
+_PAGE = 100               # Halo's page_size maximum
+_TICKET_LOOKUPS = 500     # shortcut: assets whose open tickets are read per sync; raise when a client needs more
+_HALO_NULL_DATE = "1900-01-01"
 
 # Our severity → Halo priority id (Halo defaults: 1 = Critical … 4 = Low).
 _OUR_SEV_TO_HALO_PRIORITY = {
@@ -95,6 +100,7 @@ class HaloAdapter(TicketingAdapter):
         super().__init__(*args, **kwargs)
         self._token: Optional[str] = None
         self._token_expires_at: float = 0.0
+        self._asset_rows: Optional[List[Dict[str, Any]]] = None
 
     # ─── Helpers ────────────────────────────────────────────────────
 
@@ -346,6 +352,53 @@ class HaloAdapter(TicketingAdapter):
 
     def record_url(self, external_id: str) -> Optional[str]:
         return f"{self._resource_url()}/ticket?id={external_id}"
+
+    # ─── Asset module + open tickets per asset ──────────────────────
+
+    def _assets(self, limit: int) -> List[Dict[str, Any]]:
+        """Active assets (GET /api/Asset, paginated), read once per sync. Halo's empty date
+        (1900-01-01) is dropped so it never reads as a passed warranty."""
+        if self._asset_rows is None:
+            rows: List[Dict[str, Any]] = []
+            page = 1
+            while len(rows) < limit:
+                resp = self._ok(self._request("GET", "/api/Asset", params={
+                    "pageinate": "true", "page_size": _PAGE, "page_no": page}), "list assets")
+                body = resp.json() or {}
+                batch = body.get("assets") or []
+                rows.extend({k: v for k, v in a.items() if not str(v).startswith(_HALO_NULL_DATE)} for a in batch)
+                if len(batch) < _PAGE or len(rows) >= int(body.get("record_count") or 10 ** 9):
+                    break
+                page += 1
+            self._asset_rows = [a for a in rows[:limit] if not a.get("inactive")]
+        return self._asset_rows
+
+    def fetch_assets(self, *, limit: int = 5000) -> List[ConfigurationItem]:
+        """Halo assets as CIs, named by their main field (key_field) else the asset tag."""
+        return [ConfigurationItem(source_id=str(a.get("id")), name=_asset_name(a), ci_type=a.get("assettype_name"),
+                                  manufacturer=a.get("manufacturer_name"), location=a.get("site_name"), raw=a)
+                for a in self._assets(limit) if a.get("id") is not None]
+
+    def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
+        """Open tickets per asset (GET /api/Tickets?asset_id=&open_only=true), for the assets whose
+        open_ticket_count is not zero (capped)."""
+        out: List[AssetTicket] = []
+        busy = [a for a in self._assets(limit) if a.get("id") is not None and a.get("open_ticket_count") != 0]
+        for a in busy[:_TICKET_LOOKUPS]:
+            resp = self._ok(self._request("GET", "/api/Tickets", params={
+                "asset_id": a["id"], "open_only": "true", "pageinate": "true", "page_size": _PAGE, "page_no": 1}),
+                "list asset tickets")
+            out.extend(AssetTicket(
+                ticket_id=str(t.get("id")), priority=str(t["priority_id"]) if t.get("priority_id") is not None else None,
+                state=t.get("status_name") or None, category=t.get("category_1") or t.get("tickettype_name") or None,
+                title=t.get("summary") or None, opened_at=_parse_halo_dt(t.get("dateoccurred")),
+                ci_id=str(a["id"]), name=_asset_name(a) or None)
+                for t in (resp.json() or {}).get("tickets") or [])
+        return out[:limit]
+
+
+def _asset_name(a: Dict[str, Any]) -> str:
+    return str(a.get("key_field") or a.get("inventory_number") or "").strip()
 
 
 def _text(value: Any) -> str:

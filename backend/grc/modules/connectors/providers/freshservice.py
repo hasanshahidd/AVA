@@ -14,7 +14,9 @@ import html
 import logging
 from typing import Any, Dict, List
 
-from ..base import ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus
+from ..base import (
+    AssetTicket, ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus,
+)
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, parse_dt, probe, ticket_text
 
@@ -26,6 +28,8 @@ _STATUS = {_OPEN: "new", _PENDING: "on_hold", _RESOLVED: "resolved", _CLOSED: "c
 _STATUS_NAME = {_OPEN: "Open", _PENDING: "Pending", _RESOLVED: "Resolved", _CLOSED: "Closed"}
 # Freshservice priority: 1 Low, 2 Medium, 3 High, 4 Urgent.
 _PRIORITY = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+_FILTER_PAGE = 30     # the filter endpoint answers 30 tickets a page
+_TICKET_READS = 500   # shortcut: open tickets read for their assets per sync; raise when a client needs more
 
 
 class FreshserviceAdapter(TicketingAdapter):
@@ -92,6 +96,31 @@ class FreshserviceAdapter(TicketingAdapter):
 
     def record_url(self, external_id: str):
         return f"{(self.console_url or '').rstrip('/')}/a/tickets/{external_id}"
+
+    def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
+        """Open and pending incidents (GET /api/v2/tickets/filter), each read with include=assets: the
+        list has no asset link, so one view per ticket (capped)."""
+        found: List[Dict[str, Any]] = []
+        page = 1
+        while len(found) < _TICKET_READS:
+            rows = self._call("GET", "/api/v2/tickets/filter", "list open tickets",
+                              params={"query": f'"status:{_OPEN} OR status:{_PENDING}"', "page": page}).json().get("tickets") or []
+            found.extend(t for t in rows if t.get("id") and (t.get("type") or "Incident") == "Incident")
+            if len(rows) < _FILTER_PAGE:
+                break
+            page += 1
+        out: List[AssetTicket] = []
+        for t in found[:_TICKET_READS]:
+            resp = self._call("GET", f"/api/v2/tickets/{t['id']}", "read ticket assets", ok=(200, 404),
+                              params={"include": "assets"})
+            tk = (resp.json().get("ticket") or {}) if resp.status_code == 200 else {}
+            out.extend(AssetTicket(
+                ticket_id=str(tk.get("id")), priority=str(tk["priority"]) if tk.get("priority") is not None else None,
+                state=_STATUS_NAME.get(tk.get("status"), str(tk.get("status") or "")) or None,
+                category=tk.get("category") or None, title=tk.get("subject") or None, opened_at=parse_dt(tk.get("created_at")),
+                ci_id=str(a.get("display_id") or "") or None, name=a.get("name") or None)
+                for a in tk.get("assets") or [])
+        return out[:limit]
 
     def test_connection(self) -> ConnectionTestResult:
         def run():

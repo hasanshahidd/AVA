@@ -141,6 +141,26 @@ class ExternalRecord:
     comments: List[ExternalComment] = field(default_factory=list)
 
 
+@dataclass
+class AssetTicket:
+    """One OPEN ticket and the device / CI the tool itself links it to (its CI, asset or object field),
+    for the per-asset ticket summary (sync_runner). Identity comes from that link, never from ticket text.
+    No requester and no free text."""
+    ticket_id: str
+    kind: str = "incident"            # incident | change
+    priority: Optional[str] = None    # the tool's raw value, in the vocabulary of `priority_defaults`
+    state: Optional[str] = None
+    category: Optional[str] = None
+    title: Optional[str] = None       # the short summary line only
+    opened_at: Optional[datetime] = None
+    ci_id: Optional[str] = None
+    name: Optional[str] = None
+    host_name: Optional[str] = None
+    ip_address: Optional[str] = None
+    serial_number: Optional[str] = None
+    mac_address: Optional[str] = None
+
+
 _WEBHOOK_ID_KEYS = ("ticket_id", "request_id", "incident_number", "number", "key", "id")
 
 
@@ -181,6 +201,19 @@ class TicketingAdapter(BaseConnectorAdapter):
     def record_url(self, external_id: str) -> Optional[str]:
         """Link to the record in the tool's own UI, when it has a stable one."""
         return None
+
+    # ── Per-asset templates (sync_runner._write_ticket_assets) ──────────
+    # Kinds fetch_asset_tickets reads in full: "change" in it means open changes are counted.
+    asset_ticket_kinds: frozenset = frozenset({"incident"})
+
+    def fetch_asset_tickets(self, *, limit: int = 5000) -> Optional[List[AssetTicket]]:
+        """Open tickets that name a CI / asset. None = not supported or not configured (the asset
+        summaries are then left alone); [] = read, nothing open."""
+        return None
+
+    def fetch_assets(self, *, limit: int = 5000) -> List["ConfigurationItem"]:
+        """The tool's own asset module, when it has one and no separate CMDB connector covers it."""
+        return []
 
     @staticmethod
     def webhook_record_id(payload: Any) -> Optional[str]:

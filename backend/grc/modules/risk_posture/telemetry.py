@@ -130,13 +130,15 @@ def catalog() -> Dict[str, Dict[str, Any]]:
     try:
         from grc.modules.connectors.registry import list_providers
         for p in list_providers():
-            # a non-telemetry category (e.g. collab room devices) counts only through its scored device fields
-            outside = p.category in NOT_TELEMETRY
-            if not p.category or p.internal or (outside and not any(f.score for f in p.asset_fields)):
+            if not p.category or p.internal:
                 continue
-            if p.category not in out:
-                out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7,
-                                   "factors": {} if outside else dict(_GENERIC_FACTORS)}
+            if p.category in NOT_TELEMETRY:
+                if not any(f.score for f in p.asset_fields):
+                    continue
+                # not a telemetry feed (its sync runs are never read as records), but its asset fields score
+                out.setdefault(p.category, {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": {}})
+            elif p.category not in out:
+                out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": dict(_GENERIC_FACTORS)}
             for f in p.asset_fields:
                 if f.score:
                     out[p.category]["factors"][field_factor_key(p.provider, f.key)] = {
@@ -367,7 +369,7 @@ def load_index(db, tenant_id: int, now: Optional[datetime] = None) -> Dict[str, 
         return cache[ck]
     from grc.models import IntegrationConnection, SyncHistory
     now = now or datetime.utcnow()
-    cats = [c for c in catalog() if c != "easm_source"]
+    cats = [c for c in catalog() if c != "easm_source" and c not in NOT_TELEMETRY]
     # Inactive connections are read too: their last telemetry keeps counting until it goes stale.
     conns = db.query(IntegrationConnection).filter(
         IntegrationConnection.tenant_id == tenant_id, IntegrationConnection.category.in_(cats),

@@ -79,7 +79,7 @@ def _iso(dt: Any) -> Optional[str]:
 _PERSONAL = ("email", "mail", "upn", "userprincipalname", "username", "user_name", "loggedonuser", "logged_on",
              "lastloggedon", "last_logged", "phone", "firstname", "first_name", "lastname", "last_name",
              "fullname", "full_name", "userdisplayname", "personid", "sipurl", "imei", "meid", "iccid", "udid",
-             "accountname", "password", "secret", "token", "apikey", "api_key")
+             "accountname", "requester", "caller", "technician", "agent_name", "contact", "password", "secret", "token", "apikey", "api_key")
 _MAX_ALL_FIELDS = 2000   # shortcut: hard cap per vendor record; raise if a vendor sends more
 
 
