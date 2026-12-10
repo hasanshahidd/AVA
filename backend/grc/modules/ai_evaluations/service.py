@@ -386,8 +386,64 @@ def _model(v: Any, what: str) -> str:
     return t
 
 
+def _freeze_scorers(db: Session, tid: int, picked: Any, has_context: bool, no_context: str) -> List[Dict[str, Any]]:
+    """The picked scorers as frozen specs (threshold override applied). Raises Invalid."""
+    if not isinstance(picked, list) or not picked:
+        raise Invalid("Pick at least one scorer.")
+    if len(picked) > MAX_SCORERS:
+        raise Invalid(f"At most {MAX_SCORERS} scorers per experiment.")
+    known = {s["key"]: s for s in all_scorers(db, tid)}
+    frozen, seen = [], set()
+    for p in picked:
+        key = p.get("key") if isinstance(p, dict) else None
+        if key not in known:
+            raise Invalid(f"Unknown scorer {key!r}.")
+        if key in seen:
+            raise Invalid(f"{known[key]['name']} is picked twice.")
+        seen.add(key)
+        spec = {k: v for k, v in known[key].items() if k not in ("updated_at", "description")}
+        if p.get("threshold") is not None:
+            spec["threshold"] = _threshold(p["threshold"])
+        if spec.get("needs_context") and not has_context:
+            raise Invalid(f"{spec['name']} needs prompts with context; {no_context}")
+        frozen.append(spec)
+    return frozen
+
+
+_NOTHING_CAPTURED = {
+    "gateway": "No AI gateway call in that period has a stored prompt and reply. Calls are stored while \"Store "
+               "prompts and replies\" is on (AI gateway → Settings, and on the key).",
+    "observability": "No AI Observability conversation in that period has captured text. Turn on text capture "
+                     "(AI Observability → Settings) so prompts and replies are kept.",
+}
+
+
+def _checked_real_usage(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str, Any]:
+    """A real-usage experiment (captured.py): no model under test, no dataset; the pairs are picked now."""
+    from . import captured
+    try:
+        f = captured.check_filter(body.get("data_source"), body.get("source_filter"))
+    except captured.Invalid as exc:
+        raise Invalid(str(exc))
+    judge = conn_service.get(db, tid, body.get("judge_connection_id") or 0)
+    if judge is None:
+        raise Invalid("Pick the model connection of the judge.")
+    scorers = _freeze_scorers(db, tid, body.get("scorers"), False, "real usage has no context to check against.")
+    items = [it for it in (captured.load(db, tid, r) for r in captured.pick(db, tid, f)) if it]
+    if not items:
+        raise Invalid(_NOTHING_CAPTURED[f["source"]])
+    return {"name": _text(body.get("name"), "Name", 200) or f"Real usage: {captured.describe(f)}"[:200],
+            "description": _text(body.get("description"), "Description", 2000),
+            "target": None, "target_model": f.get("model") or captured.MODEL_LABEL,
+            "judge": judge, "judge_model": _model(body.get("judge_model"), "The judge model"),
+            "system_prompt": None, "dataset": None, "version": None, "scorers": scorers,
+            "captured": {"filter": f, "refs": [it["id"] for it in items], "items": items}}
+
+
 def checked_experiment(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str, Any]:
     """Everything an experiment needs, checked: {fields for the row, conns, version, scorers}. Raises Invalid."""
+    if body.get("data_source"):
+        return _checked_real_usage(db, tid, body)
     target = conn_service.get(db, tid, body.get("target_connection_id") or 0)
     if target is None:
         raise Invalid("Pick the model connection to evaluate.")
@@ -402,27 +458,8 @@ def checked_experiment(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str,
                if body.get("dataset_version") else q.order_by(AiEvalDatasetVersion.version.desc()).first())
     if version is None or not version.items:
         raise Invalid("That dataset version does not exist or has no prompts.")
-    picked = body.get("scorers")
-    if not isinstance(picked, list) or not picked:
-        raise Invalid("Pick at least one scorer.")
-    if len(picked) > MAX_SCORERS:
-        raise Invalid(f"At most {MAX_SCORERS} scorers per experiment.")
-    known = {s["key"]: s for s in all_scorers(db, tid)}
-    frozen, seen = [], set()
-    has_context = any(i.get("context") for i in version.items)
-    for p in picked:
-        key = p.get("key") if isinstance(p, dict) else None
-        if key not in known:
-            raise Invalid(f"Unknown scorer {key!r}.")
-        if key in seen:
-            raise Invalid(f"{known[key]['name']} is picked twice.")
-        seen.add(key)
-        spec = {k: v for k, v in known[key].items() if k not in ("updated_at", "description")}
-        if p.get("threshold") is not None:
-            spec["threshold"] = _threshold(p["threshold"])
-        if spec.get("needs_context") and not has_context:
-            raise Invalid(f"{spec['name']} needs prompts with context; this dataset version has none.")
-        frozen.append(spec)
+    frozen = _freeze_scorers(db, tid, body.get("scorers"), any(i.get("context") for i in version.items),
+                             "this dataset version has none.")
     name = _text(body.get("name"), "Name", 200) or f"{_model(body.get('target_model'), 'Model')} on {ds.name}"
     return {"name": name, "description": _text(body.get("description"), "Description", 2000),
             "target": target, "target_model": _model(body.get("target_model"), "The model to evaluate"),
@@ -490,13 +527,18 @@ def forget_errors(db: Session, e: AiEvalExperiment) -> None:
 def new_experiment(db: Session, tid: int, user, checked: Dict[str, Any], source: str = "ui",
                    est: Optional[Dict[str, Any]] = None) -> AiEvalExperiment:
     t, j, ds, v = checked["target"], checked["judge"], checked["dataset"], checked["version"]
+    cap = checked.get("captured")                       # real usage: no target connection, no dataset
     e = AiEvalExperiment(
         tenant_id=tid, name=checked["name"], description=checked["description"], status="queued", source=source,
-        target_connection_id=t.id, target_connection_name=t.name, target_provider=t.provider,
-        target_model=checked["target_model"], ai_item_ref=t.ai_item_ref, system_prompt=checked["system_prompt"],
+        target_connection_id=t.id if t else None, target_connection_name=t.name if t else None,
+        target_provider=t.provider if t else None, target_model=checked["target_model"],
+        ai_item_ref=t.ai_item_ref if t else None, system_prompt=checked["system_prompt"],
         judge_connection_id=j.id, judge_connection_name=j.name, judge_provider=j.provider,
-        judge_model=checked["judge_model"], dataset_id=ds.id, dataset_version_id=v.id, dataset_name=ds.name,
-        dataset_version=v.version, scorers=checked["scorers"], total=len(v.items),
+        judge_model=checked["judge_model"], dataset_id=ds.id if ds else None, dataset_version_id=v.id if v else None,
+        dataset_name=ds.name if ds else None, dataset_version=v.version if v else None,
+        data_source=cap["filter"]["source"] if cap else None, source_filter=cap["filter"] if cap else None,
+        source_refs=cap["refs"] if cap else None,
+        scorers=checked["scorers"], total=len(cap["refs"]) if cap else len(v.items),
         estimate=est or estimate(db, tid, checked), created_by=getattr(user, "id", None),
         created_by_name=getattr(user, "email", None) or getattr(user, "username", None))
     db.add(e)
@@ -541,12 +583,16 @@ def _usd(provider: str, model: str, tin: int, tout: int, over) -> Optional[float
 def estimate(db: Session, tid: int, checked: Dict[str, Any]) -> Dict[str, Any]:
     """What the experiment will roughly cost before it starts (token counts are estimated from text length)."""
     over = pricing.tenant_overrides(db, tid)
-    items = checked["version"].items
+    cap = checked.get("captured")              # real usage: the replies exist, only the judge is paid for
+    items = cap["items"] if cap else checked["version"].items
     t_in = t_out = j_in = j_out = j_calls = 0
     for it in items:
-        out_t = min(1024, max(60, _tok(it.get("expected_output")) * 2)) if it.get("expected_output") else TARGET_OUT_GUESS
-        t_in += _tok(it.get("system") or checked["system_prompt"]) + _tok(it["input"]) + 10
-        t_out += out_t
+        if cap:
+            out_t = _tok(it.get("output"))
+        else:
+            out_t = min(1024, max(60, _tok(it.get("expected_output")) * 2)) if it.get("expected_output") else TARGET_OUT_GUESS
+            t_in += _tok(it.get("system") or checked["system_prompt"]) + _tok(it["input"]) + 10
+            t_out += out_t
         for spec in checked["scorers"]:
             c, i, o = _judge_load(spec, it, checked["system_prompt"], out_t)
             j_calls, j_in, j_out = j_calls + c, j_in + i, j_out + o
@@ -554,14 +600,13 @@ def estimate(db: Session, tid: int, checked: Dict[str, Any]) -> Dict[str, Any]:
         if spec["kind"] == "criteria" and not spec.get("steps"):
             j_calls, j_in, j_out = j_calls + 1, j_in + JUDGE_OVERHEAD + 100, j_out + 150
     t, j = checked["target"], checked["judge"]
-    t_usd = _usd(t.provider, checked["target_model"], t_in, t_out, over)
+    t_usd = 0.0 if cap else _usd(t.provider, checked["target_model"], t_in, t_out, over)
     j_usd = _usd(j.provider, checked["judge_model"], j_in, j_out, over)
+    priced = ([] if cap else [(t_usd, t.provider, checked["target_model"])]) + [(j_usd, j.provider, checked["judge_model"])]
     notes = [f"No price is known for {m} ({conn_service.PROVIDERS.get(p, p)}): its calls are not in the total. "
-             "Set a price under Administration → AI model connections."
-             for usd, p, m in ((t_usd, t.provider, checked["target_model"]), (j_usd, j.provider, checked["judge_model"]))
-             if usd is None]
+             "Set a price under Administration → AI model connections." for usd, p, m in priced if usd is None]
     known = [x for x in (t_usd, j_usd) if x is not None]
-    return {"prompts": len(items), "target_calls": len(items), "judge_calls": j_calls,
+    return {"prompts": len(items), "target_calls": 0 if cap else len(items), "judge_calls": j_calls,
             "tokens": {"target_in": t_in, "target_out": t_out, "judge_in": j_in, "judge_out": j_out},
             "target_usd": None if t_usd is None else round(t_usd, 4), "judge_usd": None if j_usd is None else round(j_usd, 4),
             "total_usd": round(sum(known), 4) if known else None, "complete": len(known) == 2,
@@ -615,6 +660,11 @@ def failed_metrics(e: AiEvalExperiment) -> List[str]:
 
 # ─── views ───────────────────────────────────────────────────────────────────
 
+def _real_usage_label(e: AiEvalExperiment) -> Optional[str]:
+    from . import captured
+    return captured.describe({**(e.source_filter or {}), "source": e.data_source}) if e.data_source else None
+
+
 def experiment_view(e: AiEvalExperiment, full: bool = False) -> Dict[str, Any]:
     out = {"id": e.id, "name": e.name, "status": e.status, "source": e.source, "gate": e.gate,
            "target": {"connection_id": e.target_connection_id, "connection": e.target_connection_name,
@@ -623,6 +673,8 @@ def experiment_view(e: AiEvalExperiment, full: bool = False) -> Dict[str, Any]:
                      "provider": e.judge_provider, "model": e.judge_model},
            "dataset": {"id": e.dataset_id, "name": e.dataset_name, "version": e.dataset_version,
                        "version_id": e.dataset_version_id},
+           "data_source": e.data_source, "source_filter": e.source_filter,
+           "source_label": _real_usage_label(e),
            "total": e.total, "done": e.done, "errors": e.errors, "pass_rate": e.pass_rate,
            "metrics": {k: {"name": m["name"], "mean": m["mean"], "pass": m["pass"], "threshold": m["threshold"],
                            "direction": m["direction"], "score_type": m.get("score_type") or "numeric",

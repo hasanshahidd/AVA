@@ -97,6 +97,10 @@ class AiEvalExperiment(Base):
     dataset_version_id = Column(Integer, nullable=True)
     dataset_name = Column(String(160), nullable=True)
     dataset_version = Column(Integer, nullable=True)
+    # real usage (captured.py): null = a dataset run; "gateway" | "observability" = score replies apps already got
+    data_source = Column(String(16), nullable=True)
+    source_filter = Column(JSON, nullable=True)            # captured.check_filter output
+    source_refs = Column(JSON, nullable=True)              # ["gw:<request id>" | "obs:<turn id>", ...] picked at create
     scorers = Column(JSON, nullable=False, default=list)   # frozen scorer specs with threshold + direction
     total = Column(Integer, nullable=False, default=0)
     done = Column(Integer, nullable=False, default=0)

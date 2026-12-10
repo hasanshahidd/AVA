@@ -66,9 +66,11 @@ def _markdown(e: Dict[str, Any], rows: List[Dict[str, Any]], now: datetime) -> s
            f"gate **{_gate(e)}**.", "",
            "## Set-up",
            _table(["Item", "Value"], [
-               ["Model under test", f"{t['model']} via {t['connection'] or 'a deleted connection'} ({t['provider']})"],
+               ["Model under test", "the models that served each call (real usage: replies as the apps received them)"
+                if e.get("data_source") else f"{t['model']} via {t['connection'] or 'a deleted connection'} ({t['provider']})"],
                ["Judge model", f"{j['model']} via {j['connection'] or 'a deleted connection'} ({j['provider']})"],
-               ["Dataset", f"{d['name']} version {d['version']} ({e['total']} prompts)"],
+               ["Prompts", f"{e['source_label']} ({e['total']} calls)"] if e.get("data_source")
+               else ["Dataset", f"{d['name']} version {d['version']} ({e['total']} prompts)"],
                ["System prompt", _excerpt(e.get("system_prompt")) or "none (per-prompt system prompts only)"],
                ["Started / finished", f"{e['started_at'] or '—'} / {e['completed_at'] or '—'}"],
                ["Prompts done / errors", f"{e['done']} / {e['errors']}"],

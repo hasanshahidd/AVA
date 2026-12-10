@@ -71,12 +71,13 @@ function ResultPanel({ r, e, onClose }: { r: Result; e: ExperimentFull; onClose:
       subtitle={`${catLabel(r.category)} · ${r.passed == null ? (r.status === 'error' ? 'model error' : 'not judged') : r.passed ? 'passed every scorer' : 'failed a scorer'}`}>
       <div className="flex flex-col gap-3" data-ai-eval-result={r.id}>
         <GuardChips g={r.guardrails} full />
-        {block('Prompt', pre(r.input))}
+        {r.content_status === 'restricted' && <p className="m-0 rounded-md border px-2.5 py-2 text-[12px]" style={{ borderColor: T.border, background: T.subtle, color: T.muted }}>Hidden: this is a real prompt from your apps. Reading it needs the admin:settings:edit permission.</p>}
+        {r.input != null && block('Prompt', pre(r.input))}
         {r.context.length > 0 && block(`Context (${r.context.length})`, <div className="flex flex-col gap-1">{r.context.map((c, i) => <div key={i}>{pre(c)}</div>)}</div>)}
         {r.expected_output && block('Expected answer', pre(r.expected_output))}
         {block('Answer', r.status === 'error'
           ? <p className="m-0 rounded-md border px-2.5 py-2 text-[12px]" style={{ borderColor: '#FECACA', background: '#FEF2F2', color: T.danger }}>{r.error}</p>
-          : pre(r.output ?? ''))}
+          : r.content_status === 'restricted' ? null : pre(r.output ?? ''))}
         {r.finish_reason === 'length' && <p className="m-0 text-[11.5px]" style={{ color: T.warning }}>The answer was cut off at the token limit.</p>}
         {block('Scores', (
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
@@ -165,7 +166,7 @@ export default function ExperimentPage() {
   return (
     <div className="flex min-h-0 flex-col" data-ai-eval-experiment={e.id}>
       <EvalHeader title={e.name}
-        sub={<><span className="font-mono">{e.target.model}</span> on {e.target.connection} · {e.dataset.name} v{e.dataset.version} · judged by <span className="font-mono">{e.judge.model}</span>{e.source === 'ci' ? ' · started by a CI pipeline' : e.created_by ? ` · started by ${e.created_by}` : ''}</>}
+        sub={<>{e.data_source ? <>Real usage: {e.source_label}</> : <><span className="font-mono">{e.target.model}</span> on {e.target.connection} · {e.dataset.name} v{e.dataset.version}</>} · judged by <span className="font-mono">{e.judge.model}</span>{e.source === 'ci' ? ' · started by a CI pipeline' : e.created_by ? ` · started by ${e.created_by}` : ''}</>}
         actions={(
           <>
             {meta.isError && (
@@ -284,7 +285,7 @@ export default function ExperimentPage() {
                             <td className={`${TD} tabular-nums`} style={{ color: T.muted }}>{r.idx + 1}</td>
                             <td className={`${TD} text-[11.5px]`}>{catLabel(r.category)}</td>
                             <td className={TD}>
-                              <div className="line-clamp-2 font-semibold" style={{ color: T.text, overflowWrap: 'anywhere' }}>{r.input}</div>
+                              <div className="line-clamp-2 font-semibold" style={{ color: r.input == null ? T.muted : T.text, overflowWrap: 'anywhere' }}>{r.input ?? 'Prompt hidden (admin only)'}</div>
                               <div className="line-clamp-1 text-[11.5px]" style={{ color: r.status === 'error' ? T.danger : T.muted, overflowWrap: 'anywhere' }}>{r.status === 'error' ? r.error : r.output}</div>
                               <div className="mt-0.5"><GuardChips g={r.guardrails} /></div>
                             </td>
@@ -313,9 +314,13 @@ export default function ExperimentPage() {
 
           <Box title="Set-up" sub="Frozen when the experiment started: changing a dataset or scorer later does not change this experiment." data-ai-eval-setup="">
             <dl className="grid gap-x-6 gap-y-2 p-3 text-[12px] sm:grid-cols-2" style={{ color: T.ink2 }}>
-              <div><dt className="font-semibold" style={{ color: T.muted }}>Model under test</dt><dd className="m-0 font-mono"><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={14} decorative className="mr-1.5 align-[-3px]" />{e.target.model} <span className="font-sans" style={{ color: T.muted }}>({e.target.connection})</span></dd></div>
+              {e.data_source
+                ? <div><dt className="font-semibold" style={{ color: T.muted }}>Replies scored</dt><dd className="m-0">As your apps received them; no model was called{e.target.model !== 'as-used' && <> (model <span className="font-mono">{e.target.model}</span>)</>}</dd></div>
+                : <div><dt className="font-semibold" style={{ color: T.muted }}>Model under test</dt><dd className="m-0 font-mono"><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={14} decorative className="mr-1.5 align-[-3px]" />{e.target.model} <span className="font-sans" style={{ color: T.muted }}>({e.target.connection})</span></dd></div>}
               <div><dt className="font-semibold" style={{ color: T.muted }}>Judge</dt><dd className="m-0 font-mono"><BrandLogo kind="model" id={e.judge.model} name={e.judge.model} size={14} decorative className="mr-1.5 align-[-3px]" />{e.judge.model} <span className="font-sans" style={{ color: T.muted }}>({e.judge.connection})</span></dd></div>
-              <div><dt className="font-semibold" style={{ color: T.muted }}>Dataset</dt><dd className="m-0">{e.dataset.id ? <Link href={`/ai/evaluations/datasets?open=${e.dataset.id}`} className="hover:underline" style={{ color: T.base }}>{e.dataset.name}</Link> : e.dataset.name} v{e.dataset.version} · {e.total} prompts</dd></div>
+              {e.data_source
+                ? <div><dt className="font-semibold" style={{ color: T.muted }}>Real usage</dt><dd className="m-0">{e.source_label} · {e.total} calls</dd></div>
+                : <div><dt className="font-semibold" style={{ color: T.muted }}>Dataset</dt><dd className="m-0">{e.dataset.id ? <Link href={`/ai/evaluations/datasets?open=${e.dataset.id}`} className="hover:underline" style={{ color: T.base }}>{e.dataset.name}</Link> : e.dataset.name} v{e.dataset.version} · {e.total} prompts</dd></div>}
               <div><dt className="font-semibold" style={{ color: T.muted }}>Started</dt><dd className="m-0">{when(e.started_at ?? e.created_at)}</dd></div>
               {e.description && <div className="sm:col-span-2"><dt className="font-semibold" style={{ color: T.muted }}>Description</dt><dd className="m-0">{e.description}</dd></div>}
               {e.system_prompt && <div className="sm:col-span-2"><dt className="font-semibold" style={{ color: T.muted }}>System prompt</dt><dd className="m-0"><pre className="m-0 whitespace-pre-wrap rounded-md border px-2.5 py-1.5" style={{ borderColor: T.border, background: T.subtle }}>{e.system_prompt}</pre></dd></div>}

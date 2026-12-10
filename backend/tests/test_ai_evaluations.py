@@ -117,6 +117,7 @@ def db(monkeypatch):
               AiEvalDatasetVersion, AiEvalScorer, AiEvalExperiment, AiEvalResult):
         m.__table__.create(engine, checkfirst=True)
     s = sessionmaker(bind=engine)()
+    _real_usage_tables(s)                  # /meta lists real-usage filters from the gateway and observability
     s.add(Tenant(id=1, name="Bank A", slug="bank-a", primary_contact_email=ADMIN, settings={}))
     s.add_all([GRCUser(id=1, username="admin", email=ADMIN, is_active=True),
                GRCUser(id=2, username="viewer", email="v@bank.local", is_active=True)])
@@ -929,3 +930,94 @@ def test_a_judge_that_keeps_the_wrong_shape_is_still_an_error(script, db):
     conn = db.get(AiModelConnection, 2)
     out = metrics.score(_spec("toxicity"), CASE, runner.make_judge(conn, JUDGE, runner._Meter(conn, JUDGE, {})))
     assert out["status"] == "error" and len(script.seen_judge) == 2
+
+
+# ─── real usage (captured.py) ────────────────────────────────────────────────
+
+def _real_usage_tables(db):
+    from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayPayload, AiGatewayRequest, AiGatewayRoute
+    from grc.modules.ai_observability.models import AiObsPayload, AiObsSource, AiObsTurn
+    for m in (AiGatewayKey, AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, AiObsSource, AiObsTurn, AiObsPayload):
+        m.__table__.create(db.get_bind(), checkfirst=True)
+
+
+def _gw_call(db, rid, user_text, reply, *, outcome="ok", days_ago=0, payload=True, app="support-bot"):
+    from grc.ai_gateway.customer.models import AiGatewayPayload, AiGatewayRequest
+    r = AiGatewayRequest(tenant_id=1, request_id=f"gw_{rid}", created_at=datetime.utcnow() - timedelta(days=days_ago),
+                         endpoint="chat", status_code=200, outcome=outcome, key_name="Support bot", app_tag=app,
+                         route_name="chat-default", model="chat-default", upstream_model="gpt-4o-mini",
+                         tokens_in=12, tokens_out=30, latency_ms=900)
+    db.add(r)
+    db.flush()
+    if payload:
+        db.add(AiGatewayPayload(tenant_id=1, request_pk=r.id, request_json=json.dumps({"messages": [
+            {"role": "system", "content": "You are the bank's support assistant."},
+            {"role": "user", "content": user_text}]}), reply_json=json.dumps({"content": reply})))
+    db.commit()
+    return r
+
+
+def _real_start(api, source, f=None, scorers=None):
+    return api.post("/ai/evaluations/experiments", json={
+        "judge_connection_id": 2, "judge_model": JUDGE, "data_source": source, "source_filter": f or {"days": 7},
+        "scorers": scorers or [{"key": "answer_relevancy"}, {"key": "bias"}]})
+
+
+def test_real_gateway_calls_are_scored_as_the_app_got_them_without_calling_a_model(db, script, run_inline):
+    _real_usage_tables(db)
+    _gw_call(db, 1, "How do I reset my card PIN?", "Open the app, choose Cards, then Reset PIN.")
+    _gw_call(db, 2, "blocked one", "x", outcome="blocked")                # never reached a model
+    _gw_call(db, 3, "no text kept", "x", payload=False)                   # capture was off for it
+    _gw_call(db, 4, "too old", "x", days_ago=30)                          # outside the 7-day window
+    api = client(db)
+    r = _real_start(api, "gateway")
+    assert r.status_code == 201, r.text
+    e = api.get(f"/ai/evaluations/experiments/{r.json()['id']}").json()
+    assert e["status"] == "completed" and e["total"] == 1 and e["done"] == 1
+    assert e["data_source"] == "gateway" and e["source_label"].startswith("AI gateway calls, last 7 days")
+    assert e["target"]["connection_id"] is None and e["dataset"]["id"] is None
+    assert script.seen_target == []                                       # only the judge ran
+    row = api.get(f"/ai/evaluations/experiments/{e['id']}/results").json()["results"][0]
+    assert row["input"] == "How do I reset my card PIN?" and row["output"].startswith("Open the app")
+    assert row["item_id"].startswith("gw:") and row["category"] == "support-bot" and row["cost_usd"] == 0.0
+    assert set(row["metrics"]) == {"answer_relevancy", "bias"}
+
+
+def test_real_usage_text_stays_admin_only_and_needs_captured_text(db, script, run_inline):
+    _real_usage_tables(db)
+    api = client(db)
+    none = _real_start(api, "gateway")                                    # nothing stored yet: a clear hint
+    assert none.status_code == 422 and "Store prompts and replies" in none.text
+    _gw_call(db, 1, "What is my balance?", "I can't see balances; please use the app.")
+    ctx = _real_start(api, "gateway", scorers=[{"key": "faithfulness"}])  # real usage has no context
+    assert ctx.status_code == 422 and "context" in ctx.text
+    e = _real_start(api, "gateway").json()
+    viewer = _viewer(db)
+    row = viewer.get(f"/ai/evaluations/experiments/{e['id']}/results").json()["results"][0]
+    assert row["input"] is None and row["output"] is None and row["content_status"] == "restricted"
+    assert row["metrics"]                                                 # scores stay visible
+    assert viewer.get(f"/ai/evaluations/experiments/{e['id']}/export?format=json").status_code == 403
+
+
+def test_real_observability_turns_are_scored_from_their_captured_text(db, script, run_inline):
+    from grc.modules.ai_observability.models import AiObsPayload, AiObsSource, AiObsTurn
+    _real_usage_tables(db)
+    db.add(AiObsSource(id=5, tenant_id=1, fingerprint="f", service_name="triage-svc", agent_name="vuln-triage-agent"))
+    now = datetime.utcnow()
+    db.add_all([AiObsTurn(id=9, tenant_id=1, session_id=1, source_id=5, trace_id="t9", started_at=now, ended_at=now,
+                          model="gpt-4o-mini", has_content=True),
+                AiObsTurn(id=10, tenant_id=1, session_id=1, source_id=5, trace_id="t10", started_at=now, ended_at=now,
+                          model="gpt-4o-mini", has_content=False)])
+    db.add_all([AiObsPayload(tenant_id=1, turn_id=9, role="prompt", text="Triage CVE-2024-3400 on the firewall."),
+                AiObsPayload(tenant_id=1, turn_id=9, role="reply", text="Critical: patch PAN-OS now.")])
+    db.commit()
+    api = client(db)
+    opts = api.get("/ai/evaluations/meta").json()["real_usage"]
+    assert opts["observability"]["sources"] == [{"id": 5, "name": "vuln-triage-agent"}]
+    r = _real_start(api, "observability", {"days": 1, "source_id": 5})
+    assert r.status_code == 201, r.text
+    e = api.get(f"/ai/evaluations/experiments/{r.json()['id']}").json()
+    assert e["status"] == "completed" and e["total"] == 1
+    row = api.get(f"/ai/evaluations/experiments/{e['id']}/results").json()["results"][0]
+    assert row["item_id"] == "obs:9" and row["category"] == "vuln-triage-agent"
+    assert row["input"].startswith("Triage CVE") and row["output"] == "Critical: patch PAN-OS now."

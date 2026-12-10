@@ -251,9 +251,11 @@ export default function EvaluationsPage() {
                             </td>
                             <td className={TD}>
                               <Link href={`/ai/evaluations/${e.id}`} onClick={(ev) => ev.stopPropagation()} className={`font-semibold text-[#0F172A] hover:underline ${focusRing}`} style={{ overflowWrap: 'anywhere' }}>{e.name}</Link>
-                              <div className="text-[11px]" style={{ color: T.muted }}>{e.dataset.name} v{e.dataset.version}{e.source === 'ci' && <span className="ml-1.5 rounded bg-[#EEF2FF] px-1 font-semibold text-[#4338CA]">CI</span>}</div>
+                              <div className="text-[11px]" style={{ color: T.muted }}>{e.data_source ? <span className="rounded bg-[#ECFDF5] px-1 font-semibold text-[#047857]">Real usage</span> : <>{e.dataset.name} v{e.dataset.version}</>}{e.source === 'ci' && <span className="ml-1.5 rounded bg-[#EEF2FF] px-1 font-semibold text-[#4338CA]">CI</span>}</div>
                             </td>
-                            <td className={TD}><div className="flex items-center gap-1.5 font-mono text-[11.5px]" style={{ overflowWrap: 'anywhere' }}><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={16} decorative />{e.target.model}</div><div className="text-[11px]" style={{ color: T.muted }}>{e.target.connection}</div></td>
+                            <td className={TD}>{e.data_source
+                              ? <><div className="text-[11.5px] font-semibold" style={{ color: T.text }}>{e.data_source === 'gateway' ? 'AI gateway calls' : 'Observed AI apps'}</div><div className="text-[11px]" style={{ color: T.muted }}>{e.target.model === 'as-used' ? 'as used' : e.target.model}</div></>
+                              : <><div className="flex items-center gap-1.5 font-mono text-[11.5px]" style={{ overflowWrap: 'anywhere' }}><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={16} decorative />{e.target.model}</div><div className="text-[11px]" style={{ color: T.muted }}>{e.target.connection}</div></>}</td>
                             <td className={TD}>
                               <StatusChip s={e.status} cancelling={e.cancel_requested} />
                               {ACTIVE.includes(e.status) && <div className="mt-1"><Progress done={e.done} total={e.total} /></div>}

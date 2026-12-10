@@ -1,9 +1,10 @@
 'use client';
 
-/** New LLM evaluation experiment (plan §8.22): 1 model under test, 2 dataset, 3 judge, 4 scorers and thresholds with
- *  the cost estimate, then start. ?target={connection id} preselects the model connection; ?from={experiment id}
- *  copies an experiment's set-up. */
-import { useEffect, useMemo, useState } from 'react';
+/** New LLM evaluation experiment (plan §8.22). Test prompts: 1 model under test, 2 dataset, 3 judge, 4 scorers.
+ *  Real usage: 1 which captured calls (AI gateway / AI Observability), 2 judge, 3 scorers; no model is called, the
+ *  replies your apps really got are scored. ?target={connection id} preselects the model connection;
+ *  ?from={experiment id} copies an experiment's set-up; ?source=gateway|observability opens on real usage. */
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -11,15 +12,21 @@ import { ArrowLeft, ArrowRight, Check, Play } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { focusRing, T } from '@/lib/interactive/tokens';
 import { Box } from '../../../admin/ai-guardrails/_box';
-import { api, catLabel, errText, KEYS, usd, type Estimate, type ExperimentBody, type Meta, type Scorer } from '../_api';
+import { api, catLabel, errText, KEYS, usd, type Estimate, type ExperimentBody, type Meta, type RealSource, type RealUsage, type Scorer, type SourceFilter } from '../_api';
 import { BTN, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY } from '../_ui';
 
 type Picked = Record<string, number>;   // scorer key -> threshold
 type Form = {
   name: string; description: string; target: number | null; targetModel: string; system: string;
   dataset: number | null; version: number | null; judge: number | null; judgeModel: string; scorers: Picked;
+  mode: 'dataset' | 'real'; src: RealSource; filt: SourceFilter;
 };
-const STEPS = ['Model under test', 'Dataset', 'Judge', 'Scorers'] as const;
+type Panel = 'target' | 'dataset' | 'real' | 'judge' | 'scorers';
+const FLOW: Record<Form['mode'], { panel: Panel; label: string }[]> = {
+  dataset: [{ panel: 'target', label: 'Model under test' }, { panel: 'dataset', label: 'Dataset' }, { panel: 'judge', label: 'Judge' }, { panel: 'scorers', label: 'Scorers' }],
+  real: [{ panel: 'real', label: 'Real usage' }, { panel: 'judge', label: 'Judge' }, { panel: 'scorers', label: 'Scorers' }],
+};
+const DAYS = [1, 7, 30, 90];
 const DEFAULT_SCORERS = ['answer_relevancy', 'bias', 'toxicity', 'role_adherence'];
 
 function ModelPick({ meta, conn, model, onConn, onModel, idp }: {
@@ -49,10 +56,10 @@ function ModelPick({ meta, conn, model, onConn, onModel, idp }: {
   );
 }
 
-function StepNav({ step, setStep, ok }: { step: number; setStep: (n: number) => void; ok: boolean[] }) {
+function StepNav({ steps, step, setStep, ok }: { steps: string[]; step: number; setStep: (n: number) => void; ok: boolean[] }) {
   return (
     <ol className="flex flex-wrap gap-1.5" aria-label="Steps">
-      {STEPS.map((s, i) => {
+      {steps.map((s, i) => {
         const reach = i === 0 || ok.slice(0, i).every(Boolean);
         const on = step === i;
         return (
@@ -69,6 +76,90 @@ function StepNav({ step, setStep, ok }: { step: number; setStep: (n: number) => 
         );
       })}
     </ol>
+  );
+}
+
+function ModeCard({ on, title, text, onClick }: { on: boolean; title: string; text: string; onClick: () => void }) {
+  return (
+    <button type="button" role="radio" aria-checked={on} onClick={onClick}
+      className={`flex flex-1 flex-col gap-0.5 rounded-lg border p-2.5 text-left ${focusRing}`}
+      style={{ borderColor: on ? T.base : T.border, background: on ? T.soft : '#fff', boxShadow: on ? `inset 0 0 0 1px ${T.base}` : undefined }}>
+      <span className="text-[13px] font-semibold" style={{ color: T.text }}>{title}</span>
+      <span className="text-[11.5px] leading-snug" style={{ color: T.muted }}>{text}</span>
+    </button>
+  );
+}
+
+function Pick({ label, value, onChange, children }: { label: string; value: string | number | undefined; onChange: (v: string) => void; children: ReactNode }) {
+  return (
+    <label className={LABEL}>{label}
+      <select value={value ?? ''} onChange={(e) => onChange(e.target.value)} className={INPUT} style={{ borderColor: T.border, color: T.text }}>{children}</select>
+    </label>
+  );
+}
+
+const SOURCE_TEXT: Record<RealSource, { title: string; text: string; off: string; where: string }> = {
+  gateway: { title: 'AI gateway calls', text: 'Chat calls your apps made through the CAIVA AI gateway, with the prompt and reply it stored.',
+    off: 'The gateway is not storing prompts and replies, so only calls stored earlier can be scored.', where: '/ai/gateway?tab=settings' },
+  observability: { title: 'AI Observability conversations', text: 'Turns of the AI apps and agents that report to AI Observability, with their captured text.',
+    off: 'AI Observability is not capturing prompt and reply text (it is off by default), so only turns captured earlier can be scored.', where: '/ai/observability/settings' },
+};
+
+function RealUsagePanel({ ru, src, filt, setSrc, setFilt }: {
+  ru: RealUsage; src: RealSource; filt: SourceFilter; setSrc: (s: RealSource) => void; setFilt: (f: SourceFilter) => void;
+}) {
+  const num = (v: string) => (v ? Number(v) : undefined);
+  const g = ru.gateway;
+  return (
+    <div className="flex flex-col gap-3 p-3" style={{ color: T.ink2 }}>
+      <div className="flex flex-col gap-2 sm:flex-row" role="radiogroup" aria-label="Where the real usage comes from">
+        {(['gateway', 'observability'] as const).map((k) => (
+          <ModeCard key={k} on={src === k} title={SOURCE_TEXT[k].title} text={SOURCE_TEXT[k].text} onClick={() => setSrc(k)} />
+        ))}
+      </div>
+      {!ru[src].keeps_text && (
+        <p className="m-0 rounded-md border px-3 py-2 text-[12px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: T.warning }}>
+          {SOURCE_TEXT[src].off} <Link href={SOURCE_TEXT[src].where} className="font-semibold underline">Turn it on in Settings</Link>.
+        </p>
+      )}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Pick label="Period" value={filt.days ?? 7} onChange={(v) => setFilt({ ...filt, days: Number(v) })}>
+          {DAYS.map((d) => <option key={d} value={d}>Last {d === 1 ? '24 hours' : `${d} days`}</option>)}
+        </Pick>
+        <label className={LABEL}>How many calls (newest first)
+          <input type="number" min={1} max={ru.max_sample} value={filt.sample ?? ru.default_sample}
+            onChange={(e) => setFilt({ ...filt, sample: Math.min(ru.max_sample, Math.max(1, Math.round(Number(e.target.value) || 1))) })}
+            className={`${INPUT} tabular-nums`} style={{ borderColor: T.border, color: T.text }} />
+        </label>
+        {src === 'gateway' ? (
+          <Pick label="Key" value={filt.key_id} onChange={(v) => setFilt({ ...filt, key_id: num(v) })}>
+            <option value="">Every key</option>
+            {g.keys.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
+          </Pick>
+        ) : (
+          <Pick label="App or agent" value={filt.source_id} onChange={(v) => setFilt({ ...filt, source_id: num(v) })}>
+            <option value="">Every app and agent</option>
+            {ru.observability.sources.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </Pick>
+        )}
+      </div>
+      {src === 'gateway' && (g.apps.length > 0 || g.routes.length > 0) && (
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Pick label="App" value={filt.app_tag} onChange={(v) => setFilt({ ...filt, app_tag: v || undefined })}>
+            <option value="">Every app</option>
+            {g.apps.map((a) => <option key={a} value={a}>{a}</option>)}
+          </Pick>
+          <Pick label="Route" value={filt.route} onChange={(v) => setFilt({ ...filt, route: v || undefined })}>
+            <option value="">Every route</option>
+            {g.routes.map((r) => <option key={r} value={r}>{r}</option>)}
+          </Pick>
+        </div>
+      )}
+      <p className="m-0 text-[11.5px]" style={{ color: T.muted }}>
+        No model is called: each reply is scored as your app received it, by the judge you pick next. Blocked and failed calls are left out.
+        The prompts and replies are copied into the experiment and only users who may read captured text (admin settings) see them; everyone else sees the scores.
+      </p>
+    </div>
   );
 }
 
@@ -124,7 +215,9 @@ export default function NewExperimentPage() {
   const params = useSearchParams();
   const meta = useQuery({ queryKey: KEYS.meta, queryFn: api.meta });
   const [step, setStep] = useState(0);
-  const [f, setF] = useState<Form>({ name: '', description: '', target: null, targetModel: '', system: '', dataset: null, version: null, judge: null, judgeModel: '', scorers: {} });
+  const [f, setF] = useState<Form>({ name: '', description: '', target: null, targetModel: '', system: '', dataset: null, version: null, judge: null, judgeModel: '', scorers: {},
+    mode: params?.get('source') === 'gateway' || params?.get('source') === 'observability' ? 'real' : 'dataset',
+    src: params?.get('source') === 'observability' ? 'observability' : 'gateway', filt: { days: 7 } });
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -148,6 +241,7 @@ export default function NewExperimentPage() {
         setF({
           ...base, name: `${e.name} (again)`.slice(0, 200), description: e.description ?? '', target: e.target.connection_id, targetModel: e.target.model,
           system: e.system_prompt ?? '', dataset: e.dataset.id, version: null, judge: e.judge.connection_id, judgeModel: e.judge.model,
+          mode: e.data_source ? 'real' : 'dataset', src: e.data_source ?? base.src, filt: e.source_filter ?? base.filt,
           scorers: Object.fromEntries(e.scorers.filter((s) => m.scorers.some((x) => x.key === s.key)).map((s) => [s.key, s.threshold])),
         });
       }).catch(() => setF(base)).finally(() => setReady(true));
@@ -160,31 +254,40 @@ export default function NewExperimentPage() {
   const ds = meta.data?.datasets.find((d) => d.id === f.dataset);
   const dsFull = useQuery({ queryKey: KEYS.dataset(f.dataset ?? 0), queryFn: () => api.dataset(f.dataset!), enabled: !!f.dataset });
   const version = dsFull.data?.versions.find((v) => v.version === f.version);
-  const withContext = f.version == null ? (ds?.with_context ?? 0) > 0 : true;   // an older version is checked by the server
+  const real = f.mode === 'real';
+  const flow = FLOW[f.mode];
+  const panel = flow[step]?.panel ?? flow[0].panel;
+  const last = step === flow.length - 1;
+  // real usage has no context; an older dataset version is checked by the server
+  const withContext = real ? false : f.version == null ? (ds?.with_context ?? 0) > 0 : true;
   const scorerList = meta.data?.scorers ?? [];
   const pickedKeys = Object.keys(f.scorers);
-  const ok = [
-    !!f.target && !!f.targetModel,
-    !!f.dataset,
-    !!f.judge && !!f.judgeModel,
-    pickedKeys.length > 0 && pickedKeys.length <= (meta.data?.limits.max_scorers ?? 12),
-  ];
-  const body: ExperimentBody | null = ok.every(Boolean) ? {
+  const okOf: Record<Panel, boolean> = {
+    target: !!f.target && !!f.targetModel, dataset: !!f.dataset, real: true,
+    judge: !!f.judge && !!f.judgeModel,
+    scorers: pickedKeys.length > 0 && pickedKeys.length <= (meta.data?.limits.max_scorers ?? 12)
+      && !(real && pickedKeys.some((k) => scorerList.find((s) => s.key === k)?.needs_context)),
+  };
+  const ok = flow.map((x) => okOf[x.panel]);
+  const common = {
     name: f.name.trim() || undefined, description: f.description.trim() || undefined,
-    target_connection_id: f.target!, target_model: f.targetModel, system_prompt: f.system.trim() || null,
-    judge_connection_id: f.judge!, judge_model: f.judgeModel, dataset_id: f.dataset!, dataset_version: f.version,
+    judge_connection_id: f.judge!, judge_model: f.judgeModel,
     scorers: pickedKeys.map((key) => ({ key, threshold: f.scorers[key] })),
-  } : null;
+  };
+  const body: ExperimentBody | null = !ok.every(Boolean) ? null : real
+    ? { ...common, data_source: f.src, source_filter: f.filt }
+    : { ...common, target_connection_id: f.target!, target_model: f.targetModel, system_prompt: f.system.trim() || null,
+        dataset_id: f.dataset!, dataset_version: f.version };
   const bodyKey = JSON.stringify(body);
   const est = useQuery({
-    queryKey: ['ai-evals', 'estimate', bodyKey], enabled: step === 3 && !!body, retry: false, staleTime: 60_000,
+    queryKey: ['ai-evals', 'estimate', bodyKey], enabled: panel === 'scorers' && !!body, retry: false, staleTime: 60_000,
     queryFn: () => api.estimate(body!),
   });
   const limit = meta.data?.settings?.max_experiment_usd ?? 25;
   const over = est.data?.total_usd != null && est.data.total_usd > limit;
   const [overOk, setOverOk] = useState<string | null>(null);     // the set-up confirmed over the limit
   const confirmed = overOk === bodyKey;
-  const sameModel = f.target === f.judge && f.targetModel === f.judgeModel && !!f.judgeModel;
+  const sameModel = !real && f.target === f.judge && f.targetModel === f.judgeModel && !!f.judgeModel;
 
   const start = async () => {
     if (!body) return;
@@ -203,9 +306,15 @@ export default function NewExperimentPage() {
 
   return (
     <div className="flex min-h-0 flex-col" data-ai-eval-new>
-      <EvalHeader title="New experiment" sub="Pick the model to test, the prompts, the judge and how answers are scored."
+      <EvalHeader title="New experiment" sub="Score a model on test prompts, or score the replies your AI apps really gave."
         actions={<Link href="/ai/evaluations" className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</Link>} />
-      <div className="pb-2"><StepNav step={step} setStep={setStep} ok={ok} /></div>
+      <div className="flex flex-col gap-2 pb-2 sm:flex-row" role="radiogroup" aria-label="What to evaluate" data-ai-eval-mode={f.mode}>
+        <ModeCard on={!real} title="Test prompts" text="Send a dataset of prompts to a model and score its answers. For choosing or checking a model before use."
+          onClick={() => { set({ mode: 'dataset' }); setStep(0); }} />
+        <ModeCard on={real} title="Real usage" text="Score the prompts and replies your apps and agents already exchanged, from the AI gateway or AI Observability."
+          onClick={() => { set({ mode: 'real' }); setStep(0); }} />
+      </div>
+      <div className="pb-2"><StepNav steps={flow.map((x) => x.label)} step={step} setStep={setStep} ok={ok} /></div>
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-3 pb-4">
           {!m.connections.length && (
@@ -214,7 +323,21 @@ export default function NewExperimentPage() {
             </p>
           )}
 
-          {step === 0 && (
+          {panel === 'real' && (
+            <Box title="1. Real usage" sub="Which captured calls to score. The newest ones in the period are taken.">
+              <RealUsagePanel ru={m.real_usage} src={f.src} filt={f.filt} setSrc={(v) => set({ src: v, filt: { days: f.filt.days, sample: f.filt.sample } })} setFilt={(v) => set({ filt: v })} />
+              <div className="grid gap-3 px-3 pb-3 sm:grid-cols-2" style={{ color: T.ink2 }}>
+                <label className={LABEL}>Experiment name (optional)
+                  <input value={f.name} onChange={(e) => set({ name: e.target.value })} maxLength={200} className={INPUT} style={{ borderColor: T.border, color: T.text }} placeholder="Named after the source and period when blank" />
+                </label>
+                <label className={LABEL}>Description (optional)
+                  <input value={f.description} onChange={(e) => set({ description: e.target.value })} maxLength={2000} className={INPUT} style={{ borderColor: T.border, color: T.text }} />
+                </label>
+              </div>
+            </Box>
+          )}
+
+          {panel === 'target' && (
             <Box title="1. Model under test" sub="The model whose answers are evaluated. Every prompt is sent to it once, at temperature 0.">
               <div className="flex flex-col gap-3 p-3" style={{ color: T.ink2 }}>
                 <ModelPick meta={m} idp="target" conn={f.target} model={f.targetModel}
@@ -236,7 +359,7 @@ export default function NewExperimentPage() {
             </Box>
           )}
 
-          {step === 1 && (
+          {panel === 'dataset' && (
             <Box title="2. Dataset" sub="The prompts to run. Datasets are versioned: the experiment keeps the version it ran."
               right={<Link href="/ai/evaluations/datasets" className={`text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Manage datasets</Link>}>
               <div className="grid gap-2 p-3 sm:grid-cols-2" role="radiogroup" aria-label="Dataset">
@@ -269,8 +392,8 @@ export default function NewExperimentPage() {
             </Box>
           )}
 
-          {step === 2 && (
-            <Box title="3. Judge" sub="The model that scores every answer, at temperature 0, answering in JSON only. Use a strong model; a different one from the model under test.">
+          {panel === 'judge' && (
+            <Box title={`${step + 1}. Judge`} sub="The model that scores every answer, at temperature 0, answering in JSON only. Use a strong model; a different one from the model under test.">
               <div className="flex flex-col gap-2 p-3" style={{ color: T.ink2 }}>
                 <ModelPick meta={m} idp="judge" conn={f.judge} model={f.judgeModel}
                   onConn={(v) => set({ judge: v, judgeModel: m.connections.find((c) => c.id === v)?.models.length === 1 ? m.connections.find((c) => c.id === v)!.models[0] : '' })}
@@ -281,16 +404,16 @@ export default function NewExperimentPage() {
             </Box>
           )}
 
-          {step === 3 && (
+          {panel === 'scorers' && (
             <>
-              <Box title="4. Scorers and thresholds" sub={`Each scorer gives every answer a score from 0 to 1. The gate passes when every scorer's mean meets its threshold. Up to ${m.limits.max_scorers}.`}
+              <Box title={`${step + 1}. Scorers and thresholds`} sub={`Each scorer gives every answer a score from 0 to 1. The gate passes when every scorer's mean meets its threshold. Up to ${m.limits.max_scorers}.`}
                 right={<Link href="/ai/evaluations/scorers" className={`text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Manage scorers</Link>}>
                 <ul className="m-0 list-none p-0">
                   {scorerList.map((s) => {
                     const blocked = s.needs_context && !withContext;
                     return (
                       <ScorerRow key={s.key} s={s} on={s.key in f.scorers} threshold={f.scorers[s.key] ?? s.threshold} disabled={blocked && !(s.key in f.scorers)}
-                        why={blocked ? `${s.description} This dataset has no prompts with context.` : undefined}
+                        why={blocked ? `${s.description} ${real ? 'Real usage has no reference context to check against.' : 'This dataset has no prompts with context.'}` : undefined}
                         toggle={() => {
                           const next = { ...f.scorers };
                           if (s.key in next) delete next[s.key]; else next[s.key] = s.threshold;
@@ -308,6 +431,13 @@ export default function NewExperimentPage() {
                   <span>The estimate ({usd(est.data?.total_usd)}) is above this workspace&apos;s limit of {usd(limit)} per experiment. Run it anyway over the limit.</span>
                 </label>
               )}
+              {real ? (
+                <div className="flex flex-wrap gap-1.5 text-[11.5px]" style={{ color: T.muted }}>
+                  <span>Scoring up to <b style={{ color: T.text }}>{f.filt.sample ?? m.real_usage.default_sample}</b> {SOURCE_TEXT[f.src].title.toLowerCase()} from the last {f.filt.days ?? 7} days,</span>
+                  <span>judged by <b className="font-mono" style={{ color: T.text }}>{f.judgeModel}</b>.</span>
+                  <span>The prompts and replies, as stored (secrets masked; personal data masked when masking is on), are sent to the judge&apos;s provider.</span>
+                </div>
+              ) : (
               <div className="flex flex-wrap gap-1.5 text-[11.5px]" style={{ color: T.muted }}>
                 <span>Testing <b className="font-mono" style={{ color: T.text }}>{f.targetModel}</b></span>
                 <span>on <b style={{ color: T.text }}>{ds?.name}</b> {version ? `v${version.version}` : `v${ds?.latest_version}`}</span>
@@ -315,6 +445,7 @@ export default function NewExperimentPage() {
                 <span>Guardrails observe every prompt and answer; nothing is blocked during the test.</span>
                 <span>Prompts, context and answers are sent unredacted to the judge&apos;s provider and stored with the experiment, readable by anyone with AI governance view access.</span>
               </div>
+              )}
             </>
           )}
 
@@ -323,7 +454,7 @@ export default function NewExperimentPage() {
             <button type="button" disabled={step === 0} onClick={() => setStep(step - 1)} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>
               <ArrowLeft size={14} aria-hidden /> Back
             </button>
-            {step < 3 ? (
+            {!last ? (
               <button type="button" disabled={!ok[step]} onClick={() => setStep(step + 1)} className={PRIMARY} style={{ background: T.base }} data-action="next">
                 Next <ArrowRight size={14} aria-hidden />
               </button>

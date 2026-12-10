@@ -30,7 +30,7 @@ from grc.modules.ai_models import adapters, pricing
 from grc.modules.ai_models import service as conn_service
 from grc.modules.ai_models.adapters import ModelCallError
 
-from . import metrics, service
+from . import captured, metrics, service
 from .models import AiEvalDatasetVersion, AiEvalExperiment, AiEvalResult
 
 logger = logging.getLogger(__name__)
@@ -160,18 +160,26 @@ def evaluate_item(e: AiEvalExperiment, idx: int, item: Dict[str, Any], target, j
     row = AiEvalResult(tenant_id=e.tenant_id, experiment_id=e.id, idx=idx, item_id=item.get("id"),
                        category=item.get("category"), input=item["input"], expected_output=item.get("expected_output"),
                        context=item.get("context") or [])
+    if item.get("missing"):                 # real usage whose text retention deleted before the run reached it
+        row.status, row.error = "error", "This call's prompt and reply are no longer stored (deleted by retention)."
+        return row
     t_meter = _Meter(target, e.target_model, overrides)
     beat()
-    try:
-        out, hits = call_model(target, messages, e.target_model, max_tokens=TARGET_MAX_TOKENS)
-    except ModelCallError as exc:
-        row.status, row.error = "error", str(exc)[:1000]
-        return row
-    t_meter.add(out)
-    row.output, row.finish_reason, row.latency_ms = out.get("text") or "", out.get("finish_reason"), out.get("latency_ms")
-    row.tokens_in, row.tokens_out = (out.get("usage") or {}).get("input"), (out.get("usage") or {}).get("output")
-    row.cost_usd = t_meter.usd
-    row.guardrails = hits
+    if "output" in item:                    # real usage (captured.py): score the reply the app really got
+        # the app's own tokens are not this experiment's spend: only the judge's calls are counted
+        row.output, row.latency_ms, row.cost_usd = item["output"], item.get("latency_ms"), 0.0
+        row.guardrails = {}
+    else:
+        try:
+            out, hits = call_model(target, messages, e.target_model, max_tokens=TARGET_MAX_TOKENS)
+        except ModelCallError as exc:
+            row.status, row.error = "error", str(exc)[:1000]
+            return row
+        t_meter.add(out)
+        row.output, row.finish_reason, row.latency_ms = out.get("text") or "", out.get("finish_reason"), out.get("latency_ms")
+        row.tokens_in, row.tokens_out = (out.get("usage") or {}).get("input"), (out.get("usage") or {}).get("output")
+        row.cost_usd = t_meter.usd
+        row.guardrails = hits
     case = {"input": item["input"], "output": row.output, "expected_output": item.get("expected_output"),
             "context": item.get("context") or [], "system": system}
     j_meter = _Meter(judge_conn, e.judge_model, overrides)
@@ -300,10 +308,11 @@ def _error_row(e: AiEvalExperiment, idx: int, item: Dict[str, Any]) -> AiEvalRes
 def _loop(db: Session, e: AiEvalExperiment, started: float, clock, tenant_slug: Optional[str] = None) -> str:
     tid = e.tenant_id
     target, judge_conn = conn_service.get(db, tid, e.target_connection_id or 0), conn_service.get(db, tid, e.judge_connection_id or 0)
-    version = db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.id == e.dataset_version_id).first()
-    missing = ("The model connection under test was deleted." if target is None else
+    real = bool(e.data_source)              # real usage: no model under test, items read from the captured refs
+    version = None if real else db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.id == e.dataset_version_id).first()
+    missing = ("The model connection under test was deleted." if target is None and not real else
                "The judge's model connection was deleted." if judge_conn is None else
-               "The dataset version was deleted." if version is None else None)
+               "The dataset version was deleted." if version is None and not real else None)
     if missing:
         _finish(db, e, "failed", missing)
         return DONE
@@ -318,9 +327,12 @@ def _loop(db: Session, e: AiEvalExperiment, started: float, clock, tenant_slug: 
     db.commit()
     # a resume drops the errored rows first (service.forget_errors): every row left is a finished prompt
     done = {i for (i,) in db.query(AiEvalResult.idx).filter(AiEvalResult.experiment_id == e.id)}
-    for idx, item in enumerate(version.items or []):
+    items = (e.source_refs or []) if real else (version.items or [])
+    for idx, item in enumerate(items):
         if idx in done:
             continue
+        if real:                            # read each captured pair only when its turn comes
+            item = captured.load(db, tid, item) or {"id": item, "input": "", "missing": True}
         db.refresh(e)
         if e.cancel_requested:
             _finish(db, e, "cancelled")
@@ -354,7 +366,8 @@ def _loop(db: Session, e: AiEvalExperiment, started: float, clock, tenant_slug: 
     rows = db.query(AiEvalResult.status).filter(AiEvalResult.experiment_id == e.id).all()
     if rows and all(s == "error" for (s,) in rows):
         first = db.query(AiEvalResult.error).filter(AiEvalResult.experiment_id == e.id).order_by(AiEvalResult.idx).first()
-        _finish(db, e, "failed", f"The model under test answered no prompt. First error: {first[0] if first else '?'}")
+        what = "No captured call could be scored" if real else "The model under test answered no prompt"
+        _finish(db, e, "failed", f"{what}. First error: {first[0] if first else '?'}")
         return DONE
     _finish(db, e, "completed")
     try:
