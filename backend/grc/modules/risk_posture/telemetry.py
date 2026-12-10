@@ -130,10 +130,13 @@ def catalog() -> Dict[str, Dict[str, Any]]:
     try:
         from grc.modules.connectors.registry import list_providers
         for p in list_providers():
-            if not p.category or p.category in NOT_TELEMETRY or p.internal:
+            # a non-telemetry category (e.g. collab room devices) counts only through its scored device fields
+            outside = p.category in NOT_TELEMETRY
+            if not p.category or p.internal or (outside and not any(f.score for f in p.asset_fields)):
                 continue
             if p.category not in out:
-                out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": dict(_GENERIC_FACTORS)}
+                out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7,
+                                   "factors": {} if outside else dict(_GENERIC_FACTORS)}
             for f in p.asset_fields:
                 if f.score:
                     out[p.category]["factors"][field_factor_key(p.provider, f.key)] = {

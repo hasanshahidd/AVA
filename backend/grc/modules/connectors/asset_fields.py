@@ -288,6 +288,60 @@ ASSET_FIELDS: Dict[str, List[F]] = {
     ],
 }
 
+# ─── Collaboration room / desk devices (collab connectors; a missing device scope never fails the sync) ───
+ASSET_FIELDS["webex"] = [  # Control Hub GET /v1/devices
+    F("connection_status", "Webex connection status", "connectionStatus", "enum", facet=True, weight=15,
+      score={"disconnected": 1.0, "offline_expired": 1.0, "connected_with_issues": 0.5, "connected": 0.0}),
+    F("product", "Product", "product", "enum", facet=True, column="model"),
+    F("type", "Product type", "type", "enum", facet=True),
+    F("software", "Software", "software"),
+    F("upgrade_channel", "Upgrade channel", "upgradeChannel", "enum", facet=True),
+    F("error_codes", "Error codes", "errorCodes", "list"),
+    F("managed_by", "Managed by", "managedBy", "enum", facet=True),
+    F("device_platform", "Device platform", "devicePlatform", "enum", facet=True),
+    F("active_interface", "Network interface", "activeInterface", "enum", facet=True),
+    F("planned_maintenance", "Maintenance mode", "plannedMaintenance", "enum", facet=True),
+    F("capabilities", "Capabilities", "capabilities", "list"),
+    F("workspace_id", "Workspace ID", "workspaceId"),
+    F("location_id", "Location ID", "locationId"),
+    F("tags", "Tags", "tags", "list"),
+    F("registered", "Registered", "created", "date"),
+    F("first_seen", "First seen", "firstSeen", "date"),
+    F("last_seen", "Last status post", "lastSeen", "date"),
+]
+ASSET_FIELDS["zoom"] = [  # Zoom Rooms GET /v2/rooms/{roomId}/devices
+    F("status", "Zoom Rooms device status", "status", "enum", facet=True, weight=15,
+      score={"offline": 1.0, "online": 0.0}),
+    F("device_type", "Device type", "device_type", "enum", facet=True),
+    F("room", "Zoom Room", "room_name", "enum", facet=True),
+    F("app_version", "Zoom Rooms app version", "app_version"),
+    F("device_system", "Operating system", "device_system"),
+    F("firmware", "Firmware", "device_firmware"),
+    F("manufacturer", "Manufacturer", "device_manufacturer", column="manufacturer"),
+    F("model", "Model", "device_model", column="model"),
+    F("mac_addresses", "MAC addresses", "device_mac_addresses", "list"),
+]
+# Intune managed devices read through the Office 365 app registration: the same Graph record as Entra.
+# The extra Intune fields below are documented on managedDevice (Graph v1.0); phone number, IMEI / MEID /
+# ICCID and the user's name / UPN / e-mail are left out as personal data.
+ASSET_FIELDS["office365"] = ASSET_FIELDS["entra"] + [
+    F("management_state", "Management state", "managementState", "enum", facet=True),
+    F("registration_state", "Registration state", "deviceRegistrationState", "enum", facet=True),
+    F("category", "Device category", "deviceCategoryDisplayName", "enum", facet=True),
+    F("exchange_access", "Exchange access state", "exchangeAccessState", "enum", facet=True),
+    F("aad_registered", "Entra registered", "azureADRegistered", "bool", facet=True),
+    F("managed_device_name", "Managed device name", "managedDeviceName"),
+    F("wifi_mac", "Wi-Fi MAC", "wiFiMacAddress"),
+    F("ethernet_mac", "Ethernet MAC", "ethernetMacAddress"),
+    F("android_patch_level", "Android security patch level", "androidSecurityPatchLevel"),
+    F("storage_total", "Storage (bytes)", "totalStorageSpaceInBytes", "number"),
+    F("storage_free", "Free storage (bytes)", "freeStorageSpaceInBytes", "number"),
+    F("memory", "Memory (bytes)", "physicalMemoryInBytes", "number"),
+    F("enrolled", "Enrolled", "enrolledDateTime", "date"),
+    F("compliance_grace_end", "Compliance grace period ends", "complianceGracePeriodExpirationDateTime", "date"),
+    F("mgmt_cert_expiry", "Management certificate expires", "managementCertificateExpirationDate", "date"),
+]
+
 # QRadar asset model (GET /api/asset_model/assets), flattened by providers/qradar.py. Not scored: the
 # vulnerability count is QRadar's own scanner view, already the vuln dimension.
 ASSET_FIELDS["qradar"] = [

@@ -7,6 +7,8 @@ Auth: Entra ID app registration, client-credentials flow (same as
 `msteams.py`). Application permissions (admin consent):
   * Mail.Send            → POST /users/{sender}/sendMail
   * Calendars.ReadWrite  → POST /users/{organiser}/events (Teams online meeting)
+  * DeviceManagementManagedDevices.Read.All (optional) → GET /deviceManagement/managedDevices
+    (Intune devices onto the inventory; the collab sync just notes it when missing)
 Recordings are not exposed on the calendar/mail surface: use the Microsoft
 Teams connector for recording pickup.
 """
@@ -22,10 +24,12 @@ from ..base import (
     CollabAdapter,
     CollabMessage,
     ConnectionTestResult,
+    EndpointDevice,
     MeetingRequest,
 )
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import check, probe
+from .entra import intune_managed_devices
 from .msteams import MsTeamsAdapter
 
 logger = logging.getLogger(__name__)
@@ -109,6 +113,10 @@ class Office365Adapter(CollabAdapter):
         # pickup instead.
         return []
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        return intune_managed_devices(lambda url, params=None: self._request("GET", url, params=params),
+                                      LABEL, limit=limit)
+
 
 def _utc_local(dt: datetime) -> str:
     """Graph dateTimeTimeZone wants a wall-clock time (no offset) read in `timeZone`."""
@@ -134,7 +142,8 @@ META = ProviderMeta(
         ProviderField(key="ms_tenant_id", label="Azure AD tenant id",
                       kind="text", required=True, is_credential=False),
         ProviderField(key="client_id", label="Client id",
-                      kind="text", required=True),
+                      kind="text", required=True,
+                      help_text="App registration. Add application permission DeviceManagementManagedDevices.Read.All to bring Intune devices into the inventory."),
         ProviderField(key="client_secret", label="Client secret",
                       kind="password", required=True),
         ProviderField(key="organiser_upn", label="Organiser UPN",
