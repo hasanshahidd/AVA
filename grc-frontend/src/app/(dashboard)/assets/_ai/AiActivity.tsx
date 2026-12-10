@@ -89,6 +89,19 @@ export function AiActivitySections({ r }: { r: AiItem }) {
   const a = q.data;
   const byConn = new Map(a.connections.map((c) => [c.id, c]));
   const t = a.traffic?.[win];
+  // a cloud app or SDK with nothing linked: the empty connection/gateway panels would only read as missing data
+  if (!a.connections.length && !a.evaluations.length && !a.routes.length && !r.model_connection && !r.models?.length) {
+    return (
+      <Sec title="AI gateway & guardrails" k="gateway"
+        tip="The CAIVA AI gateway only sees calls that are sent through it. Administration → AI guardrails protects CAIVA's own AI features.">
+        <p className="m-0 text-[12px] leading-relaxed text-[#475569]" data-ai-direct>
+          Its traffic goes straight to {r.provider && r.provider !== 'various' ? r.provider : 'the vendor'}, not through the CAIVA AI gateway, so gateway
+          guardrails (masking, blocked topics) and usage logs do not see it. Administration → AI guardrails covers CAIVA&apos;s own AI features only.
+          To control this tool, approve or reject it above.
+        </p>
+      </Sec>
+    );
+  }
   return (
     <>
       <Sec title={`Connections & evaluations (${a.connections.length})`} k="connections"

@@ -13,6 +13,7 @@ import {
 } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { AwsIcon, AzureIcon, GcpIcon, NessusIcon } from '@/components/integrations/ProviderIcons';
+import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
 
 // Visual metadata per category — drives the section header + icon per card.
 const CATEGORY_META: Record<string, { label: string; icon: typeof Ticket; description: string; }> = {
@@ -30,36 +31,6 @@ const CATEGORY_META: Record<string, { label: string; icon: typeof Ticket; descri
 
 const CATEGORY_ORDER = ['ticketing', 'siem', 'edr', 'identity', 'pentest', 'collab', 'transcribe', 'easm_source', 'cmdb', 'directory'] as const;
 
-// Official brand logos, bundled locally in /public/logos/connectors (no runtime
-// CDN, no CSP concern). Keyed by provider id. SVGs are monochrome marks; PNGs are
-// the vendor's own logo. A provider with no entry (or a logo that fails to load)
-// falls back to its category icon — never a broken image.
-const PROVIDER_LOGO: Record<string, string> = {
-  okta: 'okta.svg', splunk: 'splunk.svg', zoom: 'zoom.svg', metasploit: 'metasploit.svg',
-  crowdstrike: 'crowdstrike.png', servicenow: 'servicenow.png', censys: 'censys.png',
-  fireflies: 'fireflies.png', sentinelone: 'sentinelone.png', wazuh: 'wazuh.png',
-  qradar: 'qradar.png', msteams: 'msteams.png', office365: 'office365.png',
-  defender: 'defender.png', core_impact: 'core_impact.png', halo_itsm: 'halo_itsm.png',
-  entra: 'entra.png', shodan: 'shodan.png', securitytrails: 'securitytrails.png',
-  bmc_remedy: 'bmc_remedy.png',
-};
-
-function ProviderLogo({ provider }: { provider: ConnectorProviderMeta }) {
-  const [failed, setFailed] = useState(false);
-  const file = PROVIDER_LOGO[provider.provider];
-  const Fallback = CATEGORY_META[provider.category]?.icon ?? Plug;
-  return (
-    <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-lg border border-slate-200 bg-white">
-      {file && !failed ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={`/logos/connectors/${file}`} alt=""
-          className="h-5 w-5 object-contain" onError={() => setFailed(true)} />
-      ) : (
-        <Fallback className="h-4 w-4 text-slate-400" strokeWidth={1.75} />
-      )}
-    </div>
-  );
-}
 import { Drill, FilterChips, LegendRows, StackBar, SmartSearch, TileMenu, usePageFilters, useUrlSmartSearch, merge, type Datum } from '@/components/interactive';
 import { applyLocal } from '@/lib/interactive/localEntity';
 import { loadConnectors, type ConnectorEntRow } from '@/lib/interactive/cData';
@@ -624,7 +595,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit }: ProviderCardProp
   const syncMutation = useMutation({
     mutationFn: (id: number) => connectorsApi.sync(id),
     onSuccess: () => {
-      toast({ title: 'Sync queued' });
+      toast({ title: 'Sync started', message: 'It runs in the background. Devices it reports appear in Inventory within a minute; filter by Reported by.' });
       queryClient.invalidateQueries({ queryKey: ['connectors', 'list'] });
     },
   });
@@ -639,7 +610,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit }: ProviderCardProp
   return (
     <div className="group rounded-xl border border-slate-200 bg-white p-4 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
       <div className="flex items-start gap-3">
-        <ProviderLogo provider={provider} />
+        <ConnectorLogo provider={provider.provider} label={provider.label} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <h4 className="truncate text-sm font-semibold text-slate-900" title={provider.label}>{provider.label}</h4>

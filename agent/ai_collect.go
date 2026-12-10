@@ -412,6 +412,9 @@ func aiSweep(ctx context.Context, cat *collectors.AICatalogue, pkgs []sw) (map[s
 	aiGo(&wg, &raw.gpuErr, func() (err error) { raw.gpus, err = aiGPUs(ctx, goos); return })
 	raw.found = aiFiles(ctx, idx, homes)
 	wg.Wait()
+	for _, sp := range aiVenvSitePackages(goos, raw.procs) {
+		raw.found = append(raw.found, aiReadSitePkgs(idx, sp)...)
+	}
 	if err := raw.coreErr(); err != nil {
 		return nil, err
 	}
@@ -682,16 +685,7 @@ func aiFiles(ctx context.Context, idx *aiIndex, homes []aiHome) []aiFound {
 		}
 	}
 	for _, sp := range aiSitePackages(idx.goos, homes) {
-		ents, _ := os.ReadDir(sp.Path)
-		for _, e := range ents {
-			name, ver, ok := collectors.ParseDistInfo(e.Name())
-			if !ok || !e.IsDir() {
-				continue
-			}
-			for _, k := range idx.pip[name] {
-				out = append(out, aiFound{key: k, user: sp.User, version: ver})
-			}
-		}
+		out = append(out, aiReadSitePkgs(idx, sp)...)
 	}
 	for _, r := range idx.modelRoots {
 		if ctx.Err() != nil {
@@ -702,6 +696,69 @@ func aiFiles(ctx context.Context, idx *aiIndex, homes []aiHome) []aiFound {
 		}
 	}
 	return out
+}
+
+// aiReadSitePkgs: the AI packages in one site-packages folder, from its dist-info / egg-info folder names.
+func aiReadSitePkgs(idx *aiIndex, sp aiPath) []aiFound {
+	var out []aiFound
+	ents, _ := os.ReadDir(sp.Path)
+	for _, e := range ents {
+		name, ver, ok := collectors.ParseDistInfo(e.Name())
+		if !ok || !e.IsDir() {
+			continue
+		}
+		for _, k := range idx.pip[name] {
+			out = append(out, aiFound{key: k, user: sp.User, version: ver})
+		}
+	}
+	return out
+}
+
+// aiVenvSitePackages: site-packages of the virtual environments whose Python is running now. Developer
+// machines keep AI SDKs in project venvs, not the system Python. The venv is found from the interpreter
+// path (<venv>\Scripts\python.exe, <venv>/bin/python) and confirmed by its pyvenv.cfg; nothing is run.
+func aiVenvSitePackages(goos string, procs []collectors.AIProc) []aiPath {
+	var out []aiPath
+	seen := map[string]bool{}
+	for _, p := range procs {
+		exe := p.Path
+		if goos == "linux" {
+			exe = aiArgv0(p.PID, exe) // /proc/<pid>/exe resolves a venv's python link to the system binary
+		}
+		if exe == "" || !strings.HasPrefix(strings.ToLower(filepath.Base(exe)), "python") {
+			continue
+		}
+		root := filepath.Dir(filepath.Dir(exe))
+		if k := aiNormPath(root); seen[k] || len(out) >= aiMaxSitePkgs {
+			continue
+		} else {
+			seen[k] = true
+		}
+		if _, err := os.Stat(filepath.Join(root, "pyvenv.cfg")); err != nil {
+			continue
+		}
+		pattern := filepath.Join(root, "lib", "python3*", "site-packages")
+		if goos == "windows" {
+			pattern = filepath.Join(root, "Lib", "site-packages")
+		}
+		matches, _ := filepath.Glob(pattern)
+		for _, m := range matches {
+			out = append(out, aiPath{Path: m, User: p.User})
+		}
+	}
+	return out
+}
+
+// aiArgv0: the absolute program path a Linux process was started as (first cmdline field only), else fallback.
+func aiArgv0(pid int, fallback string) string {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil {
+		return fallback
+	}
+	if a, _, _ := strings.Cut(string(b), "\x00"); filepath.IsAbs(a) {
+		return a
+	}
+	return fallback
 }
 
 // aiSitePackages: system and per-user site-packages folders. Only their folder NAMES are read; running a

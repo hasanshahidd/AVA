@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
 import { apiClient } from "@/lib/api";
+import { ConnectorLogo } from "@/components/integrations/ConnectorLogo";
 import { Btn, Field, FormError, Input, Note, Select, Textarea, hdCall, useConfirmDelete } from "../_admin";
 import { ErrorBanner, Loading, useHd } from "../_ui";
 import { BoxLabel, Card, Drawer, EmptyCta, KpiStrip, KpiTile } from "../_kit";
@@ -144,7 +145,6 @@ export function ConnectorCatalog() {
           action={<Btn onClick={() => { setQ(null, { replace: true }); setStatus(null); }}>Clear search and status</Btn>} />
       ) : (
         [...groups, ...(other.length ? [["other", "Other", other] as const] : [])].map(([k, label, items]) => {
-          const Icon = CATEGORY_ICON[k] || Plug;
           const on = items.filter((p) => stateOf(p) !== "not_connected").length;
           return (
             <Card key={k} title={`${label} · ${items.length}`}
@@ -159,7 +159,7 @@ export function ConnectorCatalog() {
                       title={`${p.label}: ${p.description}`}
                       className="flex cursor-pointer flex-col gap-1.5 rounded-xl border border-[#E2E5EC] bg-white p-3 text-left transition hover:border-[#005B96] hover:shadow-sm">
                       <div className="flex items-start gap-2.5">
-                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#005B96]/10 text-[#005B96]"><Icon size={16} /></span>
+                        <ConnectorLogo provider={p.provider} label={p.label} size={32} />
                         <div className="min-w-0 flex-1">
                           <div className="text-[13px] font-semibold leading-snug text-[#0F172A]">{p.label}{p.beta && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-700">Beta</span>}</div>
                           <div className="text-[11.5px] text-[#64748B]">{AUTH_LABEL[p.auth_method] || "Credentials"}</div>
