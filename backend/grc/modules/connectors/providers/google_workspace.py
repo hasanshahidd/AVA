@@ -20,6 +20,13 @@ AI Discovery (optional, fetch_app_grants): the OAuth tokens each user issued to 
 delegation entry: admin.directory.user.readonly and admin.directory.user.security. Existing installs must add
 them in Admin console -> Security -> API controls -> Domain-wide delegation (re-consent); until then only the
 AI app list fails (the token request is refused) and the sign-in feed keeps working.
+
+Device inventory (optional, fetch_devices): ChromeOS devices and mobile devices from the Directory API
+(GET admin/directory/v1/customer/my_customer/devices/chromeos | /devices/mobile). Each list needs its own
+scope on the delegation entry: admin.directory.device.chromeos.readonly and
+admin.directory.device.mobile.readonly. A list whose scope is not delegated is skipped; the sign-in feed
+never fails on it. The full record is read (projection=FULL); only the registered asset fields are
+kept on the asset (asset_fields.py), never owner names / e-mails.
 """
 from __future__ import annotations
 
@@ -31,7 +38,8 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import AppFilter, AppGrant, ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import (AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
+                    agent_status_from_last_seen)
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, iso_z, ok, parse_ts, probe
 
@@ -43,6 +51,8 @@ ADMIN_BASE = "https://admin.googleapis.com/admin"
 REPORTS_SCOPE = "https://www.googleapis.com/auth/admin.reports.audit.readonly"
 DIRECTORY_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.readonly"
 TOKENS_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.security"   # optional: AI Discovery only
+CHROMEOS_SCOPE = "https://www.googleapis.com/auth/admin.directory.device.chromeos.readonly"  # optional: devices
+MOBILE_SCOPE = "https://www.googleapis.com/auth/admin.directory.device.mobile.readonly"      # optional: devices
 
 _HIGH = {"suspicious_login", "suspicious_login_less_secure_app", "suspicious_programmatic_login",
          "gov_attack_warning", "account_disabled_password_leak", "account_disabled_hijacked"}
@@ -148,6 +158,73 @@ class GoogleWorkspaceAdapter(SiemAdapter):
             params = {**params, "pageToken": token}
         return out
 
+    # ─── device list: ChromeOS + mobile devices (Directory API) ──────────
+    devices_optional = True
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        """Both lists, each with its own scope: one that is not delegated is skipped (logged); raises only
+        when neither can be read."""
+        out: List[EndpointDevice] = []
+        errors: List[Exception] = []
+        for kind, (scope, items, page, convert) in _DEVICE_LISTS.items():
+            try:
+                out.extend(convert(r) for r in self._device_rows(kind, scope, items, page, limit - len(out)))
+            except Exception as exc:  # noqa: BLE001 - the other list may still be readable
+                errors.append(exc)
+        if errors and not out:
+            raise errors[0]
+        for exc in errors:
+            logger.warning("Google Workspace device list partly skipped: %s", exc)
+        return out[:limit]
+
+    def _device_rows(self, kind: str, scope: str, items: str, page: int, limit: int) -> List[Dict[str, Any]]:
+        tokens = CachedToken(lambda: self._fetch_token(scope))
+        url = f"{ADMIN_BASE}/directory/v1/customer/my_customer/devices/{kind}"
+        params: Dict[str, Any] = {"maxResults": page, "projection": "FULL"}
+        rows: List[Dict[str, Any]] = []
+        for _ in range(_MAX_DEVICE_PAGES):
+            if len(rows) >= limit:
+                break
+            body = ok(VENDOR, self._get(url, params, tokens), f"{kind} device list ({scope.rsplit('/', 1)[-1]})").json()
+            rows.extend(r for r in body.get(items) or [] if isinstance(r, dict))
+            token = body.get("nextPageToken")
+            if not token:
+                break
+            params = {**params, "pageToken": token}
+        return rows[:max(0, limit)]
+
+
+_MAX_DEVICE_PAGES = 200
+
+
+def _chromeos_device(r: Dict[str, Any]) -> EndpointDevice:
+    seen = parse_ts(r["lastSync"]) if r.get("lastSync") else None
+    # autoUpdateExpiration (epoch ms) is deprecated for autoUpdateThrough; the date the asset field reads is one ISO value
+    eol = r.get("autoUpdateThrough") or (parse_ts(r["autoUpdateExpiration"]).isoformat()
+                                         if str(r.get("autoUpdateExpiration") or "").isdigit() else None)
+    return EndpointDevice(
+        device_id=str(r.get("deviceId")), host_name=r.get("annotatedAssetId") or r.get("serialNumber") or None,
+        mac_address=r.get("ethernetMacAddress") or r.get("macAddress") or None,
+        serial_number=r.get("serialNumber") or None,
+        os_name=f"ChromeOS {r['osVersion']}" if r.get("osVersion") else "ChromeOS",
+        agent_status=agent_status_from_last_seen(seen), last_seen=seen,
+        raw={**r, "autoUpdateThrough": eol} if eol else r)
+
+
+def _mobile_device(r: Dict[str, Any]) -> EndpointDevice:
+    seen = parse_ts(r["lastSync"]) if r.get("lastSync") else None
+    return EndpointDevice(
+        device_id=str(r.get("resourceId") or r.get("deviceId")), host_name=r.get("serialNumber") or None,
+        mac_address=r.get("wifiMacAddress") or None, serial_number=r.get("serialNumber") or None,
+        os_name=r.get("os") or None, agent_status=agent_status_from_last_seen(seen), last_seen=seen, raw=r)
+
+
+# kind -> (scope, response list key, page size ceiling, converter)
+_DEVICE_LISTS = {
+    "chromeos": (CHROMEOS_SCOPE, "chromeosdevices", 300, _chromeos_device),
+    "mobile": (MOBILE_SCOPE, "mobiledevices", 100, _mobile_device),
+}
+
 
 def _params(ev: Dict[str, Any]) -> Dict[str, Any]:
     """Reports event parameters [{name, value | boolValue | multiValue}] -> {name: value}."""
@@ -203,7 +280,9 @@ META = ProviderMeta(
     description="Pull Google Workspace sign-in audit events (failed, suspicious and leaked-password "
                 "sign-ins) from the Admin SDK Reports API as identity-risk evidence. Optional: add the "
                 "admin.directory.user.readonly and admin.directory.user.security scopes to the delegation so "
-                "AI Discovery can list the AI apps people granted access to.",
+                "AI Discovery can list the AI apps people granted access to, and "
+                "admin.directory.device.chromeos.readonly / admin.directory.device.mobile.readonly so "
+                "ChromeOS and mobile devices land on assets.",
     auth_method="client_credentials",
     fields=GOOGLE_FIELDS,
     adapter_cls=GoogleWorkspaceAdapter,

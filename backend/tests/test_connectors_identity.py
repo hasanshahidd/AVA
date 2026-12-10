@@ -315,6 +315,7 @@ def test_sync_directory_upserts_users(db):
         DirectoryUser(external_id="u3", email="new@bank.com", display_name="New Person"),
         DirectoryUser(external_id="u4", email="not-an-email", display_name="Junk"),
     ]
+    adapter.fetch_devices = lambda **kw: []  # the Intune list: tests/test_connector_devices_identity_directory.py
     conn = SimpleNamespace(id=1, integration_type="entra_directory", category="directory")
     result = sync_runner._dispatch_sync(adapter, conn, db)
 
