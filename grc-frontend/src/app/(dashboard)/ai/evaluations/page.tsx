@@ -7,13 +7,12 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Columns2, MessagesSquare, Plus, Search, ShieldAlert } from 'lucide-react';
+import { ArrowRight, BookOpen, Columns2, FlaskConical, Gavel, LineChart as LineIcon, MessagesSquare, PlugZap, Plus, Search, ShieldAlert, X } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { focusRing, T } from '@/lib/interactive/tokens';
-import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Meta, type Point, type Status } from './_api';
-import { BTN, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip, TD, TH } from './_ui';
+import { Box, BTN, DENSE, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip, TD, Th, TH, Tip } from './_ui';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { SOURCE_NAME, SOURCE_SHORT, SourceMark } from './_real';
 
@@ -39,13 +38,20 @@ function Performance() {
   }));
   const metricName = metric === 'pass_rate' ? 'Pass rate' : metrics.find(([k]) => k === metric)?.[1] ?? metric;
   return (
-    <Box title="Performance over time" sub={`${metricName} of each model, one point per completed experiment.`} data-ai-eval-performance=""
+    <Box title="Performance over time" icon={LineIcon} sub={`${metricName} of each model, one point per completed experiment.`} data-ai-eval-performance=""
       right={(
         <div className="flex flex-wrap items-center gap-2">
-          <select value={metric} onChange={(e) => setMetric(e.target.value)} aria-label="Metric" className={`${INPUT} py-1 text-[12px]`} style={{ borderColor: T.border }}>
-            <option value="pass_rate">Pass rate (prompts passing every scorer)</option>
-            {metrics.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
-          </select>
+          {pts.length ? (
+            <label className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: T.ink2 }}>Show
+              <select value={metric} onChange={(e) => setMetric(e.target.value)} className={`${INPUT} py-1 text-[12px]`} style={{ borderColor: T.border }}>
+                <option value="pass_rate">Pass rate (prompts passing every scorer)</option>
+                {metrics.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+              </select>
+              <Tip label="this chart" align="end">Pass rate is the share of prompts that passed every scorer. Each scorer used by a completed experiment also gets its own line choice.</Tip>
+            </label>
+          ) : (
+            <span className="text-[12px]" style={{ color: T.muted }} data-ai-eval-perf-hint="">Pass rate and each scorer can be charted once an experiment has completed.</span>
+          )}
           <div role="group" aria-label="Period" className="flex overflow-hidden rounded-md border" style={{ borderColor: T.border }}>
             {RANGES.map((r) => (
               <button key={r} type="button" onClick={() => setDays(r)} aria-pressed={days === r}
@@ -58,9 +64,11 @@ function Performance() {
       {q.isError ? <Failed text={errText(q.error, 'load the performance chart')} retry={() => q.refetch()} />
         : q.isLoading ? <Loading what="the chart" />
           : !data.length ? (
-            <p className="px-4 py-6 text-center text-[12.5px]" style={{ color: T.muted }}>
-              No completed experiment {metric === 'pass_rate' ? '' : `scored ${metricName} `}in the last {days} days.
-            </p>
+            <div className="flex flex-col items-center gap-1.5 px-4 py-6 text-center text-[12.5px]" style={{ color: T.muted }}>
+              <span className="grid h-9 w-9 place-items-center rounded-full" style={{ background: T.soft, color: T.base }} aria-hidden><LineIcon size={18} /></span>
+              <b style={{ color: T.ink2 }}>No completed experiment {metric === 'pass_rate' ? '' : `scored ${metricName} `}in the last {days} days.</b>
+              <span>When one finishes, each model tested gets a line here, so you can see whether it is getting better or worse.</span>
+            </div>
           ) : (
             <div className="h-[190px] w-full px-2 pt-2" aria-label={`${metricName} over the last ${days} days`}>
               <ResponsiveContainer width="100%" height="100%">
@@ -136,6 +144,46 @@ function CostLimit({ meta }: { meta?: Meta }) {
   );
 }
 
+const FIRST_STEPS: { icon: typeof PlugZap; title: string; text: string; href: string; link: string }[] = [
+  { icon: PlugZap, title: 'Connect a model', text: 'Add the AI service you want to test (and one to act as judge) under Administration → AI model connections.', href: '/admin/ai-models', link: 'AI model connections' },
+  { icon: BookOpen, title: 'Pick the exam', text: 'A dataset holds the exam questions. Start with the built-in CAIVA baseline, or write your own.', href: '/ai/evaluations/datasets', link: 'See the datasets' },
+  { icon: Gavel, title: 'Choose a judge and start', text: 'A second model marks every answer with the scorers you tick. Results and a pass / fail gate appear here.', href: '/ai/evaluations/scorers', link: 'See the scorers' },
+];
+
+/** No experiment yet: three plain steps and the start button. */
+function FirstRun({ canEdit }: { canEdit: boolean }) {
+  return (
+    <div className="flex flex-col gap-4 p-5" data-ai-eval-first-run="">
+      <div>
+        <h3 className="m-0 text-[15px] font-bold" style={{ color: T.text }}>How to run your first experiment</h3>
+        <p className="m-0 mt-0.5 text-[12.5px]" style={{ color: T.muted }}>Three steps, about two minutes. A run on the CAIVA baseline costs a few cents on the model&apos;s account.</p>
+      </div>
+      <ol className="m-0 grid list-none gap-3 p-0 md:grid-cols-3">
+        {FIRST_STEPS.map((st, i) => (
+          <li key={st.title} className="relative flex flex-col gap-1.5 rounded-xl border p-4" style={{ borderColor: '#C9D9E8', background: `linear-gradient(180deg, ${T.soft} 0%, #fff 70%)` }}>
+            <span className="flex items-center gap-2">
+              <span className="grid h-7 w-7 place-items-center rounded-full text-[13px] font-bold" style={{ background: T.base, color: '#fff' }} aria-hidden>{i + 1}</span>
+              <st.icon size={18} style={{ color: T.base }} aria-hidden />
+            </span>
+            <b className="text-[13.5px]" style={{ color: T.text }}>{st.title}</b>
+            <span className="text-[12.5px] leading-snug" style={{ color: T.ink2 }}>{st.text}</span>
+            <Link href={st.href} className={`mt-auto inline-flex items-center gap-1 self-start text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
+              {st.link} <ArrowRight size={12} aria-hidden />
+            </Link>
+          </li>
+        ))}
+      </ol>
+      {canEdit ? (
+        <Link href="/ai/evaluations/new" className={`${PRIMARY} self-start px-4 py-2 text-[13px]`} style={{ background: T.base }} data-action="first-experiment">
+          <FlaskConical size={15} aria-hidden /> Start your first experiment
+        </Link>
+      ) : (
+        <p className="m-0 text-[12.5px]" style={{ color: T.muted }}>Starting an experiment needs the admin:settings:edit permission; ask an administrator.</p>
+      )}
+    </div>
+  );
+}
+
 export default function EvaluationsPage() {
   const router = useRouter();
   const [status, setStatus] = useUrlState<string>('status', '', undefined, 'replace');
@@ -202,15 +250,20 @@ export default function EvaluationsPage() {
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-3 pb-4">
           <Performance />
-          <Box title={`Experiments (${total})`} data-ai-eval-list=""
-            sub={picked.length === 1 ? 'Pick one more experiment to compare.' : picked.length ? undefined : 'Tick two or more to compare them side by side.'}>
-            <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 lg:flex-nowrap" style={{ borderColor: T.border }}>
+          <Box title={`Experiments (${total})`} icon={FlaskConical} data-ai-eval-list=""
+            sub={!total ? 'Each experiment gives a model an exam and has a judge mark every answer.' : picked.length === 1 ? 'Pick one more experiment to compare.' : picked.length ? undefined : 'Click a row to open it. Tick two or more to compare them side by side.'}>
+            {!total && !list.isLoading && !list.isError ? <FirstRun canEdit={canEdit} /> : (<>
+            <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 lg:flex-nowrap" style={{ borderColor: T.border, background: T.subtle }}>
               <form role="search" onSubmit={(e) => { e.preventDefault(); setQuery(qText.trim()); }} className="relative min-w-[160px] flex-1">
                 <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: T.faint }} aria-hidden />
                 <input value={qText} onChange={(e) => { setQText(e.target.value); if (!e.target.value) setQuery(''); }} onBlur={() => setQuery(qText.trim())}
                   placeholder="Search name, model, connection or dataset" aria-label="Search experiments" className={`${INPUT} w-full pl-8`} style={{ borderColor: T.border }} />
               </form>
-              <div role="group" aria-label="Status" className="flex shrink-0 flex-wrap gap-1 lg:flex-nowrap">
+              <div role="group" aria-label="Status" className="flex shrink-0 flex-wrap items-center gap-1 lg:flex-nowrap">
+                <Tip label="the status filter" align="start">
+                  Where each experiment is now. <b>Queued</b>: waiting its turn (two run at a time). <b>Running</b>: prompts are being answered and marked.
+                  <b> Completed</b>: every prompt is marked. <b>Failed</b>: stopped by an error. <b>Cancelled</b>: stopped by a person. The number is how many are in each.
+                </Tip>
                 {(['', ...STATUSES] as const).map((s) => {
                   const on = status === s;
                   const n = s ? list.data?.counts?.[s] ?? 0 : total;
@@ -223,13 +276,22 @@ export default function EvaluationsPage() {
                   );
                 })}
               </div>
-              <select value={gate} onChange={(e) => setGate(e.target.value || null)} aria-label="Gate" className={`${INPUT} shrink-0 py-1 text-[12px]`} style={{ borderColor: T.border }}>
-                <option value="">Any gate</option><option value="pass">Gate passed</option><option value="fail">Gate failed</option><option value="incomplete">Gate incomplete</option>
-              </select>
-              <select value={model} onChange={(e) => setModel(e.target.value || null)} aria-label="Model" className={`${INPUT} max-w-[200px] shrink-0 py-1 text-[12px]`} style={{ borderColor: T.border }}>
-                <option value="">Every model</option>
-                {(list.data?.models ?? []).map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+              <span className="flex shrink-0 items-center gap-0.5">
+                <select value={gate} onChange={(e) => setGate(e.target.value || null)} aria-label="Gate result" className={`${INPUT} py-1 text-[12px]`} style={{ borderColor: T.border }}>
+                  <option value="">Any gate</option><option value="pass">Gate passed</option><option value="fail">Gate failed</option><option value="incomplete">Gate incomplete</option>
+                </select>
+                <Tip label="the gate" align="end">
+                  The gate is the experiment&apos;s pass mark. <b>Passed</b>: every scorer&apos;s average met its threshold. <b>Failed</b>: at least one
+                  scorer missed it. <b>Incomplete</b>: too few answers could be marked to decide.
+                </Tip>
+              </span>
+              <span className="flex shrink-0 items-center gap-0.5">
+                <select value={model} onChange={(e) => setModel(e.target.value || null)} aria-label="Model tested" className={`${INPUT} max-w-[200px] py-1 text-[12px]`} style={{ borderColor: T.border }}>
+                  <option value="">Every model</option>
+                  {(list.data?.models ?? []).map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+                <Tip label="the model filter" align="end">Show only the experiments that tested this model. &quot;Every model&quot; shows them all.</Tip>
+              </span>
             </div>
             {list.isError ? <Failed text={errText(list.error, 'view LLM evaluations')} retry={() => list.refetch()} />
               : list.isLoading ? <Loading what="the experiments" />
@@ -242,9 +304,9 @@ export default function EvaluationsPage() {
                         <col style={{ width: 92 }} /><col style={{ width: 52 }} /><col /><col style={{ width: 56 }} /><col style={{ width: 64 }} /><col style={{ width: 108 }} />
                       </colgroup>
                       <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
-                        <th className={TH}><span className="sr-only">Compare</span></th><th className={TH}>Experiment</th><th className={TH}>Model</th>
-                        <th className={TH}>Status</th><th className={TH}>Gate</th><th className={`${TH} text-right`}>Pass</th><th className={`${TH} whitespace-nowrap`}>Scorers (mean)</th>
-                        <th className={`${TH} text-right`} title="Prompts your CAIVA guardrails would have blocked">Guard</th><th className={`${TH} text-right`}>Cost</th><th className={TH}>Started</th>
+                        <Th className={TH}><span className="sr-only">Compare</span></Th><Th className={TH}>Experiment</Th><Th className={TH}>Model</Th>
+                        <Th className={TH}>Status</Th><Th className={TH}>Gate</Th><Th className={`${TH} text-right`}>Pass</Th><Th className={`${TH} whitespace-nowrap`}>Scorers (mean)</Th>
+                        <Th className={`${TH} text-right`} title="Prompts your CAIVA guardrails would have blocked">Guard</Th><Th className={`${TH} text-right`}>Cost</Th><Th className={TH}>Started</Th>
                       </tr></thead>
                       <tbody>
                         {rows.map((e) => (
@@ -280,15 +342,16 @@ export default function EvaluationsPage() {
                         ))}
                         {!rows.length && (
                           <tr><td colSpan={10} className={`${TD} py-8 text-center`} style={{ color: T.muted }}>
-                            {total ? 'No experiment matches these filters.' : canEdit
-                              ? <>No experiments yet. <Link href="/ai/evaluations/new" className="font-semibold hover:underline" style={{ color: T.base }}>Start the first one</Link> with the built-in CAIVA baseline dataset.</>
-                              : 'No experiments yet.'}
+                            No experiment matches these filters.{' '}
+                            <button type="button" onClick={() => { setStatus(null); setGate(null); setModel(null); setQText(''); setQuery(''); }}
+                              className={`inline-flex items-center gap-1 font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}><X size={12} aria-hidden />Clear the filters</button>
                           </td></tr>
                         )}
                       </tbody>
                     </table>
                   </div>
                 )}
+            </>)}
           </Box>
         </div>
       </OneWindow>

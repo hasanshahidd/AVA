@@ -9,9 +9,8 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { focusRing, T } from '@/lib/interactive/tokens';
-import { Box, DENSE } from '../../../admin/ai-guardrails/_box';
 import { api, catLabel, errText, pct, score, usd, type ExperimentFull, type MetricResult } from '../_api';
-import { Chip, EvalHeader, Failed, GateChip, Loading, TD, TH } from '../_ui';
+import { Box, Chip, DENSE, EvalHeader, Failed, GateChip, Loading, TD, Th, TH } from '../_ui';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 function Cell({ r }: { r?: MetricResult }) {
@@ -40,12 +39,12 @@ export default function ComparePage() {
   };
   const prompts = q.data.prompts.filter((p) => !onlyDiff || new Set(exps.map((e) => String(p.results[String(e.id)]?.passed ?? 'x'))).size > 1);
   const col = (e: ExperimentFull) => (
-    <th key={e.id} className={`${TH} min-w-[150px]`}>
-      <Link href={`/ai/evaluations/${e.id}`} className={`normal-case tracking-normal hover:underline ${focusRing}`} style={{ color: T.text }}>
+    <Th key={e.id} className={`${TH} min-w-[150px]`}>
+      <Link href={`/ai/evaluations/${e.id}`} className={`normal-case tracking-normal hover:underline ${focusRing}`} style={{ color: '#fff' }}>
         <span className="block text-[12px] font-semibold" style={{ overflowWrap: 'anywhere' }}>{e.name}</span>
-        <span className="flex items-center gap-1 font-mono text-[11px] font-normal" style={{ color: T.muted }}><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={14} decorative />{e.target.model}</span>
+        <span className="mt-0.5 flex items-center gap-1 rounded bg-white/95 px-1 font-mono text-[11px] font-normal" style={{ color: T.ink2 }}><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={14} decorative />{e.target.model}</span>
       </Link>
-    </th>
+    </Th>
   );
   const rowsOf = (label: string, vals: ReactNode[], sub?: string) => (
     <tr className="border-b border-[#EEF1F4]"><td className={TD}><b style={{ color: T.text }}>{label}</b>{sub && <div className="text-[11px]" style={{ color: T.muted }}>{sub}</div>}</td>
@@ -67,7 +66,7 @@ export default function ComparePage() {
           <Box title="Summary" sub="The best value of each row is bold." data-ai-eval-compare-summary="">
             <div className="overflow-x-auto">
               <table className={`w-full border-collapse ${DENSE}`}>
-                <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]"><th className={`${TH} w-[200px]`}>Measure</th>{exps.map(col)}</tr></thead>
+                <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]"><Th className={`${TH} w-[200px]`}>Measure</Th>{exps.map(col)}</tr></thead>
                 <tbody>
                   {rowsOf('Gate', exps.map((e) => <GateChip key={e.id} g={e.gate} />))}
                   {rowsOf('Pass rate', exps.map((e) => <span key={e.id} className={`tabular-nums ${e.pass_rate != null && e.pass_rate === passBest ? 'font-bold' : ''}`}>{pct(e.pass_rate, 1)}</span>), 'Prompts passing every scorer')}
@@ -106,7 +105,7 @@ export default function ComparePage() {
             )}>
             <div className="overflow-x-auto">
               <table className={`w-full border-collapse ${DENSE}`}>
-                <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]"><th className={`${TH} w-[34%]`}>Prompt</th>{exps.map(col)}</tr></thead>
+                <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]"><Th className={`${TH} w-[34%]`}>Prompt</Th>{exps.map(col)}</tr></thead>
                 <tbody>
                   {prompts.map((p) => {
                     const key = p.item_id ?? p.input;

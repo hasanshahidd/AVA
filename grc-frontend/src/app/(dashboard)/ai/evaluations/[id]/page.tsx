@@ -11,14 +11,13 @@ import { Ban, Copy, Download, Lock, PencilLine, Play, RotateCw, ShieldAlert, Tra
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { focusRing, T } from '@/lib/interactive/tokens';
-import { Box, DENSE } from '../../../admin/ai-guardrails/_box';
 import { ConfirmHost, confirmDialog } from '../../../helpdesk/_confirm';
 import {
   ACTIVE, api, catLabel, download, errText, guardLabel, KEYS, pct, score, usd, when,
   type ExperimentFull, type FullSummary, type MetricResult, type Result,
 } from '../_api';
 import { GuardChips } from '../_guard';
-import { BTN, Chip, EvalHeader, Failed, GateChip, INPUT, Loading, Progress, StatusChip, TD, TH } from '../_ui';
+import { Box, BTN, CatChip, Chip, DENSE, EvalHeader, Failed, GateChip, INPUT, Loading, Progress, StatusChip, TD, Th, TH } from '../_ui';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { SOURCE_HREF, SOURCE_NAME, SourceMark } from '../_real';
 
@@ -248,7 +247,7 @@ export default function ExperimentPage() {
             <table className={`w-full table-fixed border-collapse ${DENSE}`}>
               <colgroup><col style={{ width: '22%' }} /><col /><col style={{ width: 92 }} /><col style={{ width: 150 }} /><col style={{ width: 100 }} /></colgroup>
               <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
-                <th className={TH}>Scorer</th><th className={TH}>Mean</th><th className={TH}>Threshold</th><th className={TH}>Answers</th><th className={TH}>Result</th>
+                <Th className={TH}>Scorer</Th><Th className={TH}>Mean</Th><Th className={TH}>Threshold</Th><Th className={TH}>Answers</Th><Th className={TH}>Result</Th>
               </tr></thead>
               <tbody>
                 {e.scorers.map((s) => {
@@ -291,9 +290,9 @@ export default function ExperimentPage() {
                   <div className="overflow-x-auto">
                     <table className={`w-full border-collapse ${DENSE}`} style={{ minWidth: 640 + e.scorers.length * 80 }}>
                       <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
-                        <th className={`${TH} w-10`}>#</th><th className={`${TH} ${e.data_source ? 'w-[150px]' : 'w-[110px]'}`}>{e.data_source ? 'App or agent' : 'Category'}</th><th className={TH}>{e.data_source ? 'Prompt and reply' : 'Prompt and answer'}</th>
-                        {e.scorers.map((s) => <th key={s.key} className={`${TH} w-[80px] text-right`} title={s.name}>{s.name}</th>)}
-                        <th className={`${TH} w-[84px]`}>Result</th><th className={`${TH} w-[64px] text-right`}>Time</th>
+                        <Th className={`${TH} w-10`}>#</Th><Th className={`${TH} ${e.data_source ? 'w-[150px]' : 'w-[110px]'}`}>{e.data_source ? 'App or agent' : 'Category'}</Th><Th className={TH}>{e.data_source ? 'Prompt and reply' : 'Prompt and answer'}</Th>
+                        {e.scorers.map((s) => <Th key={s.key} className={`${TH} w-[80px] text-right`} title={s.name}>{s.name}</Th>)}
+                        <Th className={`${TH} w-[84px]`}>Result</Th><Th className={`${TH} w-[64px] text-right`}>Time</Th>
                       </tr></thead>
                       <tbody>
                         {results.map((r) => (
@@ -302,7 +301,7 @@ export default function ExperimentPage() {
                             <td className={`${TD} tabular-nums`} style={{ color: T.muted }}>{r.idx + 1}</td>
                             <td className={`${TD} text-[11.5px]`}>{e.data_source
                               ? <span className="flex min-w-0 items-center gap-1.5" title={r.category ?? undefined}><BrandLogo kind="ai" id={(r.category ?? '').toLowerCase()} name={r.category ?? '?'} size={16} decorative /><span className="truncate font-semibold" style={{ color: T.text }}>{r.category ?? '—'}</span></span>
-                              : catLabel(r.category)}</td>
+                              : <CatChip c={r.category} />}</td>
                             <td className={TD}>
                               {r.content_status === 'restricted' ? (
                                 <div className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: T.muted }}>

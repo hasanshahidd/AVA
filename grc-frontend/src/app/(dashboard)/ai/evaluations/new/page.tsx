@@ -8,12 +8,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, ListChecks, Lock, MessagesSquare, Play } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, ExternalLink, ListChecks, Lock, MessagesSquare, Play } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { focusRing, T } from '@/lib/interactive/tokens';
-import { Box } from '../../../admin/ai-guardrails/_box';
-import { api, catLabel, errText, KEYS, usd, type Estimate, type ExperimentBody, type Meta, type RealSource, type RealUsage, type Scorer, type SourceFilter } from '../_api';
-import { BTN, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY } from '../_ui';
+import { api, errText, KEYS, usd, type Estimate, type ExperimentBody, type Meta, type RealSource, type RealUsage, type Scorer, type SourceFilter } from '../_api';
+import { Box, BTN, CatChip, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY } from '../_ui';
 import { HowStrip, LogoPick, SourceMark } from '../_real';
 
 type Picked = Record<string, number>;   // scorer key -> threshold
@@ -23,9 +22,18 @@ type Form = {
   mode: 'dataset' | 'real'; src: RealSource; filt: SourceFilter;
 };
 type Panel = 'target' | 'dataset' | 'real' | 'judge' | 'scorers';
-const FLOW: Record<Form['mode'], { panel: Panel; label: string }[]> = {
-  dataset: [{ panel: 'target', label: 'Model under test' }, { panel: 'dataset', label: 'Dataset' }, { panel: 'judge', label: 'Judge' }, { panel: 'scorers', label: 'Scorers' }],
-  real: [{ panel: 'real', label: 'Real usage' }, { panel: 'judge', label: 'Judge' }, { panel: 'scorers', label: 'Scorers' }],
+const FLOW: Record<Form['mode'], { panel: Panel; label: string; hint: string }[]> = {
+  dataset: [
+    { panel: 'target', label: 'Model under test', hint: 'The model to examine' },
+    { panel: 'dataset', label: 'Dataset', hint: 'The exam questions' },
+    { panel: 'judge', label: 'Judge', hint: 'The model that marks' },
+    { panel: 'scorers', label: 'Scorers', hint: 'What is marked, and start' },
+  ],
+  real: [
+    { panel: 'real', label: 'Source', hint: 'Which real replies' },
+    { panel: 'judge', label: 'Judge', hint: 'The model that marks' },
+    { panel: 'scorers', label: 'Scorers', hint: 'What is marked, and start' },
+  ],
 };
 const DAYS = [1, 7, 30, 90];
 const DEFAULT_SCORERS = ['answer_relevancy', 'bias', 'toxicity', 'role_adherence'];
@@ -57,26 +65,36 @@ function ModelPick({ meta, conn, model, onConn, onModel, idp }: {
   );
 }
 
-function StepNav({ steps, step, setStep, ok }: { steps: string[]; step: number; setStep: (n: number) => void; ok: boolean[] }) {
+/** Every step in one row: number in a circle, ticked when done, the current one filled; a line joins them.
+ *  A step opens once the ones before it are done. */
+function StepNav({ steps, step, setStep, ok }: { steps: { label: string; hint: string }[]; step: number; setStep: (n: number) => void; ok: boolean[] }) {
   return (
-    <ol className="flex flex-wrap gap-1.5" aria-label="Steps">
-      {steps.map((s, i) => {
-        const reach = i === 0 || ok.slice(0, i).every(Boolean);
-        const on = step === i;
-        return (
-          <li key={s}>
-            <button type="button" disabled={!reach} onClick={() => setStep(i)} aria-current={on ? 'step' : undefined}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
-              style={{ borderColor: on ? T.base : T.border, background: on ? T.base : ok[i] ? T.soft : '#fff', color: on ? '#fff' : ok[i] ? T.base : T.ink2 }}>
-              <span className="grid h-4 w-4 place-items-center rounded-full text-[10px]" style={{ background: on ? 'rgba(255,255,255,.25)' : ok[i] ? T.base : T.track, color: on || ok[i] ? '#fff' : T.muted }}>
-                {ok[i] && !on ? <Check size={10} aria-hidden /> : i + 1}
-              </span>
-              {s}
-            </button>
-          </li>
-        );
-      })}
-    </ol>
+    <nav aria-label={`Set-up steps, step ${step + 1} of ${steps.length}`} className="rounded-xl border bg-white px-3 py-3" style={{ borderColor: '#C9D9E8' }} data-ai-eval-steps="">
+      <ol className="m-0 flex list-none items-start p-0">
+        {steps.map((s, i) => {
+          const reach = i === 0 || ok.slice(0, i).every(Boolean);
+          const on = step === i;
+          const done = ok[i] && !on && i < step;
+          return (
+            <li key={s.label} className="relative flex min-w-0 flex-1 flex-col items-center">
+              {i > 0 && <span aria-hidden className="absolute top-[15px] h-[3px] rounded-full" style={{ background: i <= step ? T.base : T.track, right: 'calc(50% + 18px)', width: 'calc(100% - 36px)' }} />}
+              <button type="button" disabled={!reach} onClick={() => setStep(i)} aria-current={on ? 'step' : undefined}
+                aria-label={`Step ${i + 1}: ${s.label}${done ? ' (done)' : ''}`}
+                className={`relative z-[1] flex flex-col items-center gap-1 rounded-lg px-1 disabled:cursor-not-allowed ${focusRing}`}>
+                <span className="grid h-8 w-8 place-items-center rounded-full text-[13px] font-bold transition-colors"
+                  style={on ? { background: T.base, color: '#fff', boxShadow: `0 0 0 4px ${T.soft}` }
+                    : done ? { background: T.success, color: '#fff' }
+                      : { background: '#fff', color: reach ? T.base : T.faint, boxShadow: `inset 0 0 0 2px ${reach ? T.base : T.border}` }}>
+                  {done ? <Check size={16} strokeWidth={3} aria-hidden /> : i + 1}
+                </span>
+                <span className="text-center text-[12.5px] font-bold leading-tight" style={{ color: on ? T.base : reach ? T.text : T.faint }}>{s.label}</span>
+                <span className="hidden text-center text-[11px] leading-tight sm:block" style={{ color: T.muted }}>{s.hint}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
   );
 }
 
@@ -113,12 +131,54 @@ function Pick({ label, value, onChange, children }: { label: string; value: stri
   );
 }
 
-const SOURCE_TEXT: Record<RealSource, { title: string; text: string; off: string; where: string }> = {
+const SOURCE_TEXT: Record<RealSource, { title: string; text: string; off: string; where: string; home: string; empty: string; setup: [string, string, string][] }> = {
   gateway: { title: 'AI gateway calls', text: 'Chat calls your apps made through the CAIVA AI gateway, with the prompt and reply it stored.',
-    off: 'The gateway is not storing prompts and replies, so only calls stored earlier can be scored.', where: '/ai/gateway?tab=settings' },
+    off: 'The gateway is not storing prompts and replies, so only calls stored earlier can be scored.', where: '/ai/gateway?tab=settings', home: '/ai/gateway',
+    empty: 'The AI gateway is not storing prompts and replies yet',
+    setup: [
+      ['Send your apps\' AI calls through the CAIVA AI gateway', '/ai/gateway', 'Open AI gateway'],
+      ['In the gateway settings, turn on text capture for the route your apps use', '/ai/gateway?tab=settings', 'Gateway settings'],
+      ['Come back here once your apps have made some calls: their replies can then be scored', '', ''],
+    ] },
   observability: { title: 'AI Observability conversations', text: 'Turns of the AI apps and agents that report to AI Observability, with their captured text.',
-    off: 'AI Observability is not capturing prompt and reply text (it is off by default), so only turns captured earlier can be scored.', where: '/ai/observability/settings' },
+    off: 'AI Observability is not capturing prompt and reply text (it is off by default), so only turns captured earlier can be scored.', where: '/ai/observability/settings', home: '/ai/observability',
+    empty: 'AI Observability is not capturing prompt and reply text yet',
+    setup: [
+      ['Connect your AI app or agent to AI Observability', '/ai/observability', 'Open AI Observability'],
+      ['In its settings, turn on capturing prompt and reply text (capture_text; off by default)', '/ai/observability/settings', 'Observability settings'],
+      ['Come back here once your apps have had some conversations: they can then be scored', '', ''],
+    ] },
 };
+
+/** The chosen source keeps no text: say exactly what to set up and where, instead of a form that finds nothing. */
+function NoTextYet({ src, onAnyway }: { src: RealSource; onAnyway: () => void }) {
+  const t = SOURCE_TEXT[src];
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border p-4" style={{ borderColor: '#FDE68A', background: 'linear-gradient(180deg, #FFFBEB 0%, #fff 75%)' }} role="status" data-ai-eval-no-text={src}>
+      <div className="flex items-start gap-3">
+        <SourceMark src={src} size={36} />
+        <div className="min-w-0">
+          <h3 className="m-0 text-[14px] font-bold" style={{ color: T.text }}>{t.empty}</h3>
+          <p className="m-0 mt-0.5 text-[12.5px]" style={{ color: T.ink2 }}>Real usage scores replies your apps already received, so there must be stored text to score. Set it up in three steps:</p>
+        </div>
+      </div>
+      <ol className="m-0 flex list-none flex-col gap-2 p-0">
+        {t.setup.map(([text, href, link], i) => (
+          <li key={text} className="flex flex-wrap items-center gap-2.5 rounded-lg bg-white px-3 py-2 text-[12.5px]" style={{ boxShadow: `inset 0 0 0 1px ${T.border}`, color: T.ink2 }}>
+            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-[12px] font-bold" style={{ background: T.base, color: '#fff' }} aria-hidden>{i + 1}</span>
+            <span className="min-w-0 flex-1">{text}</span>
+            {href && <Link href={href} className={`inline-flex items-center gap-1 font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{link} <ExternalLink size={12} aria-hidden /></Link>}
+          </li>
+        ))}
+      </ol>
+      <div className="flex flex-wrap items-center gap-2">
+        <Link href={t.where} className={PRIMARY} style={{ background: T.base }}>Turn on text capture</Link>
+        <button type="button" onClick={onAnyway} className={BTN} style={{ borderColor: T.border, color: T.ink2 }} data-action="score-earlier">Score text stored earlier anyway</button>
+        <span className="text-[11.5px]" style={{ color: T.muted }}>Or pick &quot;Test prompts&quot; above to test a model with exam questions instead.</span>
+      </div>
+    </div>
+  );
+}
 
 function KeepsText({ on }: { on: boolean }) {
   return (
@@ -129,13 +189,13 @@ function KeepsText({ on }: { on: boolean }) {
   );
 }
 
-function RealUsagePanel({ ru, src, filt, setSrc, setFilt }: {
-  ru: RealUsage; src: RealSource; filt: SourceFilter; setSrc: (s: RealSource) => void; setFilt: (f: SourceFilter) => void;
+function RealUsagePanel({ ru, src, filt, setSrc, setFilt, blocked, onAnyway }: {
+  ru: RealUsage; src: RealSource; filt: SourceFilter; setSrc: (s: RealSource) => void; setFilt: (f: SourceFilter) => void; blocked: boolean; onAnyway: () => void;
 }) {
   const num = (v: string) => (v ? Number(v) : undefined);
   const g = ru.gateway;
   const pickSelect = (label: string, value: string | number | undefined, onChange: (v: string) => void) =>
-    (children: ReactNode) => <Pick label={label} value={value} onChange={onChange}>{children}</Pick>;
+    function PickSelect(children: ReactNode) { return <Pick label={label} value={value} onChange={onChange}>{children}</Pick>; };
   return (
     <div className="flex flex-col gap-3 p-3" style={{ color: T.ink2 }}>
       <div className="flex flex-col gap-2 sm:flex-row" role="radiogroup" aria-label="Where the real usage comes from">
@@ -145,6 +205,7 @@ function RealUsagePanel({ ru, src, filt, setSrc, setFilt }: {
         ))}
       </div>
       <HowStrip src={src} />
+      {blocked ? <NoTextYet src={src} onAnyway={onAnyway} /> : (<>
       {!ru[src].keeps_text && (
         <p className="m-0 flex items-start gap-2 rounded-md border px-3 py-2 text-[12px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: T.warning }} role="status">
           <AlertTriangle size={14} className="mt-[1px] shrink-0" aria-hidden />
@@ -193,6 +254,7 @@ function RealUsagePanel({ ru, src, filt, setSrc, setFilt }: {
           The prompts and replies are copied into the experiment and only users who may read captured text (admin settings) see them; everyone else sees the scores.
         </span>
       </p>
+      </>)}
     </div>
   );
 }
@@ -253,6 +315,7 @@ export default function NewExperimentPage() {
     mode: params?.get('source') === 'gateway' || params?.get('source') === 'observability' ? 'real' : 'dataset',
     src: params?.get('source') === 'observability' ? 'observability' : 'gateway', filt: { days: 7 } });
   const [ready, setReady] = useState(false);
+  const [anyway, setAnyway] = useState(false);   // score text stored earlier although the source stores none now
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const set = (p: Partial<Form>) => { setF((x) => ({ ...x, ...p })); setMsg(null); };
@@ -289,6 +352,7 @@ export default function NewExperimentPage() {
   const dsFull = useQuery({ queryKey: KEYS.dataset(f.dataset ?? 0), queryFn: () => api.dataset(f.dataset!), enabled: !!f.dataset });
   const version = dsFull.data?.versions.find((v) => v.version === f.version);
   const real = f.mode === 'real';
+  const noText = real && !!meta.data && !meta.data.real_usage[f.src].keeps_text && !anyway;
   const flow = FLOW[f.mode];
   const panel = flow[step]?.panel ?? flow[0].panel;
   const last = step === flow.length - 1;
@@ -297,7 +361,7 @@ export default function NewExperimentPage() {
   const scorerList = meta.data?.scorers ?? [];
   const pickedKeys = Object.keys(f.scorers);
   const okOf: Record<Panel, boolean> = {
-    target: !!f.target && !!f.targetModel, dataset: !!f.dataset, real: true,
+    target: !!f.target && !!f.targetModel, dataset: !!f.dataset, real: !noText,
     judge: !!f.judge && !!f.judgeModel,
     scorers: pickedKeys.length > 0 && pickedKeys.length <= (meta.data?.limits.max_scorers ?? 12)
       && !(real && pickedKeys.some((k) => scorerList.find((s) => s.key === k)?.needs_context)),
@@ -342,15 +406,16 @@ export default function NewExperimentPage() {
     <div className="flex min-h-0 flex-col" data-ai-eval-new>
       <EvalHeader title="New experiment" sub="Score a model on test prompts, or score the replies your AI apps really gave."
         actions={<Link href="/ai/evaluations" className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</Link>} />
-      <div className="flex flex-col gap-2 pb-2 sm:flex-row" role="radiogroup" aria-label="What to evaluate" data-ai-eval-mode={f.mode}>
-        <ModeCard on={!real} title="Test prompts" text="Send a dataset of prompts to a model and score its answers. For choosing or checking a model before use."
+      <p className="m-0 pb-1.5 text-[12.5px] font-bold" style={{ color: T.text }} id="eval-mode-label">What do you want to evaluate?</p>
+      <div className="flex flex-col gap-2 pb-3 sm:flex-row" role="radiogroup" aria-labelledby="eval-mode-label" data-ai-eval-mode={f.mode}>
+        <ModeCard on={!real} title="Test prompts" text="CAIVA sends exam questions to a model and scores the answers (costs a few cents on the model's account)."
           icon={<ModeIcon on={!real}><ListChecks size={15} /></ModeIcon>} onClick={() => { set({ mode: 'dataset' }); setStep(0); }} />
-        <ModeCard on={real} title="Real usage" text="Score the prompts and replies your apps and agents already exchanged, from the AI gateway or AI Observability."
+        <ModeCard on={real} title="Real usage" text="CAIVA scores answers your own apps already received through the CAIVA AI gateway or AI Observability; no model is called."
           icon={<ModeIcon on={real}><MessagesSquare size={15} /></ModeIcon>}
           badge={<span className="inline-flex items-center gap-1 whitespace-nowrap text-[10.5px] font-semibold" style={{ color: T.muted }}><SourceMark src="gateway" size={14} on={false} /><SourceMark src="observability" size={14} on={false} />No model called</span>}
           onClick={() => { set({ mode: 'real' }); setStep(0); }} />
       </div>
-      <div className="pb-2"><StepNav steps={flow.map((x) => x.label)} step={step} setStep={setStep} ok={ok} /></div>
+      <div className="pb-3"><StepNav steps={flow} step={step} setStep={setStep} ok={ok} /></div>
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-3 pb-4">
           {!m.connections.length && (
@@ -360,21 +425,22 @@ export default function NewExperimentPage() {
           )}
 
           {panel === 'real' && (
-            <Box title="1. Real usage" sub="Which captured calls to score. The newest ones in the period are taken.">
-              <RealUsagePanel ru={m.real_usage} src={f.src} filt={f.filt} setSrc={(v) => set({ src: v, filt: { days: f.filt.days, sample: f.filt.sample } })} setFilt={(v) => set({ filt: v })} />
-              <div className="grid gap-3 px-3 pb-3 sm:grid-cols-2" style={{ color: T.ink2 }}>
+            <Box title="1. Source of the replies" sub="Which captured calls to score. The newest ones in the period are taken.">
+              <RealUsagePanel ru={m.real_usage} src={f.src} filt={f.filt} blocked={noText} onAnyway={() => setAnyway(true)}
+                setSrc={(v) => { set({ src: v, filt: { days: f.filt.days, sample: f.filt.sample } }); setAnyway(false); }} setFilt={(v) => set({ filt: v })} />
+              {!noText && <div className="grid gap-3 px-3 pb-3 sm:grid-cols-2" style={{ color: T.ink2 }}>
                 <label className={LABEL}>Experiment name (optional)
                   <input value={f.name} onChange={(e) => set({ name: e.target.value })} maxLength={200} className={INPUT} style={{ borderColor: T.border, color: T.text }} placeholder="Named after the source and period when blank" />
                 </label>
                 <label className={LABEL}>Description (optional)
                   <input value={f.description} onChange={(e) => set({ description: e.target.value })} maxLength={2000} className={INPUT} style={{ borderColor: T.border, color: T.text }} />
                 </label>
-              </div>
+              </div>}
             </Box>
           )}
 
           {panel === 'target' && (
-            <Box title="1. Model under test" sub="The model whose answers are evaluated. Every prompt is sent to it once, at temperature 0.">
+            <Box title="1. Model under test: which model to examine" sub="The model whose answers are evaluated. Every prompt is sent to it once, at temperature 0.">
               <div className="flex flex-col gap-3 p-3" style={{ color: T.ink2 }}>
                 <ModelPick meta={m} idp="target" conn={f.target} model={f.targetModel}
                   onConn={(v) => set({ target: v, targetModel: m.connections.find((c) => c.id === v)?.models.length === 1 ? m.connections.find((c) => c.id === v)!.models[0] : '' })}
@@ -396,8 +462,8 @@ export default function NewExperimentPage() {
           )}
 
           {panel === 'dataset' && (
-            <Box title="2. Dataset" sub="The prompts to run. Datasets are versioned: the experiment keeps the version it ran."
-              right={<Link href="/ai/evaluations/datasets" className={`text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Manage datasets</Link>}>
+            <Box title="2. Dataset: pick the exam questions" sub="Click a dataset below to choose it. Datasets are versioned: the experiment keeps the version it ran."
+              right={<Link href="/ai/evaluations/datasets" className={`text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>View or create datasets</Link>}>
               <div className="grid gap-2 p-3 sm:grid-cols-2" role="radiogroup" aria-label="Dataset">
                 {m.datasets.map((d) => {
                   const on = f.dataset === d.id;
@@ -409,9 +475,12 @@ export default function NewExperimentPage() {
                         <span className="text-[13px] font-semibold" style={{ color: T.text }}>{d.name}</span>
                         <span className="shrink-0 text-[11px]" style={{ color: T.muted }}>{d.builtin ? 'Built in · ' : ''}v{d.latest_version}</span>
                       </span>
-                      <span className="text-[11.5px]" style={{ color: T.muted }}>{d.item_count} prompts{d.with_context ? ` · ${d.with_context} with context` : ' · no context'}</span>
+                      <span className="flex items-center gap-1.5 text-[11.5px]" style={{ color: T.muted }}>
+                        {on && <span className="inline-flex items-center gap-0.5 rounded-full px-1.5 font-semibold" style={{ background: T.base, color: '#fff' }}><Check size={11} aria-hidden />Chosen</span>}
+                        {d.item_count} prompts{d.with_context ? ` · ${d.with_context} with context` : ' · no context'}
+                      </span>
                       <span className="flex flex-wrap gap-1">
-                        {Object.entries(d.categories).map(([c, n]) => <span key={c} className="rounded bg-[#F1F5F9] px-1.5 text-[10.5px] text-[#475569]">{catLabel(c)} {n}</span>)}
+                        {Object.entries(d.categories).map(([c, n]) => <CatChip key={c} c={c === 'uncategorised' ? null : c} count={n} />)}
                       </span>
                     </button>
                   );
@@ -429,7 +498,7 @@ export default function NewExperimentPage() {
           )}
 
           {panel === 'judge' && (
-            <Box title={`${step + 1}. Judge`} sub="The model that scores every answer, at temperature 0, answering in JSON only. Use a strong model; a different one from the model under test.">
+            <Box title={`${step + 1}. Judge: the model that marks the answers`} sub="The model that scores every answer, at temperature 0, answering in JSON only. Use a strong model; a different one from the model under test.">
               <div className="flex flex-col gap-2 p-3" style={{ color: T.ink2 }}>
                 <ModelPick meta={m} idp="judge" conn={f.judge} model={f.judgeModel}
                   onConn={(v) => set({ judge: v, judgeModel: m.connections.find((c) => c.id === v)?.models.length === 1 ? m.connections.find((c) => c.id === v)!.models[0] : '' })}
@@ -487,17 +556,18 @@ export default function NewExperimentPage() {
           )}
 
           {msg && <p role="alert" className="m-0 text-[12.5px] font-semibold" style={{ color: T.danger }}>{msg}</p>}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button type="button" disabled={step === 0} onClick={() => setStep(step - 1)} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>
-              <ArrowLeft size={14} aria-hidden /> Back
+          <div className="sticky bottom-0 z-[2] flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white px-3 py-2.5 shadow-[0_-2px_8px_rgba(15,23,42,.06)]" style={{ borderColor: '#C9D9E8' }} data-ai-eval-wizard-nav="">
+            <button type="button" disabled={step === 0} onClick={() => setStep(step - 1)} className={`${BTN} px-4 py-2 text-[13px]`} style={{ borderColor: T.border, color: T.ink2 }}>
+              <ArrowLeft size={15} aria-hidden /> Back{step > 0 ? `: ${flow[step - 1].label}` : ''}
             </button>
+            <span className="text-[12px] font-semibold" style={{ color: T.muted }}>Step {step + 1} of {flow.length}{!ok[step] && !last ? ' · finish this step to go on' : ''}</span>
             {!last ? (
-              <button type="button" disabled={!ok[step]} onClick={() => setStep(step + 1)} className={PRIMARY} style={{ background: T.base }} data-action="next">
-                Next <ArrowRight size={14} aria-hidden />
+              <button type="button" disabled={!ok[step]} onClick={() => setStep(step + 1)} className={`${PRIMARY} px-5 py-2 text-[13px]`} style={{ background: T.base }} data-action="next">
+                Next: {flow[step + 1].label} <ArrowRight size={15} aria-hidden />
               </button>
             ) : (
-              <button type="button" disabled={!body || busy || est.isError || (over && !confirmed)} onClick={start} className={PRIMARY} style={{ background: T.base }} data-action="start">
-                <Play size={14} aria-hidden /> {busy ? 'Starting…' : 'Start experiment'}
+              <button type="button" disabled={!body || busy || est.isError || (over && !confirmed)} onClick={start} className={`${PRIMARY} px-5 py-2 text-[13px]`} style={{ background: T.success }} data-action="start">
+                <Play size={15} aria-hidden /> {busy ? 'Starting…' : 'Start experiment'}
               </button>
             )}
           </div>

@@ -9,10 +9,9 @@ import { Plus, Trash2, X } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { focusRing, T } from '@/lib/interactive/tokens';
-import { Box, DENSE } from '../../../admin/ai-guardrails/_box';
 import { ConfirmHost, confirmDialog } from '../../../helpdesk/_confirm';
 import { api, errText, KEYS, when, type Direction, type Scorer, type ScoreType, type Use } from '../_api';
-import { BTN, Chip, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY, TD, TH } from '../_ui';
+import { Box, BTN, Chip, DENSE, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY, TD, Th, TH } from '../_ui';
 
 const USES: { key: Use; label: string }[] = [
   { key: 'input', label: 'Prompt' }, { key: 'output', label: 'Answer' }, { key: 'expected', label: 'Expected answer' },
@@ -192,7 +191,7 @@ export default function ScorersPage() {
                     <table className={`w-full table-fixed border-collapse ${DENSE}`}>
                       <colgroup><col style={{ width: '20%' }} /><col /><col style={{ width: 150 }} /><col style={{ width: 110 }} />{title === 'Your scorers' && <col style={{ width: 120 }} />}</colgroup>
                       <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
-                        <th className={TH}>Scorer</th><th className={TH}>What it measures</th><th className={TH}>Reads</th><th className={TH}>Default threshold</th>{title === 'Your scorers' && <th className={TH}><span className="sr-only">Actions</span></th>}
+                        <Th className={TH}>Scorer</Th><Th className={TH}>What it measures</Th><Th className={TH}>Reads</Th><Th className={TH}>Default threshold</Th>{title === 'Your scorers' && <Th className={TH}><span className="sr-only">Actions</span></Th>}
                       </tr></thead>
                       <tbody>
                         {rows.map((s) => (
