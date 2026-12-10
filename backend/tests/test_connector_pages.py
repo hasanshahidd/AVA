@@ -102,7 +102,8 @@ def test_whole_vendor_record_is_kept_without_personal_data(db):
     a = ITAsset(tenant_id=1, name="ws9", asset_type="infrastructure", platform_properties={})
     raw = {"id": "m9", "osPlatform": "Windows11", "vmMetadata": {"cloudProvider": "Azure", "vmId": "v1"},
            "ipAddresses": [{"ipAddress": "10.0.0.9", "macAddress": "AA"}], "machineTags": ["pci", "prod"],
-           "loggedOnUsers": [{"accountName": "bob"}], "userPrincipalName": "bob@corp", "lastSeen": NOW}
+           "loggedOnUsers": [{"accountName": "bob"}], "userPrincipalName": "bob@corp", "lastSeen": NOW,
+           "userDisplayName": "Bob", "imei": "35", "personId": "p1", "primarySipUrl": "bob@x", "phoneNumber": "1"}
     write_section(a, provider="defender", label="Microsoft Defender", category="edr", connection_id=1,
                   record_id="m9", data={}, raw=raw)
     db.add(a)
@@ -110,7 +111,7 @@ def test_whole_vendor_record_is_kept_without_personal_data(db):
     allf = a.platform_properties["connector_defender"]["all_fields"]
     assert allf["vmMetadata.cloudProvider"] == "Azure" and allf["ipAddresses.0.macAddress"] == "AA"
     assert allf["machineTags"] == ["pci", "prod"]
-    assert not any("user" in k.lower() or "logged" in k.lower() for k in allf)
+    assert not any(w in k.lower() for k in allf for w in ("user", "logged", "imei", "person", "sip", "phone"))
     _connect(db, "defender", "edr")
     [page] = asset_pages(db, a)["pages"]
     paths = [r["path"] for r in page["all_fields"]]

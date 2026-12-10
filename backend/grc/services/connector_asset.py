@@ -78,8 +78,9 @@ def _iso(dt: Any) -> Optional[str]:
 # Keys that name a person; dropped from the full vendor record (owner rule: no personal data on assets).
 _PERSONAL = ("email", "mail", "upn", "userprincipalname", "username", "user_name", "loggedonuser", "logged_on",
              "lastloggedon", "last_logged", "phone", "firstname", "first_name", "lastname", "last_name",
-             "fullname", "full_name", "displayname_user", "password", "secret", "token", "apikey", "api_key")
-_MAX_ALL_FIELDS = 600
+             "fullname", "full_name", "userdisplayname", "personid", "sipurl", "imei", "meid", "iccid", "udid",
+             "accountname", "password", "secret", "token", "apikey", "api_key")
+_MAX_ALL_FIELDS = 2000   # shortcut: hard cap per vendor record; raise if a vendor sends more
 
 
 def _personal(key: str) -> bool:
@@ -99,7 +100,7 @@ def flatten_record(raw: Any, prefix: str = "", out: Optional[Dict[str, Any]] = N
                 continue
             flatten_record(v, f"{prefix}.{k}" if prefix else str(k), out)
     elif isinstance(raw, (list, tuple)) and any(isinstance(x, (dict, list)) for x in raw):
-        for i, x in enumerate(list(raw)[:50]):
+        for i, x in enumerate(list(raw)[:200]):
             flatten_record(x, f"{prefix}.{i}", out)
     elif prefix and raw not in (None, "", [], {}):
         out[prefix] = _plain(raw)

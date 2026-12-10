@@ -7,8 +7,9 @@
  * The backend returns a page only while the connector is connected.
  */
 
-import React from 'react';
-import type { ConnectorAssetPage, ConnectorPageField } from '@/lib/api';
+import React, { useState } from 'react';
+import { connectorsApi, type ConnectorAssetPage, type ConnectorPageField } from '@/lib/api';
+import { useToast } from '@/components/ui/ToastProvider';
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
 import { CARD, MONO, Card, Row, Muted } from './_telemetry-cards';
 
@@ -37,6 +38,28 @@ function Stat({ label, value, sub }: { label: string; value: React.ReactNode; su
   );
 }
 
+function SyncButton({ page }: { page: ConnectorAssetPage }) {
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      await connectorsApi.sync(page.connection.id);
+      toast({ title: `${page.label} sync started`, message: 'It runs in the background; reload this page in a minute to see the new data.' });
+    } catch {
+      toast({ title: `${page.label} sync could not start`, message: 'Check the connection on the Connectors page.', type: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button type="button" onClick={run} disabled={busy}
+      className="text-[12px] font-semibold text-white bg-[#005B96] hover:bg-[#014A81] disabled:opacity-60 rounded-lg px-3 py-1.5 whitespace-nowrap">
+      {busy ? 'Starting…' : `Sync ${page.label}`}
+    </button>
+  );
+}
+
 export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
   const risk = page.groups.find((g) => g.title === 'Risk and protection');
   const rest = page.groups.filter((g) => g !== risk);
@@ -57,6 +80,7 @@ export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
               {page.record_id && <> · record <span className={MONO}>{page.record_id}</span></>}
             </div>
           </div>
+          <SyncButton page={page} />
         </div>
         <div className="flex flex-wrap border-t border-[#f0f3f5]">
           <Stat label="Template fields reported" value={`${page.fields_reported} / ${page.fields_total}`} sub="fields this connector can fill" />

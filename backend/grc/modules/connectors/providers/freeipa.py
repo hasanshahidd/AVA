@@ -14,6 +14,9 @@ Users are listed the way the IPA web UI lists them: `user_find` with pkey_only
 100. A `user_find` reply flagged `truncated` means the server's search size limit
 cut the list; that is logged so an admin can raise it.
 
+Hosts (fetch_devices): `host_find` with all=True, the IPA host registry (fqdn, OS, platform, location,
+MAC addresses, enrolment). The sync runner writes each host onto its asset after the user import.
+
 Docs: https://freeipa.readthedocs.io/en/latest/api/basic_usage.html
 """
 from __future__ import annotations
@@ -23,7 +26,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, DirectoryAdapter, DirectoryUser
+from ..base import ConnectionTestResult, DirectoryAdapter, DirectoryUser, EndpointDevice
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import FETCH_TIMEOUT, TEST_TIMEOUT, ok, probe, require_http_url
 
@@ -123,6 +126,22 @@ class FreeIpaDirectoryAdapter(DirectoryAdapter):
                     username=uid, active=not _locked(entry), raw=entry))
         return out
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        found = self._rpc("host_find", [], {"all": True, "sizelimit": 0})
+        if found.get("truncated"):
+            logger.warning("FreeIPA host_find was truncated by the server search size limit "
+                           "(ipasearchrecordslimit); only the first %s hosts are read", found.get("count"))
+        out: List[EndpointDevice] = []
+        for e in (found.get("result") or [])[:limit]:
+            if not isinstance(e, dict) or not _first(e, "fqdn"):
+                continue
+            # one-value LDAP lists flattened, so the asset fields read plain values
+            raw = {k: v[0] if isinstance(v, list) and len(v) == 1 else v for k, v in e.items()}
+            out.append(EndpointDevice(device_id=_first(e, "ipauniqueid") or _first(e, "fqdn"),
+                                      host_name=_first(e, "fqdn"), mac_address=_first(e, "macaddress"),
+                                      os_name=_first(e, "nsosversion"), raw=raw))
+        return out
+
 
 META = ProviderMeta(
     provider="freeipa_directory",
@@ -130,7 +149,8 @@ META = ProviderMeta(
     category="directory",
     description="Import users from FreeIPA or Red Hat Identity Management into User Management. Imported "
                 "people appear in User Management (no password; they sign in via SSO). Uses a read-only "
-                "IPA account; disabled (locked) users are not created.",
+                "IPA account; disabled (locked) users are not created. The IPA host registry (fqdn, OS, MAC, "
+                "location, enrolment) lands on assets.",
     auth_method="basic",
     fields=[
         ProviderField(key="console_url", label="IPA server URL", kind="url", required=True,

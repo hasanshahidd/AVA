@@ -310,15 +310,19 @@ def _meta(provider, label, adapter, fields, auth, docs, needs):
 METAS = [
     _meta("entra_directory", "Microsoft Entra ID", EntraDirectoryAdapter, ENTRA_META.fields,
           "client_credentials", "https://learn.microsoft.com/en-us/graph/api/user-list",
-          "Needs the User.Read.All application permission."),
+          "Needs the User.Read.All application permission. Optional: DeviceManagementManagedDevices.Read.All "
+          "brings the Intune managed devices onto assets."),
     _meta("okta_directory", "Okta", OktaDirectoryAdapter, OKTA_META.fields, "token",
           "https://developer.okta.com/docs/api/openapi/okta-management/management/tag/User/",
-          "The API token's admin role needs read access to users."),
+          "The API token's admin role needs read access to users (and devices, for the device list on assets)."),
     _meta("google_directory", "Google Workspace", GoogleDirectoryAdapter, GOOGLE_FIELDS, "client_credentials",
           "https://developers.google.com/admin-sdk/directory/reference/rest/v1/users/list",
-          "Delegate the admin.directory.user.readonly scope to the service account."),
+          "Delegate the admin.directory.user.readonly scope to the service account. Optional: "
+          "admin.directory.device.chromeos.readonly and admin.directory.device.mobile.readonly bring "
+          "ChromeOS and mobile devices onto assets."),
     _meta("jumpcloud_directory", "JumpCloud", JumpCloudDirectoryAdapter, JUMPCLOUD_META.fields, "api_key",
-          "https://docs.jumpcloud.com/api/1.0/index.html#tag/Systemusers", "Uses an admin API key."),
+          "https://docs.jumpcloud.com/api/1.0/index.html#tag/Systemusers",
+          "Uses an admin API key. JumpCloud systems (devices) land on assets."),
     _meta("keycloak_directory", "Keycloak", KeycloakDirectoryAdapter, KEYCLOAK_FIELDS, "client_credentials",
           "https://www.keycloak.org/docs-api/latest/rest-api/index.html#_users",
           "The service account needs the view-users role."),
@@ -332,5 +336,5 @@ METAS = [
           "The API credential needs the Read Users (or Read All) scope."),
     _meta("duo_directory", "Cisco Duo", DuoDirectoryAdapter, DUO_META.fields, "api_key",
           "https://duo.com/docs/adminapi#retrieve-users",
-          "The Admin API application needs \"Grant read resource\"."),
+          "The Admin API application needs \"Grant read resource\". The endpoints that use Duo land on assets."),
 ]

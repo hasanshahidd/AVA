@@ -902,4 +902,15 @@ def _sync_directory(adapter, conn: IntegrationConnection, db: Session) -> SyncRe
     db.commit()
     result.items_updated = created + updated
     result.details["directory"] = {"created": created, "updated": updated, "skipped": skipped}
+    if hasattr(adapter, "fetch_devices"):  # a directory with a device / host inventory: those land on assets too
+        try:
+            devices = adapter.fetch_devices()
+        except Exception as exc:  # noqa: BLE001 - the people import above stands
+            logger.warning("Directory device list failed for connection %s: %s", conn.id, exc)
+            if getattr(adapter, "devices_optional", False):
+                result.details["devices_error"] = str(exc)[:500]
+            else:
+                result.errors.append(f"devices: {exc}")
+        else:
+            _write_devices(devices, conn, db, result)
     return result

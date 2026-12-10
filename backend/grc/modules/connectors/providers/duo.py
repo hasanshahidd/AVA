@@ -10,6 +10,11 @@ joined by newlines. The Admin API application needs "Grant read log".
 
 Logs API: GET /admin/v2/logs/authentication?mintime=<ms>&maxtime=<ms>&limit=<n>
 Docs: https://duo.com/docs/adminapi#authentication-logs
+
+Device inventory (optional, fetch_devices): GET /admin/v1/endpoints?limit=500&offset=n, the endpoints that
+accessed Duo with their Duo Desktop health (disk encryption, firewall, OS support). Needs "Grant resource -
+Read" on the same Admin API application; without it only the device list is skipped.
+Docs: https://duo.com/docs/adminapi#retrieve-endpoints
 """
 from __future__ import annotations
 
@@ -25,7 +30,7 @@ from urllib.parse import quote
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import aware, FETCH_TIMEOUT, ok, parse_ts, probe
 
@@ -92,6 +97,37 @@ class DuoAdapter(SiemAdapter):
         since = aware(since) or datetime.now(timezone.utc) - timedelta(days=1)
         return [_to_event(r) for r in self._authlogs(since, limit)[:limit]]
 
+    # ─── device list: Duo endpoints ───────────────────────────────────
+    devices_optional = True  # needs "Grant resource - Read"; the log pull needs only "Grant read log"
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        rows: List[Dict[str, Any]] = []
+        offset = 0
+        for _ in range(_MAX_DEVICE_PAGES):
+            body = ok(VENDOR, self._get("/admin/v1/endpoints", {"limit": _ENDPOINT_PAGE, "offset": offset}),
+                      "endpoint list (Grant resource - Read)").json() or {}
+            rows.extend(r for r in body.get("response") or [] if isinstance(r, dict))
+            nxt = (body.get("metadata") or {}).get("next_offset")
+            if nxt in (None, "") or len(rows) >= limit:
+                break
+            offset = int(nxt)
+        return [_endpoint(r) for r in rows[:limit]]
+
+
+_ENDPOINT_PAGE = 500  # the endpoints page ceiling
+_MAX_DEVICE_PAGES = 100
+
+
+def _endpoint(r: Dict[str, Any]) -> EndpointDevice:
+    ident, kind = r.get("device_identifier") or None, r.get("device_identifier_type")
+    seen = parse_ts(r["last_updated"]) if r.get("last_updated") else None
+    return EndpointDevice(
+        device_id=str(r.get("epkey")),
+        host_name=r.get("device_name") or (ident if kind == "fqdn" else None),
+        serial_number=ident if kind == "hardware_serial" else None,
+        os_name=" ".join(x for x in (r.get("os_family"), r.get("os_version")) if x) or None,
+        agent_status=agent_status_from_last_seen(seen), last_seen=seen, raw=r)
+
 
 def _to_event(row: Dict[str, Any]) -> SecurityEvent:
     result = str(row.get("result") or "").lower()
@@ -118,7 +154,8 @@ META = ProviderMeta(
     label="Cisco Duo",
     category="identity",
     description="Pull Duo MFA authentication logs. Denied attempts and user-reported fraud surface "
-                "as identity-risk evidence.",
+                "as identity-risk evidence. Optional: give the Admin API application \"Grant resource - Read\" "
+                "so the endpoints that use Duo (with their disk encryption, firewall and OS support) land on assets.",
     auth_method="api_key",
     fields=[
         ProviderField(key="api_host", label="API hostname", kind="text", required=True,

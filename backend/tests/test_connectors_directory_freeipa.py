@@ -83,6 +83,7 @@ def test_sync_directory_imports_ipa_people(monkeypatch):
     monkeypatch.setattr(adapter, "fetch_users", lambda **kw: [
         DirectoryUser(external_id="u-1", email="ana@bank.com", display_name="Ana Diaz", username="ana"),
         DirectoryUser(external_id="u-2", email="zed@bank.com", display_name="Zed", username="zed", active=False)])
+    monkeypatch.setattr(adapter, "fetch_devices", lambda **kw: [])  # hosts: tests/test_connector_devices_identity_directory.py
     res = _sync_directory(adapter, SimpleNamespace(id=9, integration_type="freeipa_directory", category="directory"), db)
     assert res.success and res.details["directory"]["created"] == 1
     assert db.query(GRCUser).filter_by(email="ana@bank.com").one().external_provider == "freeipa_directory"
