@@ -883,7 +883,7 @@ def _sync_directory(adapter, conn: IntegrationConnection, db: Session) -> SyncRe
                 unloginable = bcrypt.hashpw(secrets.token_urlsafe(32).encode(), bcrypt.gensalt(rounds=4)).decode()
                 db.add(GRCUser(username=email[:100], email=email, password_hash=unloginable,
                                display_name=person.display_name or email, is_active=True,
-                               external_provider=provider, external_id=person.external_id[:128]))
+                               external_provider=provider, external_id=person.external_id[:512]))
             created += 1
         except IntegrityError:
             skipped += 1

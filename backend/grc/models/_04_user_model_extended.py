@@ -23,7 +23,7 @@ class GRCUser(Base):
     last_login = Column(DateTime, nullable=True)
     # Federated identity (e.g. Microsoft Entra ID). NULL for local-password users.
     external_provider = Column(String(32), nullable=True, index=True)
-    external_id = Column(String(128), nullable=True, index=True)
+    external_id = Column(String(512), nullable=True, index=True)  # AD DNs can exceed 128
 
     # ---- Access-review enrichment (synced from Microsoft Entra Graph) ----
     # Written by grc.modules.access_review.enrichment.sync_population and read

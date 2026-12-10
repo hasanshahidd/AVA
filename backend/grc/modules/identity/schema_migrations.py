@@ -90,7 +90,7 @@ def _ensure_index(engine: Engine, table: str, columns: str, index_name: str) -> 
 # Each tuple: (table, column, ddl_type)
 _COLUMN_ADDS = [
     ("grc_users", "external_provider", "VARCHAR(32)"),
-    ("grc_users", "external_id", "VARCHAR(128)"),
+    ("grc_users", "external_id", "VARCHAR(512)"),
     ("grc_user_roles", "source", "VARCHAR(16)"),
     # Access-review enrichment columns on grc_users (synced from Entra Graph).
     # Must mirror the ORM columns in models/_04_user_model_extended.py so the
@@ -167,6 +167,30 @@ def _ensure_column_nullable(engine: Engine, table: str, column: str) -> None:
         logger.exception("Failed to drop NOT NULL on %s.%s", table, column)
 
 
+def _ensure_column_width(engine: Engine, table: str, column: str, width: int) -> None:
+    """WIDEN a VARCHAR column to `width` when it is currently narrower (an existing DB
+    whose external_id was VARCHAR(128) before AD DNs needed more). Never shrinks, and is
+    a no-op when already at or above `width` — so a DB already at 512 is untouched.
+    Postgres only; sqlite ignores VARCHAR length, so there is nothing to alter there."""
+    try:
+        if engine.dialect.name != "postgresql":
+            return
+        inspector = inspect(engine)
+        if not inspector.has_table(table):
+            return
+        col = {c["name"]: c for c in inspector.get_columns(table)}.get(column)
+        if not col:
+            return
+        cur = getattr(col.get("type"), "length", None)
+        if cur is None or cur >= width:  # unlimited text, or already wide enough
+            return
+        with engine.begin() as conn:
+            conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE VARCHAR({width})"))
+        logger.info("Widened %s.%s to VARCHAR(%d)", table, column, width)
+    except Exception:
+        logger.exception("Failed to widen %s.%s to VARCHAR(%d)", table, column, width)
+
+
 def _ensure_for_engine(engine: Engine) -> None:
     """Apply identity-related column adds + index adds against a single engine.
     Memoized per Engine instance for the process lifetime."""
@@ -181,6 +205,7 @@ def _ensure_for_engine(engine: Engine) -> None:
             ok = _ensure_column(engine, table=table, column=column, ddl_type=ddl_type)
             all_ok = all_ok and ok
         _ensure_password_hash_nullable(engine)
+        _ensure_column_width(engine, "grc_users", "external_id", 512)
         for table, column in _NULLABLE_RELAXATIONS:
             _ensure_column_nullable(engine, table=table, column=column)
         for table, columns, index_name in _INDEX_ADDS:

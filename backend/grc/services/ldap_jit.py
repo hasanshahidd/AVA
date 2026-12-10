@@ -155,7 +155,7 @@ def first_sign_in(db: Session, tid: int, username: Optional[str], password: Opti
             return existing  # the same directory person, signing in under their UPN
         return _refuse(db, tid, upn, "email belongs to an existing account")
 
-    if len(email) > 100 or len(dn) > 128:  # grc_users.username / external_id widths; never truncate a DN
+    if len(email) > 100 or len(dn) > 512:  # grc_users.username / external_id widths; never truncate a DN
         return _refuse(db, tid, upn, "email or distinguished name too long for an account")
     role = db.query(Role).filter(Role.id == cfg.ldap_jit_role_id,
                                  (Role.tenant_id == tid) | Role.tenant_id.is_(None)).first()
