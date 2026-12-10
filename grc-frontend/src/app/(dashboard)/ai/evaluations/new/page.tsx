@@ -8,12 +8,13 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, Check, Play } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, ListChecks, Lock, MessagesSquare, Play } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { focusRing, T } from '@/lib/interactive/tokens';
 import { Box } from '../../../admin/ai-guardrails/_box';
 import { api, catLabel, errText, KEYS, usd, type Estimate, type ExperimentBody, type Meta, type RealSource, type RealUsage, type Scorer, type SourceFilter } from '../_api';
 import { BTN, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY } from '../_ui';
+import { HowStrip, LogoPick, SourceMark } from '../_real';
 
 type Picked = Record<string, number>;   // scorer key -> threshold
 type Form = {
@@ -79,16 +80,30 @@ function StepNav({ steps, step, setStep, ok }: { steps: string[]; step: number; 
   );
 }
 
-function ModeCard({ on, title, text, onClick }: { on: boolean; title: string; text: string; onClick: () => void }) {
+function ModeCard({ on, title, text, icon, badge, onClick }: { on: boolean; title: string; text: string; icon: ReactNode; badge?: ReactNode; onClick: () => void }) {
   return (
     <button type="button" role="radio" aria-checked={on} onClick={onClick}
-      className={`flex flex-1 flex-col gap-0.5 rounded-lg border p-2.5 text-left ${focusRing}`}
+      className={`flex min-w-0 flex-1 items-start gap-2.5 rounded-lg border p-2.5 text-left ${focusRing}`}
       style={{ borderColor: on ? T.base : T.border, background: on ? T.soft : '#fff', boxShadow: on ? `inset 0 0 0 1px ${T.base}` : undefined }}>
-      <span className="text-[13px] font-semibold" style={{ color: T.text }}>{title}</span>
-      <span className="text-[11.5px] leading-snug" style={{ color: T.muted }}>{text}</span>
+      <span className="mt-0.5 shrink-0">{icon}</span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="text-[13px] font-semibold" style={{ color: T.text }}>{title}</span>
+          {badge}
+        </span>
+        <span className="text-[11.5px] leading-snug" style={{ color: T.muted }}>{text}</span>
+      </span>
+      <span aria-hidden className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border" style={{ borderColor: on ? T.base : T.faint, background: '#fff' }}>
+        {on && <span className="h-2 w-2 rounded-full" style={{ background: T.base }} />}
+      </span>
     </button>
   );
 }
+
+/** A mode's icon in a tile: filled when picked. */
+const ModeIcon = ({ on, children }: { on: boolean; children: ReactNode }) => (
+  <span aria-hidden className="grid h-7 w-7 place-items-center rounded-md" style={{ background: on ? T.base : T.subtle, color: on ? '#fff' : T.base }}>{children}</span>
+);
 
 function Pick({ label, value, onChange, children }: { label: string; value: string | number | undefined; onChange: (v: string) => void; children: ReactNode }) {
   return (
@@ -105,59 +120,78 @@ const SOURCE_TEXT: Record<RealSource, { title: string; text: string; off: string
     off: 'AI Observability is not capturing prompt and reply text (it is off by default), so only turns captured earlier can be scored.', where: '/ai/observability/settings' },
 };
 
+function KeepsText({ on }: { on: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[10.5px] font-semibold"
+      style={on ? { background: '#ECFDF5', color: T.success } : { background: '#FFFBEB', color: T.warning }}>
+      <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'currentColor' }} aria-hidden />{on ? 'Storing text' : 'Not storing text'}
+    </span>
+  );
+}
+
 function RealUsagePanel({ ru, src, filt, setSrc, setFilt }: {
   ru: RealUsage; src: RealSource; filt: SourceFilter; setSrc: (s: RealSource) => void; setFilt: (f: SourceFilter) => void;
 }) {
   const num = (v: string) => (v ? Number(v) : undefined);
   const g = ru.gateway;
+  const pickSelect = (label: string, value: string | number | undefined, onChange: (v: string) => void) =>
+    (children: ReactNode) => <Pick label={label} value={value} onChange={onChange}>{children}</Pick>;
   return (
     <div className="flex flex-col gap-3 p-3" style={{ color: T.ink2 }}>
       <div className="flex flex-col gap-2 sm:flex-row" role="radiogroup" aria-label="Where the real usage comes from">
         {(['gateway', 'observability'] as const).map((k) => (
-          <ModeCard key={k} on={src === k} title={SOURCE_TEXT[k].title} text={SOURCE_TEXT[k].text} onClick={() => setSrc(k)} />
+          <ModeCard key={k} on={src === k} title={SOURCE_TEXT[k].title} text={SOURCE_TEXT[k].text} onClick={() => setSrc(k)}
+            icon={<SourceMark src={k} size={28} on={src === k} />} badge={<KeepsText on={ru[k].keeps_text} />} />
         ))}
       </div>
+      <HowStrip src={src} />
       {!ru[src].keeps_text && (
-        <p className="m-0 rounded-md border px-3 py-2 text-[12px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: T.warning }}>
-          {SOURCE_TEXT[src].off} <Link href={SOURCE_TEXT[src].where} className="font-semibold underline">Turn it on in Settings</Link>.
+        <p className="m-0 flex items-start gap-2 rounded-md border px-3 py-2 text-[12px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: T.warning }} role="status">
+          <AlertTriangle size={14} className="mt-[1px] shrink-0" aria-hidden />
+          <span>{SOURCE_TEXT[src].off} <Link href={SOURCE_TEXT[src].where} className={`font-semibold underline ${focusRing}`}>Turn it on in Settings</Link>.</span>
         </p>
       )}
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Pick label="Period" value={filt.days ?? 7} onChange={(v) => setFilt({ ...filt, days: Number(v) })}>
           {DAYS.map((d) => <option key={d} value={d}>Last {d === 1 ? '24 hours' : `${d} days`}</option>)}
         </Pick>
         <label className={LABEL}>How many calls (newest first)
-          <input type="number" min={1} max={ru.max_sample} value={filt.sample ?? ru.default_sample}
-            onChange={(e) => setFilt({ ...filt, sample: Math.min(ru.max_sample, Math.max(1, Math.round(Number(e.target.value) || 1))) })}
-            className={`${INPUT} tabular-nums`} style={{ borderColor: T.border, color: T.text }} />
+          <span className="flex items-center gap-2">
+            <input type="number" min={1} max={ru.max_sample} value={filt.sample ?? ru.default_sample}
+              onChange={(e) => setFilt({ ...filt, sample: Math.min(ru.max_sample, Math.max(1, Math.round(Number(e.target.value) || 1))) })}
+              className={`${INPUT} w-full min-w-0 tabular-nums`} style={{ borderColor: T.border, color: T.text }} />
+            <span className="shrink-0 whitespace-nowrap text-[11px] font-normal" style={{ color: T.muted }}>of at most {ru.max_sample}</span>
+          </span>
         </label>
-        {src === 'gateway' ? (
+        {src === 'gateway' && (
           <Pick label="Key" value={filt.key_id} onChange={(v) => setFilt({ ...filt, key_id: num(v) })}>
             <option value="">Every key</option>
             {g.keys.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
           </Pick>
-        ) : (
-          <Pick label="App or agent" value={filt.source_id} onChange={(v) => setFilt({ ...filt, source_id: num(v) })}>
-            <option value="">Every app and agent</option>
-            {ru.observability.sources.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </Pick>
         )}
-      </div>
-      {src === 'gateway' && (g.apps.length > 0 || g.routes.length > 0) && (
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Pick label="App" value={filt.app_tag} onChange={(v) => setFilt({ ...filt, app_tag: v || undefined })}>
-            <option value="">Every app</option>
-            {g.apps.map((a) => <option key={a} value={a}>{a}</option>)}
-          </Pick>
+        {src === 'gateway' && g.routes.length > 0 && (
           <Pick label="Route" value={filt.route} onChange={(v) => setFilt({ ...filt, route: v || undefined })}>
             <option value="">Every route</option>
             {g.routes.map((r) => <option key={r} value={r}>{r}</option>)}
           </Pick>
-        </div>
+        )}
+      </div>
+      {src === 'gateway' ? g.apps.length > 0 && (
+        <LogoPick label="App" all="Every app" value={filt.app_tag ?? ''} options={g.apps.map((a) => ({ value: a, name: a }))}
+          onChange={(v) => setFilt({ ...filt, app_tag: v || undefined })} select={pickSelect('App', filt.app_tag, (v) => setFilt({ ...filt, app_tag: v || undefined }))} />
+      ) : ru.observability.sources.length > 0 ? (
+        <LogoPick label="App or agent" all="Every app and agent" value={filt.source_id != null ? String(filt.source_id) : ''}
+          options={ru.observability.sources.map((x) => ({ value: String(x.id), name: x.name }))}
+          onChange={(v) => setFilt({ ...filt, source_id: num(v) })} select={pickSelect('App or agent', filt.source_id, (v) => setFilt({ ...filt, source_id: num(v) }))} />
+      ) : (
+        <p className="m-0 text-[11.5px]" style={{ color: T.muted }}>No app or agent reports to AI Observability yet: every captured turn is taken.</p>
       )}
-      <p className="m-0 text-[11.5px]" style={{ color: T.muted }}>
-        No model is called: each reply is scored as your app received it, by the judge you pick next. Blocked and failed calls are left out.
-        The prompts and replies are copied into the experiment and only users who may read captured text (admin settings) see them; everyone else sees the scores.
+      <p className="m-0 flex items-start gap-2 rounded-md border px-3 py-2 text-[11.5px]" style={{ borderColor: T.border, background: T.subtle, color: T.muted }}>
+        <Lock size={13} className="mt-[1px] shrink-0" style={{ color: T.base }} aria-hidden />
+        <span>
+          No model is called: each reply is scored as your app received it, by the judge you pick next. Blocked and failed calls are left out.
+          The prompts and replies are copied into the experiment and only users who may read captured text (admin settings) see them; everyone else sees the scores.
+        </span>
       </p>
     </div>
   );
@@ -310,8 +344,10 @@ export default function NewExperimentPage() {
         actions={<Link href="/ai/evaluations" className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</Link>} />
       <div className="flex flex-col gap-2 pb-2 sm:flex-row" role="radiogroup" aria-label="What to evaluate" data-ai-eval-mode={f.mode}>
         <ModeCard on={!real} title="Test prompts" text="Send a dataset of prompts to a model and score its answers. For choosing or checking a model before use."
-          onClick={() => { set({ mode: 'dataset' }); setStep(0); }} />
+          icon={<ModeIcon on={!real}><ListChecks size={15} /></ModeIcon>} onClick={() => { set({ mode: 'dataset' }); setStep(0); }} />
         <ModeCard on={real} title="Real usage" text="Score the prompts and replies your apps and agents already exchanged, from the AI gateway or AI Observability."
+          icon={<ModeIcon on={real}><MessagesSquare size={15} /></ModeIcon>}
+          badge={<span className="inline-flex items-center gap-1 whitespace-nowrap text-[10.5px] font-semibold" style={{ color: T.muted }}><SourceMark src="gateway" size={14} on={false} /><SourceMark src="observability" size={14} on={false} />No model called</span>}
           onClick={() => { set({ mode: 'real' }); setStep(0); }} />
       </div>
       <div className="pb-2"><StepNav steps={flow.map((x) => x.label)} step={step} setStep={setStep} ok={ok} /></div>
@@ -432,7 +468,8 @@ export default function NewExperimentPage() {
                 </label>
               )}
               {real ? (
-                <div className="flex flex-wrap gap-1.5 text-[11.5px]" style={{ color: T.muted }}>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: T.muted }}>
+                  <SourceMark src={f.src} size={14} />
                   <span>Scoring up to <b style={{ color: T.text }}>{f.filt.sample ?? m.real_usage.default_sample}</b> {SOURCE_TEXT[f.src].title.toLowerCase()} from the last {f.filt.days ?? 7} days,</span>
                   <span>judged by <b className="font-mono" style={{ color: T.text }}>{f.judgeModel}</b>.</span>
                   <span>The prompts and replies, as stored (secrets masked; personal data masked when masking is on), are sent to the judge&apos;s provider.</span>

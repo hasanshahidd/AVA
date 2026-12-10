@@ -7,7 +7,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Columns2, Plus, Search, ShieldAlert } from 'lucide-react';
+import { Columns2, MessagesSquare, Plus, Search, ShieldAlert } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { focusRing, T } from '@/lib/interactive/tokens';
@@ -15,6 +15,7 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Meta, type Point, type Status } from './_api';
 import { BTN, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip, TD, TH } from './_ui';
 import { BrandLogo } from '@/components/ui/BrandLogo';
+import { SOURCE_NAME, SOURCE_SHORT, SourceMark } from './_real';
 
 const STATUSES: Status[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
 const RANGES = ['7', '30', '90'] as const;
@@ -156,7 +157,7 @@ export default function EvaluationsPage() {
 
   return (
     <div className="flex min-h-0 flex-col" data-ai-evaluations>
-      <EvalHeader title="LLM evaluations" sub="Run a model over a set of prompts and let an AI judge score every answer."
+      <EvalHeader title="LLM evaluations" sub="Score a model on a set of test prompts, or the replies your AI apps really gave, with an AI judge."
         how={(
           <>
             An <b>experiment</b> sends every prompt of a dataset to the model under test, then a second model, the
@@ -175,6 +176,10 @@ export default function EvaluationsPage() {
             <b>Cost.</b> An experiment estimated above the workspace&apos;s cost limit needs a confirmation to start. A
             running experiment stops at 1.5 times its estimate or at the limit, whichever is higher, and when the
             workspace&apos;s monthly AI limit (AI gateway settings) is used up. Resume continues it.
+            <br /><br />
+            <b>Real usage.</b> An experiment can instead score the prompts and replies your apps already exchanged, stored
+            by the AI gateway or captured by AI Observability. No model is called; only the judge runs. That text is
+            shown only to users with the admin:settings:edit permission.
             <br /><br />
             <b>Data handling.</b> Evaluation prompts, their context and the model&apos;s answers are sent unredacted to
             the judge&apos;s provider and stored with the experiment. Anyone with AI governance view access can read them.
@@ -251,10 +256,13 @@ export default function EvaluationsPage() {
                             </td>
                             <td className={TD}>
                               <Link href={`/ai/evaluations/${e.id}`} onClick={(ev) => ev.stopPropagation()} className={`font-semibold text-[#0F172A] hover:underline ${focusRing}`} style={{ overflowWrap: 'anywhere' }}>{e.name}</Link>
-                              <div className="text-[11px]" style={{ color: T.muted }}>{e.data_source ? <span className="rounded bg-[#ECFDF5] px-1 font-semibold text-[#047857]">Real usage</span> : <>{e.dataset.name} v{e.dataset.version}</>}{e.source === 'ci' && <span className="ml-1.5 rounded bg-[#EEF2FF] px-1 font-semibold text-[#4338CA]">CI</span>}</div>
+                              <div className="text-[11px]" style={{ color: T.muted }}>{e.data_source ? <span className="inline-flex items-center gap-1 rounded bg-[#ECFDF5] px-1 font-semibold text-[#047857]" title={`Real usage: ${SOURCE_NAME[e.data_source]}`}><MessagesSquare size={11} aria-hidden />Real usage</span> : <>{e.dataset.name} v{e.dataset.version}</>}{e.source === 'ci' && <span className="ml-1.5 rounded bg-[#EEF2FF] px-1 font-semibold text-[#4338CA]">CI</span>}</div>
                             </td>
                             <td className={TD}>{e.data_source
-                              ? <><div className="text-[11.5px] font-semibold" style={{ color: T.text }}>{e.data_source === 'gateway' ? 'AI gateway calls' : 'Observed AI apps'}</div><div className="text-[11px]" style={{ color: T.muted }}>{e.target.model === 'as-used' ? 'as used' : e.target.model}</div></>
+                              ? <><div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: T.text }} title={SOURCE_NAME[e.data_source]}><SourceMark src={e.data_source} size={16} /><span className="truncate">{SOURCE_SHORT[e.data_source]}</span></div>
+                                <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]" style={{ color: T.muted }}>{e.target.model === 'as-used'
+                                  ? 'Models as used'
+                                  : <><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={14} decorative /><span className="truncate font-mono" title={e.target.model}>{e.target.model}</span></>}</div></>
                               : <><div className="flex items-center gap-1.5 font-mono text-[11.5px]" style={{ overflowWrap: 'anywhere' }}><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={16} decorative />{e.target.model}</div><div className="text-[11px]" style={{ color: T.muted }}>{e.target.connection}</div></>}</td>
                             <td className={TD}>
                               <StatusChip s={e.status} cancelling={e.cancel_requested} />
