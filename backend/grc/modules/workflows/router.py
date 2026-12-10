@@ -475,7 +475,10 @@ WEBHOOK_MAX_SKEW = 300
 async def webhook(tenant_slug: str, workflow_id: int, request: Request):
     """Sign with: X-Caiva-Timestamp: <unix seconds>
                   X-Caiva-Signature: sha256=<hex hmac_sha256(secret, f"{timestamp}.{raw body}")>"""
+    from starlette.concurrency import run_in_threadpool
+
     from grc.db import open_tenant_session
+    from grc.modules.itsm_integrations.odata import _TENANT, _active_slug
 
     body = await request.body()
     if len(body) > WEBHOOK_MAX_BYTES:
@@ -485,8 +488,12 @@ async def webhook(tenant_slug: str, workflow_id: int, request: Request):
     sig = request.headers.get("x-caiva-signature", "").removeprefix("sha256=")
     if not ts.isdigit() or abs(now - int(ts)) > WEBHOOK_MAX_SKEW:
         raise HTTPException(status_code=401, detail="Missing or stale timestamp")
+    # Master-DB check first (as the OData feed does): no tenant engine for an unknown or inactive tenant.
+    slug = await run_in_threadpool(_active_slug, tenant_slug) if _TENANT.fullmatch(tenant_slug) else None
+    if not slug:
+        raise HTTPException(status_code=401, detail="Invalid signature")
     try:
-        db = open_tenant_session(tenant_slug)
+        db = open_tenant_session(slug)
     except Exception:  # noqa: BLE001 — unknown tenant looks like a bad signature
         raise HTTPException(status_code=401, detail="Invalid signature")
     try:

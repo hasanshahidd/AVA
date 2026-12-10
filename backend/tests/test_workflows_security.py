@@ -202,3 +202,24 @@ def test_deeply_nested_json_is_a_clean_400(api):
     c, _, _ = api
     r = c.post("/workflows/import", content="[" * 100_000 + "]" * 100_000)
     assert r.status_code in (400, 413)
+
+
+@pytest.mark.parametrize("slug,active", [("nobody", None), ("sleepy", None), ("Bad.Slug", "x")])
+def test_webhook_for_unknown_or_inactive_tenant_opens_no_tenant_db(monkeypatch, slug, active):
+    """Master-DB check first: an unknown / inactive tenant (lookup -> None) or a malformed slug is the
+    same 401 as a bad signature, and no tenant engine is created."""
+    import time
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from grc.modules.itsm_integrations import odata as O
+    from grc.modules.workflows import router as R
+    opened = []
+    monkeypatch.setattr(O, "_active_slug", lambda s: active)
+    monkeypatch.setattr("grc.db.open_tenant_session", lambda s: opened.append(s))
+    app = FastAPI()
+    app.include_router(R.router)
+    r = TestClient(app).post(f"/workflows/hooks/{slug}/1", content=b"{}",
+                             headers={"X-Caiva-Timestamp": str(int(time.time())), "X-Caiva-Signature": "sha256=00"})
+    assert r.status_code == 401 and opened == []
