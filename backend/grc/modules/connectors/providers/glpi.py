@@ -2,9 +2,9 @@
 
   * `GET <base>/initSession` with `Authorization: user_token <token>` (+ optional
     `App-Token`) → `{"session_token": ...}`.
-  * `GET <base>/Computer?expand_dropdowns=true&range=<start>-<end>` with the
-    `Session-Token` header → a JSON list (200 full / 206 partial); the total is
-    in the `Content-Range: <start>-<end>/<total>` header.
+  * `GET <base>/Computer?expand_dropdowns=true&with_networkports=true&range=<start>-<end>`
+    with the `Session-Token` header → a JSON list of full Computer records (200 full /
+    206 partial); the total is in the `Content-Range: <start>-<end>/<total>` header.
   * `GET <base>/killSession` releases the session (best-effort).
 
 Dropdown ids (manufacturer, model, location, state, type) come back as names
@@ -61,8 +61,10 @@ class GlpiAdapter(CmdbAdapter):
             logger.debug("GLPI killSession failed", exc_info=True)
 
     def _page(self, session: str, start: int, size: int):
+        # with_networkports: the computer's network ports (MAC / IP) ride along in `_networkports`.
         resp = check(self._get("/Computer", session, params={
-            "expand_dropdowns": "true", "range": f"{start}-{start + size - 1}"}), LABEL, "Computer read", ok=(200, 206))
+            "expand_dropdowns": "true", "with_networkports": "true", "range": f"{start}-{start + size - 1}"}),
+            LABEL, "Computer read", ok=(200, 206))
         total = None
         crange = resp.headers.get("Content-Range") or ""
         if "/" in crange:

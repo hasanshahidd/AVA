@@ -82,12 +82,11 @@ class BroadcomCmdbAdapter(CaSdmRestMixin, CmdbAdapter):
 
     def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
         obj, amap, wc = self._ci_object(), self._attr_map(), self._filter()
-        from ..asset_fields import ASSET_FIELDS  # the vendor fields kept on the asset are requested too
-        attrs = sorted(set(amap.values()) | {f.path for f in ASSET_FIELDS.get(self.provider, ())})
         cis: List[ConfigurationItem] = []
         start = 1
         while True:
-            rows, total = self._collection(obj, attrs=attrs, wc=wc, start=start, size=_PAGE_SIZE)
+            # X-Obj-Attrs "*": every attribute of the CI (SREL, BREL and plain), not a named selection.
+            rows, total = self._collection(obj, attrs=["*"], wc=wc, start=start, size=_PAGE_SIZE)
             cis.extend(self._to_ci(r, amap) for r in rows)
             start += len(rows)
             # Stop on an empty page or once past @TOTAL_COUNT. A short page alone is not

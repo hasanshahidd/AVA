@@ -43,7 +43,8 @@ def itop(monkeypatch):
             return {"code": 100, "message": "Unknown operation or class"}
         if op["key"] != "SELECT Server WHERE status != 'obsolete'":
             return {"code": 100, "message": "OQL syntax error"}
-        if set(op["output_fields"].split(",")) - SERVER_FIELDS:
+        # "*" / "*+" = every attribute; a named attribute the data model lacks is rejected.
+        if op["output_fields"] not in ("*", "*+") and set(op["output_fields"].split(",")) - SERVER_FIELDS:
             return {"code": 100, "message": "Invalid attribute code in output_fields"}
         rows = [(k, v) for k, v in servers.items() if v["status"] != "obsolete"]
         lim, page = int(op.get("limit", 0)), int(op.get("page", 1))
@@ -81,6 +82,8 @@ def test_page_paged_import_with_telemetry(itop):
         ("srv003.corp.local", "srv003.corp.local", "10.9.0.3", "IT-3", "Dell", "PowerEdge R760", "Linux RHEL 9", "Lyon DC")
     assert (c.status, c.owner, c.criticality, c.environment, c.ci_type) == \
         ("production", "Retail Banking", "high", None, "Server")
+    assert c.raw["fields"] == _srv(3)  # every attribute iTop holds for the CI
+    assert {json.loads(q.form["json_data"])["output_fields"] for q in m.requests_to("/webservices/rest.php")} == {"*+"}
 
 
 def test_pre_3_0_server_ignoring_paging_is_read_once(itop, monkeypatch):

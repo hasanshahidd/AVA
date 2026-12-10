@@ -21,7 +21,8 @@ def _row(i):
             "ip_address": f"10.1.0.{i % 250}", "mac_address": "00:11:22:33:44:55", "serial_number": f"SN{i}",
             "manufacturer": "Dell Inc.", "model_id": "PowerEdge R650", "os": "Linux Red Hat", "os_version": "9.4",
             "location": "London DC1", "operational_status": "Operational", "sys_class_name": "cmdb_ci_linux_server",
-            "owned_by": "Jane Doe", "used_for": "Production"}
+            "owned_by": "Jane Doe", "used_for": "Production", "cpu_count": "16", "ram": "65536",
+            "install_status": "Installed", "warranty_expiration": "2027-03-31"}
 
 
 @pytest.fixture()
@@ -33,10 +34,10 @@ def sn(monkeypatch):
         if r.query.get("sysparm_query", "operational_status=1") != "operational_status=1":
             return 400, {"error": {"message": "bad query"}}
         off, lim = int(r.query.get("sysparm_offset", 0)), int(r.query["sysparm_limit"])
-        fields = r.query.get("sysparm_fields", "").split(",")
+        fields = r.query.get("sysparm_fields")  # absent = every field of the record (Table API default)
         if r.query.get("sysparm_display_value") not in (None, "true"):
             return 400, {"error": {"message": "display values expected"}}
-        page = [{k: v for k, v in x.items() if k in fields} for x in rows[off:off + lim]]
+        page = [{k: v for k, v in x.items() if not fields or k in fields.split(",")} for x in rows[off:off + lim]]
         return 200, {"result": page}, {"X-Total-Count": str(len(rows))}
 
     m.route("GET", "/api/now/table/cmdb_ci_computer", auth=basic(USER, PASSWORD), query=PARAMS,
@@ -67,6 +68,8 @@ def test_offset_paged_import_with_telemetry(sn, monkeypatch):
     assert (c.manufacturer, c.model, c.os_name, c.ci_type) == ("Dell Inc.", "PowerEdge R650", "Linux Red Hat 9.4",
                                                                "cmdb_ci_linux_server")
     assert (c.status, c.owner, c.environment, c.criticality) == ("Operational", "Jane Doe", "Production", None)
+    assert c.raw == _row(7)  # the whole CI record, not a field selection
+    assert all("sysparm_fields" not in q.query for q in sn.requests_to("/api/now/table/cmdb_ci_computer"))
 
 
 def test_server_error_is_clean(sn):

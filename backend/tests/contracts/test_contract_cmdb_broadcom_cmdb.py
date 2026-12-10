@@ -51,4 +51,4 @@ def test_paged_import_maps_fields_and_telemetry(sdm):
 def test_rejected_request_is_clean(sdm):
     _, url = sdm
     with pytest.raises(RuntimeError, match=r"\(400\)"):
-        _a(url, criticality_attr="no_such_attr").fetch_cis()
+        _a(url, ci_filter="delete_flag LIKE 0").fetch_cis()  # X-Obj-Attrs is "*" now; a bad WC still gets 400
