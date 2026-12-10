@@ -9,9 +9,12 @@ organiser (a Zoom user id or email):
   * send_message:           POST /v2/chat/users/{organiser}/messages  {message, to_channel}
   * schedule_meeting:       POST /v2/users/{organiser}/meetings  (type 2, cloud auto-recording)
   * list_recent_recordings: GET  /v2/users/{organiser}/recordings?from&to&page_size (next_page_token paging)
+  * fetch_devices:          GET  /v2/rooms (next_page_token paging), then GET /v2/rooms/{roomId}/devices
 
 Scopes: user:read:admin, chat_message:write:admin, meeting:write:admin,
-recording:read:admin (or their granular equivalents).
+recording:read:admin (or their granular equivalents). Zoom Rooms devices
+(optional, needs a Zoom Rooms licence): room:read:admin, or granular
+zoom_rooms:read:list_rooms:admin + zoom_rooms:read:list_devices:admin.
 
 API reference: https://developers.zoom.us/docs/api/
 """
@@ -28,6 +31,7 @@ from ..base import (
     CollabAdapter,
     CollabMessage,
     ConnectionTestResult,
+    EndpointDevice,
     MeetingRequest,
 )
 from ..registry import ProviderField, ProviderMeta
@@ -160,6 +164,33 @@ class ZoomAdapter(CollabAdapter):
             params = {**params, "next_page_token": body["next_page_token"]}
         return out
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        """Every Zoom Rooms device (room computer, controller, scheduling display, ...).
+        shortcut: one devices call per room; switch to a bulk device API if room counts outgrow the rate limit."""
+        out: List[EndpointDevice] = []
+        params: Dict[str, Any] = {}
+        while len(out) < limit:
+            body = check(self._request("GET", "/rooms", params=params), LABEL, "list rooms").json()
+            for room in body.get("rooms") or []:
+                if len(out) >= limit:
+                    break
+                rid = quote(str(room.get("id") or ""), safe="")
+                devs = check(self._request("GET", f"/rooms/{rid}/devices"), LABEL, "list room devices").json()
+                out.extend(_room_device(d) for d in devs.get("devices") or [] if isinstance(d, dict) and d.get("id"))
+            if not body.get("next_page_token"):
+                break
+            params = {"next_page_token": body["next_page_token"]}
+        return out[:limit]
+
+
+def _room_device(d: Dict[str, Any]) -> EndpointDevice:
+    macs = [m for m in d.get("device_mac_addresses") or [] if m]
+    status = d.get("status")
+    return EndpointDevice(device_id=str(d["id"]), host_name=d.get("device_hostname") or None,
+                          ip_address=d.get("ip_address") or None, mac_address=macs[0] if macs else None,
+                          serial_number=d.get("serial_number") or None, os_name=d.get("device_system") or None,
+                          agent_status=str(status).lower() if status else None, raw=d)
+
 
 def _recording_end(meeting: Dict[str, Any]) -> Optional[str]:
     ends = [f.get("recording_end") for f in (meeting.get("recording_files") or []) if f.get("recording_end")]
@@ -180,7 +211,8 @@ META = ProviderMeta(
         ProviderField(key="zoom_account_id", label="Account id",
                       kind="text", required=True, is_credential=False),
         ProviderField(key="client_id", label="App client id",
-                      kind="text", required=True),
+                      kind="text", required=True,
+                      help_text="Server-to-Server OAuth app. Add scope room:read:admin to bring Zoom Rooms devices into the inventory."),
         ProviderField(key="client_secret", label="App client secret",
                       kind="password", required=True),
         ProviderField(key="organiser_email", label="Organiser user (email or id)",

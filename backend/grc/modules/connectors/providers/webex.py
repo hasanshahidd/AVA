@@ -3,12 +3,15 @@
 Auth is `Authorization: Bearer <token>`: a bot token (messages only), or an
 integration / service-app access token with `spark:messages_write`,
 `meeting:schedules_write` and `meeting:recordings_read` for meetings and
-recordings.
+recordings. Device inventory (Control Hub room / desk devices) needs an
+admin integration or service-app token with `spark-admin:devices_read`; bot
+tokens cannot list devices, and the collab sync just notes it.
 
   * test_connection:        GET  /v1/people/me
   * send_message:           POST /v1/messages  {roomId, markdown}
   * schedule_meeting:       POST /v1/meetings  {title, start, end, agenda, invitees}
   * list_recent_recordings: GET  /v1/recordings?from&to&max (Link: rel="next" paging, 30-day window)
+  * fetch_devices:          GET  /v1/devices?max (Link: rel="next" paging)
 
 API reference: https://developer.webex.com/docs/api/getting-started
 """
@@ -17,7 +20,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, MeetingRequest
+from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, EndpointDevice, MeetingRequest
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import check, http, iso, parse_dt, probe
 from .webex_transcripts import _NEXT
@@ -26,6 +29,7 @@ WEBEX_API = "https://webexapis.com/v1"
 LABEL = "Webex"
 MAX_WINDOW_DAYS = 30
 _MAX_PAGES = 20  # shortcut: a recording sweep stops after 20 pages of 100; raise if hosts record more
+_DEVICE_PAGE = 100  # the reference's own `max` example; pages follow the Link header up to `limit`
 
 
 class WebexAdapter(CollabAdapter):
@@ -86,6 +90,28 @@ class WebexAdapter(CollabAdapter):
             url, params = nxt.group(1), None  # the next link carries the query
         return out
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        url: Optional[str] = "/devices"
+        params: Optional[dict] = {"max": _DEVICE_PAGE}
+        rows: List[Dict[str, Any]] = []
+        while url and len(rows) < limit:
+            resp = check(self._request("GET", url, params=params), LABEL, "list devices")
+            rows.extend(d for d in resp.json().get("items") or [] if isinstance(d, dict))
+            nxt = _NEXT.search(resp.headers.get("Link") or resp.headers.get("link") or "")
+            # the bearer token only ever follows a next link on the Webex API itself
+            url, params = (nxt.group(1), None) if nxt and nxt.group(1).startswith(WEBEX_API + "/") else (None, None)
+        return [_device(d) for d in rows[:limit]]
+
+
+def _device(d: Dict[str, Any]) -> EndpointDevice:
+    # last_seen left empty on purpose: connectionStatus is read now, so an offline device's old
+    # lastSeen must not make its status "stale" in Risk Posture (lastSeen is kept as a field).
+    status = d.get("connectionStatus")
+    return EndpointDevice(device_id=str(d.get("id")), host_name=d.get("displayName") or None,
+                          ip_address=d.get("ip") or None, mac_address=d.get("mac") or None,
+                          serial_number=d.get("serial") or None, os_name=d.get("software") or None,
+                          agent_status=str(status).lower() if status else None, raw=d)
+
 
 def _recording(r: Dict[str, Any]) -> Dict[str, Any]:
     began = parse_dt(r.get("timeRecorded") or r.get("createTime"))
@@ -109,7 +135,7 @@ META = ProviderMeta(
     auth_method="token",
     fields=[
         ProviderField(key="access_token", label="Access token", kind="password", required=True,
-                      help_text="Bot token (messages only) or integration / service-app token with messages, meeting schedule and recording scopes."),
+                      help_text="Bot token (messages only) or integration / service-app token with messages, meeting schedule and recording scopes. Add spark-admin:devices_read (admin token) to bring Control Hub devices into the inventory."),
         ProviderField(key="default_room_id", label="Default space (room) id", kind="text", required=False,
                       is_credential=False, help_text="Space used when an alert does not name one."),
         ProviderField(key="host_email", label="Meeting host email", kind="text", required=False,

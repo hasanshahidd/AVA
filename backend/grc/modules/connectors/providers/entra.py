@@ -195,16 +195,22 @@ class EntraAdapter(SiemAdapter):
     devices_optional = True  # needs DeviceManagementManagedDevices.Read.All + Intune; sign-ins sync without it
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
-        rows: List[Dict[str, Any]] = []
-        url: Optional[str] = "/deviceManagement/managedDevices"
-        params: Optional[Dict[str, Any]] = {"$top": min(limit, _GRAPH_MAX_PAGE)}
-        for _ in range(_MAX_PAGES):
-            body = ok(VENDOR, self._get(url, params=params), "Intune managed devices read").json()
-            rows.extend(r for r in body.get("value") or [] if isinstance(r, dict))
-            url, params = body.get("@odata.nextLink"), None
-            if not url or len(rows) >= limit or not same_origin(url, _GRAPH_BASE):
-                break
-        return [_managed_device(r) for r in rows[:limit]]
+        return intune_managed_devices(self._get, VENDOR, limit=limit)
+
+
+def intune_managed_devices(get, vendor: str, *, limit: int = 5000) -> List[EndpointDevice]:
+    """Intune GET /deviceManagement/managedDevices over any Graph client: `get(path_or_url, params=...)`
+    returns the response. Shared by the Entra and Office 365 connectors."""
+    rows: List[Dict[str, Any]] = []
+    url: Optional[str] = "/deviceManagement/managedDevices"
+    params: Optional[Dict[str, Any]] = {"$top": min(limit, _GRAPH_MAX_PAGE)}
+    for _ in range(_MAX_PAGES):
+        body = ok(vendor, get(url, params=params), "Intune managed devices read").json()
+        rows.extend(r for r in body.get("value") or [] if isinstance(r, dict))
+        url, params = body.get("@odata.nextLink"), None
+        if not url or len(rows) >= limit or not same_origin(url, _GRAPH_BASE):
+            break
+    return [_managed_device(r) for r in rows[:limit]]
 
 
 _SP_SELECT = "id,appId,displayName,homepage,loginUrl,replyUrls,info"

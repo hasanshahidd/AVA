@@ -236,7 +236,16 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
         _write_exploits(getattr(adapter, "exploits", None) or [], conn, db, result)
         return result
     if cat == "collab":
-        return adapter.run_sync()
+        result = adapter.run_sync()
+        if hasattr(adapter, "fetch_devices"):  # room / desk devices, where the vendor lists them
+            try:
+                devices = adapter.fetch_devices()
+            except Exception as exc:  # noqa: BLE001 - a missing device scope must never fail the collab probe
+                logger.warning("%s device list skipped: %s", conn.integration_type, exc)
+                result.details["devices_error"] = str(exc)[:500]
+            else:
+                _write_devices(devices, conn, db, result)
+        return result
     if cat == "transcribe":
         return _sync_transcribe(adapter, conn, db)
     if cat == "cmdb":
