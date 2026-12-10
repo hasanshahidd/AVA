@@ -92,6 +92,7 @@ def test_outbound_email_has_html_and_plain_text_parts(monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *a): return False
         def ehlo(self): pass
+        def has_extn(self, name): return name == "starttls"
         def starttls(self, **k): pass
         def login(self, *a): pass
         def sendmail(self, frm, to, raw): captured["raw"] = raw

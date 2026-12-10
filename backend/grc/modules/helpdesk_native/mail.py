@@ -228,6 +228,28 @@ def _tag_subject(subject: str, ticket_id) -> str:
     return subject if tok in subject else f"{subject} {tok}"
 
 
+def _open_smtp(acc: HDEmailAccount, port: int, password: str) -> smtplib.SMTP:
+    """Connected (and logged-in, when the account has a user) SMTP session.
+    STARTTLS mode upgrades whenever the server offers it; an internal relay that offers no
+    TLS is used in plain text ONLY when the account has no login, so a password never
+    travels unencrypted. smtp_use_tls=False keeps implicit SSL (SMTPS, 465)."""
+    if not acc.smtp_use_tls:
+        s = smtplib.SMTP_SSL(acc.smtp_host, port, context=ssl.create_default_context(), timeout=15)
+    else:
+        s = smtplib.SMTP(acc.smtp_host, port, timeout=15)
+        s.ehlo()
+        if s.has_extn("starttls"):
+            s.starttls(context=ssl.create_default_context())
+            s.ehlo()
+        elif acc.smtp_user:
+            s.close()
+            raise RuntimeError("the mail server does not offer STARTTLS; refusing to send the "
+                               "password unencrypted (use SSL, or a relay that needs no login)")
+    if acc.smtp_user:
+        s.login(acc.smtp_user, password)
+    return s
+
+
 def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
          ticket_id=None, headers: Optional[dict] = None) -> dict:
     """Send one mail through the tenant's default outgoing account.
@@ -269,19 +291,8 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
         if is_graph:  # Microsoft 365: same tagged subject + X- headers, sent via Graph
             from . import graph_mail
             message_id = graph_mail.send(acc, recipients, subject, html, headers)  # Exchange assigns the id
-        elif acc.smtp_use_tls:
-            with smtplib.SMTP(acc.smtp_host, port, timeout=15) as s:
-                s.ehlo()
-                s.starttls(context=ssl.create_default_context())
-                s.ehlo()
-                if acc.smtp_user:
-                    s.login(acc.smtp_user, password)
-                s.sendmail(from_addr, recipients, msg.as_string())
         else:
-            with smtplib.SMTP_SSL(acc.smtp_host, port,
-                                  context=ssl.create_default_context(), timeout=15) as s:
-                if acc.smtp_user:
-                    s.login(acc.smtp_user, password)
+            with _open_smtp(acc, port, password) as s:
                 s.sendmail(from_addr, recipients, msg.as_string())
         mail_thread.remember(db, tid, ticket_id, message_id, "out")
         return {"sent": True, "recipients": recipients, "message_id": message_id}
@@ -808,16 +819,8 @@ def test_connection(account_id: int, db: Session = Depends(get_db),
     if acc.smtp_host:
         try:
             port = acc.smtp_port or (587 if acc.smtp_use_tls else 465)
-            if acc.smtp_use_tls:
-                with smtplib.SMTP(acc.smtp_host, port, timeout=15) as s:
-                    s.ehlo(); s.starttls(context=ssl.create_default_context()); s.ehlo()
-                    if acc.smtp_user:
-                        s.login(acc.smtp_user, decrypt_secret(acc.smtp_password) or "")
-            else:
-                with smtplib.SMTP_SSL(acc.smtp_host, port,
-                                      context=ssl.create_default_context(), timeout=15) as s:
-                    if acc.smtp_user:
-                        s.login(acc.smtp_user, decrypt_secret(acc.smtp_password) or "")
+            with _open_smtp(acc, port, decrypt_secret(acc.smtp_password) or ""):
+                pass
             out["smtp"] = {"ok": True}
         except Exception as e:  # noqa: BLE001
             out["smtp"] = {"ok": False, "error": str(e)}

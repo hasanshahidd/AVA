@@ -233,6 +233,7 @@ def test_smtp_imap_accounts_unaffected(db, monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *a): return False
         def ehlo(self): pass
+        def has_extn(self, name): return name == "starttls"
         def starttls(self, **k): pass
         def login(self, *a): pass
         def sendmail(self, frm, to, raw): sent.append((frm, to, raw))

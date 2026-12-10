@@ -62,6 +62,9 @@ class FakeSMTP:
     def ehlo(self):
         pass
 
+    def has_extn(self, name):  # a real server offering STARTTLS
+        return name == "starttls"
+
     def starttls(self, context=None):
         pass
 
