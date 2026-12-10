@@ -12,6 +12,7 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from ..db import open_tenant_session
+from ..feature_flags import public_features
 from ..models import (
     GRCUser,
     Permission,
@@ -754,6 +755,7 @@ def get_me(
         },
         # the dashboard's idle sign-out reads it here: /admin/password-policy 401s for some sessions (QA r10 #10)
         "session_idle_timeout_minutes": _idle_minutes(db),
+        "features": public_features(),  # install-wide switches the frontend hides areas by (feature_flags.py)
     }
 
     if should_refresh_token(payload):

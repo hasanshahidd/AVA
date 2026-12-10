@@ -496,6 +496,11 @@ class DumbShelveScheduler(_PersistentScheduler):
     persistence = _DumbShelve
 
 
+from .feature_flags import AI_GOVERNANCE_ENABLED  # noqa: E402
+if not AI_GOVERNANCE_ENABLED:  # CAIVA_AI_GOVERNANCE=off: no AI observability jobs (ai-gateway-purge-daily is CAIVA's own and stays)
+    for _k in ("ai-observability-purge-daily", "ai-observability-evals-hourly", "ai-observability-findings-sweep-hourly"):
+        celery_app.conf.beat_schedule.pop(_k, None)
+
 celery_app.conf.beat_scheduler = "grc.celery_app:DumbShelveScheduler"
 celery_app.conf.beat_schedule_filename = "celerybeat-schedule-v2"
 

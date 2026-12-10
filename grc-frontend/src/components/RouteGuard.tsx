@@ -2,6 +2,7 @@
 
 import { usePathname } from 'next/navigation';
 import PermissionGuard from '@/components/ui/PermissionGuard';
+import AiGovernanceGate from '@/components/AiGovernanceGate';
 
 // Per-route authorization. The Sidebar only HIDES nav items a user lacks permission for; it does
 // NOT stop direct-URL access. Without this guard a helpdesk-only end user could type /risk-posture,
@@ -26,9 +27,14 @@ const ROUTE_PERMS: { prefix: string; perms: string[] }[] = [
   { prefix: '/helpdesk', perms: ['helpdesk:tickets:view'] },
 ];
 
+// AI Governance pages: "This module is not enabled" when the install switched it off (CAIVA_AI_GOVERNANCE).
+const AI_GOVERNANCE_PREFIXES = ['/ai', '/assets/ai-overview', '/admin/ai-models'];
+
+const under = (pathname: string, prefix: string) => pathname === prefix || pathname.startsWith(`${prefix}/`);
+
 function requiredFor(pathname: string): string[] | null {
   const match = ROUTE_PERMS
-    .filter(({ prefix }) => pathname === prefix || pathname.startsWith(`${prefix}/`))
+    .filter(({ prefix }) => under(pathname, prefix))
     .sort((a, b) => b.prefix.length - a.prefix.length)[0];
   return match ? match.perms : null;
 }
@@ -36,6 +42,6 @@ function requiredFor(pathname: string): string[] | null {
 export default function RouteGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '';
   const perms = requiredFor(pathname);
-  if (!perms) return <>{children}</>;
-  return <PermissionGuard required={perms}>{children}</PermissionGuard>;
+  const body = perms ? <PermissionGuard required={perms}>{children}</PermissionGuard> : <>{children}</>;
+  return AI_GOVERNANCE_PREFIXES.some((p) => under(pathname, p)) ? <AiGovernanceGate>{body}</AiGovernanceGate> : body;
 }

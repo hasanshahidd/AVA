@@ -274,21 +274,23 @@ app.include_router(tasks_router)
 app.include_router(vuln_management_router)
 app.include_router(advisory_automation_router)  # before advisories_router: its /{advisory_id} would 422 "automation"
 app.include_router(advisories_router)  # Advisory module (modules/advisories)
-from .modules.ai_inventory.router import router as ai_inventory_router, saas_router as ai_saas_router  # noqa: E402 - AI Discovery & AI Inventory
-app.include_router(ai_inventory_router)
-from .modules.ai_inventory.criticality import router as ai_criticality_router  # noqa: E402 - "ai" kind of Criticality Assessments
-app.include_router(ai_criticality_router)
-from .modules.ai_inventory.repo_webhook import webhook_router as ai_repo_webhook_router  # noqa: E402 - public, HMAC-signed
-app.include_router(ai_repo_webhook_router)
-app.include_router(ai_saas_router)
-from .modules.ai_models.router import router as ai_models_router  # noqa: E402 - AI model connections (evaluations, gateway)
-app.include_router(ai_models_router)
-from .modules.ai_evaluations.router import router as ai_evaluations_router  # noqa: E402 - LLM evaluations (§8.22)
-app.include_router(ai_evaluations_router)
-from .modules.ai_observability.router import router as ai_observability_router  # noqa: E402 - AI observability (§8.27)
-app.include_router(ai_observability_router)
-from .modules.ai_observability.router_ingest import router as ai_otel_ingest_router  # noqa: E402 - OTLP ingest, key auth (/otel/v1)
-app.include_router(ai_otel_ingest_router)
+from .feature_flags import AI_GOVERNANCE_ENABLED  # noqa: E402 - CAIVA_AI_GOVERNANCE=off hides AI Governance (r8 on-prem)
+if AI_GOVERNANCE_ENABLED:
+    from .modules.ai_inventory.router import router as ai_inventory_router, saas_router as ai_saas_router  # noqa: E402 - AI Discovery & AI Inventory
+    app.include_router(ai_inventory_router)
+    from .modules.ai_inventory.criticality import router as ai_criticality_router  # noqa: E402 - "ai" kind of Criticality Assessments
+    app.include_router(ai_criticality_router)
+    from .modules.ai_inventory.repo_webhook import webhook_router as ai_repo_webhook_router  # noqa: E402 - public, HMAC-signed
+    app.include_router(ai_repo_webhook_router)
+    app.include_router(ai_saas_router)
+    from .modules.ai_models.router import router as ai_models_router  # noqa: E402 - AI model connections (evaluations, gateway)
+    app.include_router(ai_models_router)
+    from .modules.ai_evaluations.router import router as ai_evaluations_router  # noqa: E402 - LLM evaluations (§8.22)
+    app.include_router(ai_evaluations_router)
+    from .modules.ai_observability.router import router as ai_observability_router  # noqa: E402 - AI observability (§8.27)
+    app.include_router(ai_observability_router)
+    from .modules.ai_observability.router_ingest import router as ai_otel_ingest_router  # noqa: E402 - OTLP ingest, key auth (/otel/v1)
+    app.include_router(ai_otel_ingest_router)
 app.include_router(helpdesk_router)
 app.include_router(chatbot_router)
 # Business Continuity Management — unique /bcm prefix, order-independent.
@@ -336,10 +338,11 @@ from .ai_gateway.router import router as ai_guardrails_router  # noqa: E402 - AI
 app.include_router(ai_guardrails_router)
 from .ai_gateway.calls_router import router as ai_calls_router  # noqa: E402 - /admin/ai-usage/calls: CAIVA's own AI calls in depth
 app.include_router(ai_calls_router)
-from .ai_gateway.customer.router import router as ai_gateway_admin_router  # noqa: E402 - customer AI gateway: keys, routes, monitoring
-app.include_router(ai_gateway_admin_router)
-from .ai_gateway.customer.router_v1 import router as ai_gateway_v1_router  # noqa: E402 - customer AI gateway: OpenAI-compatible API (virtual keys)
-app.include_router(ai_gateway_v1_router)
+if AI_GOVERNANCE_ENABLED:
+    from .ai_gateway.customer.router import router as ai_gateway_admin_router  # noqa: E402 - customer AI gateway: keys, routes, monitoring
+    app.include_router(ai_gateway_admin_router)
+    from .ai_gateway.customer.router_v1 import router as ai_gateway_v1_router  # noqa: E402 - customer AI gateway: OpenAI-compatible API (virtual keys)
+    app.include_router(ai_gateway_v1_router)
 from .modules.helpdesk_native.ai_provider import router as ai_provider_router  # noqa: E402 - r16 Administration → AI provider
 app.include_router(ai_provider_router)
 if "pytest" not in sys.modules:

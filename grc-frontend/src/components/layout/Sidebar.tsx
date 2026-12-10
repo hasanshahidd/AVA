@@ -60,6 +60,7 @@ import {
 import { useState, useEffect } from "react";
 import { clsx } from "clsx";
 import { apiClient } from "@/lib/api";
+import { useAiGovernance } from "@/hooks/useFeatures";
 
 const navIconProps = {
   size: 18,
@@ -503,7 +504,8 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
 function AdministrationPopover({
   collapsed,
   visible,
-}: { collapsed: boolean; visible: boolean }) {
+  aiGovernance,
+}: { collapsed: boolean; visible: boolean; aiGovernance: boolean }) {
   const [open, setOpen] = useState(false);
 
   // Close on outside click + Escape.
@@ -567,7 +569,7 @@ function AdministrationPopover({
           <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-1">
             Administration
           </div>
-          {ADMIN_POPOVER_ITEMS.map(({ id, label, icon: Icon, href }) => (
+          {ADMIN_POPOVER_ITEMS.filter(({ id }) => aiGovernance || id !== 'ai-models').map(({ id, label, icon: Icon, href }) => (
             <Link
               key={id}
               href={href ?? `/admin?tab=${id}`}
@@ -591,6 +593,8 @@ export default function Sidebar() {
   const [allowedPermissions, setAllowedPermissions] = useState<string[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  // CAIVA_AI_GOVERNANCE=off hides the AI Governance section and AI Model Connections (hidden until known)
+  const aiGovernance = useAiGovernance() === true;
 
   useEffect(() => {
     const loadMe = async () => {
@@ -726,7 +730,7 @@ export default function Sidebar() {
   // rest of the cloned GRC nav (Governance, Compliance, ERM, …) is hidden.
   const CYBER_SECTIONS = new Set(['Dashboard', 'IT Asset', 'Cybersecurity', 'AI Governance', 'Help Desk', 'Reports', 'Workflows']);
   const filteredNavigation: NavEntry[] = loaded
-    ? filterEntries(navigation).filter((e) => CYBER_SECTIONS.has(e.name))
+    ? filterEntries(navigation).filter((e) => CYBER_SECTIONS.has(e.name) && (aiGovernance || e.name !== 'AI Governance'))
     : [];
 
   return (
@@ -787,7 +791,7 @@ export default function Sidebar() {
           entry was `adminOnly: true`, and admins bypass module + perm
           checks, so the effective gate is just "is admin". Non-admins
           see no Administration row at all. */}
-      <AdministrationPopover collapsed={collapsed} visible={loaded && isAdmin} />
+      <AdministrationPopover collapsed={collapsed} visible={loaded && isAdmin} aiGovernance={aiGovernance} />
     </aside>
   );
 }

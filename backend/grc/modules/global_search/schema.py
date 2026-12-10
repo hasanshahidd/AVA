@@ -12,6 +12,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 from typing import Dict, Optional, Tuple
 
+from grc.feature_flags import AI_GOVERNANCE_ENABLED
+
+from .permissions import FEATURE_OFF
+
 # Operators allowed per field type; any condition may also carry `not: true`.
 # Text syntax: `k:v` = the type's first operator, `k=v` eq, `-k:v` / `k!=v` negated,
 # `k<v` `k<=v` `k>v` `k>=v` comparisons (numbers and versions only).
@@ -210,7 +214,8 @@ ENTITIES: Dict[str, Entity] = {e.key: e for e in (
     ),
     Entity(
         # AI Discovery (modules/ai_inventory): one row per (host, catalogue key), as the AI view lists them
-        "ai_items", "AI tool", "AI tools", ("ai", "aitool", "ai_tool", "ai-tool"), "assets:asset_inventory:*",
+        "ai_items", "AI tool", "AI tools", ("ai", "aitool", "ai_tool", "ai-tool"),
+        "assets:asset_inventory:*" if AI_GOVERNANCE_ENABLED else FEATURE_OFF,  # CAIVA_AI_GOVERNANCE=off: never searched
         "/assets?tab=ai", relations=("assets",),
         columns=(("category", "Category"), ("host", "Host"), ("approval", "Approval"), ("reachable", "Reachable from the network")),
         fields=(F("name", "AI tool", aliases=("tool",), group="AI", hint="tool:ollama"),
