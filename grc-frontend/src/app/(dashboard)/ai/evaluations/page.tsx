@@ -88,9 +88,9 @@ function MetricChips({ e }: { e: Experiment }) {
     <div className="flex flex-wrap gap-1">
       {ms.map(([k, m]) => (
         <span key={k} title={`${m.name}: ${score(m.mean)} (needs ${m.direction === 'higher' ? 'at least' : 'at most'} ${m.threshold})`}
-          className="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded px-1.5 py-[1px] text-[10.5px] font-semibold"
+          className="inline-flex max-w-full items-start gap-1 rounded px-1.5 py-[1px] text-[10.5px] font-semibold leading-snug"
           style={{ background: m.pass == null ? T.subtle : m.pass ? '#ECFDF5' : '#FDECEC', color: m.pass == null ? T.muted : m.pass ? T.success : T.danger }}>
-          <span className="truncate">{m.name}</span> <span className="shrink-0 tabular-nums">{score(m.mean)}</span>
+          <span>{m.name}</span> <span className="shrink-0 tabular-nums">{score(m.mean)}</span>
         </span>
       ))}
     </div>
@@ -230,11 +230,11 @@ export default function EvaluationsPage() {
               : list.isLoading ? <Loading what="the experiments" />
                 : (
                   <div className="overflow-x-auto">
-                    <table className={`w-full min-w-[1100px] table-fixed border-collapse ${DENSE}`} data-ai-eval-table>
+                    <table className={`w-full min-w-[980px] table-fixed border-collapse ${DENSE}`} data-ai-eval-table>
                       <colgroup>
-                        {/* fixed widths so the scorers column (the rest, >= 212 px at the table's minimum) never squeezes its chips into Guard */}
-                        <col style={{ width: 34 }} /><col style={{ width: 200 }} /><col style={{ width: 150 }} /><col style={{ width: 104 }} />
-                        <col style={{ width: 100 }} /><col style={{ width: 56 }} /><col /><col style={{ width: 60 }} /><col style={{ width: 64 }} /><col style={{ width: 120 }} />
+                        {/* fixed widths: at the 980 px minimum (fits a 1280 px screen) the scorers column keeps 166 px; long scorer names wrap inside their chip */}
+                        <col style={{ width: 34 }} /><col style={{ width: 176 }} /><col style={{ width: 136 }} /><col style={{ width: 96 }} />
+                        <col style={{ width: 92 }} /><col style={{ width: 52 }} /><col /><col style={{ width: 56 }} /><col style={{ width: 64 }} /><col style={{ width: 108 }} />
                       </colgroup>
                       <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
                         <th className={TH}><span className="sr-only">Compare</span></th><th className={TH}>Experiment</th><th className={TH}>Model</th>
