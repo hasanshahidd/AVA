@@ -13,15 +13,28 @@ POST .../incidents/{id}/entities (the list carries none).
 Auth: Entra ID (Azure AD) OAuth2 client credentials, scope
 https://management.azure.com/.default. The app registration needs the
 **Microsoft Sentinel Reader** role on the workspace (or its resource group).
+
+Device list: the machines whose agent reports to the workspace, from the Log Analytics
+`Heartbeat` table (latest heartbeat per Computer over 30 days), queried through the
+resource-centric Logs API with a second token for https://api.loganalytics.azure.com:
+
+    POST https://api.loganalytics.azure.com/v1/subscriptions/{sub}/resourceGroups/{rg}
+         /providers/Microsoft.OperationalInsights/workspaces/{ws}/query   {"query", "timespan"}
+
+Needs read access to the workspace's logs (Sentinel Reader or Log Analytics Reader).
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from .. import guarded_http as requests
+
+from ..base import (ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
+                    agent_status_from_last_seen)
 from ..registry import ProviderField, ProviderMeta
 from ._common import (BearerTokenMixin, client_credentials_token, find_cves, http_error,
                       iso_z, parse_ts, require, sev_word)
@@ -30,14 +43,20 @@ from ._adapter_kit import same_origin
 logger = logging.getLogger(__name__)
 
 _ARM = "https://management.azure.com"
+_LOGS = "https://api.loganalytics.azure.com"
 _API_VERSION = "2024-03-01"
 _PAGE = 200
+# The whole latest heartbeat row per machine (every column). ComputerIP is the public (NAT)
+# address, so it is never used to match.
+_HEARTBEAT_KQL = """Heartbeat
+| summarize arg_max(TimeGenerated, *) by Computer
+| top {limit} by TimeGenerated desc"""
 
 
 class SentinelAdapter(BearerTokenMixin, SiemAdapter):
     provider = "sentinel"
 
-    def _fetch_token(self) -> Tuple[str, float]:
+    def _fetch_token(self, resource: str = _ARM) -> Tuple[str, float]:
         tenant = self.config.get("tenant_id") or self.credentials.get("tenant_id")
         client_id, secret = require(self.credentials, "Microsoft Sentinel", "client_id", "client_secret")
         if not tenant:
@@ -45,15 +64,17 @@ class SentinelAdapter(BearerTokenMixin, SiemAdapter):
         return client_credentials_token(
             f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
             data={"grant_type": "client_credentials", "client_id": client_id,
-                  "client_secret": secret, "scope": f"{_ARM}/.default"},
+                  "client_secret": secret, "scope": f"{resource}/.default"},
             label="Microsoft Sentinel", verify=self.verify_ssl, ok=(200,))
 
-    def _incidents_url(self) -> str:
+    def _workspace_path(self) -> str:
         sub, rg, ws = require(self.config, "Microsoft Sentinel",
                               "subscription_id", "resource_group", "workspace_name")
-        return (f"{_ARM}/subscriptions/{sub}/resourceGroups/{rg}"
-                f"/providers/Microsoft.OperationalInsights/workspaces/{ws}"
-                f"/providers/Microsoft.SecurityInsights/incidents")
+        return (f"/subscriptions/{sub}/resourceGroups/{rg}"
+                f"/providers/Microsoft.OperationalInsights/workspaces/{ws}")
+
+    def _incidents_url(self) -> str:
+        return f"{_ARM}{self._workspace_path()}/providers/Microsoft.SecurityInsights/incidents"
 
     def test_connection(self) -> ConnectionTestResult:
         try:
@@ -118,6 +139,38 @@ class SentinelAdapter(BearerTokenMixin, SiemAdapter):
                 upn = props.get("upnSuffix")
                 found.setdefault("user", f"{props['accountName']}@{upn}" if upn else props["accountName"])
         return found
+
+    devices_optional = True  # needs read on the workspace's logs; incidents still sync without it
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        token, _ = self._fetch_token(_LOGS)
+        resp = requests.post(f"{_LOGS}/v1{self._workspace_path()}/query", verify=self.verify_ssl, timeout=120,
+                             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                             json={"query": _HEARTBEAT_KQL.format(limit=max(1, int(limit))), "timespan": "P30D"})
+        if resp.status_code != 200:
+            raise http_error("Microsoft Sentinel Heartbeat query", resp)
+        tables = (resp.json() or {}).get("tables") or []
+        if not tables:
+            return []
+        cols = [c.get("name") for c in tables[0].get("columns") or []]
+        return [_heartbeat_to_device(dict(zip(cols, row))) for row in tables[0].get("rows") or []
+                if isinstance(row, list)]
+
+
+def _heartbeat_to_device(r: Dict[str, Any]) -> EndpointDevice:
+    private = r.get("ComputerPrivateIPs")
+    if isinstance(private, str):  # dynamic columns arrive as JSON text
+        try:
+            private = json.loads(private)
+        except ValueError:
+            private = [private]
+    ver = ".".join(str(x) for x in (r.get("OSMajorVersion"), r.get("OSMinorVersion")) if x not in (None, ""))
+    seen = parse_ts(r["TimeGenerated"]) if r.get("TimeGenerated") else None
+    return EndpointDevice(
+        device_id=str(r.get("Computer")), host_name=r.get("Computer"),
+        ip_address=next((str(ip) for ip in private or [] if ip), None) if isinstance(private, list) else None,
+        os_name=" ".join(x for x in (r.get("OSName"), ver) if x) or r.get("OSType") or None,
+        agent_status=agent_status_from_last_seen(seen), last_seen=seen, raw=r)
 
 
 def _incident_to_event(item: Dict[str, Any], ents: Dict[str, Any]) -> SecurityEvent:

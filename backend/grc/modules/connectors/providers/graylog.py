@@ -8,6 +8,10 @@ paged until `total_events` is reached.
 
 Auth: a Graylog access token sent as HTTP basic `<token>:token` (Graylog's
 documented token scheme). Write-ish calls need `X-Requested-By`.
+
+Device list: the Graylog Sidecars, GET {graylog}/api/sidecars (1-based `page` / `per_page`),
+each one a host with its OS, IP, sidecar version, `active` flag and collector status
+(0 running, 1 unknown, 2 failing, 3 stopped). Needs the sidecars:read permission.
 """
 from __future__ import annotations
 
@@ -17,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import find_cves, http_error, parse_ts, since_or_default
 
@@ -80,6 +84,40 @@ class GraylogAdapter(SiemAdapter):
             page += 1
         return events[:limit]
 
+    devices_optional = True  # needs sidecars:read; the alerts still sync without it
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        sidecars: List[Dict[str, Any]] = []
+        page = 1
+        while len(sidecars) < limit:
+            resp = requests.get(f"{self.console_url}/api/sidecars", auth=self._auth(), headers=_HEADERS,
+                                params={"page": page, "per_page": _PAGE}, verify=self.verify_ssl, timeout=60)
+            if resp.status_code != 200:
+                raise http_error("Graylog sidecars", resp)
+            body = resp.json() or {}
+            batch = [s for s in body.get("sidecars") or [] if isinstance(s, dict)]
+            sidecars.extend(batch)
+            if len(batch) < _PAGE or len(sidecars) >= int(body.get("total") or 0):
+                break
+            page += 1
+        return [_sidecar_to_device(s) for s in sidecars[:limit]]
+
+
+# Sidecar.Status codes (graylog2-server org.graylog.plugins.sidecar.rest.models.Sidecar)
+_SIDECAR_STATUS = {0: "running", 1: "unknown", 2: "failing", 3: "stopped"}
+
+
+def _sidecar_to_device(s: Dict[str, Any]) -> EndpointDevice:
+    nd = s.get("node_details") or {}
+    code = (nd.get("status") or {}).get("status")
+    seen = s.get("last_seen")
+    return EndpointDevice(
+        device_id=str(s.get("node_id")), host_name=s.get("node_name"), ip_address=nd.get("ip") or None,
+        os_name=nd.get("operating_system") or None,
+        agent_status={True: "online", False: "offline"}.get(s.get("active")),
+        last_seen=parse_ts(seen) if seen else None,
+        raw={**s, "collector_status": _SIDECAR_STATUS.get(code)})  # the status code as Graylog's word
+
 
 def _to_event(ev: Dict[str, Any], defs: Dict[str, Any]) -> SecurityEvent:
     title = (defs.get(ev.get("event_definition_id")) or {}).get("title")
@@ -112,7 +150,7 @@ META = ProviderMeta(
         ProviderField(key="console_url", label="Graylog URL", kind="url", is_credential=False,
                       placeholder="https://graylog.example.com:9000"),
         ProviderField(key="api_token", label="Access token", kind="password",
-                      help_text="System → Users → Edit tokens. Needs events read permission."),
+                      help_text="System → Users → Edit tokens. Needs events read permission (and sidecars read for the host list)."),
     ],
     adapter_cls=GraylogAdapter,
     docs_url="https://go2docs.graylog.org/current/setting_up_graylog/rest_api.html",

@@ -170,9 +170,7 @@ class WazuhAdapter(SiemAdapter):
         scored = [p for p in items if isinstance(p, dict) and p.get("score") is not None]
         if not scored:
             return None
-        worst = min(scored, key=lambda p: float(p.get("score") or 0))
-        return {"score": worst.get("score"), "name": worst.get("name"), "policy_id": worst.get("policy_id"),
-                "pass": worst.get("pass"), "fail": worst.get("fail")}
+        return dict(min(scored, key=lambda p: float(p.get("score") or 0)))  # the whole policy result
 
 
 _SCA_WORKERS = 8

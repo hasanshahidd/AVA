@@ -11,6 +11,7 @@ Auth: SEC token issued via the QRadar admin UI, sent as `SEC: <token>`.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +24,8 @@ from ._common import epoch, find_cves, http_error
 logger = logging.getLogger(__name__)
 
 _PAGE = 100
+# Business / Technical Owner, Contact and User asset properties name people: never kept.
+_PERSONAL_PROPERTY = re.compile(r"owner|contact|user", re.I)
 # offense_type ids (GET /api/siem/offense_types): 0 Source IP, 1 Destination IP, 3 Username,
 # 7 Hostname, 11 Source IPv6, 12 Destination IPv6.
 _SOURCE_IP_TYPES = {0, 11}
@@ -122,13 +125,17 @@ def _offense_to_event(it: Dict[str, Any]) -> SecurityEvent:
 
 
 def _asset_to_device(a: Dict[str, Any]) -> EndpointDevice:
-    """An asset-model record: identity from its interfaces / hostnames, a few properties kept by name."""
+    """An asset-model record: identity from its interfaces / hostnames. The whole record is kept as raw,
+    minus the owner / contact / user properties (personal data), with the properties also by name."""
     nics = [n for n in a.get("interfaces") or [] if isinstance(n, dict)]
     ips = [ip.get("value") for n in nics for ip in n.get("ip_addresses") or [] if isinstance(ip, dict) and ip.get("value")]
     names = [h.get("name") for h in a.get("hostnames") or [] if isinstance(h, dict) and h.get("name")]
-    props = {p.get("name"): p.get("value") for p in a.get("properties") or [] if isinstance(p, dict) and p.get("name")}
-    raw = {"vulnerability_count": a.get("vulnerability_count"), "risk_score_sum": a.get("risk_score_sum"),
-           "unified_name": props.get("Unified Name"), "asset_type": props.get("Asset Type")}
+    kept = [p for p in a.get("properties") or []
+            if isinstance(p, dict) and p.get("name") and not _PERSONAL_PROPERTY.search(str(p["name"]))]
+    props = {p["name"]: p.get("value") for p in kept}
+    raw = {**a, "properties": kept, "property": props, "unified_name": props.get("Unified Name"),
+           "asset_type": props.get("Asset Type"), "hostname_list": names, "ip_list": ips,
+           "mac_list": [n["mac_address"] for n in nics if n.get("mac_address")]}
     return EndpointDevice(
         device_id=str(a.get("id")), host_name=names[0] if names else props.get("Given Name"),
         ip_address=ips[0] if ips else None,

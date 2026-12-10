@@ -8,16 +8,21 @@ Alerts from Elastic Defend (endpoint) land in the same index, so this also
 covers Elastic's EDR. Auth: an Elasticsearch API key (the base64 "Encoded"
 value Kibana shows on creation), sent as `Authorization: ApiKey <key>`. The
 key's role needs read on the `.alerts-security.alerts-<space>` index.
+
+Device list: the Elastic Defend endpoints, GET {kibana}/api/endpoint/metadata (0-based
+`page` / `pageSize`), with host status, applied policy and isolation. Needs the
+Kibana "Endpoint List" read privilege.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import find_cves, first, http_error, iso_z, parse_ts, sev_word
 
@@ -93,6 +98,55 @@ class ElasticSecurityAdapter(SiemAdapter):
             if not fresh or len(batch) < size or not upper:
                 break
         return [_hit_to_event(h) for h in hits[:limit]]
+
+    devices_optional = True  # needs the Endpoint List privilege; the alerts still sync without it
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        url = f"{self.console_url}{self._space_prefix()}/api/endpoint/metadata"
+        hosts: List[Dict[str, Any]] = []
+        page = 0  # Kibana's metadata list is 0-based
+        while len(hosts) < limit:
+            resp = requests.get(url, headers=self._headers(), verify=self.verify_ssl, timeout=60,
+                                params={"page": page, "pageSize": _PAGE})
+            if resp.status_code != 200:
+                raise http_error("Elastic endpoint list", resp)
+            body = resp.json() or {}
+            batch = [h for h in body.get("data") or [] if isinstance(h, dict)]
+            hosts.extend(batch)
+            if len(batch) < _PAGE or len(hosts) >= int(body.get("total") or 0):
+                break
+            page += 1
+        return [_host_to_device(h) for h in hosts[:limit]]
+
+
+_HOST_STATUS = {"healthy": "online", "offline": "offline", "inactive": "stale", "unenrolled": "missing"}
+
+
+def _host_ip(values: Any) -> Optional[str]:
+    """host.ip lists every interface (loopback and IPv6 included): the first routable IPv4."""
+    for v in values if isinstance(values, list) else [values]:
+        try:
+            ip = ipaddress.ip_address(str(v))
+        except ValueError:
+            continue
+        if ip.version == 4 and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified):
+            return str(ip)
+    return None
+
+
+def _host_to_device(info: Dict[str, Any]) -> EndpointDevice:
+    md = info.get("metadata") or {}
+    host = md.get("host") or {}
+    os_ = host.get("os") or {}
+    seen = info.get("last_checkin")
+    return EndpointDevice(
+        device_id=str((md.get("agent") or {}).get("id") or host.get("id")),
+        host_name=host.get("hostname") or host.get("name"),
+        ip_address=_host_ip(host.get("ip")), mac_address=first(host.get("mac")),
+        os_name=os_.get("full") or " ".join(x for x in (os_.get("name"), os_.get("version")) if x) or None,
+        agent_status=_HOST_STATUS.get(str(info.get("host_status") or "").lower()),
+        isolated=_get(md, "Endpoint.state.isolation"),
+        last_seen=parse_ts(seen) if seen else None, raw=info)
 
 
 def _hit_to_event(hit: Dict[str, Any]) -> SecurityEvent:

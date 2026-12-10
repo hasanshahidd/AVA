@@ -18,11 +18,16 @@ Flow: POST /services/search/jobs (exec_mode=blocking, earliest_time=<last sync>)
 -> sid; GET /services/search/jobs/{sid}/results?offset=&count= pages the rows;
 DELETE the job afterwards.
 
+Device list: the same jobs flow with `| metadata type=hosts index=*`, the hosts that sent
+data in the last 30 days (host, firstTime, lastTime, totalCount). Splunk keeps no OS or
+agent health per host, so these assets carry only the name and the event times.
+
 Auth: API token (Splunk recommends `Authorization: Bearer <token>`)
 or username/password. Token preferred.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -30,7 +35,7 @@ from urllib.parse import quote
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import epoch, find_cves, first, http_error, parse_ts, sev_word, since_or_default
 
@@ -38,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_SPL = "search `notable` | search severity!=informational"
 _PAGE = 1000
+_HOSTS_LOOKBACK = "-30d"  # hosts that sent any data in this window
 
 
 class SplunkAdapter(SiemAdapter):
@@ -76,12 +82,23 @@ class SplunkAdapter(SiemAdapter):
             return ConnectionTestResult(success=False, message=str(exc))
 
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
+        limit = max(1, limit)
+        rows = self._search(self._spl(limit), int(epoch(since_or_default(since))), limit)
+        return [_row_to_event(r) for r in rows]
+
+    devices_optional = True  # a role that cannot read every index still syncs its events
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        """Every host that sent data in the last 30 days (`| metadata type=hosts`): name and event times."""
+        spl = f"| metadata type=hosts index=* | sort 0 - lastTime | head {max(1, limit)}"
+        return [_host_to_device(r) for r in self._search(spl, _HOSTS_LOOKBACK, limit) if r.get("host")]
+
+    def _search(self, spl: str, earliest: Any, limit: int) -> List[Dict[str, Any]]:
         # exec_mode=blocking returns the sid once the job is done; results are then paged
         # with offset/count (GET /services/search/jobs/{sid}/results).
-        limit = max(1, limit)
         resp = self._call("POST", "/services/search/jobs", timeout=300,
-                          data={"search": self._spl(limit), "exec_mode": "blocking", "output_mode": "json",
-                                "earliest_time": int(epoch(since_or_default(since))), "latest_time": "now"})
+                          data={"search": spl, "exec_mode": "blocking", "output_mode": "json",
+                                "earliest_time": earliest, "latest_time": "now"})
         if resp.status_code not in (200, 201):
             raise http_error("Splunk search job", resp)
         sid = (resp.json() or {}).get("sid")
@@ -104,7 +121,21 @@ class SplunkAdapter(SiemAdapter):
                 self._call("DELETE", f"/services/search/jobs/{quote(sid, safe='')}", timeout=15)
             except Exception:  # noqa: BLE001 — finished jobs expire on their own (ttl)
                 logger.debug("Splunk job delete failed")
-        return [_row_to_event(r) for r in rows[:limit]]
+        return rows[:limit]
+
+
+def _host_to_device(row: Dict[str, Any]) -> EndpointDevice:
+    host = str(row["host"])
+    try:
+        ip = str(ipaddress.ip_address(host))  # syslog senders often report by address
+    except ValueError:
+        ip = None
+    iso = lambda k: parse_ts(row[k]).isoformat() if row.get(k) else None  # noqa: E731 - epoch seconds
+    last_t = row.get("lastTime")
+    return EndpointDevice(device_id=host, host_name=None if ip else host, ip_address=ip,
+                          last_seen=parse_ts(last_t) if last_t else None,
+                          raw={**row, "first_seen": iso("firstTime"), "last_event": iso("lastTime"),
+                               "last_indexed": iso("recentTime")})
 
 
 def _row_to_event(row: Dict[str, Any]) -> SecurityEvent:
