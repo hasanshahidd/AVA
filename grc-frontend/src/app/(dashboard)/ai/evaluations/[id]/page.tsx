@@ -19,6 +19,7 @@ import {
 } from '../_api';
 import { GuardChips } from '../_guard';
 import { BTN, Chip, EvalHeader, Failed, GateChip, INPUT, Loading, Progress, StatusChip, TD, TH } from '../_ui';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 const FILTERS = [['all', 'All'], ['failed', 'Failed'], ['passed', 'Passed'], ['error', 'Errors'], ['flagged', 'Guardrails reacted']] as const;
 const PAGE = 100;
@@ -312,8 +313,8 @@ export default function ExperimentPage() {
 
           <Box title="Set-up" sub="Frozen when the experiment started: changing a dataset or scorer later does not change this experiment." data-ai-eval-setup="">
             <dl className="grid gap-x-6 gap-y-2 p-3 text-[12px] sm:grid-cols-2" style={{ color: T.ink2 }}>
-              <div><dt className="font-semibold" style={{ color: T.muted }}>Model under test</dt><dd className="m-0 font-mono">{e.target.model} <span className="font-sans" style={{ color: T.muted }}>({e.target.connection})</span></dd></div>
-              <div><dt className="font-semibold" style={{ color: T.muted }}>Judge</dt><dd className="m-0 font-mono">{e.judge.model} <span className="font-sans" style={{ color: T.muted }}>({e.judge.connection})</span></dd></div>
+              <div><dt className="font-semibold" style={{ color: T.muted }}>Model under test</dt><dd className="m-0 font-mono"><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={14} decorative className="mr-1.5 align-[-3px]" />{e.target.model} <span className="font-sans" style={{ color: T.muted }}>({e.target.connection})</span></dd></div>
+              <div><dt className="font-semibold" style={{ color: T.muted }}>Judge</dt><dd className="m-0 font-mono"><BrandLogo kind="model" id={e.judge.model} name={e.judge.model} size={14} decorative className="mr-1.5 align-[-3px]" />{e.judge.model} <span className="font-sans" style={{ color: T.muted }}>({e.judge.connection})</span></dd></div>
               <div><dt className="font-semibold" style={{ color: T.muted }}>Dataset</dt><dd className="m-0">{e.dataset.id ? <Link href={`/ai/evaluations/datasets?open=${e.dataset.id}`} className="hover:underline" style={{ color: T.base }}>{e.dataset.name}</Link> : e.dataset.name} v{e.dataset.version} · {e.total} prompts</dd></div>
               <div><dt className="font-semibold" style={{ color: T.muted }}>Started</dt><dd className="m-0">{when(e.started_at ?? e.created_at)}</dd></div>
               {e.description && <div className="sm:col-span-2"><dt className="font-semibold" style={{ color: T.muted }}>Description</dt><dd className="m-0">{e.description}</dd></div>}

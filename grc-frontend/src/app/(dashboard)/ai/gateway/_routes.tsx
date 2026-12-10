@@ -14,6 +14,7 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, errText, getRoutes, type Connection, type Route, type RouteBody, type TestResult } from './_api';
 import { Empty, Failed, Loading, TD, TH, btn, compact, input, label, ms, primary, usd } from '@/components/ai/ui';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 function RouteForm({ route, connections, onDone }: { route: Route | null; connections: Connection[]; onDone: () => void }) {
   const qc = useQueryClient();
@@ -134,7 +135,7 @@ export function RoutesTab() {
                         {r.description && <span className="block truncate text-[11px]" style={{ color: T.muted }} title={r.description}>{r.description}</span>}
                       </td>
                       <td className={`${TD} truncate`}>{r.connection ? <>{r.connection.name} <span style={{ color: T.muted }}>· {r.connection.provider_label}</span></> : <span style={{ color: T.danger }}>Connection removed</span>}</td>
-                      <td className={`${TD} truncate font-mono text-[11.5px]`} title={r.model}>{r.model}</td>
+                      <td className={`${TD} truncate font-mono text-[11.5px]`} title={r.model}><BrandLogo kind="model" id={r.model} name={r.model} size={14} decorative className="mr-1.5 align-[-3px]" />{r.model}</td>
                       <td className={TD}>
                         <span className="inline-flex rounded px-1.5 py-0.5 text-[11px] font-semibold" style={r.enabled ? { color: T.success, background: '#ECFDF5' } : { color: T.ink2, background: T.track }}>
                           {r.enabled ? 'In use' : 'Off'}

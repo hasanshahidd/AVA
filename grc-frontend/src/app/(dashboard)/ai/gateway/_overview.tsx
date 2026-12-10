@@ -13,6 +13,7 @@ import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { QK, errText, errorLabel, getOverview, type Breakdown, type Metric, type Overview, type Range, type RequestRow, type SplitBy } from './_api';
 import { Empty, Failed, Loading, OutcomeChip, Segmented, TD, TH, compact, ms, usd, when } from '@/components/ai/ui';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 export const RANGES = [{ value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
 const METRICS = [{ value: 'requests', label: 'Requests' }, { value: 'tokens', label: 'Tokens' }, { value: 'cost', label: 'Cost' }] as const;
@@ -134,7 +135,8 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
             <BreakdownTable title={`Top keys by ${rankBy}`} rows={d.breakdown.key} onPick={pick('key')} />
             <BreakdownTable title={`Top apps by ${rankBy}`} rows={d.breakdown.app} onPick={pick('app')} />
             <BreakdownTable title={`Top users by ${rankBy}`} rows={d.breakdown.user} onPick={pick('user')} />
-            <BreakdownTable title={`Top models by ${rankBy}`} rows={d.breakdown.model} onPick={pick('model')} />
+            <BreakdownTable title={`Top models by ${rankBy}`} rows={d.breakdown.model} onPick={pick('model')}
+              mark={(r) => <BrandLogo kind="model" id={r.label} name={r.label} size={16} decorative />} />
           </div>
           <div className="grid min-w-0 gap-3 lg:grid-cols-2">
             <RequestList title="Slowest requests" kind="slow" rows={d.slowest} onOpen={openRequest} empty="No successful requests in this range." />

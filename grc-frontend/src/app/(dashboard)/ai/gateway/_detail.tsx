@@ -11,6 +11,7 @@ import { T } from '@/lib/interactive/tokens';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, STEPS, deleteRequest, errText, errorLabel, getRequest, type DeleteLevel } from './_api';
 import { DecisionChip, Failed, Field, Loading, OutcomeChip, btn, compact, ms, usd, when } from '@/components/ai/ui';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () => void }) {
   const qc = useQueryClient();
@@ -95,7 +96,7 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
                   <Field k="User">{d.user}</Field>
                   <Field k="Endpoint">{d.endpoint}</Field>
                   <Field k="Model requested">{d.route}</Field>
-                  <Field k="Route's model">{d.model}{d.provider ? ` · ${d.provider}` : ''}</Field>
+                  <Field k="Route's model">{d.model && <BrandLogo kind="model" id={d.model} name={d.model} size={14} decorative className="mr-1.5 align-[-3px]" />}{d.model}{d.provider ? ` · ${d.provider}` : ''}</Field>
                   <Field k="Model that answered">{d.upstream_model}</Field>
                   <Field k="Guardrail mode">{d.guardrail_mode === 'observed' ? 'Observed (stream passed through, reply checked afterwards)'
                     : d.guardrail_mode === 'buffered' ? 'Enforced (stream buffered, checked, then sent)' : d.guardrail_mode === 'enforced' ? 'Enforced' : null}</Field>

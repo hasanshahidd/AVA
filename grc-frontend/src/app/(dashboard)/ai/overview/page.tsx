@@ -31,6 +31,7 @@ import {
   type AiOverviewItem, type AiSource,
 } from '../../assets/_ai/aiApi';
 import { Bars, EvaluationsPanel, EventsList, GatewayPanel, HostsTable, Kpi, LINK, Panel, PanelEmpty, TrendChart } from './_parts';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 const HOSTS_SHOWN = 12;
 const BTN = `inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[3px] text-[11.5px] font-semibold text-[#334155] no-underline hover:bg-[#F6F7FB] ${focusRing}`;
@@ -183,11 +184,13 @@ export default function AiOverviewPage() {
                 <TrendChart trend={d.trend} />
               </Panel>
               <Panel title="By provider" sub="Click to filter the hosts below">
-                <Bars label="AI items by provider" rows={d.by_provider} onPick={toggle('provider')} active={focus?.dim === 'provider' ? focus.value : null} />
+                <Bars label="AI items by provider" rows={d.by_provider} onPick={toggle('provider')} active={focus?.dim === 'provider' ? focus.value : null}
+                  mark={(k) => <BrandLogo kind="ai" id={k} name={k} size={16} decorative />} />
               </Panel>
               <Panel title="By model family" sub="Distinct models per family; click to filter the hosts below">
                 <Bars label="Models by family" color="#0EA5E9" rows={d.by_family.map((f) => ({ key: f.key, count: f.count, sub: f.items ? `in ${f.items}` : undefined }))}
-                  onPick={toggle('family')} active={focus?.dim === 'family' ? focus.value : null} />
+                  onPick={toggle('family')} active={focus?.dim === 'family' ? focus.value : null}
+                  mark={(k) => <BrandLogo kind="model" id={k} name={k} size={16} decorative />} />
               </Panel>
               <Panel title="Where it runs" sub="Operating system or platform; click to filter">
                 <Bars label="AI items by platform" color="#0F766E" rows={d.by_platform} onPick={toggle('platform')} active={focus?.dim === 'platform' ? focus.value : null} />

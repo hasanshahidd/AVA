@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis, Area, AreaChart } from 'recharts';
 import type { LucideIcon } from 'lucide-react';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 import { T, focusRing, utc } from '@/lib/interactive/tokens';
 import { RiskChip } from '../../assets/_ai/AiAssetPanel';
 import { HealthChip, compact, pct, usd } from '../../assets/_ai/AiActivity';
@@ -55,8 +56,10 @@ export function Panel({ title, sub, right, children, id, className = '' }: { tit
 export const PanelEmpty = ({ children }: { children: ReactNode }) => <p className={`m-0 py-3 text-[12px] ${MUTED}`}>{children}</p>;
 
 /** Bars as buttons (each filters or opens its list): crisp at any zoom and reachable by keyboard. */
-export function Bars({ rows, onPick, active, color = '#005B96', label }: {
+export function Bars({ rows, onPick, active, color = '#005B96', label, mark }: {
   rows: { key: string; label?: string; count: number; sub?: string }[]; onPick: (key: string) => void; active?: string | null; color?: string; label: string;
+  /** a logo before each row's name */
+  mark?: (key: string) => ReactNode;
 }) {
   if (!rows.length) return <PanelEmpty>Nothing found yet.</PanelEmpty>;
   const max = Math.max(...rows.map((r) => r.count), 1);
@@ -69,7 +72,7 @@ export function Bars({ rows, onPick, active, color = '#005B96', label }: {
             <button type="button" onClick={() => onPick(r.key)} aria-pressed={active !== undefined ? on : undefined}
               title={`${r.label ?? r.key}: ${r.count.toLocaleString()}${r.sub ? ` (${r.sub})` : ''}`}
               className={`grid w-full cursor-pointer grid-cols-[minmax(90px,40%)_1fr_auto] items-center gap-2 rounded-[6px] border-0 px-1 py-[2px] text-left text-[11.5px] ${on ? 'bg-[#EFF5FA]' : 'bg-transparent hover:bg-[#F6F8FA]'} ${focusRing}`}>
-              <span className={`truncate ${on ? 'font-semibold text-[#005B96]' : 'text-[#334155]'}`}>{r.label ?? r.key}</span>
+              <span className={`flex min-w-0 items-center gap-1.5 ${on ? 'font-semibold text-[#005B96]' : 'text-[#334155]'}`}>{mark?.(r.key)}<span className="truncate">{r.label ?? r.key}</span></span>
               <span className="h-[7px] overflow-hidden rounded-full bg-[#EEF1F5]">
                 <span className="block h-full rounded-full" style={{ width: `${Math.max((r.count / max) * 100, 3)}%`, background: color }} />
               </span>
@@ -113,7 +116,7 @@ export function ItemChip({ i, onOpen }: { i: AiOverviewItem; onOpen: (id: string
       title={`${i.name}: ${i.category_label}, AI risk ${Math.round(i.risk)} (${b.label})${i.exposed ? ', exposed to the network' : ''}${i.unapproved ? ', not approved' : ''}. Open it.`}
       className={`inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border px-1.5 py-[1px] text-[11px] font-semibold ${focusRing}`}
       style={{ borderColor: b.bar, background: b.bg, color: b.ink }}>
-      {/* BrandLogo kind="ai" id={i.key} name={i.name} size={20} lands here once the GRC UI session ships it */}
+      <BrandLogo kind="ai" id={i.key} name={i.name} category={i.category} size={14} decorative />
       <span className="truncate">{i.name}</span>
       {i.exposed && <span aria-label="exposed" title="Exposed to the network">●</span>}
     </button>

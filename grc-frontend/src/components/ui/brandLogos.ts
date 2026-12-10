@@ -43,6 +43,10 @@ export const AI_LOGOS: Readonly<Record<string, string>> = {
   'go-mark3labs-mcp-go': 'mcp', 'go-modelcontextprotocol-go-sdk': 'mcp',
   // model-connection providers (Administration → AI model connections)
   openai: 'openai', azure_openai: 'azure-ai', anthropic: 'anthropic', xai: 'xai', huggingface_tgi: 'huggingface',
+  // vendors as the AI catalogue names them (AI Overview "By provider")
+  anysphere: 'cursor', github: 'github-copilot', google: 'gemini', alphabet: 'gemini', amazon: 'aws', aws: 'aws',
+  microsoft: 'microsoft', 'mistral ai': 'mistral', 'hugging face': 'huggingface', 'perplexity ai': 'perplexity',
+  'vllm project': 'vllm', 'open webui': 'open-webui', 'comfy org': 'comfyui', 'element labs': 'lmstudio', 'roo code': 'roo-code',
 };
 
 /** AI catalogue keys with no brand of their own: a category glyph, never a made-up mark. */

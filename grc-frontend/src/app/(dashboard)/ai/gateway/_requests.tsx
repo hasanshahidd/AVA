@@ -12,6 +12,7 @@ import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, deleteRequests, errText, errorLabel, getRequests, type DeleteLevel, type Facets, type Range, type RequestRow } from './_api';
 import { RANGES } from './_overview';
 import { DecisionChip, Empty, Failed, Loading, OutcomeChip, Segmented, TD, TH, btn, compact, input, ms, usd, when } from '@/components/ai/ui';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 const PAGE_SIZE = 25;
 const FILTERS = ['outcome', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;
@@ -217,6 +218,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                         </td>
                         <td className={`${TD} truncate`} title={x.user ?? undefined}>{x.user ?? <span style={{ color: T.muted }}>—</span>}</td>
                         <td className={`${TD} truncate`} title={`${x.route ?? ''} → ${x.model ?? ''}`}>
+                          {x.model && <BrandLogo kind="model" id={x.model} name={x.model} size={14} decorative className="mr-1.5 align-[-3px]" />}
                           {x.route ?? '—'}{x.model && <span style={{ color: T.muted }}> → {x.model}</span>}
                         </td>
                         <td className={TD}>

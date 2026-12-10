@@ -2,6 +2,7 @@
 
 /** Overview pieces shared by the customer gateway (/ai/gateway) and CAIVA's own AI calls (/admin/ai-usage): KPI
  *  tiles against the previous period, latency and errors, tokens in vs out, cost over time, and a top-N table. */
+import type { ReactNode } from 'react';
 import { useMemo, type ReactElement } from 'react';
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
@@ -143,7 +144,9 @@ export function CostChart({ timeline, bucket, range }: Series) {
 }
 
 /** A top-N table (name, calls, tokens, cost); clicking a name opens the log filtered to it. */
-export function BreakdownTable({ title, rows, onPick, what = 'requests' }: { title: string; rows: Breakdown[]; onPick: (r: Breakdown) => void; what?: string }) {
+export function BreakdownTable({ title, rows, onPick, what = 'requests', mark }: {
+  title: string; rows: Breakdown[]; onPick: (r: Breakdown) => void; what?: string; mark?: (r: Breakdown) => ReactNode;
+}) {
   return (
     <Box title={title}>
       {rows.length ? (
@@ -155,7 +158,7 @@ export function BreakdownTable({ title, rows, onPick, what = 'requests' }: { tit
               <tr key={String(r.id ?? r.label)} className="border-b border-[#EEF1F4] last:border-0">
                 <td className={TD}>
                   <button type="button" onClick={() => onPick(r)} title={`Open the ${what} of ${r.label}`}
-                    className={`block max-w-full truncate text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{r.label}</button>
+                    className={`flex max-w-full items-center gap-1.5 text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{mark?.(r)}<span className="truncate">{r.label}</span></button>
                   {r.provider && <span className="block truncate text-[10.5px]" style={{ color: T.muted }}>{r.provider}</span>}
                 </td>
                 <td className={`${TD} text-right tabular-nums`} title={`${pct(r.error_rate, 0)} errors`}>{compact(r.requests)}</td>
