@@ -27,6 +27,7 @@ from .. import guarded_http as requests
 from ..url_guard import check_url
 
 from ..base import (
+    AssetTicket,
     ConnectionTestResult,
     ExternalComment,
     ExternalRecord,
@@ -62,6 +63,11 @@ _STATUS_BATCH = 100
 
 
 _SYNC_FIELDS = "sys_id,number,state,priority,assigned_to.email,assignment_group.name,close_notes,sys_updated_on"
+# Open tickets per CI: the CI's identity is only readable by dot-walking, which needs sysparm_fields.
+_CI_FIELDS = ("name", "serial_number", "ip_address", "mac_address", "fqdn")
+_ASSET_TICKET_FIELDS = ",".join(["number", "priority", "state", "category", "short_description", "opened_at", "cmdb_ci"]
+                                + [f"cmdb_ci.{f}" for f in _CI_FIELDS])
+_PAGE = 500
 _TWO_WAY = frozenset({"status", "priority", "assignee", "group", "resolution"})
 
 
@@ -290,6 +296,36 @@ class ServiceNowAdapter(TicketingAdapter):
     def record_url(self, external_id: str) -> Optional[str]:
         target = f"{self._vuln_table()}.do?sysparm_query=number={external_id}"
         return f"{self.console_url}/nav_to.do?uri={quote(target, safe='')}"
+
+    # ─── Open tickets per configuration item ────────────────────────
+
+    asset_ticket_kinds = frozenset({"incident", "change"})
+
+    def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
+        """Active incidents and change requests with a configuration item (task.cmdb_ci), the CI's
+        name / serial / IP / MAC / FQDN dot-walked in the same Table API read."""
+        out: List[AssetTicket] = []
+        for table, kind in (("incident", "incident"), ("change_request", "change")):
+            offset = 0
+            while len(out) < limit:
+                resp = self._request("GET", f"/api/now/table/{table}", params={
+                    "sysparm_query": "active=true^cmdb_ciISNOTEMPTY", "sysparm_fields": _ASSET_TICKET_FIELDS,
+                    "sysparm_exclude_reference_link": "true", "sysparm_limit": str(_PAGE), "sysparm_offset": str(offset)})
+                if resp.status_code != 200:
+                    raise RuntimeError(f"ServiceNow {table} read failed ({resp.status_code})")
+                rows = resp.json().get("result") or []
+                out.extend(AssetTicket(
+                    ticket_id=r.get("number") or "", kind=kind, priority=str(r.get("priority") or "") or None,
+                    state=str(r.get("state") or "") or None, category=r.get("category") or None,
+                    title=r.get("short_description") or None, opened_at=_parse_sn_dt(r.get("opened_at")),
+                    ci_id=r.get("cmdb_ci") or None, name=r.get("cmdb_ci.name") or None,
+                    host_name=r.get("cmdb_ci.fqdn") or None, ip_address=r.get("cmdb_ci.ip_address") or None,
+                    serial_number=r.get("cmdb_ci.serial_number") or None, mac_address=r.get("cmdb_ci.mac_address") or None)
+                    for r in rows)
+                if len(rows) < _PAGE:
+                    break
+                offset += len(rows)
+        return out[:limit]
 
 
 def _parse_sn_dt(value: Optional[str]) -> Optional[datetime]:

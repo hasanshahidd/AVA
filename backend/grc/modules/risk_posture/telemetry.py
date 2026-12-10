@@ -130,9 +130,14 @@ def catalog() -> Dict[str, Dict[str, Any]]:
     try:
         from grc.modules.connectors.registry import list_providers
         for p in list_providers():
-            if not p.category or p.category in NOT_TELEMETRY or p.internal:
+            if not p.category or p.internal:
                 continue
-            if p.category not in out:
+            if p.category in NOT_TELEMETRY:
+                if not any(f.score for f in p.asset_fields):
+                    continue
+                # not a telemetry feed (its sync runs are never read as records), but its asset fields score
+                out.setdefault(p.category, {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": {}})
+            elif p.category not in out:
                 out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": dict(_GENERIC_FACTORS)}
             for f in p.asset_fields:
                 if f.score:
@@ -364,7 +369,7 @@ def load_index(db, tenant_id: int, now: Optional[datetime] = None) -> Dict[str, 
         return cache[ck]
     from grc.models import IntegrationConnection, SyncHistory
     now = now or datetime.utcnow()
-    cats = [c for c in catalog() if c != "easm_source"]
+    cats = [c for c in catalog() if c != "easm_source" and c not in NOT_TELEMETRY]
     # Inactive connections are read too: their last telemetry keeps counting until it goes stale.
     conns = db.query(IntegrationConnection).filter(
         IntegrationConnection.tenant_id == tenant_id, IntegrationConnection.category.in_(cats),

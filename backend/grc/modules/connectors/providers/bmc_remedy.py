@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional
 from .. import guarded_http as requests
 
 from ..base import (
+    AssetTicket,
     ConnectionTestResult,
     ExternalComment,
     ExternalRecord,
@@ -385,6 +386,33 @@ class BmcRemedyAdapter(TicketingAdapter):
         resp = self._request("PUT", f"/api/arsys/v1/entry/{self._query_form()}/{entry_id}", json={"values": values})
         if resp.status_code not in (200, 204):
             raise RuntimeError(f"BMC Helix update failed ({resp.status_code})")
+
+    def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
+        """Open incidents with a related CI: HPD_CI (the CI's name), HPD_CI_ReconID (its reconciliation id).
+        Priority is the incident's Priority (Critical / High / Medium / Low)."""
+        num, st = self._incident_number_field(), self._status_field()
+        resolved = self.config.get("status_resolved") or "Resolved"
+        q = f"'{st}' < \"{_escape(resolved)}\" AND 'HPD_CI' != $NULL$"
+        out: List[AssetTicket] = []
+        offset = 0
+        while len(out) < limit:
+            resp = self._request("GET", f"/api/arsys/v1/entry/{self._query_form()}",
+                                 params={"q": q, "offset": str(offset), "limit": str(_QUERY_PAGE_SIZE)})
+            if resp.status_code == 404:
+                break
+            if resp.status_code != 200:
+                raise RuntimeError(f"BMC Helix open incidents read failed ({resp.status_code})")
+            entries = (resp.json() or {}).get("entries") or []
+            for e in entries:
+                v = e.get("values") or {}
+                out.append(AssetTicket(
+                    ticket_id=str(v.get(num) or ""), priority=v.get("Priority"), state=v.get(st),
+                    category=v.get("Categorization Tier 1"), title=v.get("Description"),
+                    opened_at=_dt(v.get("Submit Date")), ci_id=v.get("HPD_CI_ReconID") or None, name=v.get("HPD_CI") or None))
+            if len(entries) < _QUERY_PAGE_SIZE:
+                break
+            offset += _QUERY_PAGE_SIZE
+        return out[:limit]
 
     def add_comment(self, external_id: str, text: str, public: bool) -> None:
         resp = self._request("POST", f"/api/arsys/v1/entry/{_WORKLOG_FORM}", json={"values": {

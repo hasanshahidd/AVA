@@ -25,7 +25,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from ..base import (
-    ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus,
+    AssetTicket, ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus,
 )
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, parse_dt, probe, ticket_text
@@ -106,6 +106,28 @@ class TopdeskAdapter(TicketingAdapter):
                     break
                 start += len(rows)
         return out
+
+    def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
+        """Open incidents (FIQL completed==false;closed==false) with an `object`: the asset / configuration
+        item the incident is about, read by its name."""
+        out: List[AssetTicket] = []
+        start = 0
+        while len(out) < limit:
+            resp = self._call("GET", "/incidents", "list open incidents", ok=(200, 204, 206), params={
+                "query": "completed==false;closed==false", "pageStart": start, "pageSize": _BATCH})
+            rows = (resp.json() if resp.status_code != 204 else []) or []
+            for inc in rows:
+                obj = inc.get("object") or {}
+                if obj.get("name"):
+                    out.append(AssetTicket(
+                        ticket_id=str(inc.get("number") or inc.get("id") or ""), priority=(inc.get("priority") or {}).get("name"),
+                        state=(inc.get("processingStatus") or {}).get("name"), category=(inc.get("category") or {}).get("name"),
+                        title=inc.get("briefDescription") or None, opened_at=parse_dt(inc.get("callDate")),
+                        ci_id=obj.get("id") or None, name=obj["name"]))
+            if resp.status_code != 206 or not rows:
+                break
+            start += len(rows)
+        return out[:limit]
 
     # ── two-way sync ──
 

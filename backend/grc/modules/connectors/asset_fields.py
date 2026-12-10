@@ -308,3 +308,47 @@ _PENTEST = [
 for _p in ("metasploit", "core_impact", "nodezero", "acunetix", "burp_enterprise", "invicti",
            "bugcrowd", "hackerone", "cobalt"):
     ASSET_FIELDS[_p] = list(_PENTEST)
+
+# ─── Ticketing: the open tickets each asset is named in (the tool's own CI / asset / object link) ─────────
+# Summed per asset by the sync runner (_write_ticket_assets); enrich only, a ticket never creates an asset.
+# highest_priority is the tool's priority read through the adapter's own priority mapping
+# (priority_defaults), so only documented values ever score.
+_TICKETS = [
+    F("highest_priority", "Highest open incident priority", "highest_priority", "enum", facet=True,
+      score={"critical": 1.0}, weight=30),
+    F("open_incidents", "Open incidents", "open_incidents", "number", score={"lo": 2, "hi": 10}, weight=15),
+    F("open_changes", "Open changes", "open_changes", "number"),
+    F("oldest_open_days", "Oldest open ticket (days)", "oldest_open_days", "number"),
+    F("last_ticket", "Last ticket opened", "last_ticket", "date"),
+    F("tickets", "Open tickets", "tickets", "list"),
+]
+for _p in ("servicenow", "bmc_remedy", "halo_itsm", "broadcom_service_desk", "jira_service_management",
+           "freshservice", "manageengine_sdp", "topdesk"):
+    ASSET_FIELDS[_p] = list(_TICKETS)
+
+# Ticketing tools whose asset module has no CMDB connector of its own: their assets land like CMDB CIs.
+ASSET_FIELDS["halo_itsm"] += [  # GET /api/Asset (Device)
+    F("inventory_number", "Asset tag", "inventory_number"),
+    F("key_field", "Main field", "key_field"),
+    F("key_field2", "Second field", "key_field2"),
+    F("key_field3", "Third field", "key_field3"),
+    F("asset_type", "Asset type", "assettype_name", "enum", facet=True),
+    F("client", "Client", "client_name", "enum", facet=True),
+    F("site", "Site", "site_name", "enum", facet=True),
+    F("manufacturer", "Manufacturer", "manufacturer_name", "enum", facet=True, column="manufacturer"),
+    F("supplier", "Supplier", "supplier_name", "enum", facet=True),
+    F("criticality", "Criticality", "criticality", "enum", facet=True),
+    F("inactive", "Inactive", "inactive", "bool", facet=True),
+    F("warranty_end", "Warranty expires", "warranty_end", "date", score={"past": 0.5}, weight=10),
+    F("warranty_note", "Warranty note", "warranty_note"),
+    F("open_ticket_count", "Open tickets (Halo)", "open_ticket_count", "number"),
+    F("total_ticket_count", "Tickets ever (Halo)", "total_ticket_count", "number"),
+    F("last_updated", "Last updated in Halo", "dlastupdate", "date"),
+]
+ASSET_FIELDS["jira_service_management"] += [  # Assets object (POST /object/aql, GET /object/{id})
+    F("object_key", "Object key", "objectKey"),
+    F("object_type", "Object type", "objectType.name", "enum", facet=True),
+    F("open_issues", "Has open issues", "extendedInfo.openIssuesExists", "bool", facet=True),
+    F("created", "Created in Assets", "created", "date"),
+    F("updated", "Updated in Assets", "updated", "date"),
+]

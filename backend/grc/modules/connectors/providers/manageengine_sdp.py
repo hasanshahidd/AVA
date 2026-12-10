@@ -14,7 +14,9 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-from ..base import ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus
+from ..base import (
+    AssetTicket, ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus,
+)
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, parse_dt, probe, ticket_text
 
@@ -26,6 +28,8 @@ _STATUS = {"open": "new", "in progress": "in_progress", "onhold": "on_hold", "on
            "resolved": "resolved", "closed": "closed", "cancelled": "cancelled", "canceled": "cancelled"}
 # SDP's default priority names.
 _PRIORITY = {"critical": "High", "high": "High", "medium": "Medium", "low": "Low"}
+_PAGE = 100           # v3 list maximum
+_REQUEST_READS = 500  # shortcut: open requests read for their assets per sync; raise when a client needs more
 
 
 class ManageEngineSdpAdapter(TicketingAdapter):
@@ -141,6 +145,31 @@ class ManageEngineSdpAdapter(TicketingAdapter):
 
     def record_url(self, external_id: str):
         return f"{(self.console_url or '').rstrip('/')}/WorkOrder.do?woMode=viewWO&woID={external_id}"
+
+    def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
+        """Open requests (status.in_progress), each read for its linked `assets`: the list does not
+        carry them, so one GET per request (capped)."""
+        ids: List[str] = []
+        start = 1
+        while len(ids) < _REQUEST_READS:
+            body = self._call("GET", "/api/v3/requests", "list open requests", {"list_info": {
+                "row_count": _PAGE, "start_index": start,
+                "search_criteria": [{"field": "status.in_progress", "condition": "is", "values": [True]}]}}).json()
+            rows = body.get("requests") or []
+            ids.extend(str(r["id"]) for r in rows if r.get("id"))
+            if not rows or str((body.get("list_info") or {}).get("has_more_rows")).lower() != "true":
+                break
+            start += len(rows)
+        out: List[AssetTicket] = []
+        for rid in ids[:_REQUEST_READS]:
+            resp = self._call("GET", f"/api/v3/requests/{rid}", "read request assets", ok=(200, 404))
+            r = (resp.json().get("request") or {}) if resp.status_code == 200 else {}
+            out.extend(AssetTicket(
+                ticket_id=rid, priority=(r.get("priority") or {}).get("name"), state=(r.get("status") or {}).get("name"),
+                category=(r.get("category") or {}).get("name"), title=r.get("subject") or None,
+                opened_at=parse_dt(_ms(r.get("created_time"))), ci_id=str(a.get("id") or "") or None, name=a.get("name") or None)
+                for a in r.get("assets") or [])
+        return out[:limit]
 
 
 def _ms(v: Any) -> Any:

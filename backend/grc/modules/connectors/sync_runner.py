@@ -22,7 +22,7 @@ from grc.services.asset_change_log import change_source
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -226,7 +226,9 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
     cat = (conn.category or "").lower()
 
     if cat == "ticketing":
-        return _sync_ticketing(adapter, conn, db)
+        result = _sync_ticketing(adapter, conn, db)
+        _write_ticket_assets(adapter, conn, db, result)
+        return result
     if cat in ("siem", "edr", "identity"):  # all SiemAdapter event feeds
         result = adapter.run_sync(since=conn.last_sync_at)
         _write_devices(getattr(adapter, "devices", None) or [], conn, db, result)
@@ -373,6 +375,168 @@ def _sync_ticketing(adapter: TicketingAdapter, conn: IntegrationConnection, db: 
                               "considered": len(todo)}
     result.success = not result.errors
     return result
+
+
+# ─── Ticketing tool → assets (its asset module + the open tickets naming each asset) ─────────
+
+_TICKET_ASSET_CAP = 5000   # shortcut: tickets / assets read per sync; page further when a client needs more
+_TICKETS_LISTED = 20       # open tickets listed per asset, newest first
+_SUMMARY_KEYS = ("open_incidents", "open_changes", "highest_priority", "oldest_open_days", "last_ticket", "tickets")
+_SEVERITIES = ("critical", "high", "medium", "low")
+
+
+def _write_ticket_assets(adapter, conn: IntegrationConnection, db: Session, result: SyncResult) -> None:
+    """The tool's own asset module lands like CMDB CIs (matched, else created); then each asset its open
+    tickets name gets their summary (matched only: a ticket never creates an asset). Never fails the
+    ticket sync: a failure is reported in result.errors."""
+    meta = get_provider_meta(conn.integration_type)
+    if not meta or not meta.asset_fields:
+        return
+    tickets = None
+    try:
+        tickets = adapter.fetch_asset_tickets(limit=_TICKET_ASSET_CAP)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s: open tickets per asset not read", conn.integration_type, exc_info=True)
+        result.errors.append(f"asset tickets: {exc}")
+    before = _summarised_assets(db, conn, meta) if tickets is not None else {}  # read before the asset module rewrites them
+    steps = [("assets", lambda: _write_tool_assets(adapter.fetch_assets(limit=_TICKET_ASSET_CAP), conn, db, meta, result))]
+    if tickets is not None:
+        steps.append(("ticket summary", lambda: _write_ticket_summaries(adapter, tickets, before, conn, db, meta, result)))
+    for what, step in steps:
+        try:
+            step()
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            logger.warning("%s: %s not written", conn.integration_type, what, exc_info=True)
+            result.errors.append(f"{what}: {exc}")
+
+
+def _write_tool_assets(items, conn: IntegrationConnection, db: Session, meta, result: SyncResult) -> None:
+    if not items:
+        return
+    from ...services.connector_asset import upsert_reported_asset
+    created = updated = 0
+    for ci in items:
+        try:
+            with db.begin_nested():
+                asset, is_new = upsert_reported_asset(
+                    db, tenant_id=conn.tenant_id, meta=meta, connection_id=conn.id, record_id=ci.source_id,
+                    identity={"serial_number": ci.serial_number, "mac_address": ci.mac_address, "fqdn": ci.fqdn,
+                              "host_name": ci.host_name, "ip_address": ci.ip_address, "name": ci.name},
+                    columns={"host_name": ci.host_name, "ip_address": ci.ip_address, "fqdn": ci.fqdn,
+                             "primary_mac": ci.mac_address, "serial_number": ci.serial_number,
+                             "manufacturer": ci.manufacturer, "model": ci.model, "os_version": ci.os_name},
+                    raw=ci.raw or {})
+            if asset is not None:
+                created += 1 if is_new else 0
+                updated += 0 if is_new else 1
+        except Exception as exc:  # noqa: BLE001 - one bad record must not lose the rest
+            result.errors.append(f"asset {ci.source_id}: {exc}")
+    db.commit()
+    result.details["assets"] = {"fetched": len(items), "created": created, "updated": updated}
+
+
+def _summarised_assets(db: Session, conn: IntegrationConnection, meta) -> Dict[int, Dict[str, Any]]:
+    """{asset id: section data} of the assets already carrying this tool's ticket summary."""
+    from ...models import ITAsset
+    from ...services.connector_asset import section_key, section_present
+    out: Dict[int, Dict[str, Any]] = {}
+    for a in db.query(ITAsset).filter(ITAsset.tenant_id == conn.tenant_id, section_present(meta.provider)).all():
+        data = ((a.platform_properties or {}).get(section_key(meta.provider)) or {}).get("data") or {}
+        if "open_incidents" in data:
+            out[a.id] = dict(data)
+    return out
+
+
+def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnection, db: Session, meta,
+                            result: SyncResult) -> None:
+    """Group the open tickets by the CI they name, match each CI to an existing asset, write the summary.
+    An asset that had one and now has nothing open is set to zero open (its last ticket date is kept)."""
+    from types import SimpleNamespace
+    from ...models import ITAsset
+    groups: Dict[tuple, list] = {}
+    for t in tickets:
+        key = (t.serial_number or None, t.mac_address or None, (t.host_name or "").lower() or None,
+               t.ip_address or None, (t.name or "").strip().lower() or None)
+        if any(key):
+            groups.setdefault(key, []).append(t)
+    assets: Dict[int, Any] = {}
+    per_asset: Dict[int, list] = {}
+    for (serial, mac, host, ip, name), rows in groups.items():
+        a = _match_ci_asset(db, conn.tenant_id, SimpleNamespace(
+            serial_number=serial, mac_address=mac, fqdn=host if host and "." in host else None,
+            host_name=host, ip_address=ip, name=name))
+        if a is not None:
+            assets[a.id] = a
+            per_asset.setdefault(a.id, []).extend(rows)
+    for aid in before:
+        if aid not in per_asset:
+            assets[aid], per_asset[aid] = db.get(ITAsset, aid), []
+    for aid, rows in per_asset.items():
+        try:
+            with db.begin_nested():
+                _apply_ticket_summary(assets[aid], adapter, conn, meta, rows, before.get(aid) or {})
+        except Exception as exc:  # noqa: BLE001 - one asset must not lose the rest
+            result.errors.append(f"ticket summary for asset {aid}: {exc}")
+    db.commit()
+    result.details["asset_tickets"] = {"tickets": len(tickets), "matched": sum(1 for r in per_asset.values() if r)}
+
+
+def _ticket_severity(adapter, raw) -> Optional[str]:
+    """The tool's priority value -> critical | high | medium | low, read through the adapter's own
+    documented mapping (priority_defaults; the most severe wins a shared value), else the plain word."""
+    value = str(raw or "").strip().lower()
+    if not value:
+        return None
+    mapped = {str((adapter.priority_defaults or {}).get(s) or "").strip().lower(): s for s in reversed(_SEVERITIES)}
+    mapped.pop("", None)
+    return mapped.get(value) or (value if value in _SEVERITIES else None)
+
+
+def _utc_naive(dt: datetime) -> datetime:
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+def _ticket_summary(adapter, rows, old: Dict[str, Any]) -> Dict[str, Any]:
+    """The per-asset record: counts, highest incident priority, ages and the open tickets themselves."""
+    from ...services.connector_asset import _iso
+    rows = list({(t.kind, t.ticket_id): t for t in rows}.values())  # a ticket naming two CIs of one asset counts once
+    rows.sort(key=lambda t: _utc_naive(t.opened_at) if t.opened_at else datetime.min, reverse=True)
+    incidents = [t for t in rows if t.kind != "change"]
+    sevs = [s for s in (_ticket_severity(adapter, t.priority) for t in incidents) if s]
+    opened = [_utc_naive(t.opened_at) for t in rows if t.opened_at]
+    out: Dict[str, Any] = {
+        "open_incidents": len(incidents),
+        "highest_priority": min(sevs, key=_SEVERITIES.index) if sevs else None,
+        "oldest_open_days": (datetime.utcnow() - min(opened)).days if opened else None,
+        "last_ticket": _iso(max(opened)) if opened else old.get("last_ticket"),
+        "tickets": [{k: v for k, v in {"number": t.ticket_id, "kind": t.kind, "priority": t.priority, "state": t.state,
+                                       "category": t.category, "opened_at": _iso(t.opened_at), "title": t.title}.items()
+                     if v not in (None, "")} for t in rows[:_TICKETS_LISTED]],
+    }
+    if "change" in adapter.asset_ticket_kinds:
+        out["open_changes"] = len(rows) - len(incidents)
+    return {k: v for k, v in out.items() if v not in (None, [])}
+
+
+def _apply_ticket_summary(asset, adapter, conn: IntegrationConnection, meta, rows, old: Dict[str, Any]) -> None:
+    """Write the summary into the tool's section: beside its asset-module fields when the asset has them."""
+    from ...services.connector_asset import flatten_record, pick_fields, section_key, write_section
+    summary = _ticket_summary(adapter, rows, old)
+    data = pick_fields(meta.asset_fields, summary)
+    sec = (asset.platform_properties or {}).get(section_key(meta.provider))
+    if not isinstance(sec, dict):
+        write_section(asset, provider=meta.provider, label=meta.label, category=meta.category, connection_id=conn.id,
+                      record_id=next((t.ci_id for t in rows if t.ci_id), None), data=data, raw=summary)
+        return
+
+    def rest(d):  # the section minus the previous summary
+        return {k: v for k, v in (d or {}).items() if k.split(".", 1)[0] not in _SUMMARY_KEYS}
+    props = dict(asset.platform_properties)
+    props[section_key(meta.provider)] = {**sec, "synced_at": datetime.now(timezone.utc).isoformat(),
+                                         "data": {**rest(sec.get("data")), **data},
+                                         "all_fields": {**rest(sec.get("all_fields")), **flatten_record(summary)}}
+    asset.platform_properties = props
 
 
 # ─── Transcript fan-out ─────────────────────────────────────────────

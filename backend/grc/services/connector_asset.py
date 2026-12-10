@@ -75,16 +75,40 @@ def _iso(dt: Any) -> Optional[str]:
     return str(dt) if dt else None
 
 
+_PERSONAL = ("email", "user", "requester", "caller", "owner", "contact", "phone", "first_name", "last_name",
+             "agent_name", "technician")
+_ALL_FIELDS_MAX = 500
+
+
+def flatten_record(raw: Any, prefix: str = "") -> Dict[str, Any]:
+    """The whole vendor record as dotted keys -> small JSON-safe values; personal keys left out.
+    shortcut: stand-in for the main checkout's flattener (same `raw=` contract); take main's on merge."""
+    out: Dict[str, Any] = {}
+    items = raw.items() if isinstance(raw, dict) else enumerate(raw) if isinstance(raw, list) else ()
+    for k, v in items:
+        key = f"{prefix}{k}"
+        if any(p in str(k).lower() for p in _PERSONAL):
+            continue
+        if isinstance(v, (dict, list)) and v:
+            out.update(flatten_record(v, key + "."))
+        elif v not in (None, "", [], {}):
+            out[key] = _plain(v)
+        if len(out) >= _ALL_FIELDS_MAX:
+            break
+    return dict(list(out.items())[:_ALL_FIELDS_MAX])
+
+
 def write_section(asset, *, provider: str, label: str, category: str, connection_id: Optional[int],
                   record_id: Optional[str], data: Dict[str, Any], last_seen: Any = None,
-                  extra: Optional[Dict[str, Any]] = None) -> None:
-    """Replace this provider's section on the asset (a new dict, so the JSON column is marked dirty)."""
+                  extra: Optional[Dict[str, Any]] = None, raw: Optional[Dict[str, Any]] = None) -> None:
+    """Replace this provider's section on the asset (a new dict, so the JSON column is marked dirty).
+    `raw`: the vendor's whole record, kept flattened at section["all_fields"]."""
     props = dict(getattr(asset, "platform_properties", None) or {})
     props[section_key(provider)] = {
         "status": "discovered", "source": "connector", "provider": provider, "label": label,
         "category": category, "connection_id": connection_id, "record_id": record_id,
         "last_seen": _iso(last_seen), "synced_at": datetime.now(timezone.utc).isoformat(),
-        "data": dict(data or {}), **(extra or {}),
+        "data": dict(data or {}), **({"all_fields": flatten_record(raw)} if raw is not None else {}), **(extra or {}),
     }
     asset.platform_properties = props
 
@@ -149,7 +173,7 @@ def upsert_reported_asset(db, *, tenant_id: int, meta, connection_id: Optional[i
     fill_empty(asset, {**{k: v for k, v in registered.items() if isinstance(v, (str, int, float))}, **columns})
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
                   connection_id=connection_id, record_id=record_id,
-                  data=pick_fields(meta.asset_fields, raw), last_seen=last_seen, extra=extra)
+                  data=pick_fields(meta.asset_fields, raw), last_seen=last_seen, extra=extra, raw=raw)
     asset.last_seen_source = f"{meta.category}:{meta.provider}"
     asset.last_seen_at = datetime.utcnow()
     db.flush()
