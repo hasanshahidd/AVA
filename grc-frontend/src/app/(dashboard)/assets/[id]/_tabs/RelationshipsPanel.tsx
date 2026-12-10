@@ -34,6 +34,7 @@ import { assetsApi, entityExtrasApi } from '@/lib/api';
 import { GuideMarker, useGuide } from '@/components/guide';
 import { aiByHost, aiByHostKey, categoryLabel } from '../../_ai/aiApi';
 import { ApprovalChip } from '../../_ai/AiAssetPanel';
+import { IfAiGovernance } from '@/components/AiGovernanceGate';
 
 /* ─── scoped styles — mint-teal tokens ported from the Relationships mock,
        trimmed to the content column (no topbar/rail/tabbar). ──────────────── */
@@ -524,7 +525,7 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
         </div>
       </Card>
 
-      <AiOnHost assetId={assetId} />
+      <IfAiGovernance><AiOnHost assetId={assetId} /></IfAiGovernance>
 
       {/* ===== legacy scalar pointers ===== */}
       <Card>

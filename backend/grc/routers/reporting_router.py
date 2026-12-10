@@ -61,6 +61,7 @@ from ..modules.sbp_inventory.registry import EXPORT_HEADERS as SBP_EXPORT_HEADER
 from ..services import metric_catalog, metric_snapshots
 from ..services import report_linkages
 from ..services.hd_report_catalog import LIBRARY as _HD_LIBRARY
+from ..feature_flags import AI_GOVERNANCE_ENABLED
 from .auth_router import get_user_primary_tenant, get_user_tenants, require_auth
 
 router = APIRouter(prefix="/reporting", tags=["Reporting Engine"])
@@ -1455,6 +1456,9 @@ AVA_DATASET_ALLOWLIST = [
 ]
 AVA_DATASET_ALLOWLIST.append("llm_evaluations")   # ai_evaluations (§8.22)
 AVA_DATASET_ALLOWLIST.append("ai_observability_evidence")   # ai_observability (§8.27)
+if not AI_GOVERNANCE_ENABLED:  # CAIVA_AI_GOVERNANCE=off: no AI Governance datasets in the builder
+    AVA_DATASET_ALLOWLIST = [k for k in AVA_DATASET_ALLOWLIST if k not in (
+        "ai_inventory", "ai_usage_exposure", "ai_gateway_usage", "llm_evaluations", "ai_observability_evidence")]
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────

@@ -33,6 +33,10 @@ from . import formulas as F
 from . import integrations as I
 from .models import WfApproval, WfAudit, WfEvent, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion
 from .triggers import TRIGGERS
+from grc.feature_flags import AI_GOVERNANCE_ENABLED
+
+# CAIVA_AI_GOVERNANCE=off: AI Inventory / AI Governance triggers, actions and templates are not offered
+_HIDDEN_MODULES = set() if AI_GOVERNANCE_ENABLED else {"AI Inventory", "AI Governance"}
 
 router = APIRouter(prefix="/workflows", tags=["Workflows"])
 
@@ -133,7 +137,9 @@ def _ser_appr(a: WfApproval) -> dict:
 
 @router.get("/catalog")
 def catalog(_: bool = Depends(can_view)):
-    return {"triggers": TRIGGERS, "actions": A.public_catalog(), "node_types": sorted(engine.NODE_TYPES),
+    return {"triggers": [t for t in TRIGGERS if t.get("module") not in _HIDDEN_MODULES],
+            "actions": [a for a in A.public_catalog() if a.get("module") not in _HIDDEN_MODULES],
+            "node_types": sorted(engine.NODE_TYPES),
             "operators": sorted(engine.OPS)}
 
 
@@ -535,7 +541,7 @@ def list_templates(db: Session = Depends(get_db), user: GRCUser = Depends(requir
     from .templates import TEMPLATES
     out = [{k: t[k] for k in ("key", "name", "module", "description", "trigger_type", "trigger_event",
                               "schedule_cron", "setup")} | {"steps": _steps(t["graph"]), "custom": False}
-           for t in TEMPLATES]
+           for t in TEMPLATES if t.get("module") not in _HIDDEN_MODULES]
     for t in db.query(WfTemplate).filter(WfTemplate.tenant_id == _tenant(user, db)).order_by(WfTemplate.name):
         out.append({"key": f"{CUSTOM}{t.id}", "id": t.id, "name": t.name, "module": t.category,
                     "description": t.description or "", "trigger_type": t.trigger_type,

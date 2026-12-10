@@ -18,6 +18,8 @@ import InventoryOverview from './_overview/InventoryOverview';
 import AssetHistoryFeed from './_overview/AssetHistoryFeed';
 import SoftwareRegister from './_software/SoftwareRegister';
 import AiRegister from './_ai/AiRegister';
+import AiGovernanceGate from '@/components/AiGovernanceGate';
+import { useAiGovernance } from '@/hooks/useFeatures';
 import { SmartImportWizard } from './_import/SmartImportWizard';
 import {
   Loader2,
@@ -78,6 +80,7 @@ export default function AssetsPage() {
   // tab row (right-aligned), so CisBenchmark is a controlled switch on this.
   const [cisView, setCisView] = useUrlState<'dashboard' | 'hierarchy'>('cis', 'dashboard', ['dashboard', 'hierarchy']);
   const { hasPermission } = usePermissions();
+  const aiGovernance = useAiGovernance() === true;  // CAIVA_AI_GOVERNANCE=off: no AI register tab
   const canCreate = hasPermission('assets:asset_inventory:create');
   const canEdit = hasPermission('assets:asset_inventory:edit');
   const canDelete = hasPermission('assets:asset_inventory:delete');
@@ -402,7 +405,7 @@ export default function AssetsPage() {
                 { key: 'network', label: 'Network map', icon: Network, onClick: () => switchView('network'), active: activeView === 'network' },
                 { key: 'cis', label: 'CIS Benchmark', icon: ShieldCheck, onClick: () => switchView('cis'), active: activeView === 'cis' },
                 { key: 'software', label: 'Software', icon: Package, onClick: () => switchView('software'), active: activeView === 'software' },
-                { key: 'ai', label: 'AI', icon: Sparkles, onClick: () => switchView('ai'), active: activeView === 'ai' },
+                { key: 'ai', label: 'AI', icon: Sparkles, onClick: () => switchView('ai'), active: activeView === 'ai', hidden: !aiGovernance },
                 { key: 'history', label: 'Asset history', icon: History, onClick: () => switchView('history'), active: activeView === 'history' },
                 { key: 'add', label: 'Add asset', icon: Plus, onClick: () => setIsModalOpen(true), hidden: !canCreate },
                 { key: 'import', label: 'Import assets', icon: Upload, onClick: () => setIsImportModalOpen(true), hidden: !canCreate },
@@ -431,7 +434,7 @@ export default function AssetsPage() {
       ) : activeView === 'software' ? (
         <OneWindow><SoftwareRegister /></OneWindow>
       ) : activeView === 'ai' ? (
-        <OneWindow><AiRegister /></OneWindow>
+        <OneWindow><AiGovernanceGate><AiRegister /></AiGovernanceGate></OneWindow>
       ) : (
       <InventoryRedesign
         hideHead

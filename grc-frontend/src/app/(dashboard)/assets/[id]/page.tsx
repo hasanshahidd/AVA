@@ -63,6 +63,7 @@ import VulnerabilitiesPanel from './_tabs/VulnerabilitiesPanel';
 import DbHealthCard from './_db-health-card';
 import AdvisoriesPanel from './_tabs/AdvisoriesPanel';
 import AiPanel from './_tabs/AiPanel';
+import { useAiGovernance } from '@/hooks/useFeatures';
 import AttachmentsPanel from './_tabs/AttachmentsPanel';
 import CompliancePanel from './_tabs/CompliancePanel';
 import ScopeAuthorizationCard from './_ScopeAuthorizationCard';
@@ -361,6 +362,7 @@ export default function AssetDetailPage() {
   const assetId = Number(params.id);
   const queryClient = useQueryClient();
   const { hasPermission } = usePermissions();
+  const aiGovernance = useAiGovernance() === true;  // CAIVA_AI_GOVERNANCE=off: no AI tab
   const canEdit = hasPermission('assets:asset_inventory:edit');
   const canDelete = hasPermission('assets:asset_inventory:delete');
   // D1 layout: the right column starts on the promoted Trajectory graph — the
@@ -818,7 +820,7 @@ export default function AssetDetailPage() {
     // AI found on this host; only when there is some, so other hosts get no empty tab. A cloud account whose
     // AI read ran (ai_services) always gets it, so a "permission denied" is visible, not an absent tab. A code
     // repository always gets it too: its ML-BOM download and push-webhook set-up live there.
-    ...(aiCount > 0 || asset?.platform_properties?.ai_services || _type === 'repository' ? [{ id: 'ai' as TabType, label: 'AI', icon: Sparkles }] : []),
+    ...(aiGovernance && (aiCount > 0 || asset?.platform_properties?.ai_services || _type === 'repository') ? [{ id: 'ai' as TabType, label: 'AI', icon: Sparkles }] : []),
     { id: 'relationships', label: 'Relationships', icon: Network },
     // A domain / outside-only asset has no procurement lifecycle (planned→disposed)
     // and no host CIS benchmark — hide both, the same way Software is hidden.
@@ -973,7 +975,7 @@ export default function AssetDetailPage() {
               />
             )}
             {activeTab === 'licenses' && <LicensesPanel assetId={assetId} />}
-            {activeTab === 'ai' && <AiPanel assetId={assetId} isRepo={_type === 'repository'} />}
+            {activeTab === 'ai' && aiGovernance && <AiPanel assetId={assetId} isRepo={_type === 'repository'} />}
             {activeTab === 'relationships' && (
               <RelationshipsPanel asset={asset} assetId={assetId} ipPeers={ipPeers} canEdit={canEdit} />
             )}

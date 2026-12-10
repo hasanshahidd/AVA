@@ -48,7 +48,11 @@ _CHANGE_SOURCE = {"agent": "agent", "agentless": "scan", "probe": "discovery", "
 # ─── tenant switch + workflow hook point ─────────────────────────────────────
 
 def ai_discovery_enabled(db: Session, tenant_id: Optional[int]) -> bool:
-    """Tenant setting ai_discovery_enabled (Tenant.settings), default on. Unreadable -> on."""
+    """Tenant setting ai_discovery_enabled (Tenant.settings), default on. Unreadable -> on. Always off when the
+    install has AI Governance switched off (CAIVA_AI_GOVERNANCE): no AI probing, collection or ingest."""
+    from grc.feature_flags import AI_GOVERNANCE_ENABLED
+    if not AI_GOVERNANCE_ENABLED:
+        return False
     try:
         from grc.models import Tenant
         t = db.query(Tenant).filter(Tenant.id == tenant_id).first()

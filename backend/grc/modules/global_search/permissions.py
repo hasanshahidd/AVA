@@ -10,11 +10,17 @@ from typing import Optional, Set
 from sqlalchemy.orm import Session
 
 
+# An entity whose product area is switched off for the install (feature_flags.py): nobody, admins included.
+FEATURE_OFF = "feature:off:none"
+
+
 class Grants:
     def __init__(self, everything: bool, names: Set[str]):
         self.everything, self.names = everything, names
 
     def can(self, permission: Optional[str]) -> bool:
+        if permission == FEATURE_OFF:
+            return False
         if permission is None or self.everything:
             return True
         if permission.endswith(":*"):

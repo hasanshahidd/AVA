@@ -1388,8 +1388,10 @@ def seed_itsm(db: Session, tid: int) -> dict:
     depts = _ensure_departments(db, tid)
     catalog = _ensure_service_catalog(db, tid)   # grc_hd_service_category + grc_hd_request_item
     try:  # AI Discovery: "Request an AI tool" item + its write-back workflow + saved report; optional module
+        from grc.feature_flags import AI_GOVERNANCE_ENABLED
         from grc.modules.ai_inventory.seed import seed_ai_request
-        seed_ai_request(db, tid)
+        if AI_GOVERNANCE_ENABLED:  # CAIVA_AI_GOVERNANCE=off: no AI request item, workflow or report
+            seed_ai_request(db, tid)
     except Exception:  # the catalogue above is already committed, so only the AI seed is undone
         db.rollback()
         logger.warning("AI tool request seed failed for tenant %s", tid, exc_info=True)

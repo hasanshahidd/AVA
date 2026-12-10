@@ -42,6 +42,7 @@ import { Drill, FilterChips, type Filters } from '@/components/interactive';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { CRIT_BANDS, CRIT_BAND_COLOR, applyCritFilters, critBand, critRows, type CritRow } from '@/lib/interactive/entities/critAssessments';
 import { useUrlState } from '@/lib/interactive/nav';
+import { useAiGovernance } from '@/hooks/useFeatures';
 
 /* ---------- drill filters + band counters ----------
    ?f.* (band, status, overdue, linked, asset, id, kind, q) narrows both lists with the same rule the
@@ -99,6 +100,7 @@ export default function CriticalityAssessmentsPage() {
   // the tab lives in ?tab=; a click is a history entry, a tab chosen by a deep link is not
   const [activeTab, setTabUrl] = useUrlState<TabKey>('tab', 'info-system', ['info-system', 'infra-asset', 'ai-system']);
   const setActiveTab = (t: TabKey, mode: 'push' | 'replace' = 'replace') => setTabUrl(t, mode);
+  const aiGovernance = useAiGovernance() === true;  // CAIVA_AI_GOVERNANCE=off: no AI systems tab
   // Deep-link triggers — driven by `?open=KIND:ID` and `?create=KIND&asset=N` (AI: `?create=ai&item=HOST:KEY`).
   // Resolved once on mount; the URL is cleared so refresh doesn't replay.
   const [pendingOpen, setPendingOpen] = useState<{ kind: Kind; id: number } | null>(null);
@@ -167,7 +169,7 @@ export default function CriticalityAssessmentsPage() {
       {/* Tab bar */}
       <div className="rounded-xl border border-slate-200 bg-white px-3">
         <nav className="flex gap-1 overflow-x-auto">
-          {TABS.map((tab) => {
+          {TABS.filter((tab) => aiGovernance || tab.key !== 'ai-system').map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.key;
             return (
@@ -212,7 +214,7 @@ export default function CriticalityAssessmentsPage() {
           onConsumeAction={() => { setPendingOpen(null); setPendingCreate(null); }}
         />
       )}
-      {activeTab === 'ai-system' && (
+      {activeTab === 'ai-system' && aiGovernance && (
         <AiPanel
           pendingOpenId={pendingOpen?.kind === 'ai' ? pendingOpen.id : null}
           pendingCreateItemId={pendingCreate?.kind === 'ai' ? (pendingCreate.aiItemId ?? null) : null}
