@@ -19,7 +19,10 @@ class _FakeSock:
 
     def settimeout(self, t): pass
     def sendall(self, data): self.sent += data
-    def recv(self, n): return self._reply
+    def recv(self, n):
+        if isinstance(self._reply, list):          # a real shell answers in pieces
+            return self._reply.pop(0) if self._reply else b""
+        return self._reply
     def close(self): self.closed = True
 
 
@@ -89,3 +92,12 @@ def test_out_of_scope_blocks_before_any_connection(monkeypatch):
 
 def test_non_bind_finding_returns_none(wired):
     assert svc._detonate_bind_shell(None, _Asset(), {"title": "Open port 22/tcp — ssh"}, []) is None
+
+def test_uid_arriving_after_the_prompt_is_still_proven(wired, monkeypatch):
+    # exactly what Metasploitable ingreslock sends: prompt + echo first, the id output in a later read
+    nl = bytes([10])
+    fake = _FakeSock([b"root@msf2:/# id" + nl, b"uid=0(root) gid=0(root) groups=0(root)" + nl, b"root@msf2:/# "])
+    monkeypatch.setattr(socket, "create_connection", lambda addr, timeout=0: fake)
+    r = svc._detonate_bind_shell(None, _Asset(), _finding(), [])
+    assert r["status"] == "executed" and r["access_proven"] is True
+    assert fake.sent == b"id" + nl
