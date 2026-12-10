@@ -406,7 +406,7 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
         <RiskFactors r={r} />
       </Section>
 
-      <Section title={`Models (${r.models?.length ?? 0})`} k="models">
+      {(gw || r.model_connection || !!r.models?.length) && <Section title={`Models (${r.models?.length ?? 0})`} k="models">
         {r.models?.length ? (
           <ul className="m-0 list-none p-0">
             {/* one row per model; its latest LLM evaluation gate (F17, plan §8.22) on the right of the row */}
@@ -421,7 +421,7 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
             ))}
           </ul>
         ) : <Empty>{gw ? 'No models listed for this route.' : 'No models found on disk or served by it.'}</Empty>}
-      </Section>
+      </Section>}
 
       {mcp.length > 0 && (
         <Section title={`MCP servers (${mcp.length})`} k="mcp" tip={MCP_HELP}>

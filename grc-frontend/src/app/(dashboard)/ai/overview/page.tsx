@@ -150,8 +150,8 @@ export default function AiOverviewPage() {
             <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(148px, 1fr))', gridAutoRows: '1fr' }} data-ai-kpis>
               <Kpi n={k.items.toLocaleString()} label="AI items" icon={Sparkles} sub={`${k.hosts.toLocaleString()} host${k.hosts === 1 ? '' : 's'} with AI`} href={registerHref()}
                 tip="Every AI tool, runtime, library, model and gateway route found (AI items only: never added to asset totals)." />
-              <Kpi n={k.tools.toLocaleString()} label="AI tools" icon={Wrench} sub="apps people chose to use" href={registerHref(toolLabels ? { category: toolLabels } : {})}
-                tip="Model servers, AI apps, coding tools, extensions and cloud AI services: the items an approval decision applies to." />
+              {k.tools !== k.items && <Kpi n={k.tools.toLocaleString()} label="AI tools" icon={Wrench} sub="apps people chose to use" href={registerHref(toolLabels ? { category: toolLabels } : {})}
+                tip="Model servers, AI apps, coding tools, extensions and cloud AI services: the items an approval decision applies to." />}
               <Kpi n={k.with_models.toLocaleString()} label="With LLMs / models" icon={Cpu} sub={`${k.models.toLocaleString()} distinct model${k.models === 1 ? '' : 's'}`} href={registerHref({ has_models: '1' })}
                 tip="AI items that hold or serve at least one model; the line below counts the distinct model names among them." />
               <Kpi n={k.hosts.toLocaleString()} label="Hosts with AI" icon={Server} sub="ranked by AI risk below" onClick={() => document.getElementById('ai-hosts')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
