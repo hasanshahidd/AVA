@@ -595,7 +595,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit }: ProviderCardProp
   const syncMutation = useMutation({
     mutationFn: (id: number) => connectorsApi.sync(id),
     onSuccess: () => {
-      toast({ title: 'Sync queued' });
+      toast({ title: 'Sync started', message: 'It runs in the background. Devices it reports appear in Inventory within a minute; filter by Reported by.' });
       queryClient.invalidateQueries({ queryKey: ['connectors', 'list'] });
     },
   });

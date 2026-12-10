@@ -79,11 +79,11 @@ export default function AssetOverview({ A, surface, riskProfile, software }: { A
   // Generic sections per host domain — whatever the curated cards don't claim.
   const hostDoms = useMemo(() => {
     const secsOf = (keys: string[]) => A.deep.filter((g: any) => keys.includes(g.key)).flatMap((g: any) => g.sections || []).filter((s: any) => !claimed.has(s.key));
-    const known = ['hardware', 'network', 'system', 'packagesservices', 'security', 'accountsaccess', 'accounts'];
+    const known = ['hardware', 'network', 'system', 'packagesservices', 'security', 'accountsaccess', 'accounts', 'connectors'];
     return {
       hardware: secsOf(['hardware', 'network']),
       software: [...secsOf(['system', 'packagesservices']), ...A.deep.filter((g: any) => !known.includes(g.key)).flatMap((g: any) => g.sections || []).filter((s: any) => !claimed.has(s.key))],
-      security: secsOf(['security', 'accountsaccess', 'accounts']),
+      security: secsOf(['security', 'accountsaccess', 'accounts', 'connectors']),   // EDR / CMDB / SIEM cards: what each connected platform reports
     };
   }, [A, claimed]);
 
