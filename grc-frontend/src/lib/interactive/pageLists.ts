@@ -1,7 +1,7 @@
 /**
  * Search definitions for lists that live inside pages and asset tabs (rule detail, ingest, AI usage,
  * asset attachments / controls / scans / lifecycle / trajectory). They sit here, not in the page files,
- * so the fixture page (/kit-demo-e) renders the very same definitions the product pages use.
+ * so every page that shows one of these lists uses the very same definition.
  * Each `scope` says in words what its search box looks through; see cardSearch.tsx.
  */
 import type { ListDef } from './cardSearch';

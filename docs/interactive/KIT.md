@@ -373,7 +373,7 @@ for `[data-drill-total]` without `data-loading`, compare with `data-drill-count`
 ## 10. Download, print, customize
 
 Built once in the kit; a page gets all of it by using `<TileMenu>`, the kit charts and `data-tile` on its
-cards. **Do not build export or print buttons on a page.** Showcase with one tile of every chart kind: `/kit-demo`.
+cards. **Do not build export or print buttons on a page.**
 
 ### What is automatic (nothing to write)
 
