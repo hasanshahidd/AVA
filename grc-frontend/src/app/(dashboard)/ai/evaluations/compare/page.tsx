@@ -12,6 +12,7 @@ import { focusRing, T } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../../admin/ai-guardrails/_box';
 import { api, catLabel, errText, pct, score, usd, type ExperimentFull, type MetricResult } from '../_api';
 import { Chip, EvalHeader, Failed, GateChip, Loading, TD, TH } from '../_ui';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 function Cell({ r }: { r?: MetricResult }) {
   if (!r) return <span style={{ color: T.faint }}>—</span>;
@@ -42,7 +43,7 @@ export default function ComparePage() {
     <th key={e.id} className={`${TH} min-w-[150px]`}>
       <Link href={`/ai/evaluations/${e.id}`} className={`normal-case tracking-normal hover:underline ${focusRing}`} style={{ color: T.text }}>
         <span className="block text-[12px] font-semibold" style={{ overflowWrap: 'anywhere' }}>{e.name}</span>
-        <span className="block font-mono text-[11px] font-normal" style={{ color: T.muted }}>{e.target.model}</span>
+        <span className="flex items-center gap-1 font-mono text-[11px] font-normal" style={{ color: T.muted }}><BrandLogo kind="model" id={e.target.model} name={e.target.model} size={14} decorative />{e.target.model}</span>
       </Link>
     </th>
   );

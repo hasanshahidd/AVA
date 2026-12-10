@@ -6,7 +6,7 @@ import type { ReactElement } from 'react';
 import Link from 'next/link';
 import { ResponsiveContainer } from 'recharts';
 import { ArrowDownRight, ArrowUpRight, Boxes, Server } from 'lucide-react';
-import { BrandLogo } from '@/components/integrations/BrandLogo';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 import { SEV, T, sevOf, utc } from '@/lib/interactive/tokens';
 import { aiItemHref, hostHref, type Range } from './_api';
 
@@ -66,9 +66,9 @@ export const tickOf = (bucket: string, range: Range) => (v: string) => {
 };
 export const tipLabel = (v: unknown) => utc(String(v))?.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) ?? '';
 
-/** The tool's own mark. TODO(brand-logos): map more catalogue keys to their <BrandLogo> files as they are added. */
+/** The tool's own mark: its AI catalogue logo, else its maker's by the agent's name, else the lettermark. */
 export function SourceMark({ catalogueKey, name, size = 22 }: { catalogueKey?: string | null; name: string; size?: number }) {
-  return <BrandLogo id={catalogueKey ?? undefined} name={name} size={size} />;
+  return <BrandLogo kind={catalogueKey ? 'ai' : 'model'} id={catalogueKey ?? name} name={name} size={size} />;
 }
 
 /** Links to the source's AI item (AI inventory) and its host asset; plain text when not linked. */
