@@ -413,10 +413,10 @@ function ScannerCard() {
           <NessusIcon size={30} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900">Tenable Nessus</h4>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900">Tenable Nessus</h4>
             {conns.length > 0 && (
-              <Drill entity="connectors" scope="none" filters={{ kind: 'scanner' }} count={conns.length} label="Scanner connections" variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'scanner' }} count={conns.length} label="Scanner connections" variant="none" className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{conns.length} connected
               </Drill>
             )}
@@ -480,10 +480,10 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
           <Icon size={30} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900" title={label}>{label}</h4>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900" title={label}>{label}</h4>
             {conns.length > 0 && (
-              <Drill entity="connectors" scope="none" filters={{ kind: 'cloud', provider }} count={conns.length} label={`${label} connections`} variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'cloud', provider }} count={conns.length} label={`${label} connections`} variant="none" className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{conns.length} connected
               </Drill>
             )}
@@ -741,20 +741,20 @@ function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: Provid
       <div className="flex items-start gap-3">
         <ConnectorLogo provider={provider.provider} label={provider.label} size={52} />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900" title={provider.label}>{provider.label}</h4>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900" title={provider.label}>{provider.label}</h4>
             {connections.length > 0 && (
-              <Drill entity="connectors" scope="none" filters={{ kind: 'connector', provider: provider.provider }} count={connections.length} label={`${provider.label} connections`} variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'connector', provider: provider.provider }} count={connections.length} label={`${provider.label} connections`} variant="none" className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{connections.length} connected
               </Drill>
             )}
             {provider.beta && (
-              <span className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase bg-amber-100 text-amber-700">
+              <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase bg-amber-100 text-amber-700">
                 Beta
               </span>
             )}
             {provider.auth_method === 'oauth2' && (
-              <span className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-[var(--color-base-soft)] text-[var(--color-base)]">
+              <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-[var(--color-base-soft)] text-[var(--color-base)]">
                 OAuth2
               </span>
             )}
@@ -1076,10 +1076,10 @@ function LdapCard() {
           <Fingerprint className="h-7 w-7 text-slate-500" strokeWidth={1.75} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900">Active Directory / LDAP</h4>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900">Active Directory / LDAP</h4>
             {configured && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />connected
               </span>
             )}
