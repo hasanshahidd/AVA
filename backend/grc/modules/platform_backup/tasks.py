@@ -1,8 +1,9 @@
 """Celery tasks for platform backups (see service.py).
 
 Wired in grc/celery_app.py: `include` + beat "platform-backup-daily-tick" (every 15 min, `parsing` queue,
-so it runs in ava-scheduler). The tick starts one backup a day at CAIVA_BACKUP_HOUR_UTC; a day missed
-while the server was down catches up at the next tick. "Back up now" in Administration queues
+so it runs in ava-scheduler). The tick queues one backup a day at CAIVA_BACKUP_HOUR_UTC; a day missed
+while the server was down catches up at the next tick. The backup runs on the scheduler worker (one
+task at a time), so other `parsing` jobs wait a few minutes while it runs, at night. "Back up now" in Administration queues
 run_platform_backup directly.
 """
 from __future__ import annotations
@@ -31,5 +32,11 @@ def platform_backup_daily_tick() -> dict:
         st = service.start_backup(trigger="daily", by="Daily schedule")
     except service.AlreadyRunning:
         return {"started": False, "reason": "already running"}
-    # Run here, in this tick: the scheduler worker runs one task at a time anyway.
-    return {"started": True, **run_platform_backup.run(st["id"])}
+    try:
+        run_platform_backup.apply_async(args=[st["id"]], queue="parsing")
+    except Exception:  # noqa: BLE001
+        logger.exception("platform backup: could not queue the daily backup")
+        service.release_lock(st["id"])
+        service._update(st, status="failed", step="Failed", error="Could not reach the background worker.")
+        return {"started": False, "reason": "queue unavailable"}
+    return {"started": True, "id": st["id"]}

@@ -7,6 +7,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from types import SimpleNamespace
 
 from grc.modules.platform_backup import service
 
@@ -167,3 +168,73 @@ def test_only_the_operator_tenants_administrators_may_back_up(monkeypatch):
     paths = {r.path for r in R.router.routes}
     assert paths == {"/platform-backups/access", "/platform-backups", "/platform-backups/{backup_id}",
                      "/platform-backups/{backup_id}/download"}
+
+
+def test_celery_registers_the_backup_tasks_and_the_daily_tick():
+    from grc.celery_app import celery_app
+    import grc.modules.platform_backup.tasks  # noqa: F401
+    assert "grc.modules.platform_backup.tasks" in celery_app.conf.include
+    tick = celery_app.conf.beat_schedule["platform-backup-daily-tick"]
+    assert tick["task"] == "grc.modules.platform_backup.tasks.platform_backup_daily_tick"
+    assert {"grc.modules.platform_backup.tasks.run_platform_backup",
+            "grc.modules.platform_backup.tasks.platform_backup_daily_tick"} <= set(celery_app.tasks)
+
+
+def _restore_module():
+    spec = importlib.util.spec_from_file_location("restore", service.BACKEND_DIR / "scripts" / "restore_platform_backup.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+
+
+def test_restore_refuses_paths_that_climb_out_and_odd_database_names(tmp_path, bdir, monkeypatch):
+    st = _run(tmp_path)
+    restore = _restore_module()
+    with tarfile.open(bdir / st["archive"]) as tar:
+        m = json.load(tar.extractfile("manifest.json"))
+        evil = {**m, "files": [{**m["files"][0], "path": "backend/uploads/../../../etc/cron.d/x"}]}
+        with pytest.raises(SystemExit):
+            restore.restore_files(tar, evil, tmp_path / "out")
+        evil_abs = {**m, "upload_roots": ["abs/srv/uploads"], "files": [{**m["files"][0], "path": "abs/etc/cron.d/x"}]}
+        with pytest.raises(SystemExit):
+            restore.restore_files(tar, evil_abs, restore.REPO_DIR)
+        monkeypatch.setenv("MASTER_DATABASE_URL", "postgresql://u:p@localhost/cyber_master")
+        monkeypatch.setattr(restore, "_admin_exec", lambda sql: pytest.fail("must refuse before any SQL"))
+        args = SimpleNamespace(only="", suffix='"; DROP DATABASE x; --', compare=False)
+        with pytest.raises(SystemExit):
+            restore.restore_databases(tar, m, args)
+
+
+def test_a_damaged_archive_is_caught_by_its_own_check(tmp_path, bdir):
+    st = _run(tmp_path)
+    path = bdir / st["archive"]
+    service.verify_archive(path)
+    raw = bytearray(path.read_bytes())
+    i = raw.find(b"evidence one")
+    raw[i] = ord("E")
+    path.write_bytes(bytes(raw))
+    with pytest.raises(service.BackupError):
+        service.verify_archive(path)
+
+
+def test_a_failed_daily_backup_is_not_retried_all_day(bdir, monkeypatch):
+    monkeypatch.setattr(service, "DAILY_HOUR_UTC", 21)
+    service._write_status({"id": "caiva-backup-20261212T210500Z-abcd", "status": "failed",
+                           "started_at": "2026-12-12T21:05:00+00:00", "updated_at": "2026-12-12T21:06:00+00:00"})
+    assert not service.daily_due(dt.datetime(2026, 12, 12, 23, 0, tzinfo=dt.timezone.utc))
+    assert service.daily_due(dt.datetime(2026, 12, 13, 21, 0, tzinfo=dt.timezone.utc))
+
+
+def test_error_text_shown_on_the_page_has_no_credentials_or_server_address():
+    raw = ('pg_dump: error: connection to server at "10.0.0.5", port 5432 failed: '
+           'FATAL: password authentication failed for user "grc_app" postgresql://grc_app:s3cret@db/cyber_ava password=hunter2')
+    out = service.redact(raw)
+    assert "s3cret" not in out and "hunter2" not in out and "10.0.0.5" not in out
+
+
+def test_a_late_run_does_not_free_a_newer_backups_slot(bdir):
+    st = service.start_backup(trigger="manual", by="a")
+    service.release_lock("caiva-backup-20261201T000000Z-0000")   # someone else's id
+    with pytest.raises(service.AlreadyRunning):
+        service.start_backup(trigger="manual", by="b")
+    service.release_lock(st["id"])
+    service.start_backup(trigger="manual", by="b")

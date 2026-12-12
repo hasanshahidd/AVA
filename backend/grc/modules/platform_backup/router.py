@@ -69,8 +69,8 @@ def start_platform_backup(request: Request, user: GRCUser = Depends(require_plat
         run_platform_backup.apply_async(args=[st["id"]], queue="parsing")
     except Exception as exc:  # noqa: BLE001 — no worker reachable: free the slot and say so
         logger.exception("platform backup: could not queue %s", st["id"])
-        service.release_lock()
-        service._update(st, status="failed", step="Failed", error=f"Could not reach the background worker: {exc}"[:600])
+        service.release_lock(st["id"])
+        service._update(st, status="failed", step="Failed", error="Could not reach the background worker.")
         raise HTTPException(status_code=503, detail="The background worker is not reachable, so the backup could not start.")
     _audit(db, request, user, "platform_backup.start", st["id"], "Started a full platform backup (all databases and uploaded files)")
     return st

@@ -100,6 +100,7 @@ celery_app = Celery(
         "grc.modules.ai_evaluations.tasks",  # LLM evaluation experiments (long AI work, per-prompt commits)
         "grc.tasks.ai_gateway",  # customer AI gateway request-log retention purge
         "grc.modules.ai_observability.tasks",  # AI observability: retention purge, online eval jobs, findings sweep
+        "grc.modules.platform_backup.tasks",  # Administration > Backups: daily whole-platform backup + "Back up now"
     ],
 )
 
@@ -396,6 +397,13 @@ celery_app.conf.update(
             "task": "grc.modules.advisories.tasks.advisory_pdf_scrape",
             "schedule": 5 * 60,
             "options": {"queue": "parsing", "expires": 4 * 60},
+        },
+        # Daily whole-platform backup (every DB + uploaded file) at CAIVA_BACKUP_HOUR_UTC; the tick only
+        # checks whether today's backup is due, so a restart or a missed day never skips it for long.
+        "platform-backup-daily-tick": {
+            "task": "grc.modules.platform_backup.tasks.platform_backup_daily_tick",
+            "schedule": 15 * 60,
+            "options": {"queue": "parsing", "expires": 14 * 60},
         },
         # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
         "contracts-renewal-alerts": {

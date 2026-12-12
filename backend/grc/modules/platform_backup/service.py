@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parents[3]
 REPO_DIR = BACKEND_DIR.parent
 BACKUP_DIR = Path(os.environ.get("CAIVA_BACKUP_DIR") or REPO_DIR / "backups" / "platform")
-KEEP = max(1, int(os.environ.get("CAIVA_BACKUP_KEEP", "3")))
+KEEP = max(2, int(os.environ.get("CAIVA_BACKUP_KEEP", "3")))   # never fewer than 2: one bad night can't leave none
 DAILY_HOUR_UTC = int(os.environ.get("CAIVA_BACKUP_HOUR_UTC", "21"))   # 21:00 UTC = 02:00 in Pakistan
 STALE_SECONDS = 3 * 3600          # a "running" backup older than this died with its worker
 SPACE_MARGIN = 2 * 1024 ** 3      # keep 2 GB free on top of the backup's own size
@@ -134,14 +134,15 @@ def databases() -> List[Tuple[str, str]]:
 
 
 def operator_tenant_slug() -> Optional[str]:
-    """The tenant whose Administrators run platform backups: CAIVA_OPERATOR_TENANT, else the first tenant."""
+    """The tenant whose Administrators run platform backups: CAIVA_OPERATOR_TENANT, else tenant #1 while it
+    is active. Never "the lowest id": if tenant #1 is gone, nobody gets every bank's data (fails closed)."""
     if os.environ.get("CAIVA_OPERATOR_TENANT"):
         return os.environ["CAIVA_OPERATOR_TENANT"]
     from ...db import MasterSession
     from ...models import Tenant
     master = MasterSession()
     try:
-        row = master.query(Tenant.slug).order_by(Tenant.id).first()
+        row = master.query(Tenant.slug).filter(Tenant.id == 1, Tenant.is_active.is_(True)).first()
         return row[0] if row else None
     finally:
         master.close()
@@ -157,7 +158,16 @@ def _pg_dump(url: str, out_path: Path) -> None:
     env = {**os.environ, "PGPASSWORD": u.password or ""}   # not on the command line, where `ps` shows it
     res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=DUMP_TIMEOUT)
     if res.returncode != 0:
-        raise BackupError(f"pg_dump of {u.database} failed: {(res.stderr or '').strip()[-400:]}")
+        logger.error("platform backup: pg_dump of %s failed: %s", u.database, res.stderr)
+        raise BackupError(f"pg_dump of {u.database} failed: {redact((res.stderr or '').strip()[-300:])}")
+
+
+_SECRETISH = re.compile(r"(://)[^@\s/]+@|(password[=:]\s*)\S+|(at \")[^\"]+(\")", re.I)
+
+
+def redact(text_: str) -> str:
+    """Error text for the page: no credentials, and no server address."""
+    return _SECRETISH.sub(lambda m: (m.group(1) or m.group(2) or m.group(3) or "") + "***" + (m.group(4) or "") + ("@" if m.group(1) else ""), text_)
 
 
 def _db_size(url: str) -> int:
@@ -203,7 +213,7 @@ _ID_RE = re.compile(r"^caiva-backup-\d{8}T\d{6}Z-[0-9a-f]{4}$")
 
 
 def _status_path(backup_id: str) -> Path:
-    if not _ID_RE.match(backup_id or ""):
+    if not _ID_RE.fullmatch(backup_id or ""):
         raise BackupError("Bad backup id.")
     return BACKUP_DIR / f"{backup_id}.json"
 
@@ -218,11 +228,29 @@ def read_status(backup_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _write_status(st: Dict[str, Any]) -> Dict[str, Any]:
+def _private_dir() -> Path:
+    """The backup folder, readable by the server's own user only (archives hold every bank's data)."""
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(BACKUP_DIR, 0o700)
+    except OSError:
+        pass
+    return BACKUP_DIR
+
+
+def _private(path: Path) -> None:
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _write_status(st: Dict[str, Any]) -> Dict[str, Any]:
+    _private_dir()
     p = _status_path(st["id"])
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(st, indent=1), encoding="utf-8")
+    _private(tmp)
     os.replace(tmp, p)
     return st
 
@@ -261,12 +289,13 @@ def archive_path(backup_id: str) -> Optional[Path]:
 
 # ── start / run ─────────────────────────────────────────────────────────────
 
-def _take_lock() -> None:
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    lock = BACKUP_DIR / LOCK
+def _take_lock(owner: str) -> None:
+    lock = _private_dir() / LOCK
     for _ in range(2):
         try:
-            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.write(fd, owner.encode())
+            os.close(fd)
             return
         except FileExistsError:
             age = _now().timestamp() - lock.stat().st_mtime
@@ -276,18 +305,28 @@ def _take_lock() -> None:
     raise AlreadyRunning("A backup is already running. Wait for it to finish.")
 
 
-def release_lock() -> None:
-    (BACKUP_DIR / LOCK).unlink(missing_ok=True)
+def release_lock(owner: str) -> None:
+    """Free the slot, but only if this backup holds it (a late, redelivered run must not free a newer one's)."""
+    lock = BACKUP_DIR / LOCK
+    try:
+        if lock.read_text().strip() == owner:
+            lock.unlink()
+    except OSError:
+        pass
 
 
 def start_backup(*, trigger: str, by: Optional[str]) -> Dict[str, Any]:
     """Reserve the single backup slot and record a queued backup; the caller runs run_backup(id)."""
-    _take_lock()
     now = _now()
     backup_id = f"caiva-backup-{now.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:4]}"
-    return _write_status({"id": backup_id, "status": "queued", "trigger": trigger, "by": by,
+    _take_lock(backup_id)
+    try:
+        return _write_status({"id": backup_id, "status": "queued", "trigger": trigger, "by": by,
                           "started_at": _iso(now), "updated_at": _iso(now), "seq": time.time_ns(),
-                          "step": "Waiting for the worker"})
+                              "step": "Waiting for the worker"})
+    except Exception:
+        release_lock(backup_id)
+        raise
 
 
 def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
@@ -304,7 +343,7 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
         st = _update(st, status="running", step="Listing databases and files")
         dbs = databases() if dbs is None else dbs
         roots = upload_roots() if roots is None else roots
-        files = list_files(roots)
+        files = [f for f in list_files(roots) if BACKUP_DIR.resolve() not in Path(f["source"]).resolve().parents]
         db_bytes = sum((sizes or _db_size)(url) for _, url in dbs)
         files_bytes = sum(f["size"] for f in files)
         need = db_bytes + 2 * files_bytes + SPACE_MARGIN
@@ -312,6 +351,7 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
         if free < need:
             raise BackupError(f"Not enough disk space: {free // 1024 ** 2} MB free, about {need // 1024 ** 2} MB needed.")
         work.mkdir(parents=True, exist_ok=True)
+        os.chmod(work, 0o700)
         db_entries = []
         for i, (name, url) in enumerate(dbs, 1):
             st = _update(st, step=f"Database {i} of {len(dbs)}: {name}")
@@ -320,19 +360,26 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
             db_entries.append({"name": name, "path": f"db/{name}.dump", "size": out.stat().st_size, "sha256": _sha256(out)})
         st = _update(st, step="Linking files to their database records")
         links = (refs or file_references)(dbs)
-        st = _update(st, step=f"Checking {len(files)} files")
+        st = _update(st, step=f"Copying {len(files)} files")
         file_entries = []
-        for f in files:
+        copies = work / "files"
+        for i, f in enumerate(files):
             src = Path(f["source"])
-            if not src.is_file():
+            copy = copies / str(i)   # hash and archive the copy, so a file changing mid-backup cannot break it
+            copy.parent.mkdir(exist_ok=True)
+            try:
+                shutil.copyfile(src, copy)
+            except FileNotFoundError:
                 continue   # deleted while the backup ran
-            file_entries.append({"path": f["path"], "size": src.stat().st_size, "sha256": _sha256(src),
-                                 "records": links.get(src.name, [])[:20]})
+            file_entries.append({"path": f["path"], "size": copy.stat().st_size, "sha256": _sha256(copy),
+                                 "records": links.get(src.name, [])[:20], "_copy": str(copy)})
         manifest = {
             "format": "caiva-platform-backup/1", "id": backup_id, "created_at": st["started_at"],
             "app_version": _app_version(), "databases": db_entries,
-            "upload_roots": [root_label(r) for r in roots], "files": file_entries,
+            "upload_roots": [root_label(r) for r in roots],
+            "files": [{k: v for k, v in f.items() if k != "_copy"} for f in file_entries],
             "note": "Files stored inside the databases (e.g. artifact originals, generated PDFs) are in the dumps. "
+                    "Each database and the files are captured one after another, not at one instant. "
                     "The server's .env (secrets and the encryption key) is NOT included: keep it safe separately.",
         }
         st = _update(st, step="Writing the archive")
@@ -343,9 +390,11 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
             tar.add(mf, arcname="manifest.json")
             for d in db_entries:
                 tar.add(work / Path(d["path"]).name, arcname=d["path"])
-            by_path = {f["path"]: f["source"] for f in files}
             for f in file_entries:
-                tar.add(by_path[f["path"]], arcname=f"files/{f['path']}")
+                tar.add(f["_copy"], arcname=f"files/{f['path']}")
+        _private(part)
+        st = _update(st, step="Checking the archive")
+        verify_archive(part)   # a damaged archive must never replace the older good ones
         os.replace(part, BACKUP_DIR / f"{backup_id}.tar")
         st = _update(st, status="done", step="Done", finished_at=_iso(_now()), archive=f"{backup_id}.tar",
                      size_bytes=(BACKUP_DIR / f"{backup_id}.tar").stat().st_size,
@@ -357,10 +406,27 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
     except Exception as exc:  # noqa: BLE001 — every failure is recorded on the backup, never silent
         logger.exception("platform backup %s failed", backup_id)
         part.unlink(missing_ok=True)
-        return _update(st, status="failed", step="Failed", finished_at=_iso(_now()), error=str(exc)[:600])
+        msg = str(exc) if isinstance(exc, BackupError) else f"Unexpected error ({type(exc).__name__}); see the server log."
+        st = _update(st, status="failed", step="Failed", finished_at=_iso(_now()), error=redact(msg)[:600])
+        prune()
+        return st
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        release_lock()
+        release_lock(backup_id)
+
+
+def verify_archive(path: Path) -> None:
+    """Re-read the whole archive: every member the manifest lists is there with its checksum."""
+    with tarfile.open(path, "r") as tar:
+        m = json.load(tar.extractfile("manifest.json"))
+        items = [(d["path"], d["sha256"]) for d in m["databases"]] + [("files/" + f["path"], f["sha256"]) for f in m["files"]]
+        for name, want in items:
+            h = hashlib.sha256()
+            src = tar.extractfile(name)
+            for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                h.update(chunk)
+            if h.hexdigest() != want:
+                raise BackupError(f"The new archive failed its own check ({name}); the older backups were kept.")
 
 
 def _app_version() -> Optional[str]:
@@ -375,7 +441,7 @@ def _app_version() -> Optional[str]:
 def prune() -> List[str]:
     """Keep the newest KEEP finished archives (and the last 10 failed records); remove the rest."""
     removed: List[str] = []
-    done = [s for s in list_backups() if s.get("status") == "done"]
+    done = [s for s in list_backups() if s.get("status") == "done" and archive_path(s["id"])]
     failed = [s for s in list_backups() if s.get("status") == "failed"]
     for st in done[KEEP:] + failed[10:]:
         for name in (st.get("archive"), f"{st['id']}.json"):
@@ -386,13 +452,14 @@ def prune() -> List[str]:
 
 
 def daily_due(now: Optional[dt.datetime] = None) -> bool:
-    """True when no backup has started since the most recent daily time (so a missed day catches up once)."""
+    """True when no backup has started since the most recent daily time (so a missed day catches up once).
+    A failed one counts too: the daily run tries once a day, it does not retry all day ("Back up now" can)."""
     now = now or _now()
     slot = now.replace(hour=DAILY_HOUR_UTC, minute=0, second=0, microsecond=0)
     if now < slot:
         slot -= dt.timedelta(days=1)
     for st in list_backups():
-        if st.get("status") in ("queued", "running", "done") and dt.datetime.fromisoformat(st["started_at"]) >= slot:
+        if dt.datetime.fromisoformat(st["started_at"]) >= slot:
             return False
     return True
 

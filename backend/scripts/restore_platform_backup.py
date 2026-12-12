@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+_DB_NAME = re.compile(r"^[A-Za-z0-9_]{1,63}$")
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_DIR = BACKEND_DIR.parent
 
@@ -112,11 +114,14 @@ def restore_databases(tar, manifest, args) -> list:
     app_base = os.environ["MASTER_DATABASE_URL"]
     owner = _url(app_base, "x").username
     created = []
+    failures = 0
     only = set(filter(None, (args.only or "").split(",")))
     for d in manifest["databases"]:
         if only and d["name"] not in only:
             continue
         target = d["name"] + (args.suffix or "")
+        if not _DB_NAME.fullmatch(target):
+            sys.exit(f"Refusing an unexpected database name in the manifest: {target!r}")
         if args.suffix:
             _admin_exec(f'CREATE DATABASE "{target}" OWNER "{owner}"')   # fails if it exists: never overwrite
             created.append(target)
@@ -131,11 +136,15 @@ def restore_databases(tar, manifest, args) -> list:
             res = _pg(cmd, url)
         errors = [l for l in (res.stderr or "").splitlines() if "error" in l.lower()]
         print(f"Restored {d['name']} -> {target}" + (f"  ({len(errors)} pg_restore errors; first: {errors[0][:200]})" if errors else ""))
+        failures += bool(errors) or res.returncode not in (0, 1)
         if args.compare and args.suffix:
             src, dst = _row_counts(_url(app_base, d["name"])), _row_counts(url)
             diff = {t: (src.get(t), dst.get(t)) for t in set(src) | set(dst) if src.get(t) != dst.get(t)}
             print(f"  {len(dst)} tables, {sum(dst.values())} rows restored; tables whose row count differs from live now: {len(diff)}"
                   + (f" e.g. {dict(list(diff.items())[:5])}" if diff else ""))
+    if failures:
+        print(f"WARNING: {failures} database(s) restored with errors; check the messages above.")
+    args._db_failures = failures
     return created
 
 
@@ -143,10 +152,18 @@ def restore_files(tar, manifest, dest_root: Path) -> None:
     n = 0
     for f in manifest["files"]:
         rel = f["path"]
+        if ".." in Path(rel).parts or rel.startswith("/"):
+            sys.exit(f"Refusing a path that climbs out of its folder: {rel}")
         live_abs = rel.startswith("abs/") and dest_root == REPO_DIR
-        target = Path("/" + rel[4:]) if live_abs else (dest_root / rel).resolve()
-        if not live_abs and dest_root.resolve() not in target.parents:
-            sys.exit(f"Refusing a path outside {dest_root}: {rel}")
+        if live_abs:   # a folder outside the app: only back into one of the recorded upload folders
+            target = Path("/" + rel[4:])
+            roots = [Path("/" + r[4:]) for r in manifest.get("upload_roots", []) if r.startswith("abs/")]
+            if not any(r in target.parents for r in roots):
+                sys.exit(f"Refusing a path outside the recorded upload folders: {rel}")
+        else:
+            target = (dest_root / rel).resolve()
+            if dest_root.resolve() not in target.parents:
+                sys.exit(f"Refusing a path outside {dest_root}: {rel}")
         target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "wb") as out:
             shutil.copyfileobj(tar.extractfile("files/" + rel), out)
@@ -188,6 +205,8 @@ def main() -> None:
         for name in created:
             _admin_exec(f'DROP DATABASE "{name}"')
             print(f"Dropped test copy {name}")
+    if getattr(args, "_db_failures", 0):
+        sys.exit(3)
 
 
 if __name__ == "__main__":
