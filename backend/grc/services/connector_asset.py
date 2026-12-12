@@ -79,13 +79,21 @@ def _iso(dt: Any) -> Optional[str]:
 _PERSONAL = ("email", "mail", "upn", "userprincipalname", "username", "user_name", "loggedonuser", "logged_on",
              "lastloggedon", "last_logged", "phone", "firstname", "first_name", "lastname", "last_name",
              "fullname", "full_name", "userdisplayname", "personid", "sipurl", "imei", "meid", "iccid", "udid",
-             "accountname", "owner", "requester", "caller", "technician", "agent_name", "contact", "reporter", "researcher", "assignee", "password", "secret", "token", "apikey", "api_key")
+             "accountname", "owner", "requester", "caller", "technician", "agent_name", "contact", "reporter", "researcher", "assignee", "password", "secret", "token", "apikey", "api_key",
+             # EDR device records: last-login user, AD user DN, the associated person, the users list,
+             # and sensor uninstall / activation codes (secrets)
+             "login_user", "login_uid", "loggeduser", "userdistinguishedname", "associatedperson", "users",
+             "middle_name", "uninstall_code", "uninstallcode", "activation_code", "activationcode",
+             # CMDB person references: ServiceNow / Snipe-IT assigned_to, GLPI users_id(_tech), CA creation_user,
+             # BMC Submitter / LastModifiedBy (snake-case *_by keys are caught by _personal itself)
+             "assigned_to", "assignedto", "users_id", "creation_user", "submitter", "modifiedby", "createdby", "updatedby")
 _MAX_ALL_FIELDS = 2000   # shortcut: hard cap per vendor record; raise if a vendor sends more
 
 
 def _personal(key: str) -> bool:
     k = key.lower().replace("-", "").replace(" ", "")
-    return any(p in k for p in _PERSONAL)
+    # owned_by / managed_by / sys_created_by / last_mod_by ... name a person; managed_by_group does not end so.
+    return k.endswith("_by") or any(p in k for p in _PERSONAL)
 
 
 def flatten_record(raw: Any, prefix: str = "", out: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -210,7 +218,8 @@ def score_value(fdef, value: Any, now: Optional[datetime] = None) -> Optional[fl
         return float(rule["past"]) if d < (now or datetime.utcnow()) else 0.0
     if fdef.type == "number":
         try:
-            v, lo, hi = float(value), float(rule["lo"]), float(rule["hi"])
+            # str(...).rstrip("%"): some vendors send a percentage string ("81%", GravityZone riskScore.value)
+            v, lo, hi = float(str(value).strip().rstrip("%")), float(rule["lo"]), float(rule["hi"])
         except (KeyError, TypeError, ValueError):
             return None
         if hi == lo:

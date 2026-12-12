@@ -8,7 +8,9 @@ Auth: a Vision One API key (Administration → API Keys) sent as a bearer
 token; the role needs "Workbench → View" (and "Endpoint Inventory → View" for
 devices). Results page via `nextLink` (followed on the configured host only).
 Devices: GET {region_base}/v3.0/endpointSecurity/endpoints (top, nextLink) with
-edrSensor.connectivity / lastConnectedDateTime and isolationStatus.
+edrSensor.connectivity / lastConnectedDateTime and isolationStatus, then
+GET /v3.0/endpointSecurity/endpoints/{agentGuid} per endpoint (capped) for what only the
+details carry: interfaces[] (the only MAC source), os{}, description, recommendedActions.
 Regional bases: api.xdr.trendmicro.com (US), api.eu.xdr.trendmicro.com,
 api.in.xdr.trendmicro.com, api.sg.xdr.trendmicro.com, api.au.xdr.trendmicro.com,
 api.xdr.trendmicro.co.jp, api.mea.xdr.trendmicro.com.
@@ -18,6 +20,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from .. import guarded_http as requests
 
@@ -30,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE = "https://api.xdr.trendmicro.com"
 _DEVICE_TOP = 100
+# shortcut: one details call per endpoint for the first 500 only (rest keep the list record); raise when a sync budget allows
+_DETAIL_CAP = 500
 
 
 class TrendVisionOneAdapter(SiemAdapter):
@@ -71,24 +76,35 @@ class TrendVisionOneAdapter(SiemAdapter):
         return [_endpoint_to_device(e) for e in self._with_details(rows)]
 
     def _with_details(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Each row merged with GET /endpointSecurity/endpoints/{agentGuid} (interfaces + MACs, nested os,
-        agent features and engines). On a 429 the remaining rows keep the list record only."""
-        out: List[Dict[str, Any]] = []
+        """Each row merged with its endpoint details; the first failed call (429, no role, error) stops
+        further detail calls, so the remaining rows keep the list record only."""
+        out, details_ok = [], True
         for i, e in enumerate(rows):
-            guid = e.get("agentGuid")
-            if not guid:
-                out.append(e)
-                continue
-            try:
-                resp = requests.get(f"{self._base()}/v3.0/endpointSecurity/endpoints/{guid}",
-                                    headers=self._headers(), verify=self.verify_ssl, timeout=60)
-                if resp.status_code == 429:
-                    return out + rows[i:]
-                detail = resp.json() if resp.status_code == 200 else None
-            except (requests.RequestException, ValueError):
-                detail = None
-            out.append({**e, **detail} if isinstance(detail, dict) else e)
+            detail = self._details(e.get("agentGuid")) if details_ok and i < _DETAIL_CAP else None
+            details_ok = details_ok and detail is not None
+            out.append(_merge(detail or {}, e))
         return out
+
+    def _details(self, guid: Any) -> Optional[Dict[str, Any]]:
+        """GET /v3.0/endpointSecurity/endpoints/{agentGuid} (Endpoint Inventory view); None stops further
+        detail calls for this sync (no role / API error), so a bad key never costs one call per endpoint."""
+        # https://automation.trendmicro.com/xdr/api-v3/#tag/Endpoint-Security/paths/~1v3.0~1endpointSecurity~1endpoints~1%7BendpointId%7D/get
+        if not guid:
+            return {}
+        try:
+            resp = requests.get(f"{self._base()}/v3.0/endpointSecurity/endpoints/{quote(str(guid), safe='')}",
+                                headers=self._headers(), verify=self.verify_ssl, timeout=60)
+        except Exception as exc:  # noqa: BLE001 - the list record is still written
+            logger.warning("Trend Vision One endpoint details failed: %s", exc)
+            return None
+        if resp.status_code != 200:
+            logger.warning("Trend Vision One endpoint details returned %s; using list records only", resp.status_code)
+            return None
+        try:
+            body = resp.json()
+        except ValueError:
+            return None
+        return body if isinstance(body, dict) else {}
 
     def _items(self, url: Optional[str], params: Optional[Dict[str, Any]], limit: int,
                action: str) -> List[Dict[str, Any]]:
@@ -106,6 +122,14 @@ class TrendVisionOneAdapter(SiemAdapter):
         return items[:limit]
 
 
+def _merge(detail: Dict[str, Any], listed: Dict[str, Any]) -> Dict[str, Any]:
+    """Details + list record; the list wins on a clash, nested objects (eppAgent, edrSensor) merged one level."""
+    out = dict(detail)
+    for k, v in listed.items():
+        out[k] = {**out[k], **v} if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
 def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
     sensor = e.get("edrSensor") or {}
     agent = e.get("eppAgent") or {}
@@ -117,8 +141,10 @@ def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
         device_id=str(e.get("agentGuid")),
         host_name=e.get("endpointName"),
         ip_address=e.get("lastUsedIp") or first(e.get("ipAddresses")),
+        mac_address=next((n.get("macAddress") for n in e.get("interfaces") or []
+                          if isinstance(n, dict) and n.get("macAddress")), None),
         serial_number=e.get("serialNumber"),
-        os_name=e.get("osName"),
+        os_name=e.get("osName") or (e["os"].get("name") if isinstance(e.get("os"), dict) else None),
         agent_status=("online" if conn == "connected" else "disconnected") if conn else agent_status_from_last_seen(seen),
         isolated=(iso in ("on", "isolated")) if iso else None,
         last_seen=seen,

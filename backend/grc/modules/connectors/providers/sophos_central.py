@@ -117,6 +117,7 @@ def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
         host_name=e.get("hostname"),
         ip_address=first(e.get("ipv4Addresses")),
         mac_address=first(e.get("macAddresses")),
+        serial_number=e.get("serialNumber"),
         os_name=(e.get("os") or {}).get("name"),
         agent_status=status,
         isolated=(iso == "isolated") if iso else None,

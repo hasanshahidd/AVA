@@ -2,7 +2,8 @@
 POST {access}/api/v1.0/jsonrpc/companies getCompanyDetails; /api/v1.2/jsonrpc/incidents getIncidentsList
 {filters{startDate,endDate}, page, perPage<=1000} -> {total, page, perPage, pagesCount, items};
 /api/v1.1/jsonrpc/network getNetworkInventoryItems {parentId, filters, page, perPage<=100};
-/api/v1.0/jsonrpc/network getManagedEndpointDetails {endpointId} -> {state 1|2|3, lastSeen, ...}.
+/api/v1.0/jsonrpc/network getManagedEndpointDetails {endpointId, options{includeScanLogs}} -> {state 1|2|3,
+lastSeen, isIsolated, agent, malwareStatus, policy, modules, riskScore, lastSuccessfulScan (with includeScanLogs)}.
 JSON-RPC errors are HTTP 200 with an `error` member."""
 import os
 
@@ -59,13 +60,25 @@ def gz(monkeypatch):
     items = [{"id": f"ep{i}", "name": f"host{i}", "companyId": "co1",
               "details": {"fqdn": f"host{i}.bank.local", "ip": f"10.8.0.{i}", "macs": ["005056b1ef97"],
                           "operatingSystemVersion": "Windows 10 Pro", "isManaged": True}} for i in range(120)]
-    details = {f"ep{i}": {"id": f"ep{i}", "state": [1, 2, 3][i % 3], "lastSeen": NOW, "ip": f"10.8.0.{i}"}
+    details = {f"ep{i}": {"id": f"ep{i}", "name": f"host{i}", "state": [1, 2, 3][i % 3], "lastSeen": NOW,
+                          "ip": f"10.8.0.{i}", "publicIp": "", "macs": ["005056b1ef97"], "isIsolated": i == 1,
+                          "machineType": 1, "operatingSystem": "Windows 10 Pro", "firstSeen": "2026-01-01T00:00:00",
+                          "agent": {"engineVersion": "7.9", "productVersion": "7.9.1", "signatureOutdated": False,
+                                    "productOutdated": i == 2, "licensed": 1, "lastUpdate": NOW},
+                          "group": {"id": "g1", "name": "Servers"},
+                          "malwareStatus": {"detection": i == 0, "infected": i == 0},
+                          "policy": {"id": "p1", "name": "Bank baseline", "applied": True},
+                          "modules": {"antimalware": True, "firewall": False, "edrSensor": True},
+                          "riskScore": {"value": "81%", "impact": "High", "misconfigurations": "40%",
+                                        "appVulnerabilities": "30%", "humanRisks": "11%"},
+                          "lastSuccessfulScan": {"name": "Quick Scan", "date": NOW}}
                for i in range(120)}
     handlers = {
         "getCompanyDetails": lambda p: {"id": "co1", "name": "Acme Bank", "type": 1},
         "getIncidentsList": lambda p: (p["filters"]["startDate"], p["filters"]["endDate"]) and _page(incidents, p, 1000),
         "getNetworkInventoryItems": lambda p: p["parentId"] == "co1" and _page(items, p, 100),
-        "getManagedEndpointDetails": lambda p: details[p["endpointId"]],
+        "getManagedEndpointDetails": lambda p: {k: v for k, v in details[p["endpointId"]].items()
+                                                if k != "lastSuccessfulScan" or (p.get("options") or {}).get("includeScanLogs")},
     }
     auth = basic(KEY, "")
     m = VendorMock(HOST)
@@ -108,9 +121,14 @@ def test_inventory_pages_plus_details_state(gz):
     assert [c.json["params"]["page"] for c in inv] == [1, 2]
     d0, d1, d2 = devices[:3]
     assert (d0.device_id, d0.host_name, d0.ip_address, d0.mac_address, d0.os_name, d0.agent_status, d0.isolated) == (
-        "ep0", "host0", "10.8.0.0", "005056b1ef97", "Windows 10 Pro", "online", None)
-    assert (d1.agent_status, d2.agent_status) == ("offline", "inactive")
+        "ep0", "host0", "10.8.0.0", "005056b1ef97", "Windows 10 Pro", "online", False)
+    assert (d1.agent_status, d2.agent_status, d1.isolated) == ("offline", "inactive", True)
     assert d0.last_seen is not None
+    det = [c for c in m.requests_to("/api/v1.0/jsonrpc/network") if c.json["method"] == "getManagedEndpointDetails"]
+    assert det[0].json["params"] == {"endpointId": "ep0", "options": {"includeScanLogs": True}}
+    # the whole record (inventory item + details) is the device's raw: risk, modules, scan log all kept
+    assert d0.raw["details"]["fqdn"] == "host0.bank.local" and d0.raw["riskScore"]["impact"] == "High"
+    assert d0.raw["lastSuccessfulScan"]["name"] == "Quick Scan" and d0.raw["modules"]["edrSensor"] is True
 
 
 def test_jsonrpc_error_is_clean(gz):

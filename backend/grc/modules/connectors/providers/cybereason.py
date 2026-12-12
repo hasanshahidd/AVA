@@ -108,7 +108,8 @@ class CybereasonAdapter(SiemAdapter):
 
 def _sensor_to_device(x: Dict[str, Any]) -> EndpointDevice:
     status = str(x.get("status") or "").lower()
-    seen = x.get("lastPylumUpdateTimestamp")
+    # the sensor record names it lastPylumUpdateTimestampMs (epoch ms); the bare name is kept for older servers
+    seen = x.get("lastPylumUpdateTimestampMs") or x.get("lastPylumUpdateTimestamp") or x.get("lastPylumInfoMsgUpdateTime")
     return EndpointDevice(
         device_id=str(x.get("sensorId") or x.get("pylumId")),
         host_name=x.get("machineName") or x.get("fqdn"),

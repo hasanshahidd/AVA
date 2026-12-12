@@ -14,11 +14,11 @@ Methods used:
   * companies v1.0 getCompanyDetails           (test_connection; the inventory root id)
   * incidents v1.2 getIncidentsList            (EDR/XDR incidents, page/perPage paging)
   * network   v1.1 getNetworkInventoryItems    (managed computers + VMs, page/perPage)
-  * network   v1.0 getManagedEndpointDetails   (state 1 online / 2 offline / 3 suspended, lastSeen)
+  * network   v1.0 getManagedEndpointDetails   (state, lastSeen, isIsolated, agent, malwareStatus, policy,
+                                                modules, riskScore; includeScanLogs adds lastSuccessfulScan)
 
 A JSON-RPC failure comes back as HTTP 200 with an `error` member; it is raised
-as a clean RuntimeError. The API does not expose network-isolation state on an
-endpoint, so devices carry isolated=None.
+as a clean RuntimeError. includeLastLoggedUsers is never asked for (personal data).
 """
 from __future__ import annotations
 
@@ -103,8 +103,9 @@ class GravityZoneAdapter(SiemAdapter):
         out: List[EndpointDevice] = []
         for item in self._pages("v1.1/jsonrpc/network", "getNetworkInventoryItems", params, limit):
             # state + lastSeen live only on the per-endpoint details call
+            # https://www.bitdefender.com/business/support/en/77211-128484-getmanagedendpointdetails.html
             detail = self._call("v1.0/jsonrpc/network", "getManagedEndpointDetails",
-                                {"endpointId": item.get("id")}) or {}
+                                {"endpointId": item.get("id"), "options": {"includeScanLogs": True}}) or {}
             out.append(_device(item, detail))
         return out
 
@@ -127,7 +128,7 @@ def _incident_to_event(i: Dict[str, Any]) -> SecurityEvent:
 
 def _device(item: Dict[str, Any], detail: Dict[str, Any]) -> EndpointDevice:
     d = item.get("details") or {}
-    macs = d.get("macs") or []
+    macs = d.get("macs") or detail.get("macs") or []
     return EndpointDevice(
         device_id=str(item.get("id")),
         host_name=item.get("name") or d.get("fqdn"),
@@ -135,7 +136,7 @@ def _device(item: Dict[str, Any], detail: Dict[str, Any]) -> EndpointDevice:
         mac_address=macs[0] if macs else None,
         os_name=d.get("operatingSystemVersion") or detail.get("operatingSystem"),
         agent_status=_STATE.get(detail.get("state")),
-        isolated=None,  # not exposed by the GravityZone endpoint APIs
+        isolated=detail["isIsolated"] if isinstance(detail.get("isIsolated"), bool) else None,
         last_seen=parse_ts(detail["lastSeen"]) if detail.get("lastSeen") else None,
         raw={**item, **detail},
     )

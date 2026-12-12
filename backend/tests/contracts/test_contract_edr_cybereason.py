@@ -28,7 +28,9 @@ def cr(monkeypatch):
     sensors = [{"sensorId": f"s{i}", "pylumId": f"p{i}", "machineName": f"m{i:04d}", "fqdn": f"m{i:04d}.bank.local",
                 "internalIpAddress": f"10.7.{i // 250}.{i % 250}", "externalIpAddress": "203.0.113.5",
                 "osVersionType": "Windows_10", "status": ["Online", "Offline", "Stale", "Archived"][i % 4],
-                "isolated": i == 1, "lastPylumUpdateTimestamp": 1763632800000} for i in range(1300)]
+                "isolated": i == 1, "lastPylumUpdateTimestampMs": 1763632800000, "outdated": i == 2,
+                "fwStatus": "DISABLED", "antiMalwareStatus": "AM_ENABLED", "compliance": False,
+                "serviceStatus": "Up"} for i in range(1300)]
 
     def session_ok(r):
         return "JSESSIONID=sess-ok" in r.headers.get("cookie", "")
@@ -99,6 +101,8 @@ def test_sensors_paginate_on_one_session(cr):
         "s0", "m0000", "10.7.0.0", "Windows_10", "online", False)
     assert (d1.agent_status, d1.isolated) == ("offline", True)
     assert (d2.agent_status, d3.agent_status) == ("stale", "inactive")
+    assert d0.last_seen == datetime(2025, 11, 20, 10, tzinfo=timezone.utc)   # lastPylumUpdateTimestampMs
+    assert d2.raw["outdated"] is True and d0.raw["fwStatus"] == "DISABLED"   # the whole sensor record is kept
 
 
 def test_server_error_is_clean(cr):
