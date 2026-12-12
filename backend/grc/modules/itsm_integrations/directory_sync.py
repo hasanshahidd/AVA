@@ -16,11 +16,13 @@ Rules agreed with the Help Desk module (it owns grc_hd_contact / grc_hd_agent):
   sync run on a schedule (off / hourly / daily) from the celery beat.
 - CAIVA accounts follow the rules every directory sync shares (connectors.directory_accounts):
   a directory account (external_provider ldap / entra_id, imported by Administration or created
-  on first sign-in) whose person is gone from the synced scope, or disabled there (AD
-  userAccountControl ACCOUNTDISABLE, Entra accountEnabled=false), is set inactive, one audit row
-  each; re-enabled in the directory, an account this sync switched off is switched back on; email
-  and display name follow the directory. Local accounts and Administrators are never touched.
-  This sync never creates accounts.
+  on first sign-in) whose person is gone from the synced scope, or disabled there (is_disabled:
+  AD userAccountControl, OpenLDAP / 389-DS / FreeIPA locks and expiry; Entra accountEnabled=false),
+  is set inactive, one audit row each; re-enabled in the directory, an account this sync switched
+  off is switched back on; email and display name follow the directory. Local accounts and
+  Administrators are never touched. The SCHEDULED AD / LDAP run also creates accounts for new,
+  enabled people exactly as Administration's AD / LDAP import does (sso_router.ldap_account_person
+  + directory_accounts.reconcile); manual and Entra runs never create accounts.
 - Department and manager are recorded per person (grc_itsm_directory_people).
 - Paged search (AD truncates at 1000 otherwise). One audit row per run with counts only.
 - Dry run computes the same counts and rolls everything back.
@@ -50,9 +52,13 @@ from grc.models._60_helpdesk_native_models import HDAgent, HDContact
 
 from .models import ItsmDirectoryPerson, ItsmDirectorySync
 
-ATTRS = ["mail", "userPrincipalName", "givenName", "sn", "displayName", "cn", "telephoneNumber",
-         "mobile", "company", "memberOf", "department", "manager", "userAccountControl"]
+# OpenLDAP (ppolicy, shadowAccount) and 389-DS / FreeIPA have no userAccountControl: is_disabled reads these.
+LOCK_ATTRS = ["pwdAccountLockedTime", "nsAccountLock", "shadowExpire"]
+ATTRS = ["mail", "userPrincipalName", "sAMAccountName", "uid", "givenName", "sn", "displayName", "cn",
+         "telephoneNumber", "mobile", "company", "memberOf", "department", "manager", "userAccountControl",
+         *LOCK_ATTRS]
 ACCOUNTDISABLE = 0x2  # AD userAccountControl bit
+_EPOCH = datetime(1970, 1, 1)
 ACCOUNT_PROVIDER = {"ldap": "ldap", "entra": "entra_id"}  # GRCUser.external_provider per source
 PAGE_SIZE = 500
 MAX_CHANGE_SHARE = 0.20   # above this share of tracked people, a run needs force=True
@@ -205,6 +211,23 @@ def _first(attrs: dict, k: str) -> Optional[str]:
     return str(v).strip() if v else None
 
 
+def is_disabled(attrs: dict, now: Optional[datetime] = None) -> bool:
+    """The entry cannot sign in: AD userAccountControl ACCOUNTDISABLE; an OpenLDAP ppolicy lock
+    (pwdAccountLockedTime present, any value; 000001010000Z = locked for good); 389-DS / FreeIPA
+    nsAccountLock TRUE; or a shadowExpire day (days since 1970-01-01) already reached."""
+    uac = _first(attrs, "userAccountControl")
+    if uac and uac.isdigit() and int(uac) & ACCOUNTDISABLE:
+        return True
+    if _first(attrs, "pwdAccountLockedTime"):
+        return True
+    if (_first(attrs, "nsAccountLock") or "").lower() == "true":
+        return True
+    expire = _first(attrs, "shadowExpire")
+    if expire and expire.lstrip("-").isdigit():
+        return 0 < int(expire) <= ((now or _now()) - _EPOCH).days   # -1 / 0: never expires
+    return False
+
+
 def norm_dn(dn: Optional[str]) -> str:
     """Comparable DN: lower-case, no spaces around separators ("CN=A, OU=B" == "cn=a,ou=b")."""
     if not dn:
@@ -234,10 +257,14 @@ def _nested_members(conn, base_dn: str, user_filter: str, group_dn: str) -> Opti
 
 
 def fetch_people(server_url: str, base_dn: str, bind_dn: str, password: str, user_filter: str,
-                 allow_insecure: bool, agent_group_dn: Optional[str] = None) -> List[dict]:
-    """Bind (TLS unless explicitly allowed) and page through the directory."""
+                 allow_insecure: bool, agent_group_dn: Optional[str] = None,
+                 allowed_domains: Optional[List[str]] = None) -> List[dict]:
+    """Bind (TLS unless explicitly allowed) and page through the directory. Each person also
+    carries "account": the entry as Administration's AD / LDAP import reads it."""
     from ldap3 import NONE, SUBTREE, Connection, Server, Tls
     import ssl
+
+    from grc.routers.sso_router import ldap_account_person
 
     url = (server_url or "").strip()
     secure = url.lower().startswith("ldaps://")
@@ -261,9 +288,8 @@ def fetch_people(server_url: str, base_dn: str, bind_dn: str, password: str, use
             a = e.get("attributes", {}) or {}
             groups = a.get("memberOf") or []
             mail = _first(a, "mail")
-            uac = _first(a, "userAccountControl")
             people.append({
-                "disabled": bool(uac and uac.isdigit() and int(uac) & ACCOUNTDISABLE),
+                "disabled": is_disabled(a), "account": ldap_account_person(e.get("dn"), a, allowed_domains or []),
                 "dn": e.get("dn"), "email": (mail or _first(a, "userPrincipalName") or "").lower(),
                 "upn_only": not mail,
                 "first_name": _first(a, "givenName"), "last_name": _first(a, "sn"),
@@ -319,6 +345,9 @@ def _account_people(people: List[dict], source: str) -> List[dict]:
     as external_id by the Entra import and sign-in), AD keys the entry's DN."""
     out = []
     for p in people:
+        if p.get("account"):
+            out.append(p["account"])
+            continue
         ext = p.get("dn") or ""
         if source == "entra" and ext.startswith("entra:"):
             ext = ext[len("entra:"):]
@@ -328,9 +357,12 @@ def _account_people(people: List[dict], source: str) -> List[dict]:
 
 
 def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optional[str],
-          dry_run: bool = False, force: bool = False, source: str = "ldap", actor: Optional[str] = None) -> dict:
+          dry_run: bool = False, force: bool = False, source: str = "ldap", actor: Optional[str] = None,
+          create_accounts: bool = False) -> dict:
+    """create_accounts: also create CAIVA accounts for new, enabled people (the scheduled AD / LDAP run)."""
     people = list(people)
     counts = {"seen": len(people), "skipped_no_email": 0, "skipped_upn_only": 0, "contacts_created": 0,
+              "accounts_created": 0,
               "contacts_updated": 0, "agents_activated": 0, "agents_deactivated": 0, "needs_account": 0,
               "left_directory": 0, "group_members": 0, "disabled_in_directory": 0, "accounts_disabled": 0,
               "admins_kept": 0, "accounts_reactivated": 0, "accounts_updated": 0, "accounts_held": 0}
@@ -425,8 +457,10 @@ def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optiona
     from grc.modules.connectors import directory_accounts
     outcome = directory_accounts.reconcile(
         db, ACCOUNT_PROVIDER.get(source, source), _account_people(people, source),
-        norm=norm_dn if source == "ldap" else directory_accounts.plain_id, create=False, link=False, force=force)
+        norm=norm_dn if source == "ldap" else directory_accounts.plain_id, create=create_accounts, link=False,
+        force=force)
     to_disable = outcome.deactivated
+    counts["accounts_created"] = outcome.counts["created"]
     counts["accounts_disabled"], counts["admins_kept"] = len(to_disable), outcome.counts["admins_kept"]
     counts["accounts_reactivated"], counts["accounts_held"] = len(outcome.reactivated), outcome.counts["deactivations_held"]
     counts["accounts_updated"] = outcome.counts["updated"]
@@ -481,7 +515,8 @@ def _read(db: Session, tid: int, s: ItsmDirectorySync, password: str) -> List[di
     flt = ldap.ldap_user_filter or "(&(objectClass=user)(objectCategory=person))"
     try:
         return fetch_people(ldap.ldap_server, ldap.ldap_base_dn, ldap.ldap_bind_dn, password, flt,
-                            bool(s.allow_insecure), s.agent_group_dn)
+                            bool(s.allow_insecure), s.agent_group_dn,
+                            list(getattr(ldap, "allowed_email_domains", None) or []))
     except ValueError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -509,7 +544,9 @@ def run(db: Session, tid: int, password: str, dry_run: bool, actor: Optional[str
             db.rollback()
             _record(db, tid, "failed", trigger, str(exc)[:500])
         raise
-    result = apply(db, tid, people, s.agent_group_dn, dry_run=dry_run, force=force, source=source, actor=actor)
+    # The scheduled AD / LDAP run creates new people like the Administration import (an Administrator set the timer).
+    result = apply(db, tid, people, s.agent_group_dn, dry_run=dry_run, force=force, source=source, actor=actor,
+                   create_accounts=trigger == "schedule" and source == "ldap")
     if dry_run:
         return result
     if result["blocked"]:

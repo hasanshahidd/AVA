@@ -245,14 +245,16 @@ class DirRunBody(BaseModel):
 
 @router.get("/directory", dependencies=[Depends(_can_manage)])
 def directory_settings(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
-    return directory_sync.settings_view(db, _tenant(current_user, db))
+    return {**directory_sync.settings_view(db, _tenant(current_user, db)),
+            "can_change_timer": directory_sync._is_admin(db, current_user)}
 
 
 @router.put("/directory", dependencies=[Depends(_can_manage)])
 def save_directory_settings(body: DirSettingsBody, db: Session = Depends(get_db),
                             current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
-    # Sync timers are Administrator-only (same rule as the connector auto-sync timers).
+    # Sync timers are Administrator-only (same rule as the connector auto-sync timers). Only a CHANGE of the
+    # timer is refused: a non-admin's other saves may carry the current value back unchanged.
     if body.schedule is not None and body.schedule != (directory_sync.get_settings(db, tid).schedule or "off") \
             and not directory_sync._is_admin(db, current_user):
         raise HTTPException(status_code=403, detail="Only Administrators can change the sync timer.")

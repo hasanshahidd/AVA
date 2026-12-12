@@ -204,3 +204,34 @@ def test_ldap_import_follows_ad_disable_and_ou_moves(db, monkeypatch):
     assert out["created"] == 1 and out["deactivated"] == 1 and s["omar"] is False
     assert s["sara"] is True and db.query(GRCUser).filter_by(username="sara").one().external_id == dn("sara", "Finance")
     assert s["admin"] is True and s["newbie"] is True
+
+
+def test_ldap_import_reads_openldap_389ds_and_shadow_disables(db, monkeypatch):
+    import importlib
+    S = importlib.import_module("grc.routers.sso_router")
+    names = ("ann", "ben", "cat", "dan", "eve", "fay")
+    for n in names:
+        db.add(GRCUser(username=n, email=f"{n}@bank.local", is_active=True, external_provider="ldap",
+                       external_id=f"uid={n},ou=people,dc=bank,dc=local"))
+    admin = GRCUser(username="admin", email="admin@bank.local", is_active=True)
+    db.add(admin)
+    db.commit()
+    lock = {"ann": {"pwdAccountLockedTime": ["000001010000Z"]},       # ppolicy: locked for good
+            "ben": {"nsAccountLock": ["TRUE"]},                        # 389-DS / FreeIPA
+            "cat": {"shadowExpire": ["19000"]},                        # expired in 2022
+            "dan": {"shadowExpire": ["-1"]}, "eve": {"nsAccountLock": ["false"]}, "fay": {}}
+    entries = [{"type": "searchResEntry", "dn": f"uid={n},ou=people,dc=bank,dc=local",
+                "attributes": {"mail": [f"{n}@bank.local"], "uid": [n], **lock[n]}} for n in names]
+    asked = {}
+    fake = SimpleNamespace(extend=SimpleNamespace(standard=SimpleNamespace(
+        paged_search=lambda **kw: asked.update(kw) or iter(entries))), unbind=lambda: True)
+    monkeypatch.setattr(S, "_require_admin", lambda *a: admin)
+    monkeypatch.setattr(S, "_get_ldap_config", lambda _db: SimpleNamespace(
+        ldap_server="ldaps://ldap1", ldap_base_dn="dc=bank,dc=local", ldap_user_filter="(objectClass=inetOrgPerson)",
+        allowed_email_domains=[]))
+    monkeypatch.setattr(S, "_ldap_bind", lambda cfg, pw: fake)
+    monkeypatch.setattr(D, "MIN_DEACTIVATE_ALLOWED", 3)   # 3 of 6 is over the 20% stop; this test is about the read
+    out = S.sync_ldap_users(SimpleNamespace(bind_password="x"), db, None, None)
+    assert {"pwdAccountLockedTime", "nsAccountLock", "shadowExpire", "userAccountControl"} <= set(asked["attributes"])
+    assert out["deactivated"] == 3
+    assert state(db) == {"ann": False, "ben": False, "cat": False, "dan": True, "eve": True, "fay": True, "admin": True}
