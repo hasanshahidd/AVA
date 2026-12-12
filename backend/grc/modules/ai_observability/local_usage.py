@@ -809,6 +809,9 @@ def _source_spec(k: str, v: Dict[str, Any]) -> Dict[str, Any]:
 SIBLING_MAX = 256 << 10           # a side file (workspace.json, thread.json, ...) larger than this is not sent
 
 
+SIBLING_NAME = re.compile(r"^(\.\./)?[A-Za-z0-9_{}][A-Za-z0-9_.{}-]*\.json$")   # beside the file or one folder up
+
+
 def sibling_path(path: str, name: str) -> str:
     """The side file `name` ("../workspace.json", "{stem}.json") next to `path`, in path's own separator style."""
     sep = "\\" if "\\" in path and "/" not in path else "/"

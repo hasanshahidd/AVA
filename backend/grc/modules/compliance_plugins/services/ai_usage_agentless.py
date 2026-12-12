@@ -435,6 +435,7 @@ def _marker(f: Dict[str, Any]) -> str:
 def _siblings(remote: "_Remote", path: str, names: List[str]) -> Dict[str, Any]:
     """The small JSON side files a reader names (workspace.json, thread.json, ...), parsed; missing or big ones left out."""
     from grc.modules.ai_observability import local_usage as LU
+    names = [n for n in names if LU.SIBLING_NAME.match(n)]   # never a path elsewhere, even from a tampered spec
     if not names:
         return {}
     paths = [LU.sibling_path(path, n) for n in names]

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -577,6 +578,8 @@ func usageHeader(f *usageFile, line int64, sibs map[string]map[string]any) []jso
 
 const usageSiblingMax = 256 << 10 // a side file larger than this is not sent
 
+var usageSiblingName = regexp.MustCompile(`^(\.\./)?[A-Za-z0-9_{}][A-Za-z0-9_.{}-]*\.json$`)
+
 // usageSiblings reads the source's side files next to f ("../workspace.json", "{stem}.json"), parsed.
 func usageSiblings(f *usageFile) map[string]any {
 	out := map[string]any{}
@@ -586,6 +589,9 @@ func usageSiblings(f *usageFile) map[string]any {
 		stem = name[:i]
 	}
 	for _, n := range f.src.Siblings {
+		if !usageSiblingName.MatchString(n) { // a plain .json beside the file or one folder up, never a path elsewhere
+			continue
+		}
 		p := filepath.Join(filepath.Dir(f.path), filepath.FromSlash(strings.ReplaceAll(n, "{stem}", stem)))
 		fh, err := usageOpen(p)
 		if err != nil {

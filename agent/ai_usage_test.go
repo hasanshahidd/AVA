@@ -205,7 +205,7 @@ func TestUsageHeaderCarriesLineTimeAndSiblings(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "ws", "workspace.json"), []byte(`{"folder":"file:///c%3A/proj"}`), 0o600)
 	p := filepath.Join(dir, "ws", "chatSessions", "s.jsonl")
 	_ = os.WriteFile(p, []byte("{}\n"), 0o600)
-	f := &usageFile{src: &usageSource{Header: true, Siblings: []string{"../workspace.json", "missing.json"}}, path: p}
+	f := &usageFile{src: &usageSource{Header: true, Siblings: []string{"../workspace.json", "missing.json", "../../../../etc/x.json", "/etc/x.json"}}, path: p}
 	h := usageHeader(f, 7, map[string]map[string]any{})
 	if len(h) != 1 || !strings.Contains(string(h[0]), `"line":7`) || !strings.Contains(string(h[0]), `"../workspace.json":{"folder":"file:///c%3A/proj"}`) ||
 		strings.Contains(string(h[0]), "missing") {

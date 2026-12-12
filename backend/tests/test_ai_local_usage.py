@@ -570,6 +570,8 @@ def test_whole_lines_reads_documents_arrays_and_change_logs():
 def test_side_file_paths_and_header_line():
     assert LU.sibling_path("C:\\u\\ws\\x\\chatSessions\\s.json", "../workspace.json") == "C:\\u\\ws\\x\\workspace.json"
     assert LU.sibling_path("/h/.kiro/sessions/cli/abc.jsonl", "{stem}.json") == "/h/.kiro/sessions/cli/abc.json"
+    assert all(LU.SIBLING_NAME.match(n) for v in LU.USAGE_SOURCES.values() for n in v.get("siblings", []))
+    assert not any(LU.SIBLING_NAME.match(n) for n in ("../../x.json", "/etc/x.json", "a/b.json", "x.txt"))
     h = LU.header_line(7, 1796896800.5, {"thread.json": {"model": "m"}})
     assert h == {"$file": {"line": 7, "mtime": "2026-12-10T10:00:00.500000Z", "siblings": {"thread.json": {"model": "m"}}}}
 
