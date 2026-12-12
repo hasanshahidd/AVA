@@ -44,14 +44,16 @@ from .registry import build_adapter, get_provider_meta
 logger = logging.getLogger(__name__)
 
 
-def run_inline_sync(conn: IntegrationConnection, db: Session, actor_user_id: Optional[int] = None) -> Dict[str, Any]:
+def run_inline_sync(conn: IntegrationConnection, db: Session, actor_user_id: Optional[int] = None,
+                    sync_type: str = "manual") -> Dict[str, Any]:
     """Entry point shared with the Celery task. Returns a serialisable dict. `actor_user_id` is the
-    person who pressed Sync (None for the scheduler): a directory sync never deactivates them."""
+    person who pressed Sync (None for the scheduler): a directory sync never deactivates them.
+    `sync_type` is what the sync history row records: "manual" (Sync button) or "scheduled" (timer)."""
     started = datetime.utcnow()
     history = SyncHistory(
         tenant_id=conn.tenant_id,
         connection_id=conn.id,
-        sync_type="manual",
+        sync_type=sync_type,
         started_at=started,
         status="running",
     )

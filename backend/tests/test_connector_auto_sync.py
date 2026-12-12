@@ -161,9 +161,25 @@ def test_run_connector_sync_flags_running_and_clears(monkeypatch, db):
     r, seen = FakeRedis(), []
     monkeypatch.setattr(A, "redis_client", lambda: r)
     monkeypatch.setattr(sync_runner, "run_inline_sync",
-                        lambda conn, _db, actor=None: seen.append((dict(r.keys), actor)) or {"success": True})
+                        lambda conn, _db, actor=None, sync_type="manual":
+                        seen.append((dict(r.keys), actor, sync_type)) or {"success": True})
     T.run_connector_sync.run("bank", c.id, 7, db=db)
-    assert seen == [({A._key("bank", c.id): "1"}, 7)] and not r.keys
+    assert seen == [({A._key("bank", c.id): "1"}, 7, "manual")] and not r.keys
+
+
+def test_timer_started_sync_is_recorded_as_scheduled(monkeypatch, db):
+    from grc.modules.connectors import sync_runner
+    from grc.tasks import connectors as T
+    queued = []
+    monkeypatch.setattr(T.run_connector_sync, "delay", lambda *a, **kw: queued.append((a, kw)))
+    T._send_scheduled("bank", 5)
+    assert queued == [(("bank", 5), {"sync_type": "scheduled"})]
+    # ...and run_inline_sync writes that type on the history row (manual stays the default)
+    c = _conn(db, "a")
+    monkeypatch.setattr(sync_runner, "build_adapter", lambda **kw: (_ for _ in ()).throw(RuntimeError("no creds")))
+    sync_runner.run_inline_sync(c, db, None, sync_type="scheduled")
+    sync_runner.run_inline_sync(c, db)
+    assert [h.sync_type for h in db.query(SyncHistory).order_by(SyncHistory.id)] == ["scheduled", "manual"]
 
 
 # ── API ──────────────────────────────────────────────────────────────────────

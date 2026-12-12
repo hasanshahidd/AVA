@@ -1,6 +1,7 @@
 """AD/LDAP directory sync, round 5: the saved (encrypted) bind password, the scheduled run,
 and CAIVA accounts disabled when the directory removes or disables them. ldap3 is mocked."""
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import ldap3
@@ -45,7 +46,7 @@ class FakeLdap:
     """Stands in for ldap3.Server/Connection/Tls; `entries` is what the directory returns."""
 
     def __init__(self, monkeypatch):
-        self.entries, self.passwords = [], []
+        self.entries, self.passwords, self.attributes = [], [], None
         fake = self
 
         class Conn:
@@ -68,6 +69,7 @@ class FakeLdap:
             def _search(self, search_filter="", attributes=None, **kw):
                 if "memberOf:" in search_filter:   # nested-group lookup: no agent group in these tests
                     return iter([])
+                fake.attributes = attributes
                 return iter(fake.entries)
 
         monkeypatch.setattr(ldap3, "Server", lambda *a, **k: object())
@@ -248,3 +250,95 @@ def test_reenabled_in_ad_is_switched_back_on_and_new_timer_choices(db, ldap):
     assert DS.settings_view(db, TID)["schedule"] == "5m"
     with pytest.raises(ValueError):
         DS.save_settings(db, TID, {"schedule": "2m"}, "a")
+
+
+# ── OpenLDAP / 389-DS / FreeIPA "disabled" (no userAccountControl there) ────
+
+TODAY = datetime(2026, 12, 12)
+TODAY_DAYS = (TODAY - datetime(1970, 1, 1)).days
+
+
+@pytest.mark.parametrize("attrs, disabled", [
+    ({"userAccountControl": "514"}, True), ({"userAccountControl": ["512"]}, False),
+    ({"pwdAccountLockedTime": ["000001010000Z"]}, True),          # ppolicy: locked for good
+    ({"pwdAccountLockedTime": "20261211093000Z"}, True),          # ppolicy: locked (any value)
+    ({"nsAccountLock": ["TRUE"]}, True), ({"nsAccountLock": "true"}, True), ({"nsAccountLock": ["FALSE"]}, False),
+    ({"shadowExpire": [str(TODAY_DAYS - 1)]}, True), ({"shadowExpire": str(TODAY_DAYS)}, True),
+    ({"shadowExpire": [str(TODAY_DAYS + 1)]}, False), ({"shadowExpire": ["-1"]}, False), ({"shadowExpire": "0"}, False),
+    ({"pwdAccountLockedTime": []}, False), ({}, False),
+])
+def test_is_disabled(attrs, disabled):
+    assert DS.is_disabled(attrs, now=TODAY) is disabled
+
+
+def test_scheduled_sync_reads_openldap_locks(db, ldap):
+    directory_account(db, "amir")
+    directory_account(db, "sara")
+    ldap.people(("amir", NORMAL), ("sara", NORMAL), ("lena", NORMAL))
+    ldap.entries[1]["attributes"] = {**ldap.entries[1]["attributes"], "userAccountControl": None,
+                                     "nsAccountLock": ["TRUE"]}
+    r = DS.run(db, TID, PW, dry_run=False, actor="a")
+    assert set(DS.LOCK_ATTRS) <= set(ldap.attributes)
+    assert (r["disabled_in_directory"], r["accounts_disabled"]) == (1, 1) and active(db)["sara"] is False
+
+
+# ── the scheduled AD / LDAP run creates new people like the Administration import ──
+
+def test_scheduled_ldap_run_creates_new_enabled_people_like_the_import(db, ldap, monkeypatch):
+    import importlib
+    sso_router = importlib.import_module("grc.routers.sso_router")   # grc.routers re-exports the APIRouter name
+    directory_account(db, "amir")
+    db.add(GRCUser(username="local", email="sara@bank.local", is_active=True))       # unlinked: never duplicated
+    db.add(GRCUser(username="noor", email="noor.other@bank.local", is_active=True))  # username taken: skipped
+    db.commit()
+    ldap.people(("amir", NORMAL), ("sara", NORMAL), ("newbie", NORMAL), ("gone", DISABLED), ("noor", NORMAL),
+                ("ext", NORMAL))
+    for e in ldap.entries:
+        e["attributes"]["sAMAccountName"] = e["attributes"]["givenName"]
+    ldap.entries[-1]["attributes"]["mail"] = "ext@partner.example"
+    monkeypatch.setattr(DS, "_ldap_config", lambda _db: SimpleNamespace(
+        ldap_server="ldaps://dc1.bank.local", ldap_base_dn="OU=Staff,DC=bank,DC=local",
+        ldap_bind_dn="CN=svc-caiva,OU=Service,DC=bank,DC=local", ldap_user_filter=None,
+        allowed_email_domains=["bank.local"]))
+    seen = []
+    real = sso_router.ldap_account_person
+    monkeypatch.setattr(sso_router, "ldap_account_person", lambda *a: seen.append(a[0]) or real(*a))
+
+    r = DS.run(db, TID, PW, dry_run=False, actor="a")                    # by hand: creates nobody
+    assert r["accounts_created"] == 0 and db.query(GRCUser).count() == 3
+
+    DS.save_settings(db, TID, {"source": "ldap", "schedule": "hourly", "bind_password": PW}, "admin@bank.local")
+    DS.get_settings(db, TID).last_run_at = None
+    db.commit()
+    r = DS.run_if_due(db, TID)
+    assert r["accounts_created"] == 1 and seen                           # the import's own mapping
+    new = db.query(GRCUser).filter_by(username="newbie").one()
+    assert (new.email, new.is_active, new.external_provider, new.external_id) == (
+        "newbie@bank.local", True, "ldap", dn("newbie"))
+    assert new.password_hash and not new.password_hash.startswith("$2b$12")   # unloginable, like the import
+    assert not db.query(GRCUser).filter_by(username="gone").first()          # disabled people are not created
+    assert not db.query(GRCUser).filter(GRCUser.email == "ext@partner.example").first()   # outside allowed domains
+    assert db.query(GRCUser).filter(GRCUser.email == "sara@bank.local").count() == 1
+    assert db.query(GRCUser).filter_by(username="noor").count() == 1
+
+
+# ── timer: Administrator-only change, other saves still work ─────────────────
+
+def test_timer_change_is_admin_only_but_other_saves_carry_it_unchanged(db, monkeypatch):
+    from fastapi import HTTPException
+    from grc.modules.itsm_integrations import router as IR
+    monkeypatch.setattr(IR, "_tenant", lambda user, _db: TID)
+    admin, hd = directory_account(db, "boss", admin=True), directory_account(db, "hdlead")
+    IR.save_directory_settings(IR.DirSettingsBody(schedule="hourly", bind_password=PW), db, admin)
+    IR.save_directory_settings(IR.DirSettingsBody(schedule="hourly", agent_group_dn="CN=SD,DC=bank"), db, hd)
+    IR.save_directory_settings(IR.DirSettingsBody(allow_insecure=False), db, hd)
+    assert DS.get_settings(db, TID).agent_group_dn == "CN=SD,DC=bank"
+    for change in ("daily", "off"):
+        with pytest.raises(HTTPException) as e:
+            IR.save_directory_settings(IR.DirSettingsBody(schedule=change), db, hd)
+        assert e.value.status_code == 403
+    assert DS.get_settings(db, TID).schedule == "hourly"
+    assert IR.directory_settings(db, hd)["can_change_timer"] is False
+    assert IR.directory_settings(db, admin)["can_change_timer"] is True
+    IR.save_directory_settings(IR.DirSettingsBody(schedule="off", forget_bind_password=True), db, admin)
+    assert DS.get_settings(db, TID).schedule == "off"

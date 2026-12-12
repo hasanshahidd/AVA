@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
     bind=True,
 )
 def run_connector_sync(self, tenant_slug: str, connector_id: int, actor_user_id: Optional[int] = None,
-                       db: Optional[Session] = None) -> dict:
+                       sync_type: str = "manual", db: Optional[Session] = None) -> dict:
     """Run one connector's sync. `db` is injected by TenantTask. While it runs the connection is
     flagged "syncing" (Redis, with expiry) so the auto-sync tick never queues a second one."""
     from ..models import IntegrationConnection
@@ -44,7 +44,7 @@ def run_connector_sync(self, tenant_slug: str, connector_id: int, actor_user_id:
         ).first()
         if not conn:
             return {"success": False, "error": "connector_not_found"}
-        return run_inline_sync(conn, db, actor_user_id)
+        return run_inline_sync(conn, db, actor_user_id, sync_type=sync_type)
     finally:
         auto_sync.release(r, tenant_slug, connector_id)
 
@@ -91,7 +91,7 @@ def sync_all_active(self) -> dict:
             try:
                 from ..models import Tenant
                 for (tid,) in db.query(Tenant.id).all():
-                    dispatched += auto_sync.dispatch_due(db, slug, tid, now, r, run_connector_sync.delay)
+                    dispatched += auto_sync.dispatch_due(db, slug, tid, now, r, _send_scheduled)
             except Exception:
                 db.rollback()
                 logger.exception("Failed to enumerate connectors for tenant %s", slug)
@@ -104,6 +104,11 @@ def sync_all_active(self) -> dict:
                 lock.release()
             except Exception:  # noqa: BLE001 - expired or lost: nothing to release
                 pass
+
+
+def _send_scheduled(slug: str, connector_id: int):
+    """Queue a timer-started sync: its history row says "scheduled", not "manual"."""
+    return run_connector_sync.delay(slug, connector_id, sync_type="scheduled")
 
 
 def _beat_lock(name: str, timeout: int):

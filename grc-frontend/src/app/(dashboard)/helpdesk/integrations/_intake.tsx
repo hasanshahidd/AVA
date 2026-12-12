@@ -186,9 +186,13 @@ const RESULT_LABEL: Record<string, string> = {
   needs_account: "Agents without a CAIVA account", left_directory: "No longer in the directory", skipped_no_email: "Skipped (no email)",
   skipped_upn_only: "Skipped (login name, no mailbox)", group_members: "Agent group members",
   disabled_in_directory: "Disabled in the directory", accounts_disabled: "CAIVA accounts disabled",
-  admins_kept: "Administrators left active",
+  admins_kept: "Administrators left active", accounts_created: "CAIVA accounts created",
 };
 const MAX_PW = 1024;
+const SCHEDULE_LABEL: Record<string, string> = {
+  off: "Off (only when I press Run sync)", "5m": "Every 5 minutes", "15m": "Every 15 minutes",
+  "30m": "Every 30 minutes", hourly: "Every hour", "4h": "Every 4 hours", "12h": "Every 12 hours", daily: "Every day",
+};
 
 const STATUS_TEXT: Record<string, string> = { ok: "finished", blocked: "stopped (nothing changed)", failed: "failed" };
 
@@ -215,6 +219,8 @@ export function DirectorySync() {
   const entra = src === "entra";
   const conns: { id: number; name: string }[] = d.entra_connections || [];
   const pwSaved = !!d.bind_password_saved;
+  const canTimer = !!d.can_change_timer;   // timers are Administrator-only
+  const timerOn = (d.schedule || "off") !== "off";
   const ready = entra ? !!cid && cid === d.entra_connection_id && d.source === "entra" : d.ldap_configured && (!!password || pwSaved);
   const pwTooLong = password.length > MAX_PW || savedPw.length > MAX_PW;
   const peopleRows = Array.isArray(people.data) ? people.data : [];
@@ -226,7 +232,7 @@ export function DirectorySync() {
     }
     setBusy("save"); setErr(null);
     const r = await hdCall("put", "/itsm-integrations/directory", {
-      agent_group_dn: g, allow_insecure: ins, source: src, entra_connection_id: cid, schedule: sch,
+      agent_group_dn: g, allow_insecure: ins, source: src, entra_connection_id: cid, ...(canTimer ? { schedule: sch } : {}),
       ...(!entra && savedPw ? { bind_password: savedPw } : {}), ...extra,
     });
     setBusy(null);
@@ -257,7 +263,9 @@ export function DirectorySync() {
         if they already have a CAIVA account. A CAIVA account that came from the directory is disabled when the person is
         removed from the synced OU or filter, or disabled in the directory; each one is written to the audit log. An
         account the sync switched off is switched back on when the person is enabled in the directory again, and email
-        and display name follow the directory. Local accounts and Administrators are never disabled. Preview first: it
+        and display name follow the directory. A scheduled Active Directory / LDAP run also creates CAIVA accounts for
+        new, enabled people, the same way the AD / LDAP import in Administration does. Local accounts and Administrators
+        are never disabled. Preview first: it
         shows the counts without changing anything. A run that would switch off more than a fifth of the people stops
         and asks you to confirm; one that would disable more than a fifth of the accounts disables none of them and says
         so. A scheduled run never confirms on its own, so check the last-run line below. Only Administrators can change
@@ -281,17 +289,12 @@ export function DirectorySync() {
               </Field>
             )}
             {(
-              <Field label="Run automatically" hint={entra ? undefined : "Needs the bind password saved below."}>
-                <Select value={sch} onChange={(e) => setSchedule(e.target.value)}>
-                  <option value="off">Off (only when I press Run sync)</option>
-                  <option value="5m">Every 5 minutes</option>
-                  <option value="15m">Every 15 minutes</option>
-                  <option value="30m">Every 30 minutes</option>
-                  <option value="hourly">Every hour</option>
-                  <option value="4h">Every 4 hours</option>
-                  <option value="12h">Every 12 hours</option>
-                  <option value="daily">Every day</option>
-                </Select>
+              <Field label="Run automatically" hint={!canTimer ? "Only Administrators can change the timer." : entra ? undefined : "Needs the bind password saved below."}>
+                {canTimer ? (
+                  <Select value={sch} onChange={(e) => setSchedule(e.target.value)}>
+                    {Object.entries(SCHEDULE_LABEL).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                  </Select>
+                ) : <p className="m-0 py-2 text-[12.5px] text-slate-700">{SCHEDULE_LABEL[sch] || sch}</p>}
               </Field>
             )}
           </div>
@@ -303,7 +306,9 @@ export function DirectorySync() {
                 <div className="flex items-center gap-2 text-[12.5px] text-slate-700">
                   <Check size={14} className="text-emerald-600" /> Saved
                   <Btn variant="ghost" onClick={() => setReplacing(true)}>Replace</Btn>
-                  <Btn variant="ghost" busy={busy === "save"} onClick={() => save({ forget_bind_password: true, schedule: "off" })}>Remove</Btn>
+                  {canTimer || !timerOn ? (
+                    <Btn variant="ghost" busy={busy === "save"} onClick={() => save({ forget_bind_password: true, ...(canTimer ? { schedule: "off" } : {}) })}>Remove</Btn>
+                  ) : <span className="text-slate-500">(the timer uses it: an Administrator can turn the timer off and remove it)</span>}
                 </div>
               ) : (
                 <div className="flex items-center gap-2">

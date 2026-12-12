@@ -1457,6 +1457,22 @@ def test_ldap_signin(
     return {"ok": ok, "reason": reason, "login_enabled": bool(cfg.ldap_login_enabled)}
 
 
+def ldap_account_person(dn: Optional[str], attrs: Dict[str, Any], allowed: List[str]) -> Dict[str, Any]:
+    """One AD / LDAP entry as directory_accounts.reconcile reads it. The import below and the
+    scheduled Help Desk directory sync both use it, so both create people the same way."""
+    from ..modules.itsm_integrations.directory_sync import _first, is_disabled
+
+    email = (_first(attrs, "mail") or _first(attrs, "userPrincipalName") or "").lower().strip()
+    if allowed and email and not _domain_allowed(email, allowed):
+        email = ""   # outside the allowed domains: never created or re-addressed, still "present"
+    return {
+        "external_id": dn or email, "email": email,
+        "username": (_first(attrs, "sAMAccountName") or _first(attrs, "uid") or email.split("@")[0]).strip(),
+        "display_name": _first(attrs, "displayName") or _first(attrs, "cn") or email,
+        "active": not is_disabled(attrs),
+    }
+
+
 @router.post("/ldap/sync")
 def sync_ldap_users(
     body: LdapSecretBody,
@@ -1466,10 +1482,10 @@ def sync_ldap_users(
 ):
     """Import the directory into User Management with the rules every directory sync shares
     (connectors.directory_accounts): create / link / follow email and name changes, deactivate
-    linked people who left the searched scope or are disabled in AD (userAccountControl), reactivate
-    them when enabled again, 20% safety stop. Never touches the admin running it."""
+    linked people who left the searched scope or are disabled in the directory (directory_sync.is_disabled),
+    reactivate them when enabled again, 20% safety stop. Never touches the admin running it."""
     from ..modules.connectors import directory_accounts
-    from ..modules.itsm_integrations.directory_sync import ACCOUNTDISABLE, norm_dn
+    from ..modules.itsm_integrations.directory_sync import LOCK_ATTRS, norm_dn
 
     admin = _require_admin(tenant_db, grc_auth_token, authorization)
     cfg = _get_ldap_config(tenant_db)
@@ -1483,30 +1499,11 @@ def sync_ldap_users(
         from ldap3 import SUBTREE
         entries = conn.extend.standard.paged_search(
             search_base=cfg.ldap_base_dn, search_filter=filt,
-            search_scope=SUBTREE, attributes=_LDAP_ATTRS,
+            search_scope=SUBTREE, attributes=_LDAP_ATTRS + LOCK_ATTRS,
             paged_size=500, generator=True,
         )
-        for entry in entries:
-            if entry.get("type") != "searchResEntry":
-                continue
-            attrs = entry.get("attributes", {}) or {}
-
-            def _g(k):
-                v = attrs.get(k)
-                if isinstance(v, (list, tuple)):
-                    v = v[0] if v else None
-                return str(v).strip() if v else None
-
-            email = (_g("mail") or _g("userPrincipalName") or "").lower().strip()
-            if allowed and email and not _domain_allowed(email, allowed):
-                email = ""   # outside the allowed domains: never created or re-addressed, still "present"
-            uac = _g("userAccountControl")
-            people.append({
-                "external_id": entry.get("dn") or email, "email": email,
-                "username": (_g("sAMAccountName") or _g("uid") or email.split("@")[0]).strip(),
-                "display_name": _g("displayName") or _g("cn") or email,
-                "active": not (uac and uac.isdigit() and int(uac) & ACCOUNTDISABLE),
-            })
+        people = [ldap_account_person(e.get("dn"), e.get("attributes", {}) or {}, allowed)
+                  for e in entries if e.get("type") == "searchResEntry"]
     finally:
         try:
             conn.unbind()

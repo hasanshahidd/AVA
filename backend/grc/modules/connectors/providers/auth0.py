@@ -61,10 +61,14 @@ class Auth0Adapter(SiemAdapter):
         return body.get("access_token"), body.get("expires_in", 86400)
 
     def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> requests.Response:
+        return self._call("GET", path, params=params)
+
+    def _call(self, method: str, path: str, **kw: Any) -> requests.Response:
+        """Management API call; an expired token (401) is refreshed once."""
         for force in (False, True):
-            resp = requests.get(f"{self._base()}{path}", params=params, verify=self.verify_ssl,
-                                timeout=FETCH_TIMEOUT,
-                                headers={"Authorization": f"Bearer {self._tokens.get(force=force)}"})
+            resp = requests.request(method, f"{self._base()}{path}", verify=self.verify_ssl,
+                                    timeout=FETCH_TIMEOUT,
+                                    headers={"Authorization": f"Bearer {self._tokens.get(force=force)}"}, **kw)
             if resp.status_code != 401:
                 break
         return resp

@@ -12,8 +12,12 @@ DirectoryAdapter comes first in the bases so its `category` and `run_sync` win.
 """
 from __future__ import annotations
 
+import gzip
+import json
 import logging
+import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from .. import guarded_http as requests
 
@@ -222,28 +226,70 @@ class PingOneDirectoryAdapter(DirectoryAdapter, PingOneAdapter):
 # ─── Auth0 ──────────────────────────────────────────────────────────
 
 class Auth0DirectoryAdapter(DirectoryAdapter, Auth0Adapter):
+    """Reads every user through Auth0's users-export job (the users list API stops at 1,000).
+    If the job fails or runs too long, the first 1,000 come from the list API instead and the
+    read counts as incomplete, so nobody is deactivated for being missing."""
     provider = "auth0_directory"
     _PAGE = 100
+    EXPORT_FIELDS = ("user_id", "email", "name", "username", "nickname", "blocked")
+    EXPORT_MAX_WAIT = 300      # seconds the sync waits for the export job
+    EXPORT_FIRST_POLL = 2      # seconds before the first status check; doubles per check
+    EXPORT_MAX_POLL = 30       # longest gap between status checks
 
     def test_connection(self) -> ConnectionTestResult:
         return probe("Auth0", lambda: ok("Auth0", self._get("/api/v2/users", {"per_page": 1}), "user list"))
 
+    @staticmethod
+    def _user(u: Dict[str, Any]) -> DirectoryUser:
+        return DirectoryUser(
+            external_id=str(u.get("user_id")), email=u.get("email"), display_name=u.get("name"),
+            username=u.get("username") or u.get("nickname"), active=not u.get("blocked"), raw=u)
+
     def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
-        # shortcut: Auth0 page/per_page paging stops at 1,000 users; switch to the
-        # user-export job API for larger tenants.
-        out: List[DirectoryUser] = []
-        for page in range(10):
-            rows = ok("Auth0", self._get("/api/v2/users", {"per_page": self._PAGE, "page": page}),
-                      "user list").json() or []
-            for u in rows:
-                out.append(DirectoryUser(
-                    external_id=str(u.get("user_id")), email=u.get("email"), display_name=u.get("name"),
-                    username=u.get("username") or u.get("nickname"), active=not u.get("blocked"), raw=u))
-            if len(rows) < self._PAGE or len(out) >= limit:
-                break
-        else:
+        try:
+            out = self._export_users()
+        except Exception as exc:  # noqa: BLE001 - the list API below still gives the first 1,000
+            logger.warning("Auth0 users export did not finish (%s); reading the first 1,000 users instead", exc)
+            out = self._paged_users(limit)
             self.truncated = True
         return self._capped(out, limit)
+
+    def _export_users(self) -> List[DirectoryUser]:
+        # Bulk user export job: https://auth0.com/docs/manage-users/user-migration/bulk-user-exports
+        job = ok("Auth0", self._call("POST", "/api/v2/jobs/users-exports", json={
+            "format": "json", "fields": [{"name": f} for f in self.EXPORT_FIELDS]}), "users export").json() or {}
+        job_id = job.get("id")
+        if not job_id:
+            raise RuntimeError("Auth0 users export: no job id returned")
+        # shortcut: waits at most EXPORT_MAX_WAIT inside one sync; if exports of a very large tenant
+        # take longer, keep the job id between syncs and collect it on the next run instead.
+        waited, delay = 0, self.EXPORT_FIRST_POLL
+        while job.get("status") != "completed":
+            if job.get("status") == "failed" or waited >= self.EXPORT_MAX_WAIT:
+                raise RuntimeError(f"Auth0 users export {job.get('status') or 'unknown'} after {waited}s")
+            time.sleep(delay)
+            waited, delay = waited + delay, min(delay * 2, self.EXPORT_MAX_POLL)
+            job = ok("Auth0", self._get(f"/api/v2/jobs/{quote(str(job_id), safe='')}"), "export status").json() or {}
+        location = str(job.get("location") or "")
+        if not location.startswith("https://"):
+            raise RuntimeError("Auth0 users export: no https download link")
+        # a pre-signed link: no Management API token is sent to it
+        data = ok("Auth0", requests.get(location, verify=self.verify_ssl, timeout=FETCH_TIMEOUT),
+                  "export download").content
+        if data[:2] == b"\x1f\x8b":
+            data = gzip.decompress(data)
+        rows = (json.loads(line) for line in data.decode("utf-8").splitlines() if line.strip())
+        return [self._user(u) for u in rows if isinstance(u, dict)]
+
+    def _paged_users(self, limit: int) -> List[DirectoryUser]:
+        out: List[DirectoryUser] = []
+        for page in range(10):  # Auth0 serves at most 1,000 users (10 x 100) this way
+            rows = ok("Auth0", self._get("/api/v2/users", {"per_page": self._PAGE, "page": page}),
+                      "user list").json() or []
+            out.extend(self._user(u) for u in rows)
+            if len(rows) < self._PAGE or len(out) >= limit:
+                break
+        return out
 
 
 # ─── Cisco Duo ──────────────────────────────────────────────────────────
