@@ -181,7 +181,10 @@ def fetch_redhat(limit: int = 50) -> List[AdvisoryDraft]:
                         headers=_UA, timeout=_TIMEOUT)
     resp.raise_for_status()
     entries = resp.json() or []
-    return [d for d in (redhat_entry_to_draft(e) for e in entries) if d]
+    if not isinstance(entries, list):  # 200 with an error object instead of the CVE list
+        detail = entries.get("message") if isinstance(entries, dict) else ""
+        raise ValueError(f"Red Hat returned {type(entries).__name__}, not a CVE list: {detail}"[:200])
+    return [d for d in (redhat_entry_to_draft(e) for e in entries if isinstance(e, dict)) if d]
 
 
 # ── NVD recent CVEs (free; product/versions left to the matcher's own NVD pull)
