@@ -32,8 +32,9 @@ from grc.modules.ai_inventory.models import AiApproval
 from grc.modules.ai_inventory.service import _items_of, row_id
 from grc.modules.ai_models.models import AiModelConnection
 from grc.modules.ai_observability import evals, link, otlp, retention, router as R, router_ingest as RI
-from grc.modules.ai_observability.models import (AiObsEvalJob, AiObsKey, AiObsMetricPoint, AiObsPayload, AiObsReviewQueue,
-                                                 AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn)
+from grc.modules.ai_observability.models import (AiObsEvalJob, AiObsKey, AiObsMetricPoint, AiObsNetUsage, AiObsPayload,
+                                                 AiObsReviewQueue, AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan,
+                                                 AiObsTurn)
 from grc.modules.contracts.models import Contract
 from grc.modules.workflows.models import WfEvent
 from grc.routers.admin_router import get_current_tenant_user, get_tenant_db
@@ -48,7 +49,7 @@ TABLES = [Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog,
           VulnerabilityAssetLink, AiApproval, WfEvent, Contract, AiModelConnection, AiEvalDataset, AiEvalDatasetVersion,
           AiEvalScorer, AiEvalExperiment, AiEvalResult, AiGatewayKey, AiGatewayRequest, AiGatewayPayload, AiObsKey,
           AiObsSource, AiObsSession, AiObsTurn, AiObsSpan, AiObsPayload, AiObsMetricPoint, AiObsRuleHit, AiObsEvalJob,
-          AiObsReviewQueue]
+          AiObsReviewQueue, AiObsNetUsage]
 
 
 # ─── fixtures ────────────────────────────────────────────────────────────────

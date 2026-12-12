@@ -18,10 +18,11 @@ import { GraphTab, BehaviourTab } from './_agents';
 import { RulesTab } from './_rules';
 import { ReviewTab } from './_review';
 import { OnboardingTab } from './_onboarding';
+import { NetworkTab } from './_network';
 
 const TABS = [
   { key: 'insights', label: 'Insights' }, { key: 'sessions', label: 'Sessions' }, { key: 'graph', label: 'Agent graph' },
-  { key: 'behaviour', label: 'Agent behaviour' }, { key: 'rules', label: 'Rules & findings' },
+  { key: 'behaviour', label: 'Agent behaviour' }, { key: 'network', label: 'AI services (network)' }, { key: 'rules', label: 'Rules & findings' },
   { key: 'review', label: 'Review & discovery' }, { key: 'onboarding', label: 'Connect & keys' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
@@ -124,6 +125,7 @@ export default function AiObservabilityPage() {
         {tab === 'sessions' && <SessionsTab range={range} filters={filters} goConnect={() => setTab('onboarding')} />}
         {tab === 'graph' && <GraphTab range={range} filters={filters} />}
         {tab === 'behaviour' && <BehaviourTab range={range} filters={filters} />}
+        {tab === 'network' && <NetworkTab range={range} setRange={(v) => setRange(v)} />}
         {tab === 'rules' && <RulesTab />}
         {tab === 'review' && <ReviewTab range={range} />}
         {tab === 'onboarding' && <OnboardingTab />}

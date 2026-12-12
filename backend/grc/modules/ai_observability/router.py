@@ -93,6 +93,13 @@ def local_usage_for_host(host_id: int, key: Optional[str] = Query(None, max_leng
     return host_usage(db, _tenant(db), host_id, key, _naive(since), _naive(until), host_user, offset, limit)
 
 
+@router.get("/net-usage", description="AI services used (network watch): one host's, or every host's without host_id")
+def net_usage_view(host_id: Optional[int] = None, since: Optional[datetime] = None, until: Optional[datetime] = None,
+                   db: Session = Depends(get_db), user=Depends(require_view)):
+    from .net_usage import usage
+    return usage(db, _tenant(db), host_id, _naive(since), _naive(until))
+
+
 def _naive(v: Optional[datetime]) -> Optional[datetime]:
     """A query date in UTC without its zone (the tables store naive UTC)."""
     if v is None or v.tzinfo is None:
@@ -374,7 +381,8 @@ def evidence_rows(db: Session, tid: int, since: Optional[datetime], rule: Option
 
 
 @router.get("/evidence", description="Rule hits as evidence (metadata only); format=csv downloads them")
-def evidence(range: Optional[Range] = "30d", rule: Optional[Literal["model_allowlist", "risky_tool", "data_leak", "budget", "unscanned"]] = None,
+def evidence(range: Optional[Range] = "30d",
+             rule: Optional[Literal["model_allowlist", "risky_tool", "data_leak", "budget", "unscanned", "ai_service"]] = None,
              source_id: Optional[int] = None, format: Literal["json", "csv"] = "json", db: Session = Depends(get_db),
              user=Depends(require_view)):
     tid = _tenant(db)
@@ -403,6 +411,7 @@ class RulesIn(BaseModel):
     risky_tools: Dict[str, Any]
     data_leak: Dict[str, Any]
     budget: Dict[str, Any]
+    ai_service: Optional[Dict[str, Any]] = None       # optional: a client that predates it keeps the default
 
 
 class SettingsIn(BaseModel):
@@ -415,12 +424,13 @@ class SettingsIn(BaseModel):
 
 
 def _settings_out(db: Session, user) -> dict:
+    from .net_usage import services_view
     return {**K.settings_of(K.tenant_row(db)), "can_edit": check_permission(user, db, EDIT),
             "fixed": {"retention_min_days": K.RETENTION_MIN, "retention_max_days": K.RETENTION_MAX,
                       "payload_retention_min_days": K.PAYLOAD_RETENTION_MIN,
                       "payload_retention_max_days": K.PAYLOAD_RETENTION_MAX, "text_cap_kb": 64,
                       "secrets_always_masked": True, "default_rpm": K.DEFAULT_RPM, "max_body_mb": 10,
-                      "risky_tools_default": K.RISKY_TOOLS_DEFAULT}}
+                      "risky_tools_default": K.RISKY_TOOLS_DEFAULT, "ai_services": services_view()}}
 
 
 @router.get("/settings")
@@ -433,8 +443,11 @@ def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_d
     tid = _tenant(db)
     t = K.tenant_row(db)
     before = K.settings_of(t)
+    value = body.model_dump()
+    if value["rules"].get("ai_service") is None:          # not sent: keep the approved AI services as they are
+        value["rules"]["ai_service"] = before["rules"]["ai_service"]
     try:
-        after = K.save_settings(t, body.model_dump())
+        after = K.save_settings(t, value)
     except ValueError as e:
         raise HTTPException(422, str(e))
     _audit(request, db, user, tid, "update", "ai_observability_settings", None, "AI observability settings",

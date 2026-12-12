@@ -356,7 +356,8 @@ function Header({ d, sid }: { d: SessionDetail; sid: string }) {
           <SourceMark catalogueKey={d.source?.catalogue_key} name={s.source ?? 'AI'} size={32} />
           <div className="min-w-0">
             <h1 className="m-0 flex items-center gap-2 font-bold leading-tight" style={{ color: T.text, fontSize: 17 }}>
-              <span className="truncate">{s.source ?? 'Session'}</span>
+              <span className="truncate" title={s.title ? `${s.title} (${s.source ?? 'AI'})` : undefined}>{s.title || s.source || 'Session'}</span>
+              {s.title && <span className="shrink-0 text-[12px] font-semibold" style={{ color: T.ink2 }}>{s.source}</span>}
               {s.app_version && <span className="shrink-0 text-[12px] font-normal" style={{ color: T.muted }} title={`The ${app} version that wrote this session`}>v{s.app_version}</span>}
               {live && <span className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-[1px] text-[11px] font-semibold" style={{ background: '#ECFDF5', color: T.success }}
                 title="Active in the last 10 minutes"><span className="h-1.5 w-1.5 rounded-full" style={{ background: T.success }} aria-hidden />Live</span>}

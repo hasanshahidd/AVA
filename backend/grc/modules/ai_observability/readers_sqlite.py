@@ -113,6 +113,11 @@ class _Recs(list):
         if d:
             self.append(Rec("session", sk, ts, data=d))
 
+    def title(self, sk: str, name: Any, *unnamed: str) -> None:
+        """The chat's name as the program's list shows it; a placeholder (`unnamed`, "") is no name."""
+        if isinstance(name, str) and name.strip() and name.strip() not in unnamed:
+            self.append(Rec("session", sk, None, data={"title": name.strip()}))
+
     def turn(self, sk: str, ts: Optional[datetime], key: str, text: Any = None, model: Any = None,
              line: Optional[str] = None) -> None:
         self.append(Rec("turn", sk, ts, key, {"name": self.name, "model": _s(model)}))
@@ -152,7 +157,9 @@ class _Recs(list):
             self.append(Rec("text", sk, ts, turn, {"line": span_id, "role": "tool_output", "text": out, "span_id": span_id}))
 
     def out(self) -> List[Rec]:
-        return sorted((r for r in self if r.ts is not None), key=lambda r: r.ts)
+        """Timeless session records (names, kept for the session however it is found) first, then by time."""
+        return [r for r in self if r.ts is None and r.kind == "session"] + \
+            sorted((r for r in self if r.ts is not None), key=lambda r: r.ts)
 
 
 def _ms_sql(col: str) -> str:
@@ -177,6 +184,7 @@ SELECT m.chat_id, m.role, m.content, m.model_name,
    ORDER BY u.id DESC LIMIT 1) AS turn_at,
   (SELECT json_group_array(json_object('name', t.function_name, 'args', t.function_arguments,
                                        'result', t.function_result)) FROM tool_calls t WHERE t.message_id = m.id) AS tools,
+  (SELECT c.title FROM chats c WHERE c.id = m.chat_id) AS title,
   {_ms_sql('m.updated_at')} * 1000 + m.id % 1000 AS cur
 FROM messages m"""
 
@@ -189,6 +197,7 @@ def parse_ollama(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         if not sk or ts is None:
             continue
         end = _when(o.get("updated_at")) or ts
+        r.title(sk, o.get("title"))                  # '' until the app names the chat
         turn = _k(sk, o["turn_at"]) if _s(o.get("turn_at")) else None
         if o.get("role") == "user":
             r.turn(sk, ts, _k(sk, created), o.get("content"), o.get("model_name"))
@@ -207,8 +216,11 @@ def parse_ollama(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 # ─── Cursor (globalStorage/state.vscdb: cursorDiskKV composerData:* / bubbleId:*; ItemTable old chat panel) ──
 # Values are JSON (declared BLOB). The table replaces a row on write (new rowid), so rowid also catches updates.
 
+# name: the composer's name pulled out in SQL, so it survives a value cut at the string cap
 _CURSOR_KV_Q = """
-SELECT rowid AS rid, key, CAST(value AS TEXT) AS value FROM cursorDiskKV
+SELECT rowid AS rid, key, CAST(value AS TEXT) AS value,
+  CASE WHEN key >= 'composerData:' AND json_valid(CAST(value AS TEXT)) THEN json_extract(CAST(value AS TEXT), '$.name')
+  END AS name FROM cursorDiskKV
 WHERE (key >= 'bubbleId:' AND key < 'bubbleId' || char(59)) OR (key >= 'composerData:' AND key < 'composerData' || char(59))"""
 _CURSOR_ITEM_Q = """
 SELECT rowid AS rid, key, CAST(value AS TEXT) AS value FROM ItemTable
@@ -263,8 +275,10 @@ def parse_cursor(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             parts = key.split(":")
             if len(parts) >= 3:
                 _cursor_bubble(r, parts[1], v, None)
-        elif key.startswith("composerData:") and isinstance(v, dict):
+        elif key.startswith("composerData:"):
+            v = v if isinstance(v, dict) else {}
             cid = _s(v.get("composerId")) or key.split(":", 1)[1]
+            r.title(cid, o.get("name") or v.get("name"))
             created = _when(v.get("createdAt"))
             ws = _d(_d(v.get("workspaceIdentifier")).get("uri")).get("fsPath")
             r.meta(cid, created, cwd=ws)
@@ -279,6 +293,7 @@ def parse_cursor(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
                 sk, last = _s(tab.get("tabId")), _when(tab.get("lastSendTime"))
                 if not sk:
                     continue
+                r.title(sk, tab.get("chatTitle"))
                 turn = None
                 for i, b in enumerate(_l(tab.get("bubbles"))):
                     b = _d(b)
@@ -299,7 +314,7 @@ def parse_cursor(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 
 _OC_NO_V2 = "NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2')"
 _OC_V1_MSG = f"""
-SELECT 'm1' AS row, m.id, m.session_id, m.time_created, m.data, s.directory, s.version,
+SELECT 'm1' AS row, m.id, m.session_id, m.time_created, m.data, s.directory, s.version, s.title,
   m.time_updated * 1000 + m.rowid % 1000 AS cur
 FROM message m LEFT JOIN session s ON s.id = m.session_id WHERE {_OC_NO_V2}"""
 _OC_V1_PART = f"""
@@ -308,13 +323,17 @@ SELECT 'p1' AS row, p.id, p.message_id, p.session_id, p.time_created, p.data, m.
   p.time_updated * 1000 + p.rowid % 1000 AS cur
 FROM part p JOIN message m ON m.id = p.message_id WHERE {_OC_NO_V2}"""
 _OC_V2_MSG = """
-SELECT 'm2' AS row, m.id, m.session_id, m.type, m.time_created, m.data, s.directory, s.version,
+SELECT 'm2' AS row, m.id, m.session_id, m.type, m.time_created, m.data, s.directory, s.version, s.title,
   m.time_updated * 1000 + m.rowid % 1000 AS cur
 FROM session_message m JOIN session_v2 s ON s.id = m.session_id"""
 _OC_V2_PART = """
 SELECT 'p2' AS row, p.message_id, p.session_id, p.ordinal, p.call_id, p.time_created, p.data, m.type AS role,
   p.time_updated * 1000 + p.rowid % 1000 AS cur
 FROM session_part p JOIN session_message m ON m.id = p.message_id"""
+
+
+# the name OpenCode gives a session until it is titled (session-title-fallback.ts)
+_OC_UNTITLED = re.compile(r"^(New session|Child session) - \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
 
 
 def _oc_tokens(t: Any) -> Dict[str, Any]:
@@ -353,6 +372,8 @@ def _opencode(name: str):
             if not sk or ts is None:
                 continue
             r.meta(sk, ts, cwd=o.get("directory"), version=o.get("version"))
+            if isinstance(o.get("title"), str) and not _OC_UNTITLED.match(o["title"]):
+                r.title(sk, o["title"])
             if row == "m1" and d.get("role") == "user":
                 r.turn(sk, _when(_d(d.get("time")).get("created")) or ts, _k(sk, o.get("id")),
                        model=_d(d.get("model")).get("modelID"))
@@ -393,14 +414,18 @@ _OPENCODE_QUERIES = [{"query": q, "cursor": "cur"} for q in (_OC_V2_MSG, _OC_V2_
 # ─── Goose (sessions.db: sessions / messages; content_json = [{"type": text|toolRequest|toolResponse|...}]) ──
 # messages.message_id (schema 7+) is the message's own id, kept when Goose rewrites a conversation (new row ids).
 
+# name (schema 4+) wins over description, as in Goose's own session list; schema 7+ (message_id) always has name
 _GOOSE_Q = """
 SELECT m.id AS rid, m.message_id, m.session_id, m.role, m.content_json, m.created_timestamp, m.metadata_json,
-  s.working_dir, s.provider_name, s.model_config_json
+  s.working_dir, s.provider_name, s.model_config_json, COALESCE(NULLIF(s.name, ''), s.description) AS title
 FROM messages m JOIN sessions s ON s.id = m.session_id"""
 _GOOSE_OLD_Q = f"""
 SELECT m.id AS rid, NULL AS message_id, m.session_id, m.role, m.content_json, m.created_timestamp,
-  NULL AS metadata_json, s.working_dir, NULL AS provider_name, NULL AS model_config_json
+  NULL AS metadata_json, s.working_dir, NULL AS provider_name, NULL AS model_config_json, s.description AS title
 FROM messages m JOIN sessions s ON s.id = m.session_id WHERE {_missing('messages', 'message_id')}"""
+
+
+_GOOSE_UNTITLED = ("New Chat", "CLI Session", "ACP Session")     # names a new session has until Goose names it
 
 
 def parse_goose(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
@@ -415,6 +440,7 @@ def parse_goose(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         mid = _k(sk, o.get("message_id") or f"{o.get('created_timestamp')}:{o.get('role')}:"
                                             f"{hashlib.sha1(raw.encode()).hexdigest()}")
         r.meta(sk, ts, cwd=o.get("working_dir"))
+        r.title(sk, o.get("title"), *_GOOSE_UNTITLED)
         if o.get("role") == "user":
             for b in blocks:
                 if b.get("type") == "toolResponse" and b.get("id"):
@@ -450,10 +476,12 @@ def parse_goose(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 # Zed keeps no per-message times: every message sits at the thread's creation time (+1 ms each, in order), which
 # never changes when the thread is written again; the latest activity is the thread's updated_at.
 
+# summary: the thread's name in Zed's history list (every schema has it)
 _ZED_Q = """
-SELECT id, CAST(updated_at AS TEXT) AS updated_at, CAST(created_at AS TEXT) AS created_at, data_type, data FROM threads"""
+SELECT id, summary, CAST(updated_at AS TEXT) AS updated_at, CAST(created_at AS TEXT) AS created_at, data_type, data
+FROM threads"""
 _ZED_OLD_Q = f"""
-SELECT id, CAST(updated_at AS TEXT) AS updated_at, NULL AS created_at, data_type, data FROM threads
+SELECT id, summary, CAST(updated_at AS TEXT) AS updated_at, NULL AS created_at, data_type, data FROM threads
 WHERE {_missing('threads', 'created_at')}"""
 
 
@@ -540,6 +568,7 @@ def parse_zed(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         created = min(_when(o.get("created_at")) or updated, updated)
         snap = _d((_l(_d(t.get("initial_project_snapshot")).get("worktree_snapshots")) or [None])[0])
         r.meta(sk, updated, cwd=snap.get("worktree_path"), branch=_d(snap.get("git_state")).get("current_branch"))
+        r.title(sk, o.get("summary") or t.get("title") or t.get("summary"), "New Thread")
         mdl = _d(t.get("model"))
         (_zed_v3 if t.get("version") == "0.3.0" else _zed_legacy)(
             r, sk, t, lambda i: created + timedelta(milliseconds=i), _s(mdl.get("model")), _s(mdl.get("provider")))
@@ -549,7 +578,7 @@ def parse_zed(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 # ─── Open WebUI (webui.db: chat.chat JSON history before 0.13.5; chat_message rows from 0.8.0) ──────────────
 # Both forms carry the same message ids, so a chat stored in both is read once. Times are epoch seconds.
 
-_OWUI_CHAT_Q = "SELECT 'chat' AS row, id, chat, updated_at FROM chat"
+_OWUI_CHAT_Q = "SELECT 'chat' AS row, id, title, chat, updated_at FROM chat"
 _OWUI_MSG_Q = """
 SELECT 'msg' AS row, id, chat_id, role, parent_id, content, output, model_id, usage, error, created_at, updated_at
 FROM chat_message"""
@@ -595,6 +624,7 @@ def parse_open_webui(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     r = _Recs("Open WebUI")
     for o in lines:
         if o.get("row") == "chat":
+            r.title(str(o.get("id")), o.get("title"), "New Chat")
             c = _j(o.get("chat"))
             c = _j(c) if isinstance(c, str) else _d(c)      # very old rows: JSON text inside the JSON column
             for m in _d(_d(_d(c).get("history")).get("messages")).values():
@@ -620,11 +650,19 @@ _ALLM_Q = f"""SELECT c.thread_id, {_ALLM_COLS}
 FROM workspace_chats c LEFT JOIN workspaces w ON w.id = c.workspaceId"""
 _ALLM_OLD_Q = f"""SELECT NULL AS thread_id, {_ALLM_COLS}
 FROM workspace_chats c LEFT JOIN workspaces w ON w.id = c.workspaceId WHERE {_missing('workspace_chats', 'thread_id')}"""
+# a thread's name: "Thread" until its first prompt renames it (older builds: "New thread"); its own query, so a
+# database without threads loses nothing else
+_ALLM_THREAD_Q = f"""SELECT 'thread' AS row, id AS thread_id, workspace_id, name AS thread_name,
+  {_ms_sql('lastUpdatedAt')} * 1000 + id % 1000 AS cur
+FROM workspace_threads"""
 
 
 def parse_anythingllm(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     r = _Recs("AnythingLLM")
     for o in lines:
+        if o.get("row") == "thread":
+            r.title(f"{o.get('workspace_id')}:{o.get('thread_id')}", o.get("thread_name"), "Thread", "New thread")
+            continue
         ts = _when(o.get("created_ms"))
         if o.get("id") is None or ts is None:
             continue
@@ -715,14 +753,25 @@ SOURCES: Dict[str, Dict[str, Any]] = {
               "globs": ["~/.local/share/goose/sessions/sessions.db", "{appdata}/Block/goose/data/sessions/sessions.db"],
               "queries": [{"query": _GOOSE_Q, "cursor": "rid"}, {"query": _GOOSE_OLD_Q, "cursor": "rid"}]},
     "zed": {"name": "Zed", "format": "zed", "kind": "sqlite",
-            "globs": ["{localappdata}/Zed/threads/threads.db", "~/.local/share/zed/threads/threads.db"],
+            # the Flathub builds (dev.zed.Zed, dev.zed.Zed-Preview) keep their data under ~/.var/app
+            "globs": ["{localappdata}/Zed/threads/threads.db", "~/.local/share/zed/threads/threads.db",
+                      "~/.var/app/dev.zed.Zed*/data/zed/threads/threads.db"],
             "queries": [{"query": _ZED_Q, "cursor": "updated_at"}, {"query": _ZED_OLD_Q, "cursor": "updated_at"}]},
     "open-webui": {"name": "Open WebUI", "format": "open-webui", "kind": "sqlite",
                    # shortcut: pip installs in the usual places only (a ~/** search would walk the whole home every
                    # run); a venv elsewhere or Docker is not found - add its path here when a customer needs it
                    "globs": ["~/.local/lib/*/site-packages/open_webui/data/webui.db",
                              "~/.local/share/pipx/venvs/open-webui/lib/*/site-packages/open_webui/data/webui.db",
+                             # pipx: macOS default, legacy (any OS), Windows default and legacy
+                             "~/Library/Application Support/pipx/venvs/open-webui/lib/*/site-packages/open_webui/data/webui.db",
+                             "~/.local/pipx/venvs/open-webui/lib/*/site-packages/open_webui/data/webui.db",
+                             "~/AppData/Local/pipx/pipx/venvs/open-webui/Lib/site-packages/open_webui/data/webui.db",
+                             "~/pipx/venvs/open-webui/Lib/site-packages/open_webui/data/webui.db",
+                             # uv tool install: Linux / macOS, Windows
+                             "~/.local/share/uv/tools/open-webui/lib/*/site-packages/open_webui/data/webui.db",
+                             "~/AppData/Roaming/uv/data/tools/open-webui/Lib/site-packages/open_webui/data/webui.db",
                              "~/.venv/lib/*/site-packages/open_webui/data/webui.db",
+                             "~/.venv/Lib/site-packages/open_webui/data/webui.db",          # a Windows venv
                              "~/AppData/Local/Programs/Python/*/Lib/site-packages/open_webui/data/webui.db",
                              "~/AppData/Roaming/Python/*/site-packages/open_webui/data/webui.db",
                              "{appdata}/open-webui/data/webui.db", "{appdata}/Open WebUI/data/webui.db"],
@@ -732,7 +781,8 @@ SOURCES: Dict[str, Dict[str, Any]] = {
                                {"query": _OWUI_MSG_Q, "cursor": "updated_at"}]},
     "anythingllm": {"name": "AnythingLLM", "format": "anythingllm", "kind": "sqlite",
                     "globs": ["{appdata}/anythingllm-desktop/storage/anythingllm.db"],
-                    "queries": [{"query": _ALLM_Q, "cursor": "cur"}, {"query": _ALLM_OLD_Q, "cursor": "cur"}]},
+                    "queries": [{"query": _ALLM_Q, "cursor": "cur"}, {"query": _ALLM_OLD_Q, "cursor": "cur"},
+                                {"query": _ALLM_THREAD_Q, "cursor": "cur"}]},
     "amazon-q": {"name": "Amazon Q Developer CLI", "format": "amazon-q", "kind": "sqlite",
                  "globs": ["{localappdata}/amazon-q/data.sqlite3"],
                  "queries": [{"query": _AQ_Q, "cursor": "rid"}, {"query": _AQ_V2_Q, "cursor": "cur"}]},

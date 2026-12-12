@@ -33,9 +33,14 @@ logger = logging.getLogger(__name__)
 # item) are cut to that many characters (tool input / output: file contents the AI read or wrote). Paths are dotted.
 USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
     "claude-code": {"name": "Claude Code", "format": "claude-code", "kind": "jsonl",
-                    "globs": ["~/.claude/projects/*/*.jsonl", "~/.claude/projects/*/*/subagents/*.jsonl"],
-                    "keep": {"type": ["user", "assistant"]},
+                    # ~/.config/claude: the home some Claude Code versions (1.0.30+) use instead of ~/.claude
+                    "globs": [f"~/{d}/projects/{t}" for d in (".claude", ".config/claude")
+                              for t in ("*/*.jsonl", "*/*/subagents/*.jsonl")],
+                    # titles name the chat; cost-state = Claude Code's own totals; pr-link = a pull request it opened
+                    "keep": {"type": ["user", "assistant", "custom-title", "ai-title", "cost-state", "pr-link"]},
                     "pick": ["type", "uuid", "promptId", "timestamp", "sessionId", "isSidechain", "isMeta",
+                             "customTitle", "aiTitle", "totalCostUSD", "totalLinesAdded", "totalLinesRemoved",
+                             "totalAPIDuration", "prUrl", "prNumber", "prRepository",
                              "isCompactSummary", "isApiErrorMessage", "error", "cwd", "version", "gitBranch", "message.id",
                              "message.model", "message.role", "message.content", "message.usage.input_tokens",
                              "message.usage.output_tokens", "message.usage.cache_read_input_tokens",
@@ -45,8 +50,11 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
                     "caps": {"message.content.*.content": 2048, "message.content.*.content.*.text": 2048,
                              "message.content.*.input": 2048}},
     "codex": {"name": "Codex", "format": "codex", "kind": "jsonl",
-              "globs": ["~/.codex/sessions/*/*/*/*.jsonl", "~/.codex/archived_sessions/*.jsonl"],
-              "keep": {"type": ["session_meta", "turn_context", "event_msg", "response_item"]},
+              # session_index.jsonl: {id, thread_name, updated_at} per rename, the names Codex's thread list shows
+              "globs": ["~/.codex/sessions/*/*/*/*.jsonl", "~/.codex/archived_sessions/*.jsonl",
+                        "~/.codex/session_index.jsonl"],
+              # None: the index lines have no "type" (the agent reads a null here as "", its missing-field value)
+              "keep": {"type": ["session_meta", "turn_context", "event_msg", "response_item", None]},
               "pick": [],
               "drop": ["payload.base_instructions", "payload.encrypted_content", "payload.dynamic_tools"],
               "caps": {"payload.output": 2048, "payload.output.*.text": 2048, "payload.arguments": 2048,
@@ -255,6 +263,20 @@ def parse_claude_code(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     prev_ts: Optional[datetime] = None
     for o in lines:
         sk, ts = o.get("sessionId"), _ts(o.get("timestamp"))
+        name = o.get("customTitle") or o.get("aiTitle")
+        if isinstance(sk, str) and sk and isinstance(name, str) and o.get("type") in ("custom-title", "ai-title"):
+            out.append(Rec("session", sk, None, data={"title": name}))
+            continue
+        if isinstance(sk, str) and sk and o.get("type") == "cost-state":
+            rep = {k: o[f] for k, f in (("cost_usd", "totalCostUSD"), ("lines_added", "totalLinesAdded"),
+                                        ("lines_removed", "totalLinesRemoved"), ("api_ms", "totalAPIDuration"))
+                   if isinstance(o.get(f), (int, float)) and not isinstance(o.get(f), bool)}
+            if rep:
+                out.append(Rec("session", sk, None, data={"reported": rep}))
+            continue
+        if isinstance(sk, str) and sk and o.get("type") == "pr-link" and isinstance(o.get("prUrl"), str):
+            out.append(Rec("session", sk, None, data={"pr": o["prUrl"][:300]}))
+            continue
         if not isinstance(sk, str) or not sk or ts is None:
             continue
         side = bool(o.get("isSidechain"))
@@ -320,6 +342,12 @@ def _cx_turn(p: Dict[str, Any]) -> Optional[str]:
 
 
 def parse_codex(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
+    if path.replace("\\", "/").endswith("/session_index.jsonl"):
+        # shortcut: a name for a session not stored yet is skipped (the index can be read before that rollout);
+        # the session then shows its first prompt until it is renamed again
+        return [Rec("session", o["id"].lower(), None, data={"title": o["thread_name"]}) for o in lines
+                if isinstance(o.get("id"), str) and o["id"] and isinstance(o.get("thread_name"), str)
+                and o["thread_name"].strip()]
     out: List[Rec] = []
     sk = _cx_session(path)
     prev_ts: Optional[datetime] = None
@@ -499,8 +527,17 @@ class _Store:
         self.by_key: Dict[Tuple[str, str], AiObsTurn] = {}
         self.spans: Dict[Tuple[int, str], AiObsSpan] = {}
         self.texts: set = set()
+        self.titled: set = set()                                                # session ids whose title was looked at
         self.last: Dict[int, datetime] = {}                                     # turn id -> latest line seen
         self.activity: Dict[int, Dict[str, Counter]] = {}                       # session id -> bucket -> counts
+
+    def title(self, raw: str) -> Optional[str]:
+        """A chat's name as shown: its first line, masked like its text, kept only when text capture is on."""
+        if not self.b.cfg["capture_text"]:
+            return None
+        first = next((x.strip() for x in raw.splitlines() if x.strip()), "")
+        masked = ingest.scan_text(first[:400], self.b.cfg["pii_mask"], 400)[0]
+        return (masked[:117] + "...") if len(masked) > 120 else (masked or None)
 
     # sessions
     def session(self, sk: str, ts: datetime) -> Optional[AiObsSession]:
@@ -630,6 +667,11 @@ class _Store:
             return                                   # an administrator deleted this session's text: never re-read it
         if role == "prompt" and t.prompt_length is None:
             t.prompt_length = len(raw)               # set once: a re-sent line never counts twice
+        if role == "prompt" and t.session_id not in self.titled:
+            self.titled.add(t.session_id)
+            s = self.db.get(AiObsSession, t.session_id)
+            if s is not None and not s.title:
+                s.title = self.title(raw)
         if (t.id, line, role) in self.texts:
             return
         self.texts.add((t.id, line, role))
@@ -661,7 +703,10 @@ class _Store:
         meta: Dict[str, Dict[str, Any]] = defaultdict(dict)
         for r in recs:
             if r.kind == "session":
-                meta[r.session].update(r.data)
+                d = dict(r.data)
+                if d.get("pr"):                      # several pull requests in one chunk: keep them all
+                    meta[r.session].setdefault("prs", []).append(d.pop("pr"))
+                meta[r.session].update(d)
         for r in recs:
             if r.ts is None:
                 continue
@@ -711,10 +756,23 @@ class _Store:
                 root.duration_ms = max(root.duration_ms or 0, int((last - root.started_at).total_seconds() * 1000))
         for sk, m in meta.items():
             s = self.b.sessions.get((self.src.id, sk[:128]))
+            if s is None and (m.get("title") or m.get("reported") or m.get("prs")):
+                s = self.db.query(AiObsSession).filter(AiObsSession.tenant_id == self.b.tid,
+                                                       AiObsSession.source_id == self.src.id,
+                                                       AiObsSession.session_key == sk[:128]).first()
             if s is not None:
                 s.git_branch = m["branch"][:200] if m.get("branch") else s.git_branch
                 s.project = s.project or (m.get("cwd") or "")[:500] or None
                 s.app_version = m.get("version", s.app_version)[:64] if m.get("version") else s.app_version
+                if isinstance(m.get("title"), str) and m["title"].strip():
+                    s.title = self.title(m["title"]) or s.title
+                if isinstance(m.get("reported"), dict) or m.get("prs"):
+                    cur = dict(s.activity or {})
+                    if isinstance(m.get("reported"), dict):
+                        cur["reported"] = m["reported"]
+                    if m.get("prs"):
+                        cur["prs"] = {**(cur.get("prs") or {}), **{u: 1 for u in m["prs"]}}
+                    s.activity = cur
         self.db.flush()
         self.save_activity()
 
@@ -1023,7 +1081,7 @@ def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = N
     base["sessions"] = [{
         "id": str(r.id), "session_key": r.session_key, "app": by_id[r.source_id], "app_name": USAGE_SOURCES[by_id[r.source_id]]["name"],
         "user": r.user_name, "project": r.project, "file_path": r.file_path, "app_version": r.app_version,
-        "origin": r.origin, "git_branch": r.git_branch,
+        "origin": r.origin, "git_branch": r.git_branch, "title": r.title,
         "files_touched": len((r.activity or {}).get("files") or {}),
         "commands_run": sum(((r.activity or {}).get("commands") or {}).values()),
         "started_at": iso(r.started_at), "last_activity": iso(r.last_at),
@@ -1035,7 +1093,8 @@ def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = N
 
 def _load_readers() -> None:
     import importlib
-    for name in ("readers_files", "readers_sqlite"):
+    for name in ("readers_files", "readers_sqlite", "readers_chatgpt_copilot", "readers_claude_desktop", "readers_jetbrains",
+                 "readers_windsurf", "readers_ide_assistants", "readers_chat_apps"):
         try:
             importlib.import_module(f"{__package__}.{name}")   # each registers itself
         except ModuleNotFoundError as e:

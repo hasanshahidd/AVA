@@ -5,6 +5,8 @@
   data_leak        high    a secret or personal data in a prompt, reply or tool argument (masking counts; no text kept)
   budget           medium  a source spent more than its monthly budget (the source's own, else the rule's)
   unscanned        low     texts past a batch's scan budget were neither scanned nor kept (once per source per day)
+  ai_service       medium  a PC talked to an AI service not on the approved list (network watch, net_usage.py; one
+                           per host and service per day; an empty approved list means the rule is off)
 
 Every hit is a grc_ai_obs_rule_hits row (names and counts only: the evidence dataset), at most one per (rule,
 source, subject, turn) and 200 per batch. A hit on a source with a linked host (auto from the key's allowed hosts,
@@ -36,6 +38,7 @@ RULES = {
     "data_leak": ("high", "OTEL_DATA_LEAK", "Secret or personal data sent through an AI tool"),
     "budget": ("medium", "OTEL_BUDGET", "AI tool over its monthly budget"),
     "unscanned": ("low", "OTEL_UNSCANNED", "Some AI content was not scanned (budget)"),
+    "ai_service": ("medium", "OTEL_AI_SERVICE", "AI service outside the approved list"),
 }
 _FIX = {
     "model_allowlist": "Point the tool at an approved model, or add the model to the allow-list in AI Observability > "
@@ -48,6 +51,8 @@ _FIX = {
               "the tool's use.",
     "unscanned": "Send smaller export batches (the exporter's batch size or timeout), so every prompt and reply fits the "
                  "per-batch scan budget and is checked for secrets and personal data.",
+    "ai_service": "Confirm whether the service is allowed. If it is, add it to the approved AI services in AI Observability > "
+                  "Rules; if not, tell the user and block the service at the web proxy or firewall.",
 }
 MAX_HITS = 200                    # per batch
 MODEL_BUCKET = "unlisted model"

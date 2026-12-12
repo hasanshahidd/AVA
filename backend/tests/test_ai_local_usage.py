@@ -105,7 +105,7 @@ def test_kept_keeps_only_listed_line_types():
     assert [LU.kept(o, CC) for o in CC_LINES] == [True] * 6 + [False] * 3
     assert all(LU.kept(o, CX) for o in CX_LINES)
     assert not LU.kept({"type": "compacted"}, CX)
-    assert not LU.kept({"payload": {}}, CX)                     # no type at all
+    assert LU.kept({"id": "x", "thread_name": "n"}, CX)          # no type: a session_index.jsonl line (a name)
 
 
 def test_slim_pick_keeps_listed_fields_and_their_children():
@@ -193,8 +193,8 @@ def test_match_negative(rel):
 
 
 def test_roots():
-    assert LU.roots(CC["globs"]) == [".claude/projects"]
-    assert LU.roots(CX["globs"]) == [".codex/sessions", ".codex/archived_sessions"]
+    assert LU.roots(CC["globs"]) == [".claude/projects", ".config/claude/projects"]
+    assert LU.roots(CX["globs"]) == [".codex"]                    # session_index.jsonl sits in .codex itself
     assert LU.roots(["~/a/b/*.x", "~/a/*.y"]) == ["a"]           # a parent replaces its child
     assert LU.roots(["~/a/*.y", "~/a/b/*.x"]) == ["a"]
 
@@ -601,3 +601,35 @@ def test_linux_listing_follows_each_glob_only(tmp_path):
     out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=60).stdout
     got = sorted(line.split("\t")[2].split("/u1/", 1)[1] for line in out.splitlines() if "\t" in line)
     assert got == sorted(want)
+
+
+def test_claude_code_titles_name_the_session():
+    lines = [{"type": "ai-title", "aiTitle": "Fix login bug", "sessionId": "s1"},
+             {"type": "custom-title", "customTitle": "Login fix (renamed)", "sessionId": "s1"}]
+    recs = LU.parse_claude_code(lines, "/h/.claude/projects/p/s1.jsonl")
+    assert [(r.kind, r.session, r.ts, r.data) for r in recs] == [
+        ("session", "s1", None, {"title": "Fix login bug"}), ("session", "s1", None, {"title": "Login fix (renamed)"})]
+    spec = LU._source_spec("claude-code", LU.USAGE_SOURCES["claude-code"])
+    assert {"custom-title", "ai-title"} <= set(spec["keep"]["type"]) and {"customTitle", "aiTitle"} <= set(spec["pick"])
+
+
+def test_codex_thread_names_from_session_index():
+    assert LU.match(".codex/session_index.jsonl", CX["globs"])
+    lines = [{"id": CX_SID.upper(), "thread_name": "Fix the build", "updated_at": "2026-12-10T10:00:00Z"},
+             {"id": "other", "thread_name": "  ", "updated_at": "2026-12-10T10:01:00Z"},
+             {"id": CX_SID, "thread_name": "Build fix (renamed)", "updated_at": "2026-12-10T10:02:00Z"}]
+    sent = [LU.slim(o, CX, CAP) for o in lines if LU.kept(o, CX)]
+    recs = LU.parse_codex(sent, "C:\\Users\\bob\\.codex\\session_index.jsonl")
+    assert [(r.kind, r.session, r.ts, r.data) for r in recs] == [
+        ("session", CX_SID, None, {"title": "Fix the build"}), ("session", CX_SID, None, {"title": "Build fix (renamed)"})]
+    assert not [r for r in LU.parse_codex([LU.slim(o, CX, CAP) for o in CX_LINES if LU.kept(o, CX)], CX_PATH)
+                if "title" in r.data]                                      # rollouts carry no name
+
+
+def test_claude_code_reported_totals_and_pull_requests():
+    lines = [{"type": "cost-state", "sessionId": "s1", "totalCostUSD": 1.25, "totalLinesAdded": 40, "totalLinesRemoved": 3,
+              "totalAPIDuration": 90000, "modelUsage": {"x": 1}},
+             {"type": "pr-link", "sessionId": "s1", "prUrl": "https://github.com/o/r/pull/7", "prNumber": 7}]
+    recs = LU.parse_claude_code(lines, "/h/.claude/projects/p/s1.jsonl")
+    assert [r.data for r in recs] == [{"reported": {"cost_usd": 1.25, "lines_added": 40, "lines_removed": 3, "api_ms": 90000}},
+                                      {"pr": "https://github.com/o/r/pull/7"}]

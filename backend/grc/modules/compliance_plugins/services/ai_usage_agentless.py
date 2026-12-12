@@ -99,8 +99,11 @@ def linux_list_script(spec: Dict[str, Any]) -> str:
     return ("if find / -maxdepth 0 -printf '' 2>/dev/null ; then G=1; else G=0; fi; "
             "L() { if [ $G = 1 ]; then find \"$@\" -type f -newermt " + since + " -printf '%s\\t%T@\\t%p\\n' 2>/dev/null ; "
             "else find \"$@\" -type f -newermt " + since + " -exec stat -f '%z %m %N' {} + 2>/dev/null ; fi; }; "
-            "for h in /root /home/* /Users/* /var/root; do [ -d \"$h\" ] || continue; " + " ".join(body) +
-            " done | head -n " + str(MAX_LIST) + "\n")
+            "{ echo /root; echo /var/root; for d in /home/* /Users/*; do echo \"$d\"; "
+            "[ -d \"$d\" ] && ! ls -A \"$d\" 2>/dev/null | grep -q '^[.]' && for e in \"$d\"/*; do echo \"$e\"; done; done; "
+            "{ getent passwd 2>/dev/null || cat /etc/passwd ; } | awk -F: '$3>=1000 && $3<65534 {print $6}'; } | sort -u | "
+            "while IFS= read -r h; do [ -d \"$h\" ] || continue; case \"$h\" in /|/nonexistent|/var/empty) continue;; esac; "
+            "printf '#H\\t%s\\n' \"$h\"; " + " ".join(body) + " done | head -n " + str(MAX_LIST) + "\n")
 
 
 def win_list_script(spec: Dict[str, Any]) -> str:
@@ -109,7 +112,12 @@ def win_list_script(spec: Dict[str, Any]) -> str:
     globs = "".join("$GL+=,@(" + ",".join(_q_ps(x) for x in segs) + ");" for segs in _globs(spec, ("windows",)))
     since = spec["since"][:19]
     return ("$ErrorActionPreference='SilentlyContinue';$o=@();$GL=@();" + globs + "$t=[datetime]" + _q_ps(since) + ";"
-            "foreach($h in [IO.Directory]::GetDirectories($env:SystemDrive+'\\Users')){if([IO.File]::GetAttributes($h) -band 1024){continue};"
+            "$HS=@([IO.Directory]::GetDirectories($env:SystemDrive+'\\Users'));"
+            "foreach($k in (Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList')){"
+            "$pp=[Environment]::ExpandEnvironmentVariables([string]$k.GetValue('ProfileImagePath'));"
+            "if($pp -and -not $pp.StartsWith($env:SystemRoot,'OrdinalIgnoreCase') -and [IO.Directory]::Exists($pp)){$HS+=$pp}};"
+            "$HS=@($HS|Sort-Object -Unique);"
+            "foreach($h in $HS){if([IO.File]::GetAttributes($h) -band 1024){continue};$o+=('#H'+\"`t\"+$h);"
             "foreach($g in $GL){$cur=@('\\\\?\\'+$h);$last=$g.Count-1;for($i=0;$i -lt $last -and $cur.Count;$i++){$seg=$g[$i];$nx=@();"
             "foreach($c in $cur){if($seg -eq '**'){$w=[Collections.Stack]::new();$w.Push($c);while($w.Count){$y=$w.Pop();$nx+=$y;"
             "foreach($s in [IO.Directory]::GetDirectories($y)){if(-not ([IO.File]::GetAttributes($s) -band 1024)){$w.Push($s)}}}}"
@@ -122,16 +130,21 @@ def win_list_script(spec: Dict[str, Any]) -> str:
 def parse_listing(text: str, spec: Dict[str, Any], windows: bool) -> List[Dict[str, Any]]:
     """[{key, user, path, size, mtime}] for the files a source's globs name, newest first."""
     from grc.modules.ai_observability.local_usage import match
-    out = []
+    out, home = [], None
     for line in (text or "").splitlines():
         line = line.rstrip("\r")
+        if line.startswith("#H\t"):
+            home = line[3:].replace("\\", "/").rstrip("/")
+            continue
         parts = line.split("\t", 2) if "\t" in line else line.split(None, 2)     # GNU find (tabs) | macOS stat (spaces)
         if len(parts) != 3 or not parts[0].isdigit():
             continue
         path = parts[2][4:] if parts[2].startswith("\\\\?\\") else parts[2]
         norm = path.replace("\\", "/")
         segs = norm.split("/")
-        if windows:      # C:/Users/<user>/...
+        if home and (norm.lower() if windows else norm).startswith((home.lower() if windows else home) + "/"):
+            user, rel = home.rsplit("/", 1)[-1] or "root", norm[len(home) + 1:]
+        elif windows:      # C:/Users/<user>/...
             if len(segs) < 4:
                 continue
             user, rel = segs[2], "/".join(segs[3:])
@@ -143,8 +156,12 @@ def parse_listing(text: str, spec: Dict[str, Any], windows: bool) -> List[Dict[s
             continue
         oses = ("windows",) if windows else _UNIX
         wal = rel.endswith("-wal")
+        want = rel[:-4] if wal else rel
+        if windows:      # Windows folder names ignore case: AppData\roaming is AppData\Roaming
+            want = want.lower()
         src = next((s for s in spec["sources"] if (not wal or s.get("kind") == "sqlite")
-                    and any(match(rel[:-4] if wal else rel, s["globs"][o]) for o in oses)), None)
+                    and any(match(want, [g.lower() for g in s["globs"][o]] if windows else s["globs"][o])
+                            for o in oses)), None)
         if src is None:
             continue
         key = src["key"]

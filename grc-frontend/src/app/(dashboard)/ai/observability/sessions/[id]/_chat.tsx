@@ -344,10 +344,31 @@ const SHOWN = 10;
 export function ActivityBox({ a }: { a?: SessionActivity | null }) {
   const [more, setMore] = useState<Record<string, boolean>>({});
   const lists = ACT.map((c) => ({ ...c, rows: Object.entries(a?.[c.key] ?? {}).sort((x, y) => y[1] - x[1]) })).filter((c) => c.rows.length);
-  if (!lists.length) return null;
+  const rep = a?.reported ?? {};
+  const prs = Object.keys(a?.prs ?? {});
+  const facts = [
+    rep.cost_usd != null && `${new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(rep.cost_usd)} cost`,
+    (rep.lines_added != null || rep.lines_removed != null) && `+${(rep.lines_added ?? 0).toLocaleString()} / −${(rep.lines_removed ?? 0).toLocaleString()} lines of code`,
+    rep.api_ms != null && `${Math.round(rep.api_ms / 60000).toLocaleString()} min waiting on the model`,
+  ].filter(Boolean) as string[];
+  if (!lists.length && !facts.length && !prs.length) return null;
   const sub = a?.subagents?.count ? `${a.subagents.count} sub-agent${a.subagents.count > 1 ? 's' : ''} started · ` : '';
   return (
     <Box title="What the AI touched" sub={`${sub}from the tool calls of this session, most used first`}>
+      {(facts.length > 0 || prs.length > 0) && (
+        <div className="flex flex-col gap-1.5 border-b px-4 py-2.5 text-[12px]" style={{ borderColor: T.line, color: T.ink2 }} data-chat-reported>
+          {facts.length > 0 && <p className="m-0"><span className="font-semibold" style={{ color: T.text }}>As the app reports it: </span>{facts.join(' · ')}</p>}
+          {prs.length > 0 && (
+            <p className="m-0 [overflow-wrap:anywhere]"><span className="font-semibold" style={{ color: T.text }}>Pull requests opened ({prs.length}): </span>
+              {prs.map((u, i) => (
+                <span key={u}>{i > 0 && ', '}{/^https:\/\//.test(u)
+                  ? <a href={u} target="_blank" rel="noopener noreferrer" className="font-mono text-[11.5px] hover:underline" style={{ color: T.base }}>{u.replace(/^https:\/\/(www\.)?github\.com\//, '')}</a>
+                  : <span className="font-mono text-[11.5px]">{u}</span>}</span>
+              ))}
+            </p>
+          )}
+        </div>
+      )}
       <div className="grid gap-x-6 gap-y-4 px-4 py-3 lg:grid-cols-2" data-chat-activity>
         {lists.map((c) => {
           const rows = more[c.key] ? c.rows : c.rows.slice(0, SHOWN);
