@@ -1,114 +1,152 @@
 'use client';
 
 /**
- * "AI usage on this host": what an AI program on the host (Claude Code, Codex, ...) was used for, read off its own
- * session files by the CAIVA agent (every 5 minutes) or by the agentless scan (each scan / rescan). A progress bar
- * shows the history still being read; sessions appear as each part is stored. GET /ai-observability/local-usage.
+ * "AI usage on this host": what the AI programs on the host (Claude Code, Codex, Copilot Chat, ...) were used for over
+ * a chosen time range, read off their own session files by the CAIVA agent (every 5 minutes) or by the agentless scan
+ * (each scan / rescan). App and user chips filter; the sessions are a paged table, each opening its conversation.
+ * While a program's history is still being read, a one-line progress shows and the numbers refresh every 5 s.
+ * GET /ai-observability/local-usage.
  */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
-import { FolderOpen, GitBranch, Loader2, MessagesSquare } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { ChevronLeft, ChevronRight, FolderOpen, GitBranch, Loader2 } from 'lucide-react';
 import { usePermissions } from '@/hooks/usePermissions';
-import { getLocalUsage, QK, type LocalUsage } from '../../ai/observability/_api';
-import { compact, Metric, ms, Sec, usd } from './AiActivity';
-import { fmtWhen, type AiItem } from './aiApi';
+import { getLocalUsage, QK, type LocalUsage, type LocalUsageSession } from '../../ai/observability/_api';
+import { DateTimeRange, shortWhen } from '../../ai/observability/_ui';
+import { compact, Metric, ms, usd } from './AiActivity';
+import type { AiItem } from './aiApi';
 
 const MUTED = 'text-[#94A3B8]';
-const LINK = 'text-[#005B96] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
-const SHOWN = 12;
+const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
+const LINK = `text-[#005B96] hover:underline ${FOCUS}`;
+const PAGE = 25;
+const DAY = 86_400_000;
+const RULE_HITS_HELP = 'Prompts, answers or tool steps that broke an AI rule, e.g. a password or personal data sent to the AI. Masked and raised as a finding.';
+const BY = { agent: 'the CAIVA agent on this host, every 5 minutes', agentless: 'the agentless scan, at each scan and rescan' } as const;
 const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 const lastPart = (p?: string | null) => (p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p : null);
-const BY = { agent: 'the CAIVA agent on this host (every 5 minutes)', agentless: 'the agentless scan (each scan and rescan)' } as const;
+
+type Preset = 'today' | '7d' | '30d' | 'custom';
+const PRESETS: { v: Preset; l: string }[] = [{ v: 'today', l: 'Today' }, { v: '7d', l: '7 days' }, { v: '30d', l: '30 days' }, { v: 'custom', l: 'Custom' }];
+const presetSince = (p: Preset) => (p === 'today' ? new Date(new Date().setHours(0, 0, 0, 0)) : new Date(Date.now() - (p === '30d' ? 30 : 7) * DAY)).toISOString();
+type Range = { preset: Preset; since?: string; until?: string };
 
 type Program = LocalUsage['programs'][number];
 
-function SyncBar({ p }: { p: Program }) {
+function Chip({ on, onClick, children, title }: { on: boolean; onClick: () => void; children: ReactNode; title?: string }) {
+  return (
+    <button type="button" aria-pressed={on} onClick={onClick} title={title}
+      className={`inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-[2px] text-[11.5px] font-semibold ${FOCUS} ${
+        on ? 'border-[#005B96] bg-[#005B96] text-white' : 'border-[#D5DBE3] bg-white text-[#334155] hover:bg-[#F1F4F6]'}`}>
+      {children}
+    </button>
+  );
+}
+
+function RangeControl({ r, set }: { r: Range; set: (r: Range) => void }) {
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-1.5">
+      <div role="group" aria-label="Time range" className="inline-flex rounded-[7px] border border-[#D5DBE3] p-[2px]">
+        {PRESETS.map((p) => (
+          <button key={p.v} type="button" aria-pressed={r.preset === p.v}
+            onClick={() => set(p.v === 'custom' ? { ...r, preset: 'custom' } : { preset: p.v, since: presetSince(p.v) })}
+            className={`cursor-pointer rounded-[5px] border-0 px-2 py-[1px] text-[11.5px] font-semibold ${FOCUS} ${
+              r.preset === p.v ? 'bg-[#005B96] text-white' : 'bg-transparent text-[#334155] hover:bg-[#F1F4F6]'}`}>
+            {p.l}
+          </button>
+        ))}
+      </div>
+      {r.preset === 'custom' && <DateTimeRange since={r.since} until={r.until} onChange={(since, until) => set({ preset: 'custom', since, until })} />}
+    </div>
+  );
+}
+
+/** One line per program whose history is still being read. */
+function SyncLine({ p }: { p: Program }) {
   const { done, total, percent, files } = p.sync;
   if (!total || percent == null || percent >= 100) return null;
   return (
-    <div className="flex flex-col gap-1" data-ai-usage-sync={percent}>
-      <div className="flex items-baseline justify-between gap-2 text-[11.5px]">
-        <span className="flex items-center gap-1.5 font-semibold text-[#334155]"><Loader2 className="h-3.5 w-3.5 animate-spin text-[#005B96]" aria-hidden />Reading the history</span>
-        <span className="tabular-nums text-[#475569]">{percent.toFixed(percent < 10 ? 1 : 0)}%</span>
-      </div>
-      <div className="h-2 overflow-hidden rounded-full bg-[#EEF1F4]" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}
-        aria-label={`History read: ${Math.round(percent)}%`}>
-        <div className="h-full rounded-full bg-[#005B96] transition-[width] duration-700" style={{ width: `${Math.max(2, percent)}%` }} />
-      </div>
-      <p className={`m-0 text-[11px] ${MUTED}`}>{gb(done)} of {gb(total)} in {files ?? 0} session file{files === 1 ? '' : 's'}, newest first. What is read shows below as it is stored.</p>
-    </div>
+    <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#475569]" data-ai-usage-sync={percent}>
+      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#005B96]" aria-hidden />
+      <span><b className="font-semibold text-[#0F172A]">{p.name}</b> {percent.toFixed(percent < 10 ? 1 : 0)}%</span>
+      <span className="h-1.5 w-[72px] overflow-hidden rounded-full bg-[#EEF1F4]" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={Math.round(percent)} aria-label={`${p.name} history read: ${Math.round(percent)}%`}>
+        <span className="block h-full rounded-full bg-[#005B96] transition-[width] duration-700" style={{ width: `${Math.max(3, percent)}%` }} />
+      </span>
+      <span className={MUTED}>({gb(done)} of {gb(total)} in {files ?? 0} session file{files === 1 ? '' : 's'}) · newest shows first</span>
+    </p>
   );
 }
 
-function ProgramBlock({ p, single }: { p: Program; single: boolean }) {
-  const [all, setAll] = useState(false);
-  const t = p.totals;
-  const rows = all ? p.sessions : p.sessions.slice(0, SHOWN);
+function SessionsTable({ rows, showApp, range }: { rows: LocalUsageSession[]; showApp: boolean; range: string }) {
+  const router = useRouter();
+  const TH = 'px-1.5 text-[10px] font-semibold uppercase tracking-[.04em] text-[#64748B]';
+  const NUM = 'px-1.5 text-right tabular-nums';
   return (
-    <div className="flex flex-col gap-2" data-ai-usage={p.key}>
-      {!single && <h4 className="m-0 text-[12.5px] font-bold text-[#0F172A]">{p.name}</h4>}
-      <SyncBar p={p} />
-      <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))' }}>
-        <Metric label="Sessions" value={compact(t.sessions)} tip={`${t.live} active in the last 10 minutes`} />
-        <Metric label="Prompts" value={compact(t.turns)} tip="Messages the user typed" />
-        <Metric label="Tokens in" value={compact(t.tokens_in + t.cache_read)} tip={`${compact(t.tokens_in)} new + ${compact(t.cache_read)} read from the prompt cache`} />
-        <Metric label="Tokens out" value={compact(t.tokens_out)} tip="Tokens the AI wrote" />
-        <Metric label="Cost" value={usd(t.cost_usd)} tip="At the vendor's list price (a subscription may cost the company less)" />
-        <Metric label="Answer time" value={ms(t.median_turn_ms)} tip="Median time from a prompt to the AI's last step" />
-        <Metric label="First reply" value={ms(t.median_first_token_ms)} tip="Median time from a prompt to the AI's first answer" />
-      </div>
-      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[11.5px]">
-        {p.users.length > 0 && <><dt className="text-[#64748B]">Used by</dt><dd className="m-0 font-semibold text-[#0F172A]">{p.users.join(', ')}</dd></>}
-        {p.models.length > 0 && <><dt className="text-[#64748B]">Models</dt><dd className="m-0 font-mono text-[#334155]" style={{ overflowWrap: 'anywhere' }}>{p.models.join(', ')}</dd></>}
-        {p.folders.length > 0 && <><dt className="text-[#64748B]">Stored in</dt><dd className="m-0 font-mono text-[#334155]" style={{ overflowWrap: 'anywhere' }}>{p.folders.join(' · ')}</dd></>}
-        {t.last_activity && <><dt className="text-[#64748B]">Last used</dt><dd className="m-0 text-[#334155]">{fmtWhen(t.last_activity)}</dd></>}
-      </dl>
-      {p.sessions.length > 0 ? (
-        <ul className="m-0 flex list-none flex-col p-0" aria-label={`${p.name} sessions`}>
-          {rows.map((s) => (
-            <li key={s.id} className="border-b border-[#F4F6F8] last:border-b-0">
-              <Link href={`/ai/observability/sessions/${s.id}`} className="flex flex-col gap-0.5 rounded-[6px] px-1 py-1.5 hover:bg-[#F8FAFC] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]"
-                data-ai-usage-session={s.id} title={s.file_path ?? undefined}>
-                <span className="flex items-center justify-between gap-2 text-[12px]">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    {s.live ? <span className="h-2 w-2 shrink-0 rounded-full bg-[#1F9D63]" title="Active in the last 10 minutes" aria-label="Live" />
-                      : <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" aria-hidden />}
-                    <span className="truncate font-semibold text-[#005B96]">{lastPart(s.project) ?? 'Session'}</span>
-                    {s.git_branch && <span className="flex shrink-0 items-center gap-0.5 font-mono text-[10.5px] text-[#64748B]"><GitBranch className="h-3 w-3" aria-hidden />{s.git_branch}</span>}
+    <table className="w-full table-fixed border-collapse text-[12px] [&_td]:!py-[5px] [&_th]:!py-[5px]" data-ai-usage-sessions>
+      <colgroup>
+        <col />{showApp && <col style={{ width: 96 }} />}<col style={{ width: 122 }} /><col style={{ width: 58 }} /><col style={{ width: 70 }} />
+        <col style={{ width: 64 }} /><col style={{ width: 52 }} />
+      </colgroup>
+      <thead>
+        <tr className="border-b border-[#E2E5EC]">
+          <th scope="col" className={`${TH} text-left`}>Project</th>
+          {showApp && <th scope="col" className={`${TH} text-left`}>App</th>}
+          <th scope="col" className={`${TH} text-left`} title="When the session started, in your local time">Started</th>
+          <th scope="col" className={`${TH} text-right`} title="Messages the user typed">Prompts</th>
+          <th scope="col" className={`${TH} text-right`} title="Tokens the AI wrote">Tokens out</th>
+          <th scope="col" className={`${TH} text-right`} title="At the vendor's list price (a subscription may cost the company less)">Cost</th>
+          <th scope="col" className={`${TH} text-right`} title={RULE_HITS_HELP}>Rule hits</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((s) => {
+          const href = `/ai/observability/sessions/${s.id}${range}`;
+          const name = lastPart(s.project) ?? 'Session';
+          return (
+            <tr key={s.id} className="cursor-pointer border-b border-[#F1F3F7] align-top last:border-b-0 hover:bg-[#F8FAFC]" onClick={() => router.push(href)} data-ai-usage-session={s.id}>
+              <td className="min-w-0 px-1.5">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${s.live ? 'bg-[#1F9D63]' : 'bg-[#CBD5E1]'}`}
+                    title={s.live ? 'Active in the last 10 minutes' : 'Not active in the last 10 minutes'} aria-label={s.live ? 'Live' : undefined} aria-hidden={!s.live} />
+                  <Link href={href} onClick={(e) => e.stopPropagation()} className={`truncate font-semibold ${LINK}`}
+                    title={[s.project, s.user && `user ${s.user}`, s.file_path].filter(Boolean).join('\n')}>{name}</Link>
+                </span>
+                {s.git_branch && (
+                  <span className="ml-3.5 flex min-w-0 items-center gap-0.5 font-mono text-[10.5px] text-[#64748B]" title={`Git branch ${s.git_branch}`}>
+                    <GitBranch className="h-3 w-3 shrink-0" aria-hidden /><span className="truncate">{s.git_branch}</span>
                   </span>
-                  <span className="shrink-0 tabular-nums text-[#475569]">{usd(s.cost_usd)}</span>
-                </span>
-                <span className="flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#64748B]">
-                  <span>{fmtWhen(s.last_activity)}</span>
-                  {s.user && <span>{s.user}</span>}
-                  <span className="tabular-nums">{s.turns} prompt{s.turns === 1 ? '' : 's'}</span>
-                  <span className="tabular-nums">{compact(s.tokens_out)} tokens out</span>
-                  {s.files_touched > 0 && <span className="tabular-nums">{s.files_touched} file{s.files_touched === 1 ? '' : 's'}</span>}
-                  {s.commands_run > 0 && <span className="tabular-nums">{s.commands_run} command{s.commands_run === 1 ? '' : 's'}</span>}
-                  {s.errors > 0 && <span className="font-semibold text-[#B23A3A]" title="Prompts in which a step failed (a tool error, a stopped answer)">{s.errors} with errors</span>}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      ) : <p className={`m-0 text-[12px] ${MUTED}`}>No sessions stored yet.</p>}
-      {p.sessions.length > SHOWN && (
-        <button type="button" onClick={() => setAll((v) => !v)} className={`w-fit cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold ${LINK}`}>
-          {all ? 'Show fewer' : `Show all ${p.sessions.length} recent sessions`}
-        </button>
-      )}
-    </div>
+                )}
+              </td>
+              {showApp && <td className="truncate px-1.5 text-[#334155]" title={s.app_name}>{s.app_name}</td>}
+              <td className="truncate px-1.5 text-[#475569]" title={s.last_activity ? `Last active ${shortWhen(s.last_activity)}` : undefined}>{shortWhen(s.started_at)}</td>
+              <td className={NUM}>{s.turns.toLocaleString()}</td>
+              <td className={NUM} title={`${s.tokens_out.toLocaleString()} out · ${s.tokens_in.toLocaleString()} in · ${s.cache_read.toLocaleString()} cached`}>{compact(s.tokens_out)}</td>
+              <td className={NUM}>{usd(s.cost_usd)}</td>
+              <td className={`${NUM} ${s.rule_hits ? 'font-semibold text-[#B23A3A]' : 'text-[#94A3B8]'}`}>{s.rule_hits || '—'}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
-export function AiUsageSection({ r }: { r: AiItem }) {
-  const { hasPermission } = usePermissions();
-  const canView = hasPermission('assets:ai_governance:view');
-  const hostId = r.host_asset_id;
+/** The usage of one host's AI programs; aiKey preselects one app (the AI item the drawer is for). */
+export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
+  const [range, setRangeState] = useState<Range>(() => ({ preset: '7d', since: presetSince('7d') }));
+  const [app, setAppState] = useState<string | undefined>(aiKey);
+  const [user, setUserState] = useState<string | undefined>();
+  const [offset, setOffset] = useState(0);
+  const setRange = (r: Range) => { setRangeState(r); setOffset(0); };
+  const setApp = (k?: string) => { setAppState(k); setUserState(undefined); setOffset(0); };
+  const setUser = (u?: string) => { setUserState(u); setOffset(0); };
+  const params = { key: app, since: range.since, until: range.until, host_user: user, offset, limit: PAGE };
   const stall = useRef({ done: -1, polls: 0 });   // reading that has not moved for 30 s polls at the normal pace
   const q = useQuery({
-    queryKey: QK.localUsage(hostId, r.key), queryFn: () => getLocalUsage(hostId, r.key), enabled: canView && !!hostId,
+    queryKey: QK.localUsage(hostId, params), queryFn: () => getLocalUsage(hostId, params), placeholderData: keepPreviousData,
     // while the history is being read, refresh often so each stored part shows; then keep the live badges fresh
     refetchInterval: (query) => {
       const progs = query.state.data?.programs ?? [];
@@ -118,27 +156,111 @@ export function AiUsageSection({ r }: { r: AiItem }) {
       return stall.current.polls >= 6 ? 60_000 : 5_000;
     },
   });
-  if (!canView || !hostId) return null;
-  if (q.isLoading) return <Sec title="AI usage on this host" k="usage"><Loader2 className="h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Loading AI usage" /></Sec>;
-  if (q.isError || !q.data) {
-    return (
-      <Sec title="AI usage on this host" k="usage">
+  const d = q.data;
+  // the drawer's app has no history read on this host (another app has): show all apps instead of an empty list
+  const missing = !!d && !!app && d.programs.length > 0 && !d.programs.some((p) => p.key === app);
+  useEffect(() => { if (missing) setAppState(undefined); }, [missing]);
+  if (d && !d.programs.length) return null;       // no program on this host whose history CAIVA reads (yet)
+
+  const progs = d?.programs ?? [];
+  const shown = progs.find((p) => p.key === app) ?? [...progs].sort((a, b) => (b.sync.at ?? '').localeCompare(a.sync.at ?? ''))[0];
+  const t = d?.totals;
+  const allCount = progs.reduce((n, p) => n + p.totals.sessions, 0);
+  // the session page opens on the same time range; a preset's end is "now", so only a custom end is passed on
+  const link = d ? `?from=${encodeURIComponent(d.range.since)}${range.preset === 'custom' && range.until ? `&to=${encodeURIComponent(d.range.until)}` : ''}` : '';
+  const first = d ? d.offset + 1 : 0;
+  const last = d ? d.offset + d.sessions.length : 0;
+
+  return (
+    <section className="border-t border-[#EEF1F4] py-2.5" data-ai-section-block="usage" aria-label="AI usage on this host">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="m-0 text-[10.5px] font-bold uppercase tracking-[.06em] text-[#64748B]"
+          title="Read off each AI program's own session files on this host: every session, prompt, answer, tool call, token, cost and timing.">
+          AI usage on this host
+        </h3>
+        <RangeControl r={range} set={setRange} />
+      </div>
+
+      {q.isLoading ? (
+        <p role="status" className="m-0 flex items-center gap-1.5 text-[12px] text-[#64748B]"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />Loading AI usage…</p>
+      ) : q.isError || !d ? (
         <p role="alert" className="m-0 text-[12px] text-[#B23A3A]">AI usage could not be loaded.{' '}
           <button type="button" onClick={() => q.refetch()} className={`cursor-pointer border-0 bg-transparent p-0 font-semibold ${LINK}`}>Try again</button></p>
-      </Sec>
-    );
-  }
-  const progs = q.data.programs;
-  if (!progs.length) return null;          // a program whose history CAIVA does not read (yet)
-  const p0 = progs[0];
-  return (
-    <Sec title="AI usage on this host" k="usage"
-      tip="Read off the program's own session files on this host: each session, prompt, answer, tool call, token, cost and timing.">
-      <p className={`m-0 mb-2 flex flex-wrap items-center gap-1 text-[11.5px] text-[#64748B]`}>
-        <FolderOpen className="h-3.5 w-3.5" aria-hidden />
-        Read by {p0.sync.origin ? BY[p0.sync.origin] : 'CAIVA'}{p0.sync.at ? `, last ${fmtWhen(p0.sync.at)}` : ''}.
-      </p>
-      <div className="flex flex-col gap-3">{progs.map((p) => <ProgramBlock key={p.key} p={p} single={progs.length === 1} />)}</div>
-    </Sec>
+      ) : (
+        <div className={`flex flex-col gap-2 transition-opacity ${q.isPlaceholderData ? 'opacity-60' : ''}`} aria-busy={q.isFetching}>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="App">
+            <Chip on={!app} onClick={() => setApp(undefined)} title="All AI programs on this host">All apps {allCount.toLocaleString()}</Chip>
+            {progs.map((p) => (
+              <Chip key={p.key} on={app === p.key} onClick={() => setApp(p.key)}>{p.name} <span className="tabular-nums opacity-80">{p.totals.sessions.toLocaleString()}</span></Chip>
+            ))}
+          </div>
+          {d.users.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="User">
+              <span className="text-[11px] font-semibold text-[#64748B]">User</span>
+              <Chip on={!user} onClick={() => setUser(undefined)}>Everyone</Chip>
+              {d.users.map((u) => <Chip key={u} on={user === u} onClick={() => setUser(u)} title="The account on the host whose files hold the session">{u}</Chip>)}
+            </div>
+          ) : d.users.length === 1 && <p className="m-0 text-[11.5px] text-[#64748B]">Used by <b className="font-semibold text-[#0F172A]">{d.users[0]}</b></p>}
+
+          {progs.map((p) => <SyncLine key={p.key} p={p} />)}
+          {shown && (
+            <p className="m-0 flex flex-wrap items-center gap-1 text-[11.5px] text-[#64748B]">
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden />
+              Read by {shown.sync.origin ? BY[shown.sync.origin] : 'CAIVA'}{shown.sync.at ? ` · last read ${shortWhen(shown.sync.at)}` : ''}
+              {d.folders.length > 0 && <span className="min-w-0 truncate font-mono text-[10.5px]" title={d.folders.join('\n')}>· {d.folders.join(' · ')}</span>}
+            </p>
+          )}
+
+          {t && (
+            <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))' }} data-ai-usage-metrics>
+              <Metric label="Sessions" value={compact(t.sessions)} tip={`${t.live} active in the last 10 minutes`} />
+              <Metric label="Prompts" value={compact(t.turns)} tip={`Messages the user typed. Median answer ${ms(t.median_turn_ms)}, first reply ${ms(t.median_first_token_ms)}`} />
+              <Metric label="Active time" value={ms(t.active_ms)} tip="Time the AI was busy answering; pauses over 15 minutes are not counted" />
+              <Metric label="Tokens out" value={compact(t.tokens_out)}
+                tip={`Tokens the AI wrote. In: ${t.tokens_in.toLocaleString()} new + ${t.cache_read.toLocaleString()} read from the prompt cache`} />
+              <Metric label="Cost" value={usd(t.cost_usd)} tip="At the vendor's list price (a subscription may cost the company less)" />
+              <Metric label="Rule hits" value={compact(t.rule_hits)} bad={t.rule_hits > 0} tip={RULE_HITS_HELP} />
+            </div>
+          )}
+
+          {d.sessions.length ? (
+            <>
+              <SessionsTable rows={d.sessions} showApp={!app && progs.length > 1} range={link} />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#64748B]">
+                <span className="tabular-nums">Showing {first}–{last} of {d.total_sessions.toLocaleString()} session{d.total_sessions === 1 ? '' : 's'}</span>
+                {d.total_sessions > PAGE && (
+                  <span className="flex gap-1">
+                    <PagerButton label="Newer sessions" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}><ChevronLeft className="h-3.5 w-3.5" aria-hidden />Newer</PagerButton>
+                    <PagerButton label="Older sessions" disabled={last >= d.total_sessions} onClick={() => setOffset(offset + PAGE)}>Older<ChevronRight className="h-3.5 w-3.5" aria-hidden /></PagerButton>
+                  </span>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className={`m-0 text-[12px] ${MUTED}`}>
+              {t?.sessions === 0 && allCount === 0 && !progs.some((p) => p.sync.total)
+                ? 'Nothing read yet: the history shows here after the next agent check-in or scan.'
+                : 'No sessions in this time range. Choose a longer range or another app.'}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
   );
+}
+
+function PagerButton({ label, disabled, onClick, children }: { label: string; disabled: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-label={label} disabled={disabled} onClick={onClick}
+      className={`inline-flex cursor-pointer items-center gap-0.5 rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[1px] font-semibold text-[#334155] hover:bg-[#F1F4F6] disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`}>
+      {children}
+    </button>
+  );
+}
+
+/** The AI item drawer's section: the item's app preselected on its host. */
+export function AiUsageSection({ r }: { r: AiItem }) {
+  const { hasPermission } = usePermissions();
+  if (!hasPermission('assets:ai_governance:view') || !r.host_asset_id) return null;
+  return <AiUsage hostId={r.host_asset_id} aiKey={r.key} />;
 }

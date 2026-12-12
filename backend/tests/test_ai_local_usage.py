@@ -24,9 +24,7 @@ CAP = LU.STRING_CAP_TEXT
 
 
 def _spec():
-    return {"sources": [{"key": k, "format": v["format"], "globs": v["globs"], "roots": LU.roots(v["globs"]),
-                         "keep": v["keep"], "pick": v["pick"], "drop": v["drop"], "caps": v["caps"]}
-                        for k, v in LU.USAGE_SOURCES.items()],
+    return {"sources": [LU._source_spec(k, v) for k, v in LU.USAGE_SOURCES.items()],
             "since": "2026-12-09T00:00:00Z", "text": True, "string_cap": CAP}
 
 
@@ -463,3 +461,95 @@ def test_parity_python_slim_equals_go_agent_on_ascii_session():
 def test_parity_non_ascii_text_is_cut_the_same():
     o = _cc(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "t", "content": "é" * 3000}]})
     assert _wire([LU.slim(o, CC, CAP)]) == _wire([_go_slim(o, CC, CAP)])
+
+
+# ─── formats beyond JSON lines (per-OS folders, whole files, databases, Markdown) ───
+
+def test_os_globs_expand_app_data_folders_per_os():
+    g = ["{appdata}/Code/User/workspaceStorage/*/chatSessions/*.json"]
+    assert LU.os_globs(g, "windows") == ["~/AppData/Roaming/Code/User/workspaceStorage/*/chatSessions/*.json"]
+    assert LU.os_globs(g, "darwin") == ["~/Library/Application Support/Code/User/workspaceStorage/*/chatSessions/*.json"]
+    assert LU.os_globs(g, "linux") == ["~/.config/Code/User/workspaceStorage/*/chatSessions/*.json"]
+    assert LU.roots(LU.os_globs(g, "linux")) == [".config/Code/User/workspaceStorage"]
+
+
+def test_double_star_matches_any_number_of_folders():
+    g = ["~/.kiro/sessions/**/messages.jsonl"]
+    assert LU.match(".kiro/sessions/messages.jsonl", g)
+    assert LU.match(".kiro/sessions/a/b/messages.jsonl", g)
+    assert not LU.match(".kiro/sessions/a/other.jsonl", g)
+    assert LU.roots(g) == [".kiro/sessions"]
+
+
+def _db(path, rows):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE IF NOT EXISTS m (id INTEGER PRIMARY KEY, body TEXT, at DATETIME, pic BLOB)")
+    con.executemany("INSERT INTO m (body, at, pic) VALUES (?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+SQL_SRC = {"key": "x", "kind": "sqlite", "max_rows": 2,
+           "queries": [{"query": "SELECT id, body, CAST(at AS TEXT) AS at, pic FROM m", "cursor": "id"},
+                       {"query": "SELECT * FROM no_such_table", "cursor": "id"}]}
+
+
+def test_sqlite_rows_follow_the_cursor_and_skip_a_missing_table(tmp_path):
+    f = str(tmp_path / "app.db")
+    _db(f, [("a", "2026-12-12 10:00:00", b"\x00\xff"), ("b", "2026-12-12 10:01:00", None), ("c", "2026-12-12 10:02:00", None)])
+    rows, cur = LU.sqlite_rows(f, SQL_SRC, {})
+    assert [r["body"] for r in rows] == ["a", "b"] and cur == {"0": 2}
+    assert rows[0]["pic"] == "base64:AP8=" and rows[0]["at"] == "2026-12-12 10:00:00" and rows[0]["_q"] == 0
+    rows, cur = LU.sqlite_rows(f, SQL_SRC, cur)
+    assert [r["body"] for r in rows] == ["c"] and cur == {"0": 3}
+    rows, cur = LU.sqlite_rows(f, SQL_SRC, cur)
+    assert rows == [] and cur == {"0": 3}
+
+
+def test_agentless_database_copy_reads_the_wal_too(tmp_path):
+    import sqlite3
+    f = str(tmp_path / "live.db")
+    con = sqlite3.connect(f)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA wal_autocheckpoint=0")
+    con.execute("CREATE TABLE m (id INTEGER PRIMARY KEY, body TEXT, at DATETIME, pic BLOB)")
+    con.execute("INSERT INTO m (body) VALUES ('only in the wal')")
+    con.commit()
+    data, wal = open(f, "rb").read(), open(f + "-wal", "rb").read()
+    con.close()
+    assert wal, "the row must still be in the -wal file"
+    rows, cur = A._db_rows(data, wal, SQL_SRC, {}, "/x/live.db")
+    assert [r["body"] for r in rows] == ["only in the wal"] and cur == {"0": 1}
+
+
+def test_marker_and_position_keys_belong_to_their_file():
+    assert A._file_of("m|/a/b.db") == "/a/b.db"
+    assert A._file_of("c|/a/b.db|0") == "/a/b.db"
+    assert A._file_of("C:\\x\\y.json") == "C:\\x\\y.json"
+
+
+def test_active_time_leaves_out_idle_gaps():
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace as N
+    from grc.modules.ai_observability import ingest
+    t0 = datetime(2026, 12, 12, 10, 0, 0)
+    rows = [N(kind="invoke_agent", started_at=t0, duration_ms=44 * 3600 * 1000),      # wrapper: whole wall time
+            N(kind="chat", started_at=t0, duration_ms=60_000),
+            N(kind="execute_tool", started_at=t0 + timedelta(seconds=70), duration_ms=10_000),   # 10 s wait counts
+            N(kind="chat", started_at=t0 + timedelta(hours=43), duration_ms=30_000)]           # resumed 43 h later
+    assert ingest.active_ms(rows) == 60_000 + 10_000 + 10_000 + 30_000
+    assert ingest.active_ms([rows[0]]) == 44 * 3600 * 1000                              # alone it is the turn
+
+
+def test_rule_hits_are_grouped_per_rule_with_their_prompts():
+    from types import SimpleNamespace as N
+    from datetime import datetime
+    from grc.modules.ai_observability import stats
+    at = datetime(2026, 12, 12)
+    hits = [N(rule="data_leak", severity="high", turn_id=t, vuln_id=v, created_at=at, detail="d")
+            for t, v in [(5, "V1"), (5, "V1"), (9, "V1")]] + \
+           [N(rule="model_allowlist", severity="medium", turn_id=2, vuln_id=None, created_at=at, detail="m")]
+    g = stats.hit_groups(hits, {5: 14, 9: 22, 2: 3})
+    assert [(x["rule"], x["count"], x["turns"], x["findings"]) for x in g] == [
+        ("data_leak", 3, [14, 22], ["V1"]), ("model_allowlist", 1, [3], [])]

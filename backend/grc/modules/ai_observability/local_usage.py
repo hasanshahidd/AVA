@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 # pick: when set, only these fields (and what is under them) are sent; drop: fields never sent (duplicate copies, signatures, pictures); caps: strings under these paths ("*" = any list
 # item) are cut to that many characters (tool input / output: file contents the AI read or wrote). Paths are dotted.
 USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
-    "claude-code": {"name": "Claude Code", "format": "claude-code",
+    "claude-code": {"name": "Claude Code", "format": "claude-code", "kind": "jsonl",
                     "globs": ["~/.claude/projects/*/*.jsonl", "~/.claude/projects/*/*/subagents/*.jsonl"],
                     "keep": {"type": ["user", "assistant"]},
                     "pick": ["type", "uuid", "promptId", "timestamp", "sessionId", "isSidechain", "isMeta",
@@ -43,7 +44,7 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
                              "message.content.*.content.*.source.data", "message.usage.iterations.*.cache_creation"],
                     "caps": {"message.content.*.content": 2048, "message.content.*.content.*.text": 2048,
                              "message.content.*.input": 2048}},
-    "codex": {"name": "Codex", "format": "codex",
+    "codex": {"name": "Codex", "format": "codex", "kind": "jsonl",
               "globs": ["~/.codex/sessions/*/*/*/*.jsonl", "~/.codex/archived_sessions/*.jsonl"],
               "keep": {"type": ["session_meta", "turn_context", "event_msg", "response_item"]},
               "pick": [],
@@ -114,15 +115,41 @@ def kept(line: Dict[str, Any], spec: Dict[str, Any]) -> bool:
     return all(line.get(k) in vals for k, vals in (spec.get("keep") or {}).items())
 
 
-def match(rel: str, globs: Iterable[str]) -> bool:
-    """rel ("a/b/c.jsonl", relative to the user's home) matches one of the "~/..." globs, segment by segment."""
-    import fnmatch
-    parts = rel.replace("\\", "/").split("/")
+# App data folders differ per OS; a glob names them with a token and is expanded per OS (all under the user's home)
+OS_NAMES = ("windows", "darwin", "linux")
+_TOKENS = {"windows": {"{appdata}": "~/AppData/Roaming", "{localappdata}": "~/AppData/Local"},
+           "darwin": {"{appdata}": "~/Library/Application Support", "{localappdata}": "~/Library/Application Support"},
+           "linux": {"{appdata}": "~/.config", "{localappdata}": "~/.local/share"}}
+
+
+def os_globs(globs: Iterable[str], os_name: str) -> List[str]:
+    out: List[str] = []
     for g in globs:
-        gp = g[2:].split("/") if g.startswith("~/") else g.split("/")
-        if len(gp) == len(parts) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(parts, gp)):
-            return True
-    return False
+        for tok, val in _TOKENS[os_name].items():
+            g = g.replace(tok, val)
+        if g not in out:
+            out.append(g)
+    return out
+
+
+def all_globs(globs: Iterable[str]) -> List[str]:
+    return sorted({g for o in OS_NAMES for g in os_globs(globs, o)})
+
+
+def _match_parts(parts: List[str], gp: List[str]) -> bool:
+    import fnmatch
+    if not gp:
+        return not parts
+    if gp[0] == "**":                       # any number of folders, none included
+        return any(_match_parts(parts[i:], gp[1:]) for i in range(len(parts) + 1))
+    return bool(parts) and fnmatch.fnmatchcase(parts[0], gp[0]) and _match_parts(parts[1:], gp[1:])
+
+
+def match(rel: str, globs: Iterable[str]) -> bool:
+    """rel ("a/b/c.jsonl", relative to the user's home) matches one of the "~/..." globs, segment by segment
+    ("**" = any number of folders)."""
+    parts = rel.replace("\\", "/").split("/")
+    return any(_match_parts(parts, (g[2:] if g.startswith("~/") else g).split("/")) for g in globs)
 
 
 def roots(globs: Iterable[str]) -> List[str]:
@@ -646,12 +673,15 @@ class _Store:
                 # so the agent's and the agentless scan's different chunk sizes give the same timing
                 before = [x for x in (self.last.get(t.id), t.ended_at, t.started_at) if x is not None and x <= r.ts]
                 r.data["start"] = max(before) if before else r.ts
+            if r.kind == "span" and r.data.get("kind") == "chat" and r.data.get("start") is not None \
+                    and r.ts - r.data["start"] > ingest.IDLE_GAP:
+                r.data["start"] = r.ts      # the line before is from an earlier sitting: no model call takes that long
             self.last[t.id] = max(self.last.get(t.id, r.ts), r.ts)
             if r.kind == "span":
                 sp = self.span(t, r.data)
                 if getattr(sp, "kind", None) == "chat" and t.first_token_ms is None and r.data.get("end"):
                     first = (r.data["end"] - t.started_at).total_seconds() * 1000   # prompt -> first model reply
-                    if first >= 0:
+                    if 0 <= first <= ingest.IDLE_GAP.total_seconds() * 1000:
                         t.first_token_ms = int(first)
             elif r.kind == "text":
                 self.text(t, r.data)
@@ -717,7 +747,7 @@ def store_push(db: Session, tenant_id: int, host, payload: Any, origin: str = "a
     _progress(srcs, payload if isinstance(payload, dict) else {}, origin, now)
     db.flush()
     hosts = link.link_batch(db, list(b.sources.values()), b.new_sources)
-    hits = rules.evaluate(db, b)
+    hits = rules.evaluate(db, b, max_hits=None)    # read lines are never sent again, so a capped hit would be lost
     ingest.finish(b)
     rules.budgets(db, b, hits)
     db.commit()
@@ -733,6 +763,90 @@ def store_push(db: Session, tenant_id: int, host, payload: Any, origin: str = "a
     return {"files": len(files), "lines": sum(len(f["lines"]) for f in files), **b.counts, "rule_hits": len(hits.rows)}
 
 
+SQLITE_MAX_ROWS = 5000            # rows per query per read; the rest follow on the next read (cursor)
+WHOLE_FILE_MAX = 32 << 20         # a "json" history file larger than this is not read (reported as unreadable)
+
+
+def _source_spec(k: str, v: Dict[str, Any]) -> Dict[str, Any]:
+    """One program as the collectors see it: where (globs and listing roots per OS), how (kind) and what to keep.
+    kind jsonl / markdown: new lines since the last read; json: the whole file again when it changed;
+    sqlite: the rows of each query past its cursor, on a copy of the database (+ its -wal)."""
+    out = {"key": k, "kind": v.get("kind", "jsonl"),
+           "globs": {o: os_globs(v["globs"], o) for o in OS_NAMES},
+           "roots": {o: roots(os_globs(v["globs"], o)) for o in OS_NAMES},
+           "keep": v.get("keep") or {}, "pick": v.get("pick") or [], "drop": v.get("drop") or [], "caps": v.get("caps") or {}}
+    if out["kind"] == "sqlite":
+        qs = v.get("queries") or [{"query": v["query"], "cursor": v["cursor"]}]
+        out["queries"] = [{"query": q["query"], "cursor": q["cursor"]} for q in qs]
+        out["max_rows"] = SQLITE_MAX_ROWS
+    if out["kind"] == "json":
+        out["max_bytes"] = WHOLE_FILE_MAX
+    return out
+
+
+CURSOR_START = -(2 ** 63)          # below every value: SQLite orders numbers before text
+
+
+def sqlite_value(v: Any) -> Any:
+    """A database value as JSON: binary becomes "base64:..." (the agent's Go sends the same)."""
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        import base64
+        return "base64:" + base64.b64encode(bytes(v)).decode("ascii")
+    return v
+
+
+SQLITE_QUERY_SECONDS = 20         # one query on a (possibly hostile) copied database; then it is abandoned
+_CURSOR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def safe_query(q: Dict[str, Any]) -> bool:
+    """One read-only SELECT with a plain cursor column: no second statement (ATTACH, PRAGMA) can ride along.
+    The agent checks the same (ai_usage_db.go usageSafeQuery)."""
+    text = str(q.get("query") or "").strip()
+    return (";" not in text and re.match(r"(?is)^(select|with)\b", text) is not None
+            and _CURSOR_NAME.match(str(q.get("cursor") or "")) is not None)
+
+
+def sqlite_rows(db_file: str, src: Dict[str, Any], cursors: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Run a source's queries on a COPY of the program's database (writable: SQLite folds the copied -wal into it).
+    Returns the rows past each query's cursor (oldest first, at most max_rows per query) and the new cursors.
+    A query that fails on this schema version is skipped (another query covers it)."""
+    import sqlite3
+    out, nxt = [], dict(cursors)
+    con = sqlite3.connect(db_file, timeout=5)
+    con.text_factory = lambda b: b.decode("utf-8", "replace")      # invalid bytes replaced, as the agent's Go does
+    try:
+        con.execute("PRAGMA query_only=1")
+        con.execute("PRAGMA trusted_schema=OFF")          # a view or trigger planted in the file runs no functions
+        for qi, q in enumerate(src["queries"]):
+            ck = str(qi)
+            if not safe_query(q):
+                continue
+            stop = time.monotonic() + SQLITE_QUERY_SECONDS
+            con.set_progress_handler(lambda: time.monotonic() > stop, 100_000)   # a crafted view cannot spin forever
+            try:
+                cur = con.execute(f"SELECT * FROM ({q['query']}) WHERE \"{q['cursor']}\" > ? "
+                                  f"ORDER BY \"{q['cursor']}\" LIMIT ?", (nxt.get(ck, CURSOR_START), src["max_rows"]))
+                rows = cur.fetchall()
+            except sqlite3.Error:                         # this schema version, or the time limit
+                continue
+            cols = [d[0] for d in cur.description]
+            for row in rows:
+                d = {c: sqlite_value(v) for c, v in zip(cols, row)}
+                d["_q"] = qi
+                out.append(d)
+                nxt[ck] = row[cols.index(q["cursor"])]
+    finally:
+        con.close()
+    return out, nxt
+
+
+def register(sources: Dict[str, Dict[str, Any]], parsers: Dict[str, Any]) -> None:
+    """A reader module adds its programs (readers_files, readers_sqlite)."""
+    USAGE_SOURCES.update(sources)
+    PARSERS.update(parsers)
+
+
 def agent_spec(db: Session, tenant_id: int) -> Dict[str, Any]:
     """What the agent reads: each program's files, how far back (the telemetry retention) and the longest string kept
     per field (short when text capture is off: model names and ids survive, prompts do not)."""
@@ -740,9 +854,7 @@ def agent_spec(db: Session, tenant_id: int) -> Dict[str, Any]:
     cfg = K.settings_of(K.tenant_row(db))
     # with text capture, history older than the text retention would only be deleted again: start there
     days = min(cfg["retention_days"], cfg["payload_retention_days"]) if cfg["capture_text"] else cfg["retention_days"]
-    return {"sources": [{"key": k, "format": v["format"], "globs": v["globs"], "roots": roots(v["globs"]),
-                         "keep": v["keep"], "pick": v["pick"], "drop": v["drop"], "caps": v["caps"]}
-                        for k, v in USAGE_SOURCES.items()],
+    return {"sources": [_source_spec(k, v) for k, v in USAGE_SOURCES.items()],
             "since": (datetime.utcnow() - timedelta(days=days)).replace(microsecond=0).isoformat() + "Z",
             "text": cfg["capture_text"], "string_cap": STRING_CAP_TEXT if cfg["capture_text"] else STRING_CAP_NO_TEXT}
 
@@ -754,7 +866,7 @@ def _folder(path: Optional[str], key: str) -> Optional[str]:
     if not path:
         return None
     norm = path.replace("\\", "/")
-    for r in roots(USAGE_SOURCES[key]["globs"]):
+    for r in roots(all_globs(USAGE_SOURCES[key]["globs"])):
         i = norm.find("/" + r + "/")
         if i >= 0:
             out = path[:i + len(r) + 1]
@@ -762,52 +874,106 @@ def _folder(path: Optional[str], key: str) -> Optional[str]:
     return None
 
 
-def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = None, limit: int = 100) -> Dict[str, Any]:
+USAGE_PAGE = 25
+
+
+def _range(since: Optional[datetime], until: Optional[datetime], now: datetime) -> Tuple[datetime, datetime]:
+    until = min(until or now, now + timedelta(minutes=1))
+    return (since or until - timedelta(days=7)), until
+
+
+def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = None, since: Optional[datetime] = None,
+               until: Optional[datetime] = None, user: Optional[str] = None, offset: int = 0,
+               limit: int = USAGE_PAGE) -> Dict[str, Any]:
+    """One host's AI usage over a time range: per program (sync progress + totals), the whole host, and a page of its
+    sessions newest first. A session is in the range when it was active in it; its numbers are the whole session."""
     from sqlalchemy import func
     from .stats import iso
     now = datetime.utcnow()
+    since, until = _range(since, until, now)
+    base = {"host_id": host_id, "live_window_minutes": int(LIVE_WINDOW.total_seconds() // 60),
+            "range": {"since": iso(since), "until": iso(until)}, "programs": [], "users": [], "models": [], "folders": [],
+            "totals": None, "sessions": [], "total_sessions": 0, "offset": offset, "limit": limit}
     if key is not None and key not in USAGE_SOURCES:     # an AI item whose history CAIVA does not read
-        return {"host_id": host_id, "live_window_minutes": int(LIVE_WINDOW.total_seconds() // 60), "programs": []}
-    keys = [key] if key else list(USAGE_SOURCES)
-    fps = {hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest(): k for k in keys}
+        return base
+    fps = {hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest(): k for k in USAGE_SOURCES}
     srcs = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint.in_(list(fps))).all()
-    out = []
-    for src in srcs:
-        k = fps[src.fingerprint]
-        S, T = AiObsSession, AiObsTurn
-        tot = (db.query(func.count(S.id), func.coalesce(func.sum(S.turns), 0), func.coalesce(func.sum(S.tokens_in), 0),
-                        func.coalesce(func.sum(S.tokens_out), 0), func.coalesce(func.sum(S.cache_read), 0),
-                        func.coalesce(func.sum(S.cache_write), 0), func.sum(S.cost_usd), func.max(S.last_at),
-                        func.count(S.id).filter(S.last_at >= now - LIVE_WINDOW))
-               .filter(S.tenant_id == tenant_id, S.source_id == src.id).one())
+    if not srcs:
+        return base
+    S, T = AiObsSession, AiObsTurn
+    by_id = {src.id: fps[src.fingerprint] for src in srcs}
+
+    def scoped(q, model, ids):
+        q = q.filter(model.tenant_id == tenant_id, model.source_id.in_(ids))
+        if model is S:
+            q = q.filter(S.last_at >= since, S.started_at <= until)
+            if user:
+                q = q.filter(S.user_name == user)
+        return q
+
+    def totals(ids) -> Dict[str, Any]:
+        r = (scoped(db.query(func.count(S.id), func.coalesce(func.sum(S.turns), 0), func.coalesce(func.sum(S.tokens_in), 0),
+                             func.coalesce(func.sum(S.tokens_out), 0), func.coalesce(func.sum(S.cache_read), 0),
+                             func.coalesce(func.sum(S.cache_write), 0), func.sum(S.cost_usd), func.max(S.last_at),
+                             func.count(S.id).filter(S.last_at >= now - LIVE_WINDOW),
+                             func.coalesce(func.sum(S.rule_hits), 0), func.coalesce(func.sum(S.errors), 0),
+                             func.coalesce(func.sum(S.duration_ms), 0)), S, ids).one())
         # medians: a message typed while the AI is still busy makes the mean meaningless
         med = (lambda c: func.percentile_cont(0.5).within_group(c)) if db.get_bind().dialect.name == "postgresql" \
             else func.avg
-        speed = (db.query(med(T.duration_ms), med(T.first_token_ms))
-                 .filter(T.tenant_id == tenant_id, T.source_id == src.id).one())
-        rows = (db.query(S).filter(S.tenant_id == tenant_id, S.source_id == src.id).order_by(S.last_at.desc())
-                .limit(limit).all())
-        users = sorted({r.user_name for r in rows if r.user_name})
-        folders = sorted({f for f in (_folder(r.file_path, k) for r in rows) if f})
+        tq = db.query(med(T.duration_ms), med(T.first_token_ms)).filter(T.tenant_id == tenant_id, T.source_id.in_(ids),
+                                                                         T.started_at >= since, T.started_at <= until)
+        if user:
+            tq = tq.join(S, S.id == T.session_id).filter(S.user_name == user)
+        sp = tq.one()
+        return {"sessions": int(r[0]), "turns": int(r[1]), "tokens_in": int(r[2]), "tokens_out": int(r[3]),
+                "cache_read": int(r[4]), "cache_write": int(r[5]),
+                "cost_usd": round(float(r[6]), 4) if r[6] is not None else None, "last_activity": iso(r[7]),
+                "live": int(r[8]), "rule_hits": int(r[9]), "errors": int(r[10]), "active_ms": int(r[11]),
+                "median_turn_ms": int(sp[0]) if sp[0] is not None else None,
+                "median_first_token_ms": int(sp[1]) if sp[1] is not None else None}
+
+    for src in srcs:
+        k = by_id[src.id]
         done, total = src.sync_done or 0, src.sync_total or 0
-        out.append({
-            "key": k, "name": USAGE_SOURCES[k]["name"], "source_id": src.id,
+        base["programs"].append({
+            "key": k, "name": USAGE_SOURCES[k]["name"], "source_id": src.id, "models": list(src.models_seen or []),
             "sync": {"origin": src.sync_origin, "at": iso(src.synced_at), "files": src.sync_files, "done": done,
                      "total": total, "percent": round(100 * done / total, 1) if total else None},
-            "totals": {"sessions": int(tot[0]), "turns": int(tot[1]), "tokens_in": int(tot[2]), "tokens_out": int(tot[3]),
-                       "cache_read": int(tot[4]), "cache_write": int(tot[5]),
-                       "cost_usd": round(float(tot[6]), 4) if tot[6] is not None else None, "last_activity": iso(tot[7]),
-                       "live": int(tot[8]), "median_turn_ms": int(speed[0]) if speed[0] is not None else None,
-                       "median_first_token_ms": int(speed[1]) if speed[1] is not None else None},
-            "models": list(src.models_seen or []), "users": users, "folders": folders,
-            "sessions": [{"id": str(r.id), "session_key": r.session_key, "user": r.user_name, "project": r.project,
-                          "file_path": r.file_path, "app_version": r.app_version, "origin": r.origin,
-                          "git_branch": r.git_branch,
-                          "files_touched": len((r.activity or {}).get("files") or {}),
-                          "commands_run": sum(((r.activity or {}).get("commands") or {}).values()),
-                          "started_at": iso(r.started_at), "last_activity": iso(r.last_at),
-                          "live": r.last_at is not None and r.last_at >= now - LIVE_WINDOW, "turns": r.turns,
-                          "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cache_read": r.cache_read,
-                          "cost_usd": r.cost_usd, "errors": r.errors} for r in rows]})
-    return {"host_id": host_id, "live_window_minutes": int(LIVE_WINDOW.total_seconds() // 60),
-            "programs": sorted(out, key=lambda p: p["name"])}
+            "totals": totals([src.id])})
+    base["programs"].sort(key=lambda p: (-p["totals"]["sessions"], p["name"]))
+    ids = [src.id for src in srcs if key is None or by_id[src.id] == key]
+    if not ids:
+        return base
+    base["totals"] = totals(ids)
+    base["users"] = sorted(u for (u,) in db.query(S.user_name).filter(S.tenant_id == tenant_id, S.source_id.in_(ids),
+                                                                       S.user_name.isnot(None)).distinct() if u)
+    base["models"] = sorted({m for src in srcs if src.id in ids for m in (src.models_seen or [])})
+    q = scoped(db.query(S), S, ids)
+    base["total_sessions"] = q.count()
+    rows = q.order_by(S.last_at.desc(), S.id.desc()).offset(offset).limit(limit).all()
+    base["folders"] = sorted({f for f in (_folder(r.file_path, by_id[r.source_id]) for r in rows) if f})
+    base["sessions"] = [{
+        "id": str(r.id), "session_key": r.session_key, "app": by_id[r.source_id], "app_name": USAGE_SOURCES[by_id[r.source_id]]["name"],
+        "user": r.user_name, "project": r.project, "file_path": r.file_path, "app_version": r.app_version,
+        "origin": r.origin, "git_branch": r.git_branch,
+        "files_touched": len((r.activity or {}).get("files") or {}),
+        "commands_run": sum(((r.activity or {}).get("commands") or {}).values()),
+        "started_at": iso(r.started_at), "last_activity": iso(r.last_at),
+        "live": r.last_at is not None and r.last_at >= now - LIVE_WINDOW, "turns": r.turns, "active_ms": r.duration_ms,
+        "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cache_read": r.cache_read, "cost_usd": r.cost_usd,
+        "errors": r.errors, "rule_hits": r.rule_hits} for r in rows]
+    return base
+
+
+def _load_readers() -> None:
+    import importlib
+    for name in ("readers_files", "readers_sqlite"):
+        try:
+            importlib.import_module(f"{__package__}.{name}")   # each registers itself
+        except ModuleNotFoundError as e:
+            if e.name != f"{__package__}.{name}":
+                raise
+
+
+_load_readers()

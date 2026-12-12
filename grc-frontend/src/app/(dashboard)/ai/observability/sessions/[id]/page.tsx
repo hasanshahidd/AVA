@@ -1,27 +1,36 @@
 'use client';
 
-/** One session (plan §8.27): cards (with the cache's share of the prompt), a ribbon of its turns, the conversation
- *  with each turn's span tree (agent > model calls and tools), tool, cost and latency hotspots, and the rule hits
- *  with their findings. Administrators read the captured (masked) text, every read audited, and delete it. */
-import { useMemo, useState } from 'react';
+/** One session (plan §8.27): a compact header saying where the session comes from, six key numbers, the rule hits
+ *  grouped per rule (each prompt number jumps to it in the chat), then three views: the conversation (local sessions),
+ *  each turn's steps (agent > model calls and tools), and the tools, costly / slow turns and files it touched.
+ *  Administrators read the captured (masked) text, every read audited, and delete it. */
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ChevronDown, ChevronRight, ListChecks, Ticket } from 'lucide-react';
-import { T, focusRing } from '@/lib/interactive/tokens';
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Info, ListChecks, OctagonAlert, Ticket } from 'lucide-react';
+import { SEV, T, focusRing, sevOf, utc } from '@/lib/interactive/tokens';
 import { ConfirmHost, alertDialog, confirmDialog } from '../../../../helpdesk/_confirm';
 import {
-  QK, RULE_LABEL, deleteSession, errText, getContent, getSession, reviewTurn, ticketFor, type RuleHit, type SessionDetail, type Step, type Turn,
+  CHAT_PAGE, QK, RULE_LABEL, deleteSession, errText, getContent, getSession, reviewTurn, ticketFor, type RuleHitGroup, type SessionDetail, type Step, type Turn,
 } from '../../_api';
 import {
-  Box, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Loading, Segmented, SevChip, SourceMark, StatusDot, TD, TH, btn,
-  compact, ms, pct, usd, when,
+  Box, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Loading, Segmented, SourceMark, StatusDot, TD, TH, btn,
+  compact, ms, pct, shortWhen, usd, when,
 } from '../../_ui';
 import { SessionActions } from '../../_session_actions';
-import { ActivityBox, ChatView } from './_chat';
+import { ActivityBox, ChatView, type ChatFilter } from './_chat';
 
-const VIEWS = [{ value: 'chat', label: 'Chat' }, { value: 'steps', label: 'Steps' }] as const;
-const READ_BY = { agent: 'the CAIVA agent', agentless: 'the agentless scan' } as const;
+type View = 'chat' | 'steps' | 'tools';
+const VIEWS_LOCAL = [{ value: 'chat', label: 'Chat' }, { value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
+const VIEWS_OTHER = [{ value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
+const READ_BY = { agent: 'CAIVA agent', agentless: 'Agentless scan' } as const;
+const READS = { agent: "CAIVA's agent reads it every 5 minutes", agentless: "CAIVA's agentless scan reads it at each scan and rescan" } as const;
+const LIVE_MS = 10 * 60_000;
+const STEPS_PAGE = 20;
+const GROUPS_SHOWN = 5;
+const NUMS_SHOWN = 3;
+const RULE_HITS_HELP = 'Prompts, answers or tool steps that broke an AI rule, e.g. a password or personal data sent to the AI. Masked and raised as a finding.';
 
 /** Steps as a tree: children under their parent span, in time order. */
 function tree(steps: Step[]): { s: Step; depth: number }[] {
@@ -152,40 +161,179 @@ function TurnBlock({ t, open, toggle, canEdit, sessionId }: { t: Turn; open: boo
   );
 }
 
-function Hits({ hits }: { hits: RuleHit[] }) {
+const SEV_ICON = { critical: OctagonAlert, high: AlertTriangle, medium: AlertTriangle, low: Info, info: Info } as const;
+
+/** Rule hits summed per rule: how many, on which prompts (each jumps to it), and the findings they raised. */
+function RuleGroups({ d, onJump, onAllHits }: { d: SessionDetail; onJump: (idx: number) => void; onAllHits: (() => void) | null }) {
   const qc = useQueryClient();
+  const [all, setAll] = useState(false);
   const ticket = useMutation({
     mutationFn: (id: number) => ticketFor(id),
     onSuccess: async (r) => { qc.invalidateQueries({ queryKey: ['ai-obs'] }); await alertDialog(r?.created === false ? 'This finding already has a Help Desk ticket.' : 'Help Desk ticket created.', 'Help Desk'); },
     onError: (e) => alertDialog(errText(e, 'create a ticket for')),
   });
+  const groups: RuleHitGroup[] = d.rule_hit_groups ?? [];
+  const byVuln = useMemo(() => new Map(d.rule_hits.filter((h) => h.vuln_id).map((h) => [h.vuln_id as string, h])), [d.rule_hits]);
+  if (!groups.length) return null;
+  const total = groups.reduce((n, g) => n + g.count, 0);
+  const shown = all ? groups : groups.slice(0, GROUPS_SHOWN);
+  const num = `rounded px-1 font-semibold tabular-nums hover:underline ${focusRing}`;
   return (
-    <table className={`w-full ${DENSE}`}>
-      <thead><tr><th className={TH}>Rule</th><th className={TH}>Severity</th><th className={TH}>Detail</th><th className={TH}>Finding</th><th className={TH} /></tr></thead>
-      <tbody>{hits.map((h) => (
-        <tr key={h.id} className="border-t" style={{ borderColor: T.line }}>
-          <td className={`${TD} font-semibold`}>{RULE_LABEL[h.rule]}</td>
-          <td className={TD}><SevChip severity={h.severity} /></td>
-          <td className={`${TD} max-w-[420px]`}>{h.detail}</td>
-          <td className={TD}>{h.finding_id ? <Link href={`/vulnerabilities/${h.finding_id}`} className="font-semibold hover:underline" style={{ color: T.base }}>{h.finding_status ?? 'open'}</Link>
-            : <span style={{ color: T.faint }}>{h.host_asset_id ? '—' : 'no host: no finding'}</span>}</td>
-          <td className={`${TD} text-right`}>{h.finding_id && (
-            <button type="button" className={btn} style={{ borderColor: T.border }} disabled={ticket.isPending} onClick={() => ticket.mutate(h.finding_id as number)}>
-              <Ticket size={13} className="mr-1 inline" aria-hidden />Help Desk ticket</button>)}</td>
-        </tr>))}</tbody>
-    </table>
+    <Box title={`Rule hits (${total.toLocaleString()})`} sub="Prompts, answers or tool steps that broke an AI rule: masked, and raised as a finding on the AI item or host">
+      <table className={`w-full table-fixed ${DENSE}`} data-obs-rule-groups>
+        <colgroup><col /><col style={{ width: 84 }} /><col style={{ width: 230 }} /><col style={{ width: 230 }} /></colgroup>
+        <thead><tr><th scope="col" className={TH}>Rule</th><th scope="col" className={`${TH} text-right`}>Hits</th><th scope="col" className={TH}>On prompts</th><th scope="col" className={TH}>Finding</th></tr></thead>
+        <tbody>{shown.map((g) => {
+          const sev = sevOf(g.severity);
+          const Icon = SEV_ICON[sev];
+          const rest = g.turns.length - NUMS_SHOWN;
+          const finds = g.findings.map((v) => ({ v, h: byVuln.get(v) }));
+          const first = finds.find((x) => x.h?.finding_id)?.h;
+          return (
+            <tr key={`${g.rule}:${g.severity}`} className="border-t align-top" style={{ borderColor: T.line }} data-obs-rule={g.rule}>
+              <td className={TD}>
+                <span className="flex min-w-0 items-start gap-2">
+                  <Icon size={15} className="mt-[1px] shrink-0" style={{ color: SEV[sev].c }} aria-label={SEV[sev].label} />
+                  <span className="min-w-0">
+                    <span className="block font-semibold" style={{ color: T.text }}>{RULE_LABEL[g.rule] ?? g.rule}</span>
+                    <span className="block truncate text-[11.5px]" style={{ color: T.muted }} title={g.detail}>{SEV[sev].label} · {g.detail}</span>
+                  </span>
+                </span>
+              </td>
+              <td className={`${TD} text-right font-semibold tabular-nums`} style={{ color: T.danger }}>{g.count.toLocaleString()} hit{g.count === 1 ? '' : 's'}</td>
+              <td className={TD}>
+                {g.turns.length ? (
+                  <span className="flex flex-wrap items-center gap-x-0.5 gap-y-0.5">
+                    <span style={{ color: T.muted }}>prompts</span>
+                    {g.turns.slice(0, NUMS_SHOWN).map((n) => (
+                      <button key={n} type="button" onClick={() => onJump(n)} className={num} style={{ color: T.base }} aria-label={`Go to prompt ${n}`}>{n}</button>
+                    ))}
+                    {rest > 0 && (onAllHits
+                      ? <button type="button" onClick={onAllHits} className={num} style={{ color: T.base }} title="Show only the prompts with rule hits">+{rest}</button>
+                      : <span style={{ color: T.muted }}>+{rest}</span>)}
+                  </span>
+                ) : <span style={{ color: T.faint }}>not tied to a prompt</span>}
+              </td>
+              <td className={TD}>
+                {first?.finding_id ? (
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <Link href={`/vulnerabilities/${first.finding_id}`} className="font-semibold hover:underline" style={{ color: T.base }} title={first.vuln_id ?? undefined}>
+                      Finding ({first.finding_status ?? 'open'})</Link>
+                    {finds.length > 1 && <span style={{ color: T.muted }} title={g.findings.join('\n')}>+{finds.length - 1}</span>}
+                    <button type="button" className={`${btn} inline-flex items-center !px-1.5 !py-0.5 !text-[11.5px]`} style={{ borderColor: T.border }}
+                      disabled={ticket.isPending} onClick={() => ticket.mutate(first.finding_id as number)} aria-label="Create a Help Desk ticket for this finding">
+                      <Ticket size={12} className="mr-1" aria-hidden />Ticket</button>
+                  </span>
+                ) : <span style={{ color: T.faint }}>{d.session.host_asset_id ? '—' : 'no host: no finding'}</span>}
+              </td>
+            </tr>
+          );
+        })}</tbody>
+      </table>
+      {groups.length > GROUPS_SHOWN && (
+        <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all}
+          className={`m-2 ml-3 w-fit cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
+          {all ? 'Show fewer' : `Show all ${groups.length} rules`}
+        </button>
+      )}
+    </Box>
   );
 }
 
-export default function SessionPage() {
-  const { id } = useParams<{ id: string }>();
-  const sid = decodeURIComponent(id);
+/** Turns as a small table: prompt number and one value; a click opens the turn. */
+function TurnList({ title, sub, col, rows, value, onPick, empty }: {
+  title: string; sub: string; col: string; rows: Turn[]; value: (t: Turn) => string; onPick: (idx: number) => void; empty: string;
+}) {
+  return (
+    <Box title={title} sub={sub}>
+      {rows.length ? (
+        <table className={`w-full table-fixed ${DENSE}`}>
+          <colgroup><col /><col style={{ width: 120 }} /></colgroup>
+          <thead><tr><th scope="col" className={TH}>Prompt</th><th scope="col" className={`${TH} text-right`}>{col}</th></tr></thead>
+          <tbody>{rows.map((t) => (
+            <tr key={String(t.id)} className="border-t" style={{ borderColor: T.line }}>
+              <td className={TD}><button type="button" onClick={() => onPick(t.idx)} className={`font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Prompt {t.idx}</button>
+                <span className="ml-2 text-[11.5px]" style={{ color: T.muted }}>{shortWhen(t.started_at)}</span></td>
+              <td className={`${TD} text-right tabular-nums`}>{value(t)}</td>
+            </tr>))}</tbody>
+        </table>
+      ) : <Empty title={empty} />}
+    </Box>
+  );
+}
+
+function ToolsView({ d, onPick }: { d: SessionDetail; onPick: (idx: number) => void }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <Box title="Tool hotspots" sub="The tools the AI used most, with their total time and failures">
+        {d.hotspots.tools.length ? (
+          <table className={`w-full table-fixed ${DENSE}`} data-obs-tools>
+            <colgroup><col /><col style={{ width: 110 }} /><col style={{ width: 130 }} /><col style={{ width: 110 }} /></colgroup>
+            <thead><tr><th scope="col" className={TH}>Tool</th><th scope="col" className={`${TH} text-right`}>Calls</th>
+              <th scope="col" className={`${TH} text-right`} title="All calls of the tool added up">Total time</th><th scope="col" className={`${TH} text-right`}>Errors</th></tr></thead>
+            <tbody>{d.hotspots.tools.map((r) => (
+              <tr key={r.tool} className="border-t" style={{ borderColor: T.line }}>
+                <td className={`${TD} font-semibold [overflow-wrap:anywhere]`}>{r.tool}</td>
+                <td className={`${TD} text-right tabular-nums`}>{r.calls.toLocaleString()}</td>
+                <td className={`${TD} text-right tabular-nums`}>{ms(r.total_ms)}</td>
+                <td className={`${TD} text-right tabular-nums`} style={{ color: r.errors ? T.danger : T.faint }}>{r.errors || '—'}</td>
+              </tr>))}</tbody>
+          </table>
+        ) : <Empty title="No tool calls" />}
+      </Box>
+      <div className="grid gap-3 lg:grid-cols-2">
+        <TurnList title="Cost hotspots" sub="The most expensive prompts" col="Cost" rows={d.hotspots.cost} value={(t) => usd(t.cost_usd)} onPick={onPick} empty="No priced prompts" />
+        <TurnList title="Slowest prompts" sub="By active time" col="Active time" rows={d.hotspots.slowest} value={(t) => ms(t.duration_ms)} onPick={onPick} empty="No prompts" />
+      </div>
+      {d.session.origin && <ActivityBox a={d.session.activity} />}
+    </div>
+  );
+}
+
+function StepsView({ d, sid, page, setPage, open, setOpen, onPick }: {
+  d: SessionDetail; sid: string; page: number; setPage: (p: number) => void; open: Record<number, boolean>;
+  setOpen: (f: (o: Record<number, boolean>) => Record<number, boolean>) => void; onPick: (idx: number) => void;
+}) {
+  const [ribbon, setRibbon] = useState<RibbonMetric>('duration');
+  const pages = Math.ceil(d.turns.length / STEPS_PAGE);
+  const rows = d.turns.slice(page * STEPS_PAGE, (page + 1) * STEPS_PAGE);
+  const few = d.turns.length <= 3;
+  const pager = pages > 1 && (
+    <span className="flex items-center gap-1.5 text-[12px] tabular-nums" style={{ color: T.muted }}>
+      Turns {page * STEPS_PAGE + 1}–{page * STEPS_PAGE + rows.length} of {d.turns.length}
+      <button type="button" className={`${btn} !px-2 !py-1`} style={{ borderColor: T.border }} disabled={page === 0} onClick={() => setPage(page - 1)} aria-label="Earlier turns"><ChevronLeft size={13} aria-hidden /></button>
+      <button type="button" className={`${btn} !px-2 !py-1`} style={{ borderColor: T.border }} disabled={page >= pages - 1} onClick={() => setPage(page + 1)} aria-label="Later turns"><ChevronRight size={13} aria-hidden /></button>
+    </span>
+  );
+  return (
+    <div className="flex flex-col gap-3">
+      <Box title="Turns" sub={`Each bar is a turn, its height the ${RIBBON.find((o) => o.value === ribbon)?.label.toLowerCase()}; red = failed. Click to open it.`}
+        right={<Segmented label="Bar height" value={ribbon} options={RIBBON} onChange={setRibbon} />}>
+        <Ribbon d={d} metric={ribbon} onPick={onPick} />
+      </Box>
+      <Box title="Steps" sub="Each turn with its steps: the agent, its model calls and its tools" right={pager || undefined}>
+        {rows.length ? rows.map((t) => (
+          <TurnBlock key={String(t.id)} t={t} sessionId={sid} canEdit={d.can_read_content} open={open[t.idx] ?? few}
+            toggle={() => setOpen((o) => ({ ...o, [t.idx]: !(o[t.idx] ?? few) }))} />
+        )) : <Empty title="No turns left in this session" />}
+      </Box>
+    </div>
+  );
+}
+
+function Def({ k, children, title }: { k: string; children: ReactNode; title?: string }) {
+  return (
+    <div className="flex min-w-0 flex-col">
+      <dt className="text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{k}</dt>
+      <dd className="m-0 min-w-0 truncate text-[12.5px]" style={{ color: T.text }} title={title}>{children ?? <span style={{ color: T.faint }}>—</span>}</dd>
+    </div>
+  );
+}
+
+function Header({ d, sid }: { d: SessionDetail; sid: string }) {
   const router = useRouter();
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: QK.session(sid), queryFn: () => getSession(sid) });
-  const [open, setOpen] = useState<Record<number, boolean>>({});
-  const [ribbon, setRibbon] = useState<RibbonMetric>('duration');
-  const [view, setView] = useState<'chat' | 'steps'>('chat');
+  const s = d.session;
   const del = useMutation({
     mutationFn: (level: 'content' | 'session') => deleteSession(sid, level),
     onSuccess: (_r, level) => { qc.invalidateQueries({ queryKey: ['ai-obs'] }); if (level === 'session') router.push('/ai/observability?tab=sessions'); },
@@ -197,8 +345,111 @@ export default function SessionPage() {
       : 'Delete this whole session with its turns and steps? Rule hits stay as evidence. This cannot be undone.';
     if (await confirmDialog({ message: msg, danger: true, confirmLabel: 'Delete' })) del.mutate(level);
   };
+  const last = utc(s.last_activity);
+  const live = !!last && Date.now() - last.getTime() < LIVE_MS;
+  const app = s.source ?? 'The AI program';
+  const user = s.host_user ?? s.user;
+  return (
+    <section className="flex flex-col gap-2.5 rounded-xl border bg-white px-4 py-3" style={{ borderColor: T.border }} data-obs-session-head>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <SourceMark catalogueKey={d.source?.catalogue_key} name={s.source ?? 'AI'} size={32} />
+          <div className="min-w-0">
+            <h1 className="m-0 flex items-center gap-2 font-bold leading-tight" style={{ color: T.text, fontSize: 17 }}>
+              <span className="truncate">{s.source ?? 'Session'}</span>
+              {s.app_version && <span className="shrink-0 text-[12px] font-normal" style={{ color: T.muted }} title={`The ${app} version that wrote this session`}>v{s.app_version}</span>}
+              {live && <span className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-[1px] text-[11px] font-semibold" style={{ background: '#ECFDF5', color: T.success }}
+                title="Active in the last 10 minutes"><span className="h-1.5 w-1.5 rounded-full" style={{ background: T.success }} aria-hidden />Live</span>}
+            </h1>
+            <p className="m-0 mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] tabular-nums" style={{ color: T.muted }}>
+              <span>{shortWhen(s.started_at)} – {shortWhen(s.last_activity)}</span>
+              <ItemLinks aiItemRef={s.ai_item_ref} hostId={s.host_asset_id} hostName={d.source?.host_asset_name ?? s.host_name} />
+            </p>
+          </div>
+        </div>
+        {d.can_read_content && s.kind === 'telemetry' && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <SessionActions d={d} sid={sid} />
+            <button type="button" className={btn} style={{ borderColor: T.border }} disabled={del.isPending || s.content_deleted} onClick={() => ask('content')}>Delete captured text</button>
+            <button type="button" className={btn} style={{ borderColor: '#FECACA', color: T.danger }} disabled={del.isPending} onClick={() => ask('session')}>Delete session</button>
+          </div>
+        )}
+      </div>
+      <dl className="m-0 grid gap-x-5 gap-y-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+        <Def k="User" title={s.host_user ? 'The account on the host whose files hold this session' : s.user ? 'Salted hash of the user' : undefined}>{user}</Def>
+        {s.origin ? (
+          <>
+            <Def k="Project" title={s.project ?? undefined}>{s.project && <span className="font-mono text-[12px]">{s.project.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}</span>}</Def>
+            <Def k="Branch" title={s.git_branch ?? undefined}>{s.git_branch && <span className="font-mono text-[12px]">{s.git_branch}</span>}</Def>
+            <Def k="Read from" title={s.file_path ?? undefined}>{s.file_path && <span className="font-mono text-[12px]">{s.file_path}</span>}</Def>
+            <Def k="Read by" title={[READ_BY[s.origin], s.app_version && `${app} ${s.app_version}`, d.source?.last_seen && `last read ${when(d.source.last_seen)}`].filter(Boolean).join(' · ')}>
+              {READ_BY[s.origin]}{d.source?.last_seen ? ` · ${shortWhen(d.source.last_seen)}` : ''}
+            </Def>
+          </>
+        ) : (
+          <>
+            <Def k="Sent by" title="Sent to CAIVA over OpenTelemetry or through the CAIVA AI gateway">{s.kind === 'gateway' ? 'CAIVA AI gateway' : 'OpenTelemetry'}</Def>
+            <Def k="Session" title={s.session_key ?? undefined}>{s.session_key && <span className="font-mono text-[12px]">{s.session_key}</span>}</Def>
+          </>
+        )}
+      </dl>
+      {s.origin && (
+        <p className="m-0 text-[12px]" style={{ color: T.ink2 }}>
+          <b className="font-semibold">Where this comes from:</b> {app} writes every prompt, answer and tool step to this file on the PC; {READS[s.origin]}.
+        </p>
+      )}
+    </section>
+  );
+}
+
+const median = (xs: number[]) => {
+  if (!xs.length) return null;
+  const v = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2);
+};
+
+export default function SessionPage() {
+  const { id } = useParams<{ id: string }>();
+  const sid = decodeURIComponent(id);
+  const search = useSearchParams();
+  const q = useQuery({ queryKey: QK.session(sid), queryFn: () => getSession(sid) });
   const d = q.data;
-  const pick = (idx: number) => { setOpen((o) => ({ ...o, [idx]: true })); document.getElementById(`turn-${idx}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  const local = !!d?.session.origin;
+  const [view, setView] = useState<View | null>(null);
+  const shownView: View = view ?? (local ? 'chat' : 'steps');
+  const [chat, setChat] = useState<ChatFilter>(() => ({ since: search.get('from') ?? undefined, until: search.get('to') ?? undefined, offset: 0 }));
+  const [target, setTarget] = useState<number | null>(null);
+  const [stepsPage, setStepsPage] = useState(0);
+  const [open, setOpen] = useState<Record<number, boolean>>({});
+  const [stepTarget, setStepTarget] = useState<number | null>(null);
+  const clearTarget = useCallback(() => setTarget(null), []);
+
+  // a turn opened from the ribbon or a hotspot: its page of the Steps view, then scroll to it once shown
+  const pickStep = (idx: number) => {
+    const at = d ? d.turns.findIndex((t) => t.idx === idx) : -1;
+    setView('steps');
+    if (at >= 0) setStepsPage(Math.floor(at / STEPS_PAGE));
+    setOpen((o) => ({ ...o, [idx]: true }));
+    setStepTarget(idx);
+  };
+  useEffect(() => {
+    if (stepTarget == null) return;
+    document.getElementById(`turn-${stepTarget}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setStepTarget(null);
+  }, [stepTarget, stepsPage, shownView]);
+  // a prompt's number: the whole conversation unfiltered, on the page that holds it
+  const jump = (idx: number) => {
+    if (!local) { pickStep(idx); return; }
+    setView('chat');
+    setChat({ offset: Math.floor((idx - 1) / CHAT_PAGE) * CHAT_PAGE });
+    setTarget(idx);
+    document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const allHits = local ? () => { setView('chat'); setChat({ only: 'rule_hits', offset: 0 }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } : null;
+
+  const hits = (d?.rule_hit_groups ?? []).reduce((n, g) => n + g.count, 0) || (d?.rule_hits.length ?? 0);
+  const durations = useMemo(() => (d?.ribbon ?? []).map((r) => r.duration_ms), [d?.ribbon]);
   return (
     <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1" data-obs-session={sid}>
       <Link href="/ai/observability?tab=sessions" className={`inline-flex w-fit items-center gap-1 text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
@@ -206,84 +457,33 @@ export default function SessionPage() {
       </Link>
       {q.isLoading ? <Loading what="the session" /> : q.isError || !d ? <Failed message="Could not load this session. It may have been deleted." onRetry={() => q.refetch()} /> : (
         <>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3">
-              <SourceMark catalogueKey={d.source?.catalogue_key} name={d.session.source ?? 'AI'} size={36} />
-              <div className="min-w-0">
-                <h1 className="truncate text-[19px] font-bold" style={{ color: T.text }}>{d.session.source ?? 'Session'}</h1>
-                <p className="flex flex-wrap items-center gap-x-3 text-[12px]" style={{ color: T.muted }}>
-                  <span>{when(d.session.started_at)} to {when(d.session.last_activity)}</span>
-                  {d.session.host_user ? <span title="The account on the host whose files hold this session">user <b className="font-semibold" style={{ color: T.ink2 }}>{d.session.host_user}</b></span>
-                    : d.session.user && <span className="font-mono" title="Salted hash of the user">user {d.session.user}</span>}
-                  {d.session.session_key && <span className="font-mono">{d.session.session_key}</span>}
-                  <ItemLinks aiItemRef={d.session.ai_item_ref} hostId={d.session.host_asset_id} hostName={d.source?.host_asset_name ?? d.session.host_name} />
-                </p>
-                {d.session.origin && (
-                  <dl className="m-0 mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]" data-obs-local={d.session.origin}>
-                    {d.session.project && <><dt style={{ color: T.muted }}>Project folder</dt><dd className="m-0 font-mono" style={{ color: T.ink2, overflowWrap: 'anywhere' }}>{d.session.project}</dd></>}
-                    {d.session.git_branch && <><dt style={{ color: T.muted }}>Git branch</dt><dd className="m-0 font-mono" style={{ color: T.ink2 }}>{d.session.git_branch}</dd></>}
-                    {d.session.file_path && <><dt style={{ color: T.muted }}>Session file</dt><dd className="m-0 font-mono" style={{ color: T.ink2, overflowWrap: 'anywhere' }}>{d.session.file_path}</dd></>}
-                    <dt style={{ color: T.muted }}>Read by</dt>
-                    <dd className="m-0" style={{ color: T.ink2 }}>{READ_BY[d.session.origin]}{d.session.app_version ? ` · program version ${d.session.app_version}` : ''}</dd>
-                  </dl>
-                )}
-              </div>
-            </div>
-            {d.can_read_content && d.session.kind === 'telemetry' && (
-              <div className="flex flex-wrap gap-2">
-                <SessionActions d={d} sid={sid} />
-                <button type="button" className={btn} style={{ borderColor: T.border }} disabled={del.isPending || d.session.content_deleted} onClick={() => ask('content')}>Delete captured text</button>
-                <button type="button" className={btn} style={{ borderColor: T.danger, color: T.danger }} disabled={del.isPending} onClick={() => ask('session')}>Delete session</button>
-              </div>
-            )}
-          </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
+          <Header d={d} sid={sid} />
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6" data-obs-metrics>
             {[
-              { label: 'Turns', value: compact(d.cards.turns), sub: `${d.cards.errors} with errors (${pct(d.cards.error_rate, 0)})` },
-              { label: 'Duration', value: ms(d.cards.duration_total_ms), sub: `avg ${ms(d.cards.duration_avg_ms)} per turn` },
-              { label: 'Slowest turn', value: ms(d.cards.duration_max_ms), sub: 'longest single turn' },
-              { label: 'Tokens in', value: compact(d.cards.tokens_in), sub: d.session.from_metrics ? 'from metrics' : 'prompt' },
-              { label: 'Tokens out', value: compact(d.cards.tokens_out), sub: 'reply' },
-              { label: 'Cache impact', value: d.cards.cache_share == null ? '—' : pct(d.cards.cache_share, 0),
-                sub: `${compact(d.cards.cache_read)} prompt tokens read from cache`, hint: 'Share of the prompt served from the provider\'s prompt cache (cheaper and faster)' },
-              { label: 'Cost', value: usd(d.cards.cost_usd), sub: d.session.from_metrics ? 'from metrics' : 'sent or priced' },
+              { label: 'Prompts', value: compact(d.cards.turns), sub: `${d.cards.errors} with errors (${pct(d.cards.error_rate, 0)})`, hint: 'Messages the user typed' },
+              { label: 'Active time', value: ms(d.cards.duration_total_ms), sub: 'busy answering; pauses over 15 min not counted', hint: 'Time the AI was busy answering; pauses over 15 minutes are not counted' },
+              { label: 'Median answer', value: ms(median(durations)), sub: `slowest ${ms(d.cards.duration_max_ms)}`, hint: 'Half of the prompts were answered faster than this' },
+              { label: 'Tokens out', value: compact(d.cards.tokens_out), sub: `${compact(d.cards.tokens_in)} in · ${compact(d.cards.cache_read)} cached`,
+                hint: `Tokens the AI wrote. In: new prompt tokens; cached: read from the prompt cache (cheaper)${d.cards.cache_share != null ? `, ${pct(d.cards.cache_share, 0)} of the prompt` : ''}` },
+              { label: 'Cost', value: usd(d.cards.cost_usd), sub: d.session.from_metrics ? 'from metrics' : 'at list price', hint: "At the vendor's list price (a subscription may cost the company less)" },
+              { label: 'Rule hits', value: compact(hits), bad: hits > 0, sub: hits ? `${(d.rule_hit_groups ?? []).length || '—'} rule${(d.rule_hit_groups ?? []).length === 1 ? '' : 's'} broken` : 'none', hint: RULE_HITS_HELP },
             ].map((k) => <KpiTile key={k.label} k={k} />)}
           </div>
-          <Box title="Turns" sub={`Each bar is a turn, its height the ${RIBBON.find((o) => o.value === ribbon)?.label.toLowerCase()}; red = failed. Click to open it.`}
-            right={<Segmented label="Bar height" value={ribbon} options={RIBBON} onChange={setRibbon} />}>
-            <Ribbon d={d} metric={ribbon} onPick={pick} />
-          </Box>
-          <div className="grid gap-3 xl:grid-cols-3">
-            <Box title="Tool hotspots" sub="Most used tools">
-              {d.hotspots.tools.length ? (
-                <table className={`w-full ${DENSE}`}><thead><tr><th className={TH}>Tool</th><th className={`${TH} text-right`}>Calls</th><th className={`${TH} text-right`}>Time</th><th className={`${TH} text-right`}>Errors</th></tr></thead>
-                  <tbody>{d.hotspots.tools.map((r) => (
-                    <tr key={r.tool} className="border-t" style={{ borderColor: T.line }}><td className={`${TD} font-semibold`}>{r.tool}</td><td className={`${TD} text-right tabular-nums`}>{r.calls}</td>
-                      <td className={`${TD} text-right tabular-nums`}>{ms(r.total_ms)}</td><td className={`${TD} text-right tabular-nums`} style={{ color: r.errors ? T.danger : undefined }}>{r.errors}</td></tr>))}</tbody></table>
-              ) : <Empty title="No tool calls" />}
-            </Box>
-            <Box title="Cost hotspots" sub="Most expensive turns">
-              {d.hotspots.cost.length ? <ul>{d.hotspots.cost.map((t) => (
-                <li key={String(t.id)}><button type="button" onClick={() => pick(t.idx)} className={`flex w-full justify-between border-t px-4 py-1.5 text-[12px] hover:bg-[#F8FAFC] ${focusRing}`} style={{ borderColor: T.line }}>
-                  <span className="font-semibold">Turn {t.idx}</span><span className="tabular-nums">{usd(t.cost_usd)}</span></button></li>))}</ul>
-                : <Empty title="No priced turns" />}
-            </Box>
-            <Box title="Slowest turns">
-              <ul>{d.hotspots.slowest.map((t) => (
-                <li key={String(t.id)}><button type="button" onClick={() => pick(t.idx)} className={`flex w-full justify-between border-t px-4 py-1.5 text-[12px] hover:bg-[#F8FAFC] ${focusRing}`} style={{ borderColor: T.line }}>
-                  <span className="font-semibold">Turn {t.idx}</span><span className="tabular-nums">{ms(t.duration_ms)}</span></button></li>))}</ul>
-            </Box>
+          <RuleGroups d={d} onJump={jump} onAllHits={allHits} />
+          <div className="flex scroll-mt-2 flex-wrap items-center gap-3" data-obs-views>
+            <Segmented label="View" value={shownView} options={local ? VIEWS_LOCAL : VIEWS_OTHER} onChange={(v) => setView(v)} />
+            <span className="text-[12px]" style={{ color: T.muted }}>
+              {shownView === 'chat' ? 'The prompts and answers as they happened; open a tool to see what it asked and got back.'
+                : shownView === 'steps' ? 'Each turn broken into its steps, with their timing, tokens and cost.' : 'Which tools the AI used, its costliest and slowest prompts, and what it touched.'}
+            </span>
           </div>
-          {d.rule_hits.length > 0 && <Box title="Rule hits" sub="What was not allowed, and the finding it raised on the AI item or host"><Hits hits={d.rule_hits} /></Box>}
-          {d.session.origin && <ActivityBox a={d.session.activity} />}
-          <Box title="Conversation" sub={d.session.origin && view === 'chat' ? 'The prompts and answers as they happened; open a tool call to see what it asked and got back'
-            : 'Each turn with its steps: the agent, its model calls and its tools'}
-            right={d.session.origin ? <Segmented label="View" value={view} options={VIEWS} onChange={setView} /> : undefined}>
-            {d.session.origin && view === 'chat' ? <ChatView sid={sid} /> : d.turns.length ? d.turns.map((t) => (
-              <TurnBlock key={String(t.id)} t={t} sessionId={sid} canEdit={d.can_read_content} open={open[t.idx] ?? d.turns.length <= 3}
-                toggle={() => setOpen((o) => ({ ...o, [t.idx]: !(o[t.idx] ?? d.turns.length <= 3) }))} />
-            )) : <Empty title="No turns left in this session" />}
-          </Box>
+          {shownView === 'chat' && local ? (
+            <Box title="Conversation" sub="Your prompts on the right, the AI's answers on the left, each with its own time, tokens and cost">
+              <ChatView sid={sid} f={chat} setF={setChat} canSearch={d.can_read_content} target={target} onTargetShown={clearTarget} />
+            </Box>
+          ) : shownView === 'tools' ? <ToolsView d={d} onPick={jump} /> : (
+            <StepsView d={d} sid={sid} page={stepsPage} setPage={setStepsPage} open={open} setOpen={setOpen} onPick={pickStep} />
+          )}
         </>
       )}
       <ConfirmHost />

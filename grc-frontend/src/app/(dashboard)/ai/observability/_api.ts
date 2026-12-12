@@ -63,28 +63,38 @@ export type SessionRow = {
 /** What the session's tool calls touched, with counts: tools, MCP servers, files, programs run, websites. */
 export type SessionActivity = Partial<Record<'tools' | 'mcp' | 'files' | 'commands' | 'web' | 'subagents', Record<string, number>>>;
 
-/** One host's AI programs read off their own session files (GET /local-usage). */
+/** One host's AI programs read off their own session files, over a time range (GET /local-usage). */
+export type LocalUsageTotals = { sessions: number; turns: number; tokens_in: number; tokens_out: number; cache_read: number; cache_write: number;
+  cost_usd: number | null; last_activity: string | null; live: number; rule_hits: number; errors: number; active_ms: number;
+  median_turn_ms: number | null; median_first_token_ms: number | null };
+export type LocalUsageSession = { id: string; session_key: string; app: string; app_name: string; user: string | null; project: string | null;
+  file_path: string | null; app_version: string | null; origin: 'agent' | 'agentless' | null; git_branch: string | null; files_touched: number;
+  commands_run: number; started_at: string | null; last_activity: string | null; live: boolean; turns: number; active_ms: number | null;
+  tokens_in: number; tokens_out: number; cache_read: number; cost_usd: number | null; errors: number; rule_hits: number };
 export type LocalUsage = {
-  host_id: number; live_window_minutes: number;
+  host_id: number; live_window_minutes: number; range: { since: string; until: string };
   programs: {
-    key: string; name: string; source_id: number; models: string[]; users: string[]; folders: string[];
+    key: string; name: string; source_id: number; models: string[];
     sync: { origin: 'agent' | 'agentless' | null; at: string | null; files: number | null; done: number; total: number; percent: number | null };
-    totals: { sessions: number; turns: number; tokens_in: number; tokens_out: number; cache_read: number; cache_write: number;
-      cost_usd: number | null; last_activity: string | null; live: number; median_turn_ms: number | null; median_first_token_ms: number | null };
-    sessions: { id: string; session_key: string; user: string | null; project: string | null; file_path: string | null;
-      app_version: string | null; origin: string | null; started_at: string | null; last_activity: string | null; live: boolean;
-      turns: number; tokens_in: number; tokens_out: number; cache_read: number; cost_usd: number | null; errors: number;
-      git_branch: string | null; files_touched: number; commands_run: number }[];
+    totals: LocalUsageTotals;
   }[];
+  /** For the chosen app (or all apps): null when the host has none of them. */
+  totals: LocalUsageTotals | null; users: string[]; models: string[]; folders: string[];
+  sessions: LocalUsageSession[]; total_sessions: number; offset: number; limit: number;
 };
+/** key omitted = every app on the host; since / until are ISO (UTC). */
+export type LocalUsageParams = { key?: string; since?: string; until?: string; host_user?: string; offset?: number; limit?: number };
 
 /** A page of a session as a chat (GET /sessions/{id}/conversation). */
 export type ChatItem = { role: 'prompt' | 'reply' | 'tool_input' | 'tool_output'; text: string; truncated: boolean;
   secrets_masked: number; pii_masked: boolean; span_id: string | null; tool: string | null; tool_status: 'ok' | 'error' | null; tool_ms: number | null };
-export type ChatTurn = { id: number; idx: number; started_at: string | null; duration_ms: number; first_token_ms: number | null;
-  model: string | null; tokens_in: number; tokens_out: number; cache_read: number; cost_usd: number | null; status: 'ok' | 'error';
-  tool_calls: number; items: ChatItem[] };
-export type ChatPage = { total: number; offset: number; can_read_content: boolean; content_deleted: boolean; turns: ChatTurn[] };
+/** idx is the prompt's number in the whole session (whatever the filter); duration_ms is its active time. */
+export type ChatTurn = { id: number; idx: number; started_at: string | null; ended_at: string | null; duration_ms: number; first_token_ms: number | null;
+  model: string | null; tokens_in: number; tokens_out: number; cache_read: number; cache_write: number; cost_usd: number | null; status: 'ok' | 'error';
+  errors: number; rule_hits: number; tool_calls: number; tools_used: { name: string; count: number }[]; items: ChatItem[] };
+export type ChatPage = { total: number; turns_in_session: number; offset: number; can_read_content: boolean; content_deleted: boolean; turns: ChatTurn[] };
+/** since / until ISO (UTC); q = text search (administrators only). */
+export type ChatParams = { offset: number; limit?: number; since?: string; until?: string; only?: 'errors' | 'rule_hits'; q?: string };
 export type SessionPage = {
   rows: SessionRow[]; total: number; page: number; page_size: number; sources: Source[]; capture_text: boolean; can_read_content: boolean;
 };
@@ -112,8 +122,10 @@ export type RuleHit = {
   vuln_id: string | null; created_at: string; finding_id?: number | null; finding_status?: string | null;
   source?: string | null; host_name?: string | null;
 };
+/** Rule hits summed per rule and severity: on which prompts (session numbers) and the findings (vuln ids) raised. */
+export type RuleHitGroup = { rule: RuleKey; severity: string; count: number; turns: number[]; findings: string[]; first_at: string | null; detail: string };
 export type SessionDetail = {
-  session: SessionRow; source: Source | null; can_read_content: boolean; turns: Turn[]; rule_hits: RuleHit[];
+  session: SessionRow; source: Source | null; can_read_content: boolean; turns: Turn[]; rule_hits: RuleHit[]; rule_hit_groups?: RuleHitGroup[];
   cards: { turns: number; errors: number; error_rate: number; duration_avg_ms: number | null; duration_max_ms: number | null;
     duration_total_ms: number; cost_usd: number | null; tokens_in: number | null; tokens_out: number | null; cache_read: number;
     cache_write: number; cache_share: number | null };
@@ -180,8 +192,8 @@ export const QK = {
   sessions: (p: Record<string, unknown>) => ['ai-obs', 'sessions', p] as const,
   session: (id: string) => ['ai-obs', 'session', id] as const,
   content: (id: number | string) => ['ai-obs', 'content', id] as const,
-  localUsage: (hostId: number, key?: string) => ['ai-obs', 'local-usage', hostId, key ?? null] as const,
-  chat: (id: string) => ['ai-obs', 'chat', id] as const,
+  localUsage: (hostId: number, p: LocalUsageParams) => ['ai-obs', 'local-usage', hostId, p] as const,
+  chat: (id: string, p: ChatParams) => ['ai-obs', 'chat', id, p] as const,
   graph: (r: Range, f: Filters) => ['ai-obs', 'graph', r, f] as const,
   behaviour: (r: Range, f: Filters) => ['ai-obs', 'behaviour', r, f] as const,
   sources: ['ai-obs', 'sources'] as const,
@@ -201,9 +213,10 @@ export const getInsights = (range: Range, f: Filters) => get<Insights>('/insight
 export const getSessions = (p: Record<string, unknown>) => get<SessionPage>('/sessions', p);
 export const getSession = (id: string) => get<SessionDetail>(`/sessions/${encodeURIComponent(id)}`);
 export const getContent = (turnId: number | string) => get<TurnContent>(`/turns/${turnId}/content`);
-export const getLocalUsage = (hostId: number, key?: string) => get<LocalUsage>('/local-usage', { host_id: hostId, key });
-export const getChat = (sessionId: string, offset: number, limit = 20) =>
-  get<ChatPage>(`/sessions/${encodeURIComponent(sessionId)}/conversation`, { offset, limit });
+export const getLocalUsage = (hostId: number, p: LocalUsageParams) => get<LocalUsage>('/local-usage', { host_id: hostId, ...p });
+export const CHAT_PAGE = 20;
+export const getChat = (sessionId: string, p: ChatParams) =>
+  get<ChatPage>(`/sessions/${encodeURIComponent(sessionId)}/conversation`, { limit: CHAT_PAGE, ...p });
 export const getGraph = (range: Range, f: Filters) => get<Graph>('/graph', { range, ...f });
 export const getBehaviour = (range: Range, f: Filters) =>
   get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, ...f });

@@ -85,10 +85,20 @@ def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200
 
 
 @router.get("/local-usage", description="One host's AI usage read off its AI programs' session files (agent / agentless)")
-def local_usage_for_host(host_id: int, key: Optional[str] = Query(None, max_length=64), db: Session = Depends(get_db),
-                         user=Depends(require_view)):
+def local_usage_for_host(host_id: int, key: Optional[str] = Query(None, max_length=64),
+                         since: Optional[datetime] = None, until: Optional[datetime] = None,
+                         host_user: Optional[str] = Query(None, max_length=128), offset: int = Query(0, ge=0),
+                         limit: int = Query(25, ge=1, le=100), db: Session = Depends(get_db), user=Depends(require_view)):
     from .local_usage import host_usage
-    return host_usage(db, _tenant(db), host_id, key)
+    return host_usage(db, _tenant(db), host_id, key, _naive(since), _naive(until), host_user, offset, limit)
+
+
+def _naive(v: Optional[datetime]) -> Optional[datetime]:
+    """A query date in UTC without its zone (the tables store naive UTC)."""
+    if v is None or v.tzinfo is None:
+        return v
+    from datetime import timezone
+    return v.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _session(db: Session, tid: int, sid: int) -> AiObsSession:
@@ -145,16 +155,41 @@ CHAT_PAGE = 20
 @router.get("/sessions/{sid}/conversation", description="A page of the session as a chat: each turn's prompt, answer "
                                                          "and tool calls in order, with its timing (admins; audited)")
 def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0), limit: int = Query(CHAT_PAGE, ge=1, le=50),
+                         since: Optional[datetime] = None, until: Optional[datetime] = None,
+                         only: Optional[Literal["errors", "rule_hits"]] = None, q: Optional[str] = Query(None, max_length=200),
                          db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     s = _session(db, tid, sid)
-    total = db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.session_id == s.id).count()
-    turns = (db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.session_id == s.id)
-             .order_by(AiObsTurn.started_at, AiObsTurn.id).offset(offset).limit(limit).all())
     can_read = check_permission(user, db, EDIT)
+    T = AiObsTurn
+    base = db.query(T).filter(T.tenant_id == tid, T.session_id == s.id)
+    # each turn keeps its number in the whole session, whatever the filter
+    numbered = {tid_: i for i, (tid_,) in enumerate(base.with_entities(T.id).order_by(T.started_at, T.id), 1)}
+    since, until = _naive(since), _naive(until)
+    if since:
+        base = base.filter(T.started_at >= since)
+    if until:
+        base = base.filter(T.started_at <= until)
+    if only == "errors":
+        base = base.filter(T.errors > 0)
+    elif only == "rule_hits":
+        base = base.filter(T.rule_hits > 0)
+    if q and q.strip() and can_read:      # text search needs the right to read the text
+        like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
+        hit = db.query(AiObsPayload.turn_id).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(in_session),
+                                                     AiObsPayload.text.ilike(like, escape="\\"))
+        base = base.filter(T.id.in_(hit))
+    total = base.count()
+    turns = base.order_by(T.started_at, T.id).offset(offset).limit(limit).all()
     ids = [t.id for t in turns]
     texts: Dict[int, list] = {}
     tools: Dict[tuple, Any] = {}
+    used: Dict[int, Dict[str, int]] = {}
+    for sp in db.query(AiObsSpan.turn_id, AiObsSpan.tool_name).filter(
+            AiObsSpan.tenant_id == tid, AiObsSpan.turn_id.in_(ids or [-1]), AiObsSpan.kind == "execute_tool"):
+        d = used.setdefault(sp.turn_id, {})
+        d[sp.tool_name or "tool"] = d.get(sp.tool_name or "tool", 0) + 1
     if can_read and ids:
         for p in (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(ids))
                   .order_by(AiObsPayload.id)):
@@ -173,11 +208,17 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
                 "pii_masked": p.pii_masked, "span_id": p.span_id, "tool": sp.tool_name if sp is not None else None,
                 "tool_status": sp.status if sp is not None else None, "tool_ms": sp.duration_ms if sp is not None else None}
 
-    return {"total": total, "offset": offset, "can_read_content": can_read, "content_deleted": bool(s.content_deleted_at),
-            "turns": [{"id": t.id, "idx": offset + i + 1, "started_at": stats.iso(t.started_at), "duration_ms": t.duration_ms,
+    return {"total": total, "turns_in_session": len(numbered), "offset": offset, "can_read_content": can_read,
+            "content_deleted": bool(s.content_deleted_at),
+            "turns": [{"id": t.id, "idx": numbered.get(t.id, offset + i + 1), "started_at": stats.iso(t.started_at),
+                       "ended_at": stats.iso(t.ended_at), "duration_ms": t.duration_ms,
                        "first_token_ms": t.first_token_ms, "model": t.model, "tokens_in": t.tokens_in,
-                       "tokens_out": t.tokens_out, "cache_read": t.cache_read, "cost_usd": t.cost_usd, "status": t.status,
-                       "tool_calls": t.tool_calls, "items": [item(p) for p in texts.get(t.id, [])]}
+                       "tokens_out": t.tokens_out, "cache_read": t.cache_read, "cache_write": t.cache_write,
+                       "cost_usd": t.cost_usd, "status": t.status, "errors": t.errors, "rule_hits": t.rule_hits,
+                       "tool_calls": t.tool_calls,
+                       "tools_used": sorted(({"name": k, "count": v} for k, v in used.get(t.id, {}).items()),
+                                            key=lambda x: -x["count"]),
+                       "items": [item(p) for p in texts.get(t.id, [])]}
                       for i, t in enumerate(turns)]}
 
 

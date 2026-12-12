@@ -88,8 +88,8 @@ def month_usd(src: AiObsSource) -> float:
 
 
 class Hits:
-    def __init__(self, db: Session, tenant_id: int):
-        self.db, self.tid = db, tenant_id
+    def __init__(self, db: Session, tenant_id: int, max_hits: Optional[int] = MAX_HITS):
+        self.db, self.tid, self.max = db, tenant_id, max_hits
         self.rows: List[Tuple[AiObsRuleHit, AiObsSource]] = []
         self.seen: set = set()
         self.dropped = 0
@@ -104,7 +104,7 @@ class Hits:
                 AiObsRuleHit.turn_id == turn.id, AiObsRuleHit.subject == subject[:200]).first() is not None:
             self.seen.add(key)                       # already recorded by an earlier send of the same lines
             return
-        if len(self.rows) >= MAX_HITS:
+        if self.max is not None and len(self.rows) >= self.max:
             self.dropped += 1
             return
         self.seen.add(key)
@@ -119,11 +119,11 @@ class Hits:
         self.rows.append((h, src))
 
 
-def evaluate(db: Session, batch) -> Hits:
+def evaluate(db: Session, batch, max_hits: Optional[int] = MAX_HITS) -> Hits:
     """Run the tenant's rules over the batch's new spans and the budgets of its sources. Never commits."""
     from grc.models import ITAsset
     rules = batch.cfg["rules"]
-    hits = Hits(db, batch.tid)
+    hits = Hits(db, batch.tid, max_hits)
     by_id = {s.id: s for s in batch.sources.values()}
     host_ids = {s.host_asset_id or s.suggested_host_id for s in by_id.values()} - {None}
     hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.tenant_id == batch.tid, ITAsset.id.in_(host_ids or [-1]))}

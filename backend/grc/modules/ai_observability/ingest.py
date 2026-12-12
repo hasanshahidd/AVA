@@ -693,6 +693,27 @@ def _store_point(b: Batch, pt: Dict[str, Any], last: Dict[str, float], stored: s
 
 # ─── aggregates ──────────────────────────────────────────────────────────────
 
+IDLE_GAP = timedelta(minutes=15)    # no step for this long = nobody was working (left open, resumed days later)
+
+
+def active_ms(rows) -> int:
+    """Time the turn was actually busy: its steps merged, plus the short waits between them. A gap longer than IDLE_GAP
+    is idle time and does not count; the turn's own wrapper step spans everything, so it counts only when alone."""
+    steps = [r for r in rows if r.kind != "invoke_agent"] or list(rows)
+    spans = sorted((r.started_at, r.started_at + timedelta(milliseconds=r.duration_ms or 0)) for r in steps)
+    total, cur_s, cur_e = timedelta(0), spans[0][0], spans[0][1]
+    for s, e in spans[1:]:
+        if s <= cur_e:
+            cur_e = max(cur_e, e)
+            continue
+        total += cur_e - cur_s
+        if s - cur_e <= IDLE_GAP:
+            total += s - cur_e
+        cur_s, cur_e = s, e
+    total += cur_e - cur_s
+    return min(int(total.total_seconds() * 1000), 2 ** 31 - 1)
+
+
 def refresh_turn(db: Session, t: AiObsTurn) -> None:
     S = AiObsSpan
     rows = db.query(S.kind, S.started_at, S.duration_ms, S.model, S.tokens_in, S.tokens_out, S.cache_read,
@@ -702,7 +723,7 @@ def refresh_turn(db: Session, t: AiObsTurn) -> None:
     t.spans = len(rows)
     t.started_at = min(r.started_at for r in rows)
     t.ended_at = max(r.started_at + timedelta(milliseconds=r.duration_ms or 0) for r in rows)
-    t.duration_ms = int((t.ended_at - t.started_at).total_seconds() * 1000)
+    t.duration_ms = active_ms(rows)
     t.tool_calls = sum(1 for r in rows if r.kind == "execute_tool")
     # model calls carry the usage; an agent span's totals repeat it, so those count only when there is no chat step
     usage = [r for r in rows if r.kind == "chat"] or rows

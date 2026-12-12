@@ -25,7 +25,7 @@ export const HEALTH: Record<AiRouteHealth['status'], { label: string; cls: strin
 const HEALTH_HELP = 'From real gateway traffic: down at 25% errors once a route has 20 calls, or when its last 10 calls all failed; degraded at 5% errors or p95 latency over twice its 7-day median (20 calls or more); not enough traffic below 20 calls; idle with no calls.';
 
 export const compact = (n?: number | null) => (n == null ? '—' : Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n));
-export const usd = (n?: number | null) => (n == null ? '—' : n < 0.01 && n > 0 ? '< $0.01' : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`);
+export const usd = (n?: number | null) => (n == null ? '—' : n < 0.01 && n > 0 ? '< $0.01' : `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 export const pct = (n?: number | null) => (n == null ? '—' : `${(n * 100).toFixed(n > 0 && n < 0.1 ? 1 : 0)}%`);
 export const ms = (n?: number | null) => {
   if (n == null) return '—';

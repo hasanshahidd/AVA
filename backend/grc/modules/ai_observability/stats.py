@@ -747,6 +747,7 @@ def session_detail(db: Session, tid: int, s: AiObsSession, can_read_content: boo
             "ribbon": [{"turn_id": t["id"], "idx": t["idx"], "cost_usd": t["cost_usd"], "duration_ms": t["duration_ms"],
                         "tokens": (t["tokens_in"] or 0) + (t["tokens_out"] or 0), "status": t["status"]} for t in turns],
             "turns": turns, "hotspots": _hotspots(turns, tools), "rule_hits": [hit_view(h) for h in hits],
+            "rule_hit_groups": hit_groups(hits, {t["id"]: t["idx"] for t in turns}),
             "can_read_content": can_read_content}
 
 
@@ -783,6 +784,25 @@ def gateway_session_detail(db: Session, tid: int, sid: str) -> Optional[Dict[str
             "ribbon": [{"turn_id": t["id"], "idx": t["idx"], "cost_usd": t["cost_usd"], "duration_ms": t["duration_ms"],
                         "tokens": t["tokens_in"] + t["tokens_out"], "status": t["status"]} for t in turns],
             "turns": turns, "hotspots": _hotspots(turns, {}), "rule_hits": [], "can_read_content": False}
+
+
+_SEV = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+
+
+def hit_groups(hits: List[AiObsRuleHit], idx: Dict[int, int]) -> List[Dict[str, Any]]:
+    """Rule hits summed per rule and severity: how many, on which prompts, and the findings they raised."""
+    by: Dict[tuple, Dict[str, Any]] = {}
+    for h in hits:
+        g = by.setdefault((h.rule, h.severity), {"rule": h.rule, "severity": h.severity, "count": 0, "turns": [],
+                                                 "findings": [], "first_at": iso(h.created_at), "detail": h.detail})
+        g["count"] += 1
+        if h.turn_id in idx and idx[h.turn_id] not in g["turns"]:
+            g["turns"].append(idx[h.turn_id])
+        if h.vuln_id and h.vuln_id not in g["findings"]:
+            g["findings"].append(h.vuln_id)
+    for g in by.values():
+        g["turns"].sort()
+    return sorted(by.values(), key=lambda g: (-_SEV.get((g["severity"] or "").lower(), 0), -g["count"]))
 
 
 def hit_view(h: AiObsRuleHit) -> Dict[str, Any]:

@@ -48,25 +48,47 @@ def _octal(s: str) -> str:
     return "".join(f"\\0{b:03o}" for b in s.encode("utf-8"))
 
 
+_UNIX = ("linux", "darwin")
+
+
+def _names(spec: Dict[str, Any], oses) -> List[str]:
+    """The file-name patterns to list (the last part of every glob; a database's -wal file with it)."""
+    out = set()
+    for s in spec["sources"]:
+        for o in oses:
+            for g in s["globs"][o]:
+                n = g.rsplit("/", 1)[-1]
+                out.add(n)
+                if s.get("kind") == "sqlite":
+                    out.add(n + "-wal")
+    return sorted(out)
+
+
 def linux_list_script(spec: Dict[str, Any]) -> str:
-    roots = sorted({r for s in spec["sources"] for r in s["roots"]})
+    roots = sorted({r for s in spec["sources"] for o in _UNIX for r in s["roots"][o]})
+    names = "\\( " + " -o ".join("-name " + _q_sh(n) for n in _names(spec, _UNIX)) + " \\)"
     since = _since_local(spec)
     # Linux homes and macOS homes (/Users, /var/root); macOS find has no -printf, so stat -f lists those
     return ("if find / -maxdepth 0 -printf '' 2>/dev/null ; then G=1; else G=0; fi; "
             "for h in /root /home/* /Users/* /var/root; do for r in " + " ".join(_q_sh(r) for r in roots) + "; do d=\"$h/$r\"; "
-            "[ -d \"$d\" ] || continue; if [ $G = 1 ]; then find \"$d\" -type f -name '*.jsonl' -newermt " + _q_sh(since) +
-            " -printf '%s\\t%T@\\t%p\\n' 2>/dev/null ; else find \"$d\" -type f -name '*.jsonl' -newermt " + _q_sh(since) +
+            "[ -d \"$d\" ] || continue; if [ $G = 1 ]; then find \"$d\" -type f " + names + " -newermt " + _q_sh(since) +
+            " -printf '%s\\t%T@\\t%p\\n' 2>/dev/null ; else find \"$d\" -type f " + names + " -newermt " + _q_sh(since) +
             " -exec stat -f '%z %m %N' {} + 2>/dev/null ; fi; done; done | head -n " + str(MAX_LIST) + "\n")
 
 
 def win_list_script(spec: Dict[str, Any]) -> str:
-    roots = sorted({r.replace("/", "\\") for s in spec["sources"] for r in s["roots"]})
+    roots = sorted({r.replace("/", "\\") for s in spec["sources"] for r in s["roots"]["windows"]})
+    names = ",".join(_q_ps(n) for n in _names(spec, ("windows",)))
     since = spec["since"][:19]
     return ("$ErrorActionPreference='SilentlyContinue';$o=@();$t=[datetime]" + _q_ps(since) + ";"
-            "foreach($h in [IO.Directory]::GetDirectories($env:SystemDrive+'\\Users')){foreach($r in @("
-            + ",".join(_q_ps(r) for r in roots) + ")){$d='\\\\?\\'+$h+'\\'+$r;if([IO.Directory]::Exists($d)){"
-            "foreach($f in [IO.Directory]::EnumerateFiles($d,'*.jsonl','AllDirectories')){$i=[IO.FileInfo]::new($f);"
-            "if($i.LastWriteTimeUtc -gt $t){$o+=($i.Length.ToString()+\"`t\"+[int64]($i.LastWriteTimeUtc-[datetime]'1970-01-01')"
+            "foreach($h in [IO.Directory]::GetDirectories($env:SystemDrive+'\\Users')){if([IO.File]::GetAttributes($h) -band 1024){continue};foreach($r in @("
+            + ",".join(_q_ps(r) for r in roots) + ")){$d='\\\\?\\'+$h+'\\'+$r;if(-not [IO.Directory]::Exists($d)){continue};"
+            # walk by hand: a junction or link (attribute 1024) is never followed, so no one's folder leads into another's
+            "$w=[Collections.Stack]::new();if(-not ([IO.File]::GetAttributes($d) -band 1024)){$w.Push($d)};while($w.Count){$c=$w.Pop();"
+            "foreach($s in [IO.Directory]::GetDirectories($c)){if(-not ([IO.File]::GetAttributes($s) -band 1024)){$w.Push($s)}};"
+            "foreach($f in [IO.Directory]::GetFiles($c)){$n=[IO.Path]::GetFileName($f);$m=$false;"
+            "foreach($p in @(" + names + ")){if($n -like $p){$m=$true}};if(-not $m){continue};$i=[IO.FileInfo]::new($f);"
+            "if(-not ($i.Attributes -band 1024) -and $i.LastWriteTimeUtc -gt $t){$o+=($i.Length.ToString()+\"`t\"+[int64]($i.LastWriteTimeUtc-[datetime]'1970-01-01')"
             ".TotalSeconds+\"`t\"+$f)}}}}};$o[0.." + str(MAX_LIST - 1) + "] -join \"`n\"")
 
 
@@ -92,15 +114,24 @@ def parse_listing(text: str, spec: Dict[str, Any], windows: bool) -> List[Dict[s
             user, rel = segs[2], "/".join(segs[3:])
         else:
             continue
-        key = next((s["key"] for s in spec["sources"] if match(rel, s["globs"])), None)
-        if key is None:
+        oses = ("windows",) if windows else _UNIX
+        wal = rel.endswith("-wal")
+        src = next((s for s in spec["sources"] if (not wal or s.get("kind") == "sqlite")
+                    and any(match(rel[:-4] if wal else rel, s["globs"][o]) for o in oses)), None)
+        if src is None:
             continue
+        key = src["key"]
         try:
             mtime = float(parts[1])
         except ValueError:
             mtime = 0.0
-        out.append({"key": key, "user": user, "path": path, "size": int(parts[0]), "mtime": mtime})
-    return sorted(out, key=lambda f: -f["mtime"])
+        out.append({"key": key, "user": user, "path": path, "size": int(parts[0]), "mtime": mtime, "wal": wal})
+    wals = {f["path"][:-4]: f for f in out if f["wal"]}
+    files = [f for f in out if not f["wal"]]
+    for f in files:                               # a database's -wal goes with it (its recent writes are there)
+        w = wals.get(f["path"])
+        f["wal_size"], f["wal_mtime"] = (w["size"], w["mtime"]) if w else (0, 0.0)
+    return sorted(files, key=lambda f: -max(f["mtime"], f["wal_mtime"]))
 
 
 # ─── reading ─────────────────────────────────────────────────────────────────
@@ -214,12 +245,12 @@ def _save_positions(db: Session, tenant_id: int, host, pos: Dict[str, Dict[str, 
     db.commit()
 
 
-def _progress(files: List[Dict[str, Any]], pos: Dict[str, Dict[str, int]]) -> Dict[str, Dict[str, int]]:
+def _progress(files: List[Dict[str, Any]], pos: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
     out: Dict[str, Dict[str, int]] = {}
     for f in files:
         d = out.setdefault(f["key"], {"total": 0, "done": 0, "files": 0})
         d["total"] += f["size"]
-        d["done"] += min(pos.get(f["key"], {}).get(f["path"], 0), f["size"])
+        d["done"] += min(int(pos.get(f["key"], {}).get(f["path"], 0) or 0), f["size"])
         d["files"] += 1
     return out
 
@@ -239,9 +270,9 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
     pos = _positions(db, tid, host, by_key)
     live = {f["path"] for f in files}
     for k in pos:                                   # files that are gone (or past retention) are forgotten
-        pos[k] = {p: o for p, o in pos[k].items() if p in live}
+        pos[k] = {p: o for p, o in pos[k].items() if _file_of(p) in live}
     for f in files:
-        if pos[f["key"]].get(f["path"], 0) > f["size"]:
+        if _kind(by_key, f) in LINE_KINDS and pos[f["key"]].get(f["path"], 0) > f["size"]:
             pos[f["key"]][f["path"]] = 0            # rewritten
     started, read_total, stored = time.monotonic(), 0, {"lines": 0, "pushes": 0}
     pending: List[Dict[str, Any]] = []
@@ -259,7 +290,7 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
         stored["pushes"] += 1
         pending, pending_bytes, pending_pos = [], 0, []
 
-    todo = [f for f in files if pos[f["key"]].get(f["path"], 0) < f["size"]]
+    todo = [f for f in files if _kind(by_key, f) in LINE_KINDS and pos[f["key"]].get(f["path"], 0) < f["size"]]
     want = {f["path"]: READ_CHUNK for f in todo}
     while todo and read_total < SCAN_BYTES and time.monotonic() - started < SCAN_SECONDS:
         batch = todo[:16]
@@ -281,6 +312,9 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
             s = by_key[f["key"]]
             objs = []
             for raw in lines:
+                if s["kind"] == "markdown":
+                    objs.append({"text": LU.cut_utf8(raw.decode("utf-8", "replace").rstrip("\r"), spec["string_cap"])})
+                    continue
                 try:
                     o = json.loads(raw.decode("utf-8", "replace"))     # invalid bytes replaced, as the agent's Go does
                 except ValueError:
@@ -296,11 +330,99 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
             if pending_bytes >= PUSH_BYTES:
                 flush()
         todo = nxt + todo[16:]
+    for f in files:                                 # whole files and databases: read again only when they changed
+        k = _kind(by_key, f)
+        if k in LINE_KINDS or pos[f["key"]].get("m|" + f["path"]) == _marker(f):
+            continue
+        if read_total >= SCAN_BYTES or time.monotonic() - started >= SCAN_SECONDS:
+            break
+        s = by_key[f["key"]]
+        if f["size"] + f["wal_size"] > (s.get("max_bytes") or AGENTLESS_DB_MAX):
+            continue                                # too big to copy over the scan login: the agent reads it
+        db.commit()
+        data = _whole(remote, f["path"], f["size"])
+        if data is None:                            # changed size while being read: next scan
+            continue
+        read_total += len(data)
+        if k == "json":
+            try:
+                doc = json.loads(data.decode("utf-8", "replace"))
+            except ValueError:
+                continue                            # caught mid-write: next scan
+            objs = [LU.slim(doc, s, spec["string_cap"])] if isinstance(doc, dict) and LU.kept(doc, s) else []
+            pending.append({"key": f["key"], "user": f["user"], "path": f["path"], "lines": objs})
+            pending_pos.extend([(f["key"], f["path"], f["size"]), (f["key"], "m|" + f["path"], _marker(f))])
+        else:
+            wal = _whole(remote, f["path"] + "-wal", f["wal_size"]) if f["wal_size"] else b""
+            read_total += len(wal or b"")
+            rows, cursors = _db_rows(data, wal or b"", s, pos[f["key"]], f["path"])
+            if rows is None:
+                continue
+            pending.append({"key": f["key"], "user": f["user"], "path": f["path"],
+                            "lines": [LU.slim(r, s, spec["string_cap"]) for r in rows]})
+            done = len(rows) < s["max_rows"] * len(s["queries"])     # more rows than one read: same marker kept
+            pending_pos.extend(([(f["key"], f["path"], f["size"]), (f["key"], "m|" + f["path"], _marker(f))] if done else [])
+                               + [(f["key"], f"c|{f['path']}|{q}", v) for q, v in cursors.items()])
+        flush()
     flush()
     if not stored["pushes"] and files:              # nothing new: still record the progress and the scan time
         LU.store_push(db, tid, host, {"files": [], "progress": _progress(files, pos)}, origin="agentless")
     return {"files": len(files), "read_bytes": read_total, **stored,
-            "left": sum(max(0, f["size"] - pos[f["key"]].get(f["path"], 0)) for f in files)}
+            "left": sum(max(0, f["size"] - int(pos[f["key"]].get(f["path"], 0) or 0)) for f in files)}
+
+
+LINE_KINDS = ("jsonl", "markdown")
+AGENTLESS_DB_MAX = 64 << 20       # a database (with its -wal) larger than this is left to the agent
+
+
+def _kind(by_key: Dict[str, Any], f: Dict[str, Any]) -> str:
+    return by_key[f["key"]].get("kind", "jsonl")
+
+
+def _file_of(p: str) -> str:
+    """The file a position entry belongs to: "m|<file>" (change marker) and "c|<file>|<query>" (database cursor)."""
+    if p.startswith("m|"):
+        return p[2:]
+    if p.startswith("c|"):
+        return p[2:].rsplit("|", 1)[0]
+    return p
+
+
+def _marker(f: Dict[str, Any]) -> str:
+    return f"{f['size']}:{int(f['mtime'])}:{f['wal_size']}:{int(f['wal_mtime'])}"
+
+
+def _whole(remote: "_Remote", path: str, size: int) -> Optional[bytes]:
+    """The whole file, read in pieces (None when it changed size while being read)."""
+    reqs = [(path, off, min(READ_CHUNK, size - off)) for off in range(0, size, READ_CHUNK)]
+    out = b""
+    for i in range(0, len(reqs), 16):
+        out += b"".join(remote.read(reqs[i:i + 16]))
+    return out if len(out) == size else None
+
+
+def _db_rows(data: bytes, wal: bytes, s: Dict[str, Any], pos: Dict[str, Any], path: str):
+    """The new rows of a copied database: written to a private temp folder with its -wal, queried, deleted."""
+    import os
+    import shutil
+    import sqlite3
+    import tempfile
+    from grc.modules.ai_observability import local_usage as LU
+    d = tempfile.mkdtemp(prefix="ai-usage-")
+    try:
+        f = os.path.join(d, "db.sqlite")
+        with open(f, "wb") as fh:
+            fh.write(data)
+        if wal:
+            with open(f + "-wal", "wb") as fh:
+                fh.write(wal)
+        cursors = {str(q): pos[f"c|{path}|{q}"] for q in range(len(s["queries"])) if f"c|{path}|{q}" in pos}
+        try:
+            return LU.sqlite_rows(f, s, cursors)
+        except sqlite3.Error:
+            return None, {}                         # copied mid-write: next scan
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # ─── background run (after a collect) ───────────────────────────────────────

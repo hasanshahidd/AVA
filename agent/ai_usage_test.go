@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 )
 
 func testSource() *usageSource {
-	s := &usageSource{Key: "claude-code", Globs: []string{"~/.claude/projects/*/*.jsonl"},
+	s := &usageSource{Key: "claude-code", Globs: map[string][]string{"linux": {"~/.claude/projects/*/*.jsonl"}},
 		Keep: map[string][]string{"type": {"user", "assistant"}},
 		Pick: []string{"type", "message.content", "message.usage.input_tokens"},
 		Drop: []string{"message.content.*.signature"}, Caps: map[string]int{"message.content.*.input": 4}}
@@ -22,6 +23,77 @@ func TestUsageMatch(t *testing.T) {
 	g := []string{"~/.claude/projects/*/*.jsonl"}
 	if !usageMatch(".claude/projects/p/s.jsonl", g) || usageMatch(".claude/projects/p/x/s.jsonl", g) {
 		t.Fatal("glob match wrong")
+	}
+	d := []string{"~/.kiro/sessions/**/messages.jsonl"}
+	for _, ok := range []string{".kiro/sessions/messages.jsonl", ".kiro/sessions/a/b/messages.jsonl"} {
+		if !usageMatch(ok, d) {
+			t.Fatalf("** must match %s", ok)
+		}
+	}
+	if usageMatch(".kiro/sessions/a/other.jsonl", d) {
+		t.Fatal("** matched the wrong file")
+	}
+}
+
+func TestUsageMarkdownLines(t *testing.T) {
+	p := filepath.Join(t.TempDir(), ".aider.chat.history.md")
+	_ = os.WriteFile(p, []byte("# aider chat started at 2026-12-12 10:00:00\n#### fix it\npartial"), 0o600)
+	f := &usageFile{src: &usageSource{Key: "aider", Kind: "markdown"}, path: p}
+	lines, off, _, err := usageReadLines(f, 0, 1<<20, 512)
+	if err != nil || len(lines) != 2 || off != int64(len("# aider chat started at 2026-12-12 10:00:00\n#### fix it\n")) {
+		t.Fatalf("markdown: %v %d %v", lines, off, err)
+	}
+	if string(lines[1]) != `{"text":"#### fix it"}` {
+		t.Fatalf("markdown line: %s", lines[1])
+	}
+}
+
+func TestUsageWholeJSON(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.json")
+	_ = os.WriteFile(p, []byte(`{"type":"user","message":{"content":"hi"},"secret":1}`), 0o600)
+	src := testSource()
+	src.Kind = "json"
+	f := &usageFile{src: src, path: p, size: 60}
+	line, err := usageWhole(f, 512)
+	if err != nil || line == nil || strings.Contains(string(line), "secret") {
+		t.Fatalf("whole json: %s %v", line, err)
+	}
+	src.MaxBytes = 10
+	if _, err := usageWhole(f, 512); err == nil {
+		t.Fatal("a file over max_bytes must be refused")
+	}
+}
+
+func TestUsageDBRows(t *testing.T) {
+	dir := t.TempDir()
+	stateDirForTest = dir
+	p := filepath.Join(dir, "app.db")
+	conn, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"CREATE TABLE m (id INTEGER PRIMARY KEY, body TEXT, at DATETIME, pic BLOB)",
+		"INSERT INTO m (body, at, pic) VALUES ('a', '2026-12-12 10:00:00', x'00ff'), ('b', '2026-12-12 10:01:00', NULL), ('c', '2026-12-12 10:02:00', NULL)"} {
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn.Close()
+	src := &usageSource{Key: "x", Kind: "sqlite", MaxRows: 2,
+		Queries: []usageQuery{{Query: "SELECT id, body, CAST(at AS TEXT) AS at, pic FROM m", Cursor: "id"}}}
+	f := &usageFile{src: src, path: p}
+	cur := map[string]json.RawMessage{}
+	rows, done, err := usageDBRows(f, cur, 512)
+	if err != nil || len(rows) != 2 || done {
+		t.Fatalf("first read: %d rows, done=%v, %v", len(rows), done, err)
+	}
+	if !strings.Contains(string(rows[0]), `"pic":"base64:AP8="`) || !strings.Contains(string(rows[0]), `"at":"2026-12-12 10:00:00"`) ||
+		!strings.Contains(string(rows[0]), `"_q":0`) {
+		t.Fatalf("row shape: %s", rows[0])
+	}
+	rows, done, err = usageDBRows(f, cur, 512)
+	if err != nil || len(rows) != 1 || !done || !strings.Contains(string(rows[0]), `"body":"c"`) {
+		t.Fatalf("second read must give only the new row: %d %v %v", len(rows), done, err)
 	}
 }
 
