@@ -17,6 +17,7 @@ import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useUrlSmartSearch } from '@/components/interactive/SmartSearch';
 import { Mark, matches } from '@/lib/interactive/mark';
 import { AiBadge } from '../_ai/AiAssetPanel';
+import { AnimatedModal } from '@/components/ui/AnimatedModal';
 import { windowsPatchRows, isFullPatchList, linuxPendingRows, catalogUrl } from './_patches-model';
 import { isObj, has, sec, dataOf, list, MEM_TYPE, nicStatus, nicName, isWanMiniport, isRunning, serviceRows, telemetryRows, distinctFindings, mentionCounts, jumpInAsset, LISTS, Hl, Spec, AssetQ, type SpecRef } from './_card-defs';
 
@@ -191,7 +192,7 @@ function UsersTable({ rows }: { rows: any[] }) {
 const slug = (s: string) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 /** Any collector table. With a `name` (and more than a few rows) it gets its own search, sort and export. */
-function GenericTable({ headers, rows, name }: { headers: string[]; rows: any[]; name?: string }) {
+function GenericTable({ headers, rows, name, max }: { headers: string[]; rows: any[]; name?: string; max?: string }) {
   const cols = headers.join('|');
   const def = useMemo<ListDef<any[]>>(() => ({
     key: 't-' + slug(name || cols), scope: `${(name || 'rows').toLowerCase()} of this asset`,
@@ -204,7 +205,7 @@ function GenericTable({ headers, rows, name }: { headers: string[]; rows: any[];
     <div>
       {searchable && <ListBar def={def} list={t} className="mb-1.5" />}
       <div ref={t.box}>
-        <SmallTable head={<tr>{headers.map((h, i) => <th key={i} className={TH}>{searchable ? <SortBtn list={t} k={'c' + i}>{h}</SortBtn> : h}</th>)}</tr>}>
+        <SmallTable max={max} head={<tr>{headers.map((h, i) => <th key={i} className={TH}>{searchable ? <SortBtn list={t} k={'c' + i}>{h}</SortBtn> : h}</th>)}</tr>}>
           {(searchable ? t.rows : rows).map((r, i) => <tr key={i}>{r.map((c: any, j: number) => <td key={j} className={TD + (j === 0 ? ' font-semibold text-[#0f1f2b]' : ' text-[#3a4653]')}>{c && typeof c === 'object' ? c : <Mark text={c} q={t.q || assetQ} />}</td>)}</tr>)}
         </SmallTable>
         {searchable && <ListEmpty def={def} list={t} />}
@@ -765,13 +766,14 @@ function LinuxSecurityCards({ A, review }: { A: any; review: Record<string, stri
         <WhatRunsHere posture={posture} className="flex-1" />
       </div>
     </div>
-      {showPending && pendRows.length > 0 && (
-        <Card title="Pending security updates" span={3} meta={<a className="text-[#005B96] font-semibold cursor-pointer" onClick={() => setShowPending(false)}>Hide list</a>}>
+      {pendRows.length > 0 && (
+        <AnimatedModal isOpen={showPending} onClose={() => setShowPending(false)} size="2xl" title="Pending security updates"
+          subtitle={`${A.raw.asset?.name || 'This asset'} · ${pending ?? pendRows.length} waiting to install${manager ? ` · ${manager}` : ''}`}>
           {pendRows.some((r) => r.available)
-            ? <GenericTable name="Pending security updates" headers={['Package', 'Installed', 'Available', 'From']} rows={pendRows.map((r) => [r.name, r.installed || '—', r.available || '—', r.from || '—'])} />
-            : <GenericTable name="Pending security updates" headers={['Package', 'Advisory', 'Severity']} rows={pendRows.map((r) => [r.name, r.from || '—', r.severity || '—'])} />}
+            ? <GenericTable name="Pending security updates" max="max-h-[60vh]" headers={['Package', 'Installed', 'Available', 'From']} rows={pendRows.map((r) => [r.name, r.installed || '—', r.available || '—', r.from || '—'])} />
+            : <GenericTable name="Pending security updates" max="max-h-[60vh]" headers={['Package', 'Advisory', 'Severity']} rows={pendRows.map((r) => [r.name, r.from || '—', r.severity || '—'])} />}
           {typeof pending === 'number' && pending > pendRows.length && <div className="text-[11px] text-[#8a95a1] mt-1.5">The scan named the first {pendRows.length} of {pending}.</div>}
-        </Card>
+        </AnimatedModal>
       )}
     </div>
   );
@@ -908,12 +910,13 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
           </Card>
         </div>
       </div>
-      {showPatches && patchRows.length > 0 && (
-        <Card title="Installed patches" span={3} meta={<a className="text-[#005B96] font-semibold cursor-pointer" onClick={() => setShowPatches(false)}>Hide list</a>}>
+      {patchRows.length > 0 && (
+        <AnimatedModal isOpen={showPatches} onClose={() => setShowPatches(false)} size="2xl" title="Installed patches"
+          subtitle={`${A.raw.asset?.name || 'This asset'} · ${wu?.hotfix_count ?? patchRows.length} installed${wu?.last_installed ? ` · last on ${String(wu.last_installed).replace(/^(\d\d)\/(\d\d)\/(\d{4}).*/, '$3-$1-$2')}` : ''}`}>
           {!isFullPatchList(wu, patchRows) && <div className="text-[11px] text-[#9a6410] mb-1.5">This scan kept only the latest {patchRows.length} of {wu?.hotfix_count} patches; the next scan lists every one.</div>}
-          <GenericTable name="Installed patches" headers={['KB', 'Type', 'Installed', 'Microsoft catalog']}
+          <GenericTable name="Installed patches" max="max-h-[60vh]" headers={['KB', 'Type', 'Installed', 'Microsoft catalog']}
             rows={patchRows.map((r) => [r.id, r.type || '—', r.installed || '—', <a key={r.id} href={catalogUrl(r.id)} target="_blank" rel="noopener noreferrer" className="text-[#005B96] font-semibold">Open ↗</a>])} />
-        </Card>
+        </AnimatedModal>
       )}
       {showAccounts && (
         <Card title="Local accounts" span={3} meta={<a className="text-[#005B96] font-semibold cursor-pointer" onClick={() => setShowAccounts(false)}>Hide table</a>}>
