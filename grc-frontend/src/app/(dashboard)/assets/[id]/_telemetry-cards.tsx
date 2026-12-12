@@ -17,6 +17,7 @@ import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useUrlSmartSearch } from '@/components/interactive/SmartSearch';
 import { Mark, matches } from '@/lib/interactive/mark';
 import { AiBadge } from '../_ai/AiAssetPanel';
+import { windowsPatchRows, isFullPatchList, linuxPendingRows, catalogUrl } from './_patches-model';
 import { isObj, has, sec, dataOf, list, MEM_TYPE, nicStatus, nicName, isWanMiniport, isRunning, serviceRows, telemetryRows, distinctFindings, mentionCounts, jumpInAsset, LISTS, Hl, Spec, AssetQ, type SpecRef } from './_card-defs';
 
 export { isObj, sec, dataOf };
@@ -87,6 +88,16 @@ export function Row({ label, value, mono, tone, title, emptyText = 'not collecte
 function Pill({ on, children, warn }: { on: boolean; children: React.ReactNode; warn?: boolean }) {
   const c = on ? 'text-[#1f7a54] bg-[#e7f5ee] border-[#bfe3cf]' : warn ? 'text-[#9a6410] bg-[#fbf2df] border-[#f0d9a8]' : 'text-[#6b7787] bg-[#f1f4f6] border-[#e1e6ea]';
   return <span className={'inline-block text-[10.5px] font-semibold rounded-md px-1.5 py-[1px] border whitespace-nowrap ' + c}>{children}</span>;
+}
+
+/** A count that opens its full list ("See all" / "Hide list"); a plain count when there is no list. */
+function SeeAll({ n, open, onToggle }: { n: React.ReactNode; open: boolean; onToggle?: () => void }) {
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className={MONO + ' text-[11.5px]'}>{n}</span>
+      {onToggle && <button type="button" onClick={onToggle} className="text-[11px] text-[#005B96] font-semibold hover:underline">{open ? 'Hide list' : 'See all'}</button>}
+    </span>
+  );
 }
 
 function Bar({ pct }: { pct: number }) {
@@ -677,9 +688,12 @@ function LinuxSecurityCards({ A, review }: { A: any; review: Record<string, stri
   const sudoCount = isObj(sudo) ? (sudo.sudoers_d_files ?? sudo.count) : typeof sudo === 'number' ? sudo : null;
   const pending = isObj(su) ? (su.pending_security_updates ?? su.count) : null;
   const manager = isObj(su) ? (su.update_manager || su.manager) : null;
+  const pendRows = linuxPendingRows(su);
+  const [showPending, setShowPending] = useState(false);
   const RL = ({ k }: { k: string }) => (review[k].length ? <div className="flex flex-wrap gap-1 mt-2">{review[k].map((t, i) => <Pill key={i} on={false} warn>{t}</Pill>)}</div> : null);
 
   return (
+    <div className="flex flex-col gap-2.5">
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
       <div className="flex flex-col gap-2.5">
         <Card title="Firewall" warn={review.firewall.length > 0} meta={isObj(fw) ? fw.tool : undefined}>
@@ -722,8 +736,8 @@ function LinuxSecurityCards({ A, review }: { A: any; review: Record<string, stri
         </Card>
         <Card title="Pending security updates" className="flex-1" warn={typeof pending === 'number' && pending > 0} meta={manager || undefined}>
           <Row label="Package manager" value={manager} mono />
-          <Row label="Pending" value={pending} mono tone={typeof pending === 'number' && pending > 0 ? 'warn' : undefined} />
-          {isObj(su) && <Rest data={su} used={['update_manager', 'manager', 'pending_security_updates', 'count']} />}
+          <Row label="Pending" value={has(pending) ? <SeeAll n={pending} open={showPending} onToggle={pendRows.length ? () => setShowPending((v) => !v) : undefined} /> : null} tone={typeof pending === 'number' && pending > 0 ? 'warn' : undefined} />
+          {isObj(su) && <Rest data={su} used={['update_manager', 'manager', 'pending_security_updates', 'count', 'pending_packages']} />}
         </Card>
       </div>
       <div className="flex flex-col gap-2.5">
@@ -749,6 +763,15 @@ function LinuxSecurityCards({ A, review }: { A: any; review: Record<string, stri
         <WhatRunsHere posture={posture} className="flex-1" />
       </div>
     </div>
+      {showPending && pendRows.length > 0 && (
+        <Card title="Pending security updates" span={3} meta={<a className="text-[#005B96] font-semibold cursor-pointer" onClick={() => setShowPending(false)}>Hide list</a>}>
+          {pendRows.some((r) => r.available)
+            ? <GenericTable name="Pending security updates" headers={['Package', 'Installed', 'Available', 'From']} rows={pendRows.map((r) => [r.name, r.installed || '—', r.available || '—', r.from || '—'])} />
+            : <GenericTable name="Pending security updates" headers={['Package', 'Advisory', 'Severity']} rows={pendRows.map((r) => [r.name, r.from || '—', r.severity || '—'])} />}
+          {typeof pending === 'number' && pending > pendRows.length && <div className="text-[11px] text-[#8a95a1] mt-1.5">The scan named the first {pendRows.length} of {pending}.</div>}
+        </Card>
+      )}
+    </div>
   );
 }
 
@@ -764,6 +787,8 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
   const wu = dataOf(pp, 'windows_update');
   const su = dataOf(pp, 'security_updates') || dataOf(pp, 'sec_updates');
   const [showAccounts, setShowAccounts] = useState(false);
+  const [showPatches, setShowPatches] = useState(false);
+  const patchRows = useMemo(() => windowsPatchRows(wu, pp?.recon?.windows?.hotfixes), [wu, pp]);
   const aq = useContext(AssetQ);
   const userL = useListSearch(LISTS.users, Array.isArray(users) ? users : []);
   if (isLinux(A.raw.asset)) return <LinuxSecurityCards A={A} review={review} />;   // after the hook, so hook order is stable
@@ -849,15 +874,17 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
               <>
                 <Row label="Last installed" value={wu.last_installed ? String(wu.last_installed).replace(/^(\d\d)\/(\d\d)\/(\d{4}).*/, '$3-$1-$2') : null} mono />
                 <Row label="Days since patch" value={wu.days_since_last_patch} mono tone={typeof wu.days_since_last_patch === 'number' && wu.days_since_last_patch > 30 ? 'warn' : undefined} />
-                <Row label="Hotfixes installed" value={wu.hotfix_count} mono />
+                <Row label="Hotfixes installed" value={has(wu.hotfix_count) || patchRows.length ? <SeeAll n={wu.hotfix_count ?? patchRows.length} open={showPatches} onToggle={patchRows.length ? () => setShowPatches((v) => !v) : undefined} /> : null} />
                 <Row label="Last hotfix" value={wu.last_hotfix} mono />
                 {Array.isArray(wu.recent_hotfixes) && wu.recent_hotfixes.length > 0 && (
                   <div className="mt-1.5 border-t border-[#f0f3f5] pt-1">
                     {wu.recent_hotfixes.map((h: any, i: number) => <div key={i} className={'flex justify-between gap-2 text-[10.5px] text-[#6b7787] ' + MONO}><span>{h.id}</span><span className="truncate">{h.type}</span><span>{String(h.installed || '').replace(/^(\d\d)\/(\d\d)\/(\d{4}).*/, '$3-$1-$2')}</span></div>)}
                   </div>
                 )}
-                <Rest data={wu} used={['last_installed', 'days_since_last_patch', 'hotfix_count', 'last_hotfix', 'recent_hotfixes']} />
+                <Rest data={wu} used={['last_installed', 'days_since_last_patch', 'hotfix_count', 'last_hotfix', 'recent_hotfixes', 'installed_hotfixes']} />
               </>
+            ) : patchRows.length ? (
+              <Row label="Hotfixes installed" value={<SeeAll n={patchRows.length} open={showPatches} onToggle={() => setShowPatches((v) => !v)} />} />
             ) : isObj(su) ? <Rest data={su} used={[]} /> : <Muted>Patch state not collected</Muted>}
           </Card>
 
@@ -879,6 +906,13 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
           </Card>
         </div>
       </div>
+      {showPatches && patchRows.length > 0 && (
+        <Card title="Installed patches" span={3} meta={<a className="text-[#005B96] font-semibold cursor-pointer" onClick={() => setShowPatches(false)}>Hide list</a>}>
+          {!isFullPatchList(wu, patchRows) && <div className="text-[11px] text-[#9a6410] mb-1.5">This scan kept only the latest {patchRows.length} of {wu?.hotfix_count} patches; the next scan lists every one.</div>}
+          <GenericTable name="Installed patches" headers={['KB', 'Type', 'Installed', 'Microsoft catalog']}
+            rows={patchRows.map((r) => [r.id, r.type || '—', r.installed || '—', <a key={r.id} href={catalogUrl(r.id)} target="_blank" rel="noopener noreferrer" className="text-[#005B96] font-semibold">Open ↗</a>])} />
+        </Card>
+      )}
       {showAccounts && (
         <Card title="Local accounts" span={3} meta={<a className="text-[#005B96] font-semibold cursor-pointer" onClick={() => setShowAccounts(false)}>Hide table</a>}>
           <div className="grid lg:grid-cols-2 gap-2">

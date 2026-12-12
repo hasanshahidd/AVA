@@ -365,6 +365,35 @@ def test_hotfix_rolling_off_recent_list_is_not_an_uninstall(db):
         ("windows_update.data.recent_hotfixes[KB3]", "added")]
 
 
+def test_full_hotfix_list_first_appearance_is_not_a_change_but_an_uninstall_is(db):
+    def hf(recent, full=None):
+        data = {"recent_hotfixes": [{"id": i} for i in recent]}
+        if full is not None:
+            data["installed_hotfixes"] = [{"id": i, "type": "Update"} for i in full]
+        return {"windows_update": {"status": "discovered", "data": data}}
+    a = _asset(db, platform_properties=hf(["KB2", "KB1"]))
+    a.platform_properties = hf(["KB2", "KB1"], ["KB2", "KB1", "KB0"])   # the newer collector's first report
+    db.commit()
+    assert _rows(db) == []
+    a.platform_properties = hf(["KB3", "KB2"], ["KB3", "KB2", "KB0"])   # KB3 installed, KB1 uninstalled
+    db.commit()
+    (row,) = _rows(db)
+    assert sorted((f["field"], f["change"]) for f in row.changes["fields"]) == [
+        ("windows_update.data.installed_hotfixes[KB1]", "removed"),
+        ("windows_update.data.installed_hotfixes[KB3]", "added")]
+
+
+def test_pending_security_packages_are_not_history(db):
+    su = lambda n, names: {"security_updates": {"status": "discovered", "data": {
+        "update_manager": "apt", "pending_security_updates": n, "pending_packages": [{"name": x} for x in names]}}}
+    a = _asset(db, platform_properties=su(2, ["openssl", "curl"]))
+    a.platform_properties = su(1, ["curl"])
+    db.commit()
+    (row,) = _rows(db)
+    assert [(f["field"], f["change"]) for f in row.changes["fields"]] == [
+        ("security_updates.data.pending_security_updates", "changed")]
+
+
 def test_virtual_adapter_new_mac_is_a_mac_change_not_remove_add(db):
     nic = lambda mac: {"network": {"status": "discovered", "data": [{"name": "", "description": "WAN Miniport (IP)", "mac": mac}]}}
     a = _asset(db, platform_properties=nic("BE:E3:20:52:41:53"))
@@ -385,6 +414,8 @@ def test_history_read_drops_order_paired_duplicates_and_rolled_off_hotfixes():
         {"field": "recon.open_ports[8834/tcp]", "section": "recon", "change": "added", "old": None, "new": "port: 8834"},
     ]
     assert [f["field"] for f in drop_churn(rows)] == ["recon.open_ports[8834/tcp]"]
+    uninstall = {"field": "windows_update.data.installed_hotfixes[KB1]", "section": "windows_update", "change": "removed", "old": "KB1", "new": None}
+    assert drop_churn([uninstall]) == [uninstall]  # the full list is not a "latest N" list
 
 
 def test_recon_parts_are_filed_where_they_belong(db):

@@ -113,7 +113,11 @@ _VOLATILE_KEYS = {"timestamp", "boot_time", "last_boot_time", "last_boot_up_time
                   "uptime_seconds", "current_clock_mhz", "current_clock_speed", "duration_ms",
                   "speed_bps", "speed_mbps", "link_speed", "rssi", "signal", "signal_strength", "signal_quality"}
 # Runtime state that flips between reports without anyone changing anything.
-_SECTION_VOLATILE = {"services": {"state", "status", "sub_state", "active_state", "running", "pid"}}
+_SECTION_VOLATILE = {"services": {"state", "status", "sub_state", "active_state", "running", "pid"},
+                     # what is waiting to be installed changes with every repo refresh; its count is kept
+                     "security_updates": {"pending_packages"}}
+# Full lists a newer collector adds: their first appearance is the collector, not the host.
+_COLLECTOR_ADDED_LISTS = ("installed_hotfixes",)
 _EPHEMERAL_PORT = 49152   # IANA dynamic range: client sockets (e.g. a browser's UDP) churn every report
 # Windows per-user services (AarSvc_7d7b4, "Agent Activation Runtime_7d7b4") get a new
 # random suffix at every logon; compare them without it.
@@ -241,13 +245,17 @@ class _Diff:
         elif b is None and isinstance(a, dict):
             b = {}
         if isinstance(a, dict) and isinstance(b, dict):
-            skip = _SECTION_VOLATILE.get(section, ())
+            skip = set(_SECTION_VOLATILE.get(section, ()))
+            if isinstance(b.get("installed_hotfixes"), list):
+                skip.add("recent_hotfixes")  # the full list records the same patches
             for k in sorted(set(a) | set(b), key=str):
                 if not _volatile(k) and k not in skip:
                     self.tree(f"{path}.{k}", section, cat, a.get(k), b.get(k))
             return
         if isinstance(a, list) and isinstance(b, list):
             self._list(path, section, cat, a, b)
+            return
+        if a is None and isinstance(b, list) and path.endswith(_COLLECTOR_ADDED_LISTS):
             return
         if a is None and isinstance(b, (dict, list)) and b:
             self.add(path, section, cat, "added", None, b)
@@ -286,7 +294,7 @@ class _Diff:
                 if k not in ka:
                     self.add(f"{path}[{k}]", section, cat, "added", None, kb[k])
                 elif k not in kb:
-                    if not path.endswith(_ROLLING_LISTS):
+                    if path.rsplit(".", 1)[-1] not in _ROLLING_LISTS:
                         self.add(f"{path}[{k}]", section, cat, "removed", ka[k], None)
                 else:
                     self.tree(f"{path}[{k}]", section, cat, ka[k], kb[k])
@@ -298,7 +306,7 @@ class _Diff:
                 self.add(path, section, cat, "added", None, x)
         for x in a:
             if json.dumps(x, default=str) not in sb:
-                if not path.endswith(_ROLLING_LISTS):
+                if path.rsplit(".", 1)[-1] not in _ROLLING_LISTS:
                     self.add(path, section, cat, "removed", x, None)
 
 
@@ -378,7 +386,7 @@ def _stale_shape(f: Dict[str, Any]) -> bool:
     """Rows of a kind the journal no longer writes: a hotfix rolling off a 'latest N'
     list, or a Windows per-user service instance (new random suffix every logon)."""
     field = str(f.get("field", ""))
-    if f.get("change") == "removed" and (field.endswith(_ROLLING_LISTS) or _list_path(field).endswith(_ROLLING_LISTS)):
+    if f.get("change") == "removed" and _list_path(field).rsplit(".", 1)[-1] in _ROLLING_LISTS:
         return True
     if f.get("section") != "services":
         return False

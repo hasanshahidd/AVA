@@ -695,8 +695,9 @@ $out.windows_update = S {
   $last = $hf | Select-Object -First 1
   $daysSince = $null
   if ($last -and $last.InstalledOn) { $daysSince = [int]((New-TimeSpan -Start $last.InstalledOn -End (Get-Date)).TotalDays) }
-  $recent = @($hf | Select-Object -First 8 | ForEach-Object { @{ id = "$($_.HotFixID)"; type = "$($_.Description)"; installed = "$($_.InstalledOn)" } })
-  @{ hotfix_count = $hf.Count; last_hotfix = "$($last.HotFixID)"; last_installed = "$($last.InstalledOn)"; days_since_last_patch = $daysSince; recent_hotfixes = $recent }
+  $all = @($hf | ForEach-Object { @{ id = "$($_.HotFixID)"; type = "$($_.Description)"; installed = "$($_.InstalledOn)" } })
+  $recent = @($all | Select-Object -First 8)
+  @{ hotfix_count = $hf.Count; last_hotfix = "$($last.HotFixID)"; last_installed = "$($last.InstalledOn)"; days_since_last_patch = $daysSince; recent_hotfixes = $recent; installed_hotfixes = $all }
 }
 
 $out.shares = S {
@@ -765,9 +766,9 @@ sec sshd; { command -v sshd >/dev/null 2>&1 && sshd -T 2>&1 | grep -iE '^(permit
 sec users; getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<65534 {print $1":"$3":"$7}'
 sec sudoers; { test -d /etc/sudoers.d && ls /etc/sudoers.d 2>/dev/null | grep -vc '^README$'; } || echo 0
 sec sec_updates
-if command -v apt-get >/dev/null 2>&1; then echo "manager=apt"; echo "count=$(apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | grep -ic '^inst.*security')";
-elif command -v dnf >/dev/null 2>&1; then echo "manager=dnf"; echo "count=$(dnf -q updateinfo list security 2>/dev/null | grep -c .)";
-elif command -v yum >/dev/null 2>&1; then echo "manager=yum"; echo "count=$(yum -q updateinfo list security 2>/dev/null | grep -c .)"; fi
+if command -v apt-get >/dev/null 2>&1; then echo "manager=apt"; _u=$(apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | grep -i '^inst.*security'); echo "count=$(printf '%s' "$_u" | grep -c .)"; printf '%s\n' "$_u" | head -n 500 | sed -n 's/^/pkg=/p';
+elif command -v dnf >/dev/null 2>&1; then echo "manager=dnf"; _u=$(dnf -q updateinfo list security 2>/dev/null); echo "count=$(printf '%s' "$_u" | grep -c .)"; printf '%s\n' "$_u" | head -n 500 | sed -n 's/^/pkg=/p';
+elif command -v yum >/dev/null 2>&1; then echo "manager=yum"; _u=$(yum -q updateinfo list security 2>/dev/null); echo "count=$(printf '%s' "$_u" | grep -c .)"; printf '%s\n' "$_u" | head -n 500 | sed -n 's/^/pkg=/p'; fi
 sec virt; { command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt 2>/dev/null; } || echo '__NA__'
 sec docker; if command -v docker >/dev/null 2>&1; then echo "present=1"; echo "running=$(docker ps -q 2>&1 | grep -c .)"; else echo "present=0"; fi
 sec podman; if command -v podman >/dev/null 2>&1; then echo "present=1"; echo "running=$(podman ps -q 2>&1 | grep -c .)"; else echo "present=0"; fi
@@ -1081,6 +1082,30 @@ def _kv_block(body: str) -> dict[str, str]:
     return kv
 
 
+_APT_INST = re.compile(r"^Inst\s+(\S+)\s+(?:\[([^\]]*)\]\s+)?\((\S+)\s+([^\[)]*)")
+
+
+def _pending_security_packages(manager: str, body: str) -> list[dict]:
+    """The `pkg=` lines of the sec_updates section: one pending security update each.
+    apt: `Inst openssl [3.0.2-0ubuntu1.10] (3.0.2-0ubuntu1.12 Ubuntu:22.04/jammy-security [amd64])`.
+    dnf/yum: `RHSA-2024:1234 Important/Sec. openssl-1:3.0.7-27.el9.x86_64`."""
+    out: list[dict] = []
+    for line in (body or "").splitlines():
+        if not line.startswith("pkg="):
+            continue
+        raw = line[4:].strip()
+        if manager == "apt":
+            m = _APT_INST.match(raw)
+            if m:
+                out.append({"name": m.group(1), "installed": m.group(2) or None,
+                            "available": m.group(3), "source": m.group(4).strip() or None})
+        else:
+            parts = raw.split()
+            if len(parts) >= 3:
+                out.append({"name": parts[2], "advisory": parts[0], "severity": parts[1].split("/")[0]})
+    return out
+
+
 def _lin_wrap(body: str, parsed: Any, *, empty: str = UNAVAILABLE, note: Optional[str] = None) -> dict:
     """Status-wrap a parsed Linux section: permission_denied if the raw output
     carries a privilege error, not_supported for an __NA__ sentinel, else the
@@ -1358,6 +1383,9 @@ def _parse_deep_linux(stdout: str) -> dict[str, dict]:
             upd_data["pending_security_updates"] = int(upd.get("count") or 0)
         except ValueError:
             pass
+        pkgs = _pending_security_packages(upd["manager"], sec_map.get("sec_updates", ""))
+        if pkgs:
+            upd_data["pending_packages"] = pkgs
     result["security_updates"] = _lin_wrap(sec_map.get("sec_updates", ""), upd_data)
 
     # virtualization + containers
