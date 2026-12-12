@@ -30,3 +30,18 @@ def test_list_row_exposes_cve_ids_and_products_matching_cve_count():
 def test_list_row_with_no_cves_is_empty_not_missing():
     row = _advisory_to_dict(_advisory([]))
     assert row["cve_ids"] == [] and row["products"] == [] and row["cve_count"] == 0
+
+
+def test_list_row_sends_only_the_start_of_a_long_summary():
+    from grc.modules.advisories.router import LIST_SUMMARY_CHARS
+    a = _advisory([]); a.summary = "x" * (LIST_SUMMARY_CHARS + 500)
+    assert len(_advisory_to_dict(a, summary_cap=LIST_SUMMARY_CHARS)["summary"]) == LIST_SUMMARY_CHARS
+    assert len(_advisory_to_dict(a)["summary"]) == LIST_SUMMARY_CHARS + 500   # the advisory page keeps it whole
+    a.summary = None
+    assert _advisory_to_dict(a, summary_cap=LIST_SUMMARY_CHARS)["summary"] is None
+
+
+def test_list_row_uses_cve_rows_the_caller_already_loaded():
+    a = _advisory([_cve("CVE-OLD")])
+    row = _advisory_to_dict(a, cves=[_cve("CVE-2026-9", "openssl"), _cve("CVE-2026-8", None)])
+    assert row["cve_ids"] == ["CVE-2026-9", "CVE-2026-8"] and row["cve_count"] == 2 and row["products"] == ["openssl"]
