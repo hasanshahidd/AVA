@@ -17,6 +17,7 @@ import { FindingsTotal } from '@/components/interactive/FindingsNum';
 import { usePermissions } from '@/hooks/usePermissions';
 import { assetsApi } from '@/lib/api';
 import { AiActivitySections } from './AiActivity';
+import { AiUsageSection } from './AiUsage';
 import { AiApprovalDialog } from './AiApprovalDialog';
 import {
   AI_FINDING_FAMILY, aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, approvalApplies, catLabel, FACTORS, fmtWhen,
@@ -464,6 +465,9 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
         </Section>
       )}
       {r.sources?.includes('cloud') && <div className="border-t border-[#EEF1F4] py-2.5"><HostAiServiceStatus hostId={r.host_asset_id} /></div>}
+
+      {/* sessions, prompts, tokens, cost and timing read off the program's own session files on the host */}
+      <AiUsageSection r={r} />
 
       {/* model connections, latest evaluation per model, gateway traffic + health (plan §8.26) */}
       <AiActivitySections r={r} />

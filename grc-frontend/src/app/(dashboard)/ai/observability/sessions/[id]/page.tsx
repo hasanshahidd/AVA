@@ -18,6 +18,10 @@ import {
   compact, ms, pct, usd, when,
 } from '../../_ui';
 import { SessionActions } from '../../_session_actions';
+import { ActivityBox, ChatView } from './_chat';
+
+const VIEWS = [{ value: 'chat', label: 'Chat' }, { value: 'steps', label: 'Steps' }] as const;
+const READ_BY = { agent: 'the CAIVA agent', agentless: 'the agentless scan' } as const;
 
 /** Steps as a tree: children under their parent span, in time order. */
 function tree(steps: Step[]): { s: Step; depth: number }[] {
@@ -181,6 +185,7 @@ export default function SessionPage() {
   const q = useQuery({ queryKey: QK.session(sid), queryFn: () => getSession(sid) });
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [ribbon, setRibbon] = useState<RibbonMetric>('duration');
+  const [view, setView] = useState<'chat' | 'steps'>('chat');
   const del = useMutation({
     mutationFn: (level: 'content' | 'session') => deleteSession(sid, level),
     onSuccess: (_r, level) => { qc.invalidateQueries({ queryKey: ['ai-obs'] }); if (level === 'session') router.push('/ai/observability?tab=sessions'); },
@@ -208,10 +213,20 @@ export default function SessionPage() {
                 <h1 className="truncate text-[19px] font-bold" style={{ color: T.text }}>{d.session.source ?? 'Session'}</h1>
                 <p className="flex flex-wrap items-center gap-x-3 text-[12px]" style={{ color: T.muted }}>
                   <span>{when(d.session.started_at)} to {when(d.session.last_activity)}</span>
-                  {d.session.user && <span className="font-mono" title="Salted hash of the user">user {d.session.user}</span>}
+                  {d.session.host_user ? <span title="The account on the host whose files hold this session">user <b className="font-semibold" style={{ color: T.ink2 }}>{d.session.host_user}</b></span>
+                    : d.session.user && <span className="font-mono" title="Salted hash of the user">user {d.session.user}</span>}
                   {d.session.session_key && <span className="font-mono">{d.session.session_key}</span>}
                   <ItemLinks aiItemRef={d.session.ai_item_ref} hostId={d.session.host_asset_id} hostName={d.source?.host_asset_name ?? d.session.host_name} />
                 </p>
+                {d.session.origin && (
+                  <dl className="m-0 mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]" data-obs-local={d.session.origin}>
+                    {d.session.project && <><dt style={{ color: T.muted }}>Project folder</dt><dd className="m-0 font-mono" style={{ color: T.ink2, overflowWrap: 'anywhere' }}>{d.session.project}</dd></>}
+                    {d.session.git_branch && <><dt style={{ color: T.muted }}>Git branch</dt><dd className="m-0 font-mono" style={{ color: T.ink2 }}>{d.session.git_branch}</dd></>}
+                    {d.session.file_path && <><dt style={{ color: T.muted }}>Session file</dt><dd className="m-0 font-mono" style={{ color: T.ink2, overflowWrap: 'anywhere' }}>{d.session.file_path}</dd></>}
+                    <dt style={{ color: T.muted }}>Read by</dt>
+                    <dd className="m-0" style={{ color: T.ink2 }}>{READ_BY[d.session.origin]}{d.session.app_version ? ` · program version ${d.session.app_version}` : ''}</dd>
+                  </dl>
+                )}
               </div>
             </div>
             {d.can_read_content && d.session.kind === 'telemetry' && (
@@ -260,8 +275,11 @@ export default function SessionPage() {
             </Box>
           </div>
           {d.rule_hits.length > 0 && <Box title="Rule hits" sub="What was not allowed, and the finding it raised on the AI item or host"><Hits hits={d.rule_hits} /></Box>}
-          <Box title="Conversation" sub="Each turn with its steps: the agent, its model calls and its tools">
-            {d.turns.length ? d.turns.map((t) => (
+          {d.session.origin && <ActivityBox a={d.session.activity} />}
+          <Box title="Conversation" sub={d.session.origin && view === 'chat' ? 'The prompts and answers as they happened; open a tool call to see what it asked and got back'
+            : 'Each turn with its steps: the agent, its model calls and its tools'}
+            right={d.session.origin ? <Segmented label="View" value={view} options={VIEWS} onChange={setView} /> : undefined}>
+            {d.session.origin && view === 'chat' ? <ChatView sid={sid} /> : d.turns.length ? d.turns.map((t) => (
               <TurnBlock key={String(t.id)} t={t} sessionId={sid} canEdit={d.can_read_content} open={open[t.idx] ?? d.turns.length <= 3}
                 toggle={() => setOpen((o) => ({ ...o, [t.idx]: !(o[t.idx] ?? d.turns.length <= 3) }))} />
             )) : <Empty title="No turns left in this session" />}

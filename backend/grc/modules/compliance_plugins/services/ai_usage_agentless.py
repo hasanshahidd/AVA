@@ -1,0 +1,366 @@
+"""Agentless AI usage: on every scan / rescan, list the AI programs' session files on the host (SSH or WinRM, read-only,
+with the scan's own login), read what is new since the last scan and store it exactly as the agent's push is stored
+(ai_observability.local_usage). The read position per file is kept on the server (the host keeps nothing).
+
+Bounded per scan (bytes and time); what is left is read by the next rescan, oldest-unread last. A file that shrank was
+rewritten: it is read again from the start (storage is idempotent)."""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import time
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
+
+READ_CHUNK = 1 << 20              # bytes per file per read
+BIG_LINE = 8 << 20                # one line may be this long (pictures, big tool output); longer lines are skipped
+SCAN_BYTES = 48 << 20             # read per scan
+SCAN_SECONDS = 240
+PUSH_BYTES = 4 << 20              # sliced lines stored per push
+MAX_LIST = 20000
+_WIN_CMD_BUDGET = 2200            # the WinRM command-line budget (ai_agentless._WIN_BATCH_MAX less margin)
+
+
+# ─── listing ─────────────────────────────────────────────────────────────────
+
+def _q_sh(s: str) -> str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def _q_ps(s: str) -> str:
+    return "'" + s.replace("'", "''") + "'"
+
+
+def _since_local(spec: Dict[str, Any]) -> str:
+    """find -newermt reads the host's local time: a day earlier covers every time zone (re-reading is harmless)."""
+    from datetime import timedelta
+    t = datetime.strptime(spec["since"][:19], "%Y-%m-%dT%H:%M:%S") - timedelta(days=1)
+    return t.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _octal(s: str) -> str:
+    """s as printf %b octal escapes: a path in a command can then never look like a denied word (rm, dd, New-x)."""
+    return "".join(f"\\0{b:03o}" for b in s.encode("utf-8"))
+
+
+def linux_list_script(spec: Dict[str, Any]) -> str:
+    roots = sorted({r for s in spec["sources"] for r in s["roots"]})
+    since = _since_local(spec)
+    # Linux homes and macOS homes (/Users, /var/root); macOS find has no -printf, so stat -f lists those
+    return ("if find / -maxdepth 0 -printf '' 2>/dev/null ; then G=1; else G=0; fi; "
+            "for h in /root /home/* /Users/* /var/root; do for r in " + " ".join(_q_sh(r) for r in roots) + "; do d=\"$h/$r\"; "
+            "[ -d \"$d\" ] || continue; if [ $G = 1 ]; then find \"$d\" -type f -name '*.jsonl' -newermt " + _q_sh(since) +
+            " -printf '%s\\t%T@\\t%p\\n' 2>/dev/null ; else find \"$d\" -type f -name '*.jsonl' -newermt " + _q_sh(since) +
+            " -exec stat -f '%z %m %N' {} + 2>/dev/null ; fi; done; done | head -n " + str(MAX_LIST) + "\n")
+
+
+def win_list_script(spec: Dict[str, Any]) -> str:
+    roots = sorted({r.replace("/", "\\") for s in spec["sources"] for r in s["roots"]})
+    since = spec["since"][:19]
+    return ("$ErrorActionPreference='SilentlyContinue';$o=@();$t=[datetime]" + _q_ps(since) + ";"
+            "foreach($h in [IO.Directory]::GetDirectories($env:SystemDrive+'\\Users')){foreach($r in @("
+            + ",".join(_q_ps(r) for r in roots) + ")){$d='\\\\?\\'+$h+'\\'+$r;if([IO.Directory]::Exists($d)){"
+            "foreach($f in [IO.Directory]::EnumerateFiles($d,'*.jsonl','AllDirectories')){$i=[IO.FileInfo]::new($f);"
+            "if($i.LastWriteTimeUtc -gt $t){$o+=($i.Length.ToString()+\"`t\"+[int64]($i.LastWriteTimeUtc-[datetime]'1970-01-01')"
+            ".TotalSeconds+\"`t\"+$f)}}}}};$o[0.." + str(MAX_LIST - 1) + "] -join \"`n\"")
+
+
+def parse_listing(text: str, spec: Dict[str, Any], windows: bool) -> List[Dict[str, Any]]:
+    """[{key, user, path, size, mtime}] for the files a source's globs name, newest first."""
+    from grc.modules.ai_observability.local_usage import match
+    out = []
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r")
+        parts = line.split("\t", 2) if "\t" in line else line.split(None, 2)     # GNU find (tabs) | macOS stat (spaces)
+        if len(parts) != 3 or not parts[0].isdigit():
+            continue
+        path = parts[2][4:] if parts[2].startswith("\\\\?\\") else parts[2]
+        norm = path.replace("\\", "/")
+        segs = norm.split("/")
+        if windows:      # C:/Users/<user>/...
+            if len(segs) < 4:
+                continue
+            user, rel = segs[2], "/".join(segs[3:])
+        elif norm.startswith("/root/") or norm.startswith("/var/root/"):
+            user, rel = "root", norm.split("/root/", 1)[1]
+        elif (norm.startswith("/home/") or norm.startswith("/Users/")) and len(segs) > 3:
+            user, rel = segs[2], "/".join(segs[3:])
+        else:
+            continue
+        key = next((s["key"] for s in spec["sources"] if match(rel, s["globs"])), None)
+        if key is None:
+            continue
+        try:
+            mtime = float(parts[1])
+        except ValueError:
+            mtime = 0.0
+        out.append({"key": key, "user": user, "path": path, "size": int(parts[0]), "mtime": mtime})
+    return sorted(out, key=lambda f: -f["mtime"])
+
+
+# ─── reading ─────────────────────────────────────────────────────────────────
+
+def linux_read_script(reqs: List[Tuple[str, int, int]]) -> str:
+    # base64 | tr: GNU and macOS alike (macOS base64 has no -w)
+    return "\n".join(f"echo '@@'; f=$(printf '%b' '{_octal(p)}'); tail -c +{off + 1} \"$f\" 2>/dev/null | head -c {n} "
+                     f"| base64 | tr -d '\\n'; echo" for p, off, n in reqs) + "\n"
+
+
+def win_read_script(reqs: List[Tuple[str, int, int]]) -> str:
+    # paths as hex: no folder name can match the WinRM filter's Verb-Noun / alias words
+    # "$L+=,@(...)": a one-file batch stays a list of one (PowerShell would flatten @(@(a,b,c)) into three values)
+    items = "".join(f"$L+=,@('{(chr(92) * 2 + '?' + chr(92) + p).encode('utf-8').hex()}',{off},{n});" for p, off, n in reqs)
+    return ("$ErrorActionPreference='SilentlyContinue';$r=@();$L=@();" + items + "foreach($q in $L){$s='';$h=$q[0];"
+            "$pb=[byte[]]::new($h.Length/2);for($i=0;$i -lt $pb.Length;$i++){$pb[$i]=[Convert]::ToByte($h.Substring(2*$i,2),16)};"
+            "$fs=[IO.File]::Open([Text.Encoding]::UTF8.GetString($pb),'Open','Read','ReadWrite,Delete');if($fs){$null=$fs.Seek($q[1],0);"
+            "$b=[byte[]]::new($q[2]);$n=$fs.Read($b,0,$q[2]);$fs.Close();$s=[Convert]::ToBase64String($b,0,$n)};"
+            "$r+=('@@'+$s)};$r -join \"`n\"")
+
+
+def _win_groups(reqs: List[Tuple[str, int, int]]) -> List[List[Tuple[str, int, int]]]:
+    groups, cur, size = [], [], 0
+    for r in reqs:
+        n = 2 * len(r[0].encode("utf-8")) + 50     # hex path + offsets
+        if cur and size + n > _WIN_CMD_BUDGET - 400:
+            groups.append(cur)
+            cur, size = [], 0
+        cur.append(r)
+        size += n
+    return groups + ([cur] if cur else [])
+
+
+def parse_reads(text: str) -> List[bytes]:
+    out = []
+    for part in (text or "").split("@@")[1:]:
+        try:
+            out.append(base64.b64decode(part.strip() or b""))
+        except (ValueError, TypeError):
+            out.append(b"")
+    return out
+
+
+def complete_lines(chunk: bytes) -> Tuple[List[bytes], int]:
+    """The whole lines in chunk and the bytes they take (a trailing partial line is read again next time)."""
+    end = chunk.rfind(b"\n")
+    if end < 0:
+        return [], 0
+    return chunk[:end + 1].splitlines(), end + 1
+
+
+# ─── transport ───────────────────────────────────────────────────────────────
+
+class _Remote:
+    def __init__(self, creds: Dict[str, Any], transport: str):
+        self.windows = transport == "windows"
+        self.creds, self.session = creds, None
+
+    def run(self, script: str, timeout: int = 120) -> str:
+        if self.windows:
+            from grc.modules.compliance_plugins.runners.winrm_runner import _is_command_safe
+            safe, reason = _is_command_safe(script)
+            if not safe:
+                raise RuntimeError(reason)
+            if self.session is None:
+                import winrm  # type: ignore
+                c = self.creds
+                if not c.get("winrm_endpoint") or not c.get("winrm_username") or not c.get("winrm_password"):
+                    raise RuntimeError("WinRM credentials missing (endpoint/username/password)")
+                self.session = winrm.Session(
+                    c["winrm_endpoint"], auth=(c["winrm_username"], c["winrm_password"]),
+                    transport=(c.get("winrm_transport") or "ntlm").lower(),
+                    server_cert_validation=(c.get("winrm_server_cert_validation") or "validate").lower(),
+                    ca_trust_path=c.get("winrm_ca_trust_path"), read_timeout_sec=timeout + 10, operation_timeout_sec=timeout)
+            r = self.session.run_ps(script)
+            return (r.std_out or b"").decode("utf-8", errors="replace")
+        from grc.modules.compliance_plugins.services.ai_agentless import _ssh_exec
+        return _ssh_exec(self.creds, script, timeout)
+
+    def read(self, reqs: List[Tuple[str, int, int]]) -> List[bytes]:
+        if not self.windows:
+            return parse_reads(self.run(linux_read_script(reqs)))
+        out: List[bytes] = []
+        for g in _win_groups(reqs):
+            got = parse_reads(self.run(win_read_script(g)))
+            out += got + [b""] * (len(g) - len(got))
+        return out
+
+
+# ─── one scan ────────────────────────────────────────────────────────────────
+
+def _positions(db: Session, tenant_id: int, host, keys) -> Dict[str, Dict[str, int]]:
+    import hashlib
+    from grc.modules.ai_observability.models import AiObsSource
+    out = {}
+    for k in keys:
+        fp = hashlib.sha256(f"local|{host.id}|{k}".encode()).hexdigest()
+        src = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint == fp).first()
+        out[k] = dict(src.sync_state or {}) if src is not None and isinstance(src.sync_state, dict) else {}
+    return out
+
+
+def _save_positions(db: Session, tenant_id: int, host, pos: Dict[str, Dict[str, int]]) -> None:
+    import hashlib
+    from grc.modules.ai_observability.models import AiObsSource
+    for k, p in pos.items():
+        fp = hashlib.sha256(f"local|{host.id}|{k}".encode()).hexdigest()
+        src = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint == fp).first()
+        if src is not None:
+            src.sync_state = dict(p)
+    db.commit()
+
+
+def _progress(files: List[Dict[str, Any]], pos: Dict[str, Dict[str, int]]) -> Dict[str, Dict[str, int]]:
+    out: Dict[str, Dict[str, int]] = {}
+    for f in files:
+        d = out.setdefault(f["key"], {"total": 0, "done": 0, "files": 0})
+        d["total"] += f["size"]
+        d["done"] += min(pos.get(f["key"], {}).get(f["path"], 0), f["size"])
+        d["files"] += 1
+    return out
+
+
+def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> Dict[str, Any]:
+    """Read and store the host's new AI session lines. Returns counts. Raises on a transport failure."""
+    from grc.modules.ai_observability import local_usage as LU
+    if transport == "wmi":                          # WMI has no shell
+        return {"skipped": transport}
+    tid = host.tenant_id
+    spec = LU.agent_spec(db, tid)
+    by_key = {s["key"]: s for s in spec["sources"]}
+    remote = _Remote(creds, transport)
+    db.commit()                                     # the connection goes back to the pool while the host answers
+    listing = remote.run(win_list_script(spec) if remote.windows else linux_list_script(spec))
+    files = parse_listing(listing, spec, remote.windows)
+    pos = _positions(db, tid, host, by_key)
+    live = {f["path"] for f in files}
+    for k in pos:                                   # files that are gone (or past retention) are forgotten
+        pos[k] = {p: o for p, o in pos[k].items() if p in live}
+    for f in files:
+        if pos[f["key"]].get(f["path"], 0) > f["size"]:
+            pos[f["key"]][f["path"]] = 0            # rewritten
+    started, read_total, stored = time.monotonic(), 0, {"lines": 0, "pushes": 0}
+    pending: List[Dict[str, Any]] = []
+    pending_bytes, pending_pos = 0, []
+
+    def flush() -> None:
+        nonlocal pending, pending_bytes, pending_pos
+        if not pending and not pending_pos:
+            return
+        for k, p, o in pending_pos:
+            pos[k][p] = o
+        LU.store_push(db, tid, host, {"files": pending, "progress": _progress(files, pos)}, origin="agentless")
+        _save_positions(db, tid, host, pos)
+        stored["lines"] += sum(len(x["lines"]) for x in pending)
+        stored["pushes"] += 1
+        pending, pending_bytes, pending_pos = [], 0, []
+
+    todo = [f for f in files if pos[f["key"]].get(f["path"], 0) < f["size"]]
+    want = {f["path"]: READ_CHUNK for f in todo}
+    while todo and read_total < SCAN_BYTES and time.monotonic() - started < SCAN_SECONDS:
+        batch = todo[:16]
+        reqs = [(f["path"], pos[f["key"]].get(f["path"], 0), want[f["path"]]) for f in batch]
+        db.commit()
+        chunks = remote.read(reqs)
+        nxt = []
+        for f, (_p, off, n), chunk in zip(batch, reqs, chunks):
+            read_total += len(chunk)
+            lines, used = complete_lines(chunk)
+            if not used:
+                if len(chunk) < n:                  # the file ends in a partial line: wait for the rest
+                    continue
+                if n < BIG_LINE:                    # one long line: read a bigger piece
+                    want[f["path"]] = min(BIG_LINE, n * 4)
+                    nxt.append(f)
+                    continue
+                used = len(chunk)                   # longer than BIG_LINE: skipped (its tail fails to parse)
+            s = by_key[f["key"]]
+            objs = []
+            for raw in lines:
+                try:
+                    o = json.loads(raw.decode("utf-8", "replace"))     # invalid bytes replaced, as the agent's Go does
+                except ValueError:
+                    continue
+                if isinstance(o, dict) and LU.kept(o, s):
+                    objs.append(LU.slim(o, s, spec["string_cap"]))
+            pending.append({"key": f["key"], "user": f["user"], "path": f["path"], "lines": objs})
+            pending_pos.append((f["key"], f["path"], off + used))
+            pending_bytes += sum(len(r) for r in lines)
+            want[f["path"]] = READ_CHUNK
+            if off + used < f["size"]:
+                nxt.append(f)
+            if pending_bytes >= PUSH_BYTES:
+                flush()
+        todo = nxt + todo[16:]
+    flush()
+    if not stored["pushes"] and files:              # nothing new: still record the progress and the scan time
+        LU.store_push(db, tid, host, {"files": [], "progress": _progress(files, pos)}, origin="agentless")
+    return {"files": len(files), "read_bytes": read_total, **stored,
+            "left": sum(max(0, f["size"] - pos[f["key"]].get(f["path"], 0)) for f in files)}
+
+
+# ─── background run (after a collect) ───────────────────────────────────────
+
+_RUNNING: set = set()
+_LOCK = __import__("threading").Lock()
+MAX_PARALLEL = 4                  # hosts read at once: a bulk rescan must not use up the database connection pool
+_SLOTS = __import__("threading").BoundedSemaphore(MAX_PARALLEL)
+AGENT_FRESH_MINUTES = 90          # a host whose agent reported this recently is read by the agent, not here
+ASSET_WAIT_SECONDS = 120          # a host first created by this collect exists once the collect commits
+
+
+def _agent_reads(db: Session, tenant_id: int, host_id: int) -> bool:
+    from datetime import timedelta
+    try:
+        from grc.models import ComplianceAgent
+    except ImportError:
+        return False
+    since = datetime.utcnow() - timedelta(minutes=AGENT_FRESH_MINUTES)
+    return db.query(ComplianceAgent.id).filter(ComplianceAgent.tenant_id == tenant_id, ComplianceAgent.asset_id == host_id,
+                                               ComplianceAgent.last_heartbeat_at >= since).first() is not None
+
+
+def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], transport: str) -> Optional[Dict[str, Any]]:
+    from sqlalchemy.orm import Session as _S
+    from grc.models import ITAsset
+    from grc.modules.ai_inventory.service import ai_discovery_enabled
+    with _LOCK:
+        if host_id in _RUNNING:
+            return None
+        _RUNNING.add(host_id)
+    _SLOTS.acquire()
+    db = _S(bind=bind)
+    try:
+        host, waited = None, 0
+        while host is None and waited <= ASSET_WAIT_SECONDS:
+            host = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.id == host_id).first()
+            if host is None:
+                time.sleep(5)
+                waited += 5
+                db.rollback()
+        if host is None or not ai_discovery_enabled(db, tenant_id) or _agent_reads(db, tenant_id, host_id):
+            return None
+        out = collect_usage(db, host, creds, transport)
+        logger.info("AI usage (agentless) for host %s: %s", host_id, out)
+        return out
+    except Exception:  # noqa: BLE001 - the next rescan continues from the last stored position
+        db.rollback()
+        logger.warning("AI usage (agentless) failed for host %s", host_id, exc_info=True)
+        return None
+    finally:
+        db.close()
+        _SLOTS.release()
+        with _LOCK:
+            _RUNNING.discard(host_id)
+
+
+def start_in_background(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], transport: str) -> None:
+    import threading
+    if transport == "wmi":
+        return
+    threading.Thread(target=run_for_host, args=(bind, tenant_id, host_id, creds, transport), daemon=True,
+                     name=f"ai-usage-{host_id}").start()

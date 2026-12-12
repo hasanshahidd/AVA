@@ -22,7 +22,7 @@ from grc.models import get_db
 from grc.routers.admin_router import check_permission, require_permission
 
 from . import evals, keys as K, link, retention, rules, stats
-from .models import AiObsEvalJob, AiObsKey, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsTurn
+from .models import AiObsEvalJob, AiObsKey, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
 
 VIEW = "assets:ai_governance:view"
 EDIT = "admin:settings:edit"
@@ -84,6 +84,13 @@ def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200
     return {**out, "capture_text": K.settings_of(K.tenant_row(db))["capture_text"], "can_read_content": text}
 
 
+@router.get("/local-usage", description="One host's AI usage read off its AI programs' session files (agent / agentless)")
+def local_usage_for_host(host_id: int, key: Optional[str] = Query(None, max_length=64), db: Session = Depends(get_db),
+                         user=Depends(require_view)):
+    from .local_usage import host_usage
+    return host_usage(db, _tenant(db), host_id, key)
+
+
 def _session(db: Session, tid: int, sid: int) -> AiObsSession:
     s = db.query(AiObsSession).filter(AiObsSession.tenant_id == tid, AiObsSession.id == sid).first()
     if s is None:
@@ -130,6 +137,48 @@ def turn_content(turn_id: int, request: Request, db: Session = Depends(get_db), 
     db.commit()
     return {"status": "available", "items": [{"span_id": p.span_id, "role": p.role, "text": p.text, "truncated": p.truncated,
                                               "secrets_masked": p.secrets_masked, "pii_masked": p.pii_masked} for p in rows]}
+
+
+CHAT_PAGE = 20
+
+
+@router.get("/sessions/{sid}/conversation", description="A page of the session as a chat: each turn's prompt, answer "
+                                                         "and tool calls in order, with its timing (admins; audited)")
+def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0), limit: int = Query(CHAT_PAGE, ge=1, le=50),
+                         db: Session = Depends(get_db), user=Depends(require_view)):
+    tid = _tenant(db)
+    s = _session(db, tid, sid)
+    total = db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.session_id == s.id).count()
+    turns = (db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.session_id == s.id)
+             .order_by(AiObsTurn.started_at, AiObsTurn.id).offset(offset).limit(limit).all())
+    can_read = check_permission(user, db, EDIT)
+    ids = [t.id for t in turns]
+    texts: Dict[int, list] = {}
+    tools: Dict[tuple, Any] = {}
+    if can_read and ids:
+        for p in (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(ids))
+                  .order_by(AiObsPayload.id)):
+            texts.setdefault(p.turn_id, []).append(p)
+        for sp in db.query(AiObsSpan.turn_id, AiObsSpan.span_id, AiObsSpan.tool_name, AiObsSpan.status, AiObsSpan.duration_ms) \
+                .filter(AiObsSpan.tenant_id == tid, AiObsSpan.turn_id.in_(ids), AiObsSpan.kind == "execute_tool"):
+            tools[sp.span_id] = sp
+        if texts:
+            _audit(request, db, user, tid, "view", "ai_observability_session", s.id, s.session_key,
+                   f"Viewed the captured text of {len(texts)} turn(s) of AI observability session {s.id}")
+            db.commit()
+
+    def item(p):
+        sp = tools.get(p.span_id) if p.role.startswith("tool") else None
+        return {"role": p.role, "text": p.text, "truncated": p.truncated, "secrets_masked": p.secrets_masked,
+                "pii_masked": p.pii_masked, "span_id": p.span_id, "tool": sp.tool_name if sp is not None else None,
+                "tool_status": sp.status if sp is not None else None, "tool_ms": sp.duration_ms if sp is not None else None}
+
+    return {"total": total, "offset": offset, "can_read_content": can_read, "content_deleted": bool(s.content_deleted_at),
+            "turns": [{"id": t.id, "idx": offset + i + 1, "started_at": stats.iso(t.started_at), "duration_ms": t.duration_ms,
+                       "first_token_ms": t.first_token_ms, "model": t.model, "tokens_in": t.tokens_in,
+                       "tokens_out": t.tokens_out, "cache_read": t.cache_read, "cost_usd": t.cost_usd, "status": t.status,
+                       "tool_calls": t.tool_calls, "items": [item(p) for p in texts.get(t.id, [])]}
+                      for i, t in enumerate(turns)]}
 
 
 def _deleted(request: Request, db: Session, user, tid: int, ids: List[int], level: str, n: int) -> dict:

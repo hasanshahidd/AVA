@@ -578,7 +578,9 @@ def session_row(s: AiObsSession, src: Optional[AiObsSource], m: Optional[Dict[st
             "turns": s.turns, "errors": s.errors, "duration_ms": s.duration_ms, "tokens_in": tin, "tokens_out": tout,
             "cost_usd": cost, "from_metrics": from_metrics, "status": "error" if s.errors else "ok",
             "rule_hits": s.rule_hits, "started_at": iso(s.started_at), "last_activity": iso(s.last_at),
-            "first_message": None, "prompt_length": None, "content_deleted": bool(s.content_deleted_at)}
+            "first_message": None, "prompt_length": None, "content_deleted": bool(s.content_deleted_at),
+            "host_user": s.user_name, "file_path": s.file_path, "project": s.project, "app_version": s.app_version,
+            "origin": s.origin, "git_branch": s.git_branch, "activity": s.activity}
 
 
 def _gw_sessions(rows) -> List[Dict[str, Any]]:
@@ -692,7 +694,7 @@ def turn_view(t: AiObsTurn, idx: int) -> Dict[str, Any]:
             "model": t.model, "spans": t.spans, "tool_calls": t.tool_calls, "tokens_in": t.tokens_in, "tokens_out": t.tokens_out,
             "cache_read": t.cache_read, "cache_write": t.cache_write, "cost_usd": t.cost_usd, "status": t.status,
             "errors": t.errors, "rule_hits": t.rule_hits, "has_content": bool(t.has_content),
-            "prompt_length": t.prompt_length,
+            "prompt_length": t.prompt_length, "first_token_ms": t.first_token_ms,
             "review_status": t.review_status, "review": t.review, "evaluation": t.evaluation}
 
 

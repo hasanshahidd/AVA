@@ -776,6 +776,16 @@ def _collect_ai(db: Session, asset: ITAsset, creds: Dict[str, Any], transport: s
         logger.info("deep_collect: AI discovery failed for %s", asset.ip_address, exc_info=True)
 
 
+def _start_ai_usage(db: Session, asset: ITAsset, creds: Dict[str, Any], transport: str) -> None:
+    """AI usage (the AI programs' session files) is read after the collect, in the background with its own DB session:
+    it can take minutes and commits as it goes, so it must neither hold the rescan nor commit the collect half-done."""
+    try:
+        from grc.modules.compliance_plugins.services.ai_usage_agentless import start_in_background
+        start_in_background(db.get_bind(), asset.tenant_id, asset.id, dict(creds), transport)
+    except Exception:  # noqa: BLE001 — AI usage must never fail the collect
+        logger.info("deep_collect: AI usage not started for %s", asset.ip_address, exc_info=True)
+
+
 @change_source("discovery")
 def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
                  transport: str) -> Dict[str, Any]:
@@ -984,6 +994,7 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
     # AI discovery (F3) over the same credential. WMI has no shell.
     if transport != "wmi":
         _collect_ai(db, asset, creds, transport)
+        _start_ai_usage(db, asset, creds, transport)
     # After the deep merge: the posture reads THIS run's defender/security_products.
     apply_posture(asset)
     # platform_kind stays "server" for an agentless OS host (the UI routes the

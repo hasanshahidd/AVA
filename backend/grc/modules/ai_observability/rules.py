@@ -99,6 +99,11 @@ class Hits:
         key = (rule, src.id, subject[:200], turn.id if turn else None)
         if key in self.seen:
             return
+        if turn is not None and turn.id is not None and self.db.query(AiObsRuleHit.id).filter(
+                AiObsRuleHit.tenant_id == self.tid, AiObsRuleHit.rule == rule, AiObsRuleHit.source_id == src.id,
+                AiObsRuleHit.turn_id == turn.id, AiObsRuleHit.subject == subject[:200]).first() is not None:
+            self.seen.add(key)                       # already recorded by an earlier send of the same lines
+            return
         if len(self.rows) >= MAX_HITS:
             self.dropped += 1
             return
@@ -142,8 +147,9 @@ def evaluate(db: Session, batch) -> Hits:
         if rules["data_leak"]["enabled"] and (leak["secrets"] or leak["pii"]):
             what = [f"{leak['secrets']} secret(s)" if leak["secrets"] else "", f"{leak['pii']} personal-data item(s)" if leak["pii"] else ""]
             subject = "secret" if leak["secrets"] else "personal data"
-            hits.add("data_leak", src, subject, f"{' and '.join(w for w in what if w)} in the {sp.kind} step "
-                     f"{sp.name} (masked; the text is not kept by this rule).", turn, sp.span_id)
+            where = f"the {sp.name}" if sp.kind == "text" else f"the {sp.kind} step {sp.name}"
+            hits.add("data_leak", src, subject, f"{' and '.join(w for w in what if w)} in {where} (masked; the text is not "
+                     f"kept by this rule).", turn, sp.span_id)
     unscanned(db, batch, hits, by_id)
     return hits
 

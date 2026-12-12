@@ -16,7 +16,13 @@ export const compact = (n?: number | null) =>
   n == null ? '—' : Intl.NumberFormat(undefined, { notation: n >= 10_000 ? 'compact' : 'standard', maximumFractionDigits: 1 }).format(n);
 export const usd = (n?: number | null) =>
   n == null ? '—' : n === 0 ? '$0' : n < 0.01 ? `$${n.toFixed(4)}` : n < 100 ? `$${n.toFixed(2)}` : `$${Math.round(n).toLocaleString()}`;
-export const ms = (n?: number | null) => (n == null ? '—' : n >= 10_000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n).toLocaleString()} ms`);
+export const ms = (n?: number | null) => {
+  if (n == null) return '—';
+  if (n < 10_000) return `${Math.round(n).toLocaleString()} ms`;
+  if (n < 120_000) return `${(n / 1000).toFixed(1)} s`;
+  const m = Math.round(n / 60_000);           // long agent runs read as minutes / hours, not 27484.4 s
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+};
 export const pct = (n?: number | null, digits = 1) => (n == null ? '—' : `${(n * 100).toFixed(digits)}%`);
 export const when = (s?: string | null) => {
   const d = utc(s);

@@ -1062,6 +1062,7 @@ def test_schema_ensure_adds_the_new_columns_to_existing_tables():
         c.execute(text("CREATE TABLE grc_ai_obs_rule_hits (id INTEGER PRIMARY KEY, session_id INTEGER)"))
         c.execute(text("CREATE TABLE grc_ai_obs_eval_jobs (id INTEGER PRIMARY KEY)"))
         c.execute(text("CREATE TABLE grc_ai_obs_turns (id INTEGER PRIMARY KEY)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_sessions (id INTEGER PRIMARY KEY)"))
         c.execute(text("CREATE TABLE grc_ai_eval_scorers (id INTEGER PRIMARY KEY)"))
         c.execute(text("INSERT INTO grc_ai_eval_scorers (id) VALUES (1)"))
     schema.ensure(eng)

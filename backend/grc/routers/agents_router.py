@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.3.9"
+AGENT_VERSION = "1.4.0"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -931,7 +931,44 @@ def agent_ai_catalogue(authorization: Optional[str] = Header(default=None), db: 
     cat = get_catalogue()
     if not ai_discovery_enabled(db, agent.tenant_id):
         return {**cat, "enabled": False, "entries": []}
-    return {**cat, "enabled": True}
+    from grc.modules.ai_observability.local_usage import agent_spec
+    return {**cat, "enabled": True, "usage": agent_spec(db, agent.tenant_id)}   # agents >= 1.4.0 read AI usage
+
+
+AI_USAGE_MAX_BODY = 16 << 20       # the agent sends ~2 MB pushes; anything far larger is refused before it is parsed
+
+
+@router.post("/ai-usage")
+async def agent_ai_usage(request: Request, authorization: Optional[str] = Header(default=None),
+                         db: Session = Depends(get_db)):
+    """New lines of the AI programs' session files on the agent's host (agent >= 1.4.0, every few minutes). Stored
+    idempotently; anything but 200 makes the agent keep its read position and send the chunk again."""
+    from starlette.concurrency import run_in_threadpool
+    agent = await run_in_threadpool(_agent_by_api_token, db, authorization)
+    raw = bytearray()
+    async for part in request.stream():
+        raw += part
+        if len(raw) > AI_USAGE_MAX_BODY:
+            raise HTTPException(413, "push too large")
+    try:
+        body = json.loads(bytes(raw))
+    except ValueError:
+        raise HTTPException(400, "not JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "expected an object")
+    return await run_in_threadpool(_store_ai_usage, db, agent, body)
+
+
+def _store_ai_usage(db: Session, agent, body: Dict[str, Any]) -> Dict[str, Any]:
+    from grc.modules.ai_inventory.service import ai_discovery_enabled
+    from grc.modules.ai_observability.local_usage import store_push
+    if not ai_discovery_enabled(db, agent.tenant_id):
+        # not 200: the agent keeps its position, so turning AI discovery back on loses no history
+        raise HTTPException(409, "AI discovery is off for this tenant")
+    host = db.get(ITAsset, agent.asset_id) if agent.asset_id else None
+    if host is None or host.tenant_id != agent.tenant_id:
+        raise HTTPException(409, "report the host first")
+    return {"ok": True, **store_push(db, agent.tenant_id, host, body, "agent")}
 
 
 @router.get("/collect-script/{os_family}", response_class=PlainTextResponse)

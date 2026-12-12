@@ -225,6 +225,7 @@ class Batch:
         self.month_add: Dict[int, Dict[str, float]] = defaultdict(lambda: {"span": 0.0, "metric": 0.0})
         self.moved_from: set = set()                       # trace-id fallback sessions a turn left
         self.month = datetime.utcnow().strftime("%Y-%m")
+        self.max_new_turns, self.max_new_sessions = MAX_NEW_TURNS, MAX_NEW_SESSIONS   # session-file usage raises them
 
     # ── sources ──
     def source(self, res: Dict[str, Any], now: datetime) -> AiObsSource:
@@ -324,7 +325,7 @@ class Batch:
             s = (self.db.query(AiObsSession).filter(AiObsSession.tenant_id == self.tid, AiObsSession.source_id == src.id,
                                                    AiObsSession.session_key == key).first())
             if s is None:
-                if self.new_sessions >= MAX_NEW_SESSIONS:
+                if self.new_sessions >= self.max_new_sessions:
                     return None
                 self.new_sessions += 1
                 s = AiObsSession(tenant_id=self.tid, source_id=src.id, session_key=key, started_at=at, last_at=at)
@@ -344,7 +345,7 @@ class Batch:
             t = (self.db.query(AiObsTurn).filter(AiObsTurn.tenant_id == self.tid, AiObsTurn.source_id == src.id,
                                                 AiObsTurn.trace_id == trace_id).first())
             if t is None:
-                s = self.session(src, session_key, at, user) if self.new_turns < MAX_NEW_TURNS else None
+                s = self.session(src, session_key, at, user) if self.new_turns < self.max_new_turns else None
                 if s is None:
                     self.counts["dropped"] += 1
                     return None

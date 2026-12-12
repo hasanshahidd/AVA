@@ -1,0 +1,465 @@
+"""AI usage read off local AI programs' session files (Claude Code, Codex): the server reader (local_usage), the
+agentless listing / reading scripts (ai_usage_agentless) and parity with the Go agent's line shaping (ai_usage.go).
+
+All fixtures are small synthetic JSONL lines; nothing here reads a real user's files."""
+import base64
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+os.environ.setdefault("SESSION_SECRET", "test-local-usage")
+
+import pytest
+
+from grc.modules.ai_observability import local_usage as LU
+from grc.modules.compliance_plugins.services import ai_usage_agentless as A
+from grc.modules.compliance_plugins.runners.ssh_runner import _is_command_safe as ssh_safe
+from grc.modules.compliance_plugins.runners.winrm_runner import _is_command_safe as ps_safe
+
+CC = LU.USAGE_SOURCES["claude-code"]
+CX = LU.USAGE_SOURCES["codex"]
+CAP = LU.STRING_CAP_TEXT
+
+
+def _spec():
+    return {"sources": [{"key": k, "format": v["format"], "globs": v["globs"], "roots": LU.roots(v["globs"]),
+                         "keep": v["keep"], "pick": v["pick"], "drop": v["drop"], "caps": v["caps"]}
+                        for k, v in LU.USAGE_SOURCES.items()],
+            "since": "2026-12-09T00:00:00Z", "text": True, "string_cap": CAP}
+
+
+# ─── synthetic session lines ─────────────────────────────────────────────────
+
+S1 = "11111111-2222-3333-4444-555555555555"
+
+
+def _cc(**kw):
+    base = {"sessionId": S1, "timestamp": "2026-12-10T10:00:00Z", "uuid": "u0"}
+    base.update(kw)
+    return base
+
+
+CC_PROMPT = _cc(type="user", uuid="u1", promptId="p1", cwd="/w/proj", version="2.1.0", gitBranch="main", entrypoint="cli",
+                message={"role": "user", "content": "please list the files"})
+CC_META = _cc(type="user", uuid="u2", promptId="p1", isMeta=True, timestamp="2026-12-10T10:00:01Z",
+              message={"role": "user", "content": "meta note"})
+CC_REMINDER = _cc(type="user", uuid="u3", promptId="p1", timestamp="2026-12-10T10:00:02Z",
+                  message={"role": "user", "content": "<system-reminder>injected</system-reminder>"})
+CC_ASSISTANT = _cc(type="assistant", uuid="a1", timestamp="2026-12-10T10:00:05Z", requestId="req_1",
+                   message={"id": "msg_1", "model": "claude-test", "role": "assistant", "stop_reason": "tool_use",
+                            "content": [{"type": "thinking", "thinking": "hmm", "signature": "SIG"},
+                                        {"type": "text", "text": "listing now"},
+                                        {"type": "tool_use", "id": "toolu_1", "name": "Bash",
+                                         "input": {"command": "ls"}}],
+                            "usage": {"input_tokens": 3, "output_tokens": 1, "cache_read_input_tokens": 100,
+                                      "cache_creation_input_tokens": 10, "service_tier": "standard",
+                                      "iterations": [{"input_tokens": 5, "output_tokens": 7,
+                                                      "cache_read_input_tokens": 50,
+                                                      "cache_creation_input_tokens": 20,
+                                                      "cache_creation": {"ephemeral_5m_input_tokens": 20}},
+                                                     {"input_tokens": 4, "output_tokens": 8}]}})
+CC_RESULT = _cc(type="user", uuid="u4", promptId="p1", timestamp="2026-12-10T10:00:06Z",
+                toolUseResult={"stdout": "a.txt"},
+                message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "is_error": True,
+                                                      "content": [{"type": "text", "text": "a.txt"},
+                                                                  {"type": "image", "source": {"type": "base64",
+                                                                                               "data": "QUJD"}}]}]})
+CC_SIDE = _cc(type="assistant", uuid="a2", isSidechain=True, timestamp="2026-12-10T10:00:07Z",
+              message={"id": "msg_2", "model": "claude-test", "content": [{"type": "text", "text": "sub"}],
+                       "usage": {"input_tokens": 2, "output_tokens": 2}})
+CC_OTHER = [{"type": "summary", "summary": "x", "leafUuid": "u1"},
+            {"type": "file-history-snapshot", "messageId": "m", "snapshot": {}},
+            {"type": "system", "subtype": "info", "content": "x", "sessionId": S1}]
+CC_LINES = [CC_PROMPT, CC_META, CC_REMINDER, CC_ASSISTANT, CC_RESULT, CC_SIDE] + CC_OTHER
+
+CX_SID = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+CX_PATH = f"/home/bob/.codex/sessions/2026/12/10/rollout-2026-12-10T10-00-00-{CX_SID.upper()}.jsonl"
+
+
+def _cx(typ, ts, **payload):
+    return {"timestamp": ts, "type": typ, "payload": payload}
+
+
+CX_LINES = [
+    _cx("session_meta", "2026-12-10T10:00:00Z", id=CX_SID, cwd="/w/cx", cli_version="0.50.0",
+        base_instructions={"text": "long"}),
+    _cx("turn_context", "2026-12-10T10:00:01Z", turn_id="t1", model="gpt-test", cwd="/w/cx"),
+    _cx("event_msg", "2026-12-10T10:00:02Z", type="task_started", turn_id="t1", started_at=1796896802),
+    _cx("event_msg", "2026-12-10T10:00:02Z", type="user_message", turn_id="t1", message="fix the build"),
+    _cx("response_item", "2026-12-10T10:00:04Z", type="function_call", name="shell", call_id="call_1",
+        arguments='{"cmd":"make"}', turn_id="t1"),
+    _cx("response_item", "2026-12-10T10:00:05Z", type="function_call_output", call_id="call_1", output="ok",
+        turn_id="t1"),
+    _cx("event_msg", "2026-12-10T10:00:06Z", type="token_count", turn_id="t1",
+        info={"last_token_usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 50}}),
+    _cx("response_item", "2026-12-10T10:00:07Z", type="message", role="assistant", id="m1", turn_id="t1",
+        content=[{"type": "output_text", "text": "fixed"}], encrypted_content="ENC"),
+    _cx("event_msg", "2026-12-10T10:00:08Z", type="task_complete", turn_id="t1", duration_ms=6000,
+        time_to_first_token_ms=350, last_agent_message="fixed"),
+]
+
+
+# ─── 1. slim / kept ──────────────────────────────────────────────────────────
+
+def test_kept_keeps_only_listed_line_types():
+    assert [LU.kept(o, CC) for o in CC_LINES] == [True] * 6 + [False] * 3
+    assert all(LU.kept(o, CX) for o in CX_LINES)
+    assert not LU.kept({"type": "compacted"}, CX)
+    assert not LU.kept({"payload": {}}, CX)                     # no type at all
+
+
+def test_slim_pick_keeps_listed_fields_and_their_children():
+    out = LU.slim(CC_ASSISTANT, CC, CAP)
+    assert "requestId" not in out                                # not picked
+    assert "stop_reason" not in out["message"]                  # sibling of picked message.* fields
+    assert set(out["message"]) == {"id", "model", "role", "content", "usage"}
+    assert "service_tier" not in out["message"]["usage"]
+    assert out["message"]["usage"]["iterations"][1] == {"input_tokens": 4, "output_tokens": 8}
+    assert out["message"]["content"][2]["input"] == {"command": "ls"}   # under a picked path: kept whole
+    p = LU.slim(CC_PROMPT, CC, CAP)
+    assert "entrypoint" not in p and p["cwd"] == "/w/proj" and p["promptId"] == "p1"
+
+
+def test_slim_drop_removes_list_item_fields():
+    out = LU.slim(CC_ASSISTANT, CC, CAP)
+    assert "signature" not in out["message"]["content"][0]
+    assert out["message"]["content"][0]["thinking"] == "hmm"
+    assert "cache_creation" not in out["message"]["usage"]["iterations"][0]
+    res = LU.slim(CC_RESULT, CC, CAP)
+    img = res["message"]["content"][0]["content"][1]
+    assert img == {"type": "image", "source": {"type": "base64"}}    # message.content.*.content.*.source.data
+    assert "toolUseResult" not in res
+    cx = [LU.slim(o, CX, CAP) for o in CX_LINES]
+    assert "base_instructions" not in cx[0]["payload"] and "encrypted_content" not in cx[7]["payload"]
+
+
+def test_slim_per_path_caps_and_star_list_paths():
+    big = "x" * 5000
+    o = _cc(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "t", "content": big},
+                                              {"type": "tool_result", "tool_use_id": "t2",
+                                               "content": [{"type": "text", "text": big}]},
+                                              {"type": "tool_use", "id": "t3", "input": big}]})
+    c = LU.slim(o, CC, CAP)["message"]["content"]
+    assert len(c[0]["content"]) == 2048                          # message.content.*.content
+    assert len(c[1]["content"][0]["text"]) == 2048              # message.content.*.content.*.text
+    assert len(c[2]["input"]) == 2048                            # message.content.*.input
+    cx = LU.slim(_cx("event_msg", "t", type="task_complete", last_agent_message=big, output=big), CX, CAP)
+    assert len(cx["payload"]["last_agent_message"]) == 512 and len(cx["payload"]["output"]) == 2048
+
+
+def test_slim_string_cap_applies_everywhere_and_caps_never_exceed_it():
+    o = _cc(type="user", message={"role": "user", "content": "y" * 40000,
+                                  "content_list": None})
+    assert len(LU.slim(o, CC, CAP)["message"]["content"]) == CAP
+    assert len(LU.slim(o, CC, 512)["message"]["content"]) == 512
+    blk = _cc(type="user", message={"content": [{"type": "tool_result", "content": "z" * 3000}]})
+    assert len(LU.slim(blk, CC, 100)["message"]["content"][0]["content"]) == 100   # min(path cap, string cap)
+    assert LU.slim({"n": 5, "b": True, "x": None}, {"pick": [], "drop": []}, 1) == {"n": 5, "b": True, "x": None}
+
+
+def test_tool_input_object_strings_are_capped():
+    o = _cc(type="assistant", message={"id": "m", "content": [
+        {"type": "tool_use", "id": "t", "name": "Write", "input": {"file_path": "/a", "content": "w" * 9000}}]})
+    assert len(LU.slim(o, CC, CAP)["message"]["content"][0]["input"]["content"]) <= 2048
+
+
+# ─── 2. match / roots ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("rel,key", [
+    (".claude/projects/C--Users-bob-proj/abc.jsonl", "claude-code"),
+    (".claude/projects/-home-bob-proj/abc/subagents/agent-1.jsonl", "claude-code"),
+    (".claude\\projects\\p\\abc.jsonl", "claude-code"),
+    (".codex/sessions/2026/12/10/rollout-x.jsonl", "codex"),
+    (".codex/archived_sessions/rollout-x.jsonl", "codex"),
+])
+def test_match_positive(rel, key):
+    assert LU.match(rel, LU.USAGE_SOURCES[key]["globs"])
+    other = "codex" if key == "claude-code" else "claude-code"
+    assert not LU.match(rel, LU.USAGE_SOURCES[other]["globs"])
+
+
+@pytest.mark.parametrize("rel", [
+    ".claude/projects/abc.jsonl",                                 # no project folder
+    ".claude/projects/p/abc.json",
+    ".claude/projects/p/abc/tool-results/x.jsonl",                # not subagents
+    ".claude/projects/p/abc/subagents/deep/x.jsonl",
+    ".claude/todos/x.jsonl",
+    ".codex/sessions/2026/12/x.jsonl",                            # one level short
+    ".codex/sessions/2026/12/10/extra/x.jsonl",
+    "x/.claude/projects/p/abc.jsonl",
+])
+def test_match_negative(rel):
+    assert not any(LU.match(rel, s["globs"]) for s in LU.USAGE_SOURCES.values())
+
+
+def test_roots():
+    assert LU.roots(CC["globs"]) == [".claude/projects"]
+    assert LU.roots(CX["globs"]) == [".codex/sessions", ".codex/archived_sessions"]
+    assert LU.roots(["~/a/b/*.x", "~/a/*.y"]) == ["a"]           # a parent replaces its child
+    assert LU.roots(["~/a/*.y", "~/a/b/*.x"]) == ["a"]
+
+
+# ─── 3. parsers ──────────────────────────────────────────────────────────────
+
+def _kinds(recs, rec_kind, **match):
+    return [r for r in recs if r.kind == rec_kind and all(r.data.get(k) == v for k, v in match.items())]
+
+
+def test_parse_claude_code_records():
+    lines = [LU.slim(o, CC, CAP) for o in CC_LINES if LU.kept(o, CC)]
+    recs = LU.parse_claude_code(lines, "/home/bob/.claude/projects/p/s.jsonl")
+    assert {r.session for r in recs} == {S1}
+    sess = [r for r in recs if r.kind == "session"]
+    assert sess and {k: sess[0].data[k] for k in ("cwd", "version")} == {"cwd": "/w/proj", "version": "2.1.0"}
+    turns = [r for r in recs if r.kind == "turn"]
+    assert [(t.turn, t.data["name"]) for t in turns] == [("p1", "Claude Code")]     # meta + reminder: no turn
+    prompts = _kinds(recs, "text", role="prompt")
+    assert [p.data["text"] for p in prompts] == ["please list the files"]
+    chat = _kinds(recs, "span", kind="chat")
+    main = [c for c in chat if c.data["span_id"] == "msg_1"][0]
+    assert main.data["model"] == "claude-test" and main.data["provider"] == "anthropic"
+    assert (main.data["tokens_in"], main.data["tokens_out"], main.data["cache_read"], main.data["cache_write"]) \
+        == (9, 15, 100, 20)                                        # max(top level, sum of iterations)
+    assert main.data["agent_name"] is None
+    tool = _kinds(recs, "span", kind="execute_tool")
+    assert len(tool) == 1 and tool[0].data["span_id"] == "toolu_1" and tool[0].data["parent_span_id"] == "msg_1"
+    assert tool[0].data["tool_name"] == "Bash"
+    tin = _kinds(recs, "text", role="tool_input")
+    assert len(tin) == 1 and json.loads(tin[0].data["text"]) == {"command": "ls"} and tin[0].data["span_id"] == "toolu_1"
+    tout = _kinds(recs, "text", role="tool_output")
+    assert len(tout) == 1 and tout[0].data["text"] == "a.txt\n\n[image]"
+    end_span = [r for r in recs if r.kind == "span" and r.data.get("span_id") == "toolu_1" and "kind" not in r.data]
+    assert end_span and end_span[0].data["status"] == "error"
+    assert [r.data["text"] for r in _kinds(recs, "text", role="reply")] == ["listing now"]
+    side = [c for c in chat if c.data["span_id"] == "msg_2"][0]
+    assert side.data["agent_name"] == "sub-agent"                 # sub-agent: step yes, text no
+    assert not [r for r in recs if r.kind == "text" and r.data.get("text") == "sub"]
+
+
+def test_parse_claude_code_skips_lines_without_session_or_time():
+    assert LU.parse_claude_code([{"type": "user", "message": {"content": "x"}}], "p") == []
+    assert LU.parse_claude_code([_cc(type="user", timestamp="bad", message={"content": "x"})], "p") == []
+
+
+def test_parse_codex_records():
+    lines = [LU.slim(o, CX, CAP) for o in CX_LINES if LU.kept(o, CX)]
+    recs = LU.parse_codex(lines, CX_PATH)
+    assert {r.session for r in recs} == {CX_SID}                   # from the file name, lower-cased
+    assert any(r.kind == "session" and r.data.get("cwd") == "/w/cx" and r.data.get("version") == "0.50.0" for r in recs)
+    turns = [r for r in recs if r.kind == "turn"]
+    assert turns[0].data == {"name": "Codex", "model": "gpt-test"} and {t.turn for t in turns} == {"t1"}
+    assert [r.data["text"] for r in _kinds(recs, "text", role="prompt")] == ["fix the build"]
+    tool = _kinds(recs, "span", kind="execute_tool")
+    assert len(tool) == 1 and tool[0].data["span_id"] == "call_1" and tool[0].data["tool_name"] == "shell"
+    assert _kinds(recs, "text", role="tool_input")[0].data["text"] == '{"cmd":"make"}'
+    assert _kinds(recs, "text", role="tool_output")[0].data["text"] == "ok"
+    chat = _kinds(recs, "span", kind="chat")
+    assert len(chat) == 1
+    assert (chat[0].data["tokens_in"], chat[0].data["cache_read"], chat[0].data["tokens_out"]) == (200, 800, 50)
+    assert chat[0].data["provider"] == "openai"
+    assert [r.data["text"] for r in _kinds(recs, "text", role="reply")] == ["fixed"]
+    end = [r for r in recs if r.kind == "end"]
+    assert len(end) == 1 and end[0].turn == "t1"
+    assert end[0].data == {"duration_ms": 6000, "first_token_ms": 350, "aborted": False}
+
+
+def test_parse_codex_session_from_meta_when_name_has_no_uuid():
+    lines = [_cx("session_meta", "2026-12-10T10:00:00Z", id="sess-x"),
+             _cx("event_msg", "2026-12-10T10:00:01Z", type="turn_aborted", turn_id="t9")]
+    recs = LU.parse_codex(lines, "/home/b/.codex/archived_sessions/plain.jsonl")
+    assert {r.session for r in recs} == {"sess-x"}
+    assert [r.data["aborted"] for r in recs if r.kind == "end"] == [True]
+
+
+# ─── 4. agentless pure functions ─────────────────────────────────────────────
+
+def test_parse_listing_windows():
+    text = "\r\n".join([
+        "120\t1796896800\t\\\\?\\C:\\Users\\bob\\.claude\\projects\\p\\s.jsonl",
+        "50\t1796896900\t\\\\?\\C:\\Users\\bob\\.claude\\projects\\p\\s\\subagents\\agent-1.jsonl",
+        "70\t1796896850\t\\\\?\\C:\\Users\\amy lee\\.codex\\sessions\\2026\\12\\10\\r.jsonl",
+        "9\t1796896999\t\\\\?\\C:\\Users\\bob\\.claude\\projects\\s.jsonl",          # wrong depth
+        "9\t1796896999\t\\\\?\\C:\\Users\\bob\\.claude\\todos\\x.jsonl",             # not a source
+        "garbage line", "", "x\t1\tC:\\Users\\bob\\.claude\\projects\\p\\s.jsonl",
+    ])
+    out = A.parse_listing(text, _spec(), windows=True)
+    assert [(f["key"], f["user"], f["size"]) for f in out] == [
+        ("claude-code", "bob", 50), ("codex", "amy lee", 70), ("claude-code", "bob", 120)]
+    assert out[2]["path"] == "C:\\Users\\bob\\.claude\\projects\\p\\s.jsonl"     # \\?\ prefix removed
+    assert out[0]["mtime"] == 1796896900.0
+
+
+def test_parse_listing_linux():
+    text = "\n".join([
+        "10\t1796896800.5\t/home/bob/.claude/projects/-home-bob-x/s.jsonl",
+        "20\t1796896900.25\t/root/.codex/sessions/2026/12/10/r.jsonl",
+        "30\t1796896850\t/home/bob/.codex/archived_sessions/a.jsonl",
+        "40\t1796896999\t/tmp/.claude/projects/p/s.jsonl",
+        "40\t1796896999\t/home/bob/notes.jsonl",
+        "40\t1796896999\t/home/s.jsonl",
+    ])
+    out = A.parse_listing(text, _spec(), windows=False)
+    assert [(f["key"], f["user"], f["size"], f["mtime"]) for f in out] == [
+        ("codex", "root", 20, 1796896900.25), ("codex", "bob", 30, 1796896850.0),
+        ("claude-code", "bob", 10, 1796896800.5)]
+
+
+def test_parse_listing_macos_stat_lines():
+    text = "\n".join([
+        "10 1796896800 /Users/bob/.claude/projects/-Users-bob-my proj/s 1.jsonl",     # spaces in the path
+        "20 1796896900 /var/root/.codex/sessions/2026/12/10/r.jsonl",
+        "30 1796896850 /Users/amy/.codex/archived_sessions/a.jsonl",
+        "40 1796896999 /Users/amy/Library/x.jsonl",
+        "40 1796896999 /private/tmp/.claude/projects/p/s.jsonl",
+    ])
+    out = A.parse_listing(text, _spec(), windows=False)
+    assert [(f["key"], f["user"], f["size"], f["path"]) for f in out] == [
+        ("codex", "root", 20, "/var/root/.codex/sessions/2026/12/10/r.jsonl"),
+        ("codex", "amy", 30, "/Users/amy/.codex/archived_sessions/a.jsonl"),
+        ("claude-code", "bob", 10, "/Users/bob/.claude/projects/-Users-bob-my proj/s 1.jsonl")]
+
+
+def test_complete_lines():
+    assert A.complete_lines(b'{"a":1}\n{"b":2}\n{"c"') == ([b'{"a":1}', b'{"b":2}'], 16)
+    assert A.complete_lines(b'{"partial"') == ([], 0)
+    assert A.complete_lines(b"x\r\ny\r\n") == ([b"x", b"y"], 6)
+    assert A.complete_lines(b"") == ([], 0)
+
+
+def test_parse_reads():
+    a, b = base64.b64encode(b"abc\n").decode(), base64.b64encode(bytes(range(256))).decode()
+    assert A.parse_reads(f"@@{a}\n@@\n@@{b}") == [b"abc\n", b"", bytes(range(256))]
+    assert A.parse_reads("@@\r\n@@" + a + "\r\n") == [b"", b"abc\n"]
+    assert A.parse_reads("") == []
+    assert A.parse_reads("noise before\n@@" + a) == [b"abc\n"]
+
+
+def test_win_groups_keep_each_command_under_budget():
+    reqs = [(f"C:\\Users\\bob o'neil\\.claude\\projects\\C--Users-bob-o-neil-Desktop-proj-{i:03d}\\"
+             f"{'0123abcd' * 4}-{i:04d}-aaaa-bbbb-cccccccccccc.jsonl", 123456789 * i, 8 << 20) for i in range(60)]
+    groups = A._win_groups(reqs)
+    assert [r for g in groups for r in g] == reqs                   # nothing lost, order kept
+    assert len(groups) > 1
+    for g in groups:
+        assert len(A.win_read_script(g)) <= A._WIN_CMD_BUDGET
+    assert A._win_groups([]) == []
+
+
+PATHS_LINUX = ["/home/bob/.claude/projects/-home-bob-my proj/s.jsonl",
+               "/home/o'neil/.claude/projects/p/it's here.jsonl",
+               "/root/.codex/sessions/2026/12/10/rollout-x.jsonl"]
+PATHS_WIN = ["C:\\Users\\bob\\.claude\\projects\\C--Users-bob-my-proj\\s.jsonl",
+             "C:\\Users\\o'neil\\.claude\\projects\\p q\\it's here.jsonl",
+             "C:\\Users\\amy lee\\.codex\\sessions\\2026\\12\\10\\rollout-x.jsonl"]
+
+
+def test_windows_scripts_pass_the_winrm_filter():
+    assert ps_safe(A.win_list_script(_spec())) == (True, "")
+    assert ps_safe(A.win_read_script([(p, 0, 1 << 20) for p in PATHS_WIN])) == (True, "")
+    for g in A._win_groups([(p, 1024, 8 << 20) for p in PATHS_WIN * 20]):
+        assert ps_safe(A.win_read_script(g)) == (True, "")
+
+
+def test_linux_read_script_passes_the_ssh_filter():
+    assert ssh_safe(A.linux_read_script([(p, 0, 1 << 20) for p in PATHS_LINUX])) == (True, "")
+
+
+def test_linux_list_script_passes_the_ssh_filter():
+    assert ssh_safe(A.linux_list_script(_spec())) == (True, "")
+
+
+def test_windows_read_script_with_new_folder_project_passes_the_filter():
+    p = "C:\\Users\\bob\\.claude\\projects\\C--Users-bob-Desktop-New-folder\\s.jsonl"
+    assert ps_safe(A.win_read_script([(p, 0, 1 << 20)]))[0]
+
+
+def test_linux_read_script_with_filter_word_in_path_passes_the_filter():
+    assert ssh_safe(A.linux_read_script([("/home/bob/.claude/projects/-home-bob-dd/s.jsonl", 0, 1 << 20)]))[0]
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not shutil.which("powershell.exe"), reason="needs Windows PowerShell")
+def test_win_read_script_round_trip(tmp_path):
+    d = tmp_path / "o'neil dir"
+    d.mkdir()
+    f = d / "it's a session.jsonl"
+    data = b'{"type":"user","n":1}\n' * 500 + b'{"partial"'
+    f.write_bytes(data)
+    script = A.win_read_script([(str(f), 0, 4096), (str(f), 4096, 1 << 20), (str(d / "missing.jsonl"), 0, 10)])
+    enc = base64.b64encode(script.encode("utf-16-le")).decode()
+    out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+                         capture_output=True, text=True, timeout=60).stdout
+    got = A.parse_reads(out)
+    assert got == [data[:4096], data[4096:], b""]
+
+
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("base64"), reason="needs bash + coreutils")
+def test_linux_read_script_round_trip(tmp_path):
+    d = tmp_path / "o'neil dir"
+    d.mkdir()
+    f = d / "it's a session.jsonl"
+    data = b'{"type":"user","n":1}\n' * 300
+    f.write_bytes(data)
+    posix = str(f).replace("\\", "/")
+    script = A.linux_read_script([(posix, 0, 1000), (posix, 1000, 1 << 20)])
+    out = subprocess.run(["bash", "-c", script], capture_output=True, timeout=60).stdout.decode()
+    assert A.parse_reads(out) == [data[:1000], data[1000:]]
+
+
+# ─── 5. parity with the Go agent (agent/ai_usage.go usageKept / usageSlim / usagePicked / usageCut) ─────────
+
+def _go_cut(s: str, n: int) -> str:
+    """usageCut: at most n UTF-8 bytes, never splitting a character."""
+    b = s.encode("utf-8", "surrogatepass")
+    while 0 < n < len(b) and (b[n] & 0xC0) == 0x80:
+        n -= 1
+    return b[:n].decode("utf-8", "surrogatepass")
+
+
+def _go_picked(p, pick):
+    return not pick or any(p == a or a.startswith(p + ".") or p.startswith(a + ".") for a in pick)
+
+
+def _go_slim(v, s, cap, p=""):
+    """Line-for-line port of usageSlim (Go measures string length in bytes)."""
+    if isinstance(v, dict):
+        out = {}
+        for k, x in v.items():
+            q = f"{p}.{k}" if p else k
+            if q in set(s["drop"]) or not _go_picked(q, s["pick"]):
+                continue
+            out[k] = _go_slim(x, s, cap, q)
+        return out
+    if isinstance(v, list):
+        return [_go_slim(x, s, cap, p + ".*") for x in v]
+    if isinstance(v, str):
+        c = cap
+        if p in s["caps"] and s["caps"][p] < c:
+            c = s["caps"][p]
+        return _go_cut(v, c) if len(v.encode("utf-8", "surrogatepass")) > c else v
+    return v
+
+
+def _go_kept(line, s):
+    return all(isinstance(line.get(k), str) and line[k] in vals for k, vals in s["keep"].items())
+
+
+def _wire(lines):
+    return [json.dumps(x, sort_keys=True) for x in lines]
+
+
+def test_parity_python_slim_equals_go_agent_on_ascii_session():
+    raw = [json.loads(json.dumps(o)) for o in CC_LINES + [_cc(type="user", message={"content": [
+        {"type": "tool_result", "tool_use_id": "t", "content": "r" * 3000}]})]]
+    py = [LU.slim(o, CC, CAP) for o in raw if LU.kept(o, CC)]
+    go = [_go_slim(o, CC, CAP) for o in raw if _go_kept(o, CC)]
+    assert _wire(py) == _wire(go)
+    py512 = [LU.slim(o, CX, 512) for o in CX_LINES if LU.kept(o, CX)]
+    go512 = [_go_slim(o, CX, 512) for o in CX_LINES if _go_kept(o, CX)]
+    assert _wire(py512) == _wire(go512)
+
+
+def test_parity_non_ascii_text_is_cut_the_same():
+    o = _cc(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "t", "content": "é" * 3000}]})
+    assert _wire([LU.slim(o, CC, CAP)]) == _wire([_go_slim(o, CC, CAP)])

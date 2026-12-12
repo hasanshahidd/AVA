@@ -75,6 +75,12 @@ class AiObsSource(Base):
     month_span_usd = Column(Float, nullable=False, default=0.0)     # month-to-date cost from spans
     month_metric_usd = Column(Float, nullable=False, default=0.0)   # month-to-date cost from cost metrics
     texts_unscanned = Column(Integer, nullable=False, default=0)     # texts past a batch's scan budget (never scanned)
+    sync_done = Column(BigInteger, nullable=True)            # session-file bytes read so far (agent / agentless)
+    sync_total = Column(BigInteger, nullable=True)           # session-file bytes on the host within retention
+    sync_files = Column(Integer, nullable=True)
+    synced_at = Column(DateTime, nullable=True)
+    sync_origin = Column(String(12), nullable=True)          # agent | agentless
+    sync_state = Column(JSON, nullable=True)                 # agentless read positions {path: bytes read}
     unscanned_at = Column(DateTime, nullable=True)                  # the last time that happened
     first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
     last_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -103,6 +109,13 @@ class AiObsSession(Base):
     rule_hits = Column(Integer, nullable=False, default=0)
     content_deleted_by = Column(String(200), nullable=True)
     content_deleted_at = Column(DateTime, nullable=True)
+    user_name = Column(String(128), nullable=True)           # the host user whose files hold it (agent / agentless)
+    file_path = Column(String(500), nullable=True)           # where the program stores it on the host
+    project = Column(String(500), nullable=True)             # the folder it worked in
+    app_version = Column(String(64), nullable=True)
+    origin = Column(String(12), nullable=True)
+    git_branch = Column(String(200), nullable=True)
+    activity = Column(JSON, nullable=True)      # {tools, mcp, files, commands, web, subagents: {name: count}} (local usage)               # agent | agentless (None = telemetry)
 
     __table_args__ = (UniqueConstraint("tenant_id", "source_id", "session_key", name="uq_ai_obs_session_key"),
                       Index("ix_ai_obs_session_time", "tenant_id", "last_at"))
@@ -132,6 +145,7 @@ class AiObsTurn(Base):
     rule_hits = Column(Integer, nullable=False, default=0)
     has_content = Column(Boolean, nullable=False, default=False)
     prompt_length = Column(Integer, nullable=True)               # characters of the user prompt (sent even with text off)
+    first_token_ms = Column(Integer, nullable=True)              # prompt -> first model reply (session-file usage)
     review_status = Column(String(12), nullable=True)            # queued | reviewed
     queue_id = Column(Integer, nullable=True)                    # the review queue it is in (one at a time)
     review = Column(JSON, nullable=True)                         # {label, score, scores{key: value}, note, by, at}

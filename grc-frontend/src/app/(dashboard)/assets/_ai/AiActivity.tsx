@@ -27,14 +27,20 @@ const HEALTH_HELP = 'From real gateway traffic: down at 25% errors once a route 
 export const compact = (n?: number | null) => (n == null ? '—' : Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n));
 export const usd = (n?: number | null) => (n == null ? '—' : n < 0.01 && n > 0 ? '< $0.01' : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`);
 export const pct = (n?: number | null) => (n == null ? '—' : `${(n * 100).toFixed(n > 0 && n < 0.1 ? 1 : 0)}%`);
-export const ms = (n?: number | null) => (n == null ? '—' : n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${n} ms`);
+export const ms = (n?: number | null) => {
+  if (n == null) return '—';
+  if (n < 1000) return `${n} ms`;
+  if (n < 120_000) return `${(n / 1000).toFixed(1)} s`;
+  const m = Math.round(n / 60_000);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+};
 
 export function HealthChip({ s }: { s?: AiRouteHealth['status'] | null }) {
   const h = HEALTH[s ?? 'idle'] ?? HEALTH.idle;
   return <span className={`${CHIP} ${h.cls}`} title={HEALTH_HELP} data-ai-health={s ?? 'idle'}>{h.label}</span>;
 }
 
-function Sec({ title, k, tip, children }: { title: string; k: string; tip?: string; children: ReactNode }) {
+export function Sec({ title, k, tip, children }: { title: string; k: string; tip?: string; children: ReactNode }) {
   return (
     <section className="border-t border-[#EEF1F4] py-2.5" data-ai-section-block={k} aria-label={title}>
       <h3 className="m-0 mb-1 text-[10.5px] font-bold uppercase tracking-[.06em] text-[#64748B]" title={tip}>{title}</h3>
@@ -45,7 +51,7 @@ function Sec({ title, k, tip, children }: { title: string; k: string; tip?: stri
 
 const Empty = ({ children }: { children: ReactNode }) => <p className={`m-0 text-[12px] ${MUTED}`}>{children}</p>;
 
-function Metric({ label, value, tip, bad }: { label: string; value: string; tip?: string; bad?: boolean }) {
+export function Metric({ label, value, tip, bad }: { label: string; value: string; tip?: string; bad?: boolean }) {
   return (
     <div className="flex min-w-0 flex-col rounded-[8px] border border-[#EEF1F4] bg-[#FAFBFC] px-2 py-1" title={tip}>
       <span className="truncate text-[10px] font-semibold uppercase tracking-[.04em] text-[#64748B]">{label}</span>

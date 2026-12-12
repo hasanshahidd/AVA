@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.3.9"
+const agentVersion = "1.4.0"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -1145,8 +1145,12 @@ func runAgent(stop <-chan struct{}) {
 	}
 	cisRun(st.APIToken) // run any pending CIS rules now
 	if os.Getenv("AVA_ONCE") == "1" {
+		if err := usageRun(st.APIToken, time.Now().Add(usageRunBudget)); err != nil {
+			fmt.Fprintln(os.Stderr, "AI usage:", err)
+		}
 		return
 	}
+	usageStart(st.APIToken) // AI programs' session files: then every 5 minutes, in the background
 	// Two cadences: a tight scan-pickup poll so a "Rescan" click starts within
 	// ~15s (agents are behind NAT — often a link-local IP — so the server can't
 	// push; the agent must pull), and a 5-min heartbeat for liveness + the hourly
@@ -1165,6 +1169,7 @@ func runAgent(stop <-chan struct{}) {
 			cisRun(st.APIToken)
 		case <-hbTick.C:
 			heartbeat(st.APIToken)
+			usageStart(st.APIToken)
 			elapsed += 5
 			if elapsed >= 60 {
 				elapsed = 0
