@@ -137,22 +137,30 @@ def _cve_to_dict(c: AdvisoryCve, bridged: Optional[Vulnerability] = None,
     }
 
 
+# The list sends each summary's start only (for its search); the advisory page has the full text.
+LIST_SUMMARY_CHARS = 1000
+
+
 def _advisory_to_dict(a: Advisory, *, with_cves: bool = False,
                       bridged_map: Optional[Dict[int, Vulnerability]] = None,
-                      asset_names: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
+                      asset_names: Optional[Dict[int, str]] = None,
+                      summary_cap: Optional[int] = None,
+                      cves: Optional[List[Any]] = None) -> Dict[str, Any]:
+    """`cves`: the advisory's (cve_id, affected_product) rows when the caller already has them."""
+    listed = a.cves if cves is None else cves
     out: Dict[str, Any] = {
         "id": a.id,
         "external_id": a.external_id,
         "title": a.title,
-        "summary": a.summary,
+        "summary": a.summary[:summary_cap] if summary_cap and a.summary else a.summary,
         "severity": a.severity,
         "url": a.url,
         "status": a.status,
         "source_id": a.source_id,
-        "cve_count": len(a.cves),
+        "cve_count": len(listed),
         # for the list's search ("Match on" CVE / product); the same rows cve_count counts
-        "cve_ids": [c.cve_id for c in a.cves if c.cve_id],
-        "products": sorted({c.affected_product for c in a.cves if c.affected_product}),
+        "cve_ids": [c.cve_id for c in listed if c.cve_id],
+        "products": sorted({c.affected_product for c in listed if c.affected_product}),
         "asset_affected_count": a.asset_affected_count or 0,
         "asset_total_count": a.asset_total_count or 0,
         "asset_possible_count": a.asset_possible_count or 0,
@@ -263,7 +271,12 @@ def list_advisories(
         .order_by(Advisory.id.desc())
         .all()
     )
-    dicts = [_advisory_to_dict(a) for a in advisories]
+    # Every advisory's CVEs in one light query: a.cves lazy-loaded one query per advisory (~5 s at 4,300).
+    cves_of: Dict[int, List[Any]] = {}
+    for row in (db.query(AdvisoryCve.advisory_id, AdvisoryCve.cve_id, AdvisoryCve.affected_product)
+                .filter(AdvisoryCve.tenant_id == tenant_id).order_by(AdvisoryCve.id)):
+        cves_of.setdefault(row.advisory_id, []).append(row)
+    dicts = [_advisory_to_dict(a, summary_cap=LIST_SUMMARY_CHARS, cves=cves_of.get(a.id, [])) for a in advisories]
     _annotate_sources(dicts, advisories, db, tenant_id)
     summary = _summary(advisories)
     # Distinct assets — summing per-advisory asset_affected_count double-counts
