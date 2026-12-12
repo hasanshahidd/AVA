@@ -4,14 +4,18 @@
  * One connected connector's page on an asset (a telemetry tab next to Hardware / Software / Security).
  * Built from the connector's field template: every template field (reported or not) grouped and A-Z,
  * what counts in Risk Posture, the alerts it reported for this asset, and everything the vendor sent.
- * The backend returns a page only while the connector is connected.
+ * The backend returns a page only while the connector is connected. For a tenant admin every template field
+ * also links to Risk Posture's weights panel with that field ticked ("Use in Risk Posture").
  */
 
 import React, { useState } from 'react';
+import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
 import { connectorsApi, type ConnectorAssetPage, type ConnectorPageField } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
 import { CARD, MONO, Card, Row, Muted } from './_telemetry-cards';
+import { telemetryApi } from '@/lib/interactive/telemetry';
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
@@ -60,7 +64,26 @@ function SyncButton({ page }: { page: ConnectorAssetPage }) {
   );
 }
 
+/** The field's label, plus (admins only) a link that opens Tune risk weights with this field ticked. */
+function FieldLabel({ page, f, canTune, children }: { page: ConnectorAssetPage; f: ConnectorPageField; canTune: boolean; children?: React.ReactNode }) {
+  return (
+    <span className="group">
+      {f.label}{children}
+      {canTune && f.template !== false ? (
+        <Link href={`/risk-posture?weights=1&addField=${encodeURIComponent(`${page.provider}:${f.key}`)}`} data-use-in-risk={f.key}
+          title={`Count ${page.label}: ${f.label} in the Risk Posture score (opens Tune risk weights)`}
+          className="ml-1.5 text-[10px] font-semibold text-[#005B96] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:underline">
+          Use in Risk Posture
+        </Link>
+      ) : null}
+    </span>
+  );
+}
+
 export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
+  // can_edit = Administrator, the same rule PUT /risk-posture/telemetry/config enforces
+  const tune = useQuery({ queryKey: ['risk-telemetry.config'], queryFn: telemetryApi.config, retry: false, staleTime: 60_000 });
+  const canTune = !!tune.data?.can_edit;
   const risk = page.groups.find((g) => g.title === 'Risk and protection');
   const rest = page.groups.filter((g) => g !== risk);
   const notReported = `not reported by ${page.label}`;
@@ -97,7 +120,7 @@ export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
           <Card title="Risk and protection" meta="counts in Risk Posture" span={2}>
             <div className="grid sm:grid-cols-2 gap-x-6">
               {risk.fields.map((f) => (
-                <Row key={f.key} label={<>{f.label}<span className="ml-1.5 text-[10px] text-[#aeb8c2]">weight {f.weight}</span></>}
+                <Row key={f.key} label={<FieldLabel page={page} f={f} canTune={canTune}><span className="ml-1.5 text-[10px] text-[#aeb8c2]">weight {f.weight}</span></FieldLabel>}
                   value={fmt(f.value)} tone={riskTone(f)} emptyText={notReported}
                   title={f.risk == null ? (f.reported ? 'shown, not scored: a value the score does not name' : undefined) : `risk ${Math.round(f.risk * 100)}%`} />
               ))}
@@ -107,7 +130,7 @@ export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
 
         {rest.map((g) => (
           <Card key={g.title} title={g.title} meta={`${g.fields.filter((f) => f.reported).length} / ${g.fields.length}`}>
-            {g.fields.map((f) => <Row key={f.key} label={f.label} value={fmt(f.value)} emptyText={notReported} mono={f.type === 'text' && /id$|version|build|mac|ip|serial/i.test(f.key)} />)}
+            {g.fields.map((f) => <Row key={f.key} label={<FieldLabel page={page} f={f} canTune={canTune} />} value={fmt(f.value)} emptyText={notReported} mono={f.type === 'text' && /id$|version|build|mac|ip|serial/i.test(f.key)} />)}
           </Card>
         ))}
 

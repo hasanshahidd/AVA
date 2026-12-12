@@ -66,7 +66,7 @@ def build_page(meta: Any, section: Dict[str, Any], conn: Any) -> Dict[str, Any]:
         groups.setdefault(field_group(f), []).append(_field_row(f, data))
     known = {f.key for f in meta.asset_fields}
     extra = [{"key": k, "label": k.replace("_", " ").capitalize(), "type": "text", "value": v, "reported": True,
-              "facet": False, "scored": False, "weight": None, "risk": None}
+              "facet": False, "scored": False, "weight": None, "risk": None, "template": False}
              for k, v in data.items() if k not in known and v not in (None, "", [], {})]
     if extra:
         groups.setdefault(OTHER_GROUP, []).extend(extra)

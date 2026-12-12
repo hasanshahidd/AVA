@@ -13,7 +13,10 @@ export const TEL_STATE: Record<TelState, { label: string; c: string; ink: string
 };
 
 export type TelFactorCfg = { enabled: boolean; weight: number };
-export type TelCategoryCfg = { enabled: boolean; weight: number; fresh_days: number; factors: Record<string, TelFactorCfg> };
+/** An admin-ticked connector field's rule (backend risk_posture/custom_fields.py): each gives risk 0 or 1. */
+export type TelRule = { when: boolean } | { values: string[]; mode: 'in' | 'not_in' } | { empty: true } | { above: number } | { below: number } | { older_than_days: number } | { past: true };
+export type TelCustomCfg = { enabled: boolean; weight: number; rule: TelRule | null; provider?: string; field?: string };
+export type TelCategoryCfg = { enabled: boolean; weight: number; fresh_days: number; factors: Record<string, TelFactorCfg>; custom_factors?: Record<string, TelCustomCfg> };
 export type TelConfig = { enabled: boolean; weight: number; categories: Record<string, TelCategoryCfg> };
 export type TelCatalog = Record<string, { label: string; providers?: { provider: string; label: string }[]; factors: Record<string, { label: string; source: string; points: string }> }>;
 
@@ -50,10 +53,28 @@ export type TelSummary = {
   categories: TelCategory[]; drivers: { key: string; category: string; category_label: string; factor: string; label: string; assets: number; avg_points: number }[];
   assets: TelAssetRow[]; records: TelRecord[];
 };
+/** GET /risk-posture/telemetry/fields: every connector the tenant added, with all its template fields. */
+export type TelField = { key: string; label: string; type: string; builtin_rule: boolean; factor: string; rule_words: string | null; weight: number; seen_values: string[] };
+export type TelFieldProvider = { provider: string; label: string; category: string; connected: boolean; fields: TelField[] };
+export type TelCountedFactor = Pick<TelFactor, 'key' | 'label' | 'category_label' | 'provider_labels' | 'value' | 'score' | 'points'> & { factor_weight: number };
+
+/** Factors grouped by the connector (or source) they come from, with each group's subtotal in points. */
+export function groupByConnector<T extends Pick<TelFactor, 'label' | 'category_label' | 'provider_labels' | 'points'>>(factors: T[]) {
+  const groups = new Map<string, { label: string; points: number; factors: (T & { short: string })[] }>();
+  for (const f of factors) {
+    const label = f.provider_labels.join(', ') || f.category_label;
+    const g = groups.get(label) ?? { label, points: 0, factors: [] };
+    g.points = Math.round((g.points + (f.points || 0)) * 10) / 10;
+    g.factors.push({ ...f, short: f.label.startsWith(label + ': ') ? f.label.slice(label.length + 2) : f.label });
+    groups.set(label, g);
+  }
+  return Array.from(groups.values());
+}
+
 export type TelPreviewRow = {
   id: number; name: string; base_score: number | null; telemetry_state: TelState;
   current: { score: number | null; band: string | null; telemetry_points: number | null };
-  proposed: { score: number | null; band: string | null; telemetry_points: number | null };
+  proposed: { score: number | null; band: string | null; telemetry_points: number | null; factors?: TelCountedFactor[] };
   delta: number | null;
 };
 
@@ -72,5 +93,6 @@ export const bustTelemetry = () => { cache = null; };
 export const telemetryApi = {
   config: () => apiClient.get('/risk-posture/telemetry/config').then((r) => r.data as { config: TelConfig; defaults: TelConfig; is_custom: boolean; can_edit: boolean; catalog: TelCatalog }),
   save: (config: TelConfig) => apiClient.put('/risk-posture/telemetry/config', { config }).then((r) => r.data as { config: TelConfig }),
+  fields: () => apiClient.get('/risk-posture/telemetry/fields').then((r) => r.data as { providers: TelFieldProvider[] }),
   preview: (config: TelConfig) => apiClient.post('/risk-posture/telemetry/preview', { config }).then((r) => r.data as { assets: TelPreviewRow[] }),
 };
