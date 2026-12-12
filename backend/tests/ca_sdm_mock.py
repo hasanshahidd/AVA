@@ -133,6 +133,8 @@ def make_handler(state: State):
             if not raw:
                 return []
             want = [a.strip() for a in raw.split(",") if a.strip()]
+            if want == ["*"]:  # documented wildcard: every attribute of the object
+                return sorted(ATTRS[obj])
             bad = [a for a in want if a not in ATTRS[obj]]
             if bad:
                 self._send(400, {"error": f"AHD04205: unknown attribute(s) {bad} for {obj}"})

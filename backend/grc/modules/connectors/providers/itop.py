@@ -6,7 +6,7 @@ Every call is `POST <base>/webservices/rest.php?version=1.3` with form fields
 
   * test: `{"operation": "list_operations"}`
   * CIs:  `{"operation": "core/get", "class": "Server", "key": "<OQL>",
-            "output_fields": "...", "limit": N, "page": P}` → `{"objects": {"Server::12":
+            "output_fields": "*+", "limit": N, "page": P}` → `{"objects": {"Server::12":
             {"class", "key", "fields": {...}}}}`; `limit` / `page` page the result (iTop 3.0+).
 
 Field mapping (iTop standard datamodel): status (production / implementation / stock /
@@ -20,7 +20,6 @@ API reference: https://www.itophub.io/wiki/page?id=latest:advancedtopics:rest_js
 from __future__ import annotations
 
 import json
-import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -28,17 +27,14 @@ from ..base import CmdbAdapter, ConfigurationItem, ConnectionTestResult
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, probe
 
-logger = logging.getLogger(__name__)
 
 LABEL = "iTop"
 _VERSION = "1.3"
 _PAGE = 200
 _DEFAULT_CLASS = "Server"
-_BASE_FIELDS = ("name,status,org_name,business_criticity,serialnumber,brand_name,model_name,location_name,"
-                "osfamily_name,osversion_name,managementip,finalclass")
-# + kept on the asset (asset_fields.py): standard PhysicalDevice / Server attributes. A trimmed data model
-# that lacks one rejects the whole read, so fetch_cis falls back to the base list.
-_SERVER_FIELDS = _BASE_FIELDS + ",asset_number,purchase_date,end_of_warranty,move2production,cpu,ram"
+# "*+" = every attribute of each object found, subclass attributes included (iTop 2.0.3+). No attribute
+# names are listed, so a trimmed data model never rejects the read.
+_ALL_FIELDS = "*+"
 
 
 class ItopAdapter(CmdbAdapter):
@@ -73,16 +69,7 @@ class ItopAdapter(CmdbAdapter):
 
     def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
         # `since` ignored: a full read is cheap at this cap and the upsert is idempotent.
-        cls = self._class()
-        if cls != _DEFAULT_CLASS:
-            return self._read(cls, "*", limit)  # other classes: their own attribute set
-        try:
-            return self._read(cls, _SERVER_FIELDS, limit)
-        except RuntimeError as exc:
-            if "attribute" not in str(exc).lower():
-                raise
-            logger.warning("iTop: extra Server attributes unavailable, reading the base set: %s", exc)
-            return self._read(cls, _BASE_FIELDS, limit)
+        return self._read(self._class(), _ALL_FIELDS, limit)
 
     def _read(self, cls: str, fields: str, limit: int) -> List[ConfigurationItem]:
         cis: List[ConfigurationItem] = []

@@ -2,7 +2,8 @@
 
 Reads CIs from a CMDB class table via the Table API
 (`GET /api/now/table/<ci_table>`, default `cmdb_ci_computer`), with display
-values so reference fields (manufacturer, model, location) arrive as names.
+values so reference fields (manufacturer, model, location) arrive as names. No
+`sysparm_fields`: the Table API then returns every field of the CI record.
 Offset-paginated (`sysparm_offset` / `sysparm_limit`). Auth is the same Basic /
 OAuth bearer handling as the ServiceNow ticketing adapter (borrowed, not copied).
 Pull-only.
@@ -23,13 +24,6 @@ LABEL = "ServiceNow CMDB"
 _DEFAULT_TABLE = "cmdb_ci_computer"
 _DEFAULT_QUERY = "operational_status=1"  # Operational CIs only
 _PAGE = 200
-_FIELDS = ("sys_id,name,host_name,fqdn,ip_address,mac_address,serial_number,manufacturer,"
-           "model_id,os,os_version,location,operational_status,sys_class_name,"
-           # owner / environment ("Used for") / criticality (cmdb_ci_service's busines_criticality,
-           # ServiceNow's own spelling); fields a class lacks are simply absent from the reply.
-           "owned_by,used_for,busines_criticality,"
-           # kept on the asset (connectors/asset_fields.py)
-           "install_status,warranty_expiration,support_group,assignment_group,department,virtual,last_discovered")
 
 
 class ServiceNowCmdbAdapter(CmdbAdapter):
@@ -62,7 +56,8 @@ class ServiceNowCmdbAdapter(CmdbAdapter):
         cis: List[ConfigurationItem] = []
         offset = 0
         while len(cis) < limit:
-            params = {"sysparm_fields": _FIELDS, "sysparm_display_value": "true",
+            # No sysparm_fields: the whole CI record (every field of the class) comes back.
+            params = {"sysparm_display_value": "true",
                       "sysparm_exclude_reference_link": "true",
                       "sysparm_offset": str(offset), "sysparm_limit": str(_PAGE)}
             if self._query():
@@ -83,6 +78,7 @@ def _to_ci(r: Dict[str, Any]) -> ConfigurationItem:
         ci_type=g("sys_class_name"), host_name=g("host_name"), fqdn=g("fqdn"), ip_address=g("ip_address"),
         mac_address=g("mac_address"), serial_number=g("serial_number"), manufacturer=g("manufacturer"),
         model=g("model_id"), os_name=os_name, location=g("location"), status=g("operational_status"), raw=r,
+        # busines_criticality is ServiceNow's own spelling (cmdb_ci_service); a field the class lacks is absent.
         owner=g("owned_by"), criticality=g("busines_criticality"), environment=g("used_for"),
     )
 

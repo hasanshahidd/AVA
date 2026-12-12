@@ -40,4 +40,4 @@ def test_itop_maps_other_classes_with_star_fields(fake):
     (ci,) = a.fetch_cis()
     assert (ci.source_id, ci.status, ci.owner, ci.ci_type) == ("PC::7", "stock", "HR", "PC")
     import json
-    assert json.loads(fake.calls[-1][2]["data"]["json_data"])["output_fields"] == "*"
+    assert json.loads(fake.calls[-1][2]["data"]["json_data"])["output_fields"] == "*+"

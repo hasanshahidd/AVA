@@ -49,6 +49,9 @@ def glpi(monkeypatch):
         if a >= len(pcs):
             return 400, ["ERROR_RANGE_EXCEED_TOTAL", "Provided range exceed total count of data"]
         rows = pcs[a:b + 1]
+        if r.query.get("with_networkports") == "true":  # the ports ride along on each computer
+            rows = [{**x, "_networkports": {"NetworkPortEthernet": [
+                {"netport_id": x["id"], "name": "eth0", "mac": f"00:50:56:00:00:{x['id'] % 256:02x}"}]}} for x in rows]
         end = a + len(rows) - 1
         code = 200 if a == 0 and end == len(pcs) - 1 else 206
         return code, rows, {"Content-Range": f"{a}-{end}/{len(pcs)}", "Accept-Range": "Computer 1000"}
@@ -59,7 +62,8 @@ def glpi(monkeypatch):
         return {}
 
     m.route("GET", f"{API}/initSession", reply=init)
-    m.route("GET", f"{API}/Computer", auth=session_ok, query={"expand_dropdowns", "range"}, required={"range"},
+    m.route("GET", f"{API}/Computer", auth=session_ok, query={"expand_dropdowns", "with_networkports", "range"},
+            required={"range"},
             reply=computers)
     m.route("GET", f"{API}/killSession", auth=session_ok, reply=kill)
     m.start(monkeypatch)
@@ -88,6 +92,7 @@ def test_range_paged_import_with_telemetry(glpi):
     assert (c.source_id, c.name, c.serial_number, c.manufacturer, c.model, c.location, c.ci_type) == \
         ("10", "pc010", "GL-10", "Dell Inc.", "Latitude 7440", "Paris > HQ", "Laptop")
     assert (c.status, c.owner, c.criticality, c.environment) == ("In use", "Marie Martin", None, None)
+    assert c.raw["serial"] == "GL-10" and c.raw["_networkports"]["NetworkPortEthernet"][0]["name"] == "eth0"
 
 
 def test_server_error_is_clean(glpi):

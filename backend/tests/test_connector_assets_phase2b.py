@@ -124,10 +124,10 @@ def test_azure_resource_id_is_parsed():
 
 def test_lansweeper_and_itop_request_every_registered_field():
     from grc.modules.connectors.asset_fields import ASSET_FIELDS
-    from grc.modules.connectors.providers.itop import _SERVER_FIELDS
+    from grc.modules.connectors.providers.itop import _ALL_FIELDS
     from grc.modules.connectors.providers.lansweeper import _FIELDS
     assert {f.path for f in ASSET_FIELDS["lansweeper"]} <= set(_FIELDS)
-    assert {f.path.removeprefix("fields.") for f in ASSET_FIELDS["itop"]} <= set(_SERVER_FIELDS.split(","))
+    assert _ALL_FIELDS == "*+"  # iTop: every attribute of each CI, so every registered field comes back
 
 
 def test_itop_warranty_lands_and_scores():
@@ -191,8 +191,7 @@ def test_qradar_asset_model_lands_on_assets(db, monkeypatch):
 
 def test_itop_without_the_extra_attributes_still_imports(monkeypatch):
     from tests.contracts import test_contract_cmdb_itop as c
-    from grc.modules.connectors.providers.itop import _BASE_FIELDS
-    monkeypatch.setattr(c, "SERVER_FIELDS", set(_BASE_FIELDS.split(",")))  # a trimmed iTop data model
+    monkeypatch.setattr(c, "SERVER_FIELDS", {"name", "status", "serialnumber"})  # a trimmed iTop data model
     gen = c.itop.__wrapped__(monkeypatch)
     m, _ = next(gen)
     try:
