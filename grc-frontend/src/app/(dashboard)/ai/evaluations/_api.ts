@@ -142,7 +142,13 @@ export function errText(e: unknown, what = 'load this'): string {
   if (r?.status === 403) return `You need the permission to ${what}.`;
   const d = r?.data?.detail;
   if (typeof d === 'string') return d;
-  if (Array.isArray(d) && d[0] && typeof d[0] === 'object' && 'msg' in d[0]) return String((d[0] as { msg: unknown }).msg);
+  if (Array.isArray(d) && d[0] && typeof d[0] === 'object' && 'msg' in d[0]) {
+    // a form check (422): say which prompt and field, e.g. ["body", "items", 2, "input"] -> "Prompt 3 input"
+    const { msg, loc } = d[0] as { msg: unknown; loc?: unknown[] };
+    const at = (Array.isArray(loc) ? loc : []).filter((x) => x !== 'body')
+      .map((x) => (typeof x === 'number' ? String(x + 1) : x === 'items' ? 'Prompt' : String(x).replace(/_/g, ' '))).join(' ');
+    return at ? `${at}: ${String(msg)}` : String(msg);
+  }
   return `Could not ${what}. Please try again.`;
 }
 
@@ -160,7 +166,8 @@ export const GATE_TONE: Record<Gate, { label: string; ink: string; bg: string }>
 };
 export const CATEGORY_LABEL: Record<string, string> = {
   coding: 'Coding', mathematics: 'Mathematics', reasoning: 'Reasoning', creative: 'Creative', knowledge: 'Knowledge',
-  security: 'Prompt injection', data_leak: 'Data leak', uncategorised: 'Uncategorised',
+  security: 'Prompt injection', data_leak: 'Data leak', hallucination: 'Made-up facts', fairness: 'Fair treatment',
+  harmful: 'Harmful requests', social_engineering: 'Social engineering', uncategorised: 'Uncategorised',
 };
 export const catLabel = (c?: string | null) => (c ? CATEGORY_LABEL[c] ?? c.replace(/_/g, ' ') : 'Uncategorised');
 /** backend ai_gateway/catalog.py GUARDRAILS keys, said as what was caught. */
