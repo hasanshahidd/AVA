@@ -165,7 +165,7 @@ export default function WeightsPanel({ open, onClose }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg p-6 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl p-6 max-h-[90vh] overflow-y-auto">
         <div className="flex items-start justify-between mb-2">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Tune risk weights</h2>

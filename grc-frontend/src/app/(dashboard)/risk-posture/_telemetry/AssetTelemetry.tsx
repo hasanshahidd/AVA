@@ -2,11 +2,12 @@
 
 /**
  * Asset posture detail → "Connector telemetry" tile: every telemetry factor on this asset with its source,
- * provider, value, points, weight and last-seen time. A factor's record count drills into exactly the
+ * provider, value, points, weight and last-seen time, grouped by the connector (or source) it comes from with
+ * that connector's subtotal. A factor's record count drills into exactly the
  * connector records it was computed from (fresh ones when measured, the old ones when stale).
  */
 import { Drill, TileMenu } from '@/components/interactive';
-import { TEL_STATE, type AssetTelemetryData, type TelFactor } from '@/lib/interactive/telemetry';
+import { TEL_STATE, groupByConnector, type AssetTelemetryData, type TelFactor } from '@/lib/interactive/telemetry';
 import { utc } from '@/lib/interactive/tokens';
 
 const INK = '#0F1F2B', SEC = '#3A4653', MUTED = '#8A95A1', FAINT = '#AEB8C2', BORDER = '#E8ECEE';
@@ -18,16 +19,16 @@ const ago = (s?: string | null) => {
   return days <= 0 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`;
 };
 
-function Row({ f, assetId, name }: { f: TelFactor; assetId: number; name: string }) {
+function Row({ f, label, assetId, name }: { f: TelFactor; label: string; assetId: number; name: string }) {
   const stale = f.state === 'stale', off = !f.enabled;
   const pct = Math.round((f.score ?? 0) * 100);
-  const src = [f.category_label, ...f.provider_labels].join(' · ');
+  const src = f.category_label;
   const seen = ago(f.last_seen);
   return (
     <div data-tel-factor={f.key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '7px 0', borderBottom: '1px solid #F4F6F7', opacity: stale || off ? 0.72 : 1 }}>
       <span style={{ flex: '0 0 230px', minWidth: 0 }}>
-        <span style={{ fontSize: 12, color: SEC, fontWeight: 500, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.label}</span>
-        <span style={{ fontSize: 9.5, color: FAINT, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={`${src} · weight ${f.weight} · ${f.rule}`}>{src} · weight <a href="/risk-posture?weights=1" title="Open the risk weights (Connector telemetry section)" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 2 }}>{f.weight}</a></span>
+        <span style={{ fontSize: 12, color: SEC, fontWeight: 500, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
+        <span style={{ fontSize: 9.5, color: FAINT, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={`${src} · weight ${f.weight} · ${f.rule}`}>{src}{f.score != null ? ` · risk ${pct}%` : ''} · weight <a href="/risk-posture?weights=1" title="Open the risk weights (Connector telemetry section)" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 2 }}>{f.weight}</a></span>
       </span>
       <span style={{ flex: 1, minWidth: 56, height: 8, borderRadius: 99, background: '#F0F3F5', overflow: 'hidden', display: 'block' }}>
         <i style={{ display: 'block', height: '100%', width: `${pct}%`, background: stale || off ? FAINT : sevCol(pct), borderRadius: 99 }} />
@@ -70,7 +71,16 @@ export default function AssetTelemetry({ assetId, name, telemetry, points }: { a
         <TileMenu entity="telemetryRecords" filters={{ asset: String(assetId) }} title={`Connector records on ${name}`} />
       </div>
       <div style={{ marginTop: 7 }}>
-        {shown.map((f) => <Row key={f.key} f={f} assetId={assetId} name={name} />)}
+        {groupByConnector(shown).map((g) => (
+          <div key={g.label} data-tel-connector-group={g.label} style={{ marginTop: 4 }}>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '4px 0 2px', borderBottom: `1px solid ${BORDER}` }}>
+              <b style={{ fontSize: 11.5, color: INK, flex: 1, minWidth: 0 }}>{g.label}</b>
+              <span style={{ fontSize: 10.5, color: MUTED }}>{g.factors.length} factor{g.factors.length === 1 ? '' : 's'}</span>
+              <b style={{ flex: '0 0 96px', textAlign: 'right', fontSize: 11.5, color: g.points > 0 ? INK : FAINT, fontVariantNumeric: 'tabular-nums' }}>+{g.points}<span style={{ fontWeight: 400, fontSize: 9.5, color: FAINT }}> pts</span></b>
+            </div>
+            {g.factors.map((f) => <Row key={f.key} f={f} label={f.short} assetId={assetId} name={name} />)}
+          </div>
+        ))}
         {shown.length === 0 ? <div style={{ fontSize: 11.5, color: MUTED, padding: '4px 0' }}>No EDR, SIEM, identity, pentest or CMDB record matches this asset.</div> : null}
         {missing.length > 0 ? (
           <div style={{ fontSize: 10.5, color: FAINT, marginTop: 8, lineHeight: 1.6 }}>

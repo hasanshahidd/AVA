@@ -3191,7 +3191,7 @@ export interface ConnectorRow {
   created_at: string | null;
 }
 
-export interface ConnectorPageField { key: string; label: string; type: string; value: unknown; reported: boolean; facet: boolean; scored: boolean; weight: number | null; risk: number | null }
+export interface ConnectorPageField { key: string; label: string; type: string; value: unknown; reported: boolean; facet: boolean; scored: boolean; weight: number | null; risk: number | null; /** false: a value the vendor sent outside the field template */ template?: boolean }
 export interface ConnectorAssetPage {
   provider: string; label: string; category: string;
   connection: { id: number; name: string; status: string; last_sync_at: string | null };

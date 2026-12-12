@@ -17,6 +17,8 @@ router = APIRouter(prefix="/telemetry")
 
 PREVIEW_ASSETS = 5
 PREVIEW_MAX = 10
+SEEN_ASSETS = 2000      # assets read per connector for the picker's seen values
+SEEN_VALUES = 30        # distinct values kept per field
 
 
 def _is_admin(db: Session, user: GRCUser) -> bool:
@@ -63,6 +65,59 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
                          "factors": {fk: {k: f[k] for k in ("label", "source", "points")} for fk, f in c["factors"].items()}}
                     for ck, c in cat.items()},
     }
+
+
+def _seen_values(db: Session, tenant_id: int, meta, owner_id: Optional[int]) -> Dict[str, List[str]]:
+    """Up to SEEN_VALUES distinct values per enum / text field, as this tenant's assets carry them."""
+    from sqlalchemy import or_
+    from grc.services.connector_asset import section_key, section_present
+    keys = [f.key for f in meta.asset_fields if f.type in ("enum", "text")]
+    if not keys:
+        return {}
+    q = db.query(ITAsset.platform_properties[(section_key(meta.provider), "data")]).filter(
+        ITAsset.tenant_id == tenant_id, section_present(meta.provider))
+    if owner_id is not None:
+        q = q.filter(or_(ITAsset.owner_id == owner_id, ITAsset.owner_id.is_(None)))
+    # shortcut: only the newest SEEN_ASSETS assets per connector are read; values seen only on older assets are missed, page through if a tenant needs them
+    vals: Dict[str, List[str]] = {k: [] for k in keys}
+    for (data,) in q.order_by(ITAsset.id.desc()).limit(SEEN_ASSETS).all():
+        if not isinstance(data, dict):
+            continue
+        for k in keys:
+            v = data.get(k)
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v) != "" \
+                    and str(v)[:200] not in vals[k] and len(vals[k]) < SEEN_VALUES:
+                vals[k].append(str(v)[:200])
+    return {k: sorted(v, key=str.lower) for k, v in vals.items() if v}
+
+
+@router.get("/fields")
+def get_fields(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """The field picker: every connector this tenant has added (in a telemetry category), with all its template
+    fields, whether each has a built-in rule, and the values its assets actually carry."""
+    from grc.models import IntegrationConnection
+    from grc.modules.connectors.registry import get_provider_meta
+    tenant_id = get_user_primary_tenant(current_user, db)
+    owner_id = _owner_scope(db, current_user, tenant_id)
+    cat = tel.catalog()
+    conns = db.query(IntegrationConnection.integration_type, IntegrationConnection.is_active, IntegrationConnection.status) \
+        .filter(IntegrationConnection.tenant_id == tenant_id).all()
+    connected = {p for p, active, status in conns if active and status == "connected"}
+    out = []
+    for p in sorted({c[0] for c in conns}):
+        meta = get_provider_meta(p)
+        if not meta or meta.internal or not meta.asset_fields or meta.category not in cat:
+            continue
+        seen = _seen_values(db, tenant_id, meta, owner_id)
+        out.append({
+            "provider": meta.provider, "label": meta.label, "category": meta.category, "connected": p in connected,
+            "fields": [{"key": f.key, "label": f.label, "type": f.type, "builtin_rule": bool(f.score),
+                        "factor": tel.field_factor_key(meta.provider, f.key),
+                        "rule_words": tel._rule_words(f) if f.score else None, "weight": float(f.weight),
+                        "seen_values": seen.get(f.key, [])}
+                       for f in sorted(meta.asset_fields, key=lambda x: x.label.lower())],
+        })
+    return {"providers": out}
 
 
 class ConfigBody(BaseModel):
@@ -129,10 +184,13 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
         cur = tel.with_telemetry(db, tenant_id, a, base, saved)
         new = tel.with_telemetry(db, tenant_id, a, base, proposed)
         pts = lambda r: (r.get("contributions") or {}).get("telemetry", 0.0) if r["telemetry"]["counted"] else None  # noqa: E731
+        # the proposed score's counted factors, for the per-connector breakdown
+        counted = [{k: f[k] for k in ("key", "label", "category_label", "provider_labels", "value", "score", "factor_weight", "points")}
+                   for f in new["telemetry"]["factors"] if f["enabled"] and f["state"] == "measured"]
         rows.append({
             "id": a.id, "name": a.name, "base_score": base.get("score"), "telemetry_state": cur["telemetry"]["state"],
             "current": {"score": cur.get("score"), "band": (cur.get("band") or {}).get("label"), "telemetry_points": pts(cur)},
-            "proposed": {"score": new.get("score"), "band": (new.get("band") or {}).get("label"), "telemetry_points": pts(new)},
+            "proposed": {"score": new.get("score"), "band": (new.get("band") or {}).get("label"), "telemetry_points": pts(new), "factors": counted},
             "delta": None if cur.get("score") is None or new.get("score") is None else round(new["score"] - cur["score"], 1),
         })
     return {"assets": rows}

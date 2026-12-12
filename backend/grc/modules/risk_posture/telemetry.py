@@ -20,6 +20,8 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .custom_fields import CUSTOM_PREFIX, MAX_CUSTOM_FACTORS, _flag, _num, custom_factor_defs, rule_score, validate_custom
+
 SEV_POINTS = {"critical": 10.0, "high": 5.0, "medium": 2.0, "low": 1.0, "info": 0.0}
 POINTS_CAP = 20.0          # severity points at which a factor is at its maximum (e.g. 2 critical, or 4 high)
 MAX_LOOKBACK_DAYS = 365    # nothing older is read at all
@@ -133,9 +135,9 @@ def catalog() -> Dict[str, Dict[str, Any]]:
             if not p.category or p.internal:
                 continue
             if p.category in NOT_TELEMETRY:
-                if not any(f.score for f in p.asset_fields):
+                if not p.asset_fields:
                     continue
-                # not a telemetry feed (its sync runs are never read as records), but its asset fields score
+                # not a telemetry feed (its sync runs are never read as records), but its asset fields can score
                 out.setdefault(p.category, {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": {}})
             elif p.category not in out:
                 out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": dict(_GENERIC_FACTORS)}
@@ -180,24 +182,11 @@ def default_config(cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str,
         "enabled": True, "weight": DEFAULT_DIMENSION_WEIGHT,
         "categories": {
             ck: {"enabled": bool(c.get("enabled", True)), "weight": float(c["weight"]), "fresh_days": int(c["fresh_days"]),
-                 "factors": {fk: {"enabled": True, "weight": float(f["weight"])} for fk, f in c["factors"].items()}}
+                 "factors": {fk: {"enabled": True, "weight": float(f["weight"])} for fk, f in c["factors"].items()},
+                 "custom_factors": {}}
             for ck, c in cat.items()
         },
     }
-
-
-def _num(v: Any, lo: float, hi: float, what: str) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise ValueError(f"{what} must be a number")
-    if not (lo <= float(v) <= hi):
-        raise ValueError(f"{what} must be between {lo:g} and {hi:g}")
-    return float(v)
-
-
-def _flag(v: Any, what: str) -> bool:
-    if not isinstance(v, bool):
-        raise ValueError(f"{what} must be true or false")
-    return v
 
 
 def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
@@ -229,6 +218,8 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None) -
                         tgt["weight"] = _num(av, 0, 100, f"{ck}.weight")
                     elif ak == "fresh_days":
                         tgt["fresh_days"] = int(_num(av, 1, MAX_LOOKBACK_DAYS, f"{ck}.fresh_days"))
+                    elif ak == "custom_factors":
+                        tgt["custom_factors"] = validate_custom(ck, av)
                     elif ak == "factors":
                         if not isinstance(av, dict):
                             raise ValueError(f"{ck}.factors must be an object")
@@ -248,6 +239,8 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None) -
                         raise ValueError(f"unknown key '{ck}.{ak}'")
         else:
             raise ValueError(f"unknown key '{k}'")
+    if sum(len(c["custom_factors"]) for c in cfg["categories"].values()) > MAX_CUSTOM_FACTORS:
+        raise ValueError(f"at most {MAX_CUSTOM_FACTORS} connector fields can be ticked")
     return cfg
 
 
@@ -537,16 +530,17 @@ def _endpoint_factor(fkey: str, pp: Dict[str, Any], asset) -> Optional[Tuple[flo
     return None
 
 
-def _field_factor(f: Dict[str, Any], asset) -> Optional[Tuple[float, str, Optional[datetime]]]:
+def _field_factor(f: Dict[str, Any], asset, now: Optional[datetime] = None) -> Optional[Tuple[float, str, Optional[datetime]]]:
     """A connector field written on the asset -> (score, value, observed_at), or None = not measured
-    (the connector does not report this asset, the field is empty, or its value is not scored)."""
+    (the connector does not report this asset, the field is empty, or its value is not scored).
+    A field the admin ticked (`rule_def`) is read by that rule, a built-in one by its registry `score`."""
     from grc.services.connector_asset import score_value, section_key
     pp = getattr(asset, "platform_properties", None)
     sec = pp.get(section_key(f["provider"])) if isinstance(pp, dict) else None
     if not isinstance(sec, dict):
         return None
     value = (sec.get("data") or {}).get(f["field"].key)
-    score = score_value(f["field"], value)
+    score = rule_score(f["rule_def"], value, now or datetime.utcnow()) if "rule_def" in f else score_value(f["field"], value)
     if score is None:
         return None
     return score, str(value), _when(sec.get("last_seen")) or _when(sec.get("synced_at"))
@@ -575,10 +569,11 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
         cat_state = "not_measured"
         pp = getattr(asset, "platform_properties", None)
         pp = pp if isinstance(pp, dict) else {}
-        for fk, f in c["factors"].items():
+        for fk, f in {**c["factors"], **custom_factor_defs(ccfg)}.items():
             if f["kind"] == "field" and (f"connector_{f['provider']}" not in pp or (connected is not None and f["provider"] not in connected)):
                 continue   # a connector's fields count only on the assets it reports, and only while it is connected
-            fcfg = (ccfg["factors"] or {}).get(fk) or {"enabled": True, "weight": f["weight"]}
+            own = (ccfg.get("custom_factors") or {}).get(fk[len(CUSTOM_PREFIX):]) if fk.startswith(CUSTOM_PREFIX) else (ccfg["factors"] or {}).get(fk)
+            fcfg = own or {"enabled": True, "weight": f["weight"]}
             on = bool(ccfg["enabled"]) and bool(fcfg["enabled"])
             row = {"category": ck, "category_label": c["label"], "factor": fk, "key": f"{ck}.{fk}", "label": f["label"],
                    "source": f["source"], "rule": f["points"], "fresh_days": int(ccfg["fresh_days"]), "enabled": on,
@@ -588,7 +583,7 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                    "last_seen": None, "telemetry_points": 0.0, "points": 0.0}
             kind = f["kind"]
             if kind == "field":
-                got = _field_factor(f, asset)
+                got = _field_factor(f, asset, now)
                 if got:
                     score, value, at = got
                     state = "measured" if (at is None or at >= cutoff) else "stale"
