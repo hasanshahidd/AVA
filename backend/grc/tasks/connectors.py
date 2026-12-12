@@ -11,6 +11,7 @@ Following the `TenantTask` convention: the first positional arg is
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Optional
 
 from celery import shared_task
@@ -26,18 +27,26 @@ logger = logging.getLogger(__name__)
     name="connectors.run_connector_sync",
     bind=True,
 )
-def run_connector_sync(self, tenant_slug: str, connector_id: int, db: Optional[Session] = None) -> dict:
-    """Run one connector's sync. `db` is injected by TenantTask."""
+def run_connector_sync(self, tenant_slug: str, connector_id: int, actor_user_id: Optional[int] = None,
+                       db: Optional[Session] = None) -> dict:
+    """Run one connector's sync. `db` is injected by TenantTask. While it runs the connection is
+    flagged "syncing" (Redis, with expiry) so the auto-sync tick never queues a second one."""
     from ..models import IntegrationConnection
+    from ..modules.connectors import auto_sync
     from ..modules.connectors.sync_runner import run_inline_sync
 
     assert db is not None  # TenantTask contract
-    conn = db.query(IntegrationConnection).filter(
-        IntegrationConnection.id == connector_id,
-    ).first()
-    if not conn:
-        return {"success": False, "error": "connector_not_found"}
-    return run_inline_sync(conn, db)
+    r = auto_sync.redis_client()
+    auto_sync.mark_running(r, tenant_slug, connector_id)
+    try:
+        conn = db.query(IntegrationConnection).filter(
+            IntegrationConnection.id == connector_id,
+        ).first()
+        if not conn:
+            return {"success": False, "error": "connector_not_found"}
+        return run_inline_sync(conn, db, actor_user_id)
+    finally:
+        auto_sync.release(r, tenant_slug, connector_id)
 
 
 @shared_task(
@@ -45,53 +54,67 @@ def run_connector_sync(self, tenant_slug: str, connector_id: int, db: Optional[S
     bind=True,
 )
 def sync_all_active(self) -> dict:
-    """Beat-scheduled fan-out — iterate every tenant slug, find every
-    active non-vuln-scanner connector, and dispatch
-    `run_connector_sync` per row on the connectors queue.
+    """Auto-sync tick (beat, every minute): for every tenant, dispatch `run_connector_sync` for each
+    connection whose timer is due and that is not already syncing (connectors/auto_sync.py).
+    One tick at a time: a slow tick never overlaps the next (the lock expires if a worker dies).
 
     Not a TenantTask itself because it operates across all tenants;
     individual dispatches are TenantTasks scoped per tenant.
     """
     from ..db import MasterSession, open_tenant_session
-    from ..models import IntegrationConnection
     from ..models import Tenant as MasterTenant
+    from ..modules.connectors import auto_sync
 
-    dispatched = 0
-    master = MasterSession()
-    try:
-        tenants = master.query(MasterTenant.slug).filter(
-            MasterTenant.is_active.is_(True)
-        ).all()
-    finally:
-        master.close()
-
-    for (slug,) in tenants:
+    lock = _beat_lock("connectors:auto_sync_tick", 10 * 60)
+    if lock is not None:
         try:
-            db = open_tenant_session(slug)
+            got = lock.acquire(blocking=False)
+        except Exception:  # noqa: BLE001 - Redis down: run unguarded rather than not at all
+            lock, got = None, True
+        if not got:
+            return {"skipped": "previous auto-sync tick still running"}
+    try:
+        master = MasterSession()
+        try:
+            slugs = [s for (s,) in master.query(MasterTenant.slug).filter(MasterTenant.is_active.is_(True)).all()]
+        finally:
+            master.close()
+        r = auto_sync.redis_client()
+        now = datetime.utcnow()
+        dispatched = 0
+        for slug in slugs:
             try:
-                rows = (
-                    db.query(IntegrationConnection.id)
-                    .filter(
-                        IntegrationConnection.is_active.is_(True),
-                        # the native help desk anchor is in-process, not a pollable provider
-                        IntegrationConnection.integration_type.is_distinct_from("native_helpdesk"),  # keeps NULL types
-                        IntegrationConnection.category.in_([
-                            "ticketing", "siem", "pentest", "collab", "transcribe",
-                            "cmdb",  # CI import was manual-only; schedule it like the rest
-                            # identity/edr are SIEM-shaped feeds; directory is the cloud-IdP user import
-                            "edr", "identity", "directory",
-                        ]),
-                    )
-                    .all()
-                )
+                db = open_tenant_session(slug)
+            except Exception:  # noqa: BLE001
+                logger.exception("auto-sync: tenant session failed for %s", slug)
+                continue
+            try:
+                from ..models import Tenant
+                for (tid,) in db.query(Tenant.id).all():
+                    dispatched += auto_sync.dispatch_due(db, slug, tid, now, r, run_connector_sync.delay)
+            except Exception:
+                db.rollback()
+                logger.exception("Failed to enumerate connectors for tenant %s", slug)
             finally:
                 db.close()
-            for (connector_id,) in rows:
-                run_connector_sync.delay(slug, connector_id)
-                dispatched += 1
-        except Exception:
-            logger.exception("Failed to enumerate connectors for tenant %s", slug)
-    return {"dispatched": dispatched}
+        return {"dispatched": dispatched}
+    finally:
+        if lock is not None:
+            try:
+                lock.release()
+            except Exception:  # noqa: BLE001 - expired or lost: nothing to release
+                pass
+
+
+def _beat_lock(name: str, timeout: int):
+    """Redis lock shared by every worker (None when Redis is not reachable: run unguarded)."""
+    try:
+        import redis
+        from ..config import REDIS_URL
+        return redis.Redis.from_url(REDIS_URL, socket_timeout=3).lock(name, timeout=timeout)
+    except Exception:  # noqa: BLE001
+        logger.warning("%s: no Redis lock available, running without overlap guard", name)
+        return None
 
 
 @shared_task(name="db_health.run_due")

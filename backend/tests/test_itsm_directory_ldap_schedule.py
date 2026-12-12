@@ -208,14 +208,16 @@ def test_administrators_are_never_disabled(db, ldap):
     assert any("Administrator" in w for w in r["warnings"])
 
 
-def test_safety_stop_blocks_mass_disable_and_schedule_never_forces(db, ldap):
+def test_safety_stop_holds_mass_disable_and_schedule_never_forces(db, ldap):
     for i in range(10):
         directory_account(db, f"u{i}")
     ldap.people(("u0", NORMAL))                        # a broken filter: 9 of 10 accounts "gone"
     DS.save_settings(db, TID, {"source": "ldap", "schedule": "daily", "bind_password": PW}, "a")
     r = DS.run_if_due(db, TID)
-    assert r["blocked"] and r["accounts_disabled"] == 9
-    assert all(active(db).values()) and DS.get_settings(db, TID).last_status == "blocked"
+    # nobody is disabled, the rest of the run (contacts) still applies, and the result says why
+    assert (r["accounts_disabled"], r["accounts_held"], r["contacts_created"]) == (0, 9, 1)
+    assert any("nobody was deactivated" in w for w in r["warnings"])
+    assert all(active(db).values()) and DS.get_settings(db, TID).last_status == "ok"
     assert not [a for a in db.audits if a["action"] == "directory.account_disabled"]
 
     r = DS.run(db, TID, "", dry_run=False, actor="admin@bank.local", force=True)   # an admin confirms
@@ -228,4 +230,21 @@ def test_directory_returning_only_disabled_people_is_stopped(db, ldap):
         directory_account(db, n)
     ldap.people(*[(n, DISABLED) for n in ("a1", "a2", "a3", "a4")])
     r = DS.run(db, TID, PW, dry_run=False, actor="a")
-    assert r["blocked"] and all(active(db).values())
+    assert r["accounts_held"] == 4 and all(active(db).values())
+
+
+def test_reenabled_in_ad_is_switched_back_on_and_new_timer_choices(db, ldap):
+    for n in ("amir", "sara", "bob"):
+        directory_account(db, n)
+    ldap.people(("amir", NORMAL), ("sara", NORMAL), ("bob", DISABLED))
+    DS.run(db, TID, PW, dry_run=False, actor="a")
+    assert active(db)["bob"] is False
+    ldap.people(("amir", NORMAL), ("sara", NORMAL), ("bob", NORMAL))
+    r = DS.run(db, TID, PW, dry_run=False, actor="a")
+    assert r["accounts_reactivated"] == 1 and active(db)["bob"] is True
+    assert [a["action"] for a in db.audits if a["action"].startswith("directory.account_")] == [
+        "directory.account_disabled", "directory.account_enabled"]
+    DS.save_settings(db, TID, {"schedule": "5m", "bind_password": PW}, "a")
+    assert DS.settings_view(db, TID)["schedule"] == "5m"
+    with pytest.raises(ValueError):
+        DS.save_settings(db, TID, {"schedule": "2m"}, "a")

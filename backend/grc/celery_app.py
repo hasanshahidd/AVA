@@ -240,13 +240,15 @@ celery_app.conf.update(
             "schedule": 6 * 60 * 60,
             "options": {"queue": "parsing"},
         },
-        # External-connector fan-out (ticketing / SIEM / pen-test / collab /
-        # transcribe). Every hour — most categories are cheap polls; ticketing
-        # status sync benefits from a tighter cadence than the 6h cloud sync.
-        "connectors-hourly-sync": {
+        # External-connector auto-sync (ticketing / SIEM / EDR / identity / directory / pen-test /
+        # collab / transcribe / CMDB). Ticks every minute; each connection syncs when its own timer
+        # (connection > category > tenant default, 1 h unless an Administrator chose otherwise) is
+        # due and it is not already syncing (connectors/auto_sync.py). expires: a tick still queued
+        # when the next is due is dropped.
+        "connectors-auto-sync": {
             "task": "connectors.sync_all_active",
-            "schedule": 60 * 60,
-            "options": {"queue": "parsing"},
+            "schedule": 60,
+            "options": {"queue": "parsing", "expires": 55},
         },
         # Database health checks: ticks every 5 min; each login's own cron (default hourly) decides.
         "db-health-run-due": {
@@ -372,11 +374,12 @@ celery_app.conf.update(
             "schedule": 5 * 60,
             "options": {"queue": "parsing", "expires": 280},
         },
-        # Help Desk directory sync: tenants that chose an hourly/daily Entra ID or AD/LDAP sync run when due.
+        # Directory sync (Entra ID or on-prem AD/LDAP -> Help Desk contacts and CAIVA accounts): ticks
+        # every minute; tenants run when their timer (5 min .. 24 h, same choices as connectors) is due.
         "helpdesk-directory-sync": {
             "task": "grc.tasks.helpdesk_directory_sync.run_due",
-            "schedule": 15 * 60,
-            "options": {"queue": "parsing", "expires": 14 * 60},
+            "schedule": 60,
+            "options": {"queue": "parsing", "expires": 55},
         },
         # Advisory automation: every minute, fetch each feed that is due (per-tenant intervals,
         # default 10 min RSS / 1 h KEV) and re-check advisories against the estate when something

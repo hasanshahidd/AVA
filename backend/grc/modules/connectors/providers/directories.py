@@ -67,7 +67,9 @@ class EntraDirectoryAdapter(DirectoryAdapter, EntraAdapter):
             url, params = body.get("@odata.nextLink"), None
             if not url or len(out) >= limit or not same_origin(url, "https://graph.microsoft.com"):
                 break
-        return out[:limit]
+        else:
+            self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── Okta ───────────────────────────────────────────────────────────
@@ -82,19 +84,23 @@ class OktaDirectoryAdapter(DirectoryAdapter, OktaAdapter):
     def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
         base = require_http_url(self.console_url, "Okta org URL")
         out: List[DirectoryUser] = []
-        resp = self._get("/api/v1/users", {"limit": 200})
-        for _ in range(_MAX_PAGES):
-            for u in ok("Okta", resp, "user list").json() or []:
-                p = u.get("profile") or {}
-                out.append(DirectoryUser(
-                    external_id=str(u.get("id")), email=p.get("email") or p.get("login"),
-                    display_name=_name(p.get("firstName"), p.get("lastName")), username=p.get("login"),
-                    active=u.get("status") not in self._INACTIVE, raw=u))
-            nxt = (resp.links.get("next") or {}).get("url")  # Okta pages via the Link header
-            if not nxt or len(out) >= limit or not same_origin(nxt, base):
-                break
-            resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=FETCH_TIMEOUT)
-        return out[:limit]
+        # The plain list leaves DEPROVISIONED people out: ask for them too, so they read as disabled.
+        for params in ({"limit": 200}, {"limit": 200, "filter": 'status eq "DEPROVISIONED"'}):
+            resp = self._get("/api/v1/users", params)
+            for _ in range(_MAX_PAGES):
+                for u in ok("Okta", resp, "user list").json() or []:
+                    p = u.get("profile") or {}
+                    out.append(DirectoryUser(
+                        external_id=str(u.get("id")), email=p.get("email") or p.get("login"),
+                        display_name=_name(p.get("firstName"), p.get("lastName")), username=p.get("login"),
+                        active=u.get("status") not in self._INACTIVE, raw=u))
+                nxt = (resp.links.get("next") or {}).get("url")  # Okta pages via the Link header
+                if not nxt or len(out) >= limit or not same_origin(nxt, base):
+                    break
+                resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=FETCH_TIMEOUT)
+            else:
+                self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── Google Workspace ───────────────────────────────────────────────
@@ -122,7 +128,9 @@ class GoogleDirectoryAdapter(DirectoryAdapter, GoogleWorkspaceAdapter):
             if not token or len(out) >= limit:
                 break
             params = {**params, "pageToken": token}
-        return out[:limit]
+        else:
+            self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── JumpCloud ──────────────────────────────────────────────────────
@@ -151,7 +159,9 @@ class JumpCloudDirectoryAdapter(DirectoryAdapter, JumpCloudAdapter):
                     active=bool(u.get("activated", True)) and not u.get("suspended"), raw=u))
             if len(rows) < self._PAGE or len(out) >= limit:
                 break
-        return out[:limit]
+        else:
+            self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── Keycloak ───────────────────────────────────────────────────────
@@ -175,7 +185,9 @@ class KeycloakDirectoryAdapter(DirectoryAdapter, KeycloakAdapter):
                     active=u.get("enabled") is not False, raw=u))
             if len(rows) < self._PAGE or len(out) >= limit:
                 break
-        return out[:limit]
+        else:
+            self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── PingOne ────────────────────────────────────────────────────────
@@ -202,7 +214,9 @@ class PingOneDirectoryAdapter(DirectoryAdapter, PingOneAdapter):
             url, params = ((body.get("_links") or {}).get("next") or {}).get("href"), None
             if not url or len(out) >= limit or not same_origin(url, base):
                 break
-        return out[:limit]
+        else:
+            self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── Auth0 ──────────────────────────────────────────────────────────
@@ -227,7 +241,9 @@ class Auth0DirectoryAdapter(DirectoryAdapter, Auth0Adapter):
                     username=u.get("username") or u.get("nickname"), active=not u.get("blocked"), raw=u))
             if len(rows) < self._PAGE or len(out) >= limit:
                 break
-        return out[:limit]
+        else:
+            self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── Cisco Duo ──────────────────────────────────────────────────────────
@@ -262,7 +278,9 @@ class DuoDirectoryAdapter(DirectoryAdapter, DuoAdapter):
             if nxt in (None, "") or len(out) >= limit:
                 break
             offset = int(nxt)
-        return out[:limit]
+        else:
+            self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── OneLogin ───────────────────────────────────────────────────────────
@@ -293,7 +311,9 @@ class OneLoginDirectoryAdapter(DirectoryAdapter, OneLoginAdapter):
             if not cursor or len(out) >= limit:
                 break
             params = {"limit": self._PAGE, "cursor": cursor}
-        return out[:limit]
+        else:
+            self.truncated = True
+        return self._capped(out, limit)
 
 
 # ─── Registry entries ───────────────────────────────────────────────

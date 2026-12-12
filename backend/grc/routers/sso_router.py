@@ -1244,7 +1244,7 @@ def sso_callback(
 
 PROVIDER_LDAP = "ldap"
 _DEFAULT_LDAP_USER_FILTER = "(&(objectClass=user)(objectCategory=person))"
-_LDAP_ATTRS = ["mail", "userPrincipalName", "sAMAccountName", "uid", "displayName", "cn"]
+_LDAP_ATTRS = ["mail", "userPrincipalName", "sAMAccountName", "uid", "displayName", "cn", "userAccountControl"]
 
 
 class LdapConfigUpdate(BaseModel):
@@ -1464,14 +1464,21 @@ def sync_ldap_users(
     grc_auth_token: Optional[str] = Cookie(None),
     authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
-    _require_admin(tenant_db, grc_auth_token, authorization)
+    """Import the directory into User Management with the rules every directory sync shares
+    (connectors.directory_accounts): create / link / follow email and name changes, deactivate
+    linked people who left the searched scope or are disabled in AD (userAccountControl), reactivate
+    them when enabled again, 20% safety stop. Never touches the admin running it."""
+    from ..modules.connectors import directory_accounts
+    from ..modules.itsm_integrations.directory_sync import ACCOUNTDISABLE, norm_dn
+
+    admin = _require_admin(tenant_db, grc_auth_token, authorization)
     cfg = _get_ldap_config(tenant_db)
     if not cfg or not cfg.ldap_server or not cfg.ldap_base_dn:
         raise HTTPException(status_code=400, detail="Set the LDAP server and base DN first")
     conn = _ldap_bind(cfg, body.bind_password)
     filt = cfg.ldap_user_filter or _DEFAULT_LDAP_USER_FILTER
     allowed = list(cfg.allowed_email_domains or [])
-    created = updated = skipped = 0
+    people: List[Dict[str, Any]] = []
     try:
         from ldap3 import SUBTREE
         entries = conn.extend.standard.paged_search(
@@ -1491,43 +1498,23 @@ def sync_ldap_users(
                 return str(v).strip() if v else None
 
             email = (_g("mail") or _g("userPrincipalName") or "").lower().strip()
-            if not email or "@" not in email:
-                skipped += 1
-                continue
-            if allowed and not _domain_allowed(email, allowed):
-                skipped += 1
-                continue
-            username = (_g("sAMAccountName") or _g("uid") or email.split("@")[0]).strip()
-            display_name = _g("displayName") or _g("cn") or email
-            dn = entry.get("dn") or email
-            existing = tenant_db.query(GRCUser).filter(
-                ((GRCUser.external_provider == PROVIDER_LDAP) & (GRCUser.external_id == dn))
-                | (GRCUser.email == email)
-            ).first()
-            if existing:
-                # keep a directory user's DN current (OU moves) — sign-in binds as it
-                if not existing.external_id or existing.external_provider == PROVIDER_LDAP:
-                    existing.external_provider = PROVIDER_LDAP
-                    existing.external_id = dn
-                if display_name:
-                    existing.display_name = display_name
-                updated += 1
-            else:
-                tenant_db.add(GRCUser(
-                    username=username or email,
-                    email=email,
-                    password_hash=_make_unloginable_hash(),
-                    display_name=display_name,
-                    is_active=True,
-                    external_provider=PROVIDER_LDAP,
-                    external_id=dn,
-                ))
-                created += 1
+            if allowed and email and not _domain_allowed(email, allowed):
+                email = ""   # outside the allowed domains: never created or re-addressed, still "present"
+            uac = _g("userAccountControl")
+            people.append({
+                "external_id": entry.get("dn") or email, "email": email,
+                "username": (_g("sAMAccountName") or _g("uid") or email.split("@")[0]).strip(),
+                "display_name": _g("displayName") or _g("cn") or email,
+                "active": not (uac and uac.isdigit() and int(uac) & ACCOUNTDISABLE),
+            })
     finally:
         try:
             conn.unbind()
         except Exception:
             pass
+    outcome = directory_accounts.reconcile(tenant_db, PROVIDER_LDAP, people, norm=norm_dn, actor_user_id=admin.id)
+    tenant = tenant_db.query(Tenant).first()
+    directory_accounts.audit(tenant_db, tenant.id if tenant else None, admin.id, "AD / LDAP import", outcome)
     tenant_db.commit()
-    return {"created": created, "updated": updated, "skipped": skipped,
-            "total_imported": created + updated}
+    c = outcome.counts
+    return {**c, "total_imported": c["created"] + c["updated"], "warnings": outcome.warnings}

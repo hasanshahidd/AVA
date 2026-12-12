@@ -3189,12 +3189,27 @@ export interface ConnectorRow {
   has_credentials: boolean;
   beta: boolean;
   created_at: string | null;
+  /** auto-sync: the timer in force (connection > category > all connectors; 0 = Off, null = not auto-synced) */
+  effective_interval_minutes?: number | null;
+  /** this connection's own timer; null = inherited */
+  sync_interval_minutes?: number | null;
+  interval_source?: 'connection' | 'category' | 'default' | null;
+  next_sync_at?: string | null;
+}
+
+/** Auto-sync timer on one connection, as the asset connector tab shows it. */
+export interface ConnectorAutoSync {
+  interval_minutes: number | null; source: string | null; override_minutes: number | null;
+  next_sync_at: string | null; last_sync_at: string | null; last_status: string | null; last_ok: boolean | null;
+}
+export interface ConnectorAutoSyncSettings {
+  default: number; categories: Record<string, number>; choices: number[]; category_list: string[]; can_edit: boolean;
 }
 
 export interface ConnectorPageField { key: string; label: string; type: string; value: unknown; reported: boolean; facet: boolean; scored: boolean; weight: number | null; risk: number | null }
 export interface ConnectorAssetPage {
   provider: string; label: string; category: string;
-  connection: { id: number; name: string; status: string; last_sync_at: string | null };
+  connection: { id: number; name: string; status: string; last_sync_at: string | null; auto_sync?: ConnectorAutoSync | null };
   record_id: string | null; last_seen: string | null; synced_at: string | null; agent_status?: string | null; isolated?: boolean | null;
   fields_total: number; fields_reported: number; risk: { scored: number; measured: number; at_risk: number };
   groups: { title: string; fields: ConnectorPageField[] }[];
@@ -3228,7 +3243,14 @@ export const connectorsApi = {
     sync_schedule: string;
     is_active: boolean;
     verify_ssl: boolean;
+    /** minutes (0 = Off) or null to inherit; Administrator only */
+    sync_interval_minutes: number | null;
   }>) => apiClient.patch<{ connection: ConnectorRow }>(`/connectors/${id}`, data),
+  /** auto-sync timers: all connectors + per category */
+  getAutoSync: () => apiClient.get<ConnectorAutoSyncSettings>('/connectors/auto-sync'),
+  /** Administrator only; a category set to null follows the all-connectors timer */
+  putAutoSync: (data: { default: number; categories: Record<string, number | null> }) =>
+    apiClient.put<ConnectorAutoSyncSettings>('/connectors/auto-sync', data),
   test: (id: number) => apiClient.post<{
     success: boolean; message: string; server_version?: string; details?: Record<string, unknown>;
   }>(`/connectors/${id}/test`),

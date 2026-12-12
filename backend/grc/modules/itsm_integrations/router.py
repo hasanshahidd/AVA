@@ -231,7 +231,7 @@ class DirSettingsBody(BaseModel):
     allow_insecure: Optional[bool] = None
     source: Optional[Literal["ldap", "entra"]] = None
     entra_connection_id: Optional[int] = None
-    schedule: Optional[Literal["off", "hourly", "daily"]] = None
+    schedule: Optional[Literal["off", "5m", "15m", "30m", "hourly", "4h", "12h", "daily"]] = None
     bind_password: Optional[str] = Field(None, max_length=1024)  # saved encrypted, never returned; redacted in audit
     forget_bind_password: Optional[bool] = None
 
@@ -252,6 +252,10 @@ def directory_settings(db: Session = Depends(get_db), current_user: GRCUser = De
 def save_directory_settings(body: DirSettingsBody, db: Session = Depends(get_db),
                             current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
+    # Sync timers are Administrator-only (same rule as the connector auto-sync timers).
+    if body.schedule is not None and body.schedule != (directory_sync.get_settings(db, tid).schedule or "off") \
+            and not directory_sync._is_admin(db, current_user):
+        raise HTTPException(status_code=403, detail="Only Administrators can change the sync timer.")
     return _call(lambda: directory_sync.save_settings(db, tid, body.model_dump(exclude_unset=True), _actor(current_user)))
 
 

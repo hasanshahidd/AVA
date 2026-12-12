@@ -11,6 +11,7 @@ import React, { useState } from 'react';
 import { connectorsApi, type ConnectorAssetPage, type ConnectorPageField } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
+import { clockTime, intervalLabel } from '@/components/integrations/autoSync';
 import { CARD, MONO, Card, Row, Muted } from './_telemetry-cards';
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -60,6 +61,19 @@ function SyncButton({ page }: { page: ConnectorAssetPage }) {
   );
 }
 
+/** "Auto-sync every 15 min · next 11:30 · last 11:15 ✓" (read-only; Administrators set timers on the Connectors page). */
+function AutoSyncLine({ page }: { page: ConnectorAssetPage }) {
+  const a = page.connection.auto_sync;
+  if (!a || a.interval_minutes == null) return null;
+  const last = a.last_sync_at ? <> · last {clockTime(a.last_sync_at)} {a.last_ok === false ? <span className="text-[#b23a3a]" title={a.last_status || 'failed'}>✗</span> : a.last_ok ? <span className="text-[#1f7a54]">✓</span> : null}</> : null;
+  return (
+    <span className="text-[11px] text-[#6b7787] whitespace-nowrap" data-auto-sync title="Set on the Connectors page (Administrators)">
+      {a.interval_minutes === 0 ? 'Auto-sync off' : <>Auto-sync every {intervalLabel(a.interval_minutes)} · next {clockTime(a.next_sync_at)}</>}
+      {last}
+    </span>
+  );
+}
+
 export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
   const risk = page.groups.find((g) => g.title === 'Risk and protection');
   const rest = page.groups.filter((g) => g !== risk);
@@ -80,6 +94,7 @@ export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
               {page.record_id && <> · record <span className={MONO}>{page.record_id}</span></>}
             </div>
           </div>
+          <AutoSyncLine page={page} />
           <SyncButton page={page} />
         </div>
         <div className="flex flex-wrap border-t border-[#f0f3f5]">

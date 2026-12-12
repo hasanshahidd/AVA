@@ -44,8 +44,9 @@ from .registry import build_adapter, get_provider_meta
 logger = logging.getLogger(__name__)
 
 
-def run_inline_sync(conn: IntegrationConnection, db: Session) -> Dict[str, Any]:
-    """Entry point shared with the Celery task. Returns a serialisable dict."""
+def run_inline_sync(conn: IntegrationConnection, db: Session, actor_user_id: Optional[int] = None) -> Dict[str, Any]:
+    """Entry point shared with the Celery task. Returns a serialisable dict. `actor_user_id` is the
+    person who pressed Sync (None for the scheduler): a directory sync never deactivates them."""
     started = datetime.utcnow()
     history = SyncHistory(
         tenant_id=conn.tenant_id,
@@ -69,7 +70,7 @@ def run_inline_sync(conn: IntegrationConnection, db: Session) -> Dict[str, Any]:
             oauth_tokens=tokens,
         )
 
-        result = _dispatch_sync(adapter, conn, db)
+        result = _dispatch_sync(adapter, conn, db, actor_user_id)
 
         # Adapter may have refreshed OAuth tokens during the sync — persist.
         if adapter.oauth_tokens and adapter.oauth_tokens != tokens:
@@ -221,7 +222,8 @@ def escalate_assets(slug: str, asset_ids) -> Dict[str, Any]:
 
 
 @change_source("connector")
-def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
+def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
+                   actor_user_id: Optional[int] = None) -> SyncResult:
     """Route to the right adapter call based on category."""
     cat = (conn.category or "").lower()
 
@@ -253,7 +255,7 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
     if cat == "cmdb":
         return _sync_cmdb(adapter, conn, db)
     if cat == "directory":
-        return _sync_directory(adapter, conn, db)
+        return _sync_directory(adapter, conn, db, actor_user_id)
     # Unknown category — run the health probe equivalent.
     return adapter.run_sync() if hasattr(adapter, "run_sync") else SyncResult(success=False, errors=[f"Unknown category {cat}"])
 
@@ -1020,19 +1022,14 @@ def _push_assets_as_cis(adapter, conn: IntegrationConnection, db: Session) -> Di
 
 # ─── Directory (cloud IdP) user import ──────────────────────────────
 
-def _sync_directory(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
-    """Upsert the directory's people into this tenant's users, with the same rules
-    as the on-prem LDAP import (sso_router.sync_ldap_users): match on
-    (external_provider, external_id) or email; fill the link + display name on a
-    match; create new people with an unloginable password; never delete or
-    deactivate. Disabled/suspended people are not created. Each insert runs in a
-    savepoint so one username/email clash skips that person, not the run."""
-    import secrets
-
-    import bcrypt
-    from sqlalchemy import or_
-    from sqlalchemy.exc import IntegrityError
-    from ...models import GRCUser
+def _sync_directory(adapter, conn: IntegrationConnection, db: Session,
+                    actor_user_id: Optional[int] = None) -> SyncResult:
+    """Apply the directory's people to this tenant's users with the rules every directory sync
+    shares (directory_accounts.reconcile): match on (external_provider, external_id) or email,
+    create enabled people with an unloginable password, follow email / name changes, deactivate
+    linked people who are gone or disabled (never deleted; reactivated when enabled again), with
+    the 20% safety stop. A read the adapter cut short never deactivates anyone for being missing."""
+    from . import directory_accounts
 
     result = SyncResult(success=True)
     try:
@@ -1045,41 +1042,19 @@ def _sync_directory(adapter, conn: IntegrationConnection, db: Session) -> SyncRe
 
     provider = getattr(adapter, "external_provider", "") or conn.integration_type
     result.items_pulled = len(people)
-    created = updated = skipped = 0
-    for person in people:
-        email = (person.email or "").strip().lower()
-        if "@" not in email or not person.external_id:
-            skipped += 1
-            continue
-        existing = db.query(GRCUser).filter(or_(
-            (GRCUser.external_provider == provider) & (GRCUser.external_id == person.external_id),
-            GRCUser.email == email,
-        )).first()
-        if existing:
-            if not existing.external_id:
-                existing.external_provider, existing.external_id = provider, person.external_id
-            if person.display_name:
-                existing.display_name = person.display_name
-            updated += 1
-            continue
-        if not person.active:
-            skipped += 1
-            continue
-        try:
-            with db.begin_nested():
-                # Hash of a random secret nobody holds = unloginable. Low bcrypt cost on
-                # purpose: there is no password to protect, and 10k imports at cost 12
-                # would take most of an hour.
-                unloginable = bcrypt.hashpw(secrets.token_urlsafe(32).encode(), bcrypt.gensalt(rounds=4)).decode()
-                db.add(GRCUser(username=email[:100], email=email, password_hash=unloginable,
-                               display_name=person.display_name or email, is_active=True,
-                               external_provider=provider, external_id=person.external_id[:128]))
-            created += 1
-        except IntegrityError:
-            skipped += 1
+    outcome = directory_accounts.reconcile(
+        db, provider,
+        [{"external_id": p.external_id, "email": p.email, "display_name": p.display_name,
+          "username": p.username, "active": p.active} for p in people],
+        complete=not getattr(adapter, "truncated", False), actor_user_id=actor_user_id)
+    directory_accounts.audit(db, getattr(conn, "tenant_id", None), actor_user_id,
+                             f"Directory sync ({conn.integration_type})", outcome)
     db.commit()
-    result.items_updated = created + updated
-    result.details["directory"] = {"created": created, "updated": updated, "skipped": skipped}
+    counts = outcome.counts
+    result.items_updated = counts["created"] + counts["updated"]
+    result.details["directory"] = counts
+    if outcome.warnings:
+        result.details["directory_warnings"] = outcome.warnings
     if hasattr(adapter, "fetch_devices"):  # a directory with a device / host inventory: those land on assets too
         try:
             devices = adapter.fetch_devices()

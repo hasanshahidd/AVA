@@ -149,7 +149,7 @@ def test_schedule_runs_only_when_due(db, monkeypatch):
     assert (s.last_status, s.last_trigger) == ("ok", "schedule")
     calls = len(fake.calls)
     assert DS.run_if_due(db, TID) is None and len(fake.calls) == calls  # ran just now: not due
-    s.last_run_at = datetime.utcnow() - timedelta(minutes=58)  # within the beat slack: due
+    s.last_run_at = datetime.utcnow() - timedelta(minutes=59, seconds=30)  # within the beat slack: due
     db.commit()
     assert DS.run_if_due(db, TID) is not None
     _entra(db, conn, schedule="daily")

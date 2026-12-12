@@ -255,10 +255,13 @@ export function DirectorySync() {
         Each person becomes a Help Desk contact; their department and manager are recorded. With an agent group set
         (a DN for AD, the group&apos;s Object ID for Entra), its members, including members of nested groups, become agents
         if they already have a CAIVA account. A CAIVA account that came from the directory is disabled when the person is
-        removed from the synced OU or filter, or disabled in the directory; each one is written to the audit log. Local
-        accounts and Administrators are never disabled, and nobody is re-enabled automatically. Preview first: it shows
-        the counts without changing anything. A run that would switch off more than a fifth of the people or accounts
-        stops and asks you to confirm; a scheduled run never confirms on its own, so check the last-run line below.
+        removed from the synced OU or filter, or disabled in the directory; each one is written to the audit log. An
+        account the sync switched off is switched back on when the person is enabled in the directory again, and email
+        and display name follow the directory. Local accounts and Administrators are never disabled. Preview first: it
+        shows the counts without changing anything. A run that would switch off more than a fifth of the people stops
+        and asks you to confirm; one that would disable more than a fifth of the accounts disables none of them and says
+        so. A scheduled run never confirms on its own, so check the last-run line below. Only Administrators can change
+        the timer.
       </HowThisWorks>
       {dir.error ? <ErrorBanner msg={dir.error} /> : dir.loading ? <Loading what="directory settings" /> : (
         <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-4">
@@ -281,7 +284,12 @@ export function DirectorySync() {
               <Field label="Run automatically" hint={entra ? undefined : "Needs the bind password saved below."}>
                 <Select value={sch} onChange={(e) => setSchedule(e.target.value)}>
                   <option value="off">Off (only when I press Run sync)</option>
+                  <option value="5m">Every 5 minutes</option>
+                  <option value="15m">Every 15 minutes</option>
+                  <option value="30m">Every 30 minutes</option>
                   <option value="hourly">Every hour</option>
+                  <option value="4h">Every 4 hours</option>
+                  <option value="12h">Every 12 hours</option>
                   <option value="daily">Every day</option>
                 </Select>
               </Field>
