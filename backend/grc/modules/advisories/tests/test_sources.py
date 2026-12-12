@@ -70,6 +70,23 @@ def test_redhat_skips_non_cve():
     assert redhat_entry_to_draft({"CVE": "RHSA-2024:0001"}) is None
 
 
+def test_redhat_non_list_reply_is_a_clear_error(monkeypatch):
+    # Red Hat sometimes answers 200 with a JSON object (an error message), not the CVE list.
+    import pytest
+    from grc.modules.advisories import sources
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": "Too many requests"}
+
+    monkeypatch.setattr(sources.requests, "get", lambda *a, **k: _Resp())
+    with pytest.raises(ValueError, match="Red Hat returned dict, not a CVE list: Too many requests"):
+        sources.fetch_redhat()
+
+
 def test_nvd_item_to_draft():
     d = nvd_item_to_draft({"cve": {
         "id": "CVE-2025-9999",
