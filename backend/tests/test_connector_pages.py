@@ -116,3 +116,18 @@ def test_whole_vendor_record_is_kept_without_personal_data(db):
     [page] = asset_pages(db, a)["pages"]
     paths = [r["path"] for r in page["all_fields"]]
     assert paths == sorted(paths, key=str.lower) and "osPlatform" in paths
+
+
+def test_pentest_records_accumulate_across_syncs_without_researcher_names():
+    from grc.modules.connectors.base import ExploitConfirmation
+    from grc.modules.connectors.sync_runner import _merge_exploit_fields
+
+    def conf(i, **raw):
+        return ExploitConfirmation(source_id=i, timestamp=datetime.now(timezone.utc), cve_ids=[], raw=raw)
+
+    first = _merge_exploit_fields(None, [conf("1", title="SQLi", attributes={"state": "triaged"},
+                                              relationships={"reporter": {"name": "alice"}})])
+    both = _merge_exploit_fields(first, [conf("2", title="XSS")])
+    assert both["exploit.1.title"] == "SQLi" and both["exploit.1.attributes.state"] == "triaged"
+    assert both["exploit.2.title"] == "XSS"
+    assert not any("reporter" in k for k in both)

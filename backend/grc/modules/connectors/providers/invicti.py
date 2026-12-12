@@ -109,8 +109,7 @@ def _to_confirmation(i: Dict[str, Any], seen: Optional[datetime]) -> ExploitConf
         target_host=host_of(i.get("Url") or i.get("WebsiteRootUrl")),
         exploit_name=i.get("Title"),
         payload=i.get("Url"),
-        raw={"id": i.get("Id"), "severity": i.get("Severity"), "state": i.get("State"), "url": i.get("Url"),
-             "website": i.get("WebsiteName"), "certainty": i.get("Certainty")},
+        raw=i,  # the whole issue, every field Invicti sends
     )
 
 

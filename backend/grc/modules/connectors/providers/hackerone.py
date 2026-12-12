@@ -79,8 +79,7 @@ def _to_confirmation(r: Dict[str, Any]) -> ExploitConfirmation:
         target_host=host_of(asset),
         exploit_name=a.get("title"),
         payload=_rel_attrs(r, "weakness").get("name"),
-        raw={"id": r.get("id"), "state": a.get("state"), "severity": _rel_attrs(r, "severity").get("rating"),
-             "asset": asset, "title": a.get("title")},
+        raw=r,  # the whole report, relationships included
     )
 
 

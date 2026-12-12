@@ -74,8 +74,7 @@ def _to_confirmation(s: Dict[str, Any]) -> ExploitConfirmation:
         target_host=host_of(a.get("bug_url")),
         exploit_name=a.get("title"),
         payload=a.get("vrt_id"),
-        raw={"id": s.get("id"), "state": a.get("state"), "severity": a.get("severity"),
-             "bug_url": a.get("bug_url"), "title": a.get("title")},
+        raw=s,  # the whole submission, every attribute Bugcrowd sends
     )
 
 

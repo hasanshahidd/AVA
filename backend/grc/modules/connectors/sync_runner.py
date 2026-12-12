@@ -920,13 +920,27 @@ def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, ro
     })
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
                   connection_id=conn.id, record_id=new[-1].source_id, data=data, last_seen=latest,
-                  extra={"exploit_ids": (seen + [c.source_id for c in new])[-_EXPLOIT_IDS_KEEP:]})
+                  extra={"exploit_ids": (seen + [c.source_id for c in new])[-_EXPLOIT_IDS_KEEP:],
+                         # every field of each confirmation, keyed by its id, added to what earlier syncs kept
+                         "all_fields": _merge_exploit_fields(old.get("all_fields"), new)})
     try:
         with db.begin_nested():  # the finding mark-up must never lose the asset section above
             _mark_proven(db, conn, meta, asset, new)
     except Exception:  # noqa: BLE001
         logger.warning("%s: marking proven findings failed", meta.provider, exc_info=True)
     return 1
+
+
+def _merge_exploit_fields(kept, new) -> Dict[str, Any]:
+    """The whole vendor record of each new confirmation, flattened under `exploit.<id>`, on top of the
+    fields earlier syncs kept; the newest win when the cap is reached."""
+    from ...services.connector_asset import _MAX_ALL_FIELDS, flatten_record
+    fresh: Dict[str, Any] = {}
+    for c in new:
+        if c.raw:
+            flatten_record(c.raw, f"exploit.{c.source_id}", fresh)
+    merged = {**(kept or {}), **fresh}
+    return dict(list(merged.items())[-_MAX_ALL_FIELDS:])
 
 
 # A finding in one of these states is done with; an old confirmation must not reopen its priority.

@@ -52,6 +52,7 @@ class AcunetixAdapter(PenTestAdapter):
                     continue
                 conf = _to_confirmation(v)
                 if not since or conf.timestamp >= since:
+                    conf.raw = self._details(v)
                     out.append(conf)
                     if len(out) >= limit:
                         return out
@@ -61,6 +62,17 @@ class AcunetixAdapter(PenTestAdapter):
                 break
             params = {**params, "c": cursor}
         return out
+
+    def _details(self, v: Dict[str, Any]) -> Dict[str, Any]:
+        """The list row merged with GET /vulnerabilities/{id} (description, impact, recommendation,
+        request, references, CVSS). The list row alone is kept if the details read fails."""
+        try:
+            resp = self._get(f"/vulnerabilities/{v.get('vuln_id')}")
+            if resp.status_code == 200:
+                return {**v, **(resp.json() or {})}
+        except (requests.RequestException, ValueError):
+            pass
+        return v
 
 
 def _to_confirmation(v: Dict[str, Any]) -> ExploitConfirmation:
