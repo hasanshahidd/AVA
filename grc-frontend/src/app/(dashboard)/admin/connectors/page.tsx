@@ -5,12 +5,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plug, Plus, RefreshCw, CheckCircle, AlertCircle, Loader2, X, ExternalLink,
   Ticket, Activity, ShieldAlert, MessageSquare, BookOpenCheck, Trash2, Mic, Cpu, Fingerprint, Globe,
-  Cloud, Boxes,
+  Cloud, Boxes, Timer,
 } from 'lucide-react';
 import {
   connectorsApi, integrationsApi, cloudConnectorsApi, ssoApi, adminApi,
-  type ConnectorProviderMeta, type ConnectorRow, type CloudConnector, type LdapConfig,
+  type ConnectorProviderMeta, type ConnectorRow, type CloudConnector, type LdapConfig, type ConnectorAutoSyncSettings,
 } from '@/lib/api';
+import { AUTO_SYNC_CHOICES, clockTime, intervalLabel } from '@/components/integrations/autoSync';
 import { useToast } from '@/components/ui/ToastProvider';
 import { AwsIcon, AzureIcon, GcpIcon, NessusIcon } from '@/components/integrations/ProviderIcons';
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
@@ -75,6 +76,10 @@ export default function ConnectorsAdminPage() {
   }, [connections]);
 
   const isLoading = catalogLoading || connsLoading;
+  const { data: autoSync } = useQuery({
+    queryKey: ['connectors', 'auto-sync'],
+    queryFn: async () => (await connectorsApi.getAutoSync()).data,
+  });
 
   // ---- interactive layer: every connection (connectors + scanners + cloud) as one list; tiles, cards and drawer count it the same way ----
   const [s, setS] = useUrlSmartSearch('pf', 'f');
@@ -142,6 +147,7 @@ export default function ConnectorsAdminPage() {
           {catParts.length ? <><StackBar entity="connectors" parts={catParts} label="Connections by category" /><div className="mt-1.5"><LegendRows entity="connectors" parts={catParts} total={catParts.reduce((a, p) => a + p.n, 0)} /></div></> : <p className="text-xs text-slate-400">No connections yet.</p>}
         </div>
       </div>
+      {autoSync && <AutoSyncBlock settings={autoSync} />}
       <SmartSearch entity="connectors" value={s} onChange={setS} chips={false} placeholder="Search providers and connections: name, provider, category, console URL…">
         <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={allQ.isLoading ? undefined : hits.length}><Drill entity="connectors" scope="none" filters={lf} count={hits.length} disabled={!!s.q} label="Connections in this list" variant="text" as="span">{hits.length}</Drill></b> connection{hits.length === 1 ? '' : 's'} · <b className="text-slate-900" data-provider-total={visibleProviders}><button type="button" title="Show the provider list below" className="cursor-pointer hover:text-[#005B96] hover:underline" onClick={() => document.querySelector('[data-provider-section]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{visibleProviders}</button></b> provider{visibleProviders === 1 ? '' : 's'}</span>
       </SmartSearch>
@@ -183,6 +189,7 @@ export default function ConnectorsAdminPage() {
                   connections={connectionsByProvider[p.provider] || []}
                   onAdd={() => setOpenSetupFor(p)}
                   onEdit={(c) => setEditingConnector(c)}
+                  autoSync={autoSync}
                 />
               ))}
               {/* Nessus sits with the offensive-security tools; its connections show inline. */}
@@ -229,6 +236,104 @@ export default function ConnectorsAdminPage() {
         })()
       )}
     </div>
+  );
+}
+
+// ─── Auto-sync timers (all connectors + per category) ────────────────
+
+type TimerDraft = { default: number; categories: Record<string, number | null> };
+
+function AutoSyncBlock({ settings }: { settings: ConnectorAutoSyncSettings }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [draft, setDraft] = useState<TimerDraft | null>(null);
+  const save = useMutation({
+    mutationFn: (d: TimerDraft) => connectorsApi.putAutoSync(d),
+    onSuccess: () => {
+      setDraft(null);
+      toast({ title: 'Auto-sync timers saved', message: 'Each connector follows its new timer from the next minute.' });
+      qc.invalidateQueries({ queryKey: ['connectors'] });
+    },
+    onError: (e: any) => toast({ title: 'Timers not saved', message: e?.response?.data?.detail || e?.message || 'Request failed', type: 'error' }),
+  });
+  const cur: TimerDraft = draft ?? { default: settings.default, categories: settings.categories };
+  const label = (c: string) => CATEGORY_META[c]?.label ?? c;
+  const selCls = 'rounded-md border border-slate-200 bg-white px-1.5 py-1 text-xs text-slate-700 disabled:bg-slate-50';
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-3" data-auto-sync-settings>
+      <div className="flex flex-wrap items-center gap-2">
+        <Timer className="h-4 w-4 text-slate-500" />
+        <h3 className="text-xs font-semibold text-slate-900">Auto-sync</h3>
+        <span className="text-xs text-slate-500">
+          How often connectors sync on their own. A connector&apos;s own timer beats its category, which beats all connectors.
+          {!settings.can_edit && ' Only Administrators can change these.'}
+        </span>
+        {settings.can_edit && draft && (
+          <span className="ml-auto flex gap-2">
+            <button type="button" className="text-xs text-slate-500 hover:text-slate-700" onClick={() => setDraft(null)}>Cancel</button>
+            <button type="button" disabled={save.isPending} onClick={() => save.mutate(cur)}
+              className="rounded-md bg-primary-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-primary-700 disabled:opacity-60">
+              {save.isPending ? 'Saving…' : 'Save timers'}
+            </button>
+          </span>
+        )}
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        <label className="flex flex-col gap-0.5 text-[10.5px] font-semibold text-slate-600">
+          All connectors
+          {settings.can_edit ? (
+            <select className={selCls} value={cur.default} onChange={(e) => setDraft({ ...cur, default: Number(e.target.value) })}>
+              {AUTO_SYNC_CHOICES.map((m) => <option key={m} value={m}>{m ? `Every ${intervalLabel(m)}` : 'Off'}</option>)}
+            </select>
+          ) : <span className="text-xs font-normal text-slate-700">{cur.default ? `Every ${intervalLabel(cur.default)}` : 'Off'}</span>}
+        </label>
+        {settings.category_list.map((c) => {
+          const v = cur.categories[c];
+          return (
+            <label key={c} className="flex flex-col gap-0.5 text-[10.5px] font-semibold text-slate-600">
+              {label(c)}
+              {settings.can_edit ? (
+                <select className={selCls} value={v ?? ''}
+                  onChange={(e) => setDraft({ ...cur, categories: { ...cur.categories, [c]: e.target.value === '' ? null : Number(e.target.value) } })}>
+                  <option value="">Same as all ({intervalLabel(cur.default)})</option>
+                  {AUTO_SYNC_CHOICES.map((m) => <option key={m} value={m}>{m ? `Every ${intervalLabel(m)}` : 'Off'}</option>)}
+                </select>
+              ) : <span className="text-xs font-normal text-slate-700">{v == null ? `Same as all (${intervalLabel(cur.default)})` : v ? `Every ${intervalLabel(v)}` : 'Off'}</span>}
+            </label>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-[10.5px] text-slate-400">
+        Directory connectors also switch off CAIVA users who were removed or disabled in the directory (never more than a fifth of them in one run).
+        The on-prem AD / LDAP and Entra sync to Help Desk has its own timer under Help Desk → Integrations → Directory sync.
+      </p>
+    </div>
+  );
+}
+
+/** One connection's own timer (Administrators) or its timer as text (everyone else). */
+function ConnTimer({ conn, autoSync }: { conn: ConnectorRow; autoSync?: ConnectorAutoSyncSettings }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const m = useMutation({
+    mutationFn: (v: number | null) => connectorsApi.update(conn.id, { sync_interval_minutes: v }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['connectors', 'list'] }),
+    onError: (e: any) => toast({ title: 'Timer not saved', message: e?.response?.data?.detail || e?.message || 'Request failed', type: 'error' }),
+  });
+  const eff = conn.effective_interval_minutes;
+  if (eff == null) return null;
+  const inherited = autoSync ? (autoSync.categories[conn.category] ?? autoSync.default) : null;
+  const title = eff ? `Auto-sync every ${intervalLabel(eff)} · next ${clockTime(conn.next_sync_at)}` : 'Auto-sync off';
+  if (!autoSync?.can_edit) {
+    return <span className="shrink-0 text-[10.5px] text-slate-400" title={title}>{eff ? intervalLabel(eff) : 'Off'}</span>;
+  }
+  return (
+    <select aria-label={`Auto-sync timer for ${conn.connection_name}`} title={title} disabled={m.isPending}
+      value={conn.sync_interval_minutes ?? ''} onChange={(e) => m.mutate(e.target.value === '' ? null : Number(e.target.value))}
+      className="w-[78px] shrink-0 rounded border border-slate-200 bg-white px-1 py-0.5 text-[10.5px] text-slate-600">
+      <option value="">Auto ({intervalLabel(inherited)})</option>
+      {AUTO_SYNC_CHOICES.map((v) => <option key={v} value={v}>{intervalLabel(v)}</option>)}
+    </select>
   );
 }
 
@@ -576,9 +681,10 @@ interface ProviderCardProps {
   connections: ConnectorRow[];
   onAdd: () => void;
   onEdit: (c: ConnectorRow) => void;
+  autoSync?: ConnectorAutoSyncSettings;
 }
 
-function ProviderCard({ provider, connections, onAdd, onEdit }: ProviderCardProps) {
+function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: ProviderCardProps) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -657,6 +763,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit }: ProviderCardProp
               >
                 {c.connection_name}
               </button>
+              <ConnTimer conn={c} autoSync={autoSync} />
               <button
                 type="button"
                 onClick={() => testMutation.mutate(c.id)}

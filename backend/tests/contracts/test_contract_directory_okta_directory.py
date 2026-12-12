@@ -20,9 +20,12 @@ def okta(monkeypatch):
             return 500, {"errorCode": "E0000009", "errorSummary": "Internal Server Error"}
         if int(r.query.get("limit") or 200) > 200:
             return 400, {"errorCode": "E0000001", "errorSummary": "Api validation failed: limit"}
-        if r.query.get("after") == "00u1":
+        if r.query.get("filter") == 'status eq "DEPROVISIONED"':   # the plain list leaves these out
             return [{"id": "00u2", "status": "DEPROVISIONED",
                      "profile": {"login": "zed@bank.example", "email": "zed@bank.example", "firstName": "Zed"}}]
+        if r.query.get("after") == "00u1":
+            return [{"id": "00u3", "status": "SUSPENDED",
+                     "profile": {"login": "bo@bank.example", "email": "bo@bank.example", "firstName": "Bo"}}]
         link = f'<{ORG}/api/v1/users?after=00u1&limit=200>; rel="next", <{ORG}/api/v1/users?limit=200>; rel="self"'
         return 200, [{"id": "00u1", "status": "ACTIVE", "profile": {
             "login": "ana@bank.example", "email": "ana@bank.example", "firstName": "Ana", "lastName": "Diaz"}}], \
@@ -49,7 +52,10 @@ def test_users_follow_link_header(okta):
     users = by_id(_a().fetch_users())
     assert_user(users["00u1"], email="ana@bank.example", name="Ana Diaz", username="ana@bank.example")
     assert_user(users["00u2"], email="zed@bank.example", name="Zed", active=False)
-    assert [c.query.get("after") for c in m.requests_to("/api/v1/users")] == [None, "00u1"]
+    assert_user(users["00u3"], email="bo@bank.example", name="Bo", active=False)
+    calls = m.requests_to("/api/v1/users")
+    assert [(c.query.get("after"), c.query.get("filter")) for c in calls] == [
+        (None, None), ("00u1", None), (None, 'status eq "DEPROVISIONED"')]
 
 
 def test_server_error_is_clean(okta):

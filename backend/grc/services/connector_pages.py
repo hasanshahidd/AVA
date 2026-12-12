@@ -107,6 +107,11 @@ def asset_pages(db, asset) -> Dict[str, Any]:
         elif meta.category in ("edr", "cmdb"):
             gaps.append({"provider": provider, "label": meta.label, "category": meta.category})
     _attach_alerts(db, asset, pages)
+    # the connector tab header: "Auto-sync every 15 min · next 11:30 · last 11:15"
+    from grc.modules.connectors import auto_sync
+    autos = auto_sync.views(db, asset.tenant_id, list(conns.values())) if pages else {}
+    for p in pages:
+        p["connection"]["auto_sync"] = autos.get(p["connection"]["id"])
     pages.sort(key=lambda p: (p["category"] != "edr", p["label"].lower()))
     return {"pages": pages, "not_reporting": sorted(gaps, key=lambda g: g["label"].lower())}
 

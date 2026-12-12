@@ -108,6 +108,7 @@ class FreeIpaDirectoryAdapter(DirectoryAdapter):
     def fetch_users(self, *, limit: int = _MAX_USERS) -> List[DirectoryUser]:
         found = self._rpc("user_find", [], {"pkey_only": True, "sizelimit": 0})
         if found.get("truncated"):
+            self.truncated = True
             logger.warning("FreeIPA user_find was truncated by the server search size limit "
                            "(ipasearchrecordslimit); only the first %s users are imported", found.get("count"))
         uids = [u for u in (_first(e, "uid") for e in found.get("result") or [] if isinstance(e, dict)) if u][:limit]

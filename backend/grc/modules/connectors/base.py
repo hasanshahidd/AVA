@@ -695,6 +695,14 @@ class DirectoryAdapter(BaseConnectorAdapter):
     category = "directory"
     # Value written to GRCUser.external_provider; defaults to the provider key.
     external_provider: str = ""
+    # Set by fetch_users when the read stopped at a page / size cap: people missing from a cut-short
+    # read are unknown, so the sync never deactivates anyone for being missing from it.
+    truncated: bool = False
+
+    def _capped(self, out: List[DirectoryUser], limit: int) -> List[DirectoryUser]:
+        if len(out) >= limit:
+            self.truncated = True
+        return out[:limit]
 
     @abstractmethod
     def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:

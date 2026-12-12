@@ -11,7 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import grc.modules.connectors.providers  # noqa: F401 - registers every provider
-from grc.models import IntegrationConnection, ITAsset
+from grc.models import IntegrationConnection, ITAsset, SyncHistory, Tenant
 from grc.modules.connectors.registry import PROVIDER_REGISTRY
 from grc.modules.risk_posture import telemetry as tel
 from grc.services.connector_pages import RISK_GROUP, asset_pages, field_group
@@ -22,7 +22,8 @@ NOW = datetime.now(timezone.utc).isoformat()
 @pytest.fixture()
 def db():
     eng = create_engine("sqlite://")
-    ITAsset.__table__.metadata.create_all(eng, tables=[ITAsset.__table__, IntegrationConnection.__table__])
+    ITAsset.__table__.metadata.create_all(eng, tables=[ITAsset.__table__, IntegrationConnection.__table__,
+                                                       Tenant.__table__, SyncHistory.__table__])
     s = sessionmaker(bind=eng, autoflush=False, future=True)()
     yield s
     s.close()
@@ -53,6 +54,7 @@ def test_page_lists_the_whole_template_grouped_while_connected(db):
     out = asset_pages(db, a)
     [page] = out["pages"]
     assert page["provider"] == "defender" and page["connection"]["status"] == "connected"
+    assert page["connection"]["auto_sync"]["interval_minutes"] == 60                # the tab header's timer
     tmpl = PROVIDER_REGISTRY["defender"].asset_fields
     assert page["fields_total"] == len(tmpl) and page["fields_reported"] == 3
     risk = next(g for g in page["groups"] if g["title"] == RISK_GROUP)

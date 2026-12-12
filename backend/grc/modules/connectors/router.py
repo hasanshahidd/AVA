@@ -9,6 +9,8 @@ Endpoints:
   DELETE /connectors/{id}                       → remove
   POST   /connectors/{id}/test                  → re-test against live API
   POST   /connectors/{id}/sync                  → on-demand sync (dispatches to Celery)
+  GET    /connectors/auto-sync                  → auto-sync timers (all connectors + per category)
+  PUT    /connectors/auto-sync                  → save them (Administrator only, audited)
 
   GET    /connectors/oauth/start?provider=...   → kick off OAuth2 flow
   GET    /connectors/oauth/callback             → receive code, store tokens
@@ -36,6 +38,7 @@ from ...services.connector_credentials import (
     encrypt_credentials,
     has_master_key,
 )
+from . import auto_sync
 from .registry import PROVIDER_REGISTRY, ProviderMeta, build_adapter, list_providers
 from .url_guard import UnsafeURL, check_url
 
@@ -69,6 +72,14 @@ class ConnectorUpdate(BaseModel):
     sync_schedule: Optional[str] = None
     is_active: Optional[bool] = None
     verify_ssl: Optional[bool] = None
+    # This connection's own auto-sync timer in minutes (auto_sync.CHOICES, 0 = Off); null = inherit
+    # the category / all-connectors timer. Administrator only.
+    sync_interval_minutes: Optional[int] = None
+
+
+class AutoSyncBody(BaseModel):
+    default: int
+    categories: Dict[str, Optional[int]] = {}
 
 
 # ─── Serialisation ──────────────────────────────────────────────────
@@ -106,9 +117,17 @@ def _conn_is_internal(conn: IntegrationConnection) -> bool:
     return bool(meta and getattr(meta, "internal", False))
 
 
-def _serialise_connection(conn: IntegrationConnection) -> Dict[str, Any]:
+def _is_admin(db: Session, user: GRCUser) -> bool:
+    """Administrator role (same rule as the risk-weight and telemetry settings)."""
+    from ...models import Role, UserRole
+    return db.query(Role.id).join(UserRole, UserRole.role_id == Role.id).filter(
+        UserRole.user_id == user.id, Role.name == "Administrator").first() is not None
+
+
+def _serialise_connection(conn: IntegrationConnection, auto: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     meta = PROVIDER_REGISTRY.get(conn.integration_type)
     cat = conn.category or (meta.category if meta else "vuln_scanner")
+    auto = auto or {}
     return {
         "id": conn.id,
         "provider": conn.integration_type,
@@ -124,6 +143,12 @@ def _serialise_connection(conn: IntegrationConnection) -> Dict[str, Any]:
         "last_sync_status": conn.last_sync_status,
         "last_sync_stats": conn.last_sync_stats,
         "consecutive_failures": conn.consecutive_failures,
+        # auto-sync timer: the effective one (connection > category > all connectors), this
+        # connection's own choice (null = inherited) and when it next runs
+        "effective_interval_minutes": auto.get("interval_minutes"),
+        "sync_interval_minutes": auto.get("override_minutes"),
+        "interval_source": auto.get("source"),
+        "next_sync_at": auto.get("next_sync_at"),
         "provider_config": conn.provider_config or {},
         # Never echo credentials back.
         "has_credentials": bool(conn.encrypted_credentials),
@@ -235,7 +260,62 @@ def list_connectors(
     # own infrastructure, never a customer-owned third party — they must NOT appear
     # in the customer connector list or their name would leak the hidden engine.
     rows = [r for r in rows if not _conn_is_internal(r)]
-    return {"items": [_serialise_connection(r) for r in rows]}
+    autos = auto_sync.views(db, tenant_id, rows)
+    return {"items": [_serialise_connection(r, autos.get(r.id)) for r in rows],
+            "can_edit_auto_sync": _is_admin(db, current_user)}
+
+
+@router.get("/auto-sync")
+def get_auto_sync(
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """The tenant's auto-sync timers: all connectors (default) and per category."""
+    tenant_id = get_user_primary_tenant(current_user, db)
+    if not tenant_id:
+        raise HTTPException(status_code=403, detail="No tenant context")
+    return {**auto_sync.load_config(db, tenant_id), "choices": list(auto_sync.CHOICES),
+            "category_list": list(auto_sync.CATEGORIES), "can_edit": _is_admin(db, current_user)}
+
+
+@router.put("/auto-sync")
+def put_auto_sync(
+    body: AutoSyncBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """Save the all-connectors and per-category timers. Administrator only; only the offered
+    choices are accepted; audited. A category left out (or null) follows the all-connectors timer."""
+    from ...models import Tenant
+    tenant_id = get_user_primary_tenant(current_user, db)
+    if not tenant_id:
+        raise HTTPException(status_code=403, detail="No tenant context")
+    if not _is_admin(db, current_user):
+        raise HTTPException(status_code=403, detail="Only Administrators can change sync timers.")
+    try:
+        cfg = auto_sync.validate_config(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    before = auto_sync.load_config(db, tenant_id)
+    tenant.settings = {**(tenant.settings or {}), auto_sync.SETTINGS_KEY: cfg}
+    _audit_timer(db, request, tenant_id, current_user, "connector_sync_timers", None, "Connector auto-sync timers",
+                 "Changed the connector auto-sync timers", before, cfg)
+    db.commit()
+    return {**cfg, "choices": list(auto_sync.CHOICES), "category_list": list(auto_sync.CATEGORIES), "can_edit": True}
+
+
+def _audit_timer(db, request, tenant_id, user, resource_type, resource_id, name, summary, before, after) -> None:
+    from ...rich_audit import write_rich_audit_log
+    request.state.audit_explicit = True   # this row replaces the generic middleware row
+    # attached before the commit, so the change and its audit record are saved together
+    write_rich_audit_log(
+        db=db, tenant_id=tenant_id, user_id=user.id, action="update", resource_type=resource_type,
+        resource_id=resource_id, resource_name=name, resource_url="/admin/connectors", summary=summary,
+        before=before, after=after, ip_address=request.client.host if request.client else None)
 
 
 @router.post("")
@@ -304,11 +384,28 @@ def create_connector(
 def update_connector(
     connector_id: int,
     body: ConnectorUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
 ):
     conn = _get_connector(connector_id, db, current_user)
     meta = PROVIDER_REGISTRY.get(conn.integration_type)
+
+    if "sync_interval_minutes" in body.model_fields_set:
+        if not _is_admin(db, current_user):
+            raise HTTPException(status_code=403, detail="Only Administrators can change sync timers.")
+        minutes = body.sync_interval_minutes
+        if minutes is not None:
+            try:
+                auto_sync.check_minutes(minutes, "Sync timer")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
+        before = auto_sync.override(conn)
+        cfg = {k: v for k, v in (conn.provider_config or {}).items() if k != auto_sync.CONFIG_KEY}
+        conn.provider_config = cfg if minutes is None else {**cfg, auto_sync.CONFIG_KEY: minutes}
+        _audit_timer(db, request, conn.tenant_id, current_user, "connector_sync_timer", conn.id,
+                     conn.connection_name, f"Changed the auto-sync timer of {conn.connection_name}",
+                     {"sync_interval_minutes": before}, {"sync_interval_minutes": minutes})
 
     if body.connection_name is not None:
         conn.connection_name = body.connection_name
@@ -338,7 +435,7 @@ def update_connector(
     conn.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(conn)
-    return {"connection": _serialise_connection(conn)}
+    return {"connection": _serialise_connection(conn, auto_sync.views(db, conn.tenant_id, [conn]).get(conn.id))}
 
 
 @router.delete("/{connector_id}")
@@ -396,12 +493,12 @@ def sync_connector(
             master.close()
         if not slug:
             raise RuntimeError("Could not resolve tenant slug for connector dispatch")
-        run_connector_sync.delay(slug, connector_id)
+        run_connector_sync.delay(slug, connector_id, getattr(current_user, "id", None))
         return {"queued": True, "connector_id": connector_id}
     except Exception:
         logger.exception("Failed to dispatch connector sync to Celery; running inline")
         from .sync_runner import run_inline_sync
-        result = run_inline_sync(conn, db)
+        result = run_inline_sync(conn, db, getattr(current_user, "id", None))
         return {"queued": False, "inline": True, "result": result}
 
 

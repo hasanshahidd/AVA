@@ -182,6 +182,8 @@ def test_entra_no_longer_triggers_consent_popup():
 # ─── Directory: user import ─────────────────────────────────────────
 
 def _okta_users(url, kw):
+    if "filter" in (kw.get("params") or {}):   # the DEPROVISIONED listing: nobody here
+        return FakeResp(200, [])
     if "after=" in url:
         return FakeResp(200, [{"id": "o2", "status": "SUSPENDED", "profile": {"login": "z@bank.com", "email": "z@bank.com"}}])
     return FakeResp(200, [{"id": "o1", "status": "ACTIVE", "profile": {
@@ -281,9 +283,11 @@ def test_directory_auth_failure_is_clean_error(key, monkeypatch):
 
 
 def test_okta_directory_refuses_cross_origin_next_link(monkeypatch):
-    http = FakeHTTP([("GET", "bank.okta.com/api/v1/users", FakeResp(200, [
-        {"id": "o1", "status": "ACTIVE", "profile": {"email": "amy@bank.com"}}],
-        links={"next": {"url": "https://evil.example.com/steal"}}))]).install(monkeypatch)
+    page = FakeResp(200, [{"id": "o1", "status": "ACTIVE", "profile": {"email": "amy@bank.com"}}],
+                    links={"next": {"url": "https://evil.example.com/steal"}})
+    http = FakeHTTP([("GET", "bank.okta.com/api/v1/users",
+                      lambda url, kw: FakeResp(200, []) if "filter" in (kw.get("params") or {}) else page)
+                     ]).install(monkeypatch)
     assert len(_mk(OktaDirectoryAdapter, **OKTA).fetch_users()) == 1
     assert all("evil" not in url for _, url, _ in http.calls)
 
@@ -319,7 +323,8 @@ def test_sync_directory_upserts_users(db):
     conn = SimpleNamespace(id=1, integration_type="entra_directory", category="directory")
     result = sync_runner._dispatch_sync(adapter, conn, db)
 
-    assert result.success and result.details["directory"] == {"created": 1, "updated": 1, "skipped": 2}
+    d = result.details["directory"]
+    assert result.success and (d["created"], d["updated"], d["skipped"], d["deactivated"]) == (1, 1, 2, 0)
     amy = db.query(GRCUser).filter(GRCUser.email == "amy@bank.com").one()
     # Linked under the SAME provider key the Entra SSO sign-in uses.
     assert (amy.external_provider, amy.external_id, amy.display_name) == ("entra_id", "u1", "Amy Ng")

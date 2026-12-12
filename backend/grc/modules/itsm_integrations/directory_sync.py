@@ -14,17 +14,20 @@ Rules agreed with the Help Desk module (it owns grc_hd_contact / grc_hd_agent):
 - Connection (source "entra"): an Administration -> Connectors Microsoft Entra ID
   connection over Microsoft Graph (directory_entra); its stored credentials let the
   sync run on a schedule (off / hourly / daily) from the celery beat.
-- CAIVA accounts: a directory account (external_provider ldap / entra_id, imported by
-  Administration or created on first sign-in) whose person is gone from the synced scope,
-  or disabled there (AD userAccountControl ACCOUNTDISABLE, Entra accountEnabled=false), is
-  set inactive, one audit row each. Local accounts and Administrators are never touched;
-  an account is never re-enabled by the sync (an admin does that).
+- CAIVA accounts follow the rules every directory sync shares (connectors.directory_accounts):
+  a directory account (external_provider ldap / entra_id, imported by Administration or created
+  on first sign-in) whose person is gone from the synced scope, or disabled there (AD
+  userAccountControl ACCOUNTDISABLE, Entra accountEnabled=false), is set inactive, one audit row
+  each; re-enabled in the directory, an account this sync switched off is switched back on; email
+  and display name follow the directory. Local accounts and Administrators are never touched.
+  This sync never creates accounts.
 - Department and manager are recorded per person (grc_itsm_directory_people).
 - Paged search (AD truncates at 1000 otherwise). One audit row per run with counts only.
 - Dry run computes the same counts and rolls everything back.
 - Safety: an empty read changes nothing; a run that would flag/deactivate more than
-  20% of tracked people, or disable more than 20% of directory accounts, needs an explicit
-  force=True (a scheduled run never forces);
+  20% of tracked people needs an explicit force=True (a scheduled run never forces); a run
+  that would disable more than 20% of directory accounts disables none of them (the rest
+  applies) unless forced;
   a blank agent group never touches agents (switching synced agents off is not a side
   effect of clearing it).
 
@@ -55,8 +58,11 @@ PAGE_SIZE = 500
 MAX_CHANGE_SHARE = 0.20   # above this share of tracked people, a run needs force=True
 IN_CHAIN = "1.2.840.113556.1.4.1941"  # AD: membership through nested groups
 SOURCES = ("ldap", "entra")
-SCHEDULES = {"off": None, "hourly": timedelta(hours=1), "daily": timedelta(days=1)}
-_SLACK = timedelta(minutes=5)  # the beat ticks every 15 min: don't let "hourly" drift to 75 min
+# Same choices as the connector auto-sync timers (connectors.auto_sync); hourly / daily keep their old names.
+SCHEDULES = {"off": None, "5m": timedelta(minutes=5), "15m": timedelta(minutes=15), "30m": timedelta(minutes=30),
+             "hourly": timedelta(hours=1), "4h": timedelta(hours=4), "12h": timedelta(hours=12),
+             "daily": timedelta(days=1)}
+_SLACK = timedelta(minutes=1)  # the beat ticks every minute: don't let "hourly" drift to 61 min
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +147,7 @@ def save_settings(db: Session, tid: int, data: Dict[str, Any], user: Optional[st
         s.entra_connection_id = cid
     if data.get("schedule") is not None:
         if data["schedule"] not in SCHEDULES:
-            raise ValueError("The schedule is off, hourly or daily.")
+            raise ValueError("The schedule is off, 5m, 15m, 30m, hourly, 4h, 12h or daily.")
         s.schedule = data["schedule"]
     entra = (s.source or "ldap") == "entra"
     if (s.schedule or "off") != "off" and not _schedulable(s):
@@ -308,23 +314,17 @@ def _is_admin(db: Session, user: GRCUser) -> bool:
     return is_admin(db, user)
 
 
-def _accounts_to_disable(db: Session, source: str, seen: set, present: set, disabled: set):
-    """Active directory accounts of this source whose person is gone or disabled.
-    Returns (active directory account count, [(user, reason)], Administrators kept)."""
-    prov = ACCOUNT_PROVIDER.get(source, source)
-    rows = (db.query(GRCUser).filter(GRCUser.external_provider == prov, GRCUser.is_active.is_(True),
-                                     GRCUser.external_id.isnot(None)).all())
-    out, kept = [], 0
-    for u in rows:
-        key = norm_dn(u.external_id if source == "ldap" else f"entra:{u.external_id}")
-        email = (u.email or "").strip().lower()
-        if email in seen or key in present:
-            continue
-        if _is_admin(db, u):
-            kept += 1                      # never lock an Administrator out from a directory read
-            continue
-        out.append((u, "disabled_in_directory" if (email in disabled or key in disabled) else "not_in_directory"))
-    return len(rows), out, kept
+def _account_people(people: List[dict], source: str) -> List[dict]:
+    """The read as directory_accounts.reconcile wants it: Entra keys are the Graph id (stored
+    as external_id by the Entra import and sign-in), AD keys the entry's DN."""
+    out = []
+    for p in people:
+        ext = p.get("dn") or ""
+        if source == "entra" and ext.startswith("entra:"):
+            ext = ext[len("entra:"):]
+        out.append({"external_id": ext, "email": p.get("email"), "display_name": p.get("display_name"),
+                    "active": not p.get("disabled")})
+    return out
 
 
 def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optional[str],
@@ -333,7 +333,7 @@ def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optiona
     counts = {"seen": len(people), "skipped_no_email": 0, "skipped_upn_only": 0, "contacts_created": 0,
               "contacts_updated": 0, "agents_activated": 0, "agents_deactivated": 0, "needs_account": 0,
               "left_directory": 0, "group_members": 0, "disabled_in_directory": 0, "accounts_disabled": 0,
-              "admins_kept": 0}
+              "admins_kept": 0, "accounts_reactivated": 0, "accounts_updated": 0, "accounts_held": 0}
     warnings: List[str] = []
     needs: List[str] = []
     group = norm_dn(agent_group_dn) or None
@@ -348,14 +348,11 @@ def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optiona
     contacts, persons, agents, users = _maps(db, tid)
     tracked_before = sum(1 for p in persons.values() if p.in_directory)
     seen = set()
-    present = {norm_dn(p.get("dn")) for p in people if not p.get("disabled")} - {""}
-    disabled = set()
 
     for p in people:
         email = (p.get("email") or "").strip().lower()
         if p.get("disabled"):             # disabled in the directory counts as gone (below)
             counts["disabled_in_directory"] += 1
-            disabled.update({email, norm_dn(p.get("dn"))} - {""})
             continue
         if "@" not in email:
             counts["skipped_no_email"] += 1
@@ -425,29 +422,31 @@ def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optiona
             agent.is_active = False
             counts["agents_deactivated"] += 1
 
-    n_accounts, to_disable, counts["admins_kept"] = _accounts_to_disable(db, source, seen, present, disabled)
+    from grc.modules.connectors import directory_accounts
+    outcome = directory_accounts.reconcile(
+        db, ACCOUNT_PROVIDER.get(source, source), _account_people(people, source),
+        norm=norm_dn if source == "ldap" else directory_accounts.plain_id, create=False, link=False, force=force)
+    to_disable = outcome.deactivated
+    counts["accounts_disabled"], counts["admins_kept"] = len(to_disable), outcome.counts["admins_kept"]
+    counts["accounts_reactivated"], counts["accounts_held"] = len(outcome.reactivated), outcome.counts["deactivations_held"]
+    counts["accounts_updated"] = outcome.counts["updated"]
+    warnings.extend(outcome.warnings)
     for u, _reason in to_disable:
-        u.is_active = False
-        counts["accounts_disabled"] += 1
         agent = agents.get((u.email or "").strip().lower())
         if agent is not None and agent.is_active:
             agent.is_active = False
             counts["agents_deactivated"] += 1
-    if counts["admins_kept"]:
-        warnings.append(f"{counts['admins_kept']} Administrator account(s) are no longer in the directory but were "
-                        "left active. Review them in Administration -> Users.")
 
     if group and counts["group_members"] == 0:
         warnings.append("Nobody in the directory is a member of the agent group. Check the group DN.")
     risky = counts["left_directory"] + counts["agents_deactivated"]
     too_many_people = bool(tracked_before) and risky > max(2, MAX_CHANGE_SHARE * tracked_before)
-    too_many_accounts = counts["accounts_disabled"] > max(2, MAX_CHANGE_SHARE * n_accounts)
-    blocked = (too_many_people or too_many_accounts) and not force
+    blocked = too_many_people and not force
     if blocked:
         warnings.append(f"This run would mark {counts['left_directory']} people as gone, switch off "
                         f"{counts['agents_deactivated']} agents and disable {counts['accounts_disabled']} CAIVA "
-                        f"accounts (over {int(MAX_CHANGE_SHARE * 100)}% of the {tracked_before} tracked people or "
-                        f"{n_accounts} directory accounts). Nothing was changed; confirm to run it anyway.")
+                        f"accounts (over {int(MAX_CHANGE_SHARE * 100)}% of the {tracked_before} tracked people). "
+                        "Nothing was changed; confirm to run it anyway.")
 
     result = {**counts, "needs_account_emails": needs[:50], "dry_run": dry_run, "agents_enabled": bool(group),
               "blocked": blocked, "warnings": warnings}
@@ -459,6 +458,10 @@ def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optiona
         hd_audit(db, tenant_id=tid, actor_email=actor or "directory-sync", action="directory.account_disabled",
                  entity="user", entity_id=u.id, before={"is_active": True},
                  after={"is_active": False, "reason": reason, "source": source})
+    for u in outcome.reactivated:
+        hd_audit(db, tenant_id=tid, actor_email=actor or "directory-sync", action="directory.account_enabled",
+                 entity="user", entity_id=u.id, before={"is_active": False},
+                 after={"is_active": True, "reason": "enabled_in_directory", "source": source})
     db.commit()
     return result
 
