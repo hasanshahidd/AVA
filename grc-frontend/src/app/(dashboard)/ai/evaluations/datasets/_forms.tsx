@@ -57,6 +57,19 @@ function FieldGuide({ max }: { max: number }) {
   );
 }
 
+/** IDs to send: blank ones get the first free pN, so they never clash with the server's position-based pN. */
+function fillIds(items: Draft['items']): string[] {
+  const used = new Set(items.map((it) => it.id.trim()).filter(Boolean));
+  let n = 0;
+  return items.map((it) => {
+    const id = it.id.trim();
+    if (id) return id;
+    do { n += 1; } while (used.has(`p${n}`));
+    used.add(`p${n}`);
+    return `p${n}`;
+  });
+}
+
 /** The plain reasons Save is not possible yet. */
 function problemsOf(d: Draft, max: number): string[] {
   const out: string[] = [];
@@ -105,10 +118,11 @@ export function DatasetEditor({ draft, max, onClose, onSaved }: { draft: Draft; 
   const save = async () => {
     setBusy(true); setMsg(null);
     try {
+      const ids = fillIds(d.items);
       const saved = await api.saveDataset(d.id, {
         name: d.name.trim(), description: d.description.trim() || null, note: d.note.trim() || null,
-        items: d.items.map((it) => ({
-          id: it.id.trim() || undefined, category: it.category?.trim() || null, input: it.input, expected_output: it.expected_output?.trim() || null,
+        items: d.items.map((it, i) => ({
+          id: ids[i], category: it.category?.trim() || null, input: it.input, expected_output: it.expected_output?.trim() || null,
           context: it.context.map((c) => c.trim()).filter(Boolean), system: it.system?.trim() || null,
         })),
       });
