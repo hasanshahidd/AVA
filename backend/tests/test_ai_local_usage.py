@@ -553,3 +553,49 @@ def test_rule_hits_are_grouped_per_rule_with_their_prompts():
     g = stats.hit_groups(hits, {5: 14, 9: 22, 2: 3})
     assert [(x["rule"], x["count"], x["turns"], x["findings"]) for x in g] == [
         ("data_leak", 3, [14, 22], ["V1"]), ("model_allowlist", 1, [3], [])]
+
+
+# ─── collectors: pattern-guided listing, header line, side files, whole-file lines ───
+
+PLAIN = {"keep": {}, "pick": [], "drop": [], "caps": {}}
+
+
+def test_whole_lines_reads_documents_arrays_and_change_logs():
+    assert LU.whole_lines(b'{"a": 1}', PLAIN, 50) == [{"a": 1}]
+    assert LU.whole_lines(b'[{"a": 1}, 2, {"b": 2}]', PLAIN, 50) == [{"a": 1}, {"b": 2}]
+    assert LU.whole_lines(b'{"a": 1}\n{"b": 2}\n{"c":', PLAIN, 50) == [{"a": 1}, {"b": 2}]
+    assert LU.whole_lines(b'{"a":', PLAIN, 50) is None                     # half written: read it next time
+
+
+def test_side_file_paths_and_header_line():
+    assert LU.sibling_path("C:\\u\\ws\\x\\chatSessions\\s.json", "../workspace.json") == "C:\\u\\ws\\x\\workspace.json"
+    assert LU.sibling_path("/h/.kiro/sessions/cli/abc.jsonl", "{stem}.json") == "/h/.kiro/sessions/cli/abc.json"
+    h = LU.header_line(7, 1796896800.5, {"thread.json": {"model": "m"}})
+    assert h == {"$file": {"line": 7, "mtime": "2026-12-10T10:00:00.500000Z", "siblings": {"thread.json": {"model": "m"}}}}
+
+
+def test_home_level_globs_get_a_bounded_walk():
+    assert LU.roots(["~/*/.aider.chat.history.md"]) == [""]
+    assert LU.root_depth(["~/*/.aider.chat.history.md", "~/*/*/.aider.chat.history.md"], "") == 3
+    assert LU.root_depth(["~/.lmstudio/conversations/**/*.conversation.json"], ".lmstudio/conversations") is None
+    spec = LU._source_spec("aider", LU.USAGE_SOURCES["aider"])
+    assert spec["header"] is True and spec["roots"]["linux"] == [""]
+    assert not any("**" in g and g.startswith("~/**") for v in LU.USAGE_SOURCES.values() for g in v["globs"])
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="needs a Unix sh and find (Windows has its own find.exe)")
+def test_linux_listing_follows_each_glob_only(tmp_path):
+    home = tmp_path / "u1"
+    want = [".claude/projects/p/s 1.jsonl", ".claude/projects/p/sess/subagents/a.jsonl",
+            ".lmstudio/conversations/a/b/z.conversation.json", ".local/share/opencode/opencode.db",
+            ".local/share/opencode/opencode.db-wal", "proj/.aider.chat.history.md"]
+    for rel in want + [".claude/projects/p/other.txt", "notes.jsonl"]:
+        f = home / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{}\n")
+    spec = _spec()
+    script = A.linux_list_script(spec).replace("for h in /root /home/* /Users/* /var/root;",
+                                              f"for h in {tmp_path.as_posix()}/*;")
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=60).stdout
+    got = sorted(line.split("\t")[2].split("/u1/", 1)[1] for line in out.splitlines() if "\t" in line)
+    assert got == sorted(want)

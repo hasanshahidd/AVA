@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import logging
 import time
 from datetime import datetime
@@ -51,44 +52,70 @@ def _octal(s: str) -> str:
 _UNIX = ("linux", "darwin")
 
 
-def _names(spec: Dict[str, Any], oses) -> List[str]:
-    """The file-name patterns to list (the last part of every glob; a database's -wal file with it)."""
-    out = set()
+_SAFE_WILD = re.compile(r"^[A-Za-z0-9._*?-]+$")
+
+
+def _globs(spec: Dict[str, Any], oses) -> List[List[str]]:
+    """Every program's globs (home-relative, as segments), each once."""
+    out: List[List[str]] = []
     for s in spec["sources"]:
         for o in oses:
             for g in s["globs"][o]:
-                n = g.rsplit("/", 1)[-1]
-                out.add(n)
-                if s.get("kind") == "sqlite":
-                    out.add(n + "-wal")
-    return sorted(out)
+                segs = (g[2:] if g.startswith("~/") else g).split("/")
+                for x in [segs] + ([segs[:-1] + [segs[-1] + "-wal"]] if s.get("kind") == "sqlite" else []):
+                    if x not in out:
+                        out.append(x)
+    return out
+
+
+def _wild(seg: str) -> bool:
+    return any(c in seg for c in "*?[")
+
+
+def _sh_glob(segs: List[str]) -> str:
+    """A shell pathname pattern under "$h": literal folders quoted, wildcard ones bare (our own constants only)."""
+    parts = []
+    for seg in segs:
+        if not _wild(seg):
+            parts.append(_q_sh(seg))
+        elif _SAFE_WILD.match(seg):
+            parts.append(seg)
+        else:
+            raise ValueError(f"unsafe glob segment {seg!r}")
+    return "\"$h\"/" + "/".join(parts)
 
 
 def linux_list_script(spec: Dict[str, Any]) -> str:
-    roots = sorted({r for s in spec["sources"] for o in _UNIX for r in s["roots"][o]})
-    names = "\\( " + " -o ".join("-name " + _q_sh(n) for n in _names(spec, _UNIX)) + " \\)"
-    since = _since_local(spec)
-    # Linux homes and macOS homes (/Users, /var/root); macOS find has no -printf, so stat -f lists those
+    """Each glob is expanded by the shell, folder by folder (only the folders a pattern names are listed); a "**"
+    glob is searched with find under its fixed folder. GNU find prints size/time; macOS find has no -printf (stat -f)."""
+    since = _q_sh(_since_local(spec))
+    body = []
+    for segs in _globs(spec, _UNIX):
+        if "**" in segs:
+            i = next(n for n, x in enumerate(segs) if _wild(x))
+            body.append("d=" + _sh_glob(segs[:i]) + "; [ -d \"$d\" ] && L \"$d\" -name " + _q_sh(segs[-1]) + ";")
+        else:
+            body.append("set -- " + _sh_glob(segs) + "; [ -e \"$1\" ] && L \"$@\" -maxdepth 0;")
     return ("if find / -maxdepth 0 -printf '' 2>/dev/null ; then G=1; else G=0; fi; "
-            "for h in /root /home/* /Users/* /var/root; do for r in " + " ".join(_q_sh(r) for r in roots) + "; do d=\"$h/$r\"; "
-            "[ -d \"$d\" ] || continue; if [ $G = 1 ]; then find \"$d\" -type f " + names + " -newermt " + _q_sh(since) +
-            " -printf '%s\\t%T@\\t%p\\n' 2>/dev/null ; else find \"$d\" -type f " + names + " -newermt " + _q_sh(since) +
-            " -exec stat -f '%z %m %N' {} + 2>/dev/null ; fi; done; done | head -n " + str(MAX_LIST) + "\n")
+            "L() { if [ $G = 1 ]; then find \"$@\" -type f -newermt " + since + " -printf '%s\\t%T@\\t%p\\n' 2>/dev/null ; "
+            "else find \"$@\" -type f -newermt " + since + " -exec stat -f '%z %m %N' {} + 2>/dev/null ; fi; }; "
+            "for h in /root /home/* /Users/* /var/root; do [ -d \"$h\" ] || continue; " + " ".join(body) +
+            " done | head -n " + str(MAX_LIST) + "\n")
 
 
 def win_list_script(spec: Dict[str, Any]) -> str:
-    roots = sorted({r.replace("/", "\\") for s in spec["sources"] for r in s["roots"]["windows"]})
-    names = ",".join(_q_ps(n) for n in _names(spec, ("windows",)))
+    """Each glob is followed folder by folder (a wildcard folder: only the matching sub-folders); a junction or link
+    (attribute 1024) is never followed, so no one's folder leads into another's. "**": every folder below."""
+    globs = "".join("$GL+=,@(" + ",".join(_q_ps(x) for x in segs) + ");" for segs in _globs(spec, ("windows",)))
     since = spec["since"][:19]
-    return ("$ErrorActionPreference='SilentlyContinue';$o=@();$t=[datetime]" + _q_ps(since) + ";"
-            "foreach($h in [IO.Directory]::GetDirectories($env:SystemDrive+'\\Users')){if([IO.File]::GetAttributes($h) -band 1024){continue};foreach($r in @("
-            + ",".join(_q_ps(r) for r in roots) + ")){$d='\\\\?\\'+$h+'\\'+$r;if(-not [IO.Directory]::Exists($d)){continue};"
-            # walk by hand: a junction or link (attribute 1024) is never followed, so no one's folder leads into another's
-            "$w=[Collections.Stack]::new();if(-not ([IO.File]::GetAttributes($d) -band 1024)){$w.Push($d)};while($w.Count){$c=$w.Pop();"
-            "foreach($s in [IO.Directory]::GetDirectories($c)){if(-not ([IO.File]::GetAttributes($s) -band 1024)){$w.Push($s)}};"
-            "foreach($f in [IO.Directory]::GetFiles($c)){$n=[IO.Path]::GetFileName($f);$m=$false;"
-            "foreach($p in @(" + names + ")){if($n -like $p){$m=$true}};if(-not $m){continue};$i=[IO.FileInfo]::new($f);"
-            "if(-not ($i.Attributes -band 1024) -and $i.LastWriteTimeUtc -gt $t){$o+=($i.Length.ToString()+\"`t\"+[int64]($i.LastWriteTimeUtc-[datetime]'1970-01-01')"
+    return ("$ErrorActionPreference='SilentlyContinue';$o=@();$GL=@();" + globs + "$t=[datetime]" + _q_ps(since) + ";"
+            "foreach($h in [IO.Directory]::GetDirectories($env:SystemDrive+'\\Users')){if([IO.File]::GetAttributes($h) -band 1024){continue};"
+            "foreach($g in $GL){$cur=@('\\\\?\\'+$h);$last=$g.Count-1;for($i=0;$i -lt $last -and $cur.Count;$i++){$seg=$g[$i];$nx=@();"
+            "foreach($c in $cur){if($seg -eq '**'){$w=[Collections.Stack]::new();$w.Push($c);while($w.Count){$y=$w.Pop();$nx+=$y;"
+            "foreach($s in [IO.Directory]::GetDirectories($y)){if(-not ([IO.File]::GetAttributes($s) -band 1024)){$w.Push($s)}}}}"
+            "else{foreach($s in [IO.Directory]::GetDirectories($c,$seg)){if(-not ([IO.File]::GetAttributes($s) -band 1024)){$nx+=$s}}}};$cur=$nx};"
+            "foreach($c in $cur){foreach($f in [IO.Directory]::GetFiles($c,$g[$last])){$i2=[IO.FileInfo]::new($f);"
+            "if(-not ($i2.Attributes -band 1024) -and $i2.LastWriteTimeUtc -gt $t){$o+=($i2.Length.ToString()+\"`t\"+[int64]($i2.LastWriteTimeUtc-[datetime]'1970-01-01')"
             ".TotalSeconds+\"`t\"+$f)}}}}};$o[0.." + str(MAX_LIST - 1) + "] -join \"`n\"")
 
 
@@ -274,9 +301,20 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
     for f in files:
         if _kind(by_key, f) in LINE_KINDS and pos[f["key"]].get(f["path"], 0) > f["size"]:
             pos[f["key"]][f["path"]] = 0            # rewritten
+            pos[f["key"]]["l|" + f["path"]] = 0
     started, read_total, stored = time.monotonic(), 0, {"lines": 0, "pushes": 0}
     pending: List[Dict[str, Any]] = []
     pending_bytes, pending_pos = 0, []
+    sibs: Dict[str, Dict[str, Any]] = {}
+
+    def head(f: Dict[str, Any], line: int) -> List[Dict[str, Any]]:
+        """The {"$file": ...} first line a reader asked for: where the chunk starts, the file's time, its side files."""
+        s = by_key[f["key"]]
+        if not s.get("header"):
+            return []
+        if f["path"] not in sibs:
+            sibs[f["path"]] = _siblings(remote, f["path"], s.get("siblings") or [])
+        return [LU.header_line(line, f["mtime"], sibs[f["path"]])]
 
     def flush() -> None:
         nonlocal pending, pending_bytes, pending_pos
@@ -321,8 +359,11 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
                     continue
                 if isinstance(o, dict) and LU.kept(o, s):
                     objs.append(LU.slim(o, s, spec["string_cap"]))
-            pending.append({"key": f["key"], "user": f["user"], "path": f["path"], "lines": objs})
-            pending_pos.append((f["key"], f["path"], off + used))
+            line = int(pos[f["key"]].get("l|" + f["path"], 0) or 0)
+            pending.append({"key": f["key"], "user": f["user"], "path": f["path"],
+                            "lines": head(f, line) + objs if objs else []})
+            pending_pos.extend([(f["key"], f["path"], off + used),
+                                (f["key"], "l|" + f["path"], line + chunk[:used].count(b"\n"))])
             pending_bytes += sum(len(r) for r in lines)
             want[f["path"]] = READ_CHUNK
             if off + used < f["size"]:
@@ -345,12 +386,11 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
             continue
         read_total += len(data)
         if k == "json":
-            try:
-                doc = json.loads(data.decode("utf-8", "replace"))
-            except ValueError:
+            objs = LU.whole_lines(data, s, spec["string_cap"])
+            if objs is None:
                 continue                            # caught mid-write: next scan
-            objs = [LU.slim(doc, s, spec["string_cap"])] if isinstance(doc, dict) and LU.kept(doc, s) else []
-            pending.append({"key": f["key"], "user": f["user"], "path": f["path"], "lines": objs})
+            pending.append({"key": f["key"], "user": f["user"], "path": f["path"],
+                            "lines": head(f, 0) + objs if objs else []})
             pending_pos.extend([(f["key"], f["path"], f["size"]), (f["key"], "m|" + f["path"], _marker(f))])
         else:
             wal = _whole(remote, f["path"] + "-wal", f["wal_size"]) if f["wal_size"] else b""
@@ -381,7 +421,7 @@ def _kind(by_key: Dict[str, Any], f: Dict[str, Any]) -> str:
 
 def _file_of(p: str) -> str:
     """The file a position entry belongs to: "m|<file>" (change marker) and "c|<file>|<query>" (database cursor)."""
-    if p.startswith("m|"):
+    if p.startswith(("m|", "l|")):
         return p[2:]
     if p.startswith("c|"):
         return p[2:].rsplit("|", 1)[0]
@@ -390,6 +430,25 @@ def _file_of(p: str) -> str:
 
 def _marker(f: Dict[str, Any]) -> str:
     return f"{f['size']}:{int(f['mtime'])}:{f['wal_size']}:{int(f['wal_mtime'])}"
+
+
+def _siblings(remote: "_Remote", path: str, names: List[str]) -> Dict[str, Any]:
+    """The small JSON side files a reader names (workspace.json, thread.json, ...), parsed; missing or big ones left out."""
+    from grc.modules.ai_observability import local_usage as LU
+    if not names:
+        return {}
+    paths = [LU.sibling_path(path, n) for n in names]
+    out = {}
+    for n, data in zip(names, remote.read([(x, 0, LU.SIBLING_MAX + 1) for x in paths])):
+        if not data or len(data) > LU.SIBLING_MAX:
+            continue
+        try:
+            doc = json.loads(data.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(doc, (dict, list)):
+            out[n] = doc
+    return out
 
 
 def _whole(remote: "_Remote", path: str, size: int) -> Optional[bytes]:

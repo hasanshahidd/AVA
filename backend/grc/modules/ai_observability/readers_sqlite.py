@@ -718,8 +718,14 @@ SOURCES: Dict[str, Dict[str, Any]] = {
             "globs": ["{localappdata}/Zed/threads/threads.db", "~/.local/share/zed/threads/threads.db"],
             "queries": [{"query": _ZED_Q, "cursor": "updated_at"}, {"query": _ZED_OLD_Q, "cursor": "updated_at"}]},
     "open-webui": {"name": "Open WebUI", "format": "open-webui", "kind": "sqlite",
-                   "globs": ["~/**/site-packages/open_webui/data/webui.db", "{appdata}/open-webui/data/webui.db",
-                             "{appdata}/Open WebUI/data/webui.db"],
+                   # shortcut: pip installs in the usual places only (a ~/** search would walk the whole home every
+                   # run); a venv elsewhere or Docker is not found - add its path here when a customer needs it
+                   "globs": ["~/.local/lib/*/site-packages/open_webui/data/webui.db",
+                             "~/.local/share/pipx/venvs/open-webui/lib/*/site-packages/open_webui/data/webui.db",
+                             "~/.venv/lib/*/site-packages/open_webui/data/webui.db",
+                             "~/AppData/Local/Programs/Python/*/Lib/site-packages/open_webui/data/webui.db",
+                             "~/AppData/Roaming/Python/*/site-packages/open_webui/data/webui.db",
+                             "{appdata}/open-webui/data/webui.db", "{appdata}/Open WebUI/data/webui.db"],
                    # shortcut: second-resolution cursors (the columns are indexed / cheap); rows sharing the second
                    # at a read's row limit wait for that chat's next update
                    "queries": [{"query": _OWUI_CHAT_Q, "cursor": "updated_at"},

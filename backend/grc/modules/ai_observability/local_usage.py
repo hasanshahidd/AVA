@@ -163,9 +163,28 @@ def roots(globs: Iterable[str]) -> List[str]:
                 break
             fixed.append(s)
         r = "/".join(fixed)
-        if r and r not in out and not any(r.startswith(o + "/") for o in out):
-            out = [o for o in out if not o.startswith(r + "/")] + [r]
+        if r == "":                                 # the home itself (Aider: ~/*/...): its own, depth-limited walk
+            if "" not in out:
+                out.append("")
+            continue
+        if r not in out and not any(o and r.startswith(o + "/") for o in out):
+            out = [o for o in out if not (o and o.startswith(r + "/"))] + [r]
     return out
+
+
+def root_depth(globs: Iterable[str], root: str) -> Optional[int]:
+    """How deep under root its files can be (None: any depth, a "**" glob). A walk never goes deeper, so a root
+    like the home folder itself costs a few directory listings, not the whole disk."""
+    rs = root.split("/") if root else []
+    deepest = 0
+    for g in globs:
+        segs = (g[2:] if g.startswith("~/") else g).split("/")
+        if segs[:len(rs)] != rs:
+            continue
+        if "**" in segs:
+            return None
+        deepest = max(deepest, len(segs) - len(rs))
+    return deepest
 
 
 def _ts(v: Any) -> Optional[datetime]:
@@ -775,6 +794,9 @@ def _source_spec(k: str, v: Dict[str, Any]) -> Dict[str, Any]:
            "globs": {o: os_globs(v["globs"], o) for o in OS_NAMES},
            "roots": {o: roots(os_globs(v["globs"], o)) for o in OS_NAMES},
            "keep": v.get("keep") or {}, "pick": v.get("pick") or [], "drop": v.get("drop") or [], "caps": v.get("caps") or {}}
+    out["depths"] = {o: {r: root_depth(out["globs"][o], r) for r in out["roots"][o]} for o in OS_NAMES}
+    if v.get("siblings") or v.get("header"):        # the reader wants a {"$file": ...} first line (header_line)
+        out["header"], out["siblings"] = True, list(v.get("siblings") or [])
     if out["kind"] == "sqlite":
         qs = v.get("queries") or [{"query": v["query"], "cursor": v["cursor"]}]
         out["queries"] = [{"query": q["query"], "cursor": q["cursor"]} for q in qs]
@@ -782,6 +804,48 @@ def _source_spec(k: str, v: Dict[str, Any]) -> Dict[str, Any]:
     if out["kind"] == "json":
         out["max_bytes"] = WHOLE_FILE_MAX
     return out
+
+
+SIBLING_MAX = 256 << 10           # a side file (workspace.json, thread.json, ...) larger than this is not sent
+
+
+def sibling_path(path: str, name: str) -> str:
+    """The side file `name` ("../workspace.json", "{stem}.json") next to `path`, in path's own separator style."""
+    sep = "\\" if "\\" in path and "/" not in path else "/"
+    parts = path.replace("\\", "/").split("/")
+    stem = parts[-1].split(".", 1)[0]
+    out = parts[:-1]
+    for seg in name.replace("{stem}", stem).split("/"):
+        if seg == "..":
+            out = out[:-1]
+        elif seg not in ("", "."):
+            out.append(seg)
+    return sep.join(out)
+
+
+def header_line(line: int, mtime: float, siblings: Dict[str, Any]) -> Dict[str, Any]:
+    """The first line a collector sends for a source with "header": where the chunk starts and the file's time."""
+    at = datetime.utcfromtimestamp(mtime).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if mtime else None
+    return {"$file": {"line": int(line), "mtime": at, "siblings": siblings}}
+
+
+def whole_lines(data: bytes, src: Dict[str, Any], cap: int) -> Optional[List[Dict[str, Any]]]:
+    """A whole-file (kind json) source as lines: one JSON document, a JSON array (one line per item), or JSON lines
+    (VS Code's change log). None when nothing parses yet (caught mid-write: read it next time)."""
+    text = data.decode("utf-8", "replace")
+    try:
+        doc = json.loads(text)
+        docs = doc if isinstance(doc, list) else [doc]
+    except ValueError:
+        docs = []
+        for raw in text.splitlines():
+            try:
+                docs.append(json.loads(raw))
+            except ValueError:
+                continue
+        if not docs:
+            return None
+    return [slim(d, src, cap) for d in docs if isinstance(d, dict) and kept(d, src)]
 
 
 CURSOR_START = -(2 ** 63)          # below every value: SQLite orders numbers before text

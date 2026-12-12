@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -51,6 +50,8 @@ type usageSource struct {
 	Queries  []usageQuery        `json:"queries"`
 	MaxRows  int                 `json:"max_rows"`
 	MaxBytes int64               `json:"max_bytes"`
+	Header   bool                `json:"header"`   // the reader wants a {"$file": ...} first line (usageHeader)
+	Siblings []string            `json:"siblings"` // small JSON files next to each file, sent in that header
 	dropOK   map[string]bool
 }
 
@@ -186,29 +187,79 @@ func usageOpen(p string) (*os.File, error) {
 	return fh, nil
 }
 
+// usageGlob follows one glob from dir, folder by folder: a wildcard folder lists only the matching sub-folders, so a
+// pattern under the home costs a few directory listings, never a walk of the whole disk. Links and junctions are
+// never followed (the agent runs as root/SYSTEM inside users' folders); "**" is any number of folders.
+func usageGlob(dir string, segs []string, out *[]string) {
+	if len(*out) >= usageMaxFiles || len(segs) == 0 {
+		return
+	}
+	seg := segs[0]
+	if len(segs) == 1 { // the file name
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range ents {
+			if e.Type().IsRegular() && usageNameMatch(seg, e.Name()) && len(*out) < usageMaxFiles {
+				*out = append(*out, filepath.Join(dir, e.Name()))
+			}
+		}
+		return
+	}
+	if seg == "**" {
+		usageGlob(dir, segs[1:], out) // no folder at all
+	}
+	if seg != "**" && !strings.ContainsAny(seg, "*?[") { // a plain folder name
+		sub := filepath.Join(dir, seg)
+		if fi, err := os.Lstat(sub); err == nil && fi.IsDir() {
+			usageGlob(sub, segs[1:], out)
+		}
+		return
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.IsDir() { // a link or junction is not a directory entry here
+			continue
+		}
+		if seg == "**" {
+			usageGlob(filepath.Join(dir, e.Name()), segs, out)
+		} else if usageNameMatch(seg, e.Name()) {
+			usageGlob(filepath.Join(dir, e.Name()), segs[1:], out)
+		}
+	}
+}
+
+// usageNameMatch: one glob segment against one name (case-insensitive on Windows, like its file system).
+func usageNameMatch(pattern, name string) bool {
+	if runtime.GOOS == "windows" {
+		pattern, name = strings.ToLower(pattern), strings.ToLower(name)
+	}
+	ok, _ := filepath.Match(pattern, name)
+	return ok
+}
+
 func usageFiles(spec *usageSpec, homes []aiHome) []usageFile {
 	since, _ := time.Parse(time.RFC3339, spec.Since)
 	osName := usageOS()
 	var out []usageFile
+	seen := map[string]bool{}
 	for i := range spec.Sources {
 		s := &spec.Sources[i]
 		for _, h := range homes {
-			for _, r := range s.Roots[osName] {
-				root := filepath.Join(h.Dir, filepath.FromSlash(r))
-				_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-					if len(out) >= usageMaxFiles {
-						return filepath.SkipAll
+			for _, g := range s.Globs[osName] {
+				var paths []string
+				usageGlob(h.Dir, strings.Split(strings.TrimPrefix(g, "~/"), "/"), &paths)
+				for _, p := range paths {
+					if seen[p] || len(out) >= usageMaxFiles {
+						continue
 					}
-					if err != nil || d.IsDir() || !d.Type().IsRegular() { // never a link, device or pipe (we run as root)
-						return nil
-					}
-					rel, rerr := filepath.Rel(h.Dir, p)
-					if rerr != nil || !usageMatch(filepath.ToSlash(rel), s.Globs[osName]) {
-						return nil
-					}
-					info, ierr := d.Info()
-					if ierr != nil || !info.Mode().IsRegular() {
-						return nil
+					info, err := os.Lstat(p)
+					if err != nil || !info.Mode().IsRegular() {
+						continue
 					}
 					f := usageFile{src: s, user: h.User, path: p, size: info.Size(), mtime: info.ModTime()}
 					if s.Kind == "sqlite" {
@@ -217,11 +268,11 @@ func usageFiles(spec *usageSpec, homes []aiHome) []usageFile {
 						}
 					}
 					if f.mtime.Before(since) && f.walTime.Before(since) {
-						return nil
+						continue
 					}
+					seen[p] = true
 					out = append(out, f)
-					return nil
-				})
+				}
 			}
 		}
 	}
@@ -302,18 +353,18 @@ func usageCut(s string, n int) string {
 
 // usageReadLines reads whole lines from off, up to max bytes of shaped JSON. Returns the shaped lines and the new
 // offset (after the last whole line). A trailing line without its newline is left for the next run.
-func usageReadLines(f *usageFile, off int64, maxOut int, capN int) ([]json.RawMessage, int64, int, error) {
+func usageReadLines(f *usageFile, off int64, maxOut int, capN int) ([]json.RawMessage, int64, int, int64, error) {
 	fh, err := usageOpen(f.path)
 	if err != nil {
-		return nil, off, 0, err
+		return nil, off, 0, 0, err
 	}
 	defer fh.Close()
 	if _, err := fh.Seek(off, io.SeekStart); err != nil {
-		return nil, off, 0, err
+		return nil, off, 0, 0, err
 	}
 	r := bufio.NewReaderSize(fh, 256<<10)
 	var out []json.RawMessage
-	outBytes, raw := 0, 0
+	outBytes, raw, lines := 0, 0, int64(0)
 	for outBytes < maxOut {
 		line, n, skipped, err := usageLine(r)
 		if err != nil { // EOF or a partial last line: stop before it
@@ -321,6 +372,7 @@ func usageReadLines(f *usageFile, off int64, maxOut int, capN int) ([]json.RawMe
 		}
 		off += int64(n)
 		raw += n
+		lines++
 		if skipped {
 			continue
 		}
@@ -343,7 +395,7 @@ func usageReadLines(f *usageFile, off int64, maxOut int, capN int) ([]json.RawMe
 		out = append(out, b)
 		outBytes += len(b)
 	}
-	return out, off, raw, nil
+	return out, off, raw, lines, nil
 }
 
 // usageLine returns one line (without its newline), the bytes it took and whether it was skipped (too long).
@@ -383,6 +435,7 @@ type usagePushFile struct {
 // cursors ("<file>|<query>").
 type usageState struct {
 	Off  map[string]int64           `json:"off"`
+	Line map[string]int64           `json:"line"` // lines before Off (the header's "line")
 	Mark map[string]string          `json:"mark"`
 	Cur  map[string]json.RawMessage `json:"cur"`
 }
@@ -397,6 +450,9 @@ func usageLoadState() usageState {
 	}
 	if st.Mark == nil {
 		st.Mark = map[string]string{}
+	}
+	if st.Line == nil {
+		st.Line = map[string]int64{}
 	}
 	if st.Cur == nil {
 		st.Cur = map[string]json.RawMessage{}
@@ -434,8 +490,10 @@ func usageProgress(files []usageFile, off map[string]int64, unreadable map[strin
 	return out
 }
 
-// usageWhole reads a whole-file source (kind json) as one shaped line; nil when it is not a usable document.
-func usageWhole(f *usageFile, capN int) (json.RawMessage, error) {
+// usageWhole reads a whole-file source (kind json) as lines: one JSON document, a JSON array (one line per item) or
+// JSON lines (VS Code's change log). nil lines and no error: nothing parses yet (caught mid-write: next run).
+// Mirror of local_usage.whole_lines.
+func usageWhole(f *usageFile, capN int) ([]json.RawMessage, error) {
 	max := f.src.MaxBytes
 	if max <= 0 {
 		max = usageWholeMax
@@ -455,19 +513,106 @@ func usageWhole(f *usageFile, capN int) (json.RawMessage, error) {
 	if int64(len(b)) > max {
 		return nil, fmt.Errorf("grew past %d bytes", max)
 	}
-	var m map[string]any
-	dec := json.NewDecoder(bytes.NewReader(bytes.ToValidUTF8(b, []byte("\uFFFD"))))
-	dec.UseNumber()
-	if dec.Decode(&m) != nil || !usageKept(m, f.src) {
-		return nil, nil // caught mid-write, or not a session: next run
+	b = bytes.ToValidUTF8(b, []byte("\uFFFD"))
+	var docs []any
+	if doc, ok := usageDecodeOne(b); ok {
+		if arr, isArr := doc.([]any); isArr {
+			docs = arr
+		} else {
+			docs = []any{doc}
+		}
+	} else {
+		for _, raw := range bytes.Split(b, []byte("\n")) {
+			if d, ok := usageDecodeOne(bytes.TrimRight(raw, "\r")); ok {
+				docs = append(docs, d)
+			}
+		}
+		if len(docs) == 0 {
+			return nil, nil
+		}
 	}
-	return json.Marshal(usageSlim(m, f.src, capN, ""))
+	out := []json.RawMessage{}
+	for _, d := range docs {
+		m, ok := d.(map[string]any)
+		if !ok || !usageKept(m, f.src) {
+			continue
+		}
+		if line, err := json.Marshal(usageSlim(m, f.src, capN, "")); err == nil {
+			out = append(out, line)
+		}
+	}
+	return out, nil
+}
+
+// usageDecodeOne: b as exactly one JSON value (numbers kept as written), false if it is not that.
+func usageDecodeOne(b []byte) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false // more after it: JSON lines, not one document
+	}
+	return v, true
+}
+
+// usageHeader: the {"$file": ...} first line for a source that asked for it: the chunk's first line number, the
+// file's time and its small side files. Mirror of local_usage.header_line.
+func usageHeader(f *usageFile, line int64, sibs map[string]map[string]any) []json.RawMessage {
+	if !f.src.Header {
+		return nil
+	}
+	if _, ok := sibs[f.path]; !ok {
+		sibs[f.path] = usageSiblings(f)
+	}
+	b, err := json.Marshal(map[string]any{"$file": map[string]any{
+		"line": line, "mtime": f.mtime.UTC().Format("2006-01-02T15:04:05.000000Z"), "siblings": sibs[f.path]}})
+	if err != nil {
+		return nil
+	}
+	return []json.RawMessage{b}
+}
+
+const usageSiblingMax = 256 << 10 // a side file larger than this is not sent
+
+// usageSiblings reads the source's side files next to f ("../workspace.json", "{stem}.json"), parsed.
+func usageSiblings(f *usageFile) map[string]any {
+	out := map[string]any{}
+	name := filepath.Base(f.path)
+	stem := name
+	if i := strings.Index(name, "."); i >= 0 {
+		stem = name[:i]
+	}
+	for _, n := range f.src.Siblings {
+		p := filepath.Join(filepath.Dir(f.path), filepath.FromSlash(strings.ReplaceAll(n, "{stem}", stem)))
+		fh, err := usageOpen(p)
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(fh, usageSiblingMax+1))
+		fh.Close()
+		if err != nil || len(b) > usageSiblingMax {
+			continue
+		}
+		if v, ok := usageDecodeOne(bytes.ToValidUTF8(b, []byte("\uFFFD"))); ok {
+			switch v.(type) {
+			case map[string]any, []any:
+				out[n] = v
+			}
+		}
+	}
+	return out
 }
 
 func cloneState(st usageState) usageState {
-	n := usageState{Off: map[string]int64{}, Mark: map[string]string{}, Cur: map[string]json.RawMessage{}}
+	n := usageState{Off: map[string]int64{}, Line: map[string]int64{}, Mark: map[string]string{}, Cur: map[string]json.RawMessage{}}
 	for k, v := range st.Off {
 		n.Off[k] = v
+	}
+	for k, v := range st.Line {
+		n.Line[k] = v
 	}
 	for k, v := range st.Mark {
 		n.Mark[k] = v
@@ -489,12 +634,13 @@ func usageRun(apiToken string, deadline time.Time) error {
 	for _, f := range files {
 		live[f.path] = true
 		if (f.src.Kind == "" || f.src.Kind == "jsonl" || f.src.Kind == "markdown") && st.Off[f.path] > f.size {
-			st.Off[f.path] = 0 // rewritten: read again (the server ignores what it already has)
+			st.Off[f.path], st.Line[f.path] = 0, 0 // rewritten: read again (the server ignores what it already has)
 		}
 	}
 	for p := range st.Off { // gone, or older than the history window
 		if !live[p] {
 			delete(st.Off, p)
+			delete(st.Line, p)
 			delete(st.Mark, p)
 		}
 	}
@@ -504,6 +650,7 @@ func usageRun(apiToken string, deadline time.Time) error {
 		}
 	}
 	unreadable := map[string]bool{}
+	sibs := map[string]map[string]any{}
 	var pending []usagePushFile
 	pendingBytes, readTotal, pushed := 0, 0, false
 	next := cloneState(st) // positions of what is pending; saved once the server stored it
@@ -540,16 +687,18 @@ func usageRun(apiToken string, deadline time.Time) error {
 			if next.Mark[f.path] == usageMarker(f) {
 				continue
 			}
-			line, err := usageWhole(f, spec.StringCap)
+			lines, err := usageWhole(f, spec.StringCap)
 			if err != nil {
 				unreadable[f.path] = true
 				continue
 			}
 			readTotal += int(f.size)
+			if lines == nil {
+				continue // caught mid-write: next run
+			}
 			next.Off[f.path], next.Mark[f.path] = f.size, usageMarker(f)
-			var lines []json.RawMessage
-			if line != nil {
-				lines = append(lines, line)
+			if len(lines) > 0 {
+				lines = append(usageHeader(f, 0, sibs), lines...)
 			}
 			if err := add(f, lines); err != nil {
 				return err
@@ -574,7 +723,7 @@ func usageRun(apiToken string, deadline time.Time) error {
 		default: // jsonl, markdown
 			for next.Off[f.path] < f.size && readTotal < usageReadBudget && time.Now().Before(deadline) {
 				off := next.Off[f.path]
-				lines, to, raw, err := usageReadLines(f, off, usagePushBytes-pendingBytes, spec.StringCap)
+				lines, to, raw, n, err := usageReadLines(f, off, usagePushBytes-pendingBytes, spec.StringCap)
 				if err != nil {
 					unreadable[f.path] = true
 					break
@@ -583,7 +732,11 @@ func usageRun(apiToken string, deadline time.Time) error {
 					break // only a partial line so far
 				}
 				readTotal += raw
+				if len(lines) > 0 {
+					lines = append(usageHeader(f, next.Line[f.path], sibs), lines...)
+				}
 				next.Off[f.path] = to
+				next.Line[f.path] += n
 				if err := add(f, lines); err != nil {
 					return err
 				}

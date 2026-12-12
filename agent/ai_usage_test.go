@@ -39,8 +39,8 @@ func TestUsageMarkdownLines(t *testing.T) {
 	p := filepath.Join(t.TempDir(), ".aider.chat.history.md")
 	_ = os.WriteFile(p, []byte("# aider chat started at 2026-12-12 10:00:00\n#### fix it\npartial"), 0o600)
 	f := &usageFile{src: &usageSource{Key: "aider", Kind: "markdown"}, path: p}
-	lines, off, _, err := usageReadLines(f, 0, 1<<20, 512)
-	if err != nil || len(lines) != 2 || off != int64(len("# aider chat started at 2026-12-12 10:00:00\n#### fix it\n")) {
+	lines, off, _, nl, err := usageReadLines(f, 0, 1<<20, 512)
+	if err != nil || len(lines) != 2 || nl != 2 || off != int64(len("# aider chat started at 2026-12-12 10:00:00\n#### fix it\n")) {
 		t.Fatalf("markdown: %v %d %v", lines, off, err)
 	}
 	if string(lines[1]) != `{"text":"#### fix it"}` {
@@ -54,10 +54,28 @@ func TestUsageWholeJSON(t *testing.T) {
 	src := testSource()
 	src.Kind = "json"
 	f := &usageFile{src: src, path: p, size: 60}
-	line, err := usageWhole(f, 512)
-	if err != nil || line == nil || strings.Contains(string(line), "secret") {
-		t.Fatalf("whole json: %s %v", line, err)
+	lines, err := usageWhole(f, 512)
+	if err != nil || len(lines) != 1 || strings.Contains(string(lines[0]), "secret") {
+		t.Fatalf("whole json: %s %v", lines, err)
 	}
+	// a JSON array: one line per item; JSON lines (a change log): every line; a half-written file: nothing yet
+	for body, want := range map[string]int{
+		`[{"type":"user"},{"type":"assistant"},{"type":"other"}]`:   2,
+		"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n{\"type\":": 2,
+	} {
+		_ = os.WriteFile(p, []byte(body), 0o600)
+		f.size = int64(len(body))
+		got, err := usageWhole(f, 512)
+		if err != nil || len(got) != want {
+			t.Fatalf("%q: %d lines, %v", body, len(got), err)
+		}
+	}
+	_ = os.WriteFile(p, []byte(`{"type":`), 0o600)
+	f.size = 8
+	if got, err := usageWhole(f, 512); got != nil || err != nil {
+		t.Fatalf("half-written file must wait: %v %v", got, err)
+	}
+	f.size = 60
 	src.MaxBytes = 10
 	if _, err := usageWhole(f, 512); err == nil {
 		t.Fatal("a file over max_bytes must be refused")
@@ -137,12 +155,12 @@ func TestUsageReadLinesStopsAtPartialLine(t *testing.T) {
 	body := `{"type":"user","message":{"content":"hi"}}` + "\n" + `{"type":"system"}` + "\n" + `{"type":"assistant"`
 	_ = os.WriteFile(p, []byte(body), 0o600)
 	f := &usageFile{src: testSource(), path: p, size: int64(len(body))}
-	lines, off, _, err := usageReadLines(f, 0, 1<<20, 512)
+	lines, off, _, nl, err := usageReadLines(f, 0, 1<<20, 512)
 	if err != nil || len(lines) != 1 {
 		t.Fatalf("want 1 kept line, got %d (%v)", len(lines), err)
 	}
-	if want := int64(strings.LastIndex(body, "\n") + 1); off != want {
-		t.Fatalf("offset %d, want %d (partial last line left for later)", off, want)
+	if want := int64(strings.LastIndex(body, "\n") + 1); off != want || nl != 2 {
+		t.Fatalf("offset %d, want %d, lines %d (partial last line left for later; skipped lines still counted)", off, want, nl)
 	}
 }
 
@@ -156,5 +174,44 @@ func TestUsageLineSkipsHugeLine(t *testing.T) {
 	line, _, skipped, _ := usageLine(r)
 	if skipped || string(line) != "{}" {
 		t.Fatalf("next line wrong: %q", line)
+	}
+}
+
+func TestUsageGlobFollowsThePatternOnly(t *testing.T) {
+	home := t.TempDir()
+	for _, p := range []string{".claude/projects/p/s 1.jsonl", ".claude/projects/p/x.txt", ".claude/projects/p/deep/s.jsonl",
+		".lmstudio/conversations/a/b/z.conversation.json", "proj/.aider.chat.history.md"} {
+		_ = os.MkdirAll(filepath.Join(home, filepath.Dir(p)), 0o700)
+		_ = os.WriteFile(filepath.Join(home, p), []byte("{}\n"), 0o600)
+	}
+	_ = os.Symlink(filepath.Join(home, ".claude"), filepath.Join(home, "linked")) // never followed
+	for glob, want := range map[string]int{
+		".claude/projects/*/*.jsonl":                     1,
+		".lmstudio/conversations/**/*.conversation.json": 1,
+		"*/.aider.chat.history.md":                       1,
+		"linked/projects/*/*.jsonl":                      0,
+	} {
+		var got []string
+		usageGlob(home, strings.Split(glob, "/"), &got)
+		if len(got) != want {
+			t.Fatalf("%s: %v", glob, got)
+		}
+	}
+}
+
+func TestUsageHeaderCarriesLineTimeAndSiblings(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "ws", "chatSessions"), 0o700)
+	_ = os.WriteFile(filepath.Join(dir, "ws", "workspace.json"), []byte(`{"folder":"file:///c%3A/proj"}`), 0o600)
+	p := filepath.Join(dir, "ws", "chatSessions", "s.jsonl")
+	_ = os.WriteFile(p, []byte("{}\n"), 0o600)
+	f := &usageFile{src: &usageSource{Header: true, Siblings: []string{"../workspace.json", "missing.json"}}, path: p}
+	h := usageHeader(f, 7, map[string]map[string]any{})
+	if len(h) != 1 || !strings.Contains(string(h[0]), `"line":7`) || !strings.Contains(string(h[0]), `"../workspace.json":{"folder":"file:///c%3A/proj"}`) ||
+		strings.Contains(string(h[0]), "missing") {
+		t.Fatalf("header: %s", h)
+	}
+	if usageHeader(&usageFile{src: &usageSource{}, path: p}, 0, map[string]map[string]any{}) != nil {
+		t.Fatal("no header unless the source asks")
 	}
 }
