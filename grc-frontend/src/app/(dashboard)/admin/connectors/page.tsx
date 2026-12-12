@@ -421,7 +421,7 @@ function ScannerCard() {
               </Drill>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-xs leading-relaxed text-slate-500" title="Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.">Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.</p>
+          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title="Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.">Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.</p>
         </div>
       </div>
 
@@ -437,9 +437,9 @@ function ScannerCard() {
       )}
 
       <div className="min-h-3 flex-1" />
-      <button type="button" onClick={() => setAddOpen(true)}
+      <button type="button" onClick={() => setAddOpen(true)} aria-label="Add Nessus connection"
         className="mt-auto w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors">
-        <Plus className="h-3.5 w-3.5" /> Add Nessus connection
+        <Plus className="h-3.5 w-3.5" /> Add connection
       </button>
 
       {addOpen && <ScannerAddModal onClose={() => setAddOpen(false)} onSaved={() => { invalidate(); setAddOpen(false); }} />}
@@ -488,7 +488,7 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
               </Drill>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-xs leading-relaxed text-slate-500" title={description}>{description}</p>
+          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title={description}>{description}</p>
         </div>
       </div>
 
@@ -504,9 +504,9 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
       )}
 
       <div className="min-h-3 flex-1" />
-      <button type="button" onClick={() => setAddOpen(true)}
+      <button type="button" onClick={() => setAddOpen(true)} aria-label={`Add ${label} connection`}
         className="mt-auto w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors">
-        <Plus className="h-3.5 w-3.5" /> Add {label} connection
+        <Plus className="h-3.5 w-3.5" /> Add connection
       </button>
 
       {addOpen && <CloudAddModal provider={provider} label={label} onClose={() => setAddOpen(false)} onSaved={() => { invalidate(); setAddOpen(false); }} />}
@@ -759,7 +759,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: Provid
               </span>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-xs leading-relaxed text-slate-500" title={provider.description}>{provider.description}</p>
+          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title={provider.description}>{provider.description}</p>
         </div>
         {provider.docs_url && (
           <a
@@ -822,10 +822,11 @@ function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: Provid
       <button
         type="button"
         onClick={onAdd}
+        aria-label={`Add ${provider.label} connection`}
         className="mt-auto w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors"
       >
         <Plus className="h-3.5 w-3.5" />
-        Add {provider.label} connection
+        Add connection
       </button>
     </div>
   );
@@ -1083,7 +1084,7 @@ function LdapCard() {
               </span>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-xs leading-relaxed text-slate-500">
+          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500">
             Import users from your on-prem Active Directory / LDAP into User Management.
           </p>
         </div>

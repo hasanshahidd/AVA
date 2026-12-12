@@ -116,7 +116,7 @@ def list_files(roots: Iterable[Path]) -> List[Dict[str, Any]]:
     return out
 
 
-MASTER_LABEL = "Platform catalogue (the list of banks and their settings)"
+MASTER_LABEL = "Platform catalogue (bank list)"
 
 
 def _catalog() -> List[Tuple[str, str, str]]:

@@ -62,7 +62,7 @@ function Picker({ open, onClose, onStart, busy }: { open: boolean; onClose: () =
   const row = 'flex items-center gap-3 rounded-lg border px-3 py-2 text-[12.5px] cursor-pointer hover:bg-slate-50';
   return (
     <AnimatedModal isOpen={open} onClose={onClose} size="lg" title="What to back up"
-      subtitle="Everything is selected. Untick what you don't need this time; the nightly backup always takes everything."
+      subtitle={everything ? 'Everything is selected. Untick anything you don\'t need this time.' : 'Only what is ticked goes into this backup. The nightly backup still takes everything.'}
       footer={
         <div className="flex w-full items-center justify-between gap-3">
           <span className="text-[12px]" style={{ color: T.muted }}>{q.data ? `About ${size(est)} of data${everything ? ' · full backup' : ' · partial backup'}` : ''}</span>
@@ -75,8 +75,8 @@ function Picker({ open, onClose, onStart, busy }: { open: boolean; onClose: () =
           </div>
         </div>
       }>
-      {!q.data ? <p className="text-[12.5px]" style={{ color: T.muted }}>{q.isError ? 'Could not load what can be backed up.' : 'Reading the databases and folders…'}</p> : (
-        <div className="flex flex-col gap-4">
+      {!q.data ? <p className="px-5 py-4 text-[12.5px]" style={{ color: T.muted }}>{q.isError ? 'Could not load what can be backed up.' : 'Reading the databases and folders…'}</p> : (
+        <div className="flex flex-col gap-4 px-5 py-4">
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wide" style={{ color: T.faint }}>Databases ({q.data.databases.length})</span>
@@ -130,7 +130,7 @@ export default function BackupsPage() {
   if (!q.data) return <p className="p-4 text-[13px]" style={{ color: T.muted }}>Loading backups…</p>;
   const { backups, settings } = q.data;
   const active = backups.find((b) => b.status === 'queued' || b.status === 'running');
-  const last = backups.find((b) => b.status === 'done');
+  const last = backups.find((b) => b.status === 'done' && b.scope !== 'partial') ?? backups.find((b) => b.status === 'done');
 
   const start = async (dbs: string[], files: boolean, allDbs: boolean) => {
     setBusy(true); setMsg(null);
@@ -155,7 +155,7 @@ export default function BackupsPage() {
           <p className="mt-0.5 text-[12.5px]" style={{ color: T.muted }}>Every bank&apos;s data and every uploaded file, in one archive.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {msg && <span role="status" className="text-[12px] font-semibold" style={{ color: msg.ok ? T.success : T.danger }}>{msg.text}</span>}
+          {msg && (!msg.ok || active) && <span role="status" className="text-[12px] font-semibold" style={{ color: msg.ok ? T.success : T.danger }}>{msg.text}</span>}
           <button type="button" disabled={busy || !!active} onClick={() => setPicking(true)} data-action="backup-now"
             className="rounded-md px-4 py-2 text-[13px] font-semibold text-white disabled:opacity-50" style={{ background: T.base }}>
             {active ? 'Backup running…' : busy ? 'Starting…' : 'Back up now'}
@@ -165,7 +165,7 @@ export default function BackupsPage() {
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-4 pb-4">
           <div className="grid gap-3 sm:grid-cols-3">
-            <Tile icon={ShieldCheck} label="Last backup" value={last ? when(last.started_at) : 'None yet'}
+            <Tile icon={ShieldCheck} label={last?.scope === 'partial' ? 'Last backup' : 'Last full backup'} value={last ? when(last.started_at) : 'None yet'}
               sub={last ? `${size(last.size_bytes)} · ${last.databases?.length ?? 0} databases · ${(last.file_count ?? 0).toLocaleString()} files` : 'Press “Back up now”'} />
             <Tile icon={CalendarClock} label="Automatic" value={`Daily at ${localHour(settings.daily_hour_utc)}`} sub={`Newest ${settings.keep} kept, older ones removed`} />
             <Tile icon={HardDrive} label="Server space" value={`${size(settings.free_bytes)} free`} sub="Each backup is stored on this server" />
