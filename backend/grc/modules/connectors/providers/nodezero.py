@@ -36,6 +36,15 @@ WEAKNESSES_Q = """query Weaknesses($op: OpInput!, $page: PageInput) {
     weaknesses { uuid created_at vuln_id vuln_name vuln_category ip has_proof score severity }
   }
 }"""
+# Every documented Weakness scalar (docs.horizon3.ai/api/graphql); the base query is the fallback
+# for a NodeZero that rejects one of them.
+WEAKNESSES_FULL_Q = WEAKNESSES_Q.replace(
+    "ip has_proof score severity }",
+    "ip has_proof score severity vuln_aliases vuln_short_name vuln_cisa_kev "
+    "vuln_known_ransomware_campaign_use op_id proof_failure_code proof_failure_reason base_score "
+    "base_severity context_score context_severity context_score_description time_to_finding_hms "
+    "time_to_finding_s affected_asset_display_name affected_asset_short_name downstream_impact_types "
+    "attack_paths_count affected_credentials_count portal_url weakness_ref }")
 
 
 class NodeZeroAdapter(PenTestAdapter):
@@ -71,6 +80,16 @@ class NodeZeroAdapter(PenTestAdapter):
             raise RuntimeError(f"NodeZero GraphQL error: {str(body['errors'][0].get('message'))[:200]}")
         return body.get("data") or {}
 
+    def _weaknesses(self, variables: Dict[str, Any]) -> Dict[str, Any]:
+        if not getattr(self, "_base_weaknesses", False):
+            try:
+                return self._gql(WEAKNESSES_FULL_Q, variables)
+            except RuntimeError as exc:
+                if "GraphQL error" not in str(exc):
+                    raise
+                self._base_weaknesses = True  # an older NodeZero: the base selection from now on
+        return self._gql(WEAKNESSES_Q, variables)
+
     def _pentests(self, size: int) -> List[Dict[str, Any]]:
         data = self._gql(PENTESTS_Q, {"page": {"page_num": 1, "page_size": size}})
         return (data.get("pentests_page") or {}).get("pentests") or []
@@ -85,8 +104,8 @@ class NodeZeroAdapter(PenTestAdapter):
             if not op.get("completed_at") or (since and parse_ts(op["completed_at"]) < since):
                 continue  # running, or already pulled in an earlier sync
             for page in range(1, 51):
-                data = self._gql(WEAKNESSES_Q, {"op": {"op_id": op["op_id"]},
-                                                "page": {"page_num": page, "page_size": _PAGE}})
+                data = self._weaknesses({"op": {"op_id": op["op_id"]},
+                                         "page": {"page_num": page, "page_size": _PAGE}})
                 rows = (data.get("weaknesses_page") or {}).get("weaknesses") or []
                 for w in rows:
                     if w.get("has_proof"):

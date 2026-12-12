@@ -32,14 +32,23 @@ _FIELDS = [
     "assetBasicInfo.firstSeen", "assetBasicInfo.lastSeen", "assetBasicInfo.domain",
     "assetCustom.purchaseDate", "assetCustom.warrantyDate", "assetCustom.department",
 ]
+# The Data API takes at most 30 field paths per request (docs.lansweeper.com); these fill the rest with
+# documented paths. If a site rejects one, the base list above is read instead.
+_FULL_FIELDS = _FIELDS + [
+    "assetBasicInfo.subType", "assetBasicInfo.description", "assetBasicInfo.lastUpdated",
+    "assetBasicInfo.lastPatched", "assetBasicInfo.upTime", "assetBasicInfo.lsAgentVersion",
+    "assetCustom.modelNumber", "assetCustom.building", "assetCustom.firmwareVersion",
+    "operatingSystem.version", "operatingSystem.buildNumber", "operatingSystem.installDate",
+]
+assert len(_FULL_FIELDS) <= 30
 
 
-def _assets_query(site_id: str, page: str, cursor: Optional[str]) -> str:
+def _assets_query(site_id: str, page: str, cursor: Optional[str], fields: List[str] = _FIELDS) -> str:
     # Literals inlined (JSON string escaping is valid GraphQL) so no schema
     # input-type names have to be declared for variables.
     cur = f", cursor: {json.dumps(cursor)}" if cursor else ""
     return (f"query {{ site(id: {json.dumps(site_id)}) {{ assetResources("
-            f"assetPagination: {{limit: {_PAGE}, page: {page}{cur}}}, fields: {json.dumps(_FIELDS)}) "
+            f"assetPagination: {{limit: {_PAGE}, page: {page}{cur}}}, fields: {json.dumps(fields)}) "
             f"{{ total pagination {{ next }} items }} }} }}")
 
 
@@ -81,9 +90,15 @@ class LansweeperAdapter(CmdbAdapter):
     def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
         # `since` ignored: a full read is cheap at this cap and the upsert is idempotent.
         cis: List[ConfigurationItem] = []
-        page, cursor = "FIRST", None
+        page, cursor, fields = "FIRST", None, _FULL_FIELDS
         while len(cis) < limit:
-            data = self._gql(_assets_query(self._site_id(), page, cursor))
+            try:
+                data = self._gql(_assets_query(self._site_id(), page, cursor, fields))
+            except RuntimeError as exc:
+                if fields is _FIELDS or "GraphQL error" not in str(exc):
+                    raise
+                fields = _FIELDS  # this site rejects a newer path: the base list, same page
+                continue
             res = (data.get("site") or {}).get("assetResources") or {}
             items = res.get("items") or []
             cis.extend(_to_ci(i) for i in items)

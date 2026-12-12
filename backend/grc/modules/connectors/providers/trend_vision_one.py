@@ -68,7 +68,27 @@ class TrendVisionOneAdapter(SiemAdapter):
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         rows = self._items(f"{self._base()}/v3.0/endpointSecurity/endpoints", {"top": _DEVICE_TOP}, limit,
                            "endpoint list")
-        return [_endpoint_to_device(e) for e in rows]
+        return [_endpoint_to_device(e) for e in self._with_details(rows)]
+
+    def _with_details(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Each row merged with GET /endpointSecurity/endpoints/{agentGuid} (interfaces + MACs, nested os,
+        agent features and engines). On a 429 the remaining rows keep the list record only."""
+        out: List[Dict[str, Any]] = []
+        for i, e in enumerate(rows):
+            guid = e.get("agentGuid")
+            if not guid:
+                out.append(e)
+                continue
+            try:
+                resp = requests.get(f"{self._base()}/v3.0/endpointSecurity/endpoints/{guid}",
+                                    headers=self._headers(), verify=self.verify_ssl, timeout=60)
+                if resp.status_code == 429:
+                    return out + rows[i:]
+                detail = resp.json() if resp.status_code == 200 else None
+            except (requests.RequestException, ValueError):
+                detail = None
+            out.append({**e, **detail} if isinstance(detail, dict) else e)
+        return out
 
     def _items(self, url: Optional[str], params: Optional[Dict[str, Any]], limit: int,
                action: str) -> List[Dict[str, Any]]:

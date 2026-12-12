@@ -43,6 +43,14 @@ ISSUES_Q = """query Issues($id: ID!, $start: Int!, $count: Int!) {
     }
   }
 }"""
+# Every documented scalar of Issue / IssueType (portswigger.net/burp/extensibility/enterprise/graphql-api/
+# issue.html). An older Burp that lacks one rejects the query, so the base ISSUES_Q is the fallback.
+ISSUES_FULL_Q = ISSUES_Q.replace(
+    "serial_number severity confidence origin path novelty\n      issue_type { name type_index }",
+    "serial_number severity original_severity confidence original_confidence origin path novelty\n"
+    "      accepted_risk description_html remediation_html fingerprint\n"
+    "      issue_type { name type_index description_html remediation_html references_html "
+    "vulnerability_classifications_html }")
 
 
 class BurpEnterpriseAdapter(PenTestAdapter):
@@ -60,6 +68,16 @@ class BurpEnterpriseAdapter(PenTestAdapter):
             raise RuntimeError(f"Burp GraphQL error: {str(body['errors'][0].get('message'))[:200]}")
         return body.get("data") or {}
 
+    def _issues(self, variables: Dict[str, Any]) -> Dict[str, Any]:
+        if not getattr(self, "_base_issues", False):
+            try:
+                return self._gql(ISSUES_FULL_Q, variables)
+            except RuntimeError as exc:
+                if "GraphQL error" not in str(exc):
+                    raise
+                self._base_issues = True  # this Burp lacks a newer field: the base selection from now on
+        return self._gql(ISSUES_Q, variables)
+
     def test_connection(self) -> ConnectionTestResult:
         return probe(VENDOR, lambda: {"scans_visible": len(self._gql(SCANS_Q, {"limit": 1}).get("scans") or [])})
 
@@ -71,7 +89,7 @@ class BurpEnterpriseAdapter(PenTestAdapter):
             if since and ended < since:
                 break  # newest first — the rest were pulled by an earlier sync
             for start in range(0, _MAX_ISSUES, _ISSUE_PAGE):  # issues(start, count) paging
-                issues = (self._gql(ISSUES_Q, {"id": scan["id"], "start": start, "count": _ISSUE_PAGE})
+                issues = (self._issues({"id": scan["id"], "start": start, "count": _ISSUE_PAGE})
                           .get("scan") or {}).get("issues") or []
                 for i in issues:
                     if i.get("confidence") == "certain" and i.get("severity") in CONFIRMED_SEVERITIES:
