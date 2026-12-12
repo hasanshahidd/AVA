@@ -274,6 +274,8 @@ app.include_router(tasks_router)
 app.include_router(vuln_management_router)
 app.include_router(advisory_automation_router)  # before advisories_router: its /{advisory_id} would 422 "automation"
 app.include_router(advisories_router)  # Advisory module (modules/advisories)
+from .modules.platform_backup.router import router as platform_backup_router  # noqa: E402 - Administration → Backups
+app.include_router(platform_backup_router)
 from .modules.ai_inventory.router import router as ai_inventory_router, saas_router as ai_saas_router  # noqa: E402 - AI Discovery & AI Inventory
 app.include_router(ai_inventory_router)
 from .modules.ai_inventory.criticality import router as ai_criticality_router  # noqa: E402 - "ai" kind of Criticality Assessments

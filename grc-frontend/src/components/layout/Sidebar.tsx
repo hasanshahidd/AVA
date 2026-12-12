@@ -4,6 +4,7 @@ import Link from "next/link";
 import { CapturedReviewCount } from "@/app/(dashboard)/helpdesk/_navcount";
 import { usePathname } from "next/navigation";
 import {
+  DatabaseBackup,
   LayoutDashboard,
   Shield,
   ScrollText,
@@ -498,6 +499,8 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   { id: 'ai-models',        label: 'AI Model Connections',  icon: Cpu,         href: '/admin/ai-models' },
   // How often advisory feeds are fetched and advisories re-checked against the estate.
   { id: 'advisory-automation', label: 'Advisory Automation', icon: RefreshCw, href: '/admin/advisory-automation' },
+  // Whole-platform backup (every tenant's database + uploads): only the operator tenant's Administrators see it.
+  { id: 'backups',          label: 'Backups',               icon: DatabaseBackup, href: '/admin/backups' },
 ];
 
 function AdministrationPopover({
@@ -505,6 +508,11 @@ function AdministrationPopover({
   visible,
 }: { collapsed: boolean; visible: boolean }) {
   const [open, setOpen] = useState(false);
+  const [canBackup, setCanBackup] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    apiClient.get('/platform-backups/access').then((r) => setCanBackup(!!r.data?.allowed)).catch(() => setCanBackup(false));
+  }, [visible]);
 
   // Close on outside click + Escape.
   useEffect(() => {
@@ -567,7 +575,7 @@ function AdministrationPopover({
           <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-1">
             Administration
           </div>
-          {ADMIN_POPOVER_ITEMS.map(({ id, label, icon: Icon, href }) => (
+          {ADMIN_POPOVER_ITEMS.filter((it) => it.id !== 'backups' || canBackup).map(({ id, label, icon: Icon, href }) => (
             <Link
               key={id}
               href={href ?? `/admin?tab=${id}`}
