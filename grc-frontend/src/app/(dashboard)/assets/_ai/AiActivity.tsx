@@ -12,7 +12,7 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { FlaskConical, Loader2, Network, PlugZap } from 'lucide-react';
 import { usePermissions } from '@/hooks/usePermissions';
-import { aiActivity, aiActivityKey, fmtWhen, type AiItem, type AiTraffic, type AiRouteHealth } from './aiApi';
+import { aiActivity, aiActivityKey, approvalApplies, fmtWhen, type AiItem, type AiTraffic, type AiRouteHealth } from './aiApi';
 
 const CHIP = 'inline-flex items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[10.5px] font-semibold';
 const MUTED = 'text-[#94A3B8]';
@@ -97,7 +97,7 @@ export function AiActivitySections({ r }: { r: AiItem }) {
         <p className="m-0 text-[12px] leading-relaxed text-[#475569]" data-ai-direct>
           Its traffic goes straight to {r.provider && r.provider !== 'various' ? r.provider : 'the vendor'}, not through the CAIVA AI gateway, so gateway
           guardrails (masking, blocked topics) and usage logs do not see it. Administration → AI guardrails covers CAIVA&apos;s own AI features only.
-          To control this tool, approve or reject it above.
+          {' '}{approvalApplies(r) ? 'To control this tool, approve or reject it above.' : 'A library is not approved or rejected itself: the program that uses it is what you govern and test.'}
         </p>
       </Sec>
     );

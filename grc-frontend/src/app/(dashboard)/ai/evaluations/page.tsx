@@ -16,6 +16,26 @@ import { Box, BTN, DENSE, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY,
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { SOURCE_NAME, SOURCE_SHORT, SourceMark } from './_real';
 
+/** Which AI the tests are for, in plain words: owners mixed up testing with the approval of staff tools. */
+function WhatToTest() {
+  return (
+    <section aria-label="What to test here" data-ai-eval-scope=""
+      className="grid gap-3 rounded-xl border p-3 text-[12.5px] leading-relaxed md:grid-cols-2" style={{ borderColor: T.border, background: T.soft, color: T.ink2 }}>
+      <div>
+        <div className="mb-0.5 flex items-center gap-1.5 font-semibold" style={{ color: T.success }}><FlaskConical size={14} aria-hidden />Test here: AI your company runs</div>
+        A customer chatbot, an internal assistant, an app that calls OpenAI or another model, a model server. Test it
+        before go-live with a set of questions, and after go-live on the replies it really gave. No questions of your
+        own yet? Start with the <b>CAIVA baseline</b>, a ready-made 32-question exam, then add questions about your app.
+      </div>
+      <div>
+        <div className="mb-0.5 flex items-center gap-1.5 font-semibold" style={{ color: T.text }}><ShieldAlert size={14} aria-hidden />Not tested here: AI tools your staff use</div>
+        ChatGPT, Copilot, Claude desktop and similar. You don&apos;t test someone else&apos;s product. You decide
+        whether it is allowed: <b>Approve</b> or <b>Reject</b> it in <Link href="/assets?tab=ai" className="font-semibold underline" style={{ color: T.base }}>Inventory → AI</Link>.
+      </div>
+    </section>
+  );
+}
+
 const STATUSES: Status[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
 const RANGES = ['7', '30', '90'] as const;
 const PALETTE = ['#005B96', '#0EA5E9', '#14B8A6', '#F59E0B', '#8B5CF6', '#EF4444', '#64748B', '#84CC16'];
@@ -249,6 +269,7 @@ export default function EvaluationsPage() {
         )} />
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-3 pb-4">
+          <WhatToTest />
           <Performance />
           <Box title={`Experiments (${total})`} icon={FlaskConical} data-ai-eval-list=""
             sub={!total ? 'Each experiment gives a model an exam and has a judge mark every answer.' : picked.length === 1 ? 'Pick one more experiment to compare.' : picked.length ? undefined : 'Click a row to open it. Tick two or more to compare them side by side.'}>

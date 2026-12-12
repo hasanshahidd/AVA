@@ -20,7 +20,7 @@ import { AiActivitySections } from './AiActivity';
 import { AiApprovalDialog } from './AiApprovalDialog';
 import {
   AI_FINDING_FAMILY, aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, approvalApplies, catLabel, FACTORS, fmtWhen,
-  hostSoftware, hostSoftwareKey, isGatewayRow, isLoopback, riskBand, SOURCE_HELP, SOURCE_LABEL,
+  hostSoftware, hostSoftwareKey, isGatewayRow, isLoopback, riskBand, SOURCE_HELP, SOURCE_LABEL, testApplies,
   type AiApprovalStatus, type AiCloudResource, type AiItem, type AiModelEvaluation, type AiServiceSection, type AiSource,
 } from './aiApi';
 
@@ -284,9 +284,20 @@ export function HostAiServiceStatus({ hostId }: { hostId: number }) {
  *  never shown as 0 ("not measured" is not "safe"). */
 function RiskFactors({ r }: { r: AiItem }) {
   const fs = r.factor_scores ?? {};
-  const measured = FACTORS.filter((f) => fs[f.key] != null);
-  const missing = FACTORS.filter((f) => fs[f.key] == null);
-  if (!measured.length) return <Empty>Not scored yet: nothing about it could be measured.</Empty>;
+  const testable = testApplies(r);
+  // a staff tool is never tested, so "LLM evaluation" is not a gap for it
+  const applies = FACTORS.filter((f) => f.key !== 'evaluation' || testable);
+  const measured = applies.filter((f) => fs[f.key] != null);
+  const missing = applies.filter((f) => fs[f.key] == null);
+  if (!measured.length) {
+    return (
+      <Empty>
+        Not scored yet: nothing about it could be measured.
+        {r.category.endsWith('_library') && <> It means a program on this host calls AI models. If that program is your company&apos;s app, test it in <Link href="/ai/evaluations" className="font-semibold text-[#005B96] hover:underline">LLM evaluations</Link>.</>}
+      </Empty>
+    );
+  }
+  const tested = fs.evaluation != null;
   return (
     <div className="flex flex-col gap-1.5" data-ai-factors>
       <div className="flex items-center gap-2 text-[12px] text-[#475569]">
@@ -308,6 +319,14 @@ function RiskFactors({ r }: { r: AiItem }) {
           );
         })}
       </ul>
+      <p className="m-0 text-[11.5px] leading-snug text-[#475569]" data-ai-score-basis={tested ? 'tested' : testable ? 'untested' : 'not-testable'}>
+        Based on the {measured.length} factor{measured.length === 1 ? '' : 's'} above, scaled to 100.{' '}
+        {tested
+          ? 'Includes the latest LLM evaluation: a passed test lowers the score, a failed one raises it.'
+          : testable
+            ? <>Not tested yet. When an LLM evaluation of its model runs, the result joins the score: a pass lowers it, a fail raises it. <Link href="/ai/evaluations" className="font-semibold text-[#005B96] hover:underline">LLM evaluations</Link></>
+            : 'Tests don’t apply: this is a tool people use, not AI your company runs. Control it with Approve or Reject.'}
+      </p>
       {missing.length > 0 && <p className={`m-0 text-[11px] ${MUTED}`}>Not measured for this item: {missing.map((f) => f.label.toLowerCase()).join(', ')}.</p>}
     </div>
   );

@@ -121,6 +121,12 @@ export const approvalApplies = (r: Pick<AiItem, 'needs_approval' | 'sources' | '
 export const isUnapproved = (r: AiItem) => approvalApplies(r) && !isApproved(r);
 /** The catalogue's own label when the API sends it. */
 export const catLabel = (r: Pick<AiItem, 'category' | 'category_label'>) => r.category_label || categoryLabel(r.category);
+/** Categories that are AI the company itself runs (code libraries, model servers, cloud AI platforms): an LLM
+ *  evaluation can test them. Staff tools (desktop apps, IDE add-ins, web UIs, cloud AI services) are approved or
+ *  rejected, never tested. */
+const TESTABLE = new Set(['python_library', 'js_library', 'go_library', 'local_model_server', 'cloud_ai_platform']);
+export const testApplies = (r: Pick<AiItem, 'category' | 'models' | 'model_connection' | 'factor_scores'>) =>
+  TESTABLE.has(r.category) || !!r.models?.length || !!r.model_connection || r.factor_scores?.evaluation != null;
 /** Server datetimes are naive UTC. */
 export const fmtWhen = (s?: string | null) => utc(s)?.toLocaleString() ?? '';
 /** All AI discovery findings carry this plugin family (findings.py and repo_scan.py). */
