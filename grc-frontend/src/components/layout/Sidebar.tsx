@@ -36,7 +36,6 @@ import {
   Gavel,
   Landmark,
   ShieldAlert,
-  RefreshCw,
   LifeBuoy,
   CalendarClock,
   Zap,
@@ -497,8 +496,7 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   { id: 'ai-provider',      label: 'AI Provider',           icon: Bot,         href: '/admin/ai-provider' },
   // F17a: the model providers LLM evaluations and the customer AI gateway call (not CAIVA's own AI).
   { id: 'ai-models',        label: 'AI Model Connections',  icon: Cpu,         href: '/admin/ai-models' },
-  // How often advisory feeds are fetched and advisories re-checked against the estate.
-  { id: 'advisory-automation', label: 'Advisory Automation', icon: RefreshCw, href: '/admin/advisory-automation' },
+  // Advisory automation settings open from the Advisories page (its Settings link), not from this menu.
   // Whole-platform backup (every tenant's database + uploads): only the operator tenant's Administrators see it.
   { id: 'backups',          label: 'Backups',               icon: DatabaseBackup, href: '/admin/backups' },
 ];

@@ -116,21 +116,37 @@ def list_files(roots: Iterable[Path]) -> List[Dict[str, Any]]:
     return out
 
 
-def databases() -> List[Tuple[str, str]]:
-    """(database name, connection URL) for the master catalog and every active tenant."""
+MASTER_LABEL = "Platform catalogue (the list of banks and their settings)"
+
+
+def _catalog() -> List[Tuple[str, str, str]]:
+    """(database name, connection URL, label) for the master catalog and every active tenant."""
     from ...db import MASTER_DATABASE_URL, MasterSession, tenant_db_url
     from ...models import Tenant
 
-    out = [(make_url(MASTER_DATABASE_URL).database, MASTER_DATABASE_URL)]
+    out = [(make_url(MASTER_DATABASE_URL).database, MASTER_DATABASE_URL, MASTER_LABEL)]
     master = MasterSession()
     try:
-        slugs = [s for (s,) in master.query(Tenant.slug).filter(Tenant.is_active.is_(True)).order_by(Tenant.id) if s]
+        rows = master.query(Tenant.slug, Tenant.name).filter(Tenant.is_active.is_(True)).order_by(Tenant.id).all()
     finally:
         master.close()
-    for slug in slugs:
-        url = tenant_db_url(slug)
-        out.append((make_url(url).database, url))
+    for slug, name in rows:
+        if slug:
+            url = tenant_db_url(slug)
+            out.append((make_url(url).database, url, name or slug))
     return out
+
+
+def databases() -> List[Tuple[str, str]]:
+    """(database name, connection URL) for the master catalog and every active tenant."""
+    return [(n, u) for n, u, _ in _catalog()]
+
+
+def backup_options() -> Dict[str, Any]:
+    """What can be backed up right now, with today's sizes, for the "what to back up" picker."""
+    dbs = [{"name": n, "label": label, "size": _db_size(u)} for n, u, label in _catalog()]
+    files = list_files(upload_roots())
+    return {"databases": dbs, "files": {"count": len(files), "size": sum(f["size"] for f in files)}}
 
 
 def operator_tenant_slug() -> Optional[str]:
@@ -315,15 +331,21 @@ def release_lock(owner: str) -> None:
         pass
 
 
-def start_backup(*, trigger: str, by: Optional[str]) -> Dict[str, Any]:
-    """Reserve the single backup slot and record a queued backup; the caller runs run_backup(id)."""
+def start_backup(*, trigger: str, by: Optional[str], only: Optional[List[str]] = None,
+                 files: bool = True) -> Dict[str, Any]:
+    """Reserve the single backup slot and record a queued backup; the caller runs run_backup(id).
+    `only` = the database names to include (None = all); `files` = include the uploaded files."""
+    if only is not None and not only and not files:
+        raise BackupError("Choose at least one database or the uploaded files.")
     now = _now()
     backup_id = f"caiva-backup-{now.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:4]}"
     _take_lock(backup_id)
     try:
         return _write_status({"id": backup_id, "status": "queued", "trigger": trigger, "by": by,
                           "started_at": _iso(now), "updated_at": _iso(now), "seq": time.time_ns(),
-                              "step": "Waiting for the worker"})
+                              "step": "Waiting for the worker", "progress": 0,
+                              "selection": {"databases": sorted(only) if only is not None else None, "files": files},
+                              "scope": "full" if only is None and files else "partial"})
     except Exception:
         release_lock(backup_id)
         raise
@@ -340,9 +362,16 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
     work = BACKUP_DIR / f".{backup_id}.work"
     part = BACKUP_DIR / f"{backup_id}.tar.part"
     try:
-        st = _update(st, status="running", step="Listing databases and files")
+        st = _update(st, status="running", step="Listing databases and files", progress=1)
+        sel = st.get("selection") or {}
         dbs = databases() if dbs is None else dbs
+        if sel.get("databases") is not None:
+            dbs = [d for d in dbs if d[0] in set(sel["databases"])]
         roots = upload_roots() if roots is None else roots
+        if sel.get("files") is False:
+            roots = []
+        units = len(dbs) + 3   # each database, the files, writing, checking
+        pct = lambda done: min(99, max(1, round(100 * done / units)))
         files = [f for f in list_files(roots) if BACKUP_DIR.resolve() not in Path(f["source"]).resolve().parents]
         db_bytes = sum((sizes or _db_size)(url) for _, url in dbs)
         files_bytes = sum(f["size"] for f in files)
@@ -354,13 +383,16 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
         os.chmod(work, 0o700)
         db_entries = []
         for i, (name, url) in enumerate(dbs, 1):
-            st = _update(st, step=f"Database {i} of {len(dbs)}: {name}")
+            st = _update(st, step=f"Database {i} of {len(dbs)}: {name}", progress=pct(i - 1))
             out = work / f"{name}.dump"
+            t0 = time.monotonic()
             dump(url, out)
-            db_entries.append({"name": name, "path": f"db/{name}.dump", "size": out.stat().st_size, "sha256": _sha256(out)})
+            db_entries.append({"name": name, "path": f"db/{name}.dump", "size": out.stat().st_size, "sha256": _sha256(out),
+                               "seconds": round(time.monotonic() - t0, 1)})
         st = _update(st, step="Linking files to their database records")
         links = (refs or file_references)(dbs)
-        st = _update(st, step=f"Copying {len(files)} files")
+        st = _update(st, step=f"Copying {len(files)} files", progress=pct(len(dbs)))
+        t_files = time.monotonic()
         file_entries = []
         copies = work / "files"
         for i, f in enumerate(files):
@@ -382,7 +414,8 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
                     "Each database and the files are captured one after another, not at one instant. "
                     "The server's .env (secrets and the encryption key) is NOT included: keep it safe separately.",
         }
-        st = _update(st, step="Writing the archive")
+        files_seconds = round(time.monotonic() - t_files, 1)
+        st = _update(st, step="Writing the archive", progress=pct(len(dbs) + 1))
         with tarfile.open(part, "w") as tar:
             data = json.dumps(manifest, indent=1).encode("utf-8")
             mf = work / "manifest.json"
@@ -393,12 +426,13 @@ def run_backup(backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
             for f in file_entries:
                 tar.add(f["_copy"], arcname=f"files/{f['path']}")
         _private(part)
-        st = _update(st, step="Checking the archive")
+        st = _update(st, step="Checking the archive", progress=pct(len(dbs) + 2))
         verify_archive(part)   # a damaged archive must never replace the older good ones
         os.replace(part, BACKUP_DIR / f"{backup_id}.tar")
         st = _update(st, status="done", step="Done", finished_at=_iso(_now()), archive=f"{backup_id}.tar",
                      size_bytes=(BACKUP_DIR / f"{backup_id}.tar").stat().st_size,
-                     databases=[{"name": d["name"], "size": d["size"]} for d in db_entries],
+                     progress=100, files_seconds=files_seconds,
+                     databases=[{"name": d["name"], "size": d["size"], "seconds": d["seconds"]} for d in db_entries],
                      file_count=len(file_entries), files_bytes=sum(f["size"] for f in file_entries),
                      linked_files=sum(1 for f in file_entries if f["records"]))
         prune()
@@ -439,11 +473,14 @@ def _app_version() -> Optional[str]:
 
 
 def prune() -> List[str]:
-    """Keep the newest KEEP finished archives (and the last 10 failed records); remove the rest."""
+    """Keep the newest KEEP full backups and, separately, the newest KEEP partial ones (so a backup of one
+    bank never pushes out the last full one), plus the last 10 failed records; remove the rest."""
     removed: List[str] = []
     done = [s for s in list_backups() if s.get("status") == "done" and archive_path(s["id"])]
+    full = [s for s in done if s.get("scope", "full") == "full"]
+    partial = [s for s in done if s.get("scope", "full") != "full"]
     failed = [s for s in list_backups() if s.get("status") == "failed"]
-    for st in done[KEEP:] + failed[10:]:
+    for st in full[KEEP:] + partial[KEEP:] + failed[10:]:
         for name in (st.get("archive"), f"{st['id']}.json"):
             if name and (BACKUP_DIR / name).exists():
                 (BACKUP_DIR / name).unlink()
