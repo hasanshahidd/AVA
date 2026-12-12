@@ -94,7 +94,9 @@ function Pill({ on, children, warn }: { on: boolean; children: React.ReactNode; 
 function SeeAll({ n, open, onToggle }: { n: React.ReactNode; open: boolean; onToggle?: () => void }) {
   return (
     <span className="inline-flex items-center gap-2">
-      <span className={MONO + ' text-[11.5px]'}>{n}</span>
+      {onToggle
+        ? <button type="button" onClick={onToggle} title={open ? 'Hide the list' : 'Show every one'} className={MONO + ' text-[11.5px] text-[#005B96] font-semibold underline decoration-dotted underline-offset-2 hover:decoration-solid'}>{n}</button>
+        : <span className={MONO + ' text-[11.5px]'}>{n}</span>}
       {onToggle && <button type="button" onClick={onToggle} className="text-[11px] text-[#005B96] font-semibold hover:underline">{open ? 'Hide list' : 'See all'}</button>}
     </span>
   );
