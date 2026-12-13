@@ -19,7 +19,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, cves_in, ok, parse_ts, probe
+from ._adapter_kit import aware, FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, cves_in, finding_severity, ok, parse_ts, probe
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +126,7 @@ def _to_confirmation(w: Dict[str, Any], op: Dict[str, Any]) -> ExploitConfirmati
         exploit_name=w.get("vuln_name") or w.get("vuln_id"),
         payload=f"NodeZero pentest {op.get('name') or op.get('op_id')}",
         raw={"weakness": w, "op_id": op.get("op_id")},
+        severity=finding_severity(w.get("severity")),  # INFO .. CRITICAL
     )
 
 

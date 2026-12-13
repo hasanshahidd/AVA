@@ -40,7 +40,7 @@ _FULL_FIELDS = _FIELDS + [
     "assetBasicInfo.subType", "assetBasicInfo.scannerType", "assetBasicInfo.lastChanged", "assetBasicInfo.upTime",
     "assetBasicInfo.cloudProvider", "assetBasicInfo.cloudResourceId", "assetBasicInfo.cloudEnvName",
     "assetCustom.deviceVersion", "operatingSystem.version", "operatingSystem.buildNumber",
-    "assetBasicInfo.description", "assetBasicInfo.lastPatched",
+    "assetBasicInfo.description", "assetCustom.lastPatched",  # lastPatched is an assetCustom field
 ]
 assert len(_FULL_FIELDS) <= 30
 

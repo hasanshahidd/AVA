@@ -902,7 +902,7 @@ def _write_exploits(confirms, conn: IntegrationConnection, db: Session, result: 
 def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, rows) -> int:
     """Merge one target's new confirmations into its asset's section; 1 when the target is an asset."""
     from types import SimpleNamespace
-    from ...services.connector_asset import _iso, section_key, write_section
+    from ...services.connector_asset import section_key, write_section
     asset = _match_ci_asset(db, conn.tenant_id, SimpleNamespace(
         serial_number=None, mac_address=None, fqdn=host if host and "." in host else None,
         host_name=host, ip_address=ip, name=host))
@@ -913,15 +913,8 @@ def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, ro
     new = [c for c in rows if c.source_id not in seen]
     if not new:
         return 1
-    data = dict(old.get("data") or {})
-    latest = max([_iso(c.timestamp) for c in new if c.timestamp] + [data.get("last_exploited") or ""]) or None
-    data.update({
-        "exploit_count": int(data.get("exploit_count") or 0) + len(new),
-        "last_exploited": latest,
-        "cves": sorted({*(data.get("cves") or []), *(v for c in new for v in c.cve_ids or [])})[:100],
-        "exploits": list(dict.fromkeys([*(c.exploit_name for c in new if c.exploit_name),
-                                        *(data.get("exploits") or [])]))[:20],
-    })
+    data = _exploit_summary(meta, old.get("data"), new)
+    latest = data.get("last_exploited")
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
                   connection_id=conn.id, record_id=new[-1].source_id, data=data, last_seen=latest,
                   extra={"exploit_ids": (seen + [c.source_id for c in new])[-_EXPLOIT_IDS_KEEP:],
@@ -933,6 +926,38 @@ def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, ro
     except Exception:  # noqa: BLE001
         logger.warning("%s: marking proven findings failed", meta.provider, exc_info=True)
     return 1
+
+
+_SEVERITIES_HIGH_FIRST = ("critical", "high", "medium", "low", "info")
+FINDING_PREFIX = "finding."  # template paths into the newest confirmation's vendor record
+
+
+def _exploit_summary(meta, kept: Optional[Dict[str, Any]], new) -> Dict[str, Any]:
+    """The asset's pentest card: confirmations summed over every sync (counts, CVEs, names, severity
+    counts and the highest severity), plus the template's `finding.*` fields read from the newest
+    confirmation's vendor record."""
+    from ...services.connector_asset import _iso, pick_fields
+    data = dict(kept or {})
+    latest = max([_iso(c.timestamp) for c in new if c.timestamp] + [data.get("last_exploited") or ""]) or None
+    data.update({
+        "exploit_count": int(data.get("exploit_count") or 0) + len(new),
+        "last_exploited": latest,
+        "cves": sorted({*(data.get("cves") or []), *(v for c in new for v in c.cve_ids or [])})[:100],
+        "exploits": list(dict.fromkeys([*(c.exploit_name for c in new if c.exploit_name),
+                                        *(data.get("exploits") or [])]))[:20],
+    })
+    rated = [c.severity for c in new if getattr(c, "severity", None) in _SEVERITIES_HIGH_FIRST]
+    if rated or any(f"{s}_count" in data for s in _SEVERITIES_HIGH_FIRST):  # no vendor severity: not measured
+        for s in _SEVERITIES_HIGH_FIRST:
+            data[f"{s}_count"] = int(data.get(f"{s}_count") or 0) + rated.count(s)
+        data["highest_severity"] = next((s for s in _SEVERITIES_HIGH_FIRST if data[f"{s}_count"]), None)
+    vendor = [f for f in meta.asset_fields if f.path.startswith(FINDING_PREFIX)]
+    newest = max(new, key=lambda c: _iso(c.timestamp) or "")
+    if (_iso(newest.timestamp) or "") >= ((kept or {}).get("last_exploited") or ""):  # an older one never wins
+        for f in vendor:  # the newest finding's fields replace the previous one's
+            data.pop(f.key, None)
+        data.update(pick_fields(vendor, {FINDING_PREFIX[:-1]: newest.raw or {}}))
+    return {k: v for k, v in data.items() if v is not None}
 
 
 def _merge_exploit_fields(kept, new) -> Dict[str, Any]:

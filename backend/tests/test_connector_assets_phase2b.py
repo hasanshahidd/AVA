@@ -69,10 +69,11 @@ def test_pentest_target_outside_inventory_is_not_created(h3, db):
     assert res.details["assets"] == {"targets": 1, "matched": 0} and db.query(ITAsset).count() == 0
 
 
-def test_pentest_fields_are_display_only():
-    # Risk Posture already scores confirmed exploits from the sync history: the fields must not add a second factor.
+def test_pentest_counts_are_display_only_severity_scores():
+    # Risk Posture already scores confirmed exploits from the sync history: the count must not add a second
+    # factor. The worst proven severity is a separate signal, so it is the one pentest field that scores.
     factors = tel.catalog()["pentest"]["factors"]
-    assert not [k for k in factors if k.startswith("nodezero__")]
+    assert [k for k in factors if k.startswith("nodezero__")] == ["nodezero__highest_severity"]
     recs = tel.normalise_records("pentest", "nodezero", 7, "NZ", {"exploits": [{"id": "w0", "ip": "10.0.0.5"}]}, None)
     assert recs[0]["ip"] == "10.0.0.5"
 
@@ -204,7 +205,7 @@ def test_qradar_asset_model_lands_on_assets(db, monkeypatch):
     assert res.success and res.details["assets"] == {"devices": 3, "created": 2, "updated": 1}
     db01 = db.query(ITAsset).filter_by(name="db01").one()
     sec = db01.platform_properties["connector_qradar"]
-    assert sec["data"] == {"vulnerability_count": 12, "risk_score_sum": 74.5, "unified_name": "db01", "asset_type": "Server",
+    assert sec["data"] == {"asset_id": 1, "vulnerability_count": 12, "risk_score_sum": 74.5, "unified_name": "db01", "asset_type": "Server",
                            "hostnames": ["db01.bank.local"], "ip_addresses": ["10.2.0.7"],
                            "mac_addresses": ["00:50:56:AA:BB:01"]}
     assert db01.ip_address == "10.2.0.7" and db01.primary_mac == "00:50:56:AA:BB:01"

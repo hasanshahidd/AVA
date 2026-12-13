@@ -17,7 +17,7 @@ overwritten.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -243,20 +243,39 @@ def upsert_reported_asset(db, *, tenant_id: int, meta, connection_id: Optional[i
 
 # ─── Risk Posture: a registered field's value -> risk 0..1 ───────────────────────
 
+def _score_date(value: Any) -> Optional[datetime]:
+    """A vendor date as naive UTC: ISO text, or Unix epoch seconds / milliseconds (CA SDM, Duo, ...)."""
+    if isinstance(value, (int, float)) or (isinstance(value, str) and value.strip().isdigit()):
+        n = float(value)
+        try:
+            return datetime.fromtimestamp(n / 1000 if n > 1e11 else n, tz=timezone.utc).replace(tzinfo=None)
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00")[:32])
+    except ValueError:
+        return None
+    return d.replace(tzinfo=None) if d.tzinfo is None else d.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def score_value(fdef, value: Any, now: Optional[datetime] = None) -> Optional[float]:
-    """Risk 0..1 for a field value under its registry `score`, or None when the value is not scored."""
+    """Risk 0..1 for a field value under its registry `score`, or None when the value is not scored.
+    date: {"past": r} = r once the date has passed, {"past": r, "days": n} = r once it is n days old.
+    list: the riskiest named item (a list naming none of the scored values is not scored)."""
     rule = fdef.score or {}
     if value is None or not rule:
         return None
     if fdef.type == "date":
         if "past" not in rule:
             return None
-        try:
-            d = datetime.fromisoformat(str(value).replace("Z", "+00:00")[:32])
-        except ValueError:
+        d = _score_date(value)
+        if d is None:
             return None
-        d = d.replace(tzinfo=None) if d.tzinfo is None else d.astimezone(timezone.utc).replace(tzinfo=None)
-        return float(rule["past"]) if d < (now or datetime.utcnow()) else 0.0
+        cutoff = (now or datetime.utcnow()) - timedelta(days=float(rule.get("days") or 0))
+        return float(rule["past"]) if d < cutoff else 0.0
+    if isinstance(value, (list, tuple)):
+        hits = [float(rule[k]) for k in (str(x).strip().lower() for x in value) if k in rule]
+        return max(hits) if hits else None
     if fdef.type == "number":
         try:
             # str(...).rstrip("%"): some vendors send a percentage string ("81%", GravityZone riskScore.value)
