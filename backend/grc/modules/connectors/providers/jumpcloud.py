@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -134,12 +135,28 @@ _SYS_PAGE = 100  # the v1 /systems page ceiling
 _INSIGHTS_PAGE = 10_000  # the System Insights page ceiling
 # One row per system: kept whole under raw["insights"][table]. Lists (several rows per system) are kept whole too.
 _ONE_ROW = ("system_info", "os_version", "uptime", "secureboot", "tpm_info", "windows_security_center", "alf",
-            "chassis_info")
+            "chassis_info", "battery", "connectivity", "kernel_info", "azure_instance_metadata", "sharing_preferences",
+            "wifi_status")
 _MANY_ROWS = ("bitlocker_info", "disk_encryption", "patches", "windows_security_products", "interface_details",
               "sip_config")  # sip_config: one row per SIP flag
+# Every other documented table that describes the machine, kept whole (scrubbed) under raw["insights"][table].
+# Not read, as they are about people: users, logged_in_users, shadow, authorized_keys, user_ssh_keys, userassist,
+# user_groups, groups (per-user groups on macOS / Linux), wifi_networks (the places a laptop has joined).
+# windows_crashes is listed by the spec without a documented GET.
+_LIST_TABLES = ("services", "scheduled_tasks", "startup_items", "launchd", "usb_devices", "mounts", "disk_info",
+                "logical_drives", "certificates", "crashes", "chrome_extensions", "firefox_addons", "safari_extensions",
+                "ie_extensions", "browser_plugins", "python_packages", "appcompat_shims", "alf_exceptions",
+                "alf_explicit_auths", "azure_instance_tags", "cups_destinations", "dns_resolvers", "etc_hosts",
+                "interface_addresses", "managed_policies", "shared_folders", "shared_resources",
+                "system_controls")  # system_controls last: thousands of sysctl rows a Mac
+_EXTENSION_TABLES = ("chrome_extensions", "firefox_addons", "safari_extensions", "ie_extensions", "browser_plugins")
 _SOFTWARE_TABLES = ("apps", "programs", "linux_packages")
-_INSIGHTS = _ONE_ROW + _MANY_ROWS + _SOFTWARE_TABLES
+_INSIGHTS = _ONE_ROW + _MANY_ROWS + _LIST_TABLES + _SOFTWARE_TABLES
 _INSIGHT_IDS = ("system_id", "collection_time")
+# Row keys naming a person (or a crash dump's memory) are dropped; a home-folder name inside a path becomes "~".
+_ROW_DROP = frozenset(_INSIGHT_IDS + ("uid", "user_uuid", "username", "sid", "ssid", "bssid", "network_name",
+                                      "registers", "stack_trace"))
+_HOME = re.compile(r"([\\/](?:Users|home)[\\/])[^\\/]+", re.IGNORECASE)
 # BitLocker (Win32_EncryptableVolume) codes as the agent's Get-BitLockerVolume words
 _BL_PROTECTION = {0: "Off", 1: "On", 2: "Unknown"}
 _BL_VOLUME = {0: "FullyDecrypted", 1: "FullyEncrypted", 2: "EncryptionInProgress", 3: "DecryptionInProgress",
@@ -197,7 +214,7 @@ def _insights_block(rows: Dict[str, Any]) -> Dict[str, Any]:
             out[t] = {k: v for k, v in rows[t][0].items() if k not in _INSIGHT_IDS}
     for t in ("bitlocker_info", "disk_encryption", "windows_security_products"):
         if rows.get(t):
-            out[t] = [{k: v for k, v in x.items() if k not in _INSIGHT_IDS + ("uid", "user_uuid")} for x in rows[t]]
+            out[t] = [_scrub(x) for x in rows[t]]
     sip = next((x for x in rows.get("sip_config") or [] if x.get("config_flag") == "sip"), None)
     if sip:
         out["sip_enabled"] = sip.get("enabled")
@@ -209,6 +226,67 @@ def _insights_block(rows: Dict[str, Any]) -> Dict[str, Any]:
         wu = _windows_update(rows["patches"])
         out["patches"] = {"count": wu["hotfix_count"], "last": wu["last_hotfix"], "last_installed": wu["last_installed"],
                           "days_since_last": wu["days_since_last_patch"]}
+    out.update(_insight_counts(rows))
+    for t in ("interface_details", "sip_config") + _LIST_TABLES:
+        kept = [_scrub(x) for x in rows.get(t) or [] if t != "certificates" or not _user_cert(x)]
+        if kept:
+            out[t] = kept
+    return out
+
+
+def _scrub(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: _HOME.sub(r"\1~", v) if isinstance(v, str) else v for k, v in row.items() if k not in _ROW_DROP}
+
+
+def _user_cert(c: Dict[str, Any]) -> bool:
+    """A certificate in a person's own store / keychain (theirs, not the machine's)."""
+    return bool(c.get("username") or c.get("sid") or _HOME.search(str(c.get("path") or "")))
+
+
+def _epoch_or_ts(v: Any) -> Optional[datetime]:
+    """osquery writes certificate dates as epoch seconds (text); an ISO time is read too."""
+    try:
+        return datetime.fromtimestamp(float(v), tz=timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        try:
+            return parse_ts(v) if v else None
+        except Exception:  # noqa: BLE001 - an unreadable date is not counted
+            return None
+
+
+def _flag(v: Any) -> bool:
+    return str(v).strip().lower() in ("1", "true", "yes")
+
+
+def _insight_counts(rows: Dict[str, Any]) -> Dict[str, Any]:
+    """Counts / flags the asset tab shows for the list tables (each counted only when its table was read)."""
+    out: Dict[str, Any] = {}
+    n = lambda t, keep=lambda x: True: sum(1 for x in rows[t] if keep(x))  # noqa: E731
+    if rows.get("services") is not None:
+        out["services_summary"] = {"count": n("services"),
+                           "running": n("services", lambda x: str(x.get("status") or "").upper() == "RUNNING")}
+    if rows.get("scheduled_tasks") is not None:
+        out["scheduled_tasks_summary"] = {"count": n("scheduled_tasks"), "enabled": n("scheduled_tasks", lambda x: _flag(x.get("enabled")))}
+    if rows.get("usb_devices") is not None:
+        out["usb_summary"] = {"count": n("usb_devices"), "removable": n("usb_devices", lambda x: _flag(x.get("removable")))}
+    if rows.get("certificates") is not None:
+        now = datetime.now(timezone.utc)
+        machine = [c for c in rows["certificates"] if not _user_cert(c)]
+        ends = [_epoch_or_ts(c.get("not_valid_after")) for c in machine]
+        out["certificates_summary"] = {"count": len(machine), "expired": sum(1 for e in ends if e and e < now),
+                               "expiring_30d": sum(1 for e in ends if e and now <= e < now + timedelta(days=30)),
+                               "self_signed": sum(1 for c in machine if _flag(c.get("self_signed")))}
+    if any(rows.get(t) is not None for t in _EXTENSION_TABLES):
+        out["browser_extensions"] = sum(len(rows.get(t) or []) for t in _EXTENSION_TABLES)
+    for t in ("startup_items", "launchd", "mounts", "crashes", "python_packages", "appcompat_shims", "shared_folders",
+              "shared_resources", "alf_exceptions", "etc_hosts", "managed_policies"):
+        if rows.get(t) is not None:
+            out[f"{t}_count"] = n(t)
+    boot = next((d for d in rows.get("logical_drives") or [] if _flag(d.get("boot_partition"))), None)
+    try:
+        out["boot_drive_free_pct"] = round(100 * float(boot["free_space"]) / float(boot["size"]), 1)
+    except (TypeError, ValueError, ZeroDivisionError, KeyError):
+        pass
     return out
 
 

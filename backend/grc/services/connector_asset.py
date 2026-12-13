@@ -384,10 +384,11 @@ def facet_counts(db, tenant_ids) -> Dict[str, Any]:
 
 # ─── Extra device reads (software / open CVEs / agent-shape blocks), the same places the agent writes ──────
 
-def land_host_reads(asset, reads: Optional[Dict[str, Dict[str, Any]]]) -> None:
+def land_host_reads(asset, reads: Optional[Dict[str, Dict[str, Any]]], provider: Optional[str] = None) -> None:
     """Agent-shape blocks a connector read (Defender antivirus health -> platform_properties.defender), so Risk
     Posture and the asset screens read them like the agent's. A block the host agent / agentless read succeeded
-    for is never touched; a connector-written one is refreshed."""
+    for is never touched; a connector-written one is refreshed. With `provider`, the block records its writer and
+    a None (no longer reported) drops only a block that same provider wrote."""
     if not reads:
         return
     from grc.modules.asset_discovery.services.platform_collectors.status import discovered
@@ -396,11 +397,11 @@ def land_host_reads(asset, reads: Optional[Dict[str, Dict[str, Any]]]) -> None:
         cur = props.get(key)
         if isinstance(cur, dict) and cur.get("status") == "discovered" and cur.get("source") != "connector":
             continue
-        if data is None:  # the connector no longer reports it: drop only a block a connector wrote
-            if isinstance(cur, dict) and cur.get("source") == "connector":
+        if data is None:  # the connector no longer reports it: drop only a block a connector (this one) wrote
+            if isinstance(cur, dict) and cur.get("source") == "connector" and (provider is None or cur.get("provider") == provider):
                 props.pop(key)
             continue
-        props[key] = {**discovered(data), "source": "connector"}
+        props[key] = {**discovered(data), "source": "connector", **({"provider": provider} if provider else {})}
     asset.platform_properties = props
 
 

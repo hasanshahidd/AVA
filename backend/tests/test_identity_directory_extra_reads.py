@@ -94,6 +94,16 @@ ENTRA_DEVICES = [
 ]
 
 
+SIGNINS = [  # signIn resources (Graph v1.0): deviceDetail.displayName names the device used
+    {"id": "s1", "createdDateTime": NOW, "userPrincipalName": "ana@bank.com", "ipAddress": "203.0.113.7",
+     "status": {"errorCode": 0}, "deviceDetail": {"displayName": "WS-0142", "deviceId": "aad-1"}},
+    {"id": "s2", "createdDateTime": NOW, "userPrincipalName": "ana@bank.com", "ipAddress": "203.0.113.7",
+     "status": {"errorCode": 0}, "deviceDetail": {"displayName": "KIOSK-9"}},
+    {"id": "s3", "createdDateTime": NOW, "userPrincipalName": "bo@bank.com", "ipAddress": "203.0.113.8",
+     "status": {"errorCode": 0}, "deviceDetail": {}},
+]
+
+
 def _batch_reply(r):
     out = []
     for q in r.json["requests"]:
@@ -119,7 +129,7 @@ def _entra_mock(monkeypatch):
     m = VendorMock("login.microsoftonline.com", "graph.microsoft.com")
     m.route("POST", "/t1/oauth2/v2.0/token", reply={"token_type": "Bearer", "expires_in": 3599, "access_token": "g1"})
     g = bearer("g1")
-    m.route("GET", "/v1.0/auditLogs/signIns", auth=g, query={"$top", "$orderby", "$filter"}, reply={"value": []})
+    m.route("GET", "/v1.0/auditLogs/signIns", auth=g, query={"$top", "$orderby", "$filter"}, reply={"value": SIGNINS})
     m.route("GET", "/v1.0/deviceManagement/managedDevices", auth=g, query={"$top"}, reply={"value": MANAGED})
     m.route("GET", "/v1.0/deviceManagement/detectedApps", auth=g, reply={"value": APPS})
     m.route("GET", "/v1.0/devices", auth=g, query={"$top"}, reply={"value": ENTRA_DEVICES})
@@ -143,7 +153,10 @@ def test_entra_reads_every_device_report_onto_the_matching_assets(monkeypatch, d
     # md-1 -> the existing serial match, aad-9 -> the existing host-name match, md-2 is new: no duplicate asset
     assert res.details["assets"] == {"devices": 3, "created": 1, "updated": 2, "software_lists": 1}
     assert db.query(ITAsset).count() == 3
-    assert res.details["unmatched"] == {"Intune detected apps": 1}           # md-gone counted, not dropped
+    assert res.details["unmatched"] == {"Intune detected apps": 1,             # md-gone counted, not dropped
+                                        "sign-in events naming a host not in inventory": 1}   # KIOSK-9
+    # the sign-in naming WS-0142 links to that asset through Risk Posture's matcher (case-insensitive host name)
+    assert tel.match_asset(db, 1, {"host": "WS-0142", "ip": "203.0.113.7"}).id == ws.id
     assert res.details["extra_reads"]["Windows protection state"] == "1 of 1 read"
 
     db.refresh(ws)
@@ -157,12 +170,15 @@ def test_entra_reads_every_device_report_onto_the_matching_assets(monkeypatch, d
     assert ws.platform_properties["defender"]["data"]["realtime_protection"] is False
     assert ws.platform_properties["defender"]["source"] == "connector"
     f = _factors(ws)
-    assert f["entra__entra_compliant"]["score"] == 1.0 and f["entra__dha_bitlocker"]["score"] == 1.0
+    assert f["entra__compliance"]["score"] == 1.0 and f["entra__encrypted"]["score"] == 1.0
     assert f["entra__av_signatures_overdue"]["score"] == 1.0 and f["entra__av_device_state"]["score"] == 0.4
-    assert f["entra__dha_secure_boot"]["score"] == 0.0
+    assert f["entra__dha_secure_boot"]["score"] == 0.0 and f["realtime_off"]["score"] == 1.0
+    # one vendor fact scores once: Entra's isCompliant / BitLocker attestation / antivirus switches are shown only
+    assert not {"entra__entra_compliant", "entra__dha_bitlocker", "entra__av_on", "entra__av_realtime",
+                "entra__av_tamper", "entra__entra_rooted"} & set(f)
     # every built-in rule names the connector and its field (Risk Posture shows which field raised the score)
-    assert f["entra__entra_compliant"]["label"].startswith("Microsoft Entra ID: ")
-    assert f["entra__entra_compliant"]["source"].endswith("connector_entra.data.entra_compliant")
+    assert f["entra__av_device_state"]["label"].startswith("Microsoft Entra ID: ")
+    assert f["entra__av_device_state"]["source"].endswith("connector_entra.data.av_device_state")
 
     db.refresh(srv)
     s = srv.platform_properties["connector_entra"]["data"]
@@ -170,6 +186,32 @@ def test_entra_reads_every_device_report_onto_the_matching_assets(monkeypatch, d
     assert srv.manufacturer == "Dell Inc." and srv.model == "PowerEdge R650"
     sf = _factors(srv)
     assert sf["entra__entra_managed"]["score"] == 1.0 and sf["entra__entra_last_signin"]["score"] == 1.0
+
+
+def test_entra_antivirus_off_drops_only_the_block_intune_wrote(monkeypatch, db):
+    from grc.services.connector_asset import land_host_reads
+    mine = ITAsset(tenant_id=1, name="ws-0142", asset_type="workstation", serial_number="5CG1")
+    agent = ITAsset(tenant_id=1, name="iphone-7", asset_type="workstation", serial_number="F2LX9")
+    db.add_all([mine, agent])
+    land_host_reads(mine, {"defender": {"antivirus_enabled": True}}, "entra")
+    agent.platform_properties = {"defender": {"status": "discovered", "data": {"antivirus_enabled": True}}}
+    db.commit()
+    global PROTECTION
+    on, PROTECTION = PROTECTION, {**PROTECTION, "malwareProtectionEnabled": None}   # Intune no longer says
+    m = _entra_mock(monkeypatch)
+    try:
+        sync_runner._dispatch_sync(_mk(EntraAdapter, **ENTRA), _conn("entra", "identity"), db)
+    finally:
+        m.stop()
+        PROTECTION = on
+    db.refresh(mine)
+    db.refresh(agent)
+    assert "defender" not in mine.platform_properties                        # Intune's own block dropped
+    assert agent.platform_properties["defender"]["data"] == {"antivirus_enabled": True}   # the agent's untouched
+    other = ITAsset(tenant_id=1, name="x", platform_properties={})
+    land_host_reads(other, {"defender": {"antivirus_enabled": True}}, "defender")
+    land_host_reads(other, {"defender": None}, "entra")
+    assert other.platform_properties["defender"]["provider"] == "defender"   # another connector's block stays
 
 
 def test_entra_without_device_permissions_changes_nothing(monkeypatch, db):
@@ -206,7 +248,20 @@ INSIGHTS = {
                                  "user_account_control": "Good"}],
     "interface_details": [{"system_id": "sys-1", "interface": "Ethernet", "mac": "AA:BB:CC:00:11:22",
                            "physical_adapter": 1, "enabled": 1}],
+    "certificates": [  # not_valid_after: epoch seconds, as osquery writes it
+        {"system_id": "sys-1", "common_name": "Old Root", "store_location": "LocalMachine", "not_valid_after": "1500000000",
+         "self_signed": 1},
+        {"system_id": "sys-1", "common_name": "Bank Web", "store_location": "LocalMachine", "not_valid_after": "4100000000"},
+        {"system_id": "sys-1", "common_name": "Ana Personal", "store_location": "CurrentUser", "username": "ana",
+         "sid": "S-1-5-21-1", "not_valid_after": "1500000000"}],   # a person's own store: not kept, not counted
+    "services": [{"system_id": "sys-1", "name": "WinDefend", "status": "RUNNING", "start_type": "AUTO_START"},
+                 {"system_id": "sys-1", "name": "Spooler", "status": "STOPPED", "start_type": "DEMAND_START"}],
+    "chrome_extensions": [{"system_id": "sys-1", "name": "Docs Offline", "uid": "1001",
+                           "path": "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\ext"}],
+    "crashes": [{"system_id": "sys-1", "identifier": "app", "stack_trace": "0x00 ...", "registers": "rax=1"}],
 }
+PERSONAL_TABLES = ("users", "logged_in_users", "shadow", "authorized_keys", "user_ssh_keys", "userassist",
+                   "user_groups", "groups", "wifi_networks")
 
 
 def _jc_mock(monkeypatch):
@@ -240,6 +295,8 @@ def test_jumpcloud_system_insights_land_where_the_agent_puts_them(monkeypatch, d
     assert res.success and not res.errors
     assert db.query(ITAsset).count() == 1 and res.details["assets"]["updated"] == 1     # linked by serial
     assert res.details["unmatched"] == {"System Insights system_info": 1}               # sys-gone counted
+    assert not any(m.requests_to(rf"/api/v2/systeminsights/{t}") for t in PERSONAL_TABLES)   # people's tables
+    assert m.requests_to(r"/api/v2/systeminsights/(services|certificates|usb_devices|python_packages)")
     assert res.details["extra_reads"]["apps"].startswith("not read")                    # 404 noted, nothing changed
     db.refresh(pc)
     pp = pc.platform_properties
@@ -252,10 +309,23 @@ def test_jumpcloud_system_insights_land_where_the_agent_puts_them(monkeypatch, d
     assert wu["hotfix_count"] == 2 and wu["last_hotfix"] == "KB5048685" and wu["days_since_last_patch"] > 30
     assert pp["security_products"]["data"]["antivirus"] == [{"name": "Windows Defender", "enabled": True, "up_to_date": True}]
     assert [p["name"] for p in pc.detected_software_json] == ["Mozilla Firefox"]
+    assert (d["certificates"], d["certificates_expired"], d["services"], d["services_running"], d["browser_extensions"]) \
+        == (2, 1, 2, 1, 1)
+    sec = pp[f"connector_{provider}"]
+    assert "Ana Personal" not in str(sec) and "0x00" not in str(sec) and "S-1-5-21" not in str(sec)
+    ext = next(v for k, v in sec["all_fields"].items() if k.endswith("chrome_extensions.0.path"))
+    assert ext == "C:\\Users\\~\\AppData\\Local\\Google\\Chrome\\ext"   # the person's folder name removed
+    assert not any(k.endswith(".uid") for k in sec["all_fields"])
     f = _factors(pc)
-    assert f[f"{provider}__wsc_firewall"]["score"] == 1.0 and f[f"{provider}__volumes_unprotected"]["score"] == 1.0
-    assert f[f"{provider}__days_since_patch"]["score"] > 0.0
     assert f["av_off"]["score"] == 0.0   # the agent-shape antivirus block feeds the built-in antivirus factor
+    scored = {k for k in f if k.startswith(f"{provider}__")}
+    if provider == "jumpcloud":
+        assert f["jumpcloud__wsc_firewall"]["score"] == 1.0 and f["jumpcloud__days_since_patch"]["score"] > 0.0
+        assert f["jumpcloud__certificates_expired"]["score"] == 0.2
+        # one fact scores once: fde.active scores disk encryption, security_products scores antivirus
+        assert not {"jumpcloud__volumes_unprotected", "jumpcloud__wsc_antivirus"} & scored
+    else:
+        assert scored == set()   # the directory twin shows the same fields without scoring them again
 
 
 # ─── Google Workspace: Endpoint Verification desktops + mobile apps ───────────
@@ -360,8 +430,44 @@ def test_keycloak_events_read_past_the_old_50_page_cap():
             cfg={"realm": "bank"})
     rows = [{"id": str(i), "time": 1765000000000, "type": "LOGIN"} for i in range(100)]
     pages = iter([rows] * 60 + [rows[:3]])
-    a._admin_get = lambda path, params=None: SimpleNamespace(status_code=200, json=lambda: next(pages))
+    a._admin_get = lambda path, params=None: SimpleNamespace(
+        status_code=200, json=lambda: next(pages) if path == "/events" else [])
     assert len(a.fetch_events(limit=20_000)) == 6003
+
+
+def test_keycloak_reads_admin_events_and_flags_a_role_grant():
+    a = _mk(keycloak.KeycloakAdapter, url="https://sso.bank.local", creds={"client_id": "c", "client_secret": "s"},
+            cfg={"realm": "bank"})
+    admin = [  # AdminEventRepresentation (Keycloak Admin REST API)
+        {"id": "ae1", "time": 1765000000000, "realmId": "r1", "operationType": "CREATE",
+         "resourceType": "REALM_ROLE_MAPPING", "resourcePath": "users/u9/role-mappings/realm",
+         "authDetails": {"realmId": "master", "clientId": "admin-cli", "userId": "adm1", "ipAddress": "10.1.1.5"},
+         "representation": '[{"name":"admin"}]'},
+        {"time": 1765000001000, "operationType": "UPDATE", "resourceType": "USER", "resourcePath": "users/u9",
+         "authDetails": {"userId": "adm1", "ipAddress": "10.1.1.5"}, "error": "unknown_error"}]
+    seen = []
+
+    def get(path, params=None):
+        seen.append((path, dict(params)))
+        return SimpleNamespace(status_code=200, json=lambda: admin if path == "/admin-events" else [])
+    a._admin_get = get
+    ev = a.fetch_events(limit=500)
+    assert [p for p, _ in seen] == ["/events", "/admin-events"] and seen[1][1] == {"max": 100, "first": 0}
+    grant, upd = ev
+    assert (grant.rule_name, grant.severity, grant.privileged, grant.user, grant.affected_ip) == (
+        "ADMIN_REALM_ROLE_MAPPING_CREATE", "medium", True, "adm1", "10.1.1.5")
+    assert "representation" not in grant.raw and upd.severity == "low"
+    assert a.read_notes == {"admin events": "2 read"}
+
+
+def test_keycloak_admin_events_refused_keeps_the_login_events():
+    a = _mk(keycloak.KeycloakAdapter, url="https://sso.bank.local", creds={"client_id": "c", "client_secret": "s"},
+            cfg={"realm": "bank"})
+    a._admin_get = lambda path, params=None: (
+        SimpleNamespace(status_code=200, json=lambda: [{"id": "e1", "time": 1765000000000, "type": "LOGIN"}])
+        if path == "/events" else SimpleNamespace(status_code=403, text="forbidden", json=lambda: {}, headers={}))
+    ev = a.fetch_events(limit=500)
+    assert len(ev) == 1 and a.read_notes["admin events"].startswith("not read")
 
 
 def test_auth0_events_continue_by_checkpoint_past_the_1000_search_window():

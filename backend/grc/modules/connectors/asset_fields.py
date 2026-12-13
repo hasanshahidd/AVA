@@ -19,6 +19,7 @@ Personal data (logged-in user names, e-mails) is deliberately not kept.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Dict, List
 
 from .registry import AssetField as F
@@ -1195,7 +1196,7 @@ ASSET_FIELDS["entra"] = ASSET_FIELDS["entra"] + [
     F("cm_compliance", "ConfigMgr: compliance policy", "configurationManagerClientEnabledFeatures.compliancePolicy", "bool"),
     F("cm_wufb", "ConfigMgr: Windows Update for Business", "configurationManagerClientEnabledFeatures.windowsUpdateForBusiness", "bool"),
     # Device Health Attestation (Windows boot integrity, as Intune reports it)
-    F("dha_bitlocker", "BitLocker (health attestation)", _DHA + "bitLockerStatus", "enum", facet=True, score=_ON_OFF, weight=30),
+    F("dha_bitlocker", "BitLocker (health attestation)", _DHA + "bitLockerStatus", "enum", facet=True),  # `encrypted` scores it
     F("dha_secure_boot", "Secure Boot (health attestation)", _DHA + "secureBoot", "enum", facet=True, score=_ON_OFF, weight=20),
     F("dha_code_integrity", "Code integrity", _DHA + "codeIntegrity", "enum", facet=True, score=_ON_OFF, weight=15),
     F("dha_boot_debugging", "Boot debugging", _DHA + "bootDebugging", "enum", facet=True, score=_OFF_ON, weight=15),
@@ -1218,9 +1219,10 @@ ASSET_FIELDS["entra"] = ASSET_FIELDS["entra"] + [
     F("dha_boot_manager", "Boot manager version", _DHA + "bootManagerVersion"),
     F("dha_ci_policy", "Code integrity policy", _DHA + "codeIntegrityPolicy"),
     # GET managedDevices/{id}/windowsProtectionState (Defender Antivirus as Intune sees it)
-    F("av_on", "Defender Antivirus on", _WPS + "malwareProtectionEnabled", "bool", facet=True, score=_NO, weight=30),
-    F("av_realtime", "Real-time protection on", _WPS + "realTimeProtectionEnabled", "bool", facet=True, score=_NO, weight=25),
-    F("av_tamper", "Tamper protection on", _WPS + "tamperProtectionEnabled", "bool", facet=True, score=_NO, weight=15),
+    # on / real-time / tamper also land in the agent's defender block, which the built-in antivirus factors score
+    F("av_on", "Defender Antivirus on", _WPS + "malwareProtectionEnabled", "bool", facet=True),
+    F("av_realtime", "Real-time protection on", _WPS + "realTimeProtectionEnabled", "bool", facet=True),
+    F("av_tamper", "Tamper protection on", _WPS + "tamperProtectionEnabled", "bool", facet=True),
     F("av_signatures_overdue", "Antivirus signatures out of date", _WPS + "signatureUpdateOverdue", "bool", facet=True,
       score=_YES, weight=20),
     F("av_quick_scan_overdue", "Quick scan overdue", _WPS + "quickScanOverdue", "bool", facet=True, score=_YES, weight=10),
@@ -1241,9 +1243,9 @@ ASSET_FIELDS["entra"] = ASSET_FIELDS["entra"] + [
     F("virtual_machine", "Virtual machine", _WPS + "isVirtualMachine", "bool", facet=True),
     F("detected_apps", "Detected apps", "detectedAppCount", "number"),
     # GET /devices (the Entra device object, joined on azureADDeviceId; Entra-only devices carry just this part)
-    F("entra_compliant", "Entra: compliant", _ED + "isCompliant", "bool", facet=True, score=_NO, weight=30),
+    F("entra_compliant", "Entra: compliant", _ED + "isCompliant", "bool", facet=True),  # Intune `compliance` scores it
     F("entra_managed", "Entra: managed by an MDM", _ED + "isManaged", "bool", facet=True, score=_NO, weight=20),
-    F("entra_rooted", "Entra: rooted / jailbroken", _ED + "isRooted", "bool", facet=True, score=_YES, weight=30),
+    F("entra_rooted", "Entra: rooted / jailbroken", _ED + "isRooted", "bool", facet=True),  # Intune `jailbroken` scores it
     F("entra_last_signin", "Entra: last sign-in", _ED + "approximateLastSignInDateTime", "date",
       score={"older_than_days": 30}, weight=15),
     F("trust_type", "Entra join type", _ED + "trustType", "enum", facet=True),
@@ -1289,7 +1291,7 @@ ASSET_FIELDS["jumpcloud"] = ASSET_FIELDS["jumpcloud"] + [  # System Insights tab
     F("wsc_firewall", "Windows Security Center: firewall", _SI + "windows_security_center.firewall", "enum", facet=True,
       score=_WSC, weight=20),
     F("wsc_antivirus", "Windows Security Center: antivirus", _SI + "windows_security_center.antivirus", "enum",
-      facet=True, score=_WSC, weight=25),
+      facet=True),  # the antivirus product state lands in security_products, which the built-in factor scores
     F("wsc_autoupdate", "Windows Security Center: automatic updates", _SI + "windows_security_center.autoupdate", "enum",
       facet=True, score=_WSC, weight=15),
     F("wsc_uac", "Windows Security Center: UAC", _SI + "windows_security_center.user_account_control", "enum",
@@ -1308,16 +1310,55 @@ ASSET_FIELDS["jumpcloud"] = ASSET_FIELDS["jumpcloud"] + [  # System Insights tab
     F("chassis_lock", "Chassis lock", _SI + "chassis_info.lock"),
     F("chassis_breach", "Chassis intrusion", _SI + "chassis_info.security_breach", "enum"),
     F("bitlocker_volumes", "BitLocker volumes", _SI + "bitlocker_info", "list"),
-    F("volumes_unprotected", "BitLocker volumes not protected", _SI + "volumes_unprotected", "number",
-      score={"lo": 0, "hi": 1}, weight=20),
+    F("volumes_unprotected", "BitLocker volumes not protected", _SI + "volumes_unprotected", "number"),
     F("disk_encryption_detail", "Disk encryption (per disk)", _SI + "disk_encryption", "list"),
-    F("disks_unencrypted", "Disks not encrypted", _SI + "disks_unencrypted", "number", score={"lo": 0, "hi": 1}, weight=20),
+    F("disks_unencrypted", "Disks not encrypted", _SI + "disks_unencrypted", "number"),  # `disk_encryption` (fde) scores
     F("patch_count", "Installed patches", _SI + "patches.count", "number"),
     F("last_patch", "Newest patch", _SI + "patches.last"),
     F("last_patch_date", "Newest patch installed", _SI + "patches.last_installed"),
     F("days_since_patch", "Days since the last patch", _SI + "patches.days_since_last", "number",
       score={"lo": 30, "hi": 120}, weight=20),
     F("programs", "Installed programs", _SI + "programs", "number"),
+    F("services", "Services", _SI + "services_summary.count", "number"),
+    F("services_running", "Services running", _SI + "services_summary.running", "number"),
+    F("scheduled_tasks", "Scheduled tasks", _SI + "scheduled_tasks_summary.count", "number"),
+    F("scheduled_tasks_enabled", "Scheduled tasks enabled", _SI + "scheduled_tasks_summary.enabled", "number"),
+    F("startup_items", "Startup items", _SI + "startup_items_count", "number"),
+    F("launchd", "launchd jobs", _SI + "launchd_count", "number"),
+    F("usb_devices", "USB devices", _SI + "usb_summary.count", "number"),
+    F("usb_removable", "Removable USB devices", _SI + "usb_summary.removable", "number"),
+    F("mounts", "Mounts", _SI + "mounts_count", "number"),
+    F("boot_drive_free_pct", "Boot drive free (%)", _SI + "boot_drive_free_pct", "number"),
+    F("certificates", "Machine certificates", _SI + "certificates_summary.count", "number"),
+    F("certificates_expired", "Expired machine certificates", _SI + "certificates_summary.expired", "number",
+      score={"lo": 0, "hi": 5}, weight=10),
+    F("certificates_expiring", "Machine certificates expiring in 30 days", _SI + "certificates_summary.expiring_30d", "number"),
+    F("certificates_self_signed", "Self-signed machine certificates", _SI + "certificates_summary.self_signed", "number"),
+    F("crashes", "Application crashes", _SI + "crashes_count", "number"),
+    F("browser_extensions", "Browser extensions / plug-ins", _SI + "browser_extensions", "number"),
+    F("python_packages", "Python packages", _SI + "python_packages_count", "number"),
+    F("appcompat_shims", "Application compatibility shims", _SI + "appcompat_shims_count", "number"),
+    F("shared_folders", "Shared folders", _SI + "shared_folders_count", "number"),
+    F("shared_resources", "Shared resources (SMB)", _SI + "shared_resources_count", "number"),
+    F("firewall_exceptions", "macOS firewall exceptions", _SI + "alf_exceptions_count", "number"),
+    F("etc_hosts", "Hosts-file entries", _SI + "etc_hosts_count", "number"),
+    F("managed_policies", "Managed policies", _SI + "managed_policies_count", "number"),
+    F("sharing_remote_login", "Remote login (SSH) on", _SI + "sharing_preferences.remote_login", "enum", facet=True),
+    F("sharing_screen", "Screen sharing on", _SI + "sharing_preferences.screen_sharing", "enum", facet=True),
+    F("sharing_files", "File sharing on", _SI + "sharing_preferences.file_sharing", "enum", facet=True),
+    F("sharing_remote_management", "Remote management on", _SI + "sharing_preferences.remote_management", "enum",
+      facet=True),
+    F("sharing_internet", "Internet sharing on", _SI + "sharing_preferences.internet_sharing", "enum", facet=True,
+      score={"1": 1.0, "0": 0.0}, weight=15),
+    F("wifi_security", "Wi-Fi security", _SI + "wifi_status.security_type", "enum", facet=True),
+    F("battery_health", "Battery health", _SI + "battery.health", "enum", facet=True),
+    F("battery_condition", "Battery condition", _SI + "battery.condition", "enum"),
+    F("battery_cycles", "Battery cycle count", _SI + "battery.cycle_count", "number"),
+    F("kernel_version", "Kernel version", _SI + "kernel_info.version"),
+    F("internet_reachable", "Internet reachable (IPv4)", _SI + "connectivity.ipv4_internet", "enum"),
+    F("azure_vm_size", "Azure VM size", _SI + "azure_instance_metadata.vm_size"),
+    F("azure_location", "Azure region", _SI + "azure_instance_metadata.location", "enum", facet=True),
+    F("azure_vm_id", "Azure VM ID", _SI + "azure_instance_metadata.vm_id"),
 ]
 _EV = "endpointVerificationSpecificAttributes."
 ASSET_FIELDS["google_workspace"] = ASSET_FIELDS["google_workspace"] + [
@@ -1358,9 +1399,10 @@ ASSET_FIELDS["duo"] = ASSET_FIELDS["duo"] + [
     F("mdm_device_id", "MDM device ID (Meraki)", "device_id"),
 ]
 # The directory connectors reuse their identity connector's device list (same adapter, same vendor fields).
+# Display-only there: the identity connector's copy scores, so one vendor fact never counts twice when both are on.
 for _d, _i in (("google_directory", "google_workspace"), ("entra_directory", "entra"), ("okta_directory", "okta"),
                ("jumpcloud_directory", "jumpcloud"), ("duo_directory", "duo")):
-    ASSET_FIELDS[_d] = list(ASSET_FIELDS[_i])
+    ASSET_FIELDS[_d] = [replace(f, score=None) for f in ASSET_FIELDS[_i]]
 
 # QRadar asset model (GET /api/asset_model/assets), flattened by providers/qradar.py. Not scored: the
 # vulnerability count is QRadar's own scanner view, already the vuln dimension.

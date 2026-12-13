@@ -10,6 +10,8 @@ The service account needs the realm-management roles view-events (and
 view-users for the Directory import). Event saving must be enabled on the realm.
 
 Events API: GET {base}/admin/realms/{realm}/events?dateFrom=YYYY-MM-DD&first=<offset>&max=<n>
+Admin events (realm / user / client / role changes made through the admin API or console):
+GET {base}/admin/realms/{realm}/admin-events, same paging; needs "Save admin events" on the realm.
 Docs: https://www.keycloak.org/docs-api/latest/rest-api/index.html#_realms_admin
 """
 from __future__ import annotations
@@ -77,18 +79,29 @@ class KeycloakAdapter(SiemAdapter):
         params: Dict[str, Any] = {"max": page}
         if since:
             params["dateFrom"] = since.strftime("%Y-%m-%d")  # day granularity; filtered precisely below
-        events: List[SecurityEvent] = []
-        n = 0
-        while len(events) < limit:
-            body = ok(VENDOR, self._admin_get("/events", {**params, "first": n * page}), "event read").json()
-            n += 1
-            rows = [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
-            events.extend(_to_event(r) for r in rows)
-            if len(rows) < page:
-                break
+        self.read_notes: Dict[str, str] = {}
+        events = [_to_event(r) for r in self._rows("/events", params, page, limit, "event read")]
+        try:  # optional: admin-event saving may be off, or the role may lack it; the login events still sync
+            admin = self._rows("/admin-events", params, page, limit - len(events), "admin event read")
+            events.extend(_admin_to_event(r) for r in admin)
+            self.read_notes["admin events"] = f"{len(admin)} read"
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Keycloak admin events not read: %s", exc)
+            self.read_notes["admin events"] = f"not read: {str(exc)[:200]}"
         if since:
             events = [e for e in events if e.timestamp >= aware(since)]
         return events[:limit]
+
+    def _rows(self, path: str, params: Dict[str, Any], page: int, limit: int, action: str) -> List[Dict[str, Any]]:
+        """Every page of a realm event list (first / max offset paging) up to `limit` rows."""
+        rows: List[Dict[str, Any]] = []
+        while len(rows) < limit:
+            body = ok(VENDOR, self._admin_get(path, {**params, "first": len(rows)}), action).json()
+            batch = [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
+            rows.extend(batch)
+            if len(batch) < page:
+                break
+        return rows[:limit]
 
 
 def _to_event(row: Dict[str, Any]) -> SecurityEvent:
@@ -105,6 +118,27 @@ def _to_event(row: Dict[str, Any]) -> SecurityEvent:
         message=f"{who} — {etype}{f' ({error})' if error else ''}",
         raw=row,
         user=None if who == "unknown" else who,
+    )
+
+
+def _admin_to_event(row: Dict[str, Any]) -> SecurityEvent:
+    """An AdminEventRepresentation. A role granted to someone (a role-mapping CREATE) is a privilege change. The
+    changed object's JSON (`representation`) is not kept: it can hold the person's details or a credential."""
+    op, rtype = row.get("operationType") or "ACTION", row.get("resourceType") or "RESOURCE"
+    auth = row.get("authDetails") if isinstance(row.get("authDetails"), dict) else {}
+    error = row.get("error")
+    grant = op == "CREATE" and "ROLE_MAPPING" in rtype
+    return SecurityEvent(
+        source_event_id=str(row.get("id") or f"admin-{row.get('time')}-{op}-{row.get('resourcePath')}"),
+        timestamp=parse_ts(row.get("time")),
+        severity="low" if error else "medium" if grant else "info",
+        rule_name=f"ADMIN_{rtype}_{op}",
+        affected_ip=auth.get("ipAddress"),
+        message=f"admin {op.lower()} {rtype.lower()} {row.get('resourcePath') or ''}".strip()
+                + (f" ({error})" if error else ""),
+        raw={k: v for k, v in row.items() if k != "representation"},
+        user=auth.get("userId"),
+        privileged=True if grant and not error else None,
     )
 
 

@@ -245,6 +245,8 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
         result = adapter.run_sync(since=conn.last_sync_at)
         _write_devices(getattr(adapter, "devices", None) or [], conn, db, result)
         _note_extra_reads(adapter, result)
+        if cat == "identity":
+            _count_unmatched_event_hosts(db, conn, result)
         return result
     if cat == "pentest":
         result = adapter.run_sync(since=conn.last_sync_at)
@@ -892,7 +894,8 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
                     raw=d.raw or {}, last_seen=d.last_seen,
                     extra={"agent_status": d.agent_status, "isolated": d.isolated})
                 if asset is not None:
-                    land_host_reads(asset, d.host_reads)
+                    # a directory twin shares its identity connector's device read, so both are one writer
+                    land_host_reads(asset, d.host_reads, conn.integration_type.removesuffix("_directory"))
                     programs += 1 if land_software(db, asset, d.software) else 0
             unidentified += 1 if asset is None else 0
             if asset is not None:
@@ -1142,6 +1145,24 @@ def _sync_directory(adapter, conn: IntegrationConnection, db: Session,
             _write_devices(devices, conn, db, result)
             _note_extra_reads(adapter, result)
     return result
+
+
+def _count_unmatched_event_hosts(db: Session, conn: IntegrationConnection, result: SyncResult) -> None:
+    """Sign-in events that name a device link to its asset through Risk Posture's matcher (telemetry.match_asset,
+    by host name); count the ones whose host is in no asset, after this sync's devices were written."""
+    try:
+        from ..risk_posture.telemetry import match_asset
+        hosts: Dict[str, int] = {}
+        for e in result.details.get("events") or []:
+            h = str((e or {}).get("host") or "").strip()
+            if h:
+                hosts[h] = hosts.get(h, 0) + 1
+        missing = sum(n for h, n in hosts.items() if match_asset(db, conn.tenant_id, {"host": h}) is None)
+    except Exception:  # noqa: BLE001 - a count on the history row never fails the sync
+        logger.exception("sign-in host linkage count failed")
+        return
+    if missing:
+        result.details.setdefault("unmatched", {})["sign-in events naming a host not in inventory"] = missing
 
 
 def _note_extra_reads(adapter, result: SyncResult) -> None:

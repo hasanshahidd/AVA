@@ -369,11 +369,10 @@ def _program(app: Dict[str, Any]) -> Dict[str, Any]:
 def _protection_block(p: Dict[str, Any]) -> Dict[str, Optional[Dict[str, Any]]]:
     """Intune's Windows protection state in the agent's platform_properties.defender shape, so Risk Posture's
     antivirus factors read it like the agent's. Written only while Defender Antivirus is on (malwareProtectionEnabled);
-    otherwise nothing is written (another connector's or the agent's block stays)."""
-    # shortcut: a block this connector wrote earlier is not dropped when Defender is later switched off; it is
-    # replaced by the next on-read. Track the writer per block if that matters.
+    when Intune reports it off or does not say, a block this connector wrote earlier is dropped (land_host_reads
+    never touches the agent's block or another connector's)."""
     if p.get("malwareProtectionEnabled") is not True:
-        return {}
+        return {"defender": None}
     return {"defender": {"antivirus_enabled": True, "realtime_protection": p.get("realTimeProtectionEnabled"),
                          "tamper_protected": p.get("tamperProtectionEnabled"),
                          "engine_version": str(p.get("engineVersion") or ""),

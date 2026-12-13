@@ -75,7 +75,10 @@ def test_templates_have_unique_keys_and_keep_the_earlier_scores():
         ("entra", "compliance"): 40, ("entra", "encrypted"): 30, ("entra", "jailbroken"): 30,
         ("entra", "threat_state"): 25, ("okta", "disk_encryption"): 30, ("okta", "secure_hardware"): 10,
         ("jumpcloud", "disk_encryption"): 30}.items() <= weights.items()
-    assert ASSET_FIELDS["entra_directory"] == ASSET_FIELDS["entra"]
+    for twin, ident in (("entra_directory", "entra"), ("okta_directory", "okta"), ("jumpcloud_directory", "jumpcloud"),
+                        ("google_directory", "google_workspace"), ("duo_directory", "duo")):
+        assert [(f.key, f.path) for f in ASSET_FIELDS[twin]] == [(f.key, f.path) for f in ASSET_FIELDS[ident]]
+        assert not any(f.score for f in ASSET_FIELDS[twin])
     assert not any(("activationLock" in f.path or "email" in f.path.lower()) and f.type != "bool"  # a server's
                    for p in ASSET_FIELDS for f in ASSET_FIELDS[p])  # "e-mail sign-in on" switch is not personal data
 
@@ -218,7 +221,10 @@ def test_google_directory_imports_people_then_devices(monkeypatch, db):
     assert res.details["assets"] == {"devices": 2, "created": 2, "updated": 0}
     dev = db.query(ITAsset).filter(ITAsset.serial_number == "5CD999").one()
     assert dev.last_seen_source == "directory:google_directory"
-    assert _factors(dev)["google_directory__boot_mode"]["score"] == 1.0
+    # the directory twin shows the vendor's fields but does not score them: the identity connector's copy does,
+    # so one fact never counts twice when both are connected
+    assert dev.platform_properties["connector_google_directory"]["data"]["boot_mode"]
+    assert "google_directory__boot_mode" not in _factors(dev)
 
 
 # ─── Microsoft Entra directory: the inherited Intune list is optional ──
