@@ -38,6 +38,7 @@ import { BrandLogo } from '@/components/ui/BrandLogo';
 
 const HOSTS_SHOWN = 12;
 const CHART_H = 196;     // every breakdown card's body: one row of charts lines up
+const TREND_H = 230;     // the trend chart has its own full-width row: readable bars and week labels
 const LOWER_H = 264;     // evaluations / gateway / events: fixed height, the content scrolls inside
 /** the API's KPIs, plus the model split it sends (models = held or served by AI items, or seen in their AI usage) */
 type Kpis = AiOverview['kpis'] & { models_on_items?: number; models_in_use?: number };
@@ -160,20 +161,18 @@ export default function AiOverviewPage() {
         ) : (
           <div className="flex flex-col gap-3 pb-3 pt-0.5">
             <div className={`grid gap-3 ${gov ? '2xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : ''}`}>
-              <KpiGroup id="ai-kpi-inventory" title="Inventory" sub="AI found on your assets; each number opens its list" cols="grid-cols-2 sm:grid-cols-4">
+              {/* only numbers someone acts on: a feature not in use shows as one "not set up" card, never a row of zeros */}
+              <KpiGroup id="ai-kpi-inventory" title="Inventory" sub="AI found on your assets; each number opens its list" cols="grid-cols-2 sm:grid-cols-3">
                 <Kpi n={k.items.toLocaleString()} label="AI items" icon={Sparkles} href={registerHref()}
-                  sub="tools, runtimes, libraries, models, gateway routes and telemetry apps"
-                  tip="Every AI item found that is still present (AI items only: never added to asset totals)." />
+                  sub={`${plural(k.tools, 'tool')} people chose · ${(k.items - k.tools).toLocaleString()} libraries, runtimes and others`}
+                  tip="Every AI item found that is still present (AI items only: never added to asset totals). Tools: model servers, AI apps, coding tools, extensions and cloud AI services, where an approval decision applies." />
                 <Kpi n={k.hosts.toLocaleString()} label="Hosts with AI" icon={Server} sub="assets carrying at least one AI item"
                   onClick={() => document.getElementById('ai-hosts')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
                   tip="Assets with at least one AI item, ranked by AI risk in the hosts list below." />
-                <Kpi n={k.tools.toLocaleString()} label="AI tools" icon={Wrench} sub="apps and services people chose, where approval applies"
-                  href={registerHref(toolLabels ? { category: toolLabels } : {})}
-                  tip="Model servers, AI apps, coding tools, extensions and cloud AI services: the items an approval decision applies to." />
-                <Kpi n={k.models.toLocaleString()} label="Models" icon={Cpu}
+                {k.models > 0 && <Kpi n={k.models.toLocaleString()} label="Models" icon={Cpu}
                   sub={`${ownModels.toLocaleString()} held or served by AI items · ${usedModels.toLocaleString()} used in AI chats`}
                   href={usedModels ? '/ai/observability?tab=insights&range=90d' : registerHref({ has_models: '1' })}
-                  tip={`Distinct model names: those an AI item holds, serves or routes (${ownModels}, the register's "Has models" list), plus those seen in the AI usage of AI items (${usedModels}, AI Observability; tokens and cost by model there).`} />
+                  tip={`Distinct model names: those an AI item holds, serves or routes (${ownModels}, the register's "Has models" list), plus those seen in the AI usage of AI items (${usedModels}, AI Observability; tokens and cost by model there).`} />}
                 <Kpi n={k.exposed.toLocaleString()} label="Exposed" icon={Radio} tone={k.exposed ? '#B23A3A' : undefined} sub="AI items whose API listens on the network"
                   href={registerHref({ exposed: '1' })} tip="Its API listens on a network interface (not only this machine), so other machines can call it." />
                 <Kpi n={k.unapproved.toLocaleString()} label="Not approved" icon={ShieldAlert} tone={k.unapproved ? '#9A6410' : undefined}
@@ -181,37 +180,43 @@ export default function AiOverviewPage() {
                   tip="AI tools and code SDKs whose approval is rejected or not reviewed yet (approved and approved-with-conditions are not counted)." />
                 <Kpi n={k.high_risk.toLocaleString()} label="High risk" icon={Gauge} tone={k.high_risk ? '#A4511F' : undefined} sub="AI risk score 50 or more"
                   href={registerHref({ risk_band: 'Elevated,Severe' })} tip="Items in the Elevated or Severe band of the AI risk score (same bands as Risk Posture)." />
-                <Kpi n={k.cloud.toLocaleString()} label="Cloud AI services" icon={Cloud} sub="found in cloud accounts by cloud connectors"
+                {k.cloud > 0 && <Kpi n={k.cloud.toLocaleString()} label="Cloud AI services" icon={Cloud} sub="found in cloud accounts by cloud connectors"
                   href={registerHref({ category: catLabels(['cloud_ai_service', 'cloud_ai_platform']) || 'Cloud AI service,Cloud AI platform' })}
-                  tip="Azure OpenAI / Foundry, Bedrock, SageMaker and Vertex AI read from your cloud accounts by the cloud connectors." />
+                  tip="Azure OpenAI / Foundry, Bedrock, SageMaker and Vertex AI read from your cloud accounts by the cloud connectors." />}
               </KpiGroup>
-              {gov && (
-                <KpiGroup id="ai-kpi-usage" title="Usage and controls" sub="LLM evaluations and the CAIVA AI gateway" cols="grid-cols-2 sm:grid-cols-4 2xl:grid-cols-2">
-                  <Kpi n={ev ? <>{compact(ev.pass)}<span className="text-[#CBD5E1]"> / </span><span style={{ color: ev.fail ? '#B23A3A' : undefined }}>{compact(ev.fail)}</span></> : '—'}
-                    label="Evaluations pass / fail" icon={FlaskConical} sub={ev ? `latest run of ${plural(ev.models, 'model')}` : 'could not be read'}
-                    href={ev?.fail ? '/ai/evaluations?gate=fail' : '/ai/evaluations'} tip="The latest completed LLM evaluation of each model: its quality gate passed or failed." />
-                  <Kpi n={gw ? compact(gw.totals.requests) : '—'} label="Gateway requests" icon={Network} sub={gw ? 'calls through the gateway, last 7 days' : 'could not be read'}
-                    href="/ai/gateway?range=7d" tip="Calls your apps made through the CAIVA AI gateway in the last 7 days." />
-                  <Kpi n={gw ? compact(gw.totals.tokens_in + gw.totals.tokens_out) : '—'} label="Gateway tokens" icon={Cpu}
-                    sub={gw ? `${compact(gw.totals.tokens_in)} in · ${compact(gw.totals.tokens_out)} out, last 7 days` : 'could not be read'}
-                    href="/ai/gateway?range=7d&metric=tokens" tip="Prompt and reply tokens through the gateway in the last 7 days." />
-                  <Kpi n={gw ? usd(gw.totals.cost_usd) : '—'} label="Gateway cost" icon={Coins}
-                    sub={gw ? (gw.totals.unpriced_requests ? `last 7 days; ${plural(gw.totals.unpriced_requests, 'call')} to unpriced models not in it` : 'priced gateway calls, last 7 days') : 'could not be read'}
-                    href="/ai/gateway?range=7d&metric=cost" tip="Cost of gateway calls in the last 7 days, from the model price table (calls to unpriced models are not in it)." />
-                </KpiGroup>
-              )}
+              {gov && (() => {
+                const evUsed = !!ev && ev.pass + ev.fail > 0;
+                const gwUsed = !!gw && gw.totals.requests > 0;
+                return (
+                  <KpiGroup id="ai-kpi-usage" title="Usage and controls" sub="LLM evaluations and the CAIVA AI gateway" cols="grid-cols-2 2xl:grid-cols-1">
+                    {evUsed && <Kpi n={<>{compact(ev.pass)}<span className="text-[#CBD5E1]"> / </span><span style={{ color: ev.fail ? '#B23A3A' : undefined }}>{compact(ev.fail)}</span></>}
+                      label="Evaluations pass / fail" icon={FlaskConical} sub={`latest run of ${plural(ev.models, 'model')}`}
+                      href={ev.fail ? '/ai/evaluations?gate=fail' : '/ai/evaluations'} tip="The latest completed LLM evaluation of each model: its quality gate passed or failed." />}
+                    {gwUsed && <Kpi n={compact(gw.totals.requests)} label="Gateway requests" icon={Network}
+                      sub={`last 7 days · ${usd(gw.totals.cost_usd)} · ${compact(gw.totals.tokens_in + gw.totals.tokens_out)} tokens`}
+                      href="/ai/gateway?range=7d" tip="Calls your apps made through the CAIVA AI gateway in the last 7 days, their cost (priced models only) and tokens." />}
+                    {(!evUsed || !gwUsed) && (
+                      <div className="flex flex-col justify-center gap-1 rounded-[11px] border border-dashed border-[#D5DBE3] bg-[#FAFBFC] px-3 py-2 text-[12px] text-[#475569]" data-ai-kpi-not-set-up>
+                        <span className="text-[10.5px] font-bold uppercase tracking-[.05em] text-[#64748B]">Not set up yet</span>
+                        {!evUsed && <Link href="/ai/evaluations" className={LINK}>LLM evaluations: test a model →</Link>}
+                        {!gwUsed && <Link href="/ai/gateway" className={LINK}>AI gateway: route your apps through it →</Link>}
+                      </div>
+                    )}
+                  </KpiGroup>
+                );
+              })()}
             </div>
 
             <section aria-labelledby="ai-breakdowns" className="flex flex-col gap-1.5">
               <h2 id="ai-breakdowns" className="m-0 px-0.5 text-[12px] font-bold uppercase tracking-[.05em] text-[#334155]">Breakdowns</h2>
+              <Panel title="Found over time" bodyHeight={TREND_H}
+                sub={`New AI items found each week, items no longer seen, and how many are present${trend.length ? ` (last ${trend.length} weeks)` : ''}`}>
+                <TrendChart trend={trend} />
+              </Panel>
               <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
                 <Panel title="By category" sub="AI items per category; click one to list it in the AI register" bodyHeight={CHART_H}>
                   <Bars label="AI items by category" rows={d.by_category.map((c) => ({ key: c.key, label: c.label, count: c.count }))} color="#6A54C9"
                     onPick={(key) => router.push(registerHref({ category: catLabels([key]) }))} />
-                </Panel>
-                <Panel title="Found over time" bodyHeight={CHART_H}
-                  sub={`AI items first found each week (bars) and present at the week's end (line)${trend.length ? `, last ${trend.length} weeks` : ''}`}>
-                  <TrendChart trend={trend} />
                 </Panel>
                 <Panel title="By provider" sub="AI items per vendor; click to filter the hosts below" bodyHeight={CHART_H}>
                   <Bars label="AI items by provider" rows={d.by_provider} onPick={toggle('provider')} active={focus?.dim === 'provider' ? focus.value : null}

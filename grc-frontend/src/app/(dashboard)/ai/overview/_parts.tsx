@@ -4,7 +4,7 @@
  *  list, the evaluation and gateway panels and the recent AI events. Data: GET /ai-inventory/overview (aiApi.ts). */
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis, Area, AreaChart } from 'recharts';
+import { Bar, CartesianGrid, ComposedChart, LabelList, Line, ResponsiveContainer, Tooltip, XAxis, YAxis, Area, AreaChart } from 'recharts';
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { T, focusRing, utc } from '@/lib/interactive/tokens';
@@ -124,19 +124,29 @@ export function trendSince(trend: AiOverview['trend']): AiOverview['trend'] {
 export function TrendChart({ trend }: { trend: AiOverview['trend'] }) {
   if (!trend.length) return <PanelEmpty>No discovery dates recorded yet.</PanelEmpty>;
   return (
-    <div className="h-[150px] min-w-0" data-chart="ai-trend" role="img"
+    <div className="flex h-full min-w-0 flex-col" data-chart="ai-trend" role="img"
       aria-label={`AI items per week over ${trend.length} weeks: ${trend[trend.length - 1]?.present ?? 0} present now, ${trend.reduce((n, w) => n + w.found, 0)} found and ${trend.reduce((n, w) => n + w.removed, 0)} no longer seen in that time`}>
+      <div className="min-h-0 flex-1">
       <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart data={trend} margin={{ top: 6, right: 4, bottom: 0, left: -18 }}>
+        <ComposedChart data={trend} margin={{ top: 18, right: 8, bottom: 0, left: -12 }}>
           <CartesianGrid stroke="#EEF1F5" vertical={false} />
           <XAxis dataKey="week" tick={AXIS} tickLine={false} axisLine={false} tickFormatter={weekTick} minTickGap={18} />
           <YAxis tick={AXIS} tickLine={false} axisLine={false} allowDecimals={false} width={40} />
           <Tooltip contentStyle={TIP} labelFormatter={(v) => `Week of ${weekTick(String(v))}`} />
-          <Bar dataKey="found" name="Found" fill="#7C3AED" radius={[3, 3, 0, 0]} maxBarSize={18} isAnimationActive={false} />
-          <Bar dataKey="removed" name="No longer seen" fill="#CBD5E1" radius={[3, 3, 0, 0]} maxBarSize={18} isAnimationActive={false} />
-          <Line dataKey="present" name="Present" stroke="#005B96" strokeWidth={1.75} dot={false} isAnimationActive={false} />
+          <Bar dataKey="found" name="Found" fill="#7C3AED" radius={[3, 3, 0, 0]} maxBarSize={44} isAnimationActive={false}>
+            <LabelList dataKey="found" position="top" style={{ fontSize: 11, fontWeight: 700, fill: '#5B21B6' }} formatter={(v: unknown) => (v ? String(v) : '')} />
+          </Bar>
+          <Bar dataKey="removed" name="No longer seen" fill="#CBD5E1" radius={[3, 3, 0, 0]} maxBarSize={44} isAnimationActive={false} />
+          <Line dataKey="present" name="Present" stroke="#005B96" strokeWidth={2.25} dot={{ r: 3, fill: '#005B96' }} isAnimationActive={false} />
         </ComposedChart>
       </ResponsiveContainer>
+      </div>
+      {/* a key in words: the bars and the line are different measures */}
+      <p className="m-0 flex flex-wrap gap-x-3 pt-1 text-[11px] text-[#475569]" aria-hidden>
+        <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-[#7C3AED] align-middle" />Found that week</span>
+        <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-[#CBD5E1] align-middle" />No longer seen</span>
+        <span><i className="mr-1 inline-block h-0.5 w-3 bg-[#005B96] align-middle" />Present at week end</span>
+      </p>
     </div>
   );
 }
