@@ -27,11 +27,12 @@ COLUMNS = {
     "grc_ai_obs_payloads": [("at", "TIMESTAMP"), ("agent", "VARCHAR(40)"), ("deleted_at", "TIMESTAMP")],
     "grc_ai_obs_sessions": [("user_name", "VARCHAR(128)"), ("file_path", "VARCHAR(500)"), ("project", "VARCHAR(500)"),
                             ("app_version", "VARCHAR(64)"), ("origin", "VARCHAR(12)"), ("git_branch", "VARCHAR(200)"),
-                            ("activity", "JSON"), ("title", "VARCHAR(300)")],
+                            ("activity", "JSON"), ("title", "VARCHAR(300)"), ("merged_into", "INTEGER"),
+                            ("failed_steps", "INTEGER NOT NULL DEFAULT 0")],
     "grc_ai_obs_rule_hits": [("host_unconfirmed", "BOOLEAN NOT NULL DEFAULT FALSE"), ("judged_host_id", "INTEGER"),
-                             ("retired", "BOOLEAN NOT NULL DEFAULT FALSE")],
+                             ("retired", "BOOLEAN NOT NULL DEFAULT FALSE"), ("superseded", "BOOLEAN NOT NULL DEFAULT FALSE")],
     "grc_ai_obs_eval_jobs": [("running_until", "TIMESTAMP")],
-    "grc_ai_obs_turns": [("prompt_length", "INTEGER"), ("queue_id", "INTEGER"), ("first_token_ms", "INTEGER"),
+    "grc_ai_obs_turns": [("failed_steps", "INTEGER NOT NULL DEFAULT 0"), ("prompt_length", "INTEGER"), ("queue_id", "INTEGER"), ("first_token_ms", "INTEGER"),
                          ("by_person", "BOOLEAN")],
     # F17 scorers (no ensure of their own): score types; existing scorers stay numeric
     "grc_ai_eval_scorers": [("score_type", "VARCHAR(10) NOT NULL DEFAULT 'numeric'"), ("categories", "JSON"),
@@ -51,6 +52,26 @@ UNIQUE_POINTS_NAME = "uq_ai_obs_metric_series_ts"
 DEDUPE_POINTS = ("DELETE FROM grc_ai_obs_metric_points a USING grc_ai_obs_metric_points b "
                  "WHERE a.series = b.series AND a.ts = b.ts AND a.id > b.id")
 UNIQUE_POINTS = f"CREATE UNIQUE INDEX IF NOT EXISTS {UNIQUE_POINTS_NAME} ON grc_ai_obs_metric_points (series, ts)"
+
+# a turn's errors are its failed answers (model calls, the turn itself); its failed tool steps are counted apart
+SPLIT_ERRORS = (
+    "UPDATE grc_ai_obs_turns SET failed_steps = (SELECT COUNT(*) FROM grc_ai_obs_spans s WHERE s.turn_id = grc_ai_obs_turns.id "
+    "AND s.status = 'error' AND s.kind IN ('execute_tool', 'other')), errors = (SELECT COUNT(*) FROM grc_ai_obs_spans s "
+    "WHERE s.turn_id = grc_ai_obs_turns.id AND s.status = 'error' AND s.kind IN ('chat', 'invoke_agent')) WHERE errors > 0",
+    "UPDATE grc_ai_obs_turns SET status = CASE WHEN errors > 0 THEN 'error' ELSE 'ok' END",
+    "UPDATE grc_ai_obs_sessions SET failed_steps = COALESCE((SELECT SUM(t.failed_steps) FROM grc_ai_obs_turns t "
+    "WHERE t.session_id = grc_ai_obs_sessions.id), 0), errors = COALESCE((SELECT SUM(t.errors) FROM grc_ai_obs_turns t "
+    "WHERE t.session_id = grc_ai_obs_sessions.id), 0) WHERE errors > 0",
+)
+
+# data-leak hits counted before leaks.py (every masked text): hidden, not deleted; the turns' and sessions' counts follow
+SUPERSEDE_LEAKS = (
+    "UPDATE grc_ai_obs_rule_hits SET superseded = TRUE WHERE rule = 'data_leak'",
+    "UPDATE grc_ai_obs_turns SET rule_hits = (SELECT COUNT(*) FROM grc_ai_obs_rule_hits h WHERE h.turn_id = grc_ai_obs_turns.id "
+    "AND h.superseded = FALSE) WHERE rule_hits > 0",
+    "UPDATE grc_ai_obs_sessions SET rule_hits = COALESCE((SELECT SUM(t.rule_hits) FROM grc_ai_obs_turns t "
+    "WHERE t.session_id = grc_ai_obs_sessions.id), 0) WHERE rule_hits > 0",
+)
 
 
 @contextmanager
@@ -80,6 +101,17 @@ def ensure(engine: Engine) -> None:
             for table, name, ddl in missing:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} "
                                   f"{ddl if pg else ddl.replace('DOUBLE PRECISION', 'FLOAT')}"))
+    span_cols = {c["name"] for c in inspector.get_columns("grc_ai_obs_spans")} if inspector.has_table("grc_ai_obs_spans") else set()
+    if ("grc_ai_obs_turns", "failed_steps") in {(t, n) for t, n, _ in missing} and {"turn_id", "status", "kind"} <= span_cols:
+        with _begin(engine, pg) as conn:      # once, when the column appears: errors no longer count failed tool steps
+            for sql in SPLIT_ERRORS:
+                conn.execute(text(sql))
+    hit_cols = {c["name"] for c in inspector.get_columns("grc_ai_obs_rule_hits")} \
+        if inspector.has_table("grc_ai_obs_rule_hits") else set()
+    if ("grc_ai_obs_rule_hits", "superseded") in {(t, n) for t, n, _ in missing} and {"turn_id", "rule"} <= hit_cols:
+        with _begin(engine, pg) as conn:      # once: the wide check's leak hits step aside (kept; see the column)
+            for sql in SUPERSEDE_LEAKS:
+                conn.execute(text(sql))
     with _begin(engine, pg) as conn:
         for table, name, ddl in INDEXES:
             if inspector.has_table(table) and name not in indexes(table):

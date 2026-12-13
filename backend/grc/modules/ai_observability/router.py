@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from grc.models import get_db
@@ -79,12 +80,16 @@ def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200
              page: int = Query(1, ge=1),
              page_size: int = Query(25, ge=1, le=100), sort: str = Query("-last_activity", max_length=20),
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
-             db: Session = Depends(get_db), user=Depends(require_view)):
+             since: Optional[datetime] = Query(None, description="custom dates (with until): override range"),
+             until: Optional[datetime] = None, db: Session = Depends(get_db), user=Depends(require_view)):
+    since, until = _naive(since), _naive(until)
+    if since and until and since > until:
+        raise HTTPException(422, "since must be on or before until.")
     tid = _tenant(db)
     text = check_permission(user, db, EDIT)
     out = stats.sessions_list(db, tid, rng=range, q=q, source_id=source_id, status=status, include_gateway=gateway,
                               page=page, page_size=page_size, sort=sort, with_text=text, stream=stream, agent=agent,
-                              host_id=host_id)
+                              host_id=host_id, since_at=since, until_at=until)
     return {**out, "capture_text": K.settings_of(K.tenant_row(db))["capture_text"], "can_read_content": text}
 
 
@@ -114,6 +119,10 @@ def _naive(v: Optional[datetime]) -> Optional[datetime]:
 
 def _session(db: Session, tid: int, sid: int) -> AiObsSession:
     s = db.query(AiObsSession).filter(AiObsSession.tenant_id == tid, AiObsSession.id == sid).first()
+    for _ in range(8):      # a copy filed under its chat opens the chat
+        if s is None or not s.merged_into:
+            break
+        s = db.query(AiObsSession).filter(AiObsSession.tenant_id == tid, AiObsSession.id == s.merged_into).first()
     if s is None:
         raise HTTPException(404, "Session not found")
     return s
@@ -368,9 +377,11 @@ def _codex_jobs(db: Session, live: tuple) -> Dict[str, tuple]:
 
 def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> List[Dict[str, Any]]:
     """The jobs a session started that ran on beside the chat: commands run in the background, and sub-agents. Each
-    finishes with a <task-notification> notice (matched by its tool-use-id, else its task id). Read off the stored
-    text: nothing is found for a session read without text capture."""
-    from grc.modules.ai_observability.local_usage import _sid, task_notice
+    finishes with a <task-notification> notice (matched by its tool-use-id, else its task id). Found from the steps
+    (kept with text capture off too: the background flag on the call's name, the notice as a "task <status>" step);
+    what each was asked and its summary come from the stored text. Sources read before the steps kept these
+    (read_rev < READ_REV) are also searched in the text."""
+    from grc.modules.ai_observability.local_usage import BG_SUFFIX, READ_REV, _key_of, _sid, task_notice
     T, P, S = AiObsTurn, AiObsPayload, AiObsSpan
     order = [r[0] for r in db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id).order_by(T.started_at, T.id)]
     if not order:
@@ -378,9 +389,24 @@ def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> 
     numbered = {t: i for i, t in enumerate(order, 1)}
     in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
     live = P.tenant_id == tid, P.deleted_at.is_(None), P.turn_id.in_(in_session)
-    bg = {p.span_id for p in db.query(P.span_id, P.text).filter(*live, P.role == "tool_input", P.text.ilike("%background%"))
-          if _BG_FLAG.search(p.text or "")}
-    codex = _codex_jobs(db, live)
+    src = db.get(AiObsSource, s.source_id)
+    key = _key_of(src) if src is not None else None
+    in_session_steps = S.tenant_id == tid, S.turn_id.in_(in_session)
+    calls = db.query(S.span_id, S.name).filter(*in_session_steps, S.kind == "execute_tool",
+                                               or_(S.name.like(f"%{BG_SUFFIX}"), S.tool_name.in_(("Agent", "Task"))))
+    bg, agent_calls = set(), set()             # calls run in the background; sub-agent calls (either way)
+    for sid_, name in calls:
+        (bg if name.endswith(BG_SUFFIX) else agent_calls).add(sid_)
+    ends = {}                                    # call id -> its "task <status>" step (the notice, no text needed)
+    for sp in db.query(S.parent_span_id, S.name, S.started_at, S.turn_id).filter(*in_session_steps, S.kind == "other",
+                                                                                  S.name.like("task %")):
+        if sp.parent_span_id:
+            ends[sp.parent_span_id] = sp
+    if key is None or (src.read_rev or 0) < READ_REV:      # read before the steps kept the flag: the text tells
+        bg |= {p.span_id for p in db.query(P.span_id, P.text).filter(*live, P.role == "tool_input",
+                                                                      P.text.ilike("%background%"))
+               if _BG_FLAG.search(p.text or "")}
+    codex = _codex_jobs(db, live) if key in (None, "codex") else {}     # only Codex writes these (two text scans)
     bg |= set(codex)
     agents = {p.span_id: p.agent[1:] for p in db.query(P.span_id, P.agent).filter(*live, P.role == "tool_output",
                                                                                    P.agent.like("@%"))}
@@ -390,47 +416,53 @@ def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> 
         if n:
             notices.append((p, n))
     notices.sort(key=lambda r: (r[0].at or datetime.min, r[0].id))         # the latest notice of a task wins
-    ids = bg | set(agents) | {_sid(n["tool-use-id"]) for _, n in notices if n.get("tool-use-id")}
-    spans, texts = {}, {}
+    ids = bg | agent_calls | set(agents) | set(ends) | {_sid(n["tool-use-id"]) for _, n in notices if n.get("tool-use-id")}
+    spans, texts, outs = {}, {}, {}
     for chunk in _chunks(ids):
-        for sp in db.query(S).filter(S.tenant_id == tid, S.turn_id.in_(in_session), S.kind == "execute_tool",
-                                     S.span_id.in_(chunk)):
+        for sp in db.query(S).filter(*in_session_steps, S.kind == "execute_tool", S.span_id.in_(chunk)):
             spans[sp.span_id] = sp
-        for p in db.query(P.span_id, P.role, P.text).filter(*live, P.role.in_(("tool_input", "tool_output")),
-                                                            P.span_id.in_(chunk)):
-            texts[(p.span_id, p.role)] = p.text
+        # what it was asked (whole: it is JSON); of the result only its start (the task id) and the item's id
+        for p in (db.query(P.span_id, P.text).filter(*live, P.role == "tool_input", P.span_id.in_(chunk))
+                  if can_read else ()):
+            texts[p.span_id] = p.text
+        for p in db.query(P.id, P.span_id, func.substr(P.text, 1, 400)).filter(*live, P.role == "tool_output",
+                                                                               P.span_id.in_(chunk)):
+            outs[p.span_id] = (p[0], p[2])
     task_of = {}                                                           # a task's own id -> the call that started it
     for sid_, sp in spans.items():
-        m = _BG_ID.search((texts.get((sid_, "tool_output")) or "")[:400])
+        m = _BG_ID.search((outs.get(sid_) or (None, ""))[1] or "")
         for k in (agents.get(sid_), m.group(1) if m else None):
             if k:
                 task_of[k] = sid_
-    done = {k: v for k, v in codex.items() if v}
+    done = {k: (sp.started_at, sp.turn_id, None, {"status": sp.name[5:]}) for k, sp in ends.items()}
+    done.update({k: (v[0].at, v[0].turn_id, v[0].id, v[1]) for k, v in codex.items() if v})
     for p, n in notices:
         sid_ = _sid(n["tool-use-id"]) if n.get("tool-use-id") else task_of.get(n.get("task-id") or "")
         if sid_ in spans:
-            done[sid_] = (p, n)
+            done[sid_] = (p.at, p.turn_id, p.id, n)
     now, out = datetime.utcnow(), []
     for sid_, sp in spans.items():
         agent = agents.get(sid_)
-        ended, status, fin, summary = None, None, None, None
+        ended, status, fin, item, summary = None, None, None, None, None
         if sid_ in done:
-            p, n = done[sid_]
-            ended, status = p.at, _BG_STATUS.get((n.get("status") or "").lower(), "unknown")
-            fin, summary = numbered.get(p.turn_id), n.get("summary")
-        elif sid_ not in bg and (sid_, "tool_output") in texts:            # a sub-agent run in the foreground
+            ended, turn_id, item, n = done[sid_]
+            status = _BG_STATUS.get((n.get("status") or "").lower(), "unknown")
+            fin, summary = numbered.get(turn_id), n.get("summary")
+        elif sid_ not in bg and (sid_ in outs or sp.duration_ms):
+            # a sub-agent run in the foreground: it ended with its call's result (that item, when text is kept)
             ended = sp.started_at + timedelta(milliseconds=sp.duration_ms or 0)
             status, fin = ("failed" if sp.status == "error" else "done"), numbered.get(sp.turn_id)
+            item = outs[sid_][0] if sid_ in outs else None
         else:
             status = "running" if now - s.last_at <= RUNNING_FOR else "unknown"
         end = ended or (now if status == "running" else None)
         out.append({"id": sid_, "kind": "agent" if agent or sp.tool_name in ("Agent", "Task") else "command",
-                    "name": sp.tool_name or sp.name, "title": _bg_title(texts.get((sid_, "tool_input"))) if can_read else None,
+                    "name": sp.tool_name or sp.name, "title": _bg_title(texts.get(sid_)) if can_read else None,
                     "summary": summary[:200] if can_read and summary else None,
                     "started_at": stats.iso(sp.started_at), "ended_at": stats.iso(ended),
                     "duration_ms": max(0, int((end - sp.started_at).total_seconds() * 1000)) if end else None,
                     "status": status, "started_turn_idx": numbered.get(sp.turn_id), "finished_turn_idx": fin,
-                    "agent_id": agent})
+                    "agent_id": agent, "started_span_id": sid_, "finished_item_id": item if can_read else None})
     return sorted(out, key=lambda r: (r["started_at"] or "", r["id"]))
 
 
@@ -665,7 +697,7 @@ EVIDENCE_FIELDS = [("created_at", "When (UTC)"), ("rule", "Rule"), ("severity", 
 
 def evidence_rows(db: Session, tid: int, since: Optional[datetime], rule: Optional[str], source_id: Optional[int],
                   limit: int = 5000, host_id: Optional[int] = None) -> List[Dict[str, Any]]:
-    q = db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == tid)
+    q = db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == tid, AiObsRuleHit.superseded.is_(False))
     if since is not None:
         q = q.filter(AiObsRuleHit.created_at >= since)
     if rule:

@@ -901,7 +901,7 @@ def test_task_notice_fields():
 
 def test_thinking_reread_asks_each_pc_once_for_its_history_again():
     from types import SimpleNamespace as N
-    assert LU.READ_REV == 3 and {"claude-code", "codex"} <= set(LU.REREAD_KEYS)
+    assert LU.READ_REV == 4 and {"claude-code", "codex"} <= set(LU.REREAD_KEYS)
     srcs = {k: N(read_rev=2) for k in LU.REREAD_KEYS}
     fps = {__import__("hashlib").sha256(f"local|7|{k}".encode()).hexdigest(): s for k, s in srcs.items()}
     asked = []
@@ -923,4 +923,4 @@ def test_thinking_reread_asks_each_pc_once_for_its_history_again():
     db = N(query=lambda *_: Q(), commit=lambda: asked.append(1))
     assert sorted(LU.reread_keys(db, 1, 7)) == sorted(LU.REREAD_KEYS) and asked
     assert LU.reread_keys(db, 1, 7) == []                                    # once only
-    assert all(s.read_rev == 3 for s in srcs.values())
+    assert all(s.read_rev == LU.READ_REV for s in srcs.values())
