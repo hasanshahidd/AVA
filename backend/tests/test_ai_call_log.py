@@ -447,13 +447,14 @@ def test_postgres_alters_wait_at_most_the_lock_timeout(monkeypatch):
 
     class Conn:
         def execute(self, stmt):
-            ran.append(str(stmt))
+            ran[-1].append(str(stmt))
 
     class Engine:
         dialect = type("D", (), {"name": "postgresql"})()
 
         @contextlib.contextmanager
         def begin(self):
+            ran.append([])   # one list per transaction: the call log's, and the gateway tables' riding on the same hook
             yield Conn()
 
     class Insp:
@@ -465,8 +466,10 @@ def test_postgres_alters_wait_at_most_the_lock_timeout(monkeypatch):
 
     monkeypatch.setattr(sqlalchemy, "inspect", lambda e: Insp())
     capture.ensure_columns(Engine())
-    assert ran[0] == "SET LOCAL lock_timeout = '5s'" and len(ran) == 4
-    assert all("ADD COLUMN IF NOT EXISTS" in r for r in ran[1:]) and not any("module_key" in r for r in ran[1:])
+    assert ran and all(tx[0] == "SET LOCAL lock_timeout = '5s'" for tx in ran)   # every ALTER batch waits at most 5 s
+    log = next(tx for tx in ran if any(AIGuardrailEvent.__tablename__ in r for r in tx))
+    assert len(log) == 4 and all("ADD COLUMN IF NOT EXISTS" in r for r in log[1:])
+    assert not any("module_key" in r for r in log[1:])
 
 
 class _Deferred:
