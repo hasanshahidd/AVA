@@ -587,6 +587,8 @@ class _Store:
             t = self.b.turn(self.src, trace, sk, ts, None)
             if t is None:
                 raise RuntimeError("turn cap reached")      # never lose lines: the agent re-sends the chunk
+            if t.by_person is None and t.prompt_length is None:
+                t.by_person = False                  # a person's prompt line (text()) makes it True
             self.by_key[(sk, trace)] = t
             if all(r[2] is not t for r in line):
                 bisect.insort(line, (t.started_at, t.id, t), key=lambda r: (r[0], r[1]))
