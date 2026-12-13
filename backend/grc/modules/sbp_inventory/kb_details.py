@@ -26,6 +26,8 @@ _SEV_RANK = {"Critical": 0, "Important": 1, "Moderate": 2, "Low": 3}
 _PAGE_TTL, _PAGE_NEG_TTL, _TIMEOUT = 24 * 3600, 600, 20
 _MAX_PAGES, _TITLE_CHUNK, _MAX_NOTES = 5, 15, 10
 _pages: dict = {}
+# Microsoft's template sentences around the real notes ("The following summary outlines key issues…")
+_BOILERPLATE = re.compile(r"(?i)^(applies to|for more information)|the following summary outlines|bold text within the brackets")
 
 
 def kb_number(kb: str) -> str:
@@ -93,7 +95,7 @@ def _support_page(num: str) -> dict:
 
             t = re.sub(r"\s+", " ", el.get_text(" ", strip=True))
             # sentences only: "Windows 11, version 24H2" (the applies-to list) is too short to be a note
-            if 40 <= len(t) <= 400 and t not in notes and not re.match(r"(?i)applies to|for more information", t):
+            if 40 <= len(t) <= 400 and t not in notes and not _BOILERPLATE.search(t):
                 notes.append(t)
             if len(notes) >= _MAX_NOTES:
                 break

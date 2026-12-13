@@ -19,3 +19,9 @@ def test_primary_mac_is_one_format_on_both_paths():
     net = {"data": [{"mac": "00:93:37:1A:29:F7", "gateway": [None]}, {"mac": "00:93:37:1A:29:F3", "gateway": ["192.168.1.1"]}]}
     assert _routed_mac(net) == "00:93:37:1a:29:f3"
     assert _routed_mac({"data": [{"mac": "00:93:37:1A:29:F7", "gateway": [None]}]}) is None
+
+
+def test_microsoft_template_sentences_are_not_patch_notes():
+    from grc.modules.sbp_inventory.kb_details import _BOILERPLATE
+    assert _BOILERPLATE.search("The following summary outlines key issues addressed by this update. Also, included are new features.")
+    assert not _BOILERPLATE.search("Addresses an issue with Canadian time zone settings where the wrong daylight saving rule applied.")
