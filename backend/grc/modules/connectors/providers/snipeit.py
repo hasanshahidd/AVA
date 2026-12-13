@@ -79,7 +79,9 @@ def _to_ci(r: Dict[str, Any]) -> ConfigurationItem:
         serial_number=_name(r.get("serial")), manufacturer=_name(r.get("manufacturer")),
         model=_name(r.get("model")), location=_name(r.get("location")) or _name(r.get("rtd_location")),
         status=_name(r.get("status_label")), raw=r,
-        owner=_name(r.get("assigned_to")),  # the user/location the asset is checked out to
+        # checked out to a location / asset: kept; to a user: a person, never put on the asset (owner rule)
+        owner=_name(r["assigned_to"]) if isinstance(r.get("assigned_to"), dict)
+        and r["assigned_to"].get("type") in ("location", "asset") else None,
     )
 
 

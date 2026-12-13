@@ -680,6 +680,9 @@ class ConfigurationItem:
     environment: Optional[str] = None
     # Installed programs in the agent's shape [{name, version, vendor, source}]; None = not read (the asset keeps its list).
     software: Optional[List[Dict[str, Any]]] = None
+    # CVEs the CMDB reports on the CI [{cve, ...}] -> the vulnerability register (as EndpointDevice); None = not read.
+    vulnerabilities: Optional[List[Dict[str, Any]]] = None
+    vulnerabilities_complete: bool = True
 
 
 class CmdbAdapter(BaseConnectorAdapter):

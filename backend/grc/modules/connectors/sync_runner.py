@@ -496,6 +496,7 @@ def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnectio
             groups.setdefault(key, []).append(t)
     assets: Dict[int, Any] = {}
     per_asset: Dict[int, list] = {}
+    missed = set()  # open tickets naming a CI that matches no asset: counted, never dropped silently
     for (serial, mac, host, ip, name), rows in groups.items():
         a = _match_ci_asset(db, conn.tenant_id, SimpleNamespace(
             serial_number=serial, mac_address=mac, fqdn=host if host and "." in host else None,
@@ -503,6 +504,8 @@ def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnectio
         if a is not None:
             assets[a.id] = a
             per_asset.setdefault(a.id, []).extend(rows)
+        else:
+            missed.update((t.kind, t.ticket_id) for t in rows)
     for aid in before:
         if aid not in per_asset:
             assets[aid], per_asset[aid] = db.get(ITAsset, aid), []
@@ -514,6 +517,8 @@ def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnectio
             result.errors.append(f"ticket summary for asset {aid}: {exc}")
     db.commit()
     result.details["asset_tickets"] = {"tickets": len(tickets), "matched": sum(1 for r in per_asset.values() if r)}
+    if missed:
+        result.details.setdefault("unmatched", {})["tickets"] = len(missed)
 
 
 def _ticket_severity(adapter, raw) -> Optional[str]:
@@ -717,6 +722,7 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
 
     source = f"cmdb:{conn.integration_type}"
     created = updated = programs = 0
+    vuln_batches = []
     from ...services.connector_asset import land_software
     for ci in cis:
         try:
@@ -731,6 +737,9 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
                 db.flush()
                 # the CMDB's installed-software report, only where no agent / other source holds the list
                 programs += 1 if land_software(db, asset, getattr(ci, "software", None)) else 0
+                if getattr(ci, "vulnerabilities", None) is not None:
+                    vuln_batches.append((asset, ci.host_name or ci.ip_address or ci.name, ci.vulnerabilities,
+                                         ci.vulnerabilities_complete))
                 if is_new:
                     from ...services.connector_asset import _journal_created
                     _journal_created(db, asset, getattr(get_provider_meta(conn.integration_type), "label", conn.integration_type))
@@ -751,6 +760,20 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
                               **({"software_lists": programs} if programs else {})}
     if getattr(adapter, "read_notes", None):  # which optional reports were read, cut short or refused
         result.details["extra_reads"] = adapter.read_notes
+    if getattr(adapter, "unmatched", None):   # report rows naming no CI of this import: counted, never dropped silently
+        result.details["unmatched"] = adapter.unmatched
+    if vuln_batches:  # after the commit: the register writer commits per host
+        meta = get_provider_meta(conn.integration_type)
+        try:
+            from ...services.connector_asset import write_connector_vulns
+            result.details["cmdb"]["vulnerabilities"] = write_connector_vulns(
+                db, tenant_id=conn.tenant_id, provider=conn.integration_type,
+                label=getattr(meta, "label", conn.integration_type), batches=[b[:3] for b in vuln_batches],
+                complete=all(b[3] for b in vuln_batches))
+        except Exception as exc:  # noqa: BLE001 - the CIs above stand
+            db.rollback()
+            logger.exception("%s: CVEs not written to the register", conn.integration_type)
+            result.errors.append(f"vulnerabilities: {exc}")
 
     if _cfg_truthy((conn.provider_config or {}).get("push_assets")):
         try:

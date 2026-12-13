@@ -74,7 +74,8 @@ def test_offset_paged_import_with_telemetry(sn, monkeypatch):
         (f"{7:032x}", "srv007", "srv007.corp.local", "10.1.0.7", "SN7")
     assert (c.manufacturer, c.model, c.os_name, c.ci_type) == ("Dell Inc.", "PowerEdge R650", "Linux Red Hat 9.4",
                                                                "cmdb_ci_linux_server")
-    assert (c.status, c.owner, c.environment, c.criticality) == ("Operational", "Jane Doe", "Production", None)
+    # owned_by is a person: never put on the asset (owner rule)
+    assert (c.status, c.owner, c.environment, c.criticality) == ("Operational", None, "Production", None)
     assert c.raw == _row(7)  # the whole CI record, not a field selection
     data = pick_fields(ASSET_FIELDS["servicenow_cmdb"], c.raw)
     assert (data["asset_tag"], data["cpu_core_count"], data["discovery_source"], data["chassis_type"]) == \

@@ -11,6 +11,7 @@ import re
 
 import pytest
 
+from grc.modules.connectors.providers import lansweeper
 from grc.modules.connectors.providers.lansweeper import LansweeperAdapter
 from grc.modules.connectors.asset_fields import ASSET_FIELDS
 from grc.services.connector_asset import flatten_record, pick_fields
@@ -87,7 +88,8 @@ def test_test_connection_ok_bad_token_and_wrong_site(ls):
 
 def test_cursor_paged_import_with_telemetry(ls):
     cis = _a().fetch_cis()
-    assert len(cis) == 1200 and len(ls.requests_to(URL)) == 3
+    # 3 pages of the base paths, then 3 pages for each further request of 30 paths
+    assert len(cis) == 1200 and len(ls.requests_to(URL)) == 3 * (1 + len(lansweeper._chunks()))
     assert {c.host for c in ls.calls} == {"api.lansweeper.com"}
     c = cis[0]
     assert (c.source_id, c.host_name, c.fqdn, c.ip_address, c.serial_number, c.model, c.os_name) == \

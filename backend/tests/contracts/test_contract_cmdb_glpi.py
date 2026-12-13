@@ -97,7 +97,8 @@ def test_range_paged_import_with_telemetry(glpi):
     c = cis[9]
     assert (c.source_id, c.name, c.serial_number, c.manufacturer, c.model, c.location, c.ci_type) == \
         ("10", "pc010", "GL-10", "Dell Inc.", "Latitude 7440", "Paris > HQ", "Laptop")
-    assert (c.status, c.owner, c.criticality, c.environment) == ("In use", "Marie Martin", None, None)
+    # users_id_tech is a person (owner rule): the group in charge is the owner
+    assert (c.status, c.owner, c.criticality, c.environment) == ("In use", "IT Paris", None, None)
     assert c.raw["serial"] == "GL-10" and c.raw["_networkports"]["NetworkPortEthernet"][0]["name"] == "eth0"
     data = pick_fields(ASSET_FIELDS["glpi"], c.raw)
     assert (data["inventory_source"], data["group"], data["tech_group"], data["uuid"], data["tco"]) == \

@@ -82,7 +82,8 @@ def test_offset_paged_import_relogin_and_telemetry(ar):
     c = cis[5]
     assert (c.source_id, c.host_name, c.fqdn, c.serial_number, c.manufacturer, c.model, c.location) == \
         ("OI-000005", "app005", "app005.corp.local", "BMC-5", "HPE", "ProLiant DL380", "Frankfurt")
-    assert (c.status, c.owner, c.criticality, c.environment) == ("Deployed", "Payments IT", None, None)
+    # OwnerName may name a person: never put on the asset (owner rule)
+    assert (c.status, c.owner, c.criticality, c.environment) == ("Deployed", None, None, None)
     data = pick_fields(ASSET_FIELDS["bmc_helix_cmdb"], c.raw)  # every form field comes back (no `fields` param)
     assert (data["type"], data["item"], data["region"], data["memory_kb"], data["dataset"]) == \
         ("Processing Unit", "Server", "EMEA", 268435456, "BMC.ASSET")

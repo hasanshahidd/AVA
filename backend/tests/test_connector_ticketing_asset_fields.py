@@ -161,6 +161,7 @@ def test_servicenow_ticket_summary_lands_on_the_matched_assets_only(sn, db):
     assert res.details["asset_tickets"] == {"tickets": 6, "matched": 2}   # INC3 names web-01 and (task_ci) srv01
     assert res.details["extra_reads"] == {"affected CIs (task_ci)": "1 rows", "task SLAs (task_sla)": "2 rows"}
     assert db.query(ITAsset).count() == 3                        # a ticket never creates an asset
+    assert res.details["unmatched"] == {"tickets": 1}            # INC4 names ci9, in no inventory: counted
 
     sec = _sec(db, 1, "servicenow")
     d = sec["data"]
