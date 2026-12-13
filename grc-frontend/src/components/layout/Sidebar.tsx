@@ -56,6 +56,7 @@ import {
   BrainCircuit,
   FlaskConical,
   Network,
+  SlidersHorizontal,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { clsx } from "clsx";
@@ -491,6 +492,8 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   // Discovery Hosts and Identity/SSO now live here as categories.
   { id: 'connectors',       label: 'Connectors',            icon: Plug },
   { id: 'audit',            label: 'Audit Logs',            icon: ScrollText },
+  // Main score weights + connector data weights (was the Risk Posture "Tune risk weights" popup).
+  { id: 'risk-scoring',     label: 'Risk scoring',          icon: SlidersHorizontal, href: '/admin/risk-scoring' },
   // Runtime safety around CAIVA's own AI features (settings + activity), next to /admin/ai-usage.
   { id: 'ai-guardrails',    label: 'AI Guardrails',         icon: ShieldAlert, href: '/admin/ai-guardrails' },
   // r16: the tenant's AI service, model and API key (Help Desk AI features); server env when nothing is saved.

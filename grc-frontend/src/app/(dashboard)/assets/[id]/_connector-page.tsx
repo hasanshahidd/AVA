@@ -65,14 +65,14 @@ function SyncButton({ page }: { page: ConnectorAssetPage }) {
   );
 }
 
-/** The field's label, plus (admins only) a link that opens Tune risk weights with this field ticked. */
+/** The field's label, plus (admins only) a link that opens Administration > Risk scoring with this field ticked. */
 function FieldLabel({ page, f, canTune, children }: { page: ConnectorAssetPage; f: ConnectorPageField; canTune: boolean; children?: React.ReactNode }) {
   return (
     <span className="group">
       {f.label}{children}
       {canTune && f.template !== false ? (
-        <Link href={`/risk-posture?weights=1&addField=${encodeURIComponent(`${page.provider}:${f.key}`)}`} data-use-in-risk={f.key}
-          title={`Count ${page.label}: ${f.label} in the Risk Posture score (opens Tune risk weights)`}
+        <Link href={`/admin/risk-scoring?addField=${encodeURIComponent(`${page.provider}:${f.key}`)}`} data-use-in-risk={f.key}
+          title={`Count ${page.label}: ${f.label} in the Risk Posture score (opens Risk scoring)`}
           className="ml-1.5 text-[10px] font-semibold text-[#005B96] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:underline">
           Use in Risk Posture
         </Link>

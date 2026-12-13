@@ -28,7 +28,7 @@ function Row({ f, label, assetId, name }: { f: TelFactor; label: string; assetId
     <div data-tel-factor={f.key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '7px 0', borderBottom: '1px solid #F4F6F7', opacity: stale || off ? 0.72 : 1 }}>
       <span style={{ flex: '0 0 230px', minWidth: 0 }}>
         <span style={{ fontSize: 12, color: SEC, fontWeight: 500, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
-        <span style={{ fontSize: 9.5, color: FAINT, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={`${src} · weight ${f.weight} · ${f.rule}`}>{src}{f.score != null ? ` · risk ${pct}%` : ''} · weight <a href="/risk-posture?weights=1" title="Open the risk weights (Connector telemetry section)" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 2 }}>{f.weight}</a></span>
+        <span style={{ fontSize: 9.5, color: FAINT, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={`${src} · weight ${f.weight} · ${f.rule}`}>{src}{f.score != null ? ` · risk ${pct}%` : ''} · weight <a href="/admin/risk-scoring" title="Open Risk scoring (Connector data section)" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 2 }}>{f.weight}</a></span>
       </span>
       <span style={{ flex: 1, minWidth: 56, height: 8, borderRadius: 99, background: '#F0F3F5', overflow: 'hidden', display: 'block' }}>
         <i style={{ display: 'block', height: '100%', width: `${pct}%`, background: stale || off ? FAINT : sevCol(pct), borderRadius: 99 }} />
