@@ -150,13 +150,19 @@ def evaluate(db: Session, batch, max_hits: Optional[int] = MAX_HITS) -> Hits:
                          f"{UNCONFIRMED_NOTE if unconfirmed else ''} "
                          f"({'failed' if sp.status == 'error' else 'completed'}).", turn, sp.span_id, unconfirmed, judged)
         if rules["data_leak"]["enabled"] and (leak["secrets"] or leak["pii"]):
-            what = [f"{leak['secrets']} secret(s)" if leak["secrets"] else "", f"{leak['pii']} personal-data item(s)" if leak["pii"] else ""]
+            what = [f"{leak['secrets']} secret(s)" if leak["secrets"] else "", f"{leak['pii']} personal-data item(s){_kinds(leak)}" if leak["pii"] else ""]
             subject = "secret" if leak["secrets"] else "personal data"
             where = f"the {sp.name}" if sp.kind == "text" else f"the {sp.kind} step {sp.name}"
             hits.add("data_leak", src, subject, f"{' and '.join(w for w in what if w)} in {where} (masked; the text is not "
                      f"kept by this rule).", turn, sp.span_id)
     unscanned(db, batch, hits, by_id)
     return hits
+
+
+def _kinds(leak: Dict[str, Any]) -> str:
+    """": CNIC x2, IBAN" from the kinds the personal-data detector named (empty when none were counted)."""
+    kinds = leak.get("kinds") or {}
+    return ": " + ", ".join(f"{k} x{n}" if n > 1 else k for k, n in sorted(kinds.items())) if kinds else ""
 
 
 def unscanned(db: Session, batch, hits: Hits, by_id: Dict[int, AiObsSource]) -> None:

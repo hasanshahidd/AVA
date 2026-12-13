@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -162,9 +162,10 @@ def _as_text(v: Any) -> Optional[str]:
         return None
 
 
-def scan_text(text: str, pii_mask: bool, cap: int = TEXT_CAP) -> Tuple[str, bool, int, int]:
+def scan_text(text: str, pii_mask: bool, cap: int = TEXT_CAP, kinds: Optional[Counter] = None) -> Tuple[str, bool, int, int]:
     """(masked text, truncated, secrets masked, personal-data hits). Secrets always masked; personal data
-    replaced only with pii_mask. Detector failures leave the secret rules' result (never the raw text)."""
+    replaced only with pii_mask. Detector failures leave the secret rules' result (never the raw text).
+    kinds: counts each personal-data kind found ("CNIC", "IBAN", "card number"...), for the rule hit's text."""
     from grc.ai_gateway.masking import mask_secrets
     cap = min(cap, TEXT_CAP)
     cut = len(text) > cap
@@ -175,6 +176,8 @@ def scan_text(text: str, pii_mask: bool, cap: int = TEXT_CAP) -> Tuple[str, bool
         from grc.ai_gateway import detectors
         hits = detectors.find(masked, LEAK_PII)
         pii = len(hits)
+        if kinds is not None:
+            kinds.update(detectors.readable(h.entity) for h in hits)
         if hits and pii_mask:
             masked = detectors.redact(masked, hits)
     except Exception:  # noqa: BLE001 - personal-data detection is best effort; secrets are already masked
@@ -399,13 +402,13 @@ class Batch:
         seen.add(f["span_id"])
         sp = AiObsSpan(tenant_id=self.tid, turn_id=t.id, **f)
         db.add(sp)
-        leak = {"secrets": 0, "pii": 0}
+        leak = {"secrets": 0, "pii": 0, "kinds": Counter()}
         for role, raw in texts[:MAX_TEXTS_PER_SPAN]:
             if self.text_left <= 0:
                 self.counts["texts_unscanned"] += 1          # past the batch budget: counted, never scanned or kept
                 self.unscanned[t.source_id] += 1
                 continue
-            masked, cut, n, pii = scan_text(raw, self.cfg["pii_mask"], self.text_left)
+            masked, cut, n, pii = scan_text(raw, self.cfg["pii_mask"], self.text_left, leak["kinds"])
             self.text_left -= min(len(raw), TEXT_CAP, self.text_left)
             leak["secrets"] += n
             leak["pii"] += pii

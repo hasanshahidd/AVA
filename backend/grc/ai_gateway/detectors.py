@@ -16,7 +16,7 @@ import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -94,14 +94,58 @@ def _version(dist: str) -> str:
         return "?"
 
 
-def _fallback_patterns(recognizers: List[dict]) -> Dict[str, List[re.Pattern]]:
-    out: Dict[str, List[re.Pattern]] = {
-        "EMAIL_ADDRESS": [re.compile(r"\b[\w.+-]+@[\w-]+(\.[\w-]+)+\b")],
-        "CREDIT_CARD": [re.compile(r"\b(?:\d[ -]?){13,16}\b")],
-        "IP_ADDRESS": [re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")],
+# How a masked value reads (<CNIC>, <IBAN>); other entities keep their own name (<CREDIT_CARD>, <EMAIL_ADDRESS>).
+LABELS = {"PK_CNIC": "CNIC", "IBAN_CODE": "IBAN"}
+
+
+_READABLE = {**LABELS, "CREDIT_CARD": "card number", "EMAIL_ADDRESS": "e-mail address", "PHONE_NUMBER": "phone number",
+             "US_SSN": "US SSN", "PERSON": "name"}
+
+
+def label(entity: str) -> str:
+    return LABELS.get(entity, entity)
+
+
+def readable(entity: str) -> str:
+    """The entity in plain words, for rule-hit texts ("CNIC", "IBAN", "card number")."""
+    return _READABLE.get(entity, entity)
+
+
+def luhn_ok(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        n = int(ch)
+        total += (n * 2 - 9 if n > 4 else n * 2) if i % 2 else n
+    return total % 10 == 0
+
+
+def iban_ok(value: str) -> bool:
+    """ISO 13616 check: 15-34 characters, country letters, then mod 97 of the rearranged number is 1."""
+    v = re.sub(r"\s", "", value).upper()
+    if not (15 <= len(v) <= 34 and v[:2].isalpha() and v[2:4].isdigit() and v.isalnum()):
+        return False
+    return int("".join(str(int(ch, 36)) for ch in v[4:] + v[:4])) % 97 == 1
+
+
+# The fallback's own patterns (Presidio brings its own CREDIT_CARD and IBAN_CODE recognizers, both checksum-validated).
+# A card is 13-19 digits in groups of 1-4 split by one space or dash; the match never takes a trailing separator.
+_IBAN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])")
+_CARD_RE = re.compile(r"(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])")
+_VALID = {"CREDIT_CARD": lambda t: luhn_ok(re.sub(r"\D", "", t)), "IBAN_CODE": iban_ok}
+
+
+def _fallback_patterns(recognizers: List[dict]) -> Dict[str, List[Tuple[re.Pattern, float]]]:
+    """{entity: [(pattern, score)]}: the config's recognizers with their own scores, so overlaps resolve as in
+    Presidio (a CNIC, 0.85-1.0, beats the card rule's 0.8 on the same digits)."""
+    out: Dict[str, List[Tuple[re.Pattern, float]]] = {
+        "EMAIL_ADDRESS": [(re.compile(r"\b[\w.+-]+@[\w-]+(\.[\w-]+)+\b"), 0.8)],
+        "CREDIT_CARD": [(_CARD_RE, 0.8)],
+        "IBAN_CODE": [(_IBAN_RE, 1.0)],
+        "IP_ADDRESS": [(re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"), 0.8)],
     }
     for rec in recognizers:
-        out.setdefault(rec["supported_entity"], []).extend(re.compile(p["regex"]) for p in rec["patterns"])
+        out.setdefault(rec["supported_entity"], []).extend((re.compile(p["regex"]), float(p.get("score", 0.8)))
+                                                           for p in rec["patterns"])
     return out
 
 
@@ -140,8 +184,9 @@ def find(text: str, entities: List[str]) -> List[Hit]:
                 hits.append(Hit(r.entity_type, r.start + off, r.end + off, float(r.score)))
     else:
         for ent in entities:
-            for rx in st["fallback_re"].get(ent, []):
-                hits.extend(Hit(ent, m.start(), m.end(), 0.8) for m in rx.finditer(text))
+            ok = _VALID.get(ent, bool)
+            for rx, score in st["fallback_re"].get(ent, []):
+                hits.extend(Hit(ent, m.start(), m.end(), score) for m in rx.finditer(text) if ok(m.group()))
     return _dedupe([h for h in hits if not _not_a_name(text, h)])
 
 
@@ -181,11 +226,11 @@ def redact(text: str, hits: List[Hit]) -> str:
     if st.get("anonymizer") is not None:
         from presidio_anonymizer.entities import OperatorConfig, RecognizerResult
         results = [RecognizerResult(h.entity, h.start, h.end, h.score) for h in hits]
-        ops = {h.entity: OperatorConfig("replace", {"new_value": f"<{h.entity}>"}) for h in hits}
+        ops = {h.entity: OperatorConfig("replace", {"new_value": f"<{label(h.entity)}>"}) for h in hits}
         return st["anonymizer"].anonymize(text=text, analyzer_results=results, operators=ops).text
     out, last = [], 0
     for h in hits:
-        out.append(text[last:h.start]); out.append(f"<{h.entity}>"); last = h.end
+        out.append(text[last:h.start]); out.append(f"<{label(h.entity)}>"); last = h.end
     out.append(text[last:])
     return "".join(out)
 

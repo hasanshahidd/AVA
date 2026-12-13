@@ -572,6 +572,15 @@ def test_data_leak(env):
     assert csv.status_code == 200 and "data_leak" in csv.text
 
 
+def test_data_leak_names_cnic_and_iban(env):
+    """A chat holding a CNIC and an IBAN (made-up numbers) is flagged with those labels, not as a card number."""
+    key = new_key(env, allowed_hosts=["ws01"])
+    ok(post(env, "traces", trace(prompt="CNIC 35202-1234567-1, IBAN PK36SCBL0000001123456702"), key))
+    (hit,) = hits(env, "data_leak")
+    assert "2 personal-data item(s): CNIC, IBAN" in hit.detail and "card" not in hit.detail
+    assert "35202-1234567-1" not in hit.detail and "PK36SCBL" not in hit.detail
+
+
 def test_budget_once_per_source_per_month(env):
     key = new_key(env, allowed_hosts=["ws01"])
     settings(env, rules={"budget": {"enabled": True, "usd_per_month": 0.001}})

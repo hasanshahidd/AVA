@@ -816,7 +816,8 @@ class _Store:
             b.unscanned[t.source_id] += 1
             return
         cap = TOOL_TEXT_CAP if role.startswith("tool") else b.text_left
-        masked, cut, n, pii = ingest.scan_text(raw, b.cfg["pii_mask"], min(cap, b.text_left))
+        kinds = Counter()
+        masked, cut, n, pii = ingest.scan_text(raw, b.cfg["pii_mask"], min(cap, b.text_left), kinds)
         b.text_left -= min(len(raw), ingest.TEXT_CAP, b.text_left)
         if b.cfg["capture_text"] and at is not None:
             # the same line stored before the line keys changed (no time then): give it this key and time, never a copy
@@ -835,7 +836,7 @@ class _Store:
             b.leaks[t.id]["pii"] += pii
             step = SimpleNamespace(kind="text", name=f"{role.replace('_', ' ')} text", span_id=d.get("span_id") or line,
                                    model=None, tool_name=None, status="ok")
-            b.new_spans.append((step, t, {"secrets": n, "pii": pii}))
+            b.new_spans.append((step, t, {"secrets": n, "pii": pii, "kinds": kinds}))
 
     # one chunk
     def apply(self, recs: Iterable[Rec]) -> None:

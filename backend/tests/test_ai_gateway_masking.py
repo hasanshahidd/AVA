@@ -58,3 +58,39 @@ def test_a_cut_never_leaves_half_a_secret():
     from grc.ai_gateway.customer import content
     assert content._cut_strings("hello sk-12345678901234567890", 15) == "hello " + content._CUT
     assert content._cut_strings("short words here", 11) == "short words" + content._CUT
+
+
+# ─── personal data: CNIC, IBAN, card (made-up numbers) ───────────────────────
+
+@pytest.mark.parametrize("text, masked", [
+    ("CNIC 35202-1234567-1 ok", "CNIC <CNIC> ok"),
+    ("CNIC 3520212345671 ok", "CNIC <CNIC> ok"),
+    ("IBAN PK36SCBL0000001123456702 ok", "IBAN <IBAN> ok"),
+    ("IBAN PK36 SCBL 0000 0011 2345 6702 ok", "IBAN <IBAN> ok"),
+    ("to DE89370400440532013000 and GB82 WEST 1234 5698 7654 32.", "to <IBAN> and <IBAN>."),
+    ("card 4111 1111 1111 1111 then", "card <CREDIT_CARD> then"),
+    ("card 4111-1111-1111-1111, ok", "card <CREDIT_CARD>, ok"),
+])
+def test_cnic_iban_and_card_are_masked_with_their_own_label(text, masked):
+    from grc.ai_gateway import detectors, rails
+    assert detectors.redact(text, detectors.find(text, rails.PII_INPUT)) == masked
+
+
+@pytest.mark.parametrize("text", [
+    "IBAN PK00SCBL0000001123456702 fails its check digits",
+    "order 4111 1111 1111 1112 fails Luhn",
+    "ticket ABCD12345678901234 is no IBAN",
+    "build 8520212345672 starts with 8 (no province) and fails Luhn",
+])
+def test_numbers_that_fail_their_check_are_left_alone(text):
+    from grc.ai_gateway import detectors, rails
+    hits = detectors.find(text, ["IBAN_CODE", "CREDIT_CARD", "PK_CNIC"])
+    assert hits == [], [(h.entity, text[h.start:h.end]) for h in hits]
+
+
+def test_hit_summary_and_readable_names_use_the_labels():
+    from grc.ai_gateway import detectors, rails
+    text = "CNIC 35202-1234567-1, IBAN PK36SCBL0000001123456702"
+    assert rails._summary(detectors.find(text, rails.PII_INPUT)) == ("CNIC x1, IBAN x1", 2)
+    assert [detectors.readable(e) for e in ("PK_CNIC", "IBAN_CODE", "CREDIT_CARD")] == ["CNIC", "IBAN", "card number"]
+    assert detectors.iban_ok("pk36 scbl 0000 0011 2345 6702") and not detectors.iban_ok("PK36SCBL00000011234567")

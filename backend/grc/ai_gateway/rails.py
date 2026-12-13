@@ -26,7 +26,7 @@ def hit(guardrail: str, mode: str, detail: str, count: int = 1) -> Dict[str, Any
 def _summary(found: Iterable[detectors.Hit]) -> Tuple[str, int]:
     counts: Dict[str, int] = {}
     for h in found:
-        counts[h.entity] = counts.get(h.entity, 0) + 1
+        counts[detectors.label(h.entity)] = counts.get(detectors.label(h.entity), 0) + 1
     return ", ".join(f"{k} x{v}" for k, v in sorted(counts.items())), sum(counts.values())
 
 
