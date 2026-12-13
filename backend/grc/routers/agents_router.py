@@ -970,7 +970,11 @@ def _store_ai_usage(db: Session, agent, body: Dict[str, Any]) -> Dict[str, Any]:
     host = db.get(ITAsset, agent.asset_id) if agent.asset_id else None
     if host is None or host.tenant_id != agent.tenant_id:
         raise HTTPException(409, "report the host first")
-    from grc.modules.ai_observability.local_usage import wanted_since
+    from grc.modules.ai_observability.local_usage import holds_history, wanted_since
+    if body.get("resumed") is True and not holds_history(db, agent.tenant_id, host.id):
+        # the agent read this host's history before but none of it is here (the asset was deleted and re-added):
+        # agents >= 1.4.2 drop their positions and send it all again
+        return {"ok": True, "reset": True}
     out = {"ok": True, **store_push(db, agent.tenant_id, host, body, "agent")}
     return {**out, "want": wanted_since(db, agent.tenant_id, host.id)}   # agents >= 1.4.2 read that history next
 

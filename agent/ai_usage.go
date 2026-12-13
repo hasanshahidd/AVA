@@ -448,6 +448,14 @@ type usageState struct {
 	Want string                     `json:"want"` // RFC 3339, from the server: a user asked for history back to here
 }
 
+// errUsageReset ends a run whose positions the server told it to drop; the next run reads the history again.
+var errUsageReset = errors.New("AI usage: the server has none of this host's history, reading it again")
+
+func usageLoadStateEmpty() usageState {
+	return usageState{Off: map[string]int64{}, Line: map[string]int64{}, Mark: map[string]string{},
+		Cur: map[string]json.RawMessage{}, Gap: map[string]usageGap{}}
+}
+
 func usageLoadState() usageState {
 	st := usageState{}
 	if b, err := os.ReadFile(usageStatePath()); err == nil {
@@ -654,6 +662,7 @@ func usageRun(apiToken string, deadline time.Time) error {
 	files := usageFiles(spec, aiHomes(runtime.GOOS))
 	st := usageLoadState()
 	recent, _ := time.Parse(time.RFC3339, spec.Recent)
+	resumed := len(st.Off)+len(st.Mark)+len(st.Cur) > 0 // positions from earlier runs: the server should hold that history
 	want, _ := time.Parse(time.RFC3339, st.Want)
 	live := map[string]bool{}
 	for _, f := range files {
@@ -683,7 +692,7 @@ func usageRun(apiToken string, deadline time.Time) error {
 	next := cloneState(st) // positions of what is pending; saved once the server stored it
 	flush := func() error {
 		rb, code, err := post(base()+"/api/agents/ai-usage", apiToken, map[string]any{
-			"files": pending, "progress": usageProgress(files, next.Off, next.Gap, unreadable)})
+			"files": pending, "progress": usageProgress(files, next.Off, next.Gap, unreadable), "resumed": resumed})
 		if err != nil {
 			return err
 		}
@@ -691,10 +700,15 @@ func usageRun(apiToken string, deadline time.Time) error {
 			return fmt.Errorf("push refused (%d): %.200s", code, string(rb))
 		}
 		var reply struct {
-			Want string `json:"want"` // the next run fills older history back to here at full speed
+			Want  string `json:"want"`  // the next run fills older history back to here at full speed
+			Reset bool   `json:"reset"` // the server holds none of this host's history (its asset was deleted): read again
 		}
 		if json.Unmarshal(rb, &reply) == nil {
 			next.Want = reply.Want
+		}
+		if reply.Reset {
+			usageSaveState(usageLoadStateEmpty())
+			return errUsageReset
 		}
 		st, pending, pendingBytes, pushed = cloneState(next), nil, 0, true
 		usageSaveState(st)

@@ -866,6 +866,13 @@ def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int
             read_now(db, tenant_id, host_id)
 
 
+def holds_history(db: Session, tenant_id: int, host_id: int) -> bool:
+    """Whether any of this host's AI programs has a source here (its history was received before)."""
+    fps = [hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest() for k in USAGE_SOURCES]
+    return db.query(AiObsSource.id).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint.in_(fps)).first() \
+        is not None
+
+
 def wanted_since(db: Session, tenant_id: int, host_id: int) -> Optional[str]:
     """How far back a user asked to see this host's history, while some of it is still unread (RFC 3339, or None)."""
     from sqlalchemy import func

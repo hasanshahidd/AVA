@@ -1610,3 +1610,15 @@ def test_sources_carry_their_read_progress(env):
     q(env, reading)
     sync = env["client"].get("/ai-observability/sources").json()["sources"][0]["sync"]
     assert (sync["percent"], sync["done"], sync["files"], sync["origin"]) == (25.0, 3 * 2**30, 40, "agent")
+
+
+def test_holds_history_tells_a_re_added_host_from_one_whose_history_is_here(env):
+    import hashlib
+    from grc.modules.ai_observability import local_usage as LU
+    db = env["dbs"]["acme"]()
+    assert not LU.holds_history(db, 1, 77)                     # deleted and re-added: the agent must send it all again
+    db.add(AiObsSource(tenant_id=1, fingerprint=hashlib.sha256(b"local|77|claude-code").hexdigest(),
+                       service_name="Claude Code"))
+    db.commit()
+    assert LU.holds_history(db, 1, 77) and not LU.holds_history(db, 1, 78) and not LU.holds_history(db, 2, 77)
+    db.close()
