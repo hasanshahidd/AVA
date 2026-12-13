@@ -178,6 +178,12 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
     base = db.query(T).filter(T.tenant_id == tid, T.session_id == s.id)
     # each turn keeps its number in the whole session, whatever the filter
     numbered = {tid_: i for i, (tid_,) in enumerate(base.with_entities(T.id).order_by(T.started_at, T.id), 1)}
+    # a person's prompts are numbered on their own; a turn begun by a background task or another session has none
+    prompt_no, n = {}, 0
+    for tid_, by_person in base.with_entities(T.id, T.by_person).order_by(T.started_at, T.id):
+        if by_person is not False:
+            n += 1
+            prompt_no[tid_] = n
     since, until = _naive(since), _naive(until)
     if since:
         base = base.filter(T.started_at >= since)
@@ -223,7 +229,8 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
 
     return {"total": total, "turns_in_session": len(numbered), "offset": offset, "can_read_content": can_read,
             "content_deleted": bool(s.content_deleted_at),
-            "turns": [{"id": t.id, "idx": numbered.get(t.id, offset + i + 1), "started_at": stats.iso(t.started_at),
+            "turns": [{"id": t.id, "idx": numbered.get(t.id, offset + i + 1), "prompt_no": prompt_no.get(t.id),
+                       "by_person": t.by_person is not False, "started_at": stats.iso(t.started_at),
                        "ended_at": stats.iso(t.ended_at), "duration_ms": t.duration_ms,
                        "first_token_ms": t.first_token_ms, "model": t.model, "tokens_in": t.tokens_in,
                        "tokens_out": t.tokens_out, "cache_read": t.cache_read, "cache_write": t.cache_write,

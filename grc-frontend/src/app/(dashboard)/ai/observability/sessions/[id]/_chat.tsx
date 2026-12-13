@@ -99,7 +99,7 @@ function PromptStack({ items }: { items: ChatItem[] }) {
   return (
     <div className="flex flex-row-reverse gap-2" data-chat-prompts={items.length}>
       <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full" style={{ background: T.base, color: '#fff' }} aria-hidden><User size={13} /></span>
-      <div className="flex min-w-0 max-w-[70%] flex-col items-end gap-1">
+      <div className="flex min-w-0 max-w-[75%] flex-col items-end gap-1">
         {later > 0 && (
           <p className="m-0 text-[10.5px]" style={{ color: T.muted }}>{items.length} messages · {later} sent while the AI was working</p>
         )}
@@ -403,15 +403,22 @@ function TurnChat({ t }: { t: ChatTurn }) {
   const replies = useMemo(() => t.items.filter((i) => i.role === 'reply'), [t.items]);
   const calls = useMemo(() => toolCalls(t.items), [t.items]);
   const blocks = useMemo(() => conversationBlocks(t.items), [t.items]);
-  const background = blocks.length > 0 && blocks.every((b) => b.kind === 'event');
+  // no prompt a person typed: a background task's, another session's or the AI's own continuation
+  const background = t.by_person === false || !blocks.some((b) => b.kind === 'prompts');
   const when = shortWhen(t.started_at);
   return (
     <section id={`prompt-${t.idx}`} tabIndex={-1} className="flex scroll-mt-2 flex-col gap-2 border-t px-4 py-3 outline-none" style={{ borderColor: T.line }}
       data-chat-turn={t.idx} data-chat-background={background || undefined} aria-label={background ? `Background message ${t.idx}` : `Prompt ${t.idx}`}>
       {!background && (
         <p className="m-0 flex items-center justify-between gap-2 text-[11px]" style={{ color: T.muted }}>
-          <span className="font-semibold" style={{ color: T.ink2 }}>Prompt {t.idx}</span>
+          <span className="font-semibold" style={{ color: T.ink2 }}>Prompt {t.prompt_no ?? t.idx}</span>
           <span className="tabular-nums">{when}</span>
+        </p>
+      )}
+      {background && !blocks.length && (
+        <p className="m-0 flex items-center justify-center gap-2 text-[11.5px]" style={{ color: T.muted }} data-chat="event">
+          <span className="rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.soft, color: T.base }}>Background</span>
+          The AI went on without a new prompt (after a background task or another session&apos;s message) · {when}
         </p>
       )}
       {blocks.map((b, i) => (b.kind === 'event'
@@ -505,7 +512,7 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown }: {
             <Empty title={filtered ? 'No prompts match these filters' : 'No prompts in this session'}>
               {filtered ? 'Widen the time range, clear the search or turn off a filter.' : undefined}
             </Empty>
-          ) : p.turns.map((t) => <TurnChat key={t.id} t={t} />)}
+          ) : <div className="mx-auto w-full max-w-[820px]" data-chat-column>{p.turns.map((t) => <TurnChat key={t.id} t={t} />)}</div>}
           {p.turns.length > 3 && p.total > CHAT_PAGE && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[12px] tabular-nums" style={{ borderColor: T.line, color: T.muted }}>
               <span>{count}</span>

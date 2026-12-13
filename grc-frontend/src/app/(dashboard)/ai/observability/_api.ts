@@ -106,7 +106,8 @@ export type LocalUsageParams = { key?: string; since?: string; until?: string; h
 export type ChatItem = { role: 'prompt' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
   secrets_masked: number; pii_masked: boolean; span_id: string | null; tool: string | null; tool_status: 'ok' | 'error' | null; tool_ms: number | null };
 /** idx is the prompt's number in the whole session (whatever the filter); duration_ms is its active time. */
-export type ChatTurn = { id: number; idx: number; started_at: string | null; ended_at: string | null; duration_ms: number; first_token_ms: number | null;
+export type ChatTurn = { id: number; idx: number; /** the person's prompt number; null: begun by a background task or another session */
+  prompt_no?: number | null; by_person?: boolean; started_at: string | null; ended_at: string | null; duration_ms: number; first_token_ms: number | null;
   model: string | null; tokens_in: number; tokens_out: number; cache_read: number; cache_write: number; cost_usd: number | null; status: 'ok' | 'error';
   errors: number; rule_hits: number; tool_calls: number; tools_used: { name: string; count: number }[]; items: ChatItem[] };
 export type ChatPage = { total: number; turns_in_session: number; offset: number; can_read_content: boolean; content_deleted: boolean; turns: ChatTurn[] };

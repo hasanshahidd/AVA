@@ -713,7 +713,7 @@ def turn_view(t: AiObsTurn, idx: int) -> Dict[str, Any]:
             "model": t.model, "spans": t.spans, "tool_calls": t.tool_calls, "tokens_in": t.tokens_in, "tokens_out": t.tokens_out,
             "cache_read": t.cache_read, "cache_write": t.cache_write, "cost_usd": t.cost_usd, "status": t.status,
             "errors": t.errors, "rule_hits": t.rule_hits, "has_content": bool(t.has_content),
-            "prompt_length": t.prompt_length, "first_token_ms": t.first_token_ms,
+            "prompt_length": t.prompt_length, "first_token_ms": t.first_token_ms, "by_person": t.by_person is not False,
             "review_status": t.review_status, "review": t.review, "evaluation": t.evaluation}
 
 
@@ -727,7 +727,7 @@ def _cards(turns: List[Dict[str, Any]], s_cost, tin, tout, cache_read, cache_wri
     n = len(turns)
     durs = [t["duration_ms"] or 0 for t in turns]
     base = tin + cache_read
-    return {"turns": n, "errors": sum(1 for t in turns if t["status"] == "error"),
+    return {"turns": sum(1 for t in turns if t.get("by_person", True)), "errors": sum(1 for t in turns if t["status"] == "error"),
             "error_rate": round(sum(1 for t in turns if t["status"] == "error") / n, 4) if n else 0.0,
             "duration_avg_ms": round(sum(durs) / n) if n else None, "duration_max_ms": max(durs) if durs else None,
             "duration_total_ms": sum(durs), "cost_usd": s_cost, "tokens_in": tin, "tokens_out": tout,

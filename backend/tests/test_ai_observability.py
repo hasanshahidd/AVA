@@ -1623,3 +1623,13 @@ def test_holds_history_tells_a_re_added_host_from_one_whose_history_is_here(env)
     db.commit()
     assert LU.holds_history(db, 1, 77) and not LU.holds_history(db, 1, 78) and not LU.holds_history(db, 2, 77)
     db.close()
+
+
+def test_the_prompts_card_counts_only_turns_a_person_began():
+    from grc.modules.ai_observability import stats
+    turns = [{"status": "ok", "duration_ms": 10, "by_person": True},
+             {"status": "ok", "duration_ms": 5, "by_person": False},
+             {"status": "error", "duration_ms": 5}]
+    cards = stats._cards(turns, 0.0, 0, 0, 0, 0)
+    assert cards["turns"] == 2  # the background-task turn is not one of the person's prompts
+    assert cards["errors"] == 1 and cards["duration_total_ms"] == 20
