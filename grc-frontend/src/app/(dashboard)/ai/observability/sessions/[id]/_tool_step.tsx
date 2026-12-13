@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { ChatItem } from '../../_api';
+import { Deletable } from './_delete';
 import { ms } from '../../_ui';
 
 export type ToolCall = { id: string; tool: string; input?: ChatItem; output?: ChatItem };
@@ -166,14 +167,16 @@ export function ToolStep({ c, note, onOpen }: { c: ToolCall; note?: string; onOp
   const chevron = { size: 12, className: 'shrink-0', 'aria-hidden': true, style: { color: T.faint } } as const;
   return (
     <li className="min-w-0" data-chat="tool" data-chat-failed={failed || undefined}>
-      <button type="button" onClick={onOpen ?? (() => setOpen((v) => !v))}
-        {...(onOpen ? { 'aria-haspopup': 'dialog' as const } : { 'aria-expanded': open, 'aria-controls': id })}
-        className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-[3px] text-left text-[12px] ${failed ? 'hover:bg-[#FBE7E7]' : 'hover:bg-[#F1F4F6]'} ${focusRing}`}
-        style={failed ? { background: '#FDF3F3' } : undefined}>
-        {onOpen ? <PanelRightOpen {...chevron} /> : open ? <ChevronDown {...chevron} /> : <ChevronRight {...chevron} />}
-        <StepSummary c={c} note={note} />
-      </button>
-      {open && <div id={id} className="mb-1.5 ml-5 mt-1 min-w-0"><CallDetail c={c} /></div>}
+      <Deletable ids={[c.input?.id, c.output?.id].filter((x): x is number => x != null)} what="tool step" small>
+        <button type="button" onClick={onOpen ?? (() => setOpen((v) => !v))}
+          {...(onOpen ? { 'aria-haspopup': 'dialog' as const } : { 'aria-expanded': open, 'aria-controls': id })}
+          className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-[3px] text-left text-[12px] ${failed ? 'hover:bg-[#FBE7E7]' : 'hover:bg-[#F1F4F6]'} ${focusRing}`}
+          style={failed ? { background: '#FDF3F3' } : undefined}>
+          {onOpen ? <PanelRightOpen {...chevron} /> : open ? <ChevronDown {...chevron} /> : <ChevronRight {...chevron} />}
+          <StepSummary c={c} note={note} />
+        </button>
+        {open && <div id={id} className="mb-1.5 ml-5 mt-1 min-w-0"><CallDetail c={c} /></div>}
+      </Deletable>
     </li>
   );
 }

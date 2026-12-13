@@ -11,7 +11,7 @@ import { DEFAULT_STREAM, QK, getSources, type Filters, type Source, type SyncPro
 import { Empty, SourceMark } from './_ui';
 
 const MAX_ROWS = 4;                       // more programs reading than this: one summary line
-const READING_LINE = "The last 24 hours are read on their own; older days are read when you pick a longer range. New chats arrive every minute.";
+const READING_LINE = "The last 24 hours are read on their own; older days only when someone asks for them (Read back to…). New chats arrive every minute.";
 
 export const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 export const pctText = (p: number) => `${p.toFixed(p < 10 ? 1 : 0)}%`;
@@ -175,7 +175,7 @@ export function useReadingNote(f: Filters): ReadingNote | null {
   const who = hosts.length === 1 ? `${hosts[0]}'s` : `${hosts.length} PCs'`;
   if (rows.every(recentReady))            // nothing recent is waiting: an empty recent range really had no AI use
     return { title: `${who[0].toUpperCase()}${who.slice(1)} last 24 hours are read; the older days you picked: ${pctText(percent)}`, percent,
-      body: 'Nothing in this range yet. The older days appear as the PC reads them (it started when you picked the range).' };
+      body: 'Nothing in this range yet. The older days appear as the PC reads them (after someone asked for them).' };
   return { title: `Still reading ${who} AI history (${pctText(percent)})`, percent,
     body: 'Sessions appear as they are read: the last 24 hours first, then older days.' };
 }

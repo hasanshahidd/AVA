@@ -10,3 +10,6 @@ export type ChatDetail = { kind: 'event'; item: ChatItem } | { kind: 'call'; cal
 
 export const DetailContext = createContext<(d: ChatDetail) => void>(() => undefined);
 export const useOpenDetail = () => useContext(DetailContext);
+
+/** Deletes chat lines by id (the chat removes them at once and puts them back if the server refuses); null: not offered. */
+export const DeleteContext = createContext<((ids: number[]) => void) | null>(null);

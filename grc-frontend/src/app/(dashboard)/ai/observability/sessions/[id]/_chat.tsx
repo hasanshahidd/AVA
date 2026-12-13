@@ -8,14 +8,18 @@
  *  opens in a side window. Turns no person started are shown in full under a grey rail. Filtered by range chips, time,
  *  text (administrators), errors or rule hits on the server (GET /sessions/{id}/conversation, each page read audited)
  *  and by who began the turn here. Plus what the session touched (files, programs, websites, MCP servers). */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { isAxiosError } from 'axios';
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { Bot, ChevronDown, ChevronUp, Search } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
-import { CHAT_PAGE, type ChatItem, type ChatTurn, type SessionActivity, type SubAgent } from '../../_api';
-import { Box, DateTimeRange, Empty, Failed, Loading, btn, compact, ms, shortWhen, usd } from '../../_ui';
-import { DetailContext, type ChatDetail } from './_detail_ctx';
+import { CHAT_PAGE, deleteChatItem, errText, type ChatItem, type ChatPage, type ChatTurn, type SessionActivity, type SubAgent } from '../../_api';
+import { OlderDays } from '../../_older';
+import { hostOf, useSources } from '../../_reading';
+import { Box, CustomRange, Empty, Failed, Loading, btn, compact, ms, shortWhen, usd } from '../../_ui';
+import { DeleteContext, DetailContext, type ChatDetail } from './_detail_ctx';
 import { ChatDrawer } from './_drawer';
-import { RANGE_CHIPS, chatRange, countLine, useChatFeed, windowOf, type ChatFilter, type ChatRange } from './_feed';
+import { RANGE_CHIPS, chatRange, countLine, useChatFeed, windowOf, withoutItems, type ChatFilter, type ChatRange } from './_feed';
 import { Timeline, eventInfo } from './_timeline';
 import { friendlyTool } from './_tool_step';
 
@@ -25,7 +29,7 @@ const pill = 'inline-flex items-center rounded-full px-1.5 py-[1px] text-[10.5px
 
 function UsageStrip({ t }: { t: ChatTurn }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b px-3 py-1.5 text-[11px] tabular-nums" style={{ borderColor: T.line, background: T.subtle, color: T.muted }}>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b px-2.5 py-1 text-[11px] tabular-nums" style={{ borderColor: T.line, background: T.subtle, color: T.muted }}>
       {t.model && <span className="font-mono font-semibold" style={{ color: T.ink2 }}>{t.model}</span>}
       <span title="Time the AI was busy on this prompt; pauses over 15 minutes are not counted">answered in <b className="font-semibold" style={{ color: T.ink2 }}>{ms(t.duration_ms)}</b></span>
       {t.first_token_ms != null && t.first_token_ms > 0 && <span title="From the prompt to the AI's first words">first reply {ms(t.first_token_ms)}</span>}
@@ -82,7 +86,7 @@ function AiCard({ t, work, agents, showAll, canRead }: { t: ChatTurn; work: Chat
       <div className="min-w-0 flex-1 overflow-hidden rounded-2xl rounded-tl-sm border bg-white" style={{ borderColor: T.border }}>
         <span className="sr-only">AI: </span>
         <UsageStrip t={t} />
-        <div className="px-2 py-2">
+        <div className="px-1.5 py-1.5">
           {work.length ? <Timeline items={work} agents={agents} showAll={showAll} />
             : <p className="m-0 px-1.5 text-[12px]" style={{ color: T.faint }}>{t.items.length ? 'No written answer was kept for this prompt.' : 'No text was kept for this prompt.'}</p>}
         </div>
@@ -107,7 +111,7 @@ function TurnChat({ t, agents, showAll, canRead }: { t: ChatTurn; agents: Record
   const background = isBackground(t);
   const when = shortWhen(t.started_at);
   return (
-    <section id={`prompt-${t.idx}`} tabIndex={-1} className="flex scroll-mt-2 flex-col gap-2 border-t px-4 py-3 outline-none"
+    <section id={`prompt-${t.idx}`} tabIndex={-1} className="flex scroll-mt-2 flex-col gap-1.5 border-t px-3 py-2 outline-none"
       style={background ? { borderTopColor: T.line, borderLeft: `3px solid ${T.border}`, background: '#FBFCFD' } : { borderColor: T.line }}
       data-chat-turn={t.idx} data-chat-background={background || undefined} aria-label={background ? `Background turn ${t.idx}` : `Prompt ${t.prompt_no ?? t.idx}`}>
       <p className="m-0 flex items-center justify-between gap-2 text-[11px]" style={{ color: T.muted }}>
@@ -159,13 +163,13 @@ function ViewSwitch({ view, setView }: { view: View; setView: (v: View) => void 
   );
 }
 
-function RangeChips({ f, pick }: { f: ChatFilter; pick: (r: ChatRange) => void }) {
-  const custom = !f.range && !!(f.since || f.until);
+function RangeChips({ f, pick, custom }: { f: ChatFilter; pick: (r: ChatRange) => void; custom: (since?: string, until?: string) => void }) {
+  const isCustom = !f.range && !!(f.since || f.until);
   return (
     <div role="group" aria-label="Which turns of the chat" className="flex flex-wrap items-center gap-1.5" data-chat-range>
       <span className="text-[12px] font-semibold" style={{ color: T.ink2 }}>Show:</span>
       {RANGE_CHIPS.map((c) => {
-        const on = f.range === c.v || (c.v === 'all' && !f.range && !custom);
+        const on = f.range === c.v || (c.v === 'all' && !f.range && !isCustom);
         return (
           <button key={c.v} type="button" aria-pressed={on} onClick={() => pick(c.v)}
             className={`rounded-full border px-2.5 py-[2px] text-[11.5px] font-semibold ${focusRing}`}
@@ -174,9 +178,37 @@ function RangeChips({ f, pick }: { f: ChatFilter; pick: (r: ChatRange) => void }
           </button>
         );
       })}
-      {custom && <span className="text-[11.5px]" style={{ color: T.muted }}>(the dates picked)</span>}
+      <CustomRange since={f.since} until={f.until} active={isCustom} onApply={custom} />
     </div>
   );
+}
+
+/** A desktop app that keeps its chats on the vendor's servers: why its chat has only times and titles. */
+function vendorNote(app?: string | null): string | null {
+  if (!app) return null;
+  if (/chatgpt/i.test(app) && /desktop/i.test(app)) return "The ChatGPT desktop app keeps its messages on OpenAI's servers, not on this PC, so only the times and titles of its chats show here.";
+  if (/claude desktop/i.test(app)) return "The Claude desktop app keeps its messages on Anthropic's servers, not on this PC, so only the times and titles (and its MCP tool calls) show here.";
+  return null;
+}
+
+/** Deletes chat lines: gone from the view at once, back with a message if the server refuses (404 = already gone). */
+function useDeleteItems(sid: string) {
+  const qc = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const remove = useCallback((ids: number[]) => {
+    const key = ['ai-obs', 'chat-feed', sid];
+    const before = qc.getQueriesData<InfiniteData<ChatPage>>({ queryKey: key });
+    void qc.cancelQueries({ queryKey: key });
+    qc.setQueriesData<InfiniteData<ChatPage>>({ queryKey: key }, (old) => (old ? withoutItems(old, ids) : old));
+    const gone = (e: unknown) => { if (isAxiosError(e) && e.response?.status === 404) return null; throw e; };
+    Promise.all(ids.map((id) => deleteChatItem(sid, id).catch(gone)))
+      .then(() => setError(null))
+      .catch((e: unknown) => {
+        before.forEach(([k, v]) => qc.setQueryData(k, v));
+        setError(isAxiosError(e) && e.response?.status === 403 ? 'Only administrators can delete messages.' : errText(e, 'delete'));
+      });
+  }, [qc, sid]);
+  return { remove, error };
 }
 
 const loadBtn = `${btn} mx-auto my-2 flex w-fit items-center gap-1 !px-3 !py-1 !text-[12px]`;
@@ -200,10 +232,14 @@ function useChatScroll(ready: boolean, feedKey: string, firstFrom: number, botto
 
 /** The conversation as a chat: newest turns at the bottom of its own scroll box, older ones loaded on top; `target`
  *  (a turn's number) is scrolled to once shown; `onJump` brings a turn that is not loaded (the page loads its part). */
-export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJump }: {
+export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJump, sourceId, app }: {
   sid: string; f: ChatFilter; setF: (f: ChatFilter) => void; canSearch: boolean; target: number | null; onTargetShown: () => void; onJump: (idx: number) => void;
+  /** the session's program: its reading of older days, and what an empty chat means */
+  sourceId?: number | null; app?: string | null;
 }) {
   const q = useChatFeed(sid, f, canSearch);
+  const { remove, error: delError } = useDeleteItems(sid);
+  const source = useSources().data?.sources.find((s) => s.id === sourceId);
   const [draft, setDraft] = useState(f.q ?? '');
   const [view, setView] = useState<View>('all');
   const [detail, setDetail] = useState<ChatDetail | null>(null);
@@ -229,15 +265,14 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
   const filtered = !!(f.since || f.until || f.only || (canSearch && f.q));
   const note = !w ? null : !w.canRead ? 'Only administrators read the conversation text; the timings, counts and tools are shown.'
     : w.deleted ? 'The conversation text of this session was deleted; the timings and counts stay.'
-      : w.turns.length && w.turns.every((t) => !t.items.length) ? 'Text capture is off for this organisation, so only the timings and counts were kept.' : null;
+      : w.turns.length && w.turns.every((t) => !t.items.length) ? (vendorNote(app) ?? 'Text capture is off for this organisation, so only the timings and counts were kept.') : null;
   const earlier = w ? Math.min(CHAT_PAGE, w.from - 1) : 0;
 
   return (
     <div data-chat-view>
-      <div className="flex flex-col gap-2 border-b px-4 py-2" style={{ borderColor: T.border, background: T.subtle }}>
-        <RangeChips f={f} pick={(r) => set(chatRange(r))} />
+      <div className="flex flex-col gap-1.5 border-b px-3 py-1.5" style={{ borderColor: T.border, background: T.subtle }}>
+        <RangeChips f={f} pick={(r) => set(chatRange(r))} custom={(since, until) => set({ since, until, range: since || until ? undefined : 'all' })} />
         <div className="flex flex-wrap items-center gap-2">
-          <DateTimeRange since={f.since} until={f.until} onChange={(since, until) => set({ since, until, range: undefined })} />
           {canSearch && (
             <form role="search" className="relative" onSubmit={(e) => { e.preventDefault(); set({ q: draft.trim() || undefined }); }}>
               <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" style={{ color: T.faint }} aria-hidden />
@@ -253,8 +288,14 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
       </div>
       {q.isLoading ? <Loading what="the conversation" /> : q.isError || !w ? <Failed message="Could not load the conversation." onRetry={() => q.refetch()} /> : (
         <div className={q.isPlaceholderData ? 'opacity-60 transition-opacity' : ''} aria-busy={q.isFetching}>
-          <p className="m-0 px-4 py-2 text-[12px] tabular-nums" style={{ color: T.muted }} aria-live="polite" data-chat-count>{countLine(f, w)}</p>
-          {note && <p className="m-0 px-4 pb-2 text-[12px]" style={{ color: T.muted }}>{note}</p>}
+          <p className="m-0 px-3 py-1.5 text-[12px] tabular-nums" style={{ color: T.ink2 }} aria-live="polite" data-chat-count>{countLine(f, w)}</p>
+          {note && <p className="m-0 px-3 pb-1.5 text-[12px]" style={{ color: T.muted }} data-chat-note>{note}</p>}
+          {source && (
+            <div className="px-3 pb-1.5">
+              <OlderDays since={f.since} sourceId={source.id} targets={[{ app: source.label, host: hostOf(source), sync: source.sync }]} />
+            </div>
+          )}
+          {delError && <p role="alert" className="m-0 px-3 pb-1.5 text-[12px] font-semibold" style={{ color: T.danger }}>{delError}</p>}
           {!w.turns.length ? (
             <Empty title={filtered ? 'No turns match these filters' : 'No turns in this chat'}>
               {filtered ? 'Pick Whole chat, clear the search or turn off a filter.' : undefined}
@@ -272,11 +313,13 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
                   Pick All to see every turn, or load earlier turns.
                 </Empty>
               ) : (
-                <DetailContext.Provider value={setDetail}>
-                  <div className="mx-auto w-full max-w-[820px]" data-chat-column>
-                    {shownTurns.map((t) => <TurnChat key={t.id} t={t} agents={w.agents} showAll={view === 'tools'} canRead={w.canRead} />)}
-                  </div>
-                </DetailContext.Provider>
+                <DeleteContext.Provider value={w.canRead ? remove : null}>
+                  <DetailContext.Provider value={setDetail}>
+                    <div className="mx-auto w-full max-w-[820px]" data-chat-column>
+                      {shownTurns.map((t) => <TurnChat key={t.id} t={t} agents={w.agents} showAll={view === 'tools'} canRead={w.canRead} />)}
+                    </div>
+                  </DetailContext.Provider>
+                </DeleteContext.Provider>
               )}
               {q.hasNextPage && (
                 <button type="button" className={loadBtn} style={{ borderColor: T.border }} disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()} data-chat-later>
@@ -288,10 +331,12 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
         </div>
       )}
       {detail && w && (
-        <DetailContext.Provider value={setDetail}>
-          <ChatDrawer detail={detail} sid={sid} agents={w.agents} canRead={w.canRead} onClose={() => setDetail(null)}
-            onGoTo={(idx) => { setDetail(null); onJump(idx); }} />
-        </DetailContext.Provider>
+        <DeleteContext.Provider value={w.canRead ? remove : null}>
+          <DetailContext.Provider value={setDetail}>
+            <ChatDrawer detail={detail} sid={sid} agents={w.agents} canRead={w.canRead} onClose={() => setDetail(null)}
+              onGoTo={(idx) => { setDetail(null); onJump(idx); }} />
+          </DetailContext.Provider>
+        </DeleteContext.Provider>
       )}
     </div>
   );

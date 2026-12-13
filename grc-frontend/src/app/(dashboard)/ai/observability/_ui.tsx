@@ -2,14 +2,15 @@
 
 /** Shared pieces of the AI Observability page (the gateway page's kit plus KPI tiles, chart frame, source marks and
  *  the AI item / host links every session and source carries). Private. */
-import type { ReactElement } from 'react';
+import { useId, useState, type ReactElement } from 'react';
 import Link from 'next/link';
 import { ResponsiveContainer } from 'recharts';
-import { ArrowDownRight, ArrowUpRight, Boxes, Server } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Boxes, CalendarDays, Server } from 'lucide-react';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { SEV, T, focusRing, sevOf, utc } from '@/lib/interactive/tokens';
 import { aiItemHref, hostHref, type Range } from './_api';
 
+import { btn } from '@/components/ai/ui';
 export { Empty, Failed, Loading, Segmented, TD, TH, btn, compact, input, label, ms, pct, primary, usd, when } from '@/components/ai/ui';
 export { Box, DENSE } from '../../admin/ai-guardrails/_box';
 
@@ -129,16 +130,54 @@ export const fromLocalInput = (v: string) => {
   return d && !Number.isNaN(d.getTime()) ? d.toISOString() : undefined;
 };
 
-/** From / to pickers in local time; each sends ISO (UTC) or undefined when cleared. */
-export function DateTimeRange({ since, until, onChange }: { since?: string; until?: string; onChange: (since?: string, until?: string) => void }) {
-  const cls = `h-[28px] rounded-md border bg-white px-1.5 text-[12px] tabular-nums ${focusRing}`;
+/** "12 Dec, 09:00" in the browser's local time (with the year when not this year). */
+export const dayTime = (iso?: string | null) => {
+  const d = utc(iso);
+  if (!d || Number.isNaN(d.getTime())) return '—';
+  const year = d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' as const };
+  return d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...year });
+};
+/** A time range in words: "12 Dec, 09:00 to now". */
+export const rangeWords = (since?: string | null, until?: string | null) => `${since ? dayTime(since) : 'the start'} to ${until ? dayTime(until) : 'now'}`;
+
+/** "Custom dates…": opens From and To pickers (a calendar with the time, local) under the row, applied with Apply;
+ *  while a custom range is on, the button says it in words. Empty To = now. */
+export function CustomRange({ since, until, active, onApply }: {
+  since?: string; until?: string; active: boolean; onApply: (since?: string, until?: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const id = useId();
+  const cls = `h-[30px] w-full rounded-md border bg-white px-2 text-[12.5px] tabular-nums ${focusRing}`;
+  const bad = !!from && !!to && from >= to;
+  const toggle = () => { if (!open) { setFrom(toLocalInput(since)); setTo(toLocalInput(until)); } setOpen(!open); };
+  const apply = () => { onApply(fromLocalInput(from), fromLocalInput(to)); setOpen(false); };
   return (
-    <span className="inline-flex flex-wrap items-center gap-1.5 text-[12px]" style={{ color: T.muted }}>
-      <input type="datetime-local" aria-label="From (local time)" className={cls} style={{ borderColor: T.border, color: T.text }}
-        value={toLocalInput(since)} max={toLocalInput(until) || undefined} onChange={(e) => onChange(fromLocalInput(e.target.value), until)} />
-      <span aria-hidden>to</span>
-      <input type="datetime-local" aria-label="To (local time)" className={cls} style={{ borderColor: T.border, color: T.text }}
-        value={toLocalInput(until)} min={toLocalInput(since) || undefined} onChange={(e) => onChange(since, fromLocalInput(e.target.value))} />
-    </span>
+    <>
+      <button type="button" onClick={toggle} aria-expanded={open} aria-controls={id} aria-pressed={active}
+        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-[2px] text-[11.5px] font-semibold ${focusRing}`}
+        style={active ? { borderColor: T.base, background: T.base, color: '#fff' } : { borderColor: T.border, background: '#fff', color: T.ink2 }}>
+        <CalendarDays size={12} aria-hidden />{active ? rangeWords(since, until) : 'Custom dates…'}
+      </button>
+      {open && (
+        <div id={id} role="group" aria-label="Custom time range" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); } }}
+          className="flex basis-full flex-wrap items-end gap-2 rounded-lg border bg-white p-2.5" style={{ borderColor: T.border }} data-custom-range>
+          <label className="flex min-w-[190px] flex-1 flex-col gap-0.5 text-[11px] font-semibold" style={{ color: T.ink2 }}>
+            From (date and time)
+            <input type="datetime-local" className={cls} style={{ borderColor: T.border, color: T.text }} value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <label className="flex min-w-[190px] flex-1 flex-col gap-0.5 text-[11px] font-semibold" style={{ color: T.ink2 }}>
+            To (empty = now)
+            <input type="datetime-local" className={cls} style={{ borderColor: T.border, color: T.text }} value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+          </label>
+          <span className="flex gap-1.5">
+            <button type="button" className={`${btn} !py-1`} style={{ borderColor: T.base, background: T.base, color: '#fff' }} disabled={!from || bad} onClick={apply}>Apply</button>
+            <button type="button" className={`${btn} !py-1`} style={{ borderColor: T.border }} onClick={() => setOpen(false)}>Cancel</button>
+          </span>
+          {bad && <p role="alert" className="m-0 basis-full text-[11.5px]" style={{ color: T.danger }}>&quot;From&quot; must be before &quot;To&quot;.</p>}
+        </div>
+      )}
+    </>
   );
 }
