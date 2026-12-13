@@ -30,7 +30,10 @@ class AiGatewayKey(Base):
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
     name = Column(String(120), nullable=False)
-    owner = Column(String(200), nullable=True)               # a person or team (an e-mail address gets the alerts)
+    owner = Column(String(200), nullable=True)               # the owner's name (an e-mail address gets the alerts)
+    owner_type = Column(String(8), nullable=True)            # person | team | app
+    owner_email = Column(String(200), nullable=True)         # gets the budget alerts too
+    owner_team = Column(String(120), nullable=True)          # a person's team
     app_tag = Column(String(64), nullable=True, index=True)
     key_hash = Column(String(64), nullable=False, unique=True)   # sha256 hex of the whole key
     key_prefix = Column(String(80), nullable=False)          # "cvk_<tenant>." + first 4 of the secret
@@ -85,6 +88,8 @@ class AiGatewayRequest(Base):
     key_name = Column(String(120), nullable=True)            # at the time of the call
     app_tag = Column(String(64), nullable=True)
     user_ref = Column(String(200), nullable=True)            # X-User header (or the OpenAI "user" field)
+    client_ip = Column(String(45), nullable=True)            # the calling PC or server (callers.client_ip)
+    host_asset_id = Column(Integer, nullable=True)           # the inventory asset with that address, if any
     route_name = Column(String(100), nullable=True)
     connection_id = Column(Integer, nullable=True)
     provider = Column(String(32), nullable=True)
@@ -156,3 +161,31 @@ class AiGatewayReservation(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (Index("ix_ai_gw_resv_key_time", "key_id", "created_at"),)
+
+
+# Columns added after these tables first shipped (create_all only makes new tables). Run per tenant engine at start
+# (capture.ensure_columns calls ensure_columns).
+NEW_COLUMNS = {
+    "grc_ai_gateway_keys": [("owner_type", "VARCHAR(8)"), ("owner_email", "VARCHAR(200)"), ("owner_team", "VARCHAR(120)")],
+    "grc_ai_gateway_requests": [("client_ip", "VARCHAR(45)"), ("host_asset_id", "INTEGER")],
+}
+
+
+def ensure_columns(engine) -> None:
+    """Add NEW_COLUMNS a table lacks, on any dialect. Skipped when present: even a no-op ADD COLUMN takes an
+    exclusive lock."""
+    from sqlalchemy import inspect as sa_inspect, text
+    inspector = sa_inspect(engine)
+    pg = engine.dialect.name == "postgresql"
+    for table, cols in NEW_COLUMNS.items():
+        if not inspector.has_table(table):
+            continue
+        have = {c["name"] for c in inspector.get_columns(table)}
+        missing = [(c, t) for c, t in cols if c not in have]
+        if not missing:
+            continue
+        with engine.begin() as conn:
+            if pg:
+                conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+            for c, t in missing:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {'IF NOT EXISTS ' if pg else ''}{c} {t}"))

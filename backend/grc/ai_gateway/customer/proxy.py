@@ -37,7 +37,7 @@ from .. import gateway, rails
 from ..catalog import GUARDRAIL_BY_KEY, GUARDRAILS
 from ..gateway import GuardrailBlocked
 from ..settings import applies
-from . import content
+from . import callers, content
 from . import keys as K
 from .limits import budget_state, check_rate, count_usage, in_flight, month_usage, settle_tokens
 from .models import AiGatewayKey, AiGatewayRequest, AiGatewayReservation, AiGatewayRoute
@@ -115,6 +115,7 @@ class Caller:
     user_ref: Optional[str]
     endpoint: str
     capture: bool = True        # the key's own capture switch (the tenant's is read when the row is written)
+    client_ip: Optional[str] = None   # the calling PC or server (callers.client_ip)
 
 
 @dataclass
@@ -293,7 +294,7 @@ def _auth_error(code: str = "invalid_api_key", message: str = "Invalid API key."
 
 
 def authenticate(authorization: Optional[str], request_slug: Optional[str], endpoint: str, rid: str,
-                 user_ref: Optional[str]) -> Caller:
+                 user_ref: Optional[str], client_ip: Optional[str] = None) -> Caller:
     """The caller behind a presented key. Raises GatewayError (with .caller once the key is known, so the refusal
     is logged against it; a revoked or expired key's body is never stored)."""
     raw = K.bearer(authorization)
@@ -311,7 +312,7 @@ def authenticate(authorization: Optional[str], request_slug: Optional[str], endp
             raise _auth_error()
         caller = Caller(rid=rid, slug=slug, tenant_id=k.tenant_id, key_id=k.id, key_name=k.name, app_tag=k.app_tag,
                         tpm_limit=k.tpm_limit, user_ref=(user_ref or None) and user_ref[:200], endpoint=endpoint,
-                        capture=k.capture is not False)
+                        capture=k.capture is not False, client_ip=client_ip)
         st = K.state(k)
         if st != "active":
             caller.capture = False
@@ -546,6 +547,7 @@ def finalize(c: Optional[Caller], t: Optional[Target], rec: Rec) -> None:
         db = K.open_session(c.slug)
         if db is None:
             return
+        host_id = callers.host_of(db, c.slug, c.tenant_id, c.client_ip)    # first: it may roll the session back
         now = datetime.utcnow()
         _estimate(rec)
         tenant = K.tenant_row(db)
@@ -556,7 +558,7 @@ def finalize(c: Optional[Caller], t: Optional[Target], rec: Rec) -> None:
         cfg = K.settings_of(tenant)
         row = AiGatewayRequest(
             tenant_id=c.tenant_id, request_id=c.rid, created_at=now, endpoint=rec.endpoint, key_id=c.key_id,
-            key_name=c.key_name, app_tag=c.app_tag, user_ref=c.user_ref,
+            key_name=c.key_name, app_tag=c.app_tag, user_ref=c.user_ref, client_ip=c.client_ip, host_asset_id=host_id,
             route_name=t.route_name if t else (rec.route_name or None) and rec.route_name[:100],
             connection_id=t.connection_id if t else None, provider=t.provider if t else None,
             model=t.model if t else None, upstream_model=(rec.upstream_model or None) and rec.upstream_model[:200],
@@ -625,11 +627,13 @@ def _user_of(caller: Caller, user: Optional[str]) -> None:
         caller.user_ref = user[:200]
 
 
-async def models(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str]):
+async def models(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str],
+                 client_ip: Optional[str] = None):
     rid, started, rec = new_rid(), time.monotonic(), Rec("models")
     caller = None
     try:
-        caller = await run_in_threadpool(authenticate, authorization, request_slug, "models", rid, user_ref)
+        caller = await run_in_threadpool(authenticate, authorization, request_slug, "models", rid, user_ref,
+                                         client_ip)
         data = await run_in_threadpool(_allowed_routes, caller)
     except GatewayError as e:
         return _failed(e, caller, None, rec, rid, started)
@@ -650,11 +654,13 @@ def _allowed_routes(c: Caller) -> List[dict]:
         db.close()
 
 
-async def embeddings(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str], raw: bytes):
+async def embeddings(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str], raw: bytes,
+                     client_ip: Optional[str] = None):
     rid, started, rec = new_rid(), time.monotonic(), Rec("embeddings")
     caller = target = None
     try:
-        caller = await run_in_threadpool(authenticate, authorization, request_slug, "embeddings", rid, user_ref)
+        caller = await run_in_threadpool(authenticate, authorization, request_slug, "embeddings", rid, user_ref,
+                                         client_ip)
         body = parse_json(raw)
         rec.route_name = _route_of(body)
         parsed = parse_embeddings(body)
@@ -696,12 +702,14 @@ async def embeddings(authorization: Optional[str], request_slug: Optional[str], 
                  caller, target, rec, started)
 
 
-async def chat(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str], raw: bytes):
+async def chat(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str], raw: bytes,
+               client_ip: Optional[str] = None):
     rid, started, rec = new_rid(), time.monotonic(), Rec("chat")
     created = int(time.time())
     caller = target = None
     try:
-        caller = await run_in_threadpool(authenticate, authorization, request_slug, "chat/completions", rid, user_ref)
+        caller = await run_in_threadpool(authenticate, authorization, request_slug, "chat/completions", rid,
+                                         user_ref, client_ip)
         body = parse_json(raw)
         rec.route_name = _route_of(body)
         parsed = parse_chat(body)

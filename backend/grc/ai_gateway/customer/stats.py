@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import String, case, cast, func, literal, or_
 from sqlalchemy.orm import Session
 
 from . import keys as K
@@ -24,6 +24,8 @@ LIST_ROWS = 10                  # slowest requests, recent errors
 PURGE_BATCH = 1000              # rows per purge statement (short locks on a big log)
 NO_APP = "(no app tag)"
 NO_USER = "(no user)"
+UNKNOWN_HOST = "Unknown machine"
+HOST_ROWS = 200                 # the By PC list
 _FMT = {"day": "%Y-%m-%d 00:00:00", "hour": "%Y-%m-%d %H:00:00", "minute": "%Y-%m-%d %H:%M:00"}
 
 
@@ -135,7 +137,8 @@ def overview(db: Session, tenant_id: int, rng: str, by: Optional[str] = None, me
     out = {"range": rng, "bucket": unit, "from": iso(since), "to": iso(until), "totals": totals, "previous": previous,
            "timeline": timeline, "breakdown": breakdown,
            "slowest": rows(R.outcome == "ok", R.latency_ms.isnot(None), order=R.latency_ms.desc().nullslast()),
-           "recent_errors": rows(R.outcome == "error", order=R.created_at.desc())}
+           "recent_errors": rows(R.outcome == "error", order=R.created_at.desc()),
+           "by_host": by_host(db, tenant_id, f)}
     if by in dims:
         out["split"] = _split(db, f, b, by, dims[by][0], metric, timeline, breakdown[by])
     return out
@@ -182,6 +185,44 @@ def _split(db: Session, f, b, by: str, col, metric: str, timeline, top: List[Dic
     return {"by": by, "metric": field, "groups": names, "timeline": points}
 
 
+# ─── the calling PC or server ────────────────────────────────────────────────
+
+def host_names(db: Session, tenant_id: int, ids: Iterable[Optional[int]]) -> Dict[int, str]:
+    """{asset id: its display name} for the inventory assets of this tenant among ids."""
+    from grc.models import ITAsset as A
+    ids = list({i for i in ids if i is not None})
+    if not ids:
+        return {}
+    return {i: (h or n or ip or f"Asset {i}") for i, h, n, ip in
+            db.query(A.id, A.host_name, A.name, A.ip_address).filter(A.tenant_id == tenant_id, A.id.in_(ids))}
+
+
+def by_host(db: Session, tenant_id: int, f: list) -> List[Dict[str, Any]]:
+    """Traffic per calling machine: an inventory asset, else its address ("Unknown machine"), most requests first.
+    Requests, errors, distinct users and keys, tokens, cost, last seen."""
+    gid = func.coalesce(literal("a:").concat(cast(R.host_asset_id, String)),
+                        literal("ip:").concat(func.coalesce(R.client_ip, "")))
+    q = (db.query(gid.label("g"), func.count(R.id), func.coalesce(func.sum(case((R.outcome == "error", 1), else_=0)), 0),
+                  func.count(func.distinct(R.user_ref)), func.count(func.distinct(R.key_id)),
+                  func.coalesce(func.sum(R.tokens_in), 0), func.coalesce(func.sum(R.tokens_out), 0),
+                  func.coalesce(func.sum(R.cost_usd), 0.0), func.max(R.created_at))
+         .filter(*f).group_by(gid).order_by(func.count(R.id).desc()).limit(HOST_ROWS).all())
+    ids = [int(g[2:]) for g, *_ in q if g.startswith("a:")]
+    names = host_names(db, tenant_id, ids)
+    ips = dict(db.query(R.host_asset_id, func.max(R.client_ip)).filter(*f, R.host_asset_id.in_(ids or [-1]))
+               .group_by(R.host_asset_id).all())
+    out = []
+    for g, n, err, users, keys, ti, to, cost, last in q:
+        asset = int(g[2:]) if g.startswith("a:") else None
+        ip = ips.get(asset) if asset is not None else (g[3:] or None)
+        out.append({"key": g, "id": asset, "ip": ip,
+                    "label": names.get(asset, f"Asset {asset}") if asset is not None else UNKNOWN_HOST,
+                    "requests": int(n), "errors": int(err or 0), "error_rate": round(int(err or 0) / n, 4) if n else 0.0,
+                    "users": int(users or 0), "keys": int(keys or 0), "tokens_in": int(ti or 0), "tokens_out": int(to or 0),
+                    "cost_usd": round(float(cost or 0), 6), "last_seen": iso(_as_dt(last)) if last else None})
+    return out
+
+
 # ─── request log ─────────────────────────────────────────────────────────────
 
 SORTS = {"created_at": R.created_at, "latency_ms": R.latency_ms, "tokens": R.tokens_in, "cost_usd": R.cost_usd,
@@ -192,7 +233,7 @@ def request_filters(tenant_id: int, *, since: Optional[datetime] = None, until: 
                     outcome: Optional[str] = None, key_id: Optional[int] = None, app_tag: Optional[str] = None,
                     route: Optional[str] = None, model: Optional[str] = None, provider: Optional[str] = None,
                     error_class: Optional[str] = None, endpoint: Optional[str] = None, guardrail: Optional[str] = None,
-                    q: Optional[str] = None) -> list:
+                    q: Optional[str] = None, host_id: Optional[int] = None) -> list:
     f = [R.tenant_id == tenant_id]
     if since:
         f.append(R.created_at >= since)
@@ -200,7 +241,7 @@ def request_filters(tenant_id: int, *, since: Optional[datetime] = None, until: 
         f.append(R.created_at < until)
     for col, v in ((R.outcome, outcome), (R.key_id, key_id), (R.route_name, route), (R.model, model),
                    (R.provider, provider), (R.error_class, error_class), (R.endpoint, endpoint),
-                   (R.guardrail_decision, guardrail)):
+                   (R.guardrail_decision, guardrail), (R.host_asset_id, host_id)):
         if v is not None and v != "":
             f.append(col == v)
     if app_tag:
@@ -208,18 +249,21 @@ def request_filters(tenant_id: int, *, since: Optional[datetime] = None, until: 
     if q and q.strip():
         like = f"%{q.strip()[:100].lower()}%"
         f.append(or_(func.lower(R.request_id).like(like), func.lower(R.user_ref).like(like),
-                     func.lower(R.key_name).like(like), func.lower(R.route_name).like(like)))
+                     func.lower(R.key_name).like(like), func.lower(R.route_name).like(like),
+                     func.lower(R.client_ip).like(like)))
     return f
 
 
-def request_view(r: AiGatewayRequest, full: bool = False) -> Dict[str, Any]:
+def request_view(r: AiGatewayRequest, full: bool = False, hosts: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     out = {"id": r.id, "request_id": r.request_id, "created_at": iso(r.created_at), "endpoint": r.endpoint,
            "key_id": r.key_id, "key_name": r.key_name, "app_tag": r.app_tag, "user": r.user_ref,
            "route": r.route_name, "provider": r.provider, "model": r.model, "upstream_model": r.upstream_model,
            "stream": bool(r.stream), "status_code": r.status_code, "outcome": r.outcome, "error_class": r.error_class,
            "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cost_usd": r.cost_usd, "latency_ms": r.latency_ms,
            "ttft_ms": r.ttft_ms, "guardrail_mode": r.guardrail_mode, "guardrail_decision": r.guardrail_decision,
-           "guardrail_count": len(r.guardrail_hits or []), "usage_estimated": bool(r.usage_estimated)}
+           "guardrail_count": len(r.guardrail_hits or []), "usage_estimated": bool(r.usage_estimated),
+           "client_ip": r.client_ip,
+           "host": {"id": r.host_asset_id, "name": (hosts or {}).get(r.host_asset_id)} if r.host_asset_id else None}
     if full:
         from .health import tokens_per_s
         total = (r.tokens_in or 0) + (r.tokens_out or 0) if r.tokens_in is not None or r.tokens_out is not None else None
@@ -230,14 +274,15 @@ def request_view(r: AiGatewayRequest, full: bool = False) -> Dict[str, Any]:
     return out
 
 
-def list_requests(db: Session, f: list, page: int, page_size: int, sort: str) -> Dict[str, Any]:
+def list_requests(db: Session, f: list, page: int, page_size: int, sort: str, tenant_id: Optional[int] = None) -> Dict[str, Any]:
     desc = sort.startswith("-")
     col = SORTS.get(sort.lstrip("-"), R.created_at)
     q = db.query(R).filter(*f)
     total = q.count()
     order = (col.desc() if desc else col.asc()).nullslast()       # rows with no value last, both directions
     rows = q.order_by(order, R.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
-    return {"items": [request_view(r) for r in rows], "total": total, "page": page, "page_size": page_size}
+    hosts = host_names(db, tenant_id, (r.host_asset_id for r in rows)) if tenant_id is not None else {}
+    return {"items": [request_view(r, hosts=hosts) for r in rows], "total": total, "page": page, "page_size": page_size}
 
 
 def facets(db: Session, tenant_id: int, since: Optional[datetime]) -> Dict[str, Any]:
@@ -249,14 +294,17 @@ def facets(db: Session, tenant_id: int, since: Optional[datetime]) -> Dict[str, 
     return {"keys": [{"id": i, "name": n} for i, n in sorted(keys.items(), key=lambda kv: kv[1].lower())],
             "apps": distinct(R.app_tag) + ([NO_APP] if db.query(R.id).filter(*f, R.app_tag.is_(None)).first() else []),
             "routes": distinct(R.route_name), "models": distinct(R.model), "providers": distinct(R.provider),
-            "error_classes": distinct(R.error_class)}
+            "error_classes": distinct(R.error_class),
+            "hosts": sorted(({"id": i, "name": n} for i, n in host_names(db, tenant_id, distinct(R.host_asset_id)).items()),
+                            key=lambda h: h["name"].lower())}
 
 
 # ─── keys and routes ─────────────────────────────────────────────────────────
 
 def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     used = used or {"requests": 0, "tokens": 0, "cost_usd": 0.0}
-    return {"id": k.id, "name": k.name, "owner": k.owner, "app_tag": k.app_tag,
+    return {"id": k.id, "name": k.name, "owner": k.owner, "owner_type": k.owner_type, "owner_email": k.owner_email,
+            "owner_team": k.owner_team, "app_tag": k.app_tag,
             "prefix": k.key_prefix, "last4": k.key_last4, "status": K.state(k),
             "allowed_routes": k.allowed_routes, "capture": k.capture is not False, "budget_tokens": k.budget_tokens, "budget_usd": k.budget_usd,
             "budget_mode": k.budget_mode, "rpm_limit": k.rpm_limit, "tpm_limit": k.tpm_limit,

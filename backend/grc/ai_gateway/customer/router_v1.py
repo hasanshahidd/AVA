@@ -1,6 +1,6 @@
 """The customer AI gateway's OpenAI-compatible API (/ai-gateway/v1; https://<host>/api/ai-gateway/v1 behind nginx).
 Auth is the virtual key only (``Authorization: Bearer cvk_...``); no CAIVA session. Optional ``X-User`` header: the
-app's end user, stored in the request log.
+app's end user, stored in the request log, with the calling PC's address (callers.client_ip).
 
 The body is read here with a running 8 MB cap (a larger Content-Length is refused before reading) and handed on as
 bytes: the proxy checks the key before it parses the JSON."""
@@ -11,7 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 
-from . import proxy
+from . import callers, proxy
 
 router = APIRouter(prefix="/ai-gateway/v1", tags=["AI gateway (OpenAI-compatible)"])
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -50,7 +50,7 @@ async def _run(request: Request, fn, authorization, x_user):
         raw = await _body(request)
     except proxy.GatewayError as e:
         return proxy.error_response(e, proxy.new_rid())
-    return await fn(authorization, _request_slug(request), _user(x_user), raw)
+    return await fn(authorization, _request_slug(request), _user(x_user), raw, client_ip=callers.client_ip(request))
 
 
 @router.post("/chat/completions", description="OpenAI chat completions (stream and non-stream)")
@@ -68,4 +68,4 @@ async def embeddings(request: Request, authorization: Optional[str] = Header(def
 @router.get("/models", description="The routes this key may use")
 async def list_models(request: Request, authorization: Optional[str] = Header(default=None),
                       x_user: Optional[str] = Header(default=None)) -> JSONResponse:
-    return await proxy.models(authorization, _request_slug(request), _user(x_user))
+    return await proxy.models(authorization, _request_slug(request), _user(x_user), client_ip=callers.client_ip(request))

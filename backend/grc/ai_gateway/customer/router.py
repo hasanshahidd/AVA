@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from grc.models import get_db
 from grc.routers.admin_router import check_permission, require_permission
 
-from . import content
+from . import bypass, content
 from . import keys as K
 from . import stats
 from .health import THRESHOLDS, health as route_health
@@ -32,6 +32,7 @@ require_edit = require_permission(EDIT)
 ROUTE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
 MAX_ROUTES_PER_KEY = 200
 MAX_DELETE_IDS = 1000
+MAX_BULK_KEYS = 500
 AUDIT_IDS = 5000               # ids listed in one deletion's audit row (the count is always exact)
 
 
@@ -75,6 +76,33 @@ def health(db: Session = Depends(get_db), user=Depends(require_view)):
     return route_health(db, _tenant(db))
 
 
+@router.get("/bypass", description="PCs and programs that reached an AI provider's API directly, not through the "
+                                    "gateway (from the AI network watch)")
+def bypass_view(range: Literal["24h", "7d", "30d"] = "7d", db: Session = Depends(get_db), user=Depends(require_view)):
+    now = datetime.utcnow()
+    return {**bypass.view(db, _tenant(db), now - stats.RANGES[range][0], now), "range": range,
+            "can_edit": check_permission(user, db, EDIT)}
+
+
+class BypassFindings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    range: Literal["24h", "7d", "30d"] = "7d"
+
+
+@router.post("/bypass/findings", description="Raise a finding on each PC for each provider it reached around the gateway")
+def bypass_findings(body: BypassFindings, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    now = datetime.utcnow()
+    found = bypass.rows(db, tid, now - stats.RANGES[body.range][0], now)
+    written = bypass.raise_findings(db, tid, found) if found else 0
+    hosts = sorted({r["host_id"] for r in found})
+    _audit(request, db, user, tid, "create", "ai_gateway_bypass", None, "AI gateway bypass findings",
+           f"Raised AI gateway bypass findings on {len(hosts)} machine(s)",
+           after={"range": body.range, "findings": written, "host_asset_ids": hosts[:AUDIT_IDS]})
+    db.commit()
+    return {"findings": written, "pcs": len(hosts)}
+
+
 class RequestFilter(BaseModel):
     """The request log's filters (query string of GET /requests, or the body of a bulk delete)."""
     model_config = ConfigDict(extra="forbid")
@@ -93,13 +121,15 @@ class RequestFilter(BaseModel):
     guardrail: Optional[Literal["allowed", "warned", "redacted", "blocked", "observed"]] = None
     q: Optional[str] = Field(None, max_length=100)
     content_q: Optional[str] = Field(None, max_length=200)     # prompt / reply text: administrators only
+    host_id: Optional[int] = None                               # the calling PC / server (inventory asset)
 
 
 def _where(db: Session, user, tid: int, flt: RequestFilter) -> list:
     since = _since(flt.range, flt.start)
     f = stats.request_filters(tid, since=since, until=_naive(flt.end), outcome=flt.outcome, key_id=flt.key_id,
                               app_tag=flt.app_tag, route=flt.route, model=flt.model, provider=flt.provider,
-                              error_class=flt.error_class, endpoint=flt.endpoint, guardrail=flt.guardrail, q=flt.q)
+                              error_class=flt.error_class, endpoint=flt.endpoint, guardrail=flt.guardrail, q=flt.q,
+                              host_id=flt.host_id)
     if flt.content_q and flt.content_q.strip():
         if not check_permission(user, db, EDIT):
             raise HTTPException(403, "Searching prompt and reply text is for administrators.")
@@ -116,13 +146,13 @@ def requests(range: Optional[Literal["24h", "7d", "30d"]] = "24h", start: Option
              endpoint: Optional[Literal["chat", "embeddings", "models"]] = None,
              guardrail: Optional[Literal["allowed", "warned", "redacted", "blocked", "observed"]] = None,
              q: Optional[str] = Query(None, max_length=100), content_q: Optional[str] = Query(None, max_length=200),
-             page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+             host_id: Optional[int] = None, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
              sort: str = Query("-created_at", max_length=20), db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     flt = RequestFilter(range=range, start=start, end=end, outcome=outcome, key_id=key_id, app_tag=app_tag, route=route,
                         model=model, provider=provider, error_class=error_class, endpoint=endpoint, guardrail=guardrail,
-                        q=q, content_q=content_q)
-    out = stats.list_requests(db, _where(db, user, tid, flt), page, page_size, sort)
+                        q=q, content_q=content_q, host_id=host_id)
+    out = stats.list_requests(db, _where(db, user, tid, flt), page, page_size, sort, tid)
     cfg = K.settings_of(K.tenant_row(db))
     # The filter choices depend on the range only: sent with the first page (a new filter starts there), not when paging.
     facets = stats.facets(db, tid, _since(range, start)) if page == 1 else None
@@ -140,7 +170,7 @@ def _request(db: Session, tid: int, row_id: int) -> AiGatewayRequest:
 def request_detail(row_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     r = _request(db, tid, row_id)
-    out = stats.request_view(r, full=True)
+    out = stats.request_view(r, full=True, hosts=stats.host_names(db, tid, [r.host_asset_id]))
     if not check_permission(user, db, EDIT):
         return {**out, "content_status": "restricted", "content": None}
     p = content.get(db, tid, r.id)
@@ -218,7 +248,10 @@ class KeyIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., min_length=1, max_length=120)
-    owner: Optional[str] = Field(None, max_length=200)
+    owner: Optional[str] = Field(None, max_length=200)            # the owner's name
+    owner_type: Optional[Literal["person", "team", "app"]] = None
+    owner_email: Optional[str] = Field(None, max_length=200)
+    owner_team: Optional[str] = Field(None, max_length=120)
     app_tag: Optional[str] = Field(None, max_length=64)
     allowed_routes: Optional[List[str]] = Field(None, max_length=MAX_ROUTES_PER_KEY)   # null: every route
     budget_tokens: Optional[int] = Field(None, ge=1, le=10**13)
@@ -232,7 +265,17 @@ class KeyIn(BaseModel):
     capture: StrictBool = True           # store this key's prompts and replies (when the tenant captures)
 
 
-def _clean(body: KeyIn, db: Session, tid: int) -> dict:
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _email(v: Optional[str]) -> Optional[str]:
+    v = (v or "").strip()
+    if v and not EMAIL.match(v):
+        raise HTTPException(422, f"'{v[:80]}' is not an e-mail address.")
+    return v or None
+
+
+def _clean(body: "KeyIn", db: Session, tid: int) -> dict:
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "Name the key.")
@@ -243,7 +286,9 @@ def _clean(body: KeyIn, db: Session, tid: int) -> dict:
         unknown = [r for r in routes if r not in known]
         if unknown:
             raise HTTPException(422, f"There is no route named '{unknown[0]}'.")
-    return {"name": name, "owner": (body.owner or "").strip() or None, "app_tag": (body.app_tag or "").strip() or None,
+    return {"name": name, "owner": (body.owner or "").strip() or None, "owner_type": body.owner_type,
+            "owner_email": _email(body.owner_email), "owner_team": (body.owner_team or "").strip() or None,
+            "app_tag": (body.app_tag or "").strip() or None,
             "allowed_routes": routes, "budget_tokens": body.budget_tokens, "budget_usd": body.budget_usd,
             "budget_mode": body.budget_mode, "rpm_limit": body.rpm_limit, "tpm_limit": body.tpm_limit,
             "max_concurrent": body.max_concurrent, "max_output_tokens": body.max_output_tokens,
@@ -252,7 +297,7 @@ def _clean(body: KeyIn, db: Session, tid: int) -> dict:
 
 def _audited(k: AiGatewayKey) -> dict:
     return {f: (getattr(k, f).isoformat() if isinstance(getattr(k, f), datetime) else getattr(k, f))
-            for f in ("name", "owner", "app_tag", "allowed_routes", "budget_tokens", "budget_usd", "budget_mode",
+            for f in ("name", "owner", "owner_type", "owner_email", "owner_team", "app_tag", "allowed_routes", "budget_tokens", "budget_usd", "budget_mode",
                       "rpm_limit", "tpm_limit", "max_concurrent", "max_output_tokens", "expires_at", "key_prefix",
                       "capture")}
 
@@ -270,14 +315,11 @@ def list_keys(db: Session = Depends(get_db), user=Depends(require_view)):
     return {"keys": stats.keys_listed(db, tid), "can_edit": check_permission(user, db, EDIT)}
 
 
-@router.post("/keys", status_code=201, description="Create a key. The answer holds the key once; it is not stored")
-def create_key(body: KeyIn, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
-    tid = _tenant(db)
-    fields = _clean(body, db, tid)
+def _issue(request: Request, db: Session, user, tid: int, slug: str, fields: dict) -> dict:
+    """Make one key and its audit row (not committed). The answer holds the key, once; only its digest is stored."""
     if fields["expires_at"] is not None and fields["expires_at"] <= datetime.utcnow():
         raise HTTPException(422, "The expiry date must be in the future.")
-    t = K.tenant_row(db)
-    raw = K.new_key(t.slug)
+    raw = K.new_key(slug)
     prefix, last4 = K.display(raw)
     k = AiGatewayKey(tenant_id=tid, key_hash=K.digest(raw), key_prefix=prefix, key_last4=last4, created_by=user.id,
                      **fields)
@@ -285,8 +327,54 @@ def create_key(body: KeyIn, request: Request, db: Session = Depends(get_db), use
     db.flush()
     _audit(request, db, user, tid, "create", "ai_gateway_key", k.id, k.name, f"Created the AI gateway key {k.name}",
            after=_audited(k))
-    db.commit()
     return {**stats.key_view(k), "key": raw}
+
+
+@router.post("/keys", status_code=201, description="Create a key. The answer holds the key once; it is not stored")
+def create_key(body: KeyIn, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    out = _issue(request, db, user, tid, K.tenant_row(db).slug, _clean(body, db, tid))
+    db.commit()
+    return out
+
+
+class Owner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(..., min_length=1, max_length=120)
+    email: Optional[str] = Field(None, max_length=200)
+    team: Optional[str] = Field(None, max_length=120)
+    owner_type: Literal["person", "team", "app"] = "person"
+
+
+class BulkKeys(BaseModel):
+    """One key per owner, all with the same routes, monthly budget, rate limits, expiry and capture."""
+    model_config = ConfigDict(extra="forbid")
+    owners: List[Owner] = Field(..., min_length=1, max_length=MAX_BULK_KEYS)
+    app_tag: Optional[str] = Field(None, max_length=64)
+    allowed_routes: Optional[List[str]] = Field(None, max_length=MAX_ROUTES_PER_KEY)
+    budget_tokens: Optional[int] = Field(None, ge=1, le=10**13)
+    budget_usd: Optional[float] = Field(None, gt=0, le=10**9)
+    budget_mode: Literal["block", "alert"] = "block"
+    rpm_limit: Optional[int] = Field(None, ge=1, le=1_000_000)
+    tpm_limit: Optional[int] = Field(None, ge=1, le=10**10)
+    max_concurrent: Optional[int] = Field(None, ge=1, le=10_000)
+    max_output_tokens: Optional[int] = Field(None, ge=1, le=10**7)
+    expires_at: Optional[datetime] = None
+    capture: StrictBool = True
+
+
+@router.post("/keys/bulk", status_code=201, description="Issue one key per person, team or app with shared settings. "
+                                                        "The answer holds each key once; they are not stored")
+def bulk_keys(body: BulkKeys, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    shared = body.model_dump(exclude={"owners"})
+    slug = K.tenant_row(db).slug
+    # every line is checked before any key is made: one bad line issues none
+    rows = [_clean(KeyIn(name=o.name, owner=o.name, owner_type=o.owner_type, owner_email=o.email, owner_team=o.team,
+                         **shared), db, tid) for o in body.owners]
+    out = [_issue(request, db, user, tid, slug, fields) for fields in rows]
+    db.commit()
+    return {"keys": out, "count": len(out)}
 
 
 @router.put("/keys/{key_id}")
