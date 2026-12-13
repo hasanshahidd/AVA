@@ -389,7 +389,8 @@ class BmcRemedyAdapter(TicketingAdapter):
 
     def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
         """Open incidents with a related CI: HPD_CI (the CI's name), HPD_CI_ReconID (its reconciliation id).
-        Priority is the incident's Priority (Critical / High / Medium / Low)."""
+        Priority is the incident's Priority (Critical / High / Medium / Low). No `fields` parameter: every field
+        of the interface form comes back (custom fields and the SLM status fields included) and is kept as raw."""
         num, st = self._incident_number_field(), self._status_field()
         resolved = self.config.get("status_resolved") or "Resolved"
         q = f"'{st}' < \"{_escape(resolved)}\" AND 'HPD_CI' != $NULL$"
@@ -408,7 +409,8 @@ class BmcRemedyAdapter(TicketingAdapter):
                 out.append(AssetTicket(
                     ticket_id=str(v.get(num) or ""), priority=v.get("Priority"), state=v.get(st),
                     category=v.get("Categorization Tier 1"), title=v.get("Description"),
-                    opened_at=_dt(v.get("Submit Date")), ci_id=v.get("HPD_CI_ReconID") or None, name=v.get("HPD_CI") or None))
+                    opened_at=_dt(v.get("Submit Date")), ci_id=v.get("HPD_CI_ReconID") or None, name=v.get("HPD_CI") or None,
+                    raw=v))
             if len(entries) < _QUERY_PAGE_SIZE:
                 break
             offset += _QUERY_PAGE_SIZE

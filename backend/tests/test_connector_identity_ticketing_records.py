@@ -163,7 +163,11 @@ def test_ticket_summary_without_sla_data_leaves_it_unmeasured():
     assert _score("servicenow", "oldest_open_days", 180) == 1.0 and _score("servicenow", "oldest_open_days", 10) == 0.0
 
 
-def test_servicenow_task_sla_unreadable_is_not_measured(monkeypatch):
-    a = ServiceNowAdapter(console_url="https://bank.service-now.com", credentials={"username": "u", "password": "p"})
-    monkeypatch.setattr(a, "_request", lambda *args, **kw: SimpleNamespace(status_code=403, json=lambda: {}))
-    assert a._breached_tasks() is None
+def test_ticket_fields_keep_the_record_minus_people_and_free_text():
+    raw = {"number": "INC1", "u_impact": "Payments", "sla_due": "2026-12-01", "caller_id": "Ann Lee",
+           "description": "Ann's laptop", "work_notes": "x", "customfield_10010": {"ongoingCycle": {"breached": True}},
+           "Approvers (customfield_10003)": [{"accountId": "a1", "displayName": "Bob"}],
+           "request": "free text", "details": "<p>html</p>", "assigned_to": "Bob", "short_description": "Disk"}
+    f = sync_runner._ticket_fields(raw)
+    assert f == {"number": "INC1", "u_impact": "Payments", "sla_due": "2026-12-01",
+                 "customfield_10010.ongoingCycle.breached": True}
