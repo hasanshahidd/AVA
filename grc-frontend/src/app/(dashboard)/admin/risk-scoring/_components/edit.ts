@@ -1,41 +1,76 @@
-/** Pure helpers for editing the connector telemetry config (moved from the old Tune risk weights popup). */
-import type { TelConfig, TelField } from '@/lib/interactive/telemetry';
+/** Pure helpers for editing the connector data config: shares at both levels, each must add up to 100. */
+import type { TelConfig, TelField, TelItemCfg, TelSourceCfg, TelType } from '@/lib/interactive/telemetry';
 
 export const num = 'w-[58px] rounded border border-slate-300 px-1.5 py-0.5 text-right text-[11.5px] tabular-nums disabled:bg-slate-50 disabled:text-slate-400';
 export const clamp = (v: string, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(Number(v) || 0)));
-export const DEFAULT_FIELD_WEIGHT = 20;
-export const FULL_CONNECTOR_WEIGHT = 100;
+/** The share a check or field starts with when ticked: the total then shows how much to rebalance. */
+export const DEFAULT_TICK_SHARE = 10;
 
-/** The config with these fields ticked (or unticked) in one category. */
-export function withTicks(cfg: TelConfig, ck: string, fields: TelField[], on: boolean): TelConfig {
-  const cc = cfg.categories[ck];
-  const factors = { ...cc.factors };
-  const custom = { ...(cc.custom_factors ?? {}) };
-  for (const f of fields) {
-    if (f.builtin_rule) {
-      if (factors[f.factor]) factors[f.factor] = { ...factors[f.factor], enabled: on };
-      continue;
+export const isHundred = (t: number) => Math.abs(t - 100) < 0.5;
+const total = (vals: number[]) => Math.round(vals.reduce((s, v) => s + v, 0) * 100) / 100;
+
+export const sourceCfg = (cfg: TelConfig, ck: string, src: string): TelSourceCfg => cfg.categories[ck]?.sources?.[src] ?? { items: {} };
+/** Level 2: the ticked shares of one connector. */
+export const sourceTotal = (cfg: TelConfig, ck: string, src: string) =>
+  total(Object.values(sourceCfg(cfg, ck, src).items).filter((e) => e.enabled).map((e) => e.share));
+/** Level 1: the shares of the types on the page. */
+export const typeTotal = (cfg: TelConfig, types: TelType[]) => total(types.map((t) => cfg.categories[t.key]?.share ?? 0));
+
+/** What blocks Save: level 1 must be 100; a connector must be 100 unless nothing in it is counted (0). */
+export function telProblems(cfg: TelConfig, types: TelType[]): string[] {
+  const out: string[] = [];
+  const t = typeTotal(cfg, types);
+  if (types.length && !isHundred(t)) out.push(`Connector types add up to ${t}%, not 100%`);
+  for (const ty of types) {
+    for (const s of ty.sources) {
+      const st = sourceTotal(cfg, ty.key, s.key);
+      if (st > 0 && !isHundred(st)) out.push(`${ty.label} › ${s.label} adds up to ${st}%, not 100%`);
     }
-    const cur = custom[f.factor];
-    if (on) custom[f.factor] = { ...cur, enabled: true, weight: cur?.weight ?? DEFAULT_FIELD_WEIGHT, rule: cur?.rule ?? null };
-    else if (cur?.rule) custom[f.factor] = { ...cur, enabled: false };
-    else delete custom[f.factor];   // nothing to keep: an unticked field with no rule is simply not listed
   }
-  return { ...cfg, categories: { ...cfg.categories, [ck]: { ...cc, factors, custom_factors: custom } } };
+  return out;
 }
 
-export const connectorWeight = (cfg: TelConfig, ck: string, provider: string) =>
-  cfg.categories[ck]?.connectors?.[provider]?.weight ?? FULL_CONNECTOR_WEIGHT;
+export function withType(cfg: TelConfig, ck: string, patch: Partial<{ share: number; fresh_days: number }>): TelConfig {
+  return { ...cfg, categories: { ...cfg.categories, [ck]: { ...cfg.categories[ck], ...patch } } };
+}
 
-/** The config with one connector's weight set; 100 (the default) is written as "not in the map". */
-export function withConnectorWeight(cfg: TelConfig, ck: string, provider: string, weight: number): TelConfig {
+function withItems(cfg: TelConfig, ck: string, src: string, edit: (items: Record<string, TelItemCfg>) => void): TelConfig {
   const cc = cfg.categories[ck];
-  const connectors = { ...(cc.connectors ?? {}) };
-  if (weight === FULL_CONNECTOR_WEIGHT) delete connectors[provider];
-  else connectors[provider] = { weight };
-  // keep the saved shape (no map) when nothing is set, so an edit undone reads as no change
-  const next = { ...cc, connectors: Object.keys(connectors).length || cc.connectors ? connectors : undefined };
-  return { ...cfg, categories: { ...cfg.categories, [ck]: next } };
+  const items = { ...sourceCfg(cfg, ck, src).items };
+  edit(items);
+  return { ...cfg, categories: { ...cfg.categories, [ck]: { ...cc, sources: { ...cc.sources, [src]: { items } } } } };
+}
+
+/** One check or field changed; a newly ticked one with no share gets DEFAULT_TICK_SHARE. */
+export function withItem(cfg: TelConfig, ck: string, src: string, key: string, patch: Partial<TelItemCfg>): TelConfig {
+  return withItems(cfg, ck, src, (items) => {
+    const next = { ...(items[key] ?? { enabled: false, share: 0 }), ...patch };
+    if (patch.enabled && !next.share) next.share = DEFAULT_TICK_SHARE;
+    items[key] = next;
+  });
+}
+
+/** These fields ticked (or unticked). An unticked field with no built-in rule and no rule set is dropped from the config. */
+export function withTicks(cfg: TelConfig, ck: string, src: string, fields: TelField[], on: boolean): TelConfig {
+  return withItems(cfg, ck, src, (items) => {
+    for (const f of fields) {
+      const cur = items[f.factor];
+      if (on) {
+        const next: TelItemCfg = { ...(cur ?? { share: 0 }), enabled: true, share: cur?.share || DEFAULT_TICK_SHARE };
+        if (!f.builtin_rule) next.rule = cur?.rule ?? null;
+        items[f.factor] = next;
+      } else if (!f.builtin_rule && !cur?.rule) delete items[f.factor];
+      else if (cur) items[f.factor] = { ...cur, enabled: false };
+    }
+  });
+}
+
+/** Every ticked check / field of one connector gets an equal whole-number share, adding up to exactly 100. */
+export function splitEvenly(cfg: TelConfig, ck: string, src: string): TelConfig {
+  return withItems(cfg, ck, src, (items) => {
+    const on = Object.keys(items).filter((k) => items[k].enabled).sort();
+    on.forEach((k, i) => { items[k] = { ...items[k], share: Math.floor(100 / on.length) + (i < 100 % on.length ? 1 : 0) }; });
+  });
 }
 
 /** How many leaf values differ between two JSON-like values (the "N unsaved changes" count). */

@@ -1,8 +1,8 @@
 'use client';
 
 /**
- * Asset posture detail → "Connector telemetry" tile: every telemetry factor on this asset with its source,
- * provider, value, points, weight and last-seen time, grouped by the connector (or source) it comes from with
+ * Asset posture detail → "Connector telemetry" tile: every check / field on this asset with its source,
+ * connector, value, points, share and last-seen time, grouped by the connector (or source) it comes from with
  * that connector's subtotal. A factor's record count drills into exactly the
  * connector records it was computed from (fresh ones when measured, the old ones when stale).
  */
@@ -28,7 +28,7 @@ function Row({ f, label, assetId, name }: { f: TelFactor; label: string; assetId
     <div data-tel-factor={f.key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '7px 0', borderBottom: '1px solid #F4F6F7', opacity: stale || off ? 0.72 : 1 }}>
       <span style={{ flex: '0 0 230px', minWidth: 0 }}>
         <span style={{ fontSize: 12, color: SEC, fontWeight: 500, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
-        <span style={{ fontSize: 9.5, color: FAINT, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={`${src} · weight ${f.weight} · ${f.rule}`}>{src}{f.score != null ? ` · risk ${pct}%` : ''} · weight <a href="/admin/risk-scoring" title="Open Risk scoring (Connector data section)" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 2 }}>{f.weight}</a></span>
+        <span style={{ fontSize: 9.5, color: FAINT, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={`${src} · ${f.share}% of ${f.connector_label} · ${f.rule}`}>{src}{f.score != null ? ` · risk ${pct}%` : ''} · share <a href="/admin/risk-scoring" title="Open Risk scoring (Connector data section)" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 2 }}>{f.share}%</a></span>
       </span>
       <span style={{ flex: 1, minWidth: 56, height: 8, borderRadius: 99, background: '#F0F3F5', overflow: 'hidden', display: 'block' }}>
         <i style={{ display: 'block', height: '100%', width: `${pct}%`, background: stale || off ? FAINT : sevCol(pct), borderRadius: 99 }} />
@@ -44,6 +44,7 @@ function Row({ f, label, assetId, name }: { f: TelFactor; label: string; assetId
       </span>
       <span style={{ flex: '0 0 96px', textAlign: 'right', whiteSpace: 'nowrap' }}>
         {off ? <span style={{ fontSize: 10.5, color: FAINT }}>switched off</span>
+          : f.outscored_by && !stale ? <span title={`Only the highest-scoring ${f.category_label} connector counts on an asset`} style={{ fontSize: 10, color: FAINT }}>{f.outscored_by} counts</span>
           : stale ? <span title={`Older than the ${f.fresh_days}-day freshness window: shown, not counted`} style={{ fontSize: 10, fontWeight: 700, padding: '1px 7px', borderRadius: 5, background: TEL_STATE.stale.bg, color: TEL_STATE.stale.ink }}>STALE · not counted</span>
             : <b style={{ fontSize: 12, color: f.points > 0 ? INK : FAINT, fontVariantNumeric: 'tabular-nums' }}>+{f.points}<span style={{ fontWeight: 400, fontSize: 9.5, color: FAINT }}> pts</span></b>}
       </span>
@@ -59,7 +60,7 @@ export default function AssetTelemetry({ assetId, name, telemetry, points }: { a
   for (const f of missing) byCat.set(f.category_label, [...(byCat.get(f.category_label) ?? []), f.label]);
   const records = shown.reduce((s, f) => s + (f.count ?? 0), 0);
   const sub = !telemetry.enabled ? 'switched off for this tenant · score unchanged'
-    : telemetry.counted ? `adds +${points ?? telemetry.uplift} pts on top of the base score ${telemetry.base_score ?? 0} · telemetry can take up to ${Math.round(telemetry.weight * 100)}% of the headroom to 100 · it never lowers a score`
+    : telemetry.counted ? `adds +${points ?? telemetry.uplift} pts on top of the base score ${telemetry.base_score ?? 0} · connector score ${Math.round(telemetry.score * 100)} of 100 · connector data can add up to ${Math.round(telemetry.weight * 100)}% of the gap to 100 · it never lowers a score`
       : telemetry.state === 'stale' ? 'only stale telemetry · shown, not counted · score unchanged'
         : telemetry.state === 'measured' ? 'measured, nothing adverse counted · score unchanged'
           : 'no connected platform reports on this asset · not measured, score unchanged';

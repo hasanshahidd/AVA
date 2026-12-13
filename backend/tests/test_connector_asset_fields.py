@@ -143,13 +143,13 @@ def test_defender_fields_become_risk_posture_factors(mde, db):
     by2 = {f["factor"]: f for f in tel.asset_telemetry(ws2, idx, cfg, cat=cat)["factors"]}
     assert by2["defender__risk_score"]["state"] == "not_measured"   # an unknown vendor value never scores
 
-    # the tenant re-weights / switches off a connector field like any other factor
-    off = tel.validate_config({"categories": {"edr": {"factors": {"defender__risk_score": {"enabled": False},
-                                                                  "defender__av_status": {"weight": 80}}}}}, cat)
+    # the tenant gives a connector field its share / switches one off like any built-in check
+    off = tel.validate_config({"version": 2, "categories": {"edr": {"sources": {"defender": {"items": {
+        "defender__risk_score": {"enabled": False, "share": 30}, "defender__av_status": {"share": 80}, "detections": {"share": 20}}}}}}}, cat)
     by3 = {f["factor"]: f for f in tel.asset_telemetry(ws1, idx, off, cat=cat)["factors"]}
-    assert by3["defender__risk_score"]["enabled"] is False and by3["defender__av_status"]["factor_weight"] == 80
-    with pytest.raises(ValueError, match="unknown factor"):
-        tel.validate_config({"categories": {"edr": {"factors": {"defender__nope": {"weight": 1}}}}}, cat)
+    assert by3["defender__risk_score"]["enabled"] is False and by3["defender__av_status"]["share"] == 80
+    with pytest.raises(ValueError, match="unknown"):
+        tel.validate_config({"version": 2, "categories": {"edr": {"sources": {"defender": {"items": {"defender__nope": {"share": 1}}}}}}}, cat)
 
 
 def test_stale_connector_section_is_shown_not_counted(db):

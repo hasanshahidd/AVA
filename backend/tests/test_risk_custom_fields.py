@@ -1,6 +1,6 @@
 """Admin-ticked connector fields as Risk Posture factors (risk_posture/custom_fields.py + the telemetry config's
-`custom_factors`): validation at the PUT boundary, each rule type's score, "only while connected", the defaults
-leave every score as it was, and GET /risk-posture/telemetry/fields."""
+per-connector `items`): validation at the PUT boundary, each rule type's score, "only while connected", the
+defaults tick no admin field, and GET /risk-posture/telemetry/fields."""
 import os
 
 os.environ.setdefault("SESSION_SECRET", "test-risk-custom-fields")
@@ -20,8 +20,10 @@ from grc.modules.risk_posture.custom_fields import MAX_CUSTOM_FACTORS, rule_scor
 NOW = datetime(2026, 12, 1, 12, 0, 0)
 
 
-def _cfg(fk, rule, weight=50, enabled=True, cat="edr"):
-    return tel.validate_config({"categories": {cat: {"custom_factors": {fk: {"enabled": enabled, "weight": weight, "rule": rule}}}}})
+def _cfg(fk, rule, share=100, enabled=True, cat="edr"):
+    """A config where this one field is the only ticked item of its connector."""
+    item = {"enabled": enabled, "share": share, "rule": rule}
+    return tel.validate_config({"version": 2, "categories": {cat: {"sources": {fk.split("__")[0]: {"items": {fk: item}}}}}})
 
 
 # ── validation (PUT /config is admin input: a trust boundary) ───────────────────────
@@ -40,14 +42,14 @@ def _cfg(fk, rule, weight=50, enabled=True, cat="edr"):
     ("defender__os_version", None),                   # ticked, no rule yet
 ])
 def test_each_rule_type_is_accepted(fk, rule):
-    e = _cfg(fk, rule)["categories"]["edr"]["custom_factors"][fk]
-    assert e["weight"] == 50 and e["enabled"] is True and e["provider"] == fk.split("__")[0]
+    e = _cfg(fk, rule)["categories"]["edr"]["sources"][fk.split("__")[0]]["items"][fk]
+    assert e["share"] == 100 and e["enabled"] is True
     assert (e["rule"] is None) == (rule is None)
 
 
 @pytest.mark.parametrize("fk,entry", [
-    ("ghost__x", {"rule": None}),                                       # unknown provider
     ("defender__ghost", {"rule": None}),                                # unknown field
+    ("crowdstrike__rfm", {"rule": None}),                               # another connector's field
     ("defender__aad_joined", {"rule": {"above": 3}}),                   # wrong rule for a bool
     ("defender__aad_joined", {"rule": {"when": "yes"}}),
     ("sentinelone__cpu_count", {"rule": {"values": ["1"]}}),            # wrong rule for a number
@@ -59,27 +61,30 @@ def test_each_rule_type_is_accepted(fk, rule):
     ("sentinelone__operational_state", {"rule": {"values": "a"}}),
     ("sentinelone__operational_state", {"rule": {"values": ["a"], "mode": "maybe"}}),
     ("sentinelone__operational_state", {"rule": {"values": ["x"] * 51}}),
-    ("defender__aad_joined", {"weight": 101}),
-    ("defender__aad_joined", {"weight": -1}),
+    ("defender__aad_joined", {"share": 101}),
+    ("defender__aad_joined", {"share": -1}),
     ("defender__aad_joined", {"enabled": "yes"}),
     ("defender__aad_joined", {"colour": "red"}),
-    ("defender__aad_joined", {"provider": "crowdstrike"}),
+    ("defender__aad_joined", {"weight": 20}),                           # the old per-field weight is gone
     ("defender__aad_joined", "on"),
 ])
 def test_bad_custom_factors_are_rejected(fk, entry):
     with pytest.raises(ValueError):
-        tel.validate_config({"categories": {"edr": {"custom_factors": {fk: entry}}}})
+        tel.validate_config({"version": 2, "categories": {"edr": {"sources": {"defender": {"items": {fk: entry}}}}}})
 
 
 def test_a_field_must_sit_in_its_own_category_and_the_count_is_capped(monkeypatch):
     with pytest.raises(ValueError):
-        tel.validate_config({"categories": {"siem": {"custom_factors": {"defender__aad_joined": {}}}}})
+        tel.validate_config({"version": 2, "categories": {"siem": {"sources": {"defender": {"items": {"defender__aad_joined": {}}}}}}})
     with pytest.raises(ValueError):
-        tel.validate_config({"categories": {"edr": {"custom_factors": []}}})
+        tel.validate_config({"version": 2, "categories": {"edr": {"sources": {"defender": {"items": []}}}}})
+    with pytest.raises(ValueError):
+        tel.validate_config({"version": 2, "categories": {"edr": {"sources": {"ghost": {"items": {}}}}}})
     import grc.modules.risk_posture.telemetry as t
     monkeypatch.setattr(t, "MAX_CUSTOM_FACTORS", 1)
     with pytest.raises(ValueError):
-        t.validate_config({"categories": {"edr": {"custom_factors": {"defender__aad_joined": {}, "defender__tags": {}}}}})
+        t.validate_config({"version": 2, "categories": {"edr": {"sources": {"defender": {"items": {
+            "defender__aad_joined": {"share": 50}, "defender__tags": {"share": 50}}}}}}})
     assert MAX_CUSTOM_FACTORS >= 100
 
 
@@ -118,18 +123,21 @@ def _idx(connected=("sentinelone",)):
 
 
 def _row(t, fk):
-    return next((f for f in t["factors"] if f["factor"] == "custom:" + fk), None)
+    return next((f for f in t["factors"] if f["factor"] == fk), None)
 
 
 def test_a_ticked_field_scores_like_a_field_factor():
-    cfg = _cfg("sentinelone__cpu_count", {"above": 8}, weight=50)
+    cfg = _cfg("sentinelone__cpu_count", {"above": 8})
     t = tel.asset_telemetry(_asset({"cpu_count": 16}), _idx(), cfg)
     r = _row(t, "sentinelone__cpu_count")
-    assert (r["state"], r["score"], r["value"], r["factor_weight"], r["providers"]) == ("measured", 1.0, "16", 50.0, ["sentinelone"])
+    assert (r["state"], r["score"], r["value"], r["share"], r["providers"], r["provider_labels"]) == ("measured", 1.0, "16", 100.0, ["sentinelone"], ["SentinelOne"])
     assert r["label"] == "SentinelOne: CPUs — risky above 8" and r["rule"] == "risky above 8"
-    # edr category weight 30 x factor 50% -> 0.15
-    assert t["score"] == 0.15 and t["known"]
+    # the only ticked item of SentinelOne, the only type measuring the host: connector score 1.0
+    assert t["score"] == 1.0 and t["known"]
     assert tel.asset_telemetry(_asset({"cpu_count": 4}), _idx(), cfg)["score"] == 0.0
+    half = tel.validate_config({"version": 2, "categories": {"edr": {"sources": {"sentinelone": {"items": {
+        "sentinelone__cpu_count": {"share": 40, "rule": {"above": 8}}, "sentinelone__infected": {"share": 60}}}}}}})
+    assert tel.asset_telemetry(_asset({"cpu_count": 16, "infected": False}), _idx(), half)["score"] == 0.4
 
 
 def test_switched_off_no_rule_stale_and_disconnected():
@@ -146,21 +154,22 @@ def test_switched_off_no_rule_stale_and_disconnected():
     assert _row(elsewhere, "sentinelone__cpu_count") is None   # the connector does not report this asset
 
 
-def test_the_defaults_score_every_asset_exactly_as_before():
+def test_the_defaults_tick_no_admin_field():
     cat = tel.catalog()
-    before_cfg = tel.default_config(cat)
-    for c in before_cfg["categories"].values():
-        assert c["custom_factors"] == {}
-    assets = [_asset({"cpu_count": 16, "active_threats": 3, "mitigation_mode": "detect"}),
-              _asset({"risk_score": "High", "aad_joined": False}, provider="defender"), _asset({})]
-    legacy = {**before_cfg, "categories": {k: {kk: vv for kk, vv in v.items() if kk != "custom_factors"}
-                                           for k, v in before_cfg["categories"].items()}}
-    for a in assets:
-        idx = _idx(("sentinelone", "defender"))
-        assert tel.asset_telemetry(a, idx, before_cfg, cat=cat) == tel.asset_telemetry(a, idx, legacy, cat=cat)
-        assert not any(f["factor"].startswith("custom:") for f in tel.asset_telemetry(a, idx, before_cfg, cat=cat)["factors"])
-    # a config stored before custom factors existed still validates, to the same scores
-    assert tel.validate_config(legacy) == before_cfg
+    cfg = tel.default_config(cat)
+    assert not any("rule" in e for c in cfg["categories"].values() for sv in c["sources"].values() for e in sv["items"].values())
+    for a in [_asset({"cpu_count": 16, "active_threats": 3, "mitigation_mode": "detect"}),
+              _asset({"risk_score": "High", "aad_joined": False}, provider="defender"), _asset({})]:
+        rows = tel.asset_telemetry(a, _idx(("sentinelone", "defender")), cfg, cat=cat)["factors"]
+        assert not any(f["factor"] in ("sentinelone__cpu_count", "defender__aad_joined") for f in rows)
+
+
+def test_an_old_ticked_field_keeps_its_rule_after_conversion():
+    old = {"categories": {"edr": {"custom_factors": {"sentinelone__cpu_count": {"enabled": True, "weight": 50, "rule": {"above": 8}}}}}}
+    cfg = tel.validate_config(old)
+    e = cfg["categories"]["edr"]["sources"]["sentinelone"]["items"]["sentinelone__cpu_count"]
+    assert e["enabled"] and e["rule"] == {"above": 8} and 0 < e["share"] < 100
+    assert _row(tel.asset_telemetry(_asset({"cpu_count": 16}), _idx(), cfg), "sentinelone__cpu_count")["score"] == 1.0
 
 
 # ── GET /risk-posture/telemetry/fields ───────────────────────────────────────────

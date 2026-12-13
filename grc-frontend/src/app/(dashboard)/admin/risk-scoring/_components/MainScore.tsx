@@ -52,12 +52,15 @@ function Slider({ label, color, value, disabled, onChange }: { label: string; co
   );
 }
 
-function Total({ label, total }: { label: string; total: number }) {
+/** A running total, green at 100% and red otherwise. `zeroOk`: 0% is allowed too (nothing counted), shown grey. */
+export function Total({ label, total, zeroOk = false }: { label: string; total: number; zeroOk?: boolean }) {
   const ok = isHundred(total);
+  const none = zeroOk && total === 0;
+  const tone = ok ? 'border-emerald-200 bg-emerald-50' : none ? 'border-slate-200 bg-slate-50' : 'border-rose-200 bg-rose-50';
   return (
-    <div className={`mt-2 flex items-center justify-between rounded p-2.5 ${ok ? 'border border-emerald-200 bg-emerald-50' : 'border border-rose-200 bg-rose-50'}`}>
+    <div className={`mt-2 flex items-center justify-between rounded border p-2.5 ${tone}`} data-share-total={total}>
       <span className="text-xs text-slate-600">{label}</span>
-      <span className={`text-sm font-bold ${ok ? 'text-emerald-700' : 'text-rose-700'}`}>{total.toFixed(1)}% {ok ? '✓' : '— must equal 100%'}</span>
+      <span className={`text-sm font-bold ${ok ? 'text-emerald-700' : none ? 'text-slate-500' : 'text-rose-700'}`}>{total.toFixed(1)}% {ok ? '✓' : none ? '— nothing counted' : '— must equal 100%'}</span>
     </div>
   );
 }
