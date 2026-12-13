@@ -458,8 +458,16 @@ def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batc
     from grc.modules.pentest.repo_scan_tools import _rrow
     from grc.modules.pentest.service import _close_fixed_agent_findings, _dedup_findings, _write_rows
     src = f"connector:{provider}"[:50]
+    merged: Dict[int, list] = {}  # one asset named by several records (names on one IP, a stale + a live agent):
+    for asset, host, cves in batches:  # one batch, else each batch's closure pass would close the others' CVEs
+        if asset.id in merged:
+            merged[asset.id][2].extend(cves or [])
+        else:
+            merged[asset.id] = [asset, host, list(cves or [])]
+    if complete and len(merged) > 1 and not any(m[2] for m in merged.values()):
+        complete = False  # an empty report for a whole fleet is "not measured", never "everything fixed"
     total = written = 0
-    for asset, host, cves in batches:
+    for asset, host, cves in merged.values():
         if written >= CVE_ROWS_PER_SYNC:
             break
         rows = []

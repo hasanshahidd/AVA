@@ -172,7 +172,7 @@ class CortexXdrAdapter(SiemAdapter):
             if time.monotonic() > deadline:
                 raise RuntimeError(f"XQL query still pending after {_XQL_MAX_WAIT}s")
             time.sleep(_XQL_POLL)
-        if status not in ("SUCCESS", "PARTIAL_SUCCESS"):
+        if status != "SUCCESS":  # PARTIAL_SUCCESS = some rows only: read as "not read", never as the full list
             raise RuntimeError(f"XQL query ended {status or 'without a status'}")
         results = reply.get("results") or {}
         rows = self._stream(results["stream_id"]) if results.get("stream_id") else results.get("data") or []

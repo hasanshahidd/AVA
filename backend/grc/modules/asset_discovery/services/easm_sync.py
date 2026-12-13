@@ -48,7 +48,7 @@ def record_easm_run(db: Session, run_id: int, tenant_id: int,
         meta = get_provider_meta(provider)
         if not meta:
             continue
-        cut = any(n.startswith(("cut short", "failed")) for n in notes.get(provider) or [])
+        cut = any(n.startswith(("cut short", "failed", "not read", "truncated", "empty")) for n in notes.get(provider) or [])
         try:
             stats[provider]["vulnerabilities"] = write_connector_vulns(
                 db, tenant_id=tenant_id, provider=provider, label=meta.label, batches=rows, complete=not cut)

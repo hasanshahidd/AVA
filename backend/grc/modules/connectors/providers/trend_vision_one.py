@@ -102,8 +102,13 @@ class TrendVisionOneAdapter(SiemAdapter):
     def _crem(self, devices: List[EndpointDevice]) -> None:
         rep.start(self)
         base = f"{self._base()}/v3.0/asrm"
-        names = {str(d.host_name or "").lower(): d.device_id for d in devices if d.host_name}
-        ips = {str(d.ip_address): d.device_id for d in devices if d.ip_address}
+        def unique(pairs) -> Dict[str, Any]:  # a name / IP two devices share (NAT, VDI, DHCP) matches neither
+            seen: Dict[str, Any] = {}
+            for k, v in pairs:
+                seen[k] = None if k in seen and seen[k] != v else v
+            return {k: v for k, v in seen.items() if v is not None}
+        names = unique((str(d.host_name).lower(), d.device_id) for d in devices if d.host_name)
+        ips = unique((str(d.ip_address), d.device_id) for d in devices if d.ip_address)
 
         def match(name: Any, addrs: Any) -> Any:
             hit = names.get(str(name or "").lower()) or names.get(str(name or "").lower().split(".")[0])
@@ -132,7 +137,8 @@ class TrendVisionOneAdapter(SiemAdapter):
         progs = by_device(apps, "local applications", "name", "ipAddresses")
         self.unmatched.update(unmatched)
         cut_apps = rep.truncated(self, "local applications")
-        cut_vulns = vuln is not None and len(vuln) >= SYNC_LIMITS["devices"]
+        # cut off, or a row we could not place (its device may be one of ours): never read as "fixed"
+        cut_vulns = vuln is not None and (len(vuln) >= SYNC_LIMITS["devices"] or bool(unmatched.get("vulnerable devices")))
         if cut_vulns:
             self.read_notes["vulnerable devices"] = "truncated"
         for d in devices:

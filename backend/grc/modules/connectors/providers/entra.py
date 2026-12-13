@@ -306,6 +306,9 @@ class EntraAdapter(SiemAdapter):
         got = self._batch(list(urls), what + " (devices per app)")
         if got is None:
             return None
+        if len(got) < len(urls):  # an app whose devices were not read would vanish from every list: keep them all
+            self.read_notes[what] = f"cut short: {len(urls) - len(got)} of {len(urls)} apps not read, lists kept"
+            return None
         out: Dict[str, List[Dict[str, Any]]] = {}
         missing: set = set()
         for url, body in got.items():

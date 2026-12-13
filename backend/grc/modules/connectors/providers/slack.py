@@ -115,8 +115,9 @@ class SlackAdapter(CollabAdapter):
             notes["admin.teams.settings.info"] = "not read: Enterprise Grid only (this workspace is not in an org)"
         for method, key in (("team.integrationLogs", "integration_logs"), ("team.accessLogs", "access_logs")):
             rows = optional(notes, method, lambda m=method: self._logs(m))
-            if rows is not None:
-                self.reports[key] = rows
+            if rows is not None:  # who: user ids / names stay out (people); what, when, from where stays
+                self.reports[key] = [{k: v for k, v in r.items() if k not in ("user_id", "username", "user_name")}
+                                     if isinstance(r, dict) else r for r in rows]
         notes["audit logs"] = "not read: the Audit Logs API needs an Enterprise Grid org-level token (auditlogs:read)"
         raw = {k: v for k, v in raw.items() if v not in (None, {}, [])}
         host = (urlparse(auth.get("url") or "").hostname or "").lower() or None

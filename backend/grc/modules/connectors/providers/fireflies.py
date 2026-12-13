@@ -71,7 +71,7 @@ query Transcripts($limit: Int, $skip: Int, $fromDate: DateTime) {
 """
 _LIST_QUERY = _QUERY % (_BASE_FIELDS % ("", ""))
 _FULL_QUERY = _QUERY % (_BASE_FIELDS % ("\n      meeting_type", _META_FIELDS))
-_TEXT = ("sentences", "participants", "summary")  # the minutes' own content, and attendee e-mails
+_TEXT = ("sentences", "participants", "summary", "meeting_link")  # minutes, attendee e-mails, the join link (passcode)
 
 LABEL = "Fireflies"
 _PAGE = 50  # Fireflies caps `transcripts(limit:)` at 50; `skip` walks older pages

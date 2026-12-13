@@ -631,7 +631,7 @@ def _collab_extras(adapter, conn: IntegrationConnection, db: Session, result: Sy
                 try:
                     with db.begin_nested():
                         asset, _ = upsert_reported_asset(db, tenant_id=conn.tenant_id, meta=meta, connection_id=conn.id,
-                                                         record_id=host, identity={"host_name": host}, columns={},
+                                                         record_id=host, identity={"fqdn": host, "name": host}, columns={},  # exact name only: never the short-name fallback
                                                          raw=raw, create=False)
                     db.commit()
                 except Exception as exc:  # noqa: BLE001 - kept on the history above

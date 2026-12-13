@@ -94,6 +94,9 @@ class JumpCloudAdapter(SiemAdapter):
         self.unmatched: Dict[str, int] = {}
         ids = {str(r.get("_id") or r.get("id")) for r in rows}
         tables = {t: self._insights(t, ids) for t in _INSIGHTS}
+        for t in _INSIGHTS:  # a cut-off table would give the last systems a short / wrong read: not used at all
+            if self.read_notes.get(t) == "truncated" and t not in _SOFTWARE_TABLES:
+                tables[t] = None
         software = {t: tables.pop(t) for t in _SOFTWARE_TABLES}
         sw_ok = any(v is not None for v in software.values()) and not any(
             self.read_notes.get(t) == "truncated" for t in _SOFTWARE_TABLES)  # a cut-off table shortens a list
