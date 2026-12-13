@@ -275,6 +275,10 @@ def _positions(db: Session, tenant_id: int, host, keys) -> Dict[str, Dict[str, i
         fp = hashlib.sha256(f"local|{host.id}|{k}".encode()).hexdigest()
         src = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint == fp).first()
         out[k] = dict(src.sync_state or {}) if src is not None and isinstance(src.sync_state, dict) else {}
+    from grc.modules.ai_observability.local_usage import reread_keys
+    for k in reread_keys(db, tenant_id, host.id):      # read with older rules: read again (stored lines are not doubled)
+        if k in out:
+            out[k] = {}
     return out
 
 
@@ -365,6 +369,11 @@ def _probe_time(chunk: bytes, skip_first: bool, field: str) -> Tuple[int, Option
     return start, next((_when(t) for t in (_line_time(r, field) for r in lines[:50]) if t), None)
 
 
+def _written_before(f: Dict[str, Any], cutoff: datetime) -> bool:
+    m = f.get("mtime") or 0.0
+    return m > 0 and datetime.fromtimestamp(m, timezone.utc).replace(tzinfo=None) < cutoff
+
+
 def _jump_to_recent(remote: "_Remote", files: List[Dict[str, Any]], by_key: Dict[str, Any],
                     pos: Dict[str, Dict[str, Any]], recent: Optional[str]) -> None:
     """Recent first: a file whose unread part starts before `recent` continues from its first line at or after it (a
@@ -377,6 +386,12 @@ def _jump_to_recent(remote: "_Remote", files: List[Dict[str, Any]], by_key: Dict
     for f in files:
         s, p = by_key[f["key"]], f["path"]
         off = int(pos[f["key"]].get(p, 0) or 0)
+        if s.get("recent_field") and not s.get("header") and s["kind"] == "jsonl" and off < f["size"] \
+                and not pos[f["key"]].get("g|" + p) and _written_before(f, cutoff):
+            # not written since the recent window began: all of its unread part is older history (no probing)
+            pos[f["key"]][p] = f["size"]
+            pos[f["key"]]["g|" + p] = [off, f["size"], None]
+            continue
         if s.get("recent_field") and not s.get("header") and s["kind"] == "jsonl" and f["size"] - off >= RECENT_MIN \
                 and not pos[f["key"]].get("g|" + p):
             span[p], field[p] = [off, f["size"], off], s["recent_field"]

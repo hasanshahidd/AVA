@@ -388,3 +388,43 @@ func TestUsageOlderDaysOnlyWhenAskedAndTheAskedRangeIsMeasured(t *testing.T) {
 		t.Fatalf("progress %v", pr)
 	}
 }
+
+func TestUsageFilesNotWrittenInTheLastDayAreOlderHistoryWithoutOpeningThem(t *testing.T) {
+	recent := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	src := &usageSource{Key: "claude-code", Kind: "jsonl", RecentField: "timestamp"}
+	files := []usageFile{
+		{src: src, path: "/missing/today.jsonl", size: 1000, mtime: recent.Add(time.Hour)},
+		{src: src, path: "/missing/old.jsonl", size: 4 << 30, mtime: recent.Add(-48 * time.Hour)},
+		{src: src, path: "/missing/old-half-read.jsonl", size: 900, mtime: recent.Add(-time.Hour)},
+	}
+	st := usageState{Off: map[string]int64{"/missing/old-half-read.jsonl": 300}, Line: map[string]int64{}, Gap: map[string]usageGap{}}
+	usageOlderByDate(files, &st, recent) // the paths do not exist: nothing may be opened
+	if _, ok := st.Gap["/missing/today.jsonl"]; ok || st.Off["/missing/today.jsonl"] != 0 {
+		t.Fatal("a file written today is read as usual")
+	}
+	if g := st.Gap["/missing/old.jsonl"]; st.Off["/missing/old.jsonl"] != 4<<30 || g.unread() != 4<<30 {
+		t.Fatalf("old file: off %d gap %+v", st.Off["/missing/old.jsonl"], g)
+	}
+	if g := st.Gap["/missing/old-half-read.jsonl"]; g.From != 300 || g.unread() != 600 {
+		t.Fatalf("half read: gap %+v", g)
+	}
+	pr := usageProgress(files, st.Off, st.Gap, map[string]bool{}, time.Time{})["claude-code"]
+	if pr["ahead"] != 1000 { // only today's file is "last day left"
+		t.Fatalf("ahead %d", pr["ahead"])
+	}
+}
+
+func TestUsageDropKeysForgetsOnlyThatProgramsFiles(t *testing.T) {
+	cc, cx := &usageSource{Key: "claude-code"}, &usageSource{Key: "codex"}
+	files := []usageFile{{src: cc, path: "/a.jsonl"}, {src: cx, path: "/b.jsonl"}}
+	st := usageState{Off: map[string]int64{"/a.jsonl": 5, "/b.jsonl": 7}, Line: map[string]int64{"/a.jsonl": 1},
+		Mark: map[string]string{}, Cur: map[string]json.RawMessage{"/a.jsonl|q": json.RawMessage(`1`)},
+		Gap: map[string]usageGap{"/a.jsonl": {From: 0, Cs: 5, At: 5, To: 5}}}
+	out := usageDropKeys(st, files, []string{"claude-code"})
+	if _, ok := out.Off["/a.jsonl"]; ok || len(out.Gap) != 0 || len(out.Cur) != 0 || out.Off["/b.jsonl"] != 7 {
+		t.Fatalf("%+v", out)
+	}
+	if st.Off["/a.jsonl"] != 5 {
+		t.Fatal("the original state is not changed")
+	}
+}

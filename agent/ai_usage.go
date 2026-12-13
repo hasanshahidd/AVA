@@ -713,6 +713,7 @@ func usageRun(apiToken string, deadline time.Time) (bool, error) {
 	pendingBytes, readTotal, pushed := 0, 0, false
 	more := func() bool { return readTotal >= usageReadBudget || !time.Now().Before(deadline) }
 	next := cloneState(st) // positions of what is pending; saved once the server stored it
+	usageOlderByDate(files, &next, recent)
 	flush := func() error {
 		rb, code, err := post(base()+"/api/agents/ai-usage", apiToken, map[string]any{
 			"files": pending, "progress": usageProgress(files, next.Off, next.Gap, unreadable, want), "resumed": resumed})
@@ -725,12 +726,19 @@ func usageRun(apiToken string, deadline time.Time) (bool, error) {
 		var reply struct {
 			Want  string `json:"want"`  // the next run fills older history back to here at full speed
 			Reset bool   `json:"reset"` // the server holds none of this host's history (its asset was deleted): read again
+			// programs whose reading rules changed: their files are read again from the start (the server keeps
+			// one copy of each line, so nothing doubles)
+			ResetKeys []string `json:"reset_keys"`
 		}
 		if json.Unmarshal(rb, &reply) == nil {
 			next.Want = reply.Want
 		}
 		if reply.Reset {
 			usageSaveState(usageLoadStateEmpty())
+			return errUsageReset
+		}
+		if len(reply.ResetKeys) > 0 {
+			usageSaveState(usageDropKeys(next, files, reply.ResetKeys))
 			return errUsageReset
 		}
 		st, pending, pendingBytes, pushed = cloneState(next), nil, 0, true
@@ -863,6 +871,50 @@ func usageRun(apiToken string, deadline time.Time) (bool, error) {
 // usageTailFirst: a recent-first file whose unread part starts before spec.Recent jumps to its first line from
 // Recent on (found by the time in each line's RecentField); what it skips is read after the run's forward reads
 // (state Gap). Lines are assumed to be written in time order, as session logs are.
+// usageOlderByDate: a file not written since the recent window began holds nothing from it, so its unread part is
+// older history at once (read only when a user asks for those days), without opening it. Every file is marked
+// before reading starts, so "last day left" is only the last day's files from the first progress report on.
+func usageOlderByDate(files []usageFile, st *usageState, recent time.Time) {
+	if recent.IsZero() {
+		return
+	}
+	for i := range files {
+		f := &files[i]
+		if !usageLineKind(f.src) || f.src.RecentField == "" || f.src.Header || f.src.Kind == "markdown" {
+			continue
+		}
+		if !f.mtime.Before(recent) {
+			continue
+		}
+		off := st.Off[f.path]
+		if _, has := st.Gap[f.path]; has || off >= f.size {
+			continue
+		}
+		st.Gap[f.path] = usageGap{From: off, Cs: f.size, At: f.size, To: f.size}
+		st.Off[f.path] = f.size
+	}
+}
+
+// usageDropKeys: st without the positions of the files of the given programs (they are read again from the start).
+func usageDropKeys(st usageState, files []usageFile, keys []string) usageState {
+	out := cloneState(st)
+	for _, f := range files {
+		if !aiHasStr(keys, f.src.Key) {
+			continue
+		}
+		delete(out.Off, f.path)
+		delete(out.Line, f.path)
+		delete(out.Mark, f.path)
+		delete(out.Gap, f.path)
+		for k := range out.Cur {
+			if strings.HasPrefix(k, f.path+"|") {
+				delete(out.Cur, k)
+			}
+		}
+	}
+	return out
+}
+
 func usageTailFirst(f *usageFile, st *usageState, recent time.Time) {
 	if f.src.RecentField == "" || recent.IsZero() || f.src.Header || f.src.Kind == "markdown" {
 		return

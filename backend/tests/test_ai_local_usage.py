@@ -128,23 +128,23 @@ def test_slim_drop_removes_list_item_fields():
     res = LU.slim(CC_RESULT, CC, CAP)
     img = res["message"]["content"][0]["content"][1]
     assert img == {"type": "image", "source": {"type": "base64"}}    # message.content.*.content.*.source.data
-    assert "toolUseResult" not in res
+    assert res.get("toolUseResult", {}) == {}     # only a started sub-agent's id is kept from it (none here)
     cx = [LU.slim(o, CX, CAP) for o in CX_LINES]
     assert "base_instructions" not in cx[0]["payload"] and "encrypted_content" not in cx[7]["payload"]
 
 
 def test_slim_per_path_caps_and_star_list_paths():
-    big = "x" * 5000
+    big = "x" * 9000
     o = _cc(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "t", "content": big},
                                               {"type": "tool_result", "tool_use_id": "t2",
                                                "content": [{"type": "text", "text": big}]},
                                               {"type": "tool_use", "id": "t3", "input": big}]})
     c = LU.slim(o, CC, CAP)["message"]["content"]
-    assert len(c[0]["content"]) == 2048                          # message.content.*.content
-    assert len(c[1]["content"][0]["text"]) == 2048              # message.content.*.content.*.text
-    assert len(c[2]["input"]) == 2048                            # message.content.*.input
+    assert len(c[0]["content"]) == 8192                          # message.content.*.content
+    assert len(c[1]["content"][0]["text"]) == 8192              # message.content.*.content.*.text
+    assert len(c[2]["input"]) == 8192                            # message.content.*.input
     cx = LU.slim(_cx("event_msg", "t", type="task_complete", last_agent_message=big, output=big), CX, CAP)
-    assert len(cx["payload"]["last_agent_message"]) == 512 and len(cx["payload"]["output"]) == 2048
+    assert len(cx["payload"]["last_agent_message"]) == 512 and len(cx["payload"]["output"]) == 8192
 
 
 def test_slim_string_cap_applies_everywhere_and_caps_never_exceed_it():
@@ -160,7 +160,7 @@ def test_slim_string_cap_applies_everywhere_and_caps_never_exceed_it():
 def test_tool_input_object_strings_are_capped():
     o = _cc(type="assistant", message={"id": "m", "content": [
         {"type": "tool_use", "id": "t", "name": "Write", "input": {"file_path": "/a", "content": "w" * 9000}}]})
-    assert len(LU.slim(o, CC, CAP)["message"]["content"][0]["input"]["content"]) <= 2048
+    assert len(LU.slim(o, CC, CAP)["message"]["content"][0]["input"]["content"]) <= 8192
 
 
 # ─── 2. match / roots ────────────────────────────────────────────────────────
@@ -230,10 +230,11 @@ def test_parse_claude_code_records():
     assert len(tout) == 1 and tout[0].data["text"] == "a.txt\n\n[image]"
     end_span = [r for r in recs if r.kind == "span" and r.data.get("span_id") == "toolu_1" and "kind" not in r.data]
     assert end_span and end_span[0].data["status"] == "error"
-    assert [r.data["text"] for r in _kinds(recs, "text", role="reply")] == ["listing now"]
+    assert [r.data["text"] for r in _kinds(recs, "text", role="reply") if not r.data.get("agent")] == ["listing now"]
     side = [c for c in chat if c.data["span_id"] == "msg_2"][0]
-    assert side.data["agent_name"] == "sub-agent"                 # sub-agent: step yes, text no
-    assert not [r for r in recs if r.kind == "text" and r.data.get("text") == "sub"]
+    assert side.data["agent_name"] == "sub-agent"                 # sub-agent: its step, and its text kept apart
+    sub = [r for r in recs if r.kind == "text" and r.data.get("text") == "sub"]
+    assert len(sub) == 1 and sub[0].data["agent"] and sub[0].turn is None
 
 
 def test_parse_claude_code_skips_lines_without_session_or_time():
@@ -530,7 +531,7 @@ def test_marker_and_position_keys_belong_to_their_file():
 
 
 def test_active_time_leaves_out_idle_gaps():
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace as N
     from grc.modules.ai_observability import ingest
     t0 = datetime(2026, 12, 12, 10, 0, 0)
@@ -652,7 +653,7 @@ def test_an_ai_item_key_stands_for_all_its_usage_sources():
 
 
 def test_agentless_reads_the_last_day_first_then_older_days_only_when_asked(monkeypatch):
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
     day0 = datetime(2026, 12, 1)
     lines = [json.dumps({"type": "user", "timestamp": (day0 + timedelta(minutes=i * 14.4)).isoformat() + "Z",
@@ -679,7 +680,7 @@ def test_agentless_reads_the_last_day_first_then_older_days_only_when_asked(monk
 
     monkeypatch.setattr(A, "_Remote", Remote)
     monkeypatch.setattr(A, "parse_listing", lambda *_a: [{"key": "claude-code", "user": "u", "path": path,
-                                                         "size": len(data), "mtime": 1796083200.0, "wal": False,
+                                                         "size": len(data), "mtime": (day0 + timedelta(days=10)).replace(tzinfo=timezone.utc).timestamp(), "wal": False,
                                                          "wal_size": 0, "wal_mtime": 0.0}])
     monkeypatch.setattr(A, "_positions", lambda *_a: json.loads(json.dumps(store)))
     monkeypatch.setattr(A, "_save_positions", lambda _db, _t, _h, pos: store.update(json.loads(json.dumps(pos))))
@@ -735,3 +736,57 @@ def test_a_background_task_notice_is_an_event_not_a_prompt_the_person_typed():
     assert roles == {"ph": "prompt", "pn": "event", "pc": "event"}
     turns = [r.turn for r in LU.parse_claude_code([typed, notice, old], "p") if r.kind == "turn"]
     assert turns == ["ph", "pn", "pc"]                       # each still groups the AI's answer to it
+
+
+def test_messages_that_arrive_while_the_ai_works_are_kept_in_order_and_labelled():
+    lines = [
+        _cc(type="user", uuid="u1", promptId="p1", origin={"kind": "human"}, message={"role": "user", "content": "fix it"}),
+        _cc(type="attachment", uuid="a1", timestamp="2026-12-10T10:00:05Z",
+            attachment={"type": "queued_command", "prompt": "also check the width", "origin": {"kind": "human"}}),
+        _cc(type="attachment", uuid="a2", timestamp="2026-12-10T10:00:06Z",
+            attachment={"type": "queued_command", "prompt": "<task-notification><summary>build done</summary></task-notification>",
+                        "commandMode": "task-notification", "origin": {"kind": "task-notification"}}),
+        _cc(type="attachment", uuid="a3", attachment={"type": "hook_success"}),
+        _cc(type="user", uuid="u2", promptId="p2", isMeta=True, timestamp="2026-12-10T10:01:00Z",
+            origin={"kind": "peer", "name": "GRC UI"},
+            message={"role": "user", "content": 'Another Claude session sent a message: <cross-session-message from-name="GRC UI">hi</cross-session-message>'}),
+        _cc(type="user", uuid="u3", promptId="p3", timestamp="2026-12-10T10:02:00Z",
+            message={"role": "user", "content": "Below is a conversation log from a Claude Code coding session.\nSummarise."}),
+    ]
+    recs = LU.parse_claude_code(lines, "/x/s.jsonl")
+    texts = [(r.data["role"], r.data["text"][:20], r.turn, r.data.get("queued", False)) for r in recs if r.kind == "text"]
+    assert texts == [("prompt", "fix it", "p1", False),
+                     ("prompt", "also check the width", None, True),        # the person, mid-turn: filed by time
+                     ("event", "<task-notification><", None, True),
+                     ("event", "Another Claude sessi", "p2", False),       # another session's message begins a turn
+                     ("event", "Below is a conversat", "p3", False)]       # the Claude app's own summary job
+    assert all(r.data.get("at") is not None for r in recs if r.kind == "text")
+
+
+def test_a_tool_result_names_the_sub_agent_it_started_and_the_sub_agent_lines_carry_its_id():
+    parent = [
+        _cc(type="assistant", uuid="m1", message={"id": "msg_1", "content": [
+            {"type": "tool_use", "id": "toolu_A", "name": "Agent", "input": {"description": "review", "prompt": "look"}}]}),
+        _cc(type="user", uuid="r1", promptId="p9", toolUseResult={"agentId": "a123456789"},
+            message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_A",
+                                                  "content": [{"type": "text", "text": "Async agent launched"}]}]}),
+    ]
+    recs = LU.parse_claude_code(parent, "/x/s.jsonl")
+    out = [r for r in recs if r.kind == "text" and r.data["role"] == "tool_output"][0]
+    assert out.data["agent"] == "@a123456789" and out.data["result"] is True and out.turn is None
+    sub = [_cc(type="user", uuid="s1", isSidechain=True, agentId="a123456789", promptId="p9",
+               message={"role": "user", "content": "look"}),
+           _cc(type="assistant", uuid="s2", isSidechain=True, agentId="a123456789",
+               message={"id": "msg_s", "content": [{"type": "text", "text": "found 2 bugs"}]})]
+    srecs = LU.parse_claude_code(sub, "/x/s/subagents/agent-a123456789.jsonl")
+    assert not [r for r in srecs if r.kind == "turn"]                       # a sub-agent never begins a turn
+    got = [(r.data["role"], r.data["text"], r.data["agent"]) for r in srecs if r.kind == "text"]
+    assert got == [("prompt", "look", "a123456789"), ("reply", "found 2 bugs", "a123456789")]
+
+
+def test_old_lines_slim_keeps_only_what_the_reader_uses_of_attachments_and_origin():
+    o = _cc(type="attachment", attachment={"type": "queued_command", "prompt": "p", "source_uuid": "x", "delivery_id": "y",
+                                           "origin": {"kind": "peer", "name": "N", "body": "long copy", "hopChain": ["h"]}})
+    out = LU.slim(o, CC, CAP)
+    assert out["attachment"] == {"type": "queued_command", "prompt": "p", "origin": {"kind": "peer", "name": "N"}}
+    assert LU.kept(o, CC) and not LU.kept(_cc(type="queue-operation"), CC)

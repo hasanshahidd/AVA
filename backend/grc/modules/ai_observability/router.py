@@ -170,6 +170,7 @@ CHAT_PAGE = 20
 def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0), limit: int = Query(CHAT_PAGE, ge=1, le=50),
                          since: Optional[datetime] = None, until: Optional[datetime] = None,
                          only: Optional[Literal["errors", "rule_hits"]] = None, q: Optional[str] = Query(None, max_length=200),
+                         tail: bool = Query(False, description="the last page (the most recent turns), as a chat opens"),
                          db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     s = _session(db, tid, sid)
@@ -200,6 +201,8 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
                                                      AiObsPayload.text.ilike(like, escape="\\"))
         base = base.filter(T.id.in_(hit))
     total = base.count()
+    if tail:
+        offset = max(0, total - limit)
     turns = base.order_by(T.started_at, T.id).offset(offset).limit(limit).all()
     ids = [t.id for t in turns]
     texts: Dict[int, list] = {}
@@ -209,13 +212,31 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
             AiObsSpan.tenant_id == tid, AiObsSpan.turn_id.in_(ids or [-1]), AiObsSpan.kind == "execute_tool"):
         d = used.setdefault(sp.turn_id, {})
         d[sp.tool_name or "tool"] = d.get(sp.tool_name or "tool", 0) + 1
+    subs: Dict[str, list] = {}
     if can_read and ids:
         for p in (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(ids))
                   .order_by(AiObsPayload.id)):
+            if p.agent and not p.agent.startswith("@"):
+                continue                              # a sub-agent's own line: shown under the step that started it
             texts.setdefault(p.turn_id, []).append(p)
+        started = {p.agent[1:] for ps in texts.values() for p in ps if p.agent and p.agent.startswith("@")}
+        if started:                                   # their lines may sit in a later turn (they ran on in the background)
+            in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
+            for p in (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(in_session),
+                                                    AiObsPayload.agent.in_(sorted(started))).order_by(AiObsPayload.id)):
+                subs.setdefault(p.agent, []).append(p)
+        call_ids = {p.span_id for ps in list(texts.values()) + list(subs.values()) for p in ps
+                    if p.role.startswith("tool") and p.span_id}
         for sp in db.query(AiObsSpan.turn_id, AiObsSpan.span_id, AiObsSpan.tool_name, AiObsSpan.status, AiObsSpan.duration_ms) \
                 .filter(AiObsSpan.tenant_id == tid, AiObsSpan.turn_id.in_(ids), AiObsSpan.kind == "execute_tool"):
             tools[sp.span_id] = sp
+        missing = sorted(call_ids - set(tools))
+        for chunk in (missing[i:i + 500] for i in range(0, len(missing), 500)):
+            in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
+            for sp in db.query(AiObsSpan.turn_id, AiObsSpan.span_id, AiObsSpan.tool_name, AiObsSpan.status,
+                               AiObsSpan.duration_ms).filter(AiObsSpan.tenant_id == tid, AiObsSpan.turn_id.in_(in_session),
+                                                             AiObsSpan.span_id.in_(chunk), AiObsSpan.kind == "execute_tool"):
+                tools[sp.span_id] = sp
         if texts:
             _audit(request, db, user, tid, "view", "ai_observability_session", s.id, s.session_key,
                    f"Viewed the captured text of {len(texts)} turn(s) of AI observability session {s.id}")
@@ -225,7 +246,8 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
         sp = tools.get(p.span_id) if p.role.startswith("tool") else None
         return {"role": p.role, "text": p.text, "truncated": p.truncated, "secrets_masked": p.secrets_masked,
                 "pii_masked": p.pii_masked, "span_id": p.span_id, "tool": sp.tool_name if sp is not None else None,
-                "tool_status": sp.status if sp is not None else None, "tool_ms": sp.duration_ms if sp is not None else None}
+                "tool_status": sp.status if sp is not None else None, "tool_ms": sp.duration_ms if sp is not None else None,
+                "at": stats.iso(p.at), "agent": (p.agent or "").lstrip("@") or None}
 
     return {"total": total, "turns_in_session": len(numbered), "offset": offset, "can_read_content": can_read,
             "content_deleted": bool(s.content_deleted_at),
@@ -238,8 +260,59 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
                        "tool_calls": t.tool_calls,
                        "tools_used": sorted(({"name": k, "count": v} for k, v in used.get(t.id, {}).items()),
                                             key=lambda x: -x["count"]),
-                       "items": [item(p) for p in texts.get(t.id, [])]}
-                      for i, t in enumerate(turns)]}
+                       "items": [item(p) for p in in_order(texts.get(t.id, []))]}
+                      for i, t in enumerate(turns)],
+            "agents": {a: {"id": a, "items": [item(p) for p in in_order(ps)]} for a, ps in subs.items()}}
+
+
+@router.get("/sessions/{sid}/calls/{call_id}", description="One tool call of a session (e.g. the one a background task "
+                                                          "notice names): what it was asked, its result, and the sub-agent "
+                                                          "it started, with the turn it belongs to (admins; audited)")
+def session_call(sid: int, call_id: str, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    from grc.modules.ai_observability.local_usage import _sid
+    tid = _tenant(db)
+    s = _session(db, tid, sid)
+    if not call_id or len(call_id) > 200:
+        raise HTTPException(400, "Unknown call id.")
+    T, span_id = AiObsTurn, _sid(call_id)
+    in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
+    sp = (db.query(AiObsSpan).filter(AiObsSpan.tenant_id == tid, AiObsSpan.turn_id.in_(in_session),
+                                     AiObsSpan.span_id == span_id).first())
+    if sp is None:
+        raise HTTPException(404, "This step was not read (it may be older than the days read so far).")
+    ps = (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(in_session),
+                                        AiObsPayload.span_id == span_id).order_by(AiObsPayload.id).all())
+    started = next((p.agent[1:] for p in ps if p.agent and p.agent.startswith("@")), None)
+    subs = (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(in_session),
+                                          AiObsPayload.agent == started).order_by(AiObsPayload.id).all()) if started else []
+    tools = {x.span_id: x for x in db.query(AiObsSpan).filter(
+        AiObsSpan.tenant_id == tid, AiObsSpan.turn_id.in_(in_session), AiObsSpan.kind == "execute_tool",
+        AiObsSpan.span_id.in_({p.span_id for p in ps + subs if p.span_id} or {""}))}
+    ordered = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id).order_by(T.started_at, T.id).all()
+    idx = next((i for i, (tid_,) in enumerate(ordered, 1) if tid_ == sp.turn_id), None)
+    _audit(request, db, user, tid, "view", "ai_observability_session", s.id, s.session_key,
+           f"Viewed one step's captured text of AI observability session {s.id}")
+    db.commit()
+
+    def item(p):
+        x = tools.get(p.span_id) if p.role.startswith("tool") else None
+        return {"role": p.role, "text": p.text, "truncated": p.truncated, "secrets_masked": p.secrets_masked,
+                "pii_masked": p.pii_masked, "span_id": p.span_id, "tool": x.tool_name if x is not None else None,
+                "tool_status": x.status if x is not None else None, "tool_ms": x.duration_ms if x is not None else None,
+                "at": stats.iso(p.at), "agent": (p.agent or "").lstrip("@") or None}
+    return {"call_id": span_id, "tool": sp.tool_name, "status": sp.status, "duration_ms": sp.duration_ms,
+            "started_at": stats.iso(sp.started_at), "turn_idx": idx, "items": [item(p) for p in in_order(ps)],
+            "agent": {"id": started, "items": [item(p) for p in in_order(subs)]} if started else None}
+
+
+def in_order(ps: list) -> list:
+    """A chat's lines in the order they were written; lines stored before their time was kept stay in storage order
+    (each placed by the time of the line stored just before it)."""
+    out, last = [], None
+    for p in ps:                                       # ps come in storage order
+        last = p.at or last
+        out.append((last, p.id, p))
+    return [p for _, _, p in sorted(out, key=lambda r: (r[0] is not None, r[0] or datetime.min, r[1]))]
 
 
 def _deleted(request: Request, db: Session, user, tid: int, ids: List[int], level: str, n: int) -> dict:
