@@ -190,7 +190,14 @@ def score_inventory(db, tids, now=None, only_ids=None):
         VulnerabilityAssetLink.asset_id.in_(asset_ids)
     ).all() if asset_ids else []
     inventory_vuln_ids = {l.vulnerability_id for l in links}
-    vulns = db.query(Vulnerability).filter(
+    # Only the columns this function reads (full rows decode every JSON column: seconds on 15k findings). A column
+    # read below but missing here would lazy-load once per row, so add it here when a new metric needs one.
+    from sqlalchemy.orm import load_only
+    vulns = db.query(Vulnerability).options(load_only(
+        Vulnerability.id, Vulnerability.status, Vulnerability.severity, Vulnerability.due_date, Vulnerability.resolved_at,
+        Vulnerability.kev_flag, Vulnerability.public_exploit_count, Vulnerability.epss_score,
+        Vulnerability.exception_status, Vulnerability.exception_expires_at, Vulnerability.exception_approved_at,
+    )).filter(
         Vulnerability.tenant_id.in_(tids),
         Vulnerability.id.in_(inventory_vuln_ids),
     ).all() if inventory_vuln_ids else []
