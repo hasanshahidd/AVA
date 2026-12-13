@@ -421,7 +421,7 @@ function ScannerCard() {
               </Drill>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title="Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.">Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.</p>
+          <p className="mt-1 line-clamp-2 [display:-webkit-box] h-[36px] text-xs leading-[18px] text-slate-500" title="Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.">Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.</p>
         </div>
       </div>
 
@@ -488,7 +488,7 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
               </Drill>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title={description}>{description}</p>
+          <p className="mt-1 line-clamp-2 [display:-webkit-box] h-[36px] text-xs leading-[18px] text-slate-500" title={description}>{description}</p>
         </div>
       </div>
 
@@ -759,7 +759,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: Provid
               </span>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title={provider.description}>{provider.description}</p>
+          <p className="mt-1 line-clamp-2 [display:-webkit-box] h-[36px] text-xs leading-[18px] text-slate-500" title={provider.description}>{provider.description}</p>
         </div>
         {provider.docs_url && (
           <a
@@ -1084,7 +1084,7 @@ function LdapCard() {
               </span>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500">
+          <p className="mt-1 line-clamp-2 [display:-webkit-box] h-[36px] text-xs leading-[18px] text-slate-500">
             Import users from your on-prem Active Directory / LDAP into User Management.
           </p>
         </div>
