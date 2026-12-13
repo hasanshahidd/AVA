@@ -196,3 +196,30 @@ def test_model_family_and_unapproved_rules():
         ["Llama", "Embedding", "GPT (OpenAI)", "Claude", "Phi", "Qwen", "Other"]
     row = {"needs_approval": False, "sources": ["repo"], "category": "python_library", "approval": {"status": "unreviewed"}}
     assert ov.unapproved(row) and not ov.unapproved({**row, "category": "model_file"})       # as aiApi.ts isUnapproved
+
+
+def test_overview_counts_models_seen_in_ai_usage_and_telemetry_items(env):
+    """Models used by an AI item (AI usage read on its host) count as models; an unregistered telemetry source is an
+    AI item, as in the register, so the KPIs equal the lists they open."""
+    from grc.modules.ai_observability.models import AiObsSource
+    db, ws = env["db"], env["ws"]
+    AiObsSource.__table__.create(db.get_bind())
+    db.add_all([AiObsSource(tenant_id=1, fingerprint="a", service_name="Cursor", ai_item_ref=f"{ws.id}:cursor",
+                            host_asset_id=ws.id, models_seen=["gpt-4o", "llama3:8b"]),
+                AiObsSource(tenant_id=1, fingerprint="b", service_name="my-bot", models_seen=["claude-3-5-sonnet"]),
+                AiObsSource(tenant_id=2, fingerprint="c", service_name="x", ai_item_ref=f"{ws.id}:cursor", models_seen=["grok-2"])])
+    db.flush()
+    other = db.query(AiObsSource).filter_by(fingerprint="b").one()
+    other.ai_item_ref = f"otel:{other.id}"
+    db.commit()
+    d = env["api"].get("/ai-inventory/overview").json()
+    k = d["kpis"]
+    assert k["items"] == 6 and k["unapproved"] == 3                     # + the unregistered telemetry app (unreviewed)
+    # own: llama3:8b, nomic-embed-text, mistral-7b.gguf, claude-3-5-sonnet; used: gpt-4o, llama3:8b (no tenant 2 grok)
+    assert (k["models_on_items"], k["models_in_use"], k["models"]) == (4, 2, 5)
+    assert k["with_models"] == 4                                        # has_models=1 in the register: own models only
+    fam = {x["key"]: x for x in d["by_family"]}
+    assert fam["GPT (OpenAI)"]["count"] == 1 and fam["Claude"]["count"] == 1 and "Grok" not in fam
+    cursor = next(i for i in d["items"] if i["name"] == "Cursor")
+    assert set(cursor["families"]) == {"GPT (OpenAI)", "Llama"}         # the hosts list filters by them
+    assert ("Telemetry (host not linked)", 1) in {(x["key"], x["count"]) for x in d["by_platform"]}

@@ -199,7 +199,11 @@ def ai_overview(db: Session = Depends(get_db), user: GRCUser = Depends(require_a
     from .overview import summary
     tid = _tenant(db, user)
     hosts = hosts_with_ai(db, tid)
-    return summary(db, tid, _rows(db, hosts, tracked_ids=False) + _gateway_rows(db, tid), hosts,
+    otel = _otel_rows(db, tid)          # the register lists these too, so the KPIs equal the lists they open
+    more = {r["host_asset_id"] for r in otel if r["host_asset_id"]} - {h.id for h in hosts}
+    # telemetry on a host with no other AI item: that host's OS and IP
+    extra = db.query(ITAsset).filter(ITAsset.tenant_id == tid, ITAsset.id.in_(more)).all() if more else []
+    return summary(db, tid, _rows(db, hosts, tracked_ids=False) + _gateway_rows(db, tid) + otel, hosts + extra,
                    governance=_governance(db, user))
 
 

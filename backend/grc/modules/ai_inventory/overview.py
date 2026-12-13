@@ -27,7 +27,7 @@ EVENTS = ("ai.tool_detected", "ai.runtime_exposed", "ai.model_added", "ai.evalua
 EVENT_FIELDS = ("host_asset_id", "host_name", "key", "name", "category", "exposed", "port", "model",
                 "experiment_id", "experiment_name", "failed_metrics")      # never "users"
 GOVERNANCE_EVENTS = ("ai.evaluation_failed",)
-RECENT_EVENTS = 15
+RECENT_EVENTS = 50                   # the card scrolls; "View all" lists every one returned
 WINDOWS = {"24h": timedelta(hours=24), "7d": timedelta(days=7)}
 # model name -> family; first match wins (embedding first: "text-embedding-3" is not a GPT chat model)
 FAMILIES = [(re.compile(p, re.I), label) for p, label in (
@@ -62,7 +62,7 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
 
 def _platform(r: Dict[str, Any], host) -> str:
     if host is None:
-        return "AI gateway"
+        return "AI gateway" if "gateway" in r["sources"] else "Telemetry (host not linked)"
     os_ = OS_LABEL.get((host.os_family or "").lower())
     if os_:
         return os_
@@ -91,14 +91,31 @@ def _best_effort(db: Session, what: str, fn: Callable[[], Any]) -> Any:
         return None
 
 
-def _compact(r: Dict[str, Any], host) -> Dict[str, Any]:
+def _model_names(r: Dict[str, Any]) -> set:
+    """The item's own models (served, stored or routed), lower-cased."""
+    return {m["name"].lower() for m in r["models"] if isinstance(m, dict) and m.get("name")}
+
+
+def _usage_models(db: Session, tid: int) -> Dict[str, set]:
+    """Models seen in AI usage (AI Observability sources: chats read on a host, telemetry), per AI item they are linked
+    to ("{host_id}:{key}"). Unlinked sources ("otel:{id}") are AI items of their own and carry their models already."""
+    from grc.modules.ai_observability.models import AiObsSource as S
+    out: Dict[str, set] = {}
+    for ref, models in db.query(S.ai_item_ref, S.models_seen).filter(S.tenant_id == tid, S.ai_item_ref.isnot(None)):
+        if ref.startswith("otel:") or not isinstance(models, list):
+            continue
+        out.setdefault(ref, set()).update(str(m).lower() for m in models if m)
+    return out
+
+
+def _compact(r: Dict[str, Any], host, used: set) -> Dict[str, Any]:
     return {"id": r["id"], "name": r["name"], "key": r["key"], "category": r["category"],
             "category_label": r["category_label"], "host_asset_id": r["host_asset_id"], "host_name": r["host_name"],
             "risk": r["risk"], "exposed": r["exposed"], "running": r["running"], "approval": r["approval"]["status"],
             "needs_approval": r["needs_approval"], "unapproved": unapproved(r), "sources": r["sources"],
             "provider": r["provider"] if r["provider"] and r["provider"] != "various" else None,
             "platform": _platform(r, host), "model_count": r["model_count"],
-            "families": sorted({family(m.get("name") or "") for m in r["models"] if isinstance(m, dict)}),
+            "families": sorted({family(m) for m in _model_names(r) | used}),
             "first_seen": r["first_seen"], "last_seen": r["last_seen"]}
 
 
@@ -198,8 +215,12 @@ def summary(db: Session, tid: int, rows: List[Dict[str, Any]], hosts: list, gove
     now = now or datetime.utcnow()
     host_by = {h.id: h for h in hosts}
     present = [r for r in rows if r["status"] == "present"]
-    items = [_compact(r, host_by.get(r["host_asset_id"])) for r in present]
-    models = {(m.get("name") or "").lower() for r in present for m in r["models"] if isinstance(m, dict) and m.get("name")}
+    usage = _best_effort(db, "models seen in AI usage", lambda: _usage_models(db, tid)) or {}
+    used = {r["id"]: usage.get(r["id"], set()) for r in present}
+    items = [_compact(r, host_by.get(r["host_asset_id"]), used[r["id"]]) for r in present]
+    own = {r["id"]: _model_names(r) for r in present}
+    on_items = set().union(*own.values())
+    in_use = set().union(*used.values())
     on_hosts = [i for i in items if i["host_asset_id"]]
     hosts_out: Dict[int, Dict[str, Any]] = {}
     for i in on_hosts:
@@ -214,10 +235,8 @@ def summary(db: Session, tid: int, rows: List[Dict[str, Any]], hosts: list, gove
         h["item_ids"].append(i["id"])
     ranked = sorted(hosts_out.values(), key=lambda h: (-h["max_risk"], -h["exposed"], -h["items"], (h["host_name"] or "").lower()))
     model_names: Dict[str, set] = {}
-    for r in present:
-        for m in r["models"]:
-            if isinstance(m, dict) and m.get("name"):
-                model_names.setdefault(family(m["name"]), set()).add(m["name"].lower())
+    for m in on_items | in_use:
+        model_names.setdefault(family(m), set()).add(m)
     top = ranked[:MAX_HOSTS]
     shown = {i for h in top for i in h["item_ids"]}
     tool_cats = {i["category"]: i["category_label"] for i in items if i["needs_approval"]}
@@ -225,7 +244,9 @@ def summary(db: Session, tid: int, rows: List[Dict[str, Any]], hosts: list, gove
                         for f, n in model_names.items()), key=lambda x: (-x["count"], x["key"].lower()))
     return {
         "as_of": _iso(now),
-        "kpis": {"items": len(items), "tools": sum(1 for i in items if i["needs_approval"]), "models": len(models),
+        # models: distinct names held / served / routed by AI items (models_on_items) or seen in their AI usage (models_in_use)
+        "kpis": {"items": len(items), "tools": sum(1 for i in items if i["needs_approval"]),
+                 "models": len(on_items | in_use), "models_on_items": len(on_items), "models_in_use": len(in_use),
                  "with_models": sum(1 for i in items if i["model_count"]),
                  "model_entries": sum(r["model_count"] for r in present), "hosts": len(hosts_out),
                  "running": sum(1 for i in items if i["running"]), "exposed": sum(1 for i in items if i["exposed"]),
