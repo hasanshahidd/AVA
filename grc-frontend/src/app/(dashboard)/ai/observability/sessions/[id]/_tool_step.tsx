@@ -1,17 +1,20 @@
 'use client';
 
-/** One tool call of a chat as one line: icon, tool, what it was asked in a few words (the command, the file, the URL,
- *  the click), how long it took and whether it failed; opened, the full input and output. Private to the chat. */
+/** One step of a chat (a tool call, or the AI's thinking) as one row of a folded run, the way the AI app lists it: a
+ *  plain description ("Read _chat.tsx", "Ran the type check"), how long it took and whether it failed; opened, what it
+ *  was asked and what came back. Works for any AI app: a tool it does not know shows its name and first argument.
+ *  Private to the chat. */
 import { useId, useState } from 'react';
-import {
-  Bot, ChevronDown, ChevronRight, FilePen, FileText, Globe, ListChecks, MousePointerClick, PanelRightOpen, Plug, Search, Send, Terminal, Wrench, type LucideIcon,
-} from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { ChatItem } from '../../_api';
 import { Deletable } from './_delete';
 import { ms } from '../../_ui';
 
 export type ToolCall = { id: string; tool: string; input?: ChatItem; output?: ChatItem };
+
+/** A duration as people say it: "0.4 s", "7 s", "3 min", "2 h 5 min". */
+export const dur = (n?: number | null) => (n == null ? '—' : n < 1000 ? `${(n / 1000).toFixed(1)} s` : n < 60_000 ? `${Math.round(n / 1000)} s` : ms(n));
 
 export const masked = (it: ChatItem) => [it.secrets_masked ? `${it.secrets_masked} secret${it.secrets_masked > 1 ? 's' : ''} hidden` : '',
   it.pii_masked ? 'personal data hidden' : '', it.truncated ? 'shortened' : ''].filter(Boolean).join(' · ');
@@ -37,15 +40,15 @@ export function friendlyTool(raw: string): string {
 }
 
 export const failedCall = (c: ToolCall) => (c.input?.tool_status ?? c.output?.tool_status) === 'error';
-const PREVIEW = 120;
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
+const firstLine = (s?: string) => s?.split('\n').find((l) => l.trim())?.trim();
 
 type Arg = (key: string) => string | undefined;
 const scalar = (v: unknown) => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v)
   : Array.isArray(v) && v.length && v.every((x) => typeof x === 'number') ? `(${v.join(', ')})` : undefined);
 
 /** The tool's arguments by name. Input cut at 8 KB is no longer JSON: its whole string fields are still read by pattern. */
-function argsOf(text: string): { arg: Arg; firstString: () => string | undefined } {
+export function argsOf(text: string): { arg: Arg; firstString: () => string | undefined } {
   let obj: Record<string, unknown> | null = null;
   try {
     const v: unknown = JSON.parse(text);
@@ -62,130 +65,96 @@ function argsOf(text: string): { arg: Arg; firstString: () => string | undefined
   };
   return { arg: (k) => decode(field(k)), firstString: () => decode(/"[\w-]+"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)?.[1]) };
 }
+export const argOf = (c: ToolCall, key: string) => argsOf(c.input?.text ?? '').arg(key);
 
-/** The key detail shown on the line: `strong` in bold (a file's name), then `text` (muted, monospace when code). */
-type Detail = { prefix?: string; strong?: string; text?: string; mono?: boolean };
-
-const firstLine = (s?: string) => s?.split('\n').find((l) => l.trim())?.trim();
-function fileDetail(path: string, range?: string): Detail {
-  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-  return { strong: path.slice(cut + 1) + (range ? ` ${range}` : ''), text: cut >= 0 ? path.slice(0, cut + 1) : undefined, mono: true };
+export const SUB_TOOLS = ['Agent', 'Task'];
+export type StepKind = 'cmd' | 'read' | 'edit' | 'search' | 'web' | 'agent' | 'other';
+/** What kind of step a tool is, for the run's summary ("Ran 3 commands, read 2 files"); any app's tool names. */
+export function kindOf(tool: string): StepKind {
+  if (['Bash', 'PowerShell', 'BashOutput', 'KillShell'].includes(tool) || /shell|exec_command|run_in_terminal|run_command/i.test(tool)) return 'cmd';
+  if (['Read', 'NotebookRead'].includes(tool) || /read_file|view_file/i.test(tool)) return 'read';
+  if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(tool) || /apply_patch|write_file|replace|edit_file|create_file/i.test(tool)) return 'edit';
+  if (['Grep', 'Glob'].includes(tool) || /search|grep|glob|find|list_dir/i.test(tool)) return 'search';
+  if (['WebFetch', 'WebSearch'].includes(tool) || /browser|navigate|chrome|playwright|fetch|screenshot|computer/i.test(tool)) return 'web';
+  if (SUB_TOOLS.includes(tool)) return 'agent';
+  return 'other';
 }
-function readRange(a: Arg): string | undefined {
-  const from = Number(a('offset')), n = Number(a('limit'));
-  if (from > 0 && n > 0) return `lines ${from}–${from + n - 1}`;
-  if (from > 0) return `from line ${from}`;
-  return n > 0 ? `first ${n} lines` : undefined;
-}
 
-/** What the call was asked, by tool; any other tool: its first text argument, else the start of its input. */
-function detailOf(c: ToolCall): Detail {
-  const text = c.input?.text ?? '';
-  const { arg, firstString } = argsOf(text);
+const base = (path: string) => path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+const cut = (s: string, n = 160) => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s);
+
+/** The step in plain words, as the app writes it: the AI's own description of a command when it gave one. */
+export function plainStep(c: ToolCall): string {
+  const { arg, firstString } = argsOf(c.input?.text ?? '');
   const name = c.tool.replace(/^mcp__.+?__/, '');
   const low = name.toLowerCase();
-  const path = arg('file_path') ?? arg('notebook_path');
-  // the AI's own words for the command when it wrote some (Claude Code does); the command itself shows when opened
-  if (['Bash', 'PowerShell'].includes(c.tool) && arg('description')) return { text: arg('description') };
-  if (['Bash', 'PowerShell'].includes(c.tool) && arg('command')) return { text: oneLine(arg('command') ?? ''), mono: true };
-  if (['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(c.tool) && path) return fileDetail(path, c.tool === 'Read' ? readRange(arg) : undefined);
-  if (['Grep', 'Glob'].includes(c.tool) && arg('pattern')) return { strong: arg('pattern'), text: arg('path') ? `in ${arg('path')}` : undefined, mono: true };
-  if (['Agent', 'Task'].includes(c.tool)) return { prefix: 'Sub-agent:', strong: arg('description') ?? firstLine(arg('prompt')), text: arg('subagent_type') };
-  if (c.tool === 'SendMessage') return { prefix: arg('to') ? `to ${arg('to')}:` : undefined, text: firstLine(arg('message') ?? arg('content')) };
-  if (c.tool === 'WebSearch' || low === 'find') return { text: arg('query'), mono: false };
-  if (c.tool === 'WebFetch' || low.includes('navigate')) return { text: arg('url'), mono: true };
-  if (low.includes('computer') || low.includes('click')) {
-    const what = arg('action_summary') ?? arg('text') ?? arg('coordinate') ?? arg('ref');
-    return { strong: arg('action'), text: what };
+  const path = arg('file_path') ?? arg('notebook_path') ?? arg('path') ?? arg('filePath');
+  const kind = kindOf(c.tool);
+  if (kind === 'cmd') {
+    const d = arg('description') ?? arg('justification');
+    if (d) return cut(d.charAt(0).toUpperCase() + d.slice(1));
+    const cmd = arg('command') ?? arg('cmd') ?? firstString();
+    return cmd ? `Ran ${cut(oneLine(cmd), 120)}` : 'Ran a command';
   }
-  if (low.includes('javascript')) return { text: firstLine(arg('text') ?? arg('code') ?? arg('script')), mono: true };
-  if (low.includes('plan') || low === 'todowrite') return { text: 'Updated the plan' };
+  if (c.tool === 'Read' || (kind === 'read' && path)) return path ? `Read ${base(path)}` : 'Read a file';
+  if (c.tool === 'Write') return path ? `Wrote ${base(path)}` : 'Wrote a file';
+  if (kind === 'edit') return path ? `Edited ${base(path)}` : 'Edited a file';
+  if (c.tool === 'Grep' || c.tool === 'Glob') return `Searched for ${cut(arg('pattern') ?? '', 80)}${arg('path') ? ` in ${base(arg('path') ?? '')}` : ''}`;
+  if (c.tool === 'WebSearch') return `Searched the web for ${cut(arg('query') ?? '', 100)}`;
+  if (c.tool === 'WebFetch' || low.includes('navigate')) return arg('url') ? `Opened ${cut(arg('url') ?? '', 100)}` : 'Opened a page';
+  if (low.includes('screenshot') || arg('action') === 'screenshot') return 'Captured the page';
+  if (low === 'computer' || low.includes('click')) return cut(arg('action_summary') ?? arg('text') ?? arg('action') ?? 'Used the page');
+  if (low.includes('javascript') || low.includes('evaluate')) return 'Ran page script';
+  if (low === 'read_page' || low === 'get_page_text' || low === 'find') return 'Read the page';
+  if (low.includes('plan') || low === 'todowrite') return 'Updated the plan';
+  if (c.tool === 'SendMessage') return `Sent a message${arg('to') ? ` to ${arg('to')}` : ''}`;
+  if (SUB_TOOLS.includes(c.tool)) return arg('description') ?? cut(firstLine(arg('prompt')) ?? 'Sub-agent');
   const s = firstString();
-  return s ? { text: oneLine(s).slice(0, 300) } : { text: oneLine(text).slice(0, PREVIEW), mono: true };
-}
-
-function iconOf(tool: string): LucideIcon {
-  const low = tool.toLowerCase();
-  if (['Bash', 'PowerShell'].includes(tool)) return Terminal;
-  if (tool === 'Read') return FileText;
-  if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(tool)) return FilePen;
-  if (['Grep', 'Glob'].includes(tool) || low.endsWith('__find')) return Search;
-  if (['Agent', 'Task'].includes(tool)) return Bot;
-  if (tool === 'SendMessage') return Send;
-  if (['WebFetch', 'WebSearch'].includes(tool) || low.includes('navigate')) return Globe;
-  if (low.includes('computer') || low.includes('click')) return MousePointerClick;
-  if (low.includes('plan') || tool === 'TodoWrite') return ListChecks;
-  return tool.startsWith('mcp__') ? Plug : Wrench;
-}
-
-export function CallDetail({ c }: { c: ToolCall }) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      {[c.input, c.output].filter((x): x is ChatItem => !!x).map((it) => (
-        <div key={it.role} className="min-w-0">
-          <p className="m-0 mb-0.5 text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>
-            {it.role === 'tool_input' ? 'Asked' : 'Result'}{masked(it) ? ` · ${masked(it)}` : ''}
-          </p>
-          <pre className="m-0 max-h-[320px] overflow-auto whitespace-pre-wrap rounded bg-[#F8FAFC] p-2 font-mono text-[11.5px] [overflow-wrap:anywhere]" style={{ color: T.text }}>
-            {it.role === 'tool_input' ? pretty(it.text) : it.text}
-          </pre>
-        </div>
-      ))}
-      {!c.input && !c.output && <p className="m-0 text-[11.5px]" style={{ color: T.faint }}>No input or result was kept for this step.</p>}
-    </div>
-  );
+  return s ? `${friendlyTool(c.tool)}: ${cut(oneLine(s), 120)}` : friendlyTool(c.tool);
 }
 
 function pretty(text: string): string {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
 }
 
-function DetailText({ d }: { d: Detail }) {
-  const full = [d.prefix, d.strong, d.text].filter(Boolean).join(' ');
-  if (!full) return <span className="min-w-0 flex-1" />;
+const pre = 'm-0 max-h-[320px] overflow-auto whitespace-pre-wrap rounded-md p-2 font-mono text-[11.5px] [overflow-wrap:anywhere]';
+
+/** What the step was asked (a command as the command itself) and what came back. */
+export function CallDetail({ c }: { c: ToolCall }) {
+  const cmd = kindOf(c.tool) === 'cmd' ? argOf(c, 'command') ?? argOf(c, 'cmd') : undefined;
+  const parts = [c.input && { it: c.input, label: cmd ? 'Command' : 'Input', text: cmd ?? pretty(c.input.text) },
+    c.output && { it: c.output, label: 'Output', text: c.output.text }].filter((x): x is { it: ChatItem; label: string; text: string } => !!x);
   return (
-    <span className="min-w-0 flex-1 truncate" title={full}>
-      {d.prefix && <span style={{ color: T.muted }}>{d.prefix} </span>}
-      {d.strong && <span className={`font-semibold ${d.mono ? 'font-mono text-[11.5px]' : ''}`} style={{ color: T.text }}>{d.strong} </span>}
-      {d.text && <span className={d.mono ? 'font-mono text-[11.5px]' : ''} style={{ color: T.muted }}>{d.text}</span>}
-    </span>
+    <div className="flex flex-col gap-1.5" data-chat="step-detail">
+      {parts.map((p) => (
+        <div key={p.label} className="min-w-0">
+          <p className="m-0 mb-0.5 text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{p.label}{masked(p.it) ? ` · ${masked(p.it)}` : ''}</p>
+          <pre className={pre} style={{ color: T.text, background: '#F6F7F9' }}>{p.text || '(empty)'}</pre>
+        </div>
+      ))}
+      {!parts.length && <p className="m-0 text-[11.5px]" style={{ color: T.faint }}>No input or output was kept for this step.</p>}
+    </div>
   );
 }
 
-/** The line's content: icon, tool, what it was asked, how long, failed. */
-export function StepSummary({ c, note }: { c: ToolCall; note?: string }) {
-  const failed = failedCall(c);
-  const toolMs = c.input?.tool_ms ?? c.output?.tool_ms;
-  const Icon = iconOf(c.tool);
-  return (
-    <>
-      <Icon size={13} className="shrink-0" aria-hidden style={{ color: failed ? T.danger : T.warning }} />
-      <span className="max-w-[45%] shrink-0 truncate font-semibold" style={{ color: T.ink2 }} title={c.tool}>{friendlyTool(c.tool)}</span>
-      <DetailText d={detailOf(c)} />
-      {note && <span className="shrink-0 text-[11px]" style={{ color: T.base }}>{note}</span>}
-      {toolMs ? <span className="shrink-0 text-[11px] tabular-nums" style={{ color: T.muted }}>{ms(toolMs)}</span> : null}
-      {failed && <span className="shrink-0 rounded-full px-1.5 text-[10.5px] font-semibold" style={{ color: T.danger, background: '#FEE2E2' }}>failed</span>}
-    </>
-  );
-}
-
-/** One call, one line; opened: what it was asked and the result. With `onOpen` (a sub-agent's step) a click opens the side window instead. */
-export function ToolStep({ c, note, onOpen }: { c: ToolCall; note?: string; onOpen?: () => void }) {
+/** One row of an opened run: the step in plain words and ›; a click shows its command / input and output below. */
+export function StepRow({ c }: { c: ToolCall }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const failed = failedCall(c);
-  const chevron = { size: 12, className: 'shrink-0', 'aria-hidden': true, style: { color: T.faint } } as const;
+  const took = c.input?.tool_ms ?? c.output?.tool_ms;
+  const text = plainStep(c);
   return (
-    <li className="min-w-0" data-chat="tool" data-chat-failed={failed || undefined}>
+    <li className="min-w-0 border-t first:border-t-0" style={{ borderColor: T.line }} data-chat="tool" data-chat-failed={failed || undefined}>
       <Deletable ids={[c.input?.id, c.output?.id].filter((x): x is number => x != null)} what="tool step" small>
-        <button type="button" onClick={onOpen ?? (() => setOpen((v) => !v))}
-          {...(onOpen ? { 'aria-haspopup': 'dialog' as const } : { 'aria-expanded': open, 'aria-controls': id })}
-          className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-[3px] text-left text-[12px] ${failed ? 'hover:bg-[#FBE7E7]' : 'hover:bg-[#F1F4F6]'} ${focusRing}`}
-          style={failed ? { background: '#FDF3F3' } : undefined}>
-          {onOpen ? <PanelRightOpen {...chevron} /> : open ? <ChevronDown {...chevron} /> : <ChevronRight {...chevron} />}
-          <StepSummary c={c} note={note} />
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={id}
+          className={`flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-[12.5px] hover:bg-[#F6F7F9] ${focusRing}`} style={{ color: T.ink2 }}>
+          <span className="min-w-0 flex-1 truncate" title={`${friendlyTool(c.tool)}: ${text}`}>{text}</span>
+          {failed && <span className="shrink-0 text-[11px] font-semibold" style={{ color: T.danger }}>failed</span>}
+          {took ? <span className="shrink-0 text-[11px] tabular-nums" style={{ color: T.faint }}>{dur(took)}</span> : null}
+          {open ? <ChevronDown size={13} className="shrink-0" aria-hidden style={{ color: T.faint }} /> : <ChevronRight size={13} className="shrink-0" aria-hidden style={{ color: T.faint }} />}
         </button>
-        {open && <div id={id} className="mb-1.5 ml-5 mt-1 min-w-0"><CallDetail c={c} /></div>}
+        {open && <div id={id} className="min-w-0 px-3 pb-2"><CallDetail c={c} /></div>}
       </Deletable>
     </li>
   );

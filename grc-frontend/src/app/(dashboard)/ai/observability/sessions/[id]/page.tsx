@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ListChecks } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ListChecks, X } from 'lucide-react';
 import { T, focusRing, utc } from '@/lib/interactive/tokens';
 import { ConfirmHost, alertDialog, confirmDialog } from '../../../../helpdesk/_confirm';
 import {
@@ -19,7 +19,7 @@ import {
   compact, dayTime, ms, pct, shortWhen, usd, when,
 } from '../../_ui';
 import { SessionActions } from '../../_session_actions';
-import { ActivityBox, ChatView, chatFilterFromUrl, chatRange, type ChatFilter } from './_chat';
+import { ActivityBox, ChatView, type ChatFilter, type ChatInfo } from './_chat';
 import { SessionCards } from './_cards';
 import { SessionToolbar, type Shown, type View } from './_toolbar';
 
@@ -247,6 +247,19 @@ const mainModel = (d: SessionDetail) => {
   return Array.from(n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? d.source?.models[0] ?? null;
 };
 
+/** Where the session ran, readably: a Claude worktree folder (…/<repo>/.claude/worktrees/<name>) is "<repo> · worktree",
+ *  its automatic claude/<name> branch left out; any other folder is its last part, with its branch. */
+function projectWords(project?: string | null, branch?: string | null): string | null {
+  const parts = (project ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+  const wt = parts.lastIndexOf('worktrees');
+  const name = wt >= 0 && parts[wt - 1] === '.claude' ? parts[wt + 1] : undefined;
+  const auto = !!branch && (branch === `claude/${name ?? parts[parts.length - 1]}`);
+  // only the worktree's own name sent (no path): the repo is not known, so say it is a worktree
+  const folder = name ? `${parts[wt - 2] ?? 'project'} · worktree` : auto ? `${parts[parts.length - 1]} · worktree` : parts[parts.length - 1];
+  if (!folder) return branch ? `branch ${branch}` : null;
+  return branch && !auto ? `${folder} on ${branch}` : folder;
+}
+
 /** The session at a glance: app and title, where and who, model, when (in words), then five key numbers. */
 function Header({ d, sid }: { d: SessionDetail; sid: string }) {
   const router = useRouter();
@@ -268,7 +281,7 @@ function Header({ d, sid }: { d: SessionDetail; sid: string }) {
   const app = s.source ?? 'The AI program';
   const user = s.host_user ?? s.user;
   const model = mainModel(d);
-  const project = s.project?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  const where = projectWords(s.project, s.git_branch);
   const readBy = s.origin ? [`Read by the ${READ_BY[s.origin]} (${READS[s.origin]})`, s.file_path && `from ${s.file_path}`,
     d.source?.last_seen && `last read ${when(d.source.last_seen)}`].filter(Boolean).join(', ') : undefined;
   return (
@@ -287,7 +300,7 @@ function Header({ d, sid }: { d: SessionDetail; sid: string }) {
               <ItemLinks aiItemRef={s.ai_item_ref} hostId={s.host_asset_id} hostName={d.source?.host_asset_name ?? s.host_name} />
               {user && <span title={s.host_user ? 'The account on the PC whose files hold this session' : 'Salted hash of the user'}>· {user}</span>}
               {model && <span className="font-mono text-[11.5px]">· {model}</span>}
-              {project && <span title={s.project ?? undefined}>· project <span className="font-mono">{project}</span>{s.git_branch ? <> on <span className="font-mono">{s.git_branch}</span></> : null}</span>}
+              {where && <span title={[s.project, s.git_branch].filter(Boolean).join(' on ')}>· {where}</span>}
               <span className="tabular-nums">· started {dayTime(s.started_at)}, last active {dayTime(s.last_activity)}</span>
               {s.origin ? <span title={readBy}>· read by the {READ_BY[s.origin]}</span>
                 : <span>· sent {s.kind === 'gateway' ? 'through the CAIVA AI gateway' : 'over OpenTelemetry'}</span>}
@@ -306,16 +319,17 @@ function Header({ d, sid }: { d: SessionDetail; sid: string }) {
   );
 }
 
-/** The session with only the turns in the toolbar's range and filter (the Steps view). */
-const inRange = (d: SessionDetail, f: ChatFilter): SessionDetail => {
-  const since = f.since ? Date.parse(f.since) : null, until = f.until ? Date.parse(f.until) : null;
-  const keep = (t: Turn) => {
-    const at = t.started_at ? utc(t.started_at)?.getTime() ?? null : null;
-    if (at != null && ((since != null && at < since) || (until != null && at > until))) return false;
-    return f.only === 'errors' ? t.status === 'error' : f.only === 'rule_hits' ? t.rule_hits > 0 : true;
-  };
-  return { ...d, turns: d.turns.filter(keep) };
-};
+/** The session with only the turns the toolbar's filter keeps (the Steps view). */
+const filtered = (d: SessionDetail, f: ChatFilter): SessionDetail =>
+  ({ ...d, turns: d.turns.filter((t) => (f.only === 'errors' ? t.status === 'error' : f.only === 'rule_hits' ? t.rule_hits > 0 : true)) });
+
+/** Each turn's prompt number: a machine-begun turn belongs to the person's prompt before it. */
+function promptNumbers(turns: Turn[]): Map<number, number> {
+  const out = new Map<number, number>();
+  let n = 0;
+  [...turns].sort((a, b) => a.idx - b.idx).forEach((t) => { if (t.by_person !== false) n += 1; if (n) out.set(t.idx, n); });
+  return out;
+}
 
 /** The first turn to load so that turn `idx` (1-based, whole session) is in view: the start of its page of 20. */
 const chatStart = (idx: number) => Math.floor((idx - 1) / CHAT_PAGE) * CHAT_PAGE;
@@ -328,12 +342,15 @@ export default function SessionPage() {
   const d = q.data;
   const local = !!d?.session.origin;
   const [view, setView] = useState<View | null>(null);
-  const [shown, setShown] = useState<Shown>({ who: 'all', expand: false });
+  const [shown, setShown] = useState<Shown>({ expand: false });
+  const [info, setInfo] = useState<ChatInfo | null>(null);
+  const [infoClosed, setInfoClosed] = useState(false);
   const shownView: View = view ?? (local ? 'chat' : 'steps');
-  // ?turn=N opens the chat at that turn; else ?range= (the sessions list) or ?from=&to= (an app's sessions) pick the range
+  // ?turn=N opens the chat at that turn; else the whole chat, newest first
   const turnParam = Number(search.get('turn')) || null;
-  const [chat, setChat] = useState<ChatFilter>(() => (turnParam ? { ...chatRange('all'), start: chatStart(turnParam) }
-    : chatFilterFromUrl(search.get('range'), search.get('from'), search.get('to'))));
+  const [chat, setChat] = useState<ChatFilter>(() => (turnParam ? { start: chatStart(turnParam) } : {}));
+  const numbers = useMemo(() => promptNumbers(d?.turns ?? []), [d?.turns]);
+  const promptOf = useCallback((idx: number) => numbers.get(idx) ?? null, [numbers]);
   const [target, setTarget] = useState<number | null>(turnParam);
   const [stepsPage, setStepsPage] = useState(0);
   const [open, setOpen] = useState<Record<number, boolean>>({});
@@ -357,31 +374,41 @@ export default function SessionPage() {
   const jump = (idx: number) => {
     if (!local) { pickStep(idx); return; }
     setView('chat');
-    if (!document.getElementById(`prompt-${idx}`)) setChat({ ...chatRange('all'), start: chatStart(idx) });
+    if (!document.getElementById(`prompt-${idx}`)) setChat({ start: chatStart(idx) });
     setTarget(idx);
     document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-  const allHits = () => { setView(local ? 'chat' : 'steps'); setChat({ ...chatRange('all'), only: 'rule_hits' }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  const allHits = () => { setView(local ? 'chat' : 'steps'); setChat({ only: 'rule_hits' }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 
   const hits = (d?.rule_hit_groups ?? []).reduce((n, g) => n + g.count, 0) || (d?.rule_hits.length ?? 0);
   return (
     <div className="flex min-h-0 w-full max-w-[1240px] flex-col gap-3 overflow-y-auto pr-1" data-obs-session={sid}>
-      <Link href="/ai/observability?tab=sessions" className={`inline-flex w-fit items-center gap-1 text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
-        <ArrowLeft size={14} aria-hidden /> Sessions
-      </Link>
+      <div className="flex min-h-[24px] flex-wrap items-center justify-between gap-2" data-obs-back-row>
+        <Link href="/ai/observability?tab=sessions" className={`inline-flex w-fit items-center gap-1 text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
+          <ArrowLeft size={14} aria-hidden /> Sessions
+        </Link>
+        {info && !infoClosed && shownView === 'chat' && (
+          <span className="inline-flex items-center gap-1 rounded-full py-[2px] pl-2.5 pr-1 text-[11.5px] font-semibold tabular-nums" style={{ background: '#FDECEC', color: '#991B1B' }}
+            aria-live="polite" data-chat-count>
+            {info.text}
+            <button type="button" onClick={() => setInfoClosed(true)} aria-label="Hide this note"
+              className={`flex h-4 w-4 items-center justify-center rounded-full hover:bg-[#FBD5D5] ${focusRing}`}><X size={11} aria-hidden /></button>
+          </span>
+        )}
+      </div>
       {q.isLoading ? <Loading what="the session" /> : q.isError || !d ? <Failed message="Could not load this session. It may have been deleted." onRetry={() => q.refetch()} /> : (
         <>
           <Header d={d} sid={sid} />
-          <SessionCards d={d} sid={sid} hits={hits} onJump={jump} onAllHits={allHits} />
+          <SessionCards d={d} sid={sid} hits={hits} onJump={jump} onAllHits={allHits} promptOf={promptOf} />
           <SessionToolbar views={local ? VIEWS_LOCAL : VIEWS_OTHER} view={shownView} setView={setView} f={chat} setF={setChat}
             canSearch={d.can_read_content} shown={shown} setShown={setShown} />
           {shownView === 'chat' && local ? (
             <section className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-white" style={{ borderColor: T.border }} aria-label="Conversation" data-tile data-tile-title="Conversation">
               <ChatView sid={sid} f={chat} shown={shown} canSearch={d.can_read_content} target={target} onTargetShown={clearTarget} onJump={jump}
-                sourceId={d.session.source_id} app={d.session.source} />
+                promptOf={promptOf} prompts={d.cards.turns} onInfo={setInfo} app={d.session.source} />
             </section>
           ) : shownView === 'tools' ? <ToolsView d={d} onPick={jump} /> : (
-            <StepsView d={inRange(d, chat)} sid={sid} page={stepsPage} setPage={setStepsPage} open={open} setOpen={setOpen} onPick={pickStep} />
+            <StepsView d={filtered(d, chat)} sid={sid} page={stepsPage} setPage={setStepsPage} open={open} setOpen={setOpen} onPick={pickStep} />
           )}
         </>
       )}

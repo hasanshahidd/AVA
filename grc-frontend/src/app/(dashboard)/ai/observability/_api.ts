@@ -149,7 +149,7 @@ export type Turn = {
   id: number | string; idx: number; trace_id: string | null; started_at: string | null; duration_ms: number; model: string | null;
   spans: number; tool_calls: number; tokens_in: number | null; tokens_out: number | null; cache_read: number | null;
   cache_write: number | null; cost_usd: number | null; status: 'ok' | 'error'; errors: number; rule_hits: number;
-  has_content: boolean; prompt_length?: number | null; review_status: 'queued' | 'reviewed' | null;
+  has_content: boolean; prompt_length?: number | null; /** false: begun by a background task or another session */ by_person?: boolean; review_status: 'queued' | 'reviewed' | null;
   review: { label?: string | null; score?: number | null; scores?: Record<string, ScoreValue> | null; note?: string | null; by?: string; at?: string } | null;
   evaluation: Evaluation | null; steps?: Step[]; gateway_request_id?: number;
 };
@@ -167,7 +167,10 @@ export type BackgroundTask = { id: string; kind: 'command' | 'agent'; name: stri
   ended_at: string | null; duration_ms: number | null; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
   started_turn_idx: number | null; finished_turn_idx: number | null; agent_id: string | null;
   /** what the finish notice said about the result (administrators) */
-  summary?: string | null };
+  summary?: string | null;
+  /** the tool call that launched it (its span id; older servers: the task id is that span id) and the chat line of its
+   *  finish notice */
+  started_span_id?: string | null; finished_item_id?: number | null };
 export type RuleHitGroup = { rule: RuleKey; severity: string; count: number; turns: number[]; findings: string[]; first_at: string | null; detail: string };
 export type SessionDetail = {
   session: SessionRow; source: Source | null; can_read_content: boolean; turns: Turn[]; rule_hits: RuleHit[]; rule_hit_groups?: RuleHitGroup[];
