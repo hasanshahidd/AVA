@@ -36,7 +36,7 @@ from ..schemas import (
 from .auth_router import require_auth, get_user_tenants, get_user_primary_tenant, decode_token, require_tenant_permission
 # Phase 5.4 + 5.3 helpers — keep all logic out of the router body.
 from ..services.asset_criticality import recompute_for_asset as recompute_asset_criticality
-from ..services import asset_lifecycle
+from ..services import asset_lifecycle, asset_purge
 from ..services.asset_control_recommender import recommend_for_asset
 
 import logging
@@ -812,6 +812,7 @@ def bulk_delete_assets(
     )
     try:
         for asset in assets:
+            asset_purge.purge_asset_data(db, asset)   # its data in every module (reads vuln links first)
             _purge_asset_references(db, asset)   # same cleanup as single delete — no orphans
             db.delete(asset)
         db.commit()
@@ -2057,6 +2058,18 @@ def transition_asset_lifecycle(
     return summary
 
 
+@router.get("/{asset_id}/delete-impact")
+def asset_delete_impact(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """What deleting this asset also removes, per module ({"ai_sessions": 1204, "findings": 37, ...}; only
+    non-zero keys), for the delete confirmation. Read-only, tenant-scoped."""
+    asset = _get_asset_for_user(asset_id, current_user, db)
+    return asset_purge.delete_impact(db, asset)
+
+
 @router.delete("/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_asset(
     asset_id: int,
@@ -2089,6 +2102,7 @@ def delete_asset(
     # Detach/purge every reference and revert the discovery footprint via the
     # shared helper (identical to what bulk delete uses), then delete the row.
     try:
+        asset_purge.purge_asset_data(db, asset)   # AI usage, own findings, net/pentest data, HD notes
         _purge_asset_references(db, asset)
         db.delete(asset)
         db.commit()

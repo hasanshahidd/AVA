@@ -1083,6 +1083,7 @@ export default function AssetDetailPage() {
 
       {showDeleteConfirm && (
         <DeleteConfirmModal
+          assetId={assetId}
           assetName={asset.name}
           onClose={() => setShowDeleteConfirm(false)}
           onConfirm={() => deleteMutation.mutate()}
@@ -2715,19 +2716,47 @@ function MappingRecommendationsTab({ assetId }: { assetId: number }) {
   );
 }
 
+// Labels for GET /assets/{id}/delete-impact keys (backend grc/services/asset_purge.py).
+const DELETE_IMPACT_LABELS: Record<string, string> = {
+  ai_sessions: 'AI usage sessions',
+  ai_turns: 'AI prompts',
+  ai_sources: 'AI usage sources',
+  ai_rule_hits: 'AI rule hits',
+  ai_eval_jobs: 'AI evaluation jobs',
+  ai_net_usage: 'AI network usage days',
+  ai_items: 'AI inventory items',
+  findings: 'vulnerability findings (only on this asset)',
+  risk_history: 'risk history points',
+  pentest_results: 'pentest results',
+  network_data: 'network / config records',
+  software_inventory: 'software inventory records',
+  contract_links: 'contract links',
+  agents: 'agents',
+};
+
 function DeleteConfirmModal({
+  assetId,
   assetName,
   onClose,
   onConfirm,
   isDeleting,
   error,
 }: {
+  assetId: number;
   assetName: string;
   onClose: () => void;
   onConfirm: () => void;
   isDeleting: boolean;
   error?: string;
 }) {
+  const impactQuery = useQuery<Record<string, number>>({
+    queryKey: ['asset-delete-impact', assetId],
+    queryFn: async () => (await apiClient.get(`/assets/${assetId}/delete-impact`)).data,
+    staleTime: 0,
+  });
+  const impact = impactQuery.data ?? {};
+  const { tickets_noted: tickets = 0, tickets_cancelled: cancelled = 0, ...rest } = impact;
+  const deletes = Object.entries(rest).filter(([, n]) => n > 0);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
       <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-xl">
@@ -2741,6 +2770,29 @@ function DeleteConfirmModal({
         <p className="mb-6 text-sm text-slate-600">
           Are you sure you want to delete <strong className="text-slate-900">{assetName}</strong>? This action cannot be undone. All linked controls, evidence, and assessments will be unlinked.
         </p>
+
+        {impactQuery.isLoading ? (
+          <p className="mb-4 flex items-center gap-2 text-xs text-slate-500"><Loader2 className="h-3 w-3 animate-spin" /> Checking what else goes with it…</p>
+        ) : impactQuery.isError ? (
+          <p className="mb-4 text-xs text-amber-700">Could not load what else this deletes. Its data in every module is still removed.</p>
+        ) : deletes.length > 0 || tickets > 0 ? (
+          <div className="mb-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+            {deletes.length > 0 && (
+              <>
+                <p className="mb-1 font-semibold text-slate-900">This also deletes:</p>
+                <ul className="list-disc pl-4">
+                  {deletes.map(([k, n]) => <li key={k}>{n.toLocaleString()} {DELETE_IMPACT_LABELS[k] ?? k.replace(/_/g, ' ')}</li>)}
+                </ul>
+              </>
+            )}
+            {tickets > 0 && (
+              <p className="mt-1">
+                {tickets} Help Desk ticket{tickets === 1 ? '' : 's'} stay{tickets === 1 ? 's' : ''} with a note that the asset was deleted
+                {cancelled > 0 ? `; ${cancelled} raised only for its findings ${cancelled === 1 ? 'is' : 'are'} cancelled` : ''}.
+              </p>
+            )}
+          </div>
+        ) : null}
 
         {error && (
           <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700" style={{ overflowWrap: 'anywhere' }}>

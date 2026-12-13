@@ -17,7 +17,7 @@ assets_router = importlib.import_module("grc.routers.assets_router")
 from grc.models import (
     ITAsset, AssetRelationship, ComplianceAgent, Vulnerability, VulnerabilityAssetLink,
     AssetControlLink, AssetInternalControlLink, RiskAssetLink, AssetRiskAssessment,
-    AssetFrameworkControlLink, AssetEvidenceLink, AssetSecurityComplianceSelection,
+    AssetFrameworkControlLink, AssetEvidenceLink, AssetSecurityComplianceSelection, AuditLog,
 )
 from grc.modules.asset_discovery.services.host_collapse import (
     plan_host_collapse, collapse_hosts,
@@ -32,7 +32,8 @@ def db(monkeypatch):
     engine = create_engine("sqlite://")
     for m in (ITAsset, AssetRelationship, ComplianceAgent, Vulnerability, VulnerabilityAssetLink,
               AssetControlLink, AssetInternalControlLink, RiskAssetLink, AssetRiskAssessment,
-              AssetFrameworkControlLink, AssetEvidenceLink, AssetSecurityComplianceSelection):
+              AssetFrameworkControlLink, AssetEvidenceLink, AssetSecurityComplianceSelection,
+              AuditLog):  # the asset change journal writes here once grc.services.asset_change_log is imported
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     # The real purge sweeps 20+ prod tables; unit scope here is the collapse
