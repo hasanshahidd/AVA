@@ -576,7 +576,7 @@ export function OverviewTabContent() {
           <AlertCircle size={16} style={{ color: '#2E63A8', flex: 'none', marginTop: 1 }} />
           <div style={{ fontSize: 11.5, color: '#2E5484' }}>
             <b>Not yet covered:</b> {emptyCats.map((c) => c.label).join(', ')} {emptyCats.length === 1 ? 'has' : 'have'} no connected devices.{' '}
-            <Link href="/admin/agents" style={{ fontWeight: 600, color: '#2E63A8' }}>Connect a scanner →</Link>
+            <Link href="/agents?tab=install" style={{ fontWeight: 600, color: '#2E63A8' }}>Connect a scanner →</Link>
           </div>
         </div>
       )}

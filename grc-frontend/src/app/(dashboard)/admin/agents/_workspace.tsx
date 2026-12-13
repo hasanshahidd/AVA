@@ -1,7 +1,9 @@
 'use client';
 
-export const dynamic = 'force-dynamic';
-
+/**
+ * The Agents page body (app/(dashboard)/agents): one view per tab. Installed = the fleet and the table; Install = the
+ * agent library; Host = what the host agent reads with no agent of its own. Was one long page at /admin/agents.
+ */
 import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
@@ -67,7 +69,11 @@ function effectiveStatus(a: { status: string; last_heartbeat_at?: string | null 
   return ms > STALE_THRESHOLD_MS ? 'stale' : 'active';
 }
 
-export default function AgentsAdminPage() {
+export type AgentsView = 'installed' | 'install' | 'host';
+// retired: revoked on purpose, or an enrolment token that expired unused; hidden from the table until asked for
+const RETIRED = new Set(['revoked', 'expired']);
+
+export default function AgentsWorkspace({ view }: { view: AgentsView }) {
   const qc = useQueryClient();
   const toast = useToast();
   const { hasPermission, isLoading: permsLoading } = usePermissions();
@@ -76,6 +82,7 @@ export default function AgentsAdminPage() {
   const [revokeTarget, setRevokeTarget] = useState<Agent | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [showRetired, setShowRetired] = useState(false);
 
   const q = useQuery<{ items: Agent[] }>({
     queryKey: ['agents'],
@@ -104,8 +111,10 @@ export default function AgentsAdminPage() {
   const rows = useMemo(() => toAgentRows(allAgents), [allAgents]);
   const under = (d: Record<string, string> = {}) => applyLocal(rows, merge(pf.filters, d), AGENT_FACETS, AGENT_GET);
   const keep = new Set(applyLocal(rows, merge(pf.filters, s.filters), AGENT_FACETS, AGENT_GET, s.q, s.matchOn).map((r) => r.id));
-  const agents = allAgents.filter((a) => keep.has(a.id));
   const filtering = !!s.q || Object.keys(s.filters).length > 0 || pf.active;
+  const nRetired = allAgents.filter((a) => keep.has(a.id) && RETIRED.has(a.status)).length;
+  // a search or filter shows every match, retired too; otherwise retired rows wait behind the switch
+  const agents = allAgents.filter((a) => keep.has(a.id) && (filtering || showRetired || !RETIRED.has(a.status)));
   const fleet: { l: string; f: Record<string, string>; tone: string }[] = [
     { l: 'All agents', f: {}, tone: 'text-slate-900' },
     { l: 'Online', f: { state: 'active' }, tone: 'text-emerald-700' },
@@ -125,7 +134,7 @@ export default function AgentsAdminPage() {
 
   return (
     <div className="mx-auto max-w-[1600px] space-y-4 p-4">
-      {!permsLoading && !canManageAgents && (
+      {!permsLoading && !canManageAgents && view !== 'host' && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
           You need the <code className="rounded bg-amber-100 px-1">compliance:agents:manage</code> permission to install or revoke agents.
         </div>
@@ -133,13 +142,13 @@ export default function AgentsAdminPage() {
 
       {/* The library: the Windows / Linux / macOS agents and the agents of products with their own login; everything
           without a login is listed once as read by the host agent. Each agent opens as Install / Dashboard / List. */}
-      <AgentLibrary canManage={canManageAgents} toast={toast} installed={(key) => {
+      {view !== 'installed' && <AgentLibrary part={view === 'host' ? 'host' : 'agents'} canManage={canManageAgents} toast={toast} installed={(key) => {
         const rs = under({ library: key, installed: '1' });
         const lastSeen = rs.reduce<string | null>((m, r) => (r.last_heartbeat_at && (!m || r.last_heartbeat_at > m) ? r.last_heartbeat_at : m), null);
         return { n: rs.length, lastSeen, rows: rs };
-      }} />
+      }} />}
 
-      <h2 className="pt-1 text-sm font-bold text-slate-900">Installed agents</h2>
+      {view === 'installed' && <>
       {/* Fleet: every counter drills to the agents behind it; Ctrl+click filters the page */}
       <div><FilterChips entity="agents" label="Page filtered by" floating /></div>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]" data-agent-fleet>
@@ -177,12 +186,21 @@ export default function AgentsAdminPage() {
               <span className="ml-2 rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"><span data-register-total={agents.length}>{agents.length}</span>{filtering ? ` of ${allAgents.length}` : ''}</span>
             )}
           </h2>
-          <button
-            onClick={() => q.refetch()}
-            className="inline-flex items-center gap-1 text-xs text-slate-500 transition hover:text-primary-700"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
-          </button>
+          <div className="flex items-center gap-4">
+            {!filtering && nRetired > 0 && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-600" data-show-retired={nRetired}
+                title="Revoked agents and enrolments that expired unused">
+                <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} className="h-3.5 w-3.5 accent-[#005B96]" />
+                Show {nRetired} retired
+              </label>
+            )}
+            <button
+              onClick={() => q.refetch()}
+              className="inline-flex items-center gap-1 text-xs text-slate-500 transition hover:text-primary-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            </button>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -206,7 +224,14 @@ export default function AgentsAdminPage() {
                   </td>
                 </tr>
               )}
-              {!q.isError && agents.length === 0 && allAgents.length > 0 && (
+              {!q.isError && agents.length === 0 && allAgents.length > 0 && !filtering && (
+                <tr>
+                  <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500" data-register-state="all-retired">
+                    Every agent is retired (revoked or expired). <button onClick={() => setShowRetired(true)} className="font-semibold text-primary-700 underline">Show them</button>
+                  </td>
+                </tr>
+              )}
+              {!q.isError && agents.length === 0 && allAgents.length > 0 && filtering && (
                 <tr>
                   <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500" data-register-state="empty">
                     No agents match. <button onClick={() => { setS({ q: '', matchOn: [], filters: {} }); pf.clear(); }} className="font-semibold text-primary-700 underline">Clear filters</button>
@@ -220,7 +245,7 @@ export default function AgentsAdminPage() {
                       <div className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-slate-100 text-2xl">🤖</div>
                       <div className="text-sm font-medium text-slate-900">No agents installed yet</div>
                       <p className="mt-1 text-xs text-slate-500">
-                        Download an installer above and run it on a host. It appears here within a
+                        Open the Install an agent tab, download an installer and run it on a host. It appears here within a
                         minute of enrolling, then inventories and scans on schedule.
                       </p>
                     </div>
@@ -324,6 +349,8 @@ export default function AgentsAdminPage() {
           </table>
         </div>
       </div>
+
+      </>}
 
       {/* Custom revoke modal — replaces browser confirm() */}
       {revokeTarget && (

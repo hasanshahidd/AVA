@@ -312,7 +312,7 @@ export default function DiscoverPage() {
                         mode: runnerType === 'windows_winrm' ? 'endpoint' : 'collector',
                         os_family: runnerType === 'windows_winrm' ? 'windows' : 'linux',
                       }));
-                      router.push('/admin/agents?bulkEnroll=1');
+                      router.push('/agents?tab=install&bulkEnroll=1');
                     }}
                     className="px-3 py-1 border border-primary-600 text-primary-700 hover:bg-primary-50 rounded-md font-medium"
                     title={`Pre-fill Bulk Enroll modal with ${hostnames.length} hostname(s)`}

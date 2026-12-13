@@ -44,7 +44,7 @@ export default function Sites() {
       <details className={`rounded-[14px] bg-white px-4 py-3 ${CARD_SHADOW}`}>
         <summary className="cursor-pointer text-[12.5px] font-semibold text-[#334155]">How to set up a branch collector</summary>
         <ol className="m-0 mt-2 flex flex-col gap-1.5 pl-5 text-[12.5px] text-[#334155]">
-          <li>Enroll a CAIVA agent on a always-on machine at the branch (<Link href="/admin/agents" className="text-[#28578F] underline">Agents</Link>).</li>
+          <li>Enroll a CAIVA agent on a always-on machine at the branch (<Link href="/agents?tab=install" className="text-[#28578F] underline">Agents</Link>).</li>
           <li>Add the site here: its subnets (for example 10.20.0.0/16) and that agent as the collector.</li>
           <li>Save each branch device&apos;s SNMP login (v2c community or v3 user) in <Link href="/db-health?tab=list" className="text-[#28578F] underline">DB & Device Health</Link>. The agent picks them up by itself.</li>
           <li>On the agent machine run <code className="rounded bg-[#F1F5F9] px-1">complyverse_agent netcollect</code> (as administrator / root: it listens on UDP 162, 514, 2055 and 6343).</li>
@@ -122,7 +122,7 @@ function SiteForm({ initial, agents, onClose }: { initial: NetSiteRow | null; ag
             <select value={f.collector_agent_id ?? ''} onChange={(e) => setF({ ...f, collector_agent_id: e.target.value ? Number(e.target.value) : null })} className="h-9 rounded-[9px] border border-[#D7DCE3] bg-white px-2 font-normal">
               <option value="">None: monitored from the central server</option>
               {agents.filter(Boolean).map((a) => <option key={a!.id} value={a!.id}>{a!.name}{a!.hostname ? ` (${a!.hostname})` : ''}{a!.status !== 'active' ? ` · ${a!.status}` : ''}</option>)}</select>
-            {!agents.length && <span className="font-normal text-[#64748B]">No agent is enrolled yet: enroll one at the branch first (<Link href="/admin/agents" className="text-[#28578F] underline">Agents</Link>).</span>}</label>
+            {!agents.length && <span className="font-normal text-[#64748B]">No agent is enrolled yet: enroll one at the branch first (<Link href="/agents?tab=install" className="text-[#28578F] underline">Agents</Link>).</span>}</label>
           {save.isError && <p role="alert" className="m-0 rounded-[10px] bg-[#FEF2F2] px-3 py-2 text-[#991B1B]">{errText(save.error, 'Could not save the site.')}</p>}
         </div>
         <div className="flex border-t border-[#EEF1F5] px-5 py-3">

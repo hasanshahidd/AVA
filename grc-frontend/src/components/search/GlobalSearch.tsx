@@ -92,7 +92,7 @@ const plainWords = (q: string) => q.split(/\s+/).filter((w) => w && !/^-?[a-z_]+
 const MODULES: [string, string, string][] = [
   ['/vulnerabilities', 'findings', 'Vulnerabilities'], ['/advisories', 'advisories', 'Advisories'], ['/asset-discovery', 'hosts', 'Discovery'],
   ['/assets', 'assets', 'Inventory'], ['/risk-posture', 'assets', 'Assets'], ['/licenses', 'packages', 'Software'], ['/compliance-plugins', 'cis_rules', 'CIS rules'],
-  ['/pentest', 'pentest_runs', 'AI Pentest'], ['/reports', 'reports', 'Reports'], ['/admin/agents', 'agents', 'Agents'], ['/admin/users', 'users', 'Users'],
+  ['/pentest', 'pentest_runs', 'AI Pentest'], ['/reports', 'reports', 'Reports'], ['/agents', 'agents', 'Agents'], ['/admin/users', 'users', 'Users'],
   ['/admin/teams', 'teams', 'Teams'], ['/admin/departments', 'departments', 'Departments'], ['/helpdesk', 'tickets', 'Help Desk'],
 ];
 

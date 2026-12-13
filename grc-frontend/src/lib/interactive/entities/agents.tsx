@@ -41,11 +41,11 @@ export const AGENT_GET = {
 export const agentStateLabel = (s: string) => AGENT_STATES.find((x) => x.value === s)?.label ?? cap(s);
 
 export default localEntity<AgentRow>({
-  key: 'agents', label: 'agent', plural: 'agents', registerPath: '/admin/agents',
+  key: 'agents', label: 'agent', plural: 'agents', registerPath: '/agents', registerExtra: { tab: 'installed' },
   load: loadAgents,
   facets: AGENT_FACETS, get: AGENT_GET,
   rowKey: (r) => r.id,
-  rowHref: (r) => (r.asset_id != null ? `/assets/${r.asset_id}` : `/admin/agents?f.id=${r.id}`),
+  rowHref: (r) => (r.asset_id != null ? `/assets/${r.asset_id}` : `/agents?tab=installed&f.id=${r.id}`),
   defaultSort: '-heartbeat',
   sorts: {
     heartbeat: (a, b) => time(a.last_heartbeat_at) - time(b.last_heartbeat_at) || a.id - b.id, name: (a, b) => a.agent_name.localeCompare(b.agent_name),

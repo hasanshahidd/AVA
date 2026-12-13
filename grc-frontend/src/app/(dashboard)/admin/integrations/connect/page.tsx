@@ -63,7 +63,7 @@ export const PLATFORM_GROUPS: Array<{ key: string; title: string; hint: string; 
     key: 'hosts',
     title: 'Hosts & servers',
     hint:
-      "If you can install software on the box, the endpoint agent (see /admin/agents) is usually easier. Use these cards for hosts you can only reach by network — production servers behind NAT, or boxes the AD service account already has WinRM/SSH on.",
+      "If you can install software on the box, the endpoint agent (see IT Asset → Agents) is usually easier. Use these cards for hosts you can only reach by network — production servers behind NAT, or boxes the AD service account already has WinRM/SSH on.",
     ids: ['windows', 'linux'],
   },
   {

@@ -91,6 +91,8 @@ const nextConfig = {
         destination: '/asset-discovery?tab=connectors',
         permanent: false,
       },
+      // Agents has its own page under IT Asset; old links (and their ?f.* filters, carried over) land there.
+      { source: '/admin/agents', destination: '/agents', permanent: false },
     ];
   },
   webpack: (config, { isServer }) => {

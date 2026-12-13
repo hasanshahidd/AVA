@@ -10,6 +10,7 @@ import PermissionGuard from '@/components/ui/PermissionGuard';
 // Longest-prefix match wins so /assets/60 resolves to the /assets rule.
 const ROUTE_PERMS: { prefix: string; perms: string[] }[] = [
   { prefix: '/asset-discovery', perms: ['assets:asset_inventory:*'] },
+  { prefix: '/agents', perms: ['assets:asset_inventory:*'] },
   { prefix: '/assets', perms: ['assets:asset_inventory:*'] },
   { prefix: '/licenses', perms: ['assets:asset_inventory:*'] },
   { prefix: '/db-health', perms: ['assets:asset_inventory:*'] },

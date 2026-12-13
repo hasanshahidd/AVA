@@ -25,7 +25,8 @@ import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { HOST_VIEWS, applyHostFilters, credInv, hostValueLabel, hostValues, isExternalHost, subnetOf } from '@/lib/interactive/entities/hosts';
 import { obsKind, setObsTierRule } from '@/lib/interactive/entities/discoveryObservations';
 import ConnectWizardPage, { PLATFORMS, PLATFORM_GROUPS, type Platform } from '../admin/integrations/connect/page';
-import AgentsAdminPage from '../admin/agents/page';
+import AgentLibrary from '../admin/agents/_library';
+import { usePermissions } from '@/hooks/usePermissions';
 import '../assets/_suite/asset-suite.css';
 import './discovery-antimetal.css';
 import './discovery-command.css';
@@ -2731,9 +2732,25 @@ function AddConnectionModal({ onClose }: { onClose: () => void }) {
               )}
             </div>
           )}
-          {method === 'agent' && <AgentsAdminPage />}
+          {method === 'agent' && <AgentInstallPicker />}
         </div>
       </div>
+    </div>
+  );
+}
+
+// Add connection -> Agent: only the choice of what to install. The installed fleet, its charts and the table live on
+// the Agents page (IT Asset -> Agents), one link away, not stacked inside this popup.
+function AgentInstallPicker() {
+  const toast = useToast();
+  const { hasPermission } = usePermissions();
+  return (
+    <div style={{ padding: '16px 20px' }} className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-slate-600">
+        <span>Pick the agent to install. Its page gives the installer and the command.</span>
+        <Link href="/agents?tab=installed" className="font-semibold text-[#005B96] hover:underline" data-manage-agents>Manage installed agents →</Link>
+      </div>
+      <AgentLibrary part="agents" canManage={hasPermission('compliance:agents:manage')} toast={toast} />
     </div>
   );
 }
