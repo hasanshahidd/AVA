@@ -5,13 +5,13 @@
  *  empty. Private. */
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, X } from 'lucide-react';
+import { CheckCircle2, Clock, Loader2, X, XCircle } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { DEFAULT_STREAM, QK, getSources, type Filters, type Source, type SyncProgress } from './_api';
-import { Empty, SourceMark } from './_ui';
+import { Empty, SourceMark, shortWhen } from './_ui';
 
 const MAX_ROWS = 4;                       // more programs reading than this: one summary line
-const READING_LINE = "CAIVA copies each AI app's chats from the PC: new chats every minute and the last 24 hours on its own. Older days are copied only after someone clicks Read back to….";
+const READING_LINE = "CAIVA copies each AI app's chats from the PC: new chats every minute and the last 24 hours on its own. Older days are copied only after someone asks for them (Date range, Custom dates).";
 
 export const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 export const pctText = (p: number) => `${p.toFixed(p < 10 ? 1 : 0)}%`;
@@ -191,3 +191,34 @@ export function StillReading({ note }: { note: ReadingNote }) {
     </div>
   );
 }
+
+/** What of this app CAIVA has copied from the PC, in one line: who copies it and how often, the last 24 hours, and the
+ *  older days (copied only when someone asks for them, with "Read back to…" in the line below this one). */
+export function Coverage({ source }: { source: Source }) {
+  const y = source.sync;
+  if (!y) return null;
+  const host = hostOf(source);
+  const by = y.origin === 'agentless' ? 'the agentless scan, at each scan' : 'the CAIVA agent, every minute';
+  const pc = y.pc?.state;
+  const r = y.range;
+  const olderDone = !!r && r.total != null && (r.left ?? 0) <= 0;
+  const recent = y.ahead == null
+    ? <span>whole history {y.percent != null ? `${Math.round(y.percent)}% copied` : 'being measured'}</span>
+    : recentReady(source)
+      ? <span className="inline-flex items-center gap-1" style={{ color: T.success }}><CheckCircle2 size={12} aria-hidden />last 24 h copied</span>
+      : pc === 'removed' || pc === 'offline' ? <span>last 24 h: {gb(y.ahead)} not copied yet</span>
+        : <span className="inline-flex items-center gap-1" style={{ color: T.base }}><Loader2 size={12} className="animate-spin" aria-hidden />last 24 h: {gb(y.ahead)} still to copy</span>;
+  const older = y.ahead == null ? null : olderDone ? `older days copied back to ${shortWhen(r?.since)}`
+    : r ? `older days back to ${shortWhen(r.since)} asked for (see below)` : 'older days: not copied unless asked for (pick Custom dates)';
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px]" style={{ color: T.ink2 }} data-session-coverage>
+      {pc === 'removed' ? <XCircle size={13} aria-hidden style={{ color: T.danger }} /> : pc === 'offline' ? <Clock size={13} aria-hidden style={{ color: T.muted }} /> : null}
+      <span><b style={{ color: T.text }}>{host}</b>: copied by {by}</span>
+      {y.at && <span style={{ color: T.muted }}>(last {shortWhen(y.at)})</span>}
+      {pc === 'removed' && <b style={{ color: T.danger }}>· its agent was removed: nothing new is copied</b>}
+      {pc === 'offline' && <span>· the PC is off or offline{y.pc?.at ? ` since ${shortWhen(y.pc.at)}` : ''}</span>}
+      <span>·</span>{recent}{older && <span>· {older}</span>}
+    </p>
+  );
+}
+

@@ -1,10 +1,10 @@
 'use client';
 
 /** Older days on a PC are read only when a user confirms. For a range older than the last 24 hours: a bar when some
- *  PC has history it has not read back that far ("Older days on HP-PC aren't read yet. Read back to 6 Dec, 09:00…"),
+ *  PC has history it has not copied back that far ("Older days on HP-PC aren't copied yet. Copy back to 6 Dec, 09:00…"),
  *  a confirm dialog that asks the PCs (POST /read-older) and shows what each was asked, then one status line per PC
  *  from its programs' sync.range: asked when and by whom, picked up by the PC or not yet, how much is read. Private. */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Clock, History, Loader2, XCircle } from 'lucide-react';
@@ -17,7 +17,7 @@ import { btn, dayTime, shortWhen } from './_ui';
 /** One program on one PC whose history may hold the range. */
 export type OlderTarget = { app: string; host: string; hostId?: number | null; sync?: SyncProgress | null };
 const DAY_MS = 86_400_000;
-const RANGE_MS: Record<Range, number> = { '15m': 9e5, '1h': 36e5, '24h': DAY_MS, '2d': 2 * DAY_MS, '3d': 3 * DAY_MS, '7d': 7 * DAY_MS,
+export const RANGE_MS: Record<Range, number> = { '15m': 9e5, '1h': 36e5, '24h': DAY_MS, '2d': 2 * DAY_MS, '3d': 3 * DAY_MS, '7d': 7 * DAY_MS,
   '14d': 14 * DAY_MS, '30d': 30 * DAY_MS, '60d': 60 * DAY_MS, '90d': 90 * DAY_MS };
 /** Where a page range starts (ISO), as the server reads it: now minus the range. */
 export const rangeSince = (r: Range) => new Date(Date.now() - RANGE_MS[r]).toISOString();
@@ -106,23 +106,23 @@ function AskDialog({ since, unread, hostId, sourceId, onClose }: { since: string
   const ask = useMutation({ mutationFn: () => readOlder({ since, host_id: hostId, source_id: sourceId }), onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-obs'] }) });
   const hosts = Array.from(new Set(unread.map((t) => t.host)));
   const agentless = hosts.length === 1 && unread.every((t) => t.sync?.origin === 'agentless');
-  const subject = hosts.length > 1 ? `${hosts.length} PCs (${hosts.join(', ')})` : agentless ? `CAIVA's agentless scan of ${hosts[0]}` : `${hosts[0]}'s agent`;
+  const subject = hosts.length > 1 ? 'their CAIVA agents and agentless scans' : agentless ? `CAIVA's agentless scan of ${hosts[0]}` : 'the CAIVA agent';
   const denied = isAxiosError(ask.error) && ask.error.response?.status === 403;
   const primary = `${btn} !py-1.5`;
   return (
-    <Modal title={ask.isSuccess ? 'Asked to read older days' : 'Read older AI history?'} onClose={onClose}
+    <Modal title={ask.isSuccess ? 'Asked to copy older days' : 'Copy older days?'} onClose={onClose}
       footer={ask.isSuccess ? <button type="button" className={primary} style={{ borderColor: T.border }} onClick={onClose} data-autofocus>Close</button> : (
         <>
           <button type="button" className={primary} style={{ borderColor: T.border }} onClick={onClose}>Cancel</button>
           <button type="button" className={primary} style={{ borderColor: T.base, background: T.base, color: '#fff' }} disabled={ask.isPending} onClick={() => ask.mutate()} data-autofocus>
-            {ask.isPending ? 'Asking…' : 'Ask to read'}
+            {ask.isPending ? 'Asking…' : 'Copy'}
           </button>
         </>
       )}>
       {ask.isSuccess ? <Result pcs={ask.data.pcs} /> : (
         <>
-          <p className="m-0">Ask <b style={{ color: T.text }}>{subject}</b> to read {hosts.length > 1 ? 'their' : 'its'} AI history back to <b style={{ color: T.text }}>{dayTime(since)}</b>?</p>
-          <p className="m-0 mt-2">Agent PCs get it at their next check-in (about every minute); agentless PCs are read now with the saved login. What is read shows here as it arrives.</p>
+          <p className="m-0">Older days on <b style={{ color: T.text }}>{who(hosts)}</b> aren&apos;t copied yet. Ask <b style={{ color: T.text }}>{subject}</b> to copy back to <b style={{ color: T.text }}>{dayTime(since)}</b>?</p>
+          <p className="m-0 mt-2">{hosts.length > 1 ? 'Agent PCs pick it up at their next check-in (about a minute when the PC is on); agentless PCs are read now with their saved login.' : agentless ? 'The agentless scan reads the PC now with its saved login.' : 'The agent picks it up at its next check-in (about a minute when the PC is on).'} The progress shows above the sessions as it copies, and it can be stopped.</p>
           {ask.isError && <p role="alert" className="m-0 mt-2 font-semibold" style={{ color: T.danger }}>
             {denied ? 'Only administrators can ask PCs to read older days.' : errText(ask.error)}</p>}
         </>
@@ -131,11 +131,15 @@ function AskDialog({ since, unread, hostId, sourceId, onClose }: { since: string
   );
 }
 
-/** The bar and status lines for a range starting at `since` (nothing for the last 24 hours, which are always read). */
-export function OlderDays({ since, targets, hostId, sourceId }: { since?: string; targets: OlderTarget[]; hostId?: number; sourceId?: number }) {
+/** The bar and status lines for a range starting at `since` (nothing for the last 24 hours, which are always read).
+ *  `autoAsk`: a range the user just picked: when it reaches past what is copied, the ask pops up at once. */
+export function OlderDays({ since, targets, hostId, sourceId, autoAsk = false }: { since?: string; targets: OlderTarget[]; hostId?: number; sourceId?: number; autoAsk?: boolean }) {
   const [asking, setAsking] = useState(false);
-  if (!since || !(ms(since) < Date.now() - DAY_MS)) return null;
-  const unread = targets.filter((t) => needsAsk(t, since));
+  const older = !!since && ms(since) < Date.now() - DAY_MS;
+  const unread = older && since ? targets.filter((t) => needsAsk(t, since)) : [];
+  const ask = autoAsk && unread.length > 0;
+  useEffect(() => { if (ask) setAsking(true); }, [ask, since]);
+  if (!older || !since) return null;
   const status = statusOf(targets);
   if (!unread.length && !status.length && !asking) return null;
   return (
@@ -143,10 +147,10 @@ export function OlderDays({ since, targets, hostId, sourceId }: { since?: string
       {unread.length > 0 && (
         <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
           <History size={14} aria-hidden style={{ color: T.base }} />
-          <span>Older days on <b style={{ color: T.text }}>{who(Array.from(new Set(unread.map((t) => t.host))))}</b> aren&apos;t read yet, so this range may be missing sessions.</span>
+          <span>Older days on <b style={{ color: T.text }}>{who(Array.from(new Set(unread.map((t) => t.host))))}</b> aren&apos;t copied yet, so this range may be missing sessions.</span>
           <button type="button" onClick={() => setAsking(true)} aria-haspopup="dialog"
             className={`rounded-md border bg-white px-2 py-[2px] font-semibold hover:bg-[#F1F4F6] ${focusRing}`} style={{ borderColor: T.base, color: T.base }} data-obs-older-ask>
-            Read back to {dayTime(since)}…
+            Copy back to {dayTime(since)}…
           </button>
         </p>
       )}
