@@ -692,7 +692,8 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
         recompute_for_asset = None
 
     source = f"cmdb:{conn.integration_type}"
-    created = updated = 0
+    created = updated = programs = 0
+    from ...services.connector_asset import land_software
     for ci in cis:
         try:
             with db.begin_nested():
@@ -704,6 +705,8 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
                     db.add(asset)
                 _apply_ci(asset, ci, conn.integration_type, source, connection_id=conn.id)
                 db.flush()
+                # the CMDB's installed-software report, only where no agent / other source holds the list
+                programs += 1 if land_software(db, asset, getattr(ci, "software", None)) else 0
                 if is_new:
                     from ...services.connector_asset import _journal_created
                     _journal_created(db, asset, getattr(get_provider_meta(conn.integration_type), "label", conn.integration_type))
@@ -720,7 +723,10 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
 
     result.items_pulled = created
     result.items_updated = updated
-    result.details["cmdb"] = {"fetched": len(cis), "created": created, "updated": updated}
+    result.details["cmdb"] = {"fetched": len(cis), "created": created, "updated": updated,
+                              **({"software_lists": programs} if programs else {})}
+    if getattr(adapter, "read_notes", None):  # which optional reports were read, cut short or refused
+        result.details["extra_reads"] = adapter.read_notes
 
     if _cfg_truthy((conn.provider_config or {}).get("push_assets")):
         try:

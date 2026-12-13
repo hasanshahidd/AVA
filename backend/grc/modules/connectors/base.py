@@ -182,6 +182,8 @@ class AssetTicket:
     # SLA, where the tool reports it: its own breach flag, else the resolve-by time it set (past = overdue)
     overdue: Optional[bool] = None
     due_at: Optional[datetime] = None
+    # The tool's whole ticket record (custom fields, SLA, linked CIs...); kept minus personal keys and free text.
+    raw: Dict[str, Any] = field(default_factory=dict)
 
 
 _WEBHOOK_ID_KEYS = ("ticket_id", "request_id", "incident_number", "number", "key", "id")
@@ -676,6 +678,8 @@ class ConfigurationItem:
     owner: Optional[str] = None
     criticality: Optional[str] = None
     environment: Optional[str] = None
+    # Installed programs in the agent's shape [{name, version, vendor, source}]; None = not read (the asset keeps its list).
+    software: Optional[List[Dict[str, Any]]] = None
 
 
 class CmdbAdapter(BaseConnectorAdapter):
