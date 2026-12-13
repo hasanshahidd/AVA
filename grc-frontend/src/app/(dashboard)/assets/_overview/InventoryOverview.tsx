@@ -422,14 +422,16 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
   const sc = useScope();
   const devs = devices.data?.devices ?? [];
   const onboarded = devs.filter((x) => x.in_inventory).length;
-  const active = d?.lifecycle.find((l) => l.label === 'active')?.n ?? 0;
   const tone = GRADE_TONE[p?.grade ?? ''] ?? SEV.info;
   // owner 2026-12-13: the headline is the register's own managed count (same rows as IT Asset Inventory's "Total
   // assets"); hosts a network sweep found without credentials are not managed, so they are counted beside it.
   const mg = useQuery({ queryKey: ['assets', 'estate-managed', sc.f], staleTime: 30_000, queryFn: async () => {
     const rows = await loadAssets();
     const n = (f: Filters) => applyAssetFilters(rows, { ...sc.f, rollup: '1', ...f }).length;
-    return { total: n({}), internal: n({ side: 'internal' }), external: n({ side: 'external' }), all: n({ scope: 'all' }) };
+    // each coverage tile: managed count, and the same count over every row (sweep-only included) for the "not managed" part
+    const pair = (f: Filters) => ({ m: n(f), all: n({ ...f, scope: 'all' }) });
+    return { total: n({}), internal: n({ side: 'internal' }), external: n({ side: 'external' }), all: n({ scope: 'all' }),
+      seen: pair({ seen30: '1' }), owner: pair({ owned: '1' }), active: pair({ lifecycle: 'active' }) };
   } });
   const m = mg.data;
   const cells: { key: string; label: string; href: string; loading: boolean; value: ReactNode; sub: ReactNode; f?: Filters; n?: number }[] = [
@@ -443,12 +445,16 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
       sub: p?.score != null ? 'target 85 · see Risk posture' : inv.data ? 'not scored yet' : 'unavailable' },
     { key: 'onboarded', label: 'Onboarded from discovery', href: '/asset-discovery', loading: devices.isLoading,
       value: devs.length ? `${pctOf(onboarded, devs.length)}%` : '—', sub: devices.data ? (devs.length ? `${nfmt(onboarded)} of ${nfmt(devs.length)} discovered devices` : 'nothing discovered yet') : 'unavailable' },
-    { key: 'seen', label: 'Seen in last 30 days', href: `${REG}&view=stale`, loading: estate.isLoading, f: { seen30: '1' }, n: d?.coverage.seen_30d,
-      value: d?.total ? share(d.coverage.seen_30d, d.total) || '0%' : '—', sub: d ? `${nfmt(d.coverage.seen_30d)} of ${nfmt(d.total)} hosts` : 'unavailable' },
-    { key: 'owner', label: 'Owner assigned', href: `${REG}&view=unowned`, loading: estate.isLoading, f: { owned: '1' }, n: d?.coverage.owner,
-      value: d?.total ? share(d.coverage.owner, d.total) || '0%' : '—', sub: d ? `${nfmt(d.coverage.owner)} of ${nfmt(d.total)} hosts` : 'unavailable' },
-    { key: 'life', label: 'In active service', href: REG, loading: estate.isLoading, f: { lifecycle: 'active' }, n: d ? active : undefined,
-      value: d?.total ? share(active, d.total) || '0%' : '—', sub: d ? `${nfmt(active)} active · ${nfmt(d.total - active)} other states` : 'unavailable' },
+    // owner 2026-12-13: coverage tiles count MANAGED assets (the headline's basis); the not-managed rest is shown beside
+    ...([['seen', 'Seen in last 30 days', `${REG}&view=stale`, { seen30: '1' }, 'seen'],
+         ['owner', 'Owner assigned', `${REG}&view=unowned`, { owned: '1' }, 'owner'],
+         ['life', 'In active service', REG, { lifecycle: 'active' }, 'active']] as const).map(([key, label, href, f, k]) => {
+      const x = m?.[k]; const rest = m ? m.all - m.total : 0;
+      return { key, label, href, loading: mg.isLoading, f: { ...f, rollup: '1', scope: '' }, n: x?.m,
+        value: m && x ? (m.total ? share(x.m, m.total) || '0%' : '—') : '—',
+        sub: m && x ? <span title={`The percentage counts managed assets only. Beside it, the ${nfmt(rest)} hosts a network sweep found without credentials (not managed until onboarded from IT Asset Discovery).`}>
+          {nfmt(x.m)} of {nfmt(m.total)} managed<Dot c={GREY} />{nfmt(x.all - x.m)} of {nfmt(rest)} not managed</span> : mg.isError ? 'unavailable' : '' };
+    }),
   ];
   return (
     <section aria-label="Estate summary" className={`flex min-w-0 flex-col overflow-hidden rounded-[14px] border border-[#E2E5EC] bg-white lg:flex-row lg:items-stretch ${CARD_SHADOW} ${className}`}>
