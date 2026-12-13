@@ -19,12 +19,14 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, FETCH_TIMEOUT, cves_in, host_of, ok, parse_ts, probe, require_http_url
+from ._adapter_kit import aware, FETCH_TIMEOUT, cves_in, finding_severity, host_of, ok, parse_ts, probe, require_http_url
 
 logger = logging.getLogger(__name__)
 
 VENDOR = "Acunetix"
 CONFIRMED = 100
+# `severity` levels as the API's threat filter documents them (4 = critical since v23.8)
+SEVERITY = {4: "critical", 3: "high", 2: "medium", 1: "low", 0: "info"}
 
 
 class AcunetixAdapter(PenTestAdapter):
@@ -84,6 +86,7 @@ def _to_confirmation(v: Dict[str, Any]) -> ExploitConfirmation:
         exploit_name=v.get("vt_name"),
         payload=v.get("affects_detail") or v.get("affects_url"),
         raw=v,
+        severity=finding_severity(v.get("severity"), SEVERITY),
     )
 
 

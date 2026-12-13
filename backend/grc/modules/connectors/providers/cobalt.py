@@ -24,7 +24,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import FETCH_TIMEOUT, aware, cves_in, host_of, iso_z, ok, parse_ts, probe, same_origin
+from ._adapter_kit import FETCH_TIMEOUT, aware, cves_in, finding_severity, host_of, iso_z, ok, parse_ts, probe, same_origin
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +94,7 @@ def _to_confirmation(f: Dict[str, Any]) -> Optional[ExploitConfirmation]:
         exploit_name=f.get("title"),
         payload=f.get("type_category"),
         raw=f,
+        severity=finding_severity(f.get("severity")),
     )
 
 

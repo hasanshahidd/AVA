@@ -463,6 +463,8 @@ class ExploitConfirmation:
     exploit_name: Optional[str] = None
     payload: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
+    # the vendor's own severity of the finding as critical | high | medium | low | info; None = not given
+    severity: Optional[str] = None
 
 
 class PenTestAdapter(BaseConnectorAdapter):

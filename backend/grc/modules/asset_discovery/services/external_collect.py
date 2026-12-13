@@ -347,6 +347,8 @@ def _censys_host(host: Dict[str, Any]) -> Dict[str, Any]:
                                     if isinstance(lb, dict) and lb.get("value")})
     out["threats"] = sorted({t.get("name") or t.get("id") for s in svcs for t in s.get("threats") or []
                              if isinstance(t, dict) and (t.get("name") or t.get("id"))})
+    if out["threats"]:  # only when Censys names a threat: no key is "not measured", never "none"
+        out["threat_count"] = len(out["threats"])
     out["ports"] = sorted({s["port"] for s in svcs if s.get("port") is not None})
     out["services"] = [_svc_text(f'{s["port"]}/{s.get("transport_protocol") or "tcp"}', s.get("protocol"),
                                  *[sw.get("product") for sw in (s.get("software") or [])[:1] if isinstance(sw, dict)])

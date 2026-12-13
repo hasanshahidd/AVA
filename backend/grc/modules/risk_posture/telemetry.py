@@ -120,7 +120,8 @@ def _rule_words(fdef) -> str:
     if fdef.type == "date" and "older_than_days" in rule:
         return f"older than {rule['older_than_days']} days = full weight"
     if fdef.type == "date":
-        return f"date passed = {round(float(rule.get('past', 1)) * 100)}% of the weight"
+        when = f"older than {rule['days']:g} days" if rule.get("days") else "date passed"
+        return f"{when} = {round(float(rule.get('past', 1)) * 100)}% of the weight"
     if fdef.type == "number":
         return f"{rule.get('lo')} = 0 → {rule.get('hi')} = full weight"
     return " · ".join(f"{k} {round(float(v) * 100)}%" for k, v in rule.items())

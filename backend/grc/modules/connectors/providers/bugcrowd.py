@@ -20,7 +20,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, FETCH_TIMEOUT, cves_in, host_of, ok, parse_ts, probe
+from ._adapter_kit import aware, FETCH_TIMEOUT, cves_in, finding_severity, host_of, ok, parse_ts, probe
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ VENDOR = "Bugcrowd"
 API = "https://api.bugcrowd.com"
 VALIDATED_STATES = ("triaged", "unresolved", "resolved")
 _PAGE = 100
+SEVERITY = {1: "critical", 2: "high", 3: "medium", 4: "low", 5: "info"}  # P1..P5
 
 
 class BugcrowdAdapter(PenTestAdapter):
@@ -75,6 +76,7 @@ def _to_confirmation(s: Dict[str, Any]) -> ExploitConfirmation:
         exploit_name=a.get("title"),
         payload=a.get("vrt_id"),
         raw=s,  # the whole submission, every attribute Bugcrowd sends
+        severity=finding_severity(a.get("severity"), SEVERITY),
     )
 
 

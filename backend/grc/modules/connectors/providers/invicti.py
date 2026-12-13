@@ -22,7 +22,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import FETCH_TIMEOUT, aware, cves_in, host_of, ok, probe, require_http_url
+from ._adapter_kit import FETCH_TIMEOUT, aware, cves_in, finding_severity, host_of, ok, probe, require_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +110,7 @@ def _to_confirmation(i: Dict[str, Any], seen: Optional[datetime]) -> ExploitConf
         exploit_name=i.get("Title"),
         payload=i.get("Url"),
         raw=i,  # the whole issue, every field Invicti sends
+        severity=finding_severity(i.get("Severity")),  # Critical .. Information / BestPractice
     )
 
 

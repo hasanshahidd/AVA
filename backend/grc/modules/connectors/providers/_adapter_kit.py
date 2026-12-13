@@ -106,6 +106,24 @@ def cves_in(*texts: Any) -> List[str]:
     return found
 
 
+_FINDING_SEVERITIES = {"critical": "critical", "high": "high", "medium": "medium", "low": "low",
+                       "info": "info", "informational": "info", "information": "info", "none": "info",
+                       "bestpractice": "info"}
+
+
+def finding_severity(value: Any, scale: Optional[Dict[Any, str]] = None) -> Optional[str]:
+    """A vendor's finding severity -> critical | high | medium | low | info, through the vendor's own
+    documented `scale` for numeric levels (Acunetix 0-4, Bugcrowd P1-P5); None when not one of them."""
+    if value is None or isinstance(value, bool):
+        return None
+    if scale is not None:
+        try:
+            return scale.get(int(value))
+        except (TypeError, ValueError):
+            return None
+    return _FINDING_SEVERITIES.get(str(value).strip().lower())
+
+
 def host_of(target: Any) -> Optional[str]:
     """Bare host from a URL / host:port / plain host string."""
     s = str(target or "").strip()
