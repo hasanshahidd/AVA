@@ -241,23 +241,26 @@ export function applyAssetFilters<T extends AssetRec>(all: T[], f: Filters, q?: 
 }
 
 /* ---------- loading ---------- */
-const inflight = new Map<string, Promise<any>>();
-/** GET `url` once for every caller that asks while it is in flight (the overview's cards and loadAssets ask for the
- *  same lists as the page mounts). Nothing is kept after it settles, so no answer is ever older than a plain GET. */
-export function sharedGet<T = any>(url: string): Promise<T> {
-  let p = inflight.get(url);
-  if (!p) {
-    p = apiClient.get(url).then((r) => r.data).finally(() => inflight.delete(url));
-    inflight.set(url, p);
-  }
-  return p;
+const SHARE_MS = 10_000;
+const shared = new Map<string, { at: number; done: boolean; p: Promise<any> }>();
+/** GET `url` once for the callers that ask while it is in flight or up to 10 s after it answered (loadAssets reads
+ *  these lists first, then the overview's cards mount and ask again). `fresh` (after an edit) always refetches;
+ *  a failed answer is never reused. */
+export function sharedGet<T = any>(url: string, fresh = false): Promise<T> {
+  const hit = shared.get(url);
+  if (!fresh && hit && (!hit.done || Date.now() - hit.at < SHARE_MS)) return hit.p;
+  const entry = { at: Date.now(), done: false, p: apiClient.get(url).then((r) => r.data) };
+  entry.p.then(() => { entry.done = true; entry.at = Date.now(); }, () => { if (shared.get(url) === entry) shared.delete(url); });
+  shared.set(url, entry);
+  return entry.p;
 }
-export const fetchEstateTags = async (): Promise<Record<string, EstateTags>> => {
-  try { return ((await sharedGet('/estate-overview/tags'))?.tags ?? {}) as Record<string, EstateTags>; } catch { return {}; }
+// `fresh === true` only: react-query passes its context object as the first argument when these are a queryFn
+export const fetchEstateTags = async (fresh?: unknown): Promise<Record<string, EstateTags>> => {
+  try { return ((await sharedGet('/estate-overview/tags', fresh === true))?.tags ?? {}) as Record<string, EstateTags>; } catch { return {}; }
 };
-export const fetchAdvisoryCounts = async (): Promise<Map<number, number>> => {
+export const fetchAdvisoryCounts = async (fresh?: unknown): Promise<Map<number, number>> => {
   const m = new Map<number, number>();
-  try { for (const g of (await sharedGet('/advisories/affected-assets'))?.assets ?? []) m.set(g.asset_id, (g.items ?? []).length); } catch { /* advisories module off: nobody is affected */ }
+  try { for (const g of (await sharedGet('/advisories/affected-assets', fresh === true))?.assets ?? []) m.set(g.asset_id, (g.items ?? []).length); } catch { /* advisories module off: nobody is affected */ }
   return m;
 };
 let rowsCache: { at: number; rows: Promise<AssetRec[]> } | null = null;
@@ -280,7 +283,7 @@ export function loadAssets(fresh = false): Promise<AssetRec[]> {
   if (fresh || !cache || Date.now() - cache.at > 30_000) {
     const rows = Promise.all([
       fetchAssetRows(fresh).then((a) => a ?? []),
-      fetchEstateTags(), fetchAdvisoryCounts(),
+      fetchEstateTags(fresh), fetchAdvisoryCounts(fresh),
     ]).then(([a, t, adv]) => {
       for (const x of a) rememberName('asset', x.id, x.name);   // any "Asset: <id>" chip then reads the name
       return withTags(a, t, adv);
