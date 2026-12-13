@@ -57,7 +57,7 @@ function kpis(d: Insights): Kpi[] {
     split
       ? { label: 'Failed answers', value: pct(t.answer_error_rate ?? t.error_rate), now: t.answer_error_rate ?? t.error_rate, before: p.answer_error_rate ?? p.error_rate, goodUp: false,
         hint: `${(t.answer_errors ?? t.errors).toLocaleString()} answers ended in an error` }
-      : { label: 'Turns with a failed step', value: pct(t.error_rate), now: t.error_rate, before: p.error_rate, goodUp: false,
+      : { label: 'Error turns', value: pct(t.error_rate), now: t.error_rate, before: p.error_rate, goodUp: false,
         hint: `${t.errors.toLocaleString()} turns where a step failed (a failed tool step counts, even when the answer was fine)` },
     ...(split ? [{ label: 'Failed tool steps', value: t.tool_steps ? pct((t.tool_step_errors ?? 0) / t.tool_steps) : '—', goodUp: false,
       sub: `${compact(t.tool_step_errors ?? 0)} of ${compact(t.tool_steps ?? 0)} tool steps`, hint: 'A tool step that failed; the agent often retries and still answers' }] : []),
