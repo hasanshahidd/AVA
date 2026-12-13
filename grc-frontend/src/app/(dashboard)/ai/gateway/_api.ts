@@ -8,14 +8,21 @@ export type { HealthRow, HealthStatus, HealthThresholds };
 export type Range = '24h' | '7d' | '30d';
 export type SplitBy = 'key' | 'model' | 'app' | 'user';
 export type Metric = 'requests' | 'tokens' | 'cost';
+export type GroupBy = SplitBy | 'host';
 
 import type { Breakdown, Point, Totals } from '@/components/ai/charts';
 
 export type { Breakdown, Point, Totals };
 export type Overview = {
   range: Range; bucket: 'hour' | 'day'; from: string; to: string; totals: Totals; previous: Totals; timeline: Point[];
-  breakdown: Record<SplitBy, Breakdown[]>; slowest: RequestRow[]; recent_errors: RequestRow[];
+  breakdown: Record<SplitBy, Breakdown[]>; by_host: HostRow[];
   split?: { by: SplitBy; metric: 'requests' | 'tokens' | 'cost_usd'; groups: string[]; timeline: Record<string, number | string>[] };
+};
+
+/** Traffic from one calling machine: an inventory asset (id), else "Unknown machine" with its address. */
+export type HostRow = {
+  key: string; id: number | null; ip: string | null; label: string; requests: number; errors: number; error_rate: number;
+  users: number; keys: number; tokens_in: number; tokens_out: number; cost_usd: number; last_seen: string | null;
 };
 
 export type RequestRow = {
@@ -25,6 +32,7 @@ export type RequestRow = {
   error_class: string | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null;
   latency_ms: number | null; ttft_ms: number | null; guardrail_mode: 'enforced' | 'buffered' | 'observed' | null;
   guardrail_decision: string | null; guardrail_count: number; usage_estimated: boolean;
+  client_ip: string | null; host: { id: number; name: string | null } | null;
 };
 export const STEPS = [
   ['input_guardrails', 'Input guardrails'], ['upstream_sent', 'Sent to the provider'], ['first_token', 'First token'],
@@ -37,14 +45,15 @@ export type RequestDetail = RequestRow & {
   content_deleted_by: string | null; content_deleted_at: string | null;
   content_status: 'available' | 'restricted' | 'deleted' | 'not_captured'; content: Content | null;
 };
-export type Facets = { keys: { id: number; name: string }[]; apps: string[]; routes: string[]; models: string[]; providers: string[]; error_classes: string[] };
+export type Facets = { keys: { id: number; name: string }[]; apps: string[]; routes: string[]; models: string[]; providers: string[]; error_classes: string[]; hosts: { id: number; name: string }[] };
 export type RequestPage = {
   items: RequestRow[]; total: number; page: number; page_size: number; facets: Facets | null; capture: boolean; can_read_content: boolean;
 };
 
 export type Budget = { pct_tokens: number | null; pct_cost: number | null; pct: number | null; exceeded: boolean };
+export type OwnerType = 'person' | 'team' | 'app';
 export type GatewayKey = {
-  id: number; name: string; owner: string | null; app_tag: string | null; prefix: string; last4: string;
+  id: number; name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_team: string | null; app_tag: string | null; prefix: string; last4: string;
   status: 'active' | 'revoked' | 'expired'; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null;
   max_concurrent: number | null; max_output_tokens: number | null;
@@ -52,9 +61,22 @@ export type GatewayKey = {
   month: { requests: number; tokens: number; cost_usd: number }; budget: Budget;
 };
 export type KeyBody = {
-  name: string; owner: string | null; app_tag: string | null; allowed_routes: string[] | null; budget_tokens: number | null;
+  name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_team: string | null; app_tag: string | null; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null; expires_at: string | null;
   max_concurrent: number | null; max_output_tokens: number | null; capture: boolean;
+};
+
+export type Owner = { name: string; email: string | null; team: string | null; owner_type: OwnerType };
+export type BulkBody = Omit<KeyBody, 'name' | 'owner' | 'owner_type' | 'owner_email' | 'owner_team'> & { owners: Owner[] };
+export type Issued = GatewayKey & { key: string };
+
+export type BypassRow = {
+  host_id: number; host_name: string | null; host_ip: string | null; service: string; service_name: string; user: string | null;
+  process: string | null; process_path: string | null; first_seen: string; last_seen: string; minutes: number; connections: number; origin: string;
+};
+export type Bypass = {
+  range: Range; from: string; to: string; services: { key: string; name: string }[]; network_watch: boolean; pcs: number;
+  programs: number; advice: string; rows: BypassRow[]; can_edit: boolean;
 };
 
 export type Connection = { id: number; name: string; provider: string; provider_label: string; models: string[] };
@@ -88,6 +110,7 @@ export const QK = {
   routes: ['ai-gateway', 'routes'] as const,
   settings: ['ai-gateway', 'settings'] as const,
   health: ['ai-gateway', 'health'] as const,
+  bypass: (r: Range) => ['ai-gateway', 'bypass', r] as const,
   request: (id: number) => ['ai-gateway', 'request', id] as const,
 };
 
@@ -101,6 +124,11 @@ export const getRoutes = async () =>
   (await apiClient.get<{ routes: Route[]; connections: Connection[]; can_edit: boolean }>('/ai-gateway/routes')).data;
 export const getSettings = async () => (await apiClient.get<Settings>('/ai-gateway/settings')).data;
 export const getHealth = async () => (await apiClient.get<Health>('/ai-gateway/health')).data;
+export const getBypass = async (range: Range) => (await apiClient.get<Bypass>('/ai-gateway/bypass', { params: { range } })).data;
+export const raiseBypassFindings = async (range: Range) =>
+  (await apiClient.post<{ findings: number; pcs: number }>('/ai-gateway/bypass/findings', { range })).data;
+export const issueKeys = async (body: BulkBody) =>
+  (await apiClient.post<{ keys: Issued[]; count: number }>('/ai-gateway/keys/bulk', body)).data;
 
 export type DeleteLevel = 'content' | 'request';
 export const deleteRequest = async (id: number, level: DeleteLevel) =>

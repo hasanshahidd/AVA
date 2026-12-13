@@ -1,21 +1,23 @@
 'use client';
 
-/** Keys tab: the gateway's virtual keys with this month's use against their budget. Administrators create a key
- *  (shown once, then only its prefix and last four), change its limits, budget, routes, expiry and capture, or
+/** Gateway keys tab: the gateway's keys (one per app, team or person) with their owner and this month's use against
+ *  their budget. Administrators create a key or issue keys for several people at once (each secret shown once, then
+ *  only its prefix and last four; _bulk.tsx), change its owner, limits, budget, routes, expiry and capture, or
  *  revoke it. */
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, KeyRound, Plus } from 'lucide-react';
+import { Check, Copy, KeyRound, Plus, Users } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
-import { QK, errText, getKeys, getRoutes, type GatewayKey, type KeyBody } from './_api';
+import { QK, errText, getKeys, getRoutes, type GatewayKey, type Issued, type KeyBody, type OwnerType } from './_api';
+import { BulkForm, Issued as IssuedList, OWNER_TYPES } from './_bulk';
 import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from '@/components/ai/ui';
 
 const EMPTY: KeyBody = {
-  name: '', owner: null, app_tag: null, allowed_routes: null, budget_tokens: null, budget_usd: null, budget_mode: 'block',
+  name: '', owner: null, owner_type: null, owner_email: null, owner_team: null, app_tag: null, allowed_routes: null, budget_tokens: null, budget_usd: null, budget_mode: 'block',
   rpm_limit: null, tpm_limit: null, max_concurrent: null, max_output_tokens: null, expires_at: null, capture: true,
 };
 
@@ -46,8 +48,16 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
       <div className="grid grid-cols-2 gap-3">
         <label className={`${label} col-span-2`}>Name<input className={field} style={{ borderColor: T.border }} value={f.name} maxLength={120} required autoFocus
           onChange={(e) => set('name', e.target.value)} placeholder="e.g. Customer support bot" /></label>
-        <label className={label}>Owner <span className="font-normal" style={{ color: T.muted }}>(an e-mail gets the budget alerts)</span>
-          <input className={field} style={{ borderColor: T.border }} value={f.owner ?? ''} maxLength={200} onChange={(e) => set('owner', e.target.value || null)} /></label>
+        <label className={label}>Owner<input className={field} style={{ borderColor: T.border }} value={f.owner ?? ''} maxLength={200}
+          onChange={(e) => set('owner', e.target.value || null)} placeholder="Person, team or app" /></label>
+        <label className={label}>Owner is a
+          <select className={field} style={{ borderColor: T.border }} value={f.owner_type ?? ''} onChange={(e) => set('owner_type', (e.target.value || null) as OwnerType | null)}>
+            <option value="">Not set</option>{OWNER_TYPES.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>
+        <label className={label}>Owner e-mail <span className="font-normal" style={{ color: T.muted }}>(gets the budget alerts)</span>
+          <input type="email" className={field} style={{ borderColor: T.border }} value={f.owner_email ?? ''} maxLength={200} onChange={(e) => set('owner_email', e.target.value || null)} /></label>
+        <label className={label}>Team<input className={field} style={{ borderColor: T.border }} value={f.owner_team ?? ''} maxLength={120} onChange={(e) => set('owner_team', e.target.value || null)} /></label>
         <label className={label}>App tag<input className={field} style={{ borderColor: T.border }} value={f.app_tag ?? ''} maxLength={64}
           onChange={(e) => set('app_tag', e.target.value || null)} placeholder="e.g. support" /></label>
       </div>
@@ -111,7 +121,7 @@ function OneTimeKey({ value, onDone }: { value: string; onDone: () => void }) {
           {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}{copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <p className="text-[12px]" style={{ color: T.muted }}>Send it as <code>Authorization: Bearer …</code>. Settings → Connect your app shows the address and code samples.</p>
+      <p className="text-[12px]" style={{ color: T.muted }}>Send it as <code>Authorization: Bearer …</code>. <b>Connect your app</b> (top right) shows the address and code samples.</p>
       <div className="flex justify-end"><button type="button" className={primary} style={{ background: T.base }} onClick={onDone}>Done</button></div>
     </div>
   );
@@ -125,7 +135,8 @@ const budgetText = (k: GatewayKey) => [
 export function KeysTab({ openRequests }: { openRequests: (f: Record<string, string>) => void }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: QK.keys, queryFn: getKeys });
-  const [panel, setPanel] = useState<{ mode: 'new' } | { mode: 'edit'; key: GatewayKey } | { mode: 'created'; value: string } | null>(null);
+  const [panel, setPanel] = useState<{ mode: 'new' } | { mode: 'bulk' } | { mode: 'edit'; key: GatewayKey } | { mode: 'created'; value: string }
+    | { mode: 'issued'; keys: Issued[] } | null>(null);
   const revoke = useMutation({
     mutationFn: async (k: GatewayKey) => (await apiClient.post(`/ai-gateway/keys/${k.id}/revoke`)).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.keys }),
@@ -141,22 +152,29 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
   return (
     <div className="flex flex-col gap-3 pb-4" data-ai-gateway-keys>
       {revoke.isError && <Failed message={errText(revoke.error)} />}
-      <Box title="Virtual keys" sub="Each app gets its own key, so its calls, budget and limits are its own."
-        right={canEdit ? <button type="button" className={primary} style={{ background: T.base }} onClick={() => setPanel({ mode: 'new' })}><Plus size={14} aria-hidden /> New key</button> : undefined}>
+      <Box title="Gateway keys" sub="Each app, team or person gets its own key, so its calls, budget and limits are its own."
+        right={canEdit ? (
+          <span className="inline-flex gap-2">
+            <button type="button" className={`${btn} inline-flex items-center gap-1.5`} style={{ borderColor: T.border, color: T.ink2, background: '#fff' }} onClick={() => setPanel({ mode: 'bulk' })}>
+              <Users size={14} aria-hidden /> Issue keys for several people
+            </button>
+            <button type="button" className={primary} style={{ background: T.base }} onClick={() => setPanel({ mode: 'new' })}><Plus size={14} aria-hidden /> New key</button>
+          </span>
+        ) : undefined}>
         {!d.keys.length ? (
           <Empty title="No keys yet." action={canEdit ? <button type="button" className={primary} style={{ background: T.base }} onClick={() => setPanel({ mode: 'new' })}><Plus size={14} aria-hidden /> New key</button> : undefined}>
             {canEdit ? 'Create a key for each app that should call the gateway.' : 'An administrator creates keys for the apps that call the gateway.'}
           </Empty>
         ) : (
           <div className="overflow-x-auto">
-            <table className={`w-full min-w-[980px] table-fixed border-collapse ${DENSE}`}>
+            <table className={`w-full min-w-[1120px] table-fixed border-collapse ${DENSE}`}>
               <colgroup>
-                <col style={{ width: '19%' }} /><col style={{ width: 150 }} /><col style={{ width: 74 }} /><col style={{ width: '13%' }} />
+                <col style={{ width: '16%' }} /><col style={{ width: '15%' }} /><col style={{ width: 150 }} /><col style={{ width: 74 }} /><col style={{ width: '13%' }} />
                 <col style={{ width: 170 }} /><col style={{ width: 110 }} /><col style={{ width: 96 }} /><col style={{ width: 112 }} />{canEdit && <col style={{ width: 120 }} />}
               </colgroup>
               <thead>
                 <tr>
-                  <th className={TH}>Key</th><th className={TH}>Value</th><th className={TH}>Status</th><th className={TH}>Routes</th>
+                  <th className={TH}>Key</th><th className={TH}>Owner</th><th className={TH}>Value</th><th className={TH}>Status</th><th className={TH}>Routes</th>
                   <th className={TH}>Budget this month</th><th className={TH}>Limits / min</th><th className={TH}>Expires</th><th className={TH}>Last used</th>
                   {canEdit && <th className={TH}><span className="sr-only">Actions</span></th>}
                 </tr>
@@ -168,7 +186,16 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
                       <button type="button" onClick={() => openRequests({ key_id: String(k.id) })} title={`Open the requests of ${k.name}`}
                         className={`block max-w-full truncate text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{k.name}</button>
                       <span className="block truncate text-[11px]" style={{ color: T.muted }}>
-                        {[k.owner, k.app_tag && `app ${k.app_tag}`, !k.capture && 'not stored'].filter(Boolean).join(' · ') || '—'}
+                        {[k.app_tag && `app ${k.app_tag}`, !k.capture && 'not stored'].filter(Boolean).join(' · ') || '—'}
+                      </span>
+                    </td>
+                    <td className={TD} data-owner={k.owner_type ?? ''}>
+                      <span className="block truncate" style={{ color: T.text }} title={k.owner ?? undefined}>
+                        {k.owner ?? <span style={{ color: T.muted }}>—</span>}
+                        {k.owner_type && <span className="ml-1.5 rounded px-1 py-px text-[10px] font-semibold" style={{ background: T.track, color: T.ink2 }}>{OWNER_TYPES.find((o) => o.value === k.owner_type)?.label}</span>}
+                      </span>
+                      <span className="block truncate text-[11px]" style={{ color: T.muted }} title={[k.owner_email, k.owner_team].filter(Boolean).join(' · ') || undefined}>
+                        {[k.owner_email, k.owner_team].filter(Boolean).join(' · ')}
                       </span>
                     </td>
                     <td className={`${TD} truncate font-mono text-[11.5px]`} title="Only the start and the last four characters are kept for display">{k.prefix}…{k.last4}</td>
@@ -201,13 +228,17 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
         )}
       </Box>
       <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width="w-full max-w-xl"
-        title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created' : 'New key'}</span>}
+        title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created'
+          : panel?.mode === 'bulk' ? 'Issue keys for several people' : panel?.mode === 'issued' ? `${panel.keys.length} keys issued` : 'New key'}</span>}
         subtitle={panel?.mode === 'edit' ? `${panel.key.prefix}…${panel.key.last4}` : undefined}>
         {panel?.mode === 'created' ? <OneTimeKey value={panel.value} onDone={() => setPanel(null)} />
+          : panel?.mode === 'issued' ? <IssuedList keys={panel.keys} onDone={() => setPanel(null)} />
+          : panel?.mode === 'bulk' ? <BulkForm onDone={(keys) => setPanel({ mode: 'issued', keys })} />
           : panel && (
             <KeyForm key={panel.mode === 'edit' ? panel.key.id : 'new'} editing={panel.mode === 'edit' ? panel.key : null}
               initial={panel.mode === 'edit' ? {
-                name: panel.key.name, owner: panel.key.owner, app_tag: panel.key.app_tag, allowed_routes: panel.key.allowed_routes,
+                name: panel.key.name, owner: panel.key.owner, owner_type: panel.key.owner_type, owner_email: panel.key.owner_email,
+                owner_team: panel.key.owner_team, app_tag: panel.key.app_tag, allowed_routes: panel.key.allowed_routes,
                 budget_tokens: panel.key.budget_tokens, budget_usd: panel.key.budget_usd, budget_mode: panel.key.budget_mode,
                 rpm_limit: panel.key.rpm_limit, tpm_limit: panel.key.tpm_limit, max_concurrent: panel.key.max_concurrent,
                 max_output_tokens: panel.key.max_output_tokens, expires_at: panel.key.expires_at, capture: panel.key.capture,

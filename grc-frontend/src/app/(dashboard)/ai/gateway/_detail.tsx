@@ -7,7 +7,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { ContentBlock, CopyJson, Hits, Section, Timeline } from '@/components/ai/requestDetail';
-import { T } from '@/lib/interactive/tokens';
+import Link from 'next/link';
+import { T, focusRing } from '@/lib/interactive/tokens';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, STEPS, deleteRequest, errText, errorLabel, getRequest, type DeleteLevel } from './_api';
 import { DecisionChip, Failed, Field, Loading, OutcomeChip, btn, compact, ms, usd, when } from '@/components/ai/ui';
@@ -94,6 +95,11 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
                   <Field k="Key">{d.key_name}</Field>
                   <Field k="App">{d.app_tag}</Field>
                   <Field k="User">{d.user}</Field>
+                  <Field k="PC / server">
+                    {d.host ? <Link href={`/assets/${d.host.id}`} className={`font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{d.host.name ?? `Asset ${d.host.id}`}</Link>
+                      : d.client_ip ? 'Unknown machine (no inventory asset has this address)' : null}
+                    {d.client_ip && <span className="ml-1.5 font-mono text-[11.5px]" style={{ color: T.muted }}>{d.client_ip}</span>}
+                  </Field>
                   <Field k="Endpoint">{d.endpoint}</Field>
                   <Field k="Model requested">{d.route}</Field>
                   <Field k="Route's model">{d.model && <BrandLogo kind="model" id={d.model} name={d.model} size={14} decorative className="mr-1.5 align-[-3px]" />}{d.model}{d.provider ? ` · ${d.provider}` : ''}</Field>

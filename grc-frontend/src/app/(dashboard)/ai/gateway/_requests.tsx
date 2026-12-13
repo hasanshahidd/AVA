@@ -1,6 +1,7 @@
 'use client';
 
-/** Request log tab: one row per gateway call (metadata only), filters, search, paging, sorting. Administrators
+/** Request log tab: one row per gateway call (metadata only) with the PC it came from, filters, search, paging,
+ *  sorting, and quick views (newest, slowest, errors only). Administrators
  *  also search prompt and reply text (within the chosen time window) and delete content or whole requests,
  *  for the selected rows or everything the filters match. Opening a row shows its detail drawer. */
 import { useEffect, useMemo, useState } from 'react';
@@ -15,7 +16,9 @@ import { DecisionChip, Empty, Failed, Loading, OutcomeChip, Segmented, TD, TH, b
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 const PAGE_SIZE = 25;
-const FILTERS = ['outcome', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;
+const FILTERS = ['outcome', 'host_id', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;
+const VIEWS = [{ value: 'newest', label: 'Newest' }, { value: 'slow', label: 'Slowest' }, { value: 'errors', label: 'Errors' }] as const;
+type View = (typeof VIEWS)[number]['value'];
 type FilterKey = (typeof FILTERS)[number];
 type Filters = Partial<Record<FilterKey | 'q' | 'content_q', string>>;
 
@@ -42,6 +45,7 @@ function pickers(f: Facets | undefined) {
   return {
     outcome: [{ value: 'ok', label: 'OK' }, { value: 'error', label: 'Error' }, { value: 'blocked', label: 'Blocked' }],
     key_id: (f?.keys ?? []).map((k) => ({ value: String(k.id), label: k.name })),
+    host_id: (f?.hosts ?? []).map((h) => ({ value: String(h.id), label: h.name })),
     app_tag: o(f?.apps), route: o(f?.routes), model: o(f?.models), error_class: o(f?.error_classes, errorLabel),
     guardrail: ['allowed', 'warned', 'redacted', 'blocked', 'observed'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
     endpoint: [{ value: 'chat', label: 'Chat' }, { value: 'embeddings', label: 'Embeddings' }, { value: 'models', label: 'Models list' }],
@@ -49,7 +53,7 @@ function pickers(f: Facets | undefined) {
 }
 
 const LABEL: Record<FilterKey, string> = {
-  outcome: 'Status', key_id: 'Key', app_tag: 'App', route: 'Route', model: 'Model', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
+  outcome: 'Status', host_id: 'PC / server', key_id: 'Key', app_tag: 'App', route: 'Route', model: 'Model', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
 };
 
 export function RequestsTab({ preset, openRequest }: { preset: Record<string, string>; openRequest: (id: number) => void }) {
@@ -65,7 +69,12 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
   const q = useDebounced(text.trim());
   const cq = useDebounced(contentText.trim());
   const [paging, setPaging] = useState({ base: '', page: 1 });
-  const [sort, setSort] = useState('-created_at');
+  const [sort, setSort] = useState(preset.sort === '-latency_ms' ? '-latency_ms' : '-created_at');
+  const view: View = filters.outcome === 'error' ? 'errors' : sort === '-latency_ms' ? 'slow' : 'newest';
+  const setView = (v: View) => {
+    setSort(v === 'slow' ? '-latency_ms' : '-created_at');
+    setFilters((f) => ({ ...f, outcome: v === 'errors' ? 'error' : f.outcome === 'error' ? undefined : f.outcome }));
+  };
   const [selected, setSelected] = useState<Set<number>>(new Set());
 
   const base = useMemo(() => {
@@ -117,10 +126,11 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
     <div className="flex flex-col gap-3 pb-4" data-ai-gateway-requests>
       <div className="flex flex-wrap items-center gap-2">
         <Segmented label="Time range" value={range} options={RANGES} onChange={setRange} />
+        <Segmented label="Quick view" value={view} options={VIEWS} onChange={setView} />
         <label className="relative">
-          <span className="sr-only">Search request id, user, key or route</span>
+          <span className="sr-only">Search request id, user, key, route or address</span>
           <Search size={14} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" style={{ color: T.muted }} aria-hidden />
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Request id, user, key, route" maxLength={100}
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Request id, user, key, route, IP" maxLength={100}
             className={`${input} ${focusRing} w-[210px] py-1 pl-7 text-[12.5px]`} style={{ borderColor: T.border }} />
         </label>
         {admin && (
@@ -173,10 +183,10 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
               </Empty>
             ) : (
               <div className="overflow-x-auto">
-                <table className={`w-full min-w-[1040px] table-fixed border-collapse ${DENSE}`}>
+                <table className={`w-full min-w-[1180px] table-fixed border-collapse ${DENSE}`}>
                   <colgroup>
                     {admin && <col style={{ width: 36 }} />}
-                    <col style={{ width: 128 }} /><col /><col style={{ width: '14%' }} /><col style={{ width: '17%' }} /><col style={{ width: 150 }} />
+                    <col style={{ width: 128 }} /><col /><col style={{ width: '12%' }} /><col style={{ width: 140 }} /><col style={{ width: '17%' }} /><col style={{ width: 150 }} />
                     <col style={{ width: 92 }} /><col style={{ width: 70 }} /><col style={{ width: 84 }} /><col style={{ width: 88 }} />
                   </colgroup>
                   <thead>
@@ -187,7 +197,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                             onChange={() => setSelected((s) => { const n = new Set(s); pageIds.forEach((id) => (allOnPage ? n.delete(id) : n.add(id))); return n; })} />
                         </th>
                       )}
-                      {[['created_at', 'When'], [null, 'Key · app'], [null, 'User'], [null, 'Route → model'], ['status_code', 'Status'],
+                      {[['created_at', 'When'], [null, 'Key · app'], [null, 'User'], [null, 'PC / server'], [null, 'Route → model'], ['status_code', 'Status'],
                         ['tokens', 'Tokens in / out'], ['cost_usd', 'Cost'], ['latency_ms', 'Latency'], [null, 'Guardrails']].map(([k, l]) => (
                         <th key={l} className={`${TH} ${['tokens', 'cost_usd', 'latency_ms'].includes(k ?? '') ? 'text-right' : ''}`}
                           aria-sort={k && sort.replace('-', '') === k ? (sort.startsWith('-') ? 'descending' : 'ascending') : undefined}>
@@ -217,6 +227,11 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                           <span style={{ color: T.text }}>{x.key_name ?? '—'}</span>{x.app_tag && <span style={{ color: T.muted }}> · {x.app_tag}</span>}
                         </td>
                         <td className={`${TD} truncate`} title={x.user ?? undefined}>{x.user ?? <span style={{ color: T.muted }}>—</span>}</td>
+                        <td className={`${TD} truncate`} title={[x.host?.name, x.client_ip].filter(Boolean).join(' · ') || undefined}>
+                          {x.host ? <span style={{ color: T.text }}>{x.host.name ?? `Asset ${x.host.id}`}</span>
+                            : x.client_ip ? <span style={{ color: T.muted }}>Unknown machine</span> : <span style={{ color: T.muted }}>—</span>}
+                          {x.client_ip && <span className="block truncate font-mono text-[10.5px]" style={{ color: T.muted }}>{x.client_ip}</span>}
+                        </td>
                         <td className={`${TD} truncate`} title={`${x.route ?? ''} → ${x.model ?? ''}`}>
                           {x.model && <BrandLogo kind="model" id={x.model} name={x.model} size={14} decorative className="mr-1.5 align-[-3px]" />}
                           {x.route ?? '—'}{x.model && <span style={{ color: T.muted }}> → {x.model}</span>}
