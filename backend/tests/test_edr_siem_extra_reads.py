@@ -130,7 +130,7 @@ def test_edr_reports_land_on_the_existing_asset_and_count_the_rest(monkeypatch, 
     assert a.platform_properties["firmware"]["data"]["bios"] == {"vendor": "Dell Inc.", "version": "1.2.3"}
     [row] = register["rows"]                                            # Spotlight -> the register
     assert (row["cve_id"], row["asset_id"], row["fields"]["source"]) == ("CVE-2026-1001", a.id, "connector:crowdstrike")
-    assert res.details["unmatched"] == {"spotlight vulnerabilities": 1, "devices": 1}
+    assert res.details["unmatched"] == {"spotlight vulnerabilities": 1, "devices without an identity": 1}
     assert res.details["extra_reads"]["discover applications"] == "1 rows"
 
 
