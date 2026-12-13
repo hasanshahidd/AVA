@@ -261,9 +261,7 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
             except Exception as exc:  # noqa: BLE001 - a missing device scope must never fail the collab probe
                 logger.warning("%s device list skipped: %s", conn.integration_type, exc)
                 result.details["devices_error"] = str(exc)[:500]
-            else:
-                _count_unmatched(result, "devices", sum(1 for d in devices if not (
-                    d.serial_number or d.mac_address or d.host_name or d.ip_address)))  # nothing to match or name it by
+            else:  # _write_devices counts a device with nothing to match it by
                 _write_devices(devices, conn, db, result)
         _collab_extras(adapter, conn, db, result)
         return result

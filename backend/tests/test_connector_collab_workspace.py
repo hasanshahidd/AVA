@@ -165,7 +165,7 @@ def test_teams_devices_and_tenant_land_on_matching_assets(fake, db):
     res = sync_runner._dispatch_sync(_teams(), _conn("msteams"), db)
     assert res.success, res.errors
     assert res.details["assets"]["updated"] == 1                          # the room PC matched by serial
-    assert res.details["unmatched"] == {"devices": 1}                      # TD-2: no serial / MAC / name / IP
+    assert res.details["unmatched"] == {"devices without an identity": 1}  # TD-2: no serial / MAC / name / IP
     db.refresh(room)
     data = room.platform_properties["connector_msteams"]["data"]
     assert data["health_status"] == "critical" and data["os_freshness"] == "updateAvailable"
@@ -185,7 +185,7 @@ def test_teams_tenant_without_its_domain_asset_is_counted_not_created(fake, db):
     _teams_routes(fake)
     res = sync_runner._dispatch_sync(_teams(), _conn("msteams"), db)
     assert res.success
-    assert res.details["unmatched"] == {"devices": 1, "workspace": 1}
+    assert res.details["unmatched"] == {"devices without an identity": 1, "workspace": 1}
     assert not db.query(ITAsset).filter(ITAsset.host_name == "bank.example").count()
     assert res.details["workspace"]["organization.displayName"] == "Bank Ltd"
 
