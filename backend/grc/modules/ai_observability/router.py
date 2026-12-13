@@ -304,6 +304,10 @@ def session_call(sid: int, call_id: str, request: Request, db: Session = Depends
 def in_order(ps: list) -> list:
     """A chat's lines in the order they were written; lines stored before their time was kept stay in storage order
     (each placed by the time of the line stored just before it)."""
+    # a line stored twice (once before the line keys changed, without a time; once on the re-read, with its time):
+    # only the timed copy is shown
+    timed = {(p.turn_id, p.role, p.text) for p in ps if p.at is not None}
+    ps = [p for p in ps if p.at is not None or (p.turn_id, p.role, p.text) not in timed]
     out, last = [], None
     for p in ps:                                       # ps come in storage order
         last = p.at or last
@@ -344,9 +348,14 @@ def delete_session_item(sid: int, item_id: int, request: Request, db: Session = 
                                        AiObsPayload.turn_id.in_(in_session), AiObsPayload.deleted_at.is_(None)).first())
     if p is None:
         raise HTTPException(404, "That message is not in this session (or was already deleted).")
-    role = p.role
+    role, now = p.role, datetime.utcnow()
+    if p.at is not None:                               # its untimed older copy (hidden while this one shows) goes too
+        for old in db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id == p.turn_id,
+                                                 AiObsPayload.role == p.role, AiObsPayload.text == p.text,
+                                                 AiObsPayload.at.is_(None), AiObsPayload.deleted_at.is_(None)):
+            old.text, old.truncated, old.deleted_at = "", False, now
     # the row stays as an empty marker: a later read of the same file finds it and does not bring the text back
-    p.text, p.truncated, p.deleted_at = "", False, datetime.utcnow()
+    p.text, p.truncated, p.deleted_at = "", False, now
     _audit(request, db, user, tid, "delete", "ai_observability_session", s.id, s.session_key,
            f"Deleted one {role.replace('_', ' ')} from the captured text of AI observability session {s.id}")
     db.commit()

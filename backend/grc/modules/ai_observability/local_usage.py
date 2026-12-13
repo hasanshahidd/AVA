@@ -799,6 +799,14 @@ class _Store:
         cap = TOOL_TEXT_CAP if role.startswith("tool") else b.text_left
         masked, cut, n, pii = ingest.scan_text(raw, b.cfg["pii_mask"], min(cap, b.text_left))
         b.text_left -= min(len(raw), ingest.TEXT_CAP, b.text_left)
+        if b.cfg["capture_text"] and at is not None:
+            # the same line stored before the line keys changed (no time then): give it this key and time, never a copy
+            legacy = self.db.query(AiObsPayload).filter(AiObsPayload.turn_id == t.id, AiObsPayload.role == role,
+                                                        AiObsPayload.at.is_(None), AiObsPayload.text == masked).first()
+            if legacy is not None:
+                legacy.span_id, legacy.at = line, at
+                legacy.agent = legacy.agent or (agent[:40] if agent else None)
+                return
         if b.cfg["capture_text"]:
             self.db.add(AiObsPayload(tenant_id=b.tid, turn_id=t.id, span_id=line, role=role, text=masked, truncated=cut,
                                      secrets_masked=n, pii_masked=b.cfg["pii_mask"], at=at, agent=agent[:40] if agent else None))

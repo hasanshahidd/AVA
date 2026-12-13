@@ -16,8 +16,16 @@ export type ToolCall = { id: string; tool: string; input?: ChatItem; output?: Ch
 export const masked = (it: ChatItem) => [it.secrets_masked ? `${it.secrets_masked} secret${it.secrets_masked > 1 ? 's' : ''} hidden` : '',
   it.pii_masked ? 'personal data hidden' : '', it.truncated ? 'shortened' : ''].filter(Boolean).join(' · ');
 
-/** "mcp__claude-in-chrome__computer" -> "computer (Chrome)", "mcp__ccd_turn__update_plan" -> "update_plan (ccd turn)". */
+/** "mcp__claude-in-chrome__computer" -> "computer (Chrome)", "mcp__ccd_turn__update_plan" -> "update_plan (Claude app task list)". */
+// the Claude desktop app's own tools and browsers, by what a reader knows them as
+const KNOWN_SERVERS: Record<string, string> = {
+  Claude_Browser: "Claude app's built-in browser", 'claude-in-chrome': 'Chrome, via the Claude extension',
+  ccd_turn: 'Claude app task list', ccd_session: 'Claude app sessions', ccd_session_mgmt: 'Claude app sessions',
+  ccd_view: 'Claude app window', ccd_settings: 'Claude app settings', playwright: 'Playwright browser',
+  'computer-use': 'screen control',
+};
 function serverLabel(server: string): string {
+  if (KNOWN_SERVERS[server]) return KNOWN_SERVERS[server];
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(server)) return 'connector';
   const words = server.replace(/^plugin_[^_]+_/, '').replace(/[_-]+/g, ' ').trim();
   const short = words.replace(/^claude in /i, '');

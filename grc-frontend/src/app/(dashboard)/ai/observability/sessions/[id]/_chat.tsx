@@ -288,7 +288,7 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
       </div>
       {q.isLoading ? <Loading what="the conversation" /> : q.isError || !w ? <Failed message="Could not load the conversation." onRetry={() => q.refetch()} /> : (
         <div className={q.isPlaceholderData ? 'opacity-60 transition-opacity' : ''} aria-busy={q.isFetching}>
-          <p className="m-0 px-3 py-1.5 text-[12px] tabular-nums" style={{ color: T.ink2 }} aria-live="polite" data-chat-count>{countLine(f, w)}</p>
+          <p className="m-0 px-3 py-1.5 text-[12px] tabular-nums" style={{ color: T.ink2 }} aria-live="polite" data-chat-count>{countLine(f, w)}{w.turns.some((t) => t.items.some((i) => i.pii_masked)) ? ' · personal data in this chat is hidden' : ''}</p>
           {note && <p className="m-0 px-3 pb-1.5 text-[12px]" style={{ color: T.muted }} data-chat-note>{note}</p>}
           {source && (
             <div className="px-3 pb-1.5">
@@ -315,7 +315,7 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
               ) : (
                 <DeleteContext.Provider value={w.canRead ? remove : null}>
                   <DetailContext.Provider value={setDetail}>
-                    <div className="mx-auto w-full max-w-[820px]" data-chat-column>
+                    <div className="w-full max-w-[1180px]" data-chat-column>
                       {shownTurns.map((t) => <TurnChat key={t.id} t={t} agents={w.agents} showAll={view === 'tools'} canRead={w.canRead} />)}
                     </div>
                   </DetailContext.Provider>

@@ -815,3 +815,18 @@ def test_store_push_overlapping_resend_is_stored_again(monkeypatch):
     monkeypatch.setattr(LU, "_store_push_once", once)
     assert LU.store_push(db, 1, None, {"files": []}, "agent") == {"stored": 1}
     assert calls == ["agent", "agent"] and db.rolled == 1
+
+
+def test_chat_shows_a_line_stored_twice_once():
+    """An answer kept before the line keys changed (no time) and again on the re-read (with its time) shows once."""
+    from datetime import datetime
+    from types import SimpleNamespace as N
+    from grc.modules.ai_observability.router import in_order
+
+    at = datetime(2026, 12, 12, 17, 21)
+    old = N(id=1, turn_id=54, role="reply", text="Theek hai", at=None)
+    new = N(id=2, turn_id=54, role="reply", text="Theek hai", at=at)
+    other = N(id=3, turn_id=54, role="tool_output", text="(no output)", at=None)
+    assert [p.id for p in in_order([old, new, other])] == [2, 3]
+    # two identical untimed lines with no timed copy are both real and both stay
+    assert [p.id for p in in_order([old, N(id=4, turn_id=54, role="reply", text="Theek hai", at=None)])] == [1, 4]

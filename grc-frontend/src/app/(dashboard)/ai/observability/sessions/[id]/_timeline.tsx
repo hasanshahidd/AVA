@@ -71,9 +71,10 @@ const plain = (shown: string) => <div className="whitespace-pre-wrap [overflow-w
 /** A cut inside a code block would turn the rest of the page into code: close it. */
 const closeFence = (s: string) => ((s.match(/^\s*```/gm)?.length ?? 0) % 2 ? `${s}\n\`\`\`` : s);
 
+/** Only what changes how a line reads (secrets hidden, text shortened); "personal data hidden" is said once for the chat. */
 export function Note({ it }: { it: ChatItem }) {
-  const n = masked(it);
-  return n ? <p className="m-0 mt-1 text-[10.5px]" style={{ color: T.muted }}>{n}</p> : null;
+  const n = masked({ ...it, pii_masked: false });
+  return n ? <p className="m-0 mt-0.5 text-[10.5px]" style={{ color: T.muted }}>{n}</p> : null;
 }
 
 function UserBubble({ it }: { it: ChatItem }) {
