@@ -121,7 +121,13 @@ export type ChatPage = { total: number; turns_in_session: number; offset: number
   /** the sub-agents the shown turns started, by id */
   agents?: Record<string, SubAgent> };
 /** since / until ISO (UTC); q = text search (administrators only). */
-export type ChatParams = { offset: number; limit?: number; since?: string; until?: string; only?: 'errors' | 'rule_hits'; q?: string };
+export type ChatParams = { offset: number; limit?: number; since?: string; until?: string; only?: 'errors' | 'rule_hits'; q?: string;
+  /** the last page (the most recent turns); the answer's offset says where it starts */
+  tail?: boolean };
+/** One tool call of a session (GET /sessions/{id}/calls/{call_id}, administrators): its input and result, the sub-agent
+ *  it started, and the turn it is in (turn_idx: the turn's number in the whole session). 404: not read yet. */
+export type ChatCall = { call_id: string; tool: string | null; status: 'ok' | 'error' | null; duration_ms: number | null; started_at: string | null;
+  turn_idx: number | null; items: ChatItem[]; agent: SubAgent | null };
 export type SessionPage = {
   rows: SessionRow[]; total: number; page: number; page_size: number; sources: Source[]; capture_text: boolean; can_read_content: boolean;
 };
@@ -223,6 +229,8 @@ export const QK = {
   content: (id: number | string) => ['ai-obs', 'content', id] as const,
   localUsage: (hostId: number, p: LocalUsageParams) => ['ai-obs', 'local-usage', hostId, p] as const,
   chat: (id: string, p: ChatParams) => ['ai-obs', 'chat', id, p] as const,
+  chatFeed: (id: string, p: Omit<ChatParams, 'offset'> & { start: number | null }) => ['ai-obs', 'chat-feed', id, p] as const,
+  call: (id: string, callId: string) => ['ai-obs', 'call', id, callId] as const,
   graph: (r: Range, f: Filters) => ['ai-obs', 'graph', r, f] as const,
   behaviour: (r: Range, f: Filters) => ['ai-obs', 'behaviour', r, f] as const,
   sources: ['ai-obs', 'sources'] as const,
@@ -246,6 +254,8 @@ export const getLocalUsage = (hostId: number, p: LocalUsageParams) => get<LocalU
 export const CHAT_PAGE = 20;
 export const getChat = (sessionId: string, p: ChatParams) =>
   get<ChatPage>(`/sessions/${encodeURIComponent(sessionId)}/conversation`, { limit: CHAT_PAGE, ...p });
+export const getCall = (sessionId: string, callId: string) =>
+  get<ChatCall>(`/sessions/${encodeURIComponent(sessionId)}/calls/${encodeURIComponent(callId)}`);
 export const getGraph = (range: Range, f: Filters) => get<Graph>('/graph', { range, ...f });
 export const getBehaviour = (range: Range, f: Filters) =>
   get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, ...f });

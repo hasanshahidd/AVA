@@ -21,8 +21,8 @@ type Sort = (typeof SORTS)[number]['value'];
 const STATUS = [{ value: '', label: 'All' }, { value: 'ok', label: 'OK' }, { value: 'error', label: 'With errors' }] as const;
 type Status = (typeof STATUS)[number]['value'];
 
-function Row({ r }: { r: SessionRow }) {
-  const href = `/ai/observability/sessions/${encodeURIComponent(r.id)}`;
+function Row({ r, range }: { r: SessionRow; range: Range }) {
+  const href = `/ai/observability/sessions/${encodeURIComponent(r.id)}?range=${range}`;   // the chat opens on this range
   const sid = r.session_key ?? r.id;
   return (
     <tr className="border-t hover:bg-[#F8FAFC]" style={{ borderColor: T.line }} data-session={r.id}>
@@ -97,7 +97,7 @@ export function SessionsTab({ range, filters, goConnect }: { range: Range; filte
                 <th className={TH}>Status</th><th className={`${TH} text-right`}>Duration</th><th className={`${TH} text-right`}>Tokens</th>
                 <th className={`${TH} text-right`}>Cost</th><th className={TH}>Last activity</th>
               </tr></thead>
-              <tbody>{d.rows.map((r) => <Row key={r.id} r={r} />)}</tbody>
+              <tbody>{d.rows.map((r) => <Row key={r.id} r={r} range={range} />)}</tbody>
             </table>
           </div>
           <div className="flex items-center justify-between gap-2 border-t px-4 py-2 text-[12px]" style={{ borderColor: T.line, color: T.muted }}>

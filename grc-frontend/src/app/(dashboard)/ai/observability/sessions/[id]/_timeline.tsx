@@ -1,18 +1,17 @@
 'use client';
 
-/** What happened in one turn, in the order it happened: the AI's words (Markdown), each tool call as one line (a
- *  sub-agent's own steps nested under its call), messages no person typed as dividers, and prompts the person sent
- *  while the AI was working at the point they were sent. Long runs of steps show their first and last 3. Private. */
-import { Fragment, useId, useState, type ReactNode } from 'react';
+/** What happened in one turn, in the order it happened: the AI's words (Markdown), each tool call as one line,
+ *  messages no person typed as dividers, and prompts the person sent while the AI was working at the point they were
+ *  sent. A divider or a sub-agent's step opens the side window. Long runs of steps show their first and last 3. Private. */
+import { Fragment, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Bell, ChevronDown, ChevronRight, User } from 'lucide-react';
+import { Bell, PanelRightOpen, User } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { ChatItem, SubAgent } from '../../_api';
 import { shortWhen } from '../../_ui';
+import { useOpenDetail } from './_detail_ctx';
 import { ToolStep, masked, type ToolCall } from './_tool_step';
-
-export const isLong = (s: string) => s.length > 2200 || s.split('\n').length > 25;
 
 /** Answer Markdown at chat size: no page-size headings; code and tables scroll inside the bubble. */
 const head = (size: string) => function Heading({ children }: { children?: ReactNode }) {
@@ -37,25 +36,41 @@ const MD: Components = {
   hr: () => <hr className="my-3" style={{ borderColor: T.line }} />,
 };
 
-/** Long text shows ~25 lines, then a button opens the rest. */
-function Folded({ long, fade, what, children }: { long: boolean; fade: string; what: string; children: ReactNode }) {
+const FOLD_CHARS = 6000, FOLD_LINES = 60, FOLD_SLACK = 400;
+/** Where a long text is cut for its first view (a line end within 6,000 characters / 60 lines); null: show it whole. */
+function foldPoint(s: string): number | null {
+  let end = Math.min(s.length, FOLD_CHARS);
+  let nl = -1;
+  for (let n = 0; n < FOLD_LINES; n += 1) {             // the 60th line end, -1 when there are fewer lines
+    nl = s.indexOf('\n', nl + 1);
+    if (nl < 0) break;
+  }
+  if (nl >= 0 && nl < end) end = nl;
+  if (s.length - end < FOLD_SLACK) return null;            // only a little more: show it all
+  const lineEnd = s.lastIndexOf('\n', end);
+  return lineEnd > end * 0.6 ? lineEnd : end;
+}
+
+/** A long text's first part, then "Show 3,400 more characters" (and back). `render` draws the part shown. */
+export function FoldText({ text, render }: { text: string; render: (shown: string) => ReactNode }) {
   const [all, setAll] = useState(false);
-  if (!long) return <>{children}</>;
+  const at = foldPoint(text);
+  if (at == null) return <>{render(text)}</>;
   return (
     <>
-      <div className={all ? '' : 'relative max-h-[400px] overflow-hidden'}>
-        {children}
-        {!all && <div className={`pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t ${fade} to-transparent`} aria-hidden />}
-      </div>
+      {render(all ? text : `${text.slice(0, at).trimEnd()} …`)}
       <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all}
         className={`mt-1 cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
-        {all ? 'Show less' : `Show the whole ${what}`}
+        {all ? 'Show less' : `Show ${(text.length - at).toLocaleString()} more characters`}
       </button>
     </>
   );
 }
+const plain = (shown: string) => <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{shown}</div>;
+/** A cut inside a code block would turn the rest of the page into code: close it. */
+const closeFence = (s: string) => ((s.match(/^\s*```/gm)?.length ?? 0) % 2 ? `${s}\n\`\`\`` : s);
 
-function Note({ it }: { it: ChatItem }) {
+export function Note({ it }: { it: ChatItem }) {
   const n = masked(it);
   return n ? <p className="m-0 mt-1 text-[10.5px]" style={{ color: T.muted }}>{n}</p> : null;
 }
@@ -64,7 +79,7 @@ function UserBubble({ it }: { it: ChatItem }) {
   return (
     <div className="min-w-0 max-w-full rounded-2xl rounded-tr-sm px-3.5 py-2 text-[13px] leading-relaxed" style={{ background: '#E8F1F8', color: T.text }} data-chat="prompt">
       <span className="sr-only">User: </span>
-      <Folded long={isLong(it.text)} fade="from-[#E8F1F8]" what="prompt"><div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{it.text}</div></Folded>
+      <FoldText text={it.text} render={plain} />
       <Note it={it} />
     </div>
   );
@@ -88,7 +103,7 @@ function AgentTask({ it, first }: { it: ChatItem; first: boolean }) {
   return (
     <div className="min-w-0 rounded-md border px-2.5 py-1.5 text-[12px]" style={{ borderColor: T.border, background: T.subtle, color: T.text }} data-chat="agent-task">
       <p className="m-0 mb-0.5 text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{first ? 'Task it was given' : 'Message it received'}</p>
-      <Folded long={isLong(it.text)} fade="from-[#F6F7FB]" what="task"><div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{it.text}</div></Folded>
+      <FoldText text={it.text} render={plain} />
       <Note it={it} />
     </div>
   );
@@ -97,7 +112,8 @@ function AgentTask({ it, first }: { it: ChatItem; first: boolean }) {
 // ── messages no person typed ─────────────────────────────────────────────────────────────────────────────────────
 const RELAYED = /^\s*Another Claude session sent a message:\s*/i;
 const SUMMARY_CHARS = 280;
-export type EventInfo = { kind: string; from?: string; status?: string; summary: string };
+/** summary: one line, cut; body: the whole message without its tags; callId: the step that started a background task. */
+export type EventInfo = { kind: string; from?: string; status?: string; summary: string; body: string; callId?: string };
 
 /** A background task's notice, another session's or a sub-agent's message, or a system notice: kind, sender, summary. */
 export function eventInfo(text: string): EventInfo {
@@ -110,41 +126,33 @@ export function eventInfo(text: string): EventInfo {
   const status = /<status>([\s\S]*?)<\/status>/i.exec(t)?.[1]?.trim();
   const src = /<summary>([\s\S]*?)<\/summary>/i.exec(t)?.[1] ?? t;
   const one = src.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-  return { kind, from, status, summary: one.length > SUMMARY_CHARS ? `${one.slice(0, SUMMARY_CHARS).trimEnd()}…` : one };
+  const body = t.replace(/<(status|task-id|tool-use-id|output-file)>[\s\S]*?<\/\1>/gi, '').replace(/<[^>]*>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  const callId = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/i.exec(t)?.[1];
+  return { kind, from, status, body, callId, summary: one.length > SUMMARY_CHARS ? `${one.slice(0, SUMMARY_CHARS).trimEnd()}…` : one };
 }
 
-/** A full-width divider at the point the message came; opens to its full text. */
+/** A full-width divider at the point the message came; a click opens it in the side window. */
 export function EventDivider({ it }: { it: ChatItem }) {
-  const [open, setOpen] = useState(false);
-  const id = useId();
+  const open = useOpenDetail();
   const e = eventInfo(it.text);
   return (
-    <div className="flex flex-col items-center gap-1 py-0.5" data-chat="event">
-      <div className="flex w-full items-center gap-2">
-        <span className="h-px min-w-3 flex-1" style={{ background: T.border }} aria-hidden />
-        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={id}
-          className={`flex min-w-0 max-w-[88%] items-start gap-1.5 rounded-xl border px-2.5 py-1 text-left text-[11.5px] hover:bg-[#F1F4F6] ${focusRing}`}
-          style={{ borderColor: T.border, background: T.subtle, color: T.muted }}>
-          <Bell size={11} className="mt-[3px] shrink-0" aria-hidden />
-          <span className="sr-only">Not typed by a person: </span>
-          <span className="min-w-0">
-            <span className="mr-1.5 inline-block rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.soft, color: T.base }}>{e.kind}</span>
-            {e.from && <b className="mr-1 font-semibold" style={{ color: T.ink2 }}>{e.from}</b>}
-            {e.status && <span className="mr-1">({e.status})</span>}
-            {it.at && <span className="tabular-nums" style={{ color: T.faint }}>· {shortWhen(it.at)}</span>}
-            {e.summary && <span className="mt-0.5 line-clamp-2 [overflow-wrap:anywhere]" style={{ color: T.ink2 }}>{e.summary}</span>}
-          </span>
-          {open ? <ChevronDown size={12} className="mt-[3px] shrink-0" aria-hidden /> : <ChevronRight size={12} className="mt-[3px] shrink-0" aria-hidden />}
-        </button>
-        <span className="h-px min-w-3 flex-1" style={{ background: T.border }} aria-hidden />
-      </div>
-      {open && (
-        <div id={id} className="w-full max-w-[88%]">
-          <pre className="m-0 max-h-[360px] overflow-auto whitespace-pre-wrap rounded-md border bg-[#F8FAFC] p-2.5 font-mono text-[11.5px] [overflow-wrap:anywhere]"
-            style={{ borderColor: T.border, color: T.text }}>{it.text}</pre>
-          <Note it={it} />
-        </div>
-      )}
+    <div className="flex w-full items-center gap-2 py-0.5" data-chat="event">
+      <span className="h-px min-w-3 flex-1" style={{ background: T.border }} aria-hidden />
+      <button type="button" onClick={() => open({ kind: 'event', item: it })} aria-haspopup="dialog"
+        className={`flex min-w-0 max-w-[88%] items-start gap-1.5 rounded-xl border px-2.5 py-1 text-left text-[11.5px] hover:bg-[#F1F4F6] ${focusRing}`}
+        style={{ borderColor: T.border, background: T.subtle, color: T.muted }}>
+        <Bell size={11} className="mt-[3px] shrink-0" aria-hidden />
+        <span className="sr-only">Not typed by a person: </span>
+        <span className="min-w-0">
+          <span className="mr-1.5 inline-block rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.soft, color: T.base }}>{e.kind}</span>
+          {e.from && <b className="mr-1 font-semibold" style={{ color: T.ink2 }}>{e.from}</b>}
+          {e.status && <span className="mr-1">({e.status})</span>}
+          {it.at && <span className="tabular-nums" style={{ color: T.faint }}>· {shortWhen(it.at)}</span>}
+          {e.summary && <span className="mt-0.5 line-clamp-2 [overflow-wrap:anywhere]" style={{ color: T.ink2 }}>{e.summary}</span>}
+        </span>
+        <PanelRightOpen size={12} className="mt-[3px] shrink-0" aria-hidden />
+      </button>
+      <span className="h-px min-w-3 flex-1" style={{ background: T.border }} aria-hidden />
     </div>
   );
 }
@@ -188,24 +196,21 @@ function blocksOf(entries: Entry[]): Block[] {
   }, []);
 }
 
-const RUN_MAX = 8, RUN_EDGE = 3, MAX_DEPTH = 4;
-type Ctx = { agents: Record<string, SubAgent>; showAll: boolean; seen: string[] };
+const RUN_MAX = 8, RUN_EDGE = 3;
+type Ctx = { agents: Record<string, SubAgent>; showAll: boolean };
+const SUB_TOOLS = ['Agent', 'Task'];
 
+/** A sub-agent's number of steps (its distinct calls). */
+export const stepCount = (items: ChatItem[]) =>
+  new Set(items.flatMap((x, i) => (x.role === 'tool_input' || x.role === 'tool_output' ? [x.span_id ?? `i${i}`] : []))).size;
+
+/** A call; a sub-agent's (Agent / Task, or one whose result names the sub-agent it started) opens the side window. */
 function Step({ c, ctx }: { c: ToolCall; ctx: Ctx }) {
-  // the parent's Agent/Task result names the sub-agent it started; a sub-agent's own lines carry its own id (seen: not nested again)
-  const aid = c.output?.agent;
-  const sub = aid && !ctx.seen.includes(aid) && ctx.seen.length < MAX_DEPTH ? ctx.agents[aid] : undefined;
-  if (!aid || !sub) return <ToolStep c={c} />;
-  const steps = new Set(sub.items.flatMap((x, i) => (x.role === 'tool_input' || x.role === 'tool_output' ? [x.span_id ?? `i${i}`] : []))).size;
-  return (
-    <ToolStep c={c} note={`${steps} step${steps === 1 ? '' : 's'} inside`}
-      nested={(
-        <div className="min-w-0 border-l-2 pl-2.5" style={{ borderColor: T.soft }} data-chat-subagent={aid}>
-          <p className="m-0 mb-1 text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.base }}>What the sub-agent did</p>
-          <Timeline items={sub.items} agents={ctx.agents} showAll={ctx.showAll} nested seen={[...ctx.seen, aid]} />
-        </div>
-      )} />
-  );
+  const open = useOpenDetail();
+  const sub = c.output?.agent ? ctx.agents[c.output.agent] : undefined;
+  if (!sub && !SUB_TOOLS.includes(c.tool)) return <ToolStep c={c} />;
+  const n = sub ? stepCount(sub.items) : 0;
+  return <ToolStep c={c} note={sub ? `${n} step${n === 1 ? '' : 's'} inside` : undefined} onOpen={() => open({ kind: 'call', call: c })} />;
 }
 
 /** A run of calls; past RUN_MAX the middle folds into one "N more steps" button (nothing dropped). */
@@ -236,20 +241,18 @@ function ToolRun({ calls, ctx }: { calls: ToolCall[]; ctx: Ctx }) {
 function Reply({ it }: { it: ChatItem }) {
   return (
     <div className="min-w-0 px-1.5 text-[13px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: T.text }} data-chat="reply-text">
-      <Folded long={isLong(it.text)} fade="from-white" what="answer">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{it.text}</ReactMarkdown>
-      </Folded>
+      <FoldText text={it.text} render={(shown) => <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{closeFence(shown)}</ReactMarkdown>} />
       <Note it={it} />
     </div>
   );
 }
 
 /** The timeline of a turn (or of a sub-agent when `nested`). `showAll` opens every folded run. */
-export function Timeline({ items, agents, showAll, nested = false, seen = [] }: {
-  items: ChatItem[]; agents: Record<string, SubAgent>; showAll: boolean; nested?: boolean; seen?: string[];
+export function Timeline({ items, agents, showAll, nested = false }: {
+  items: ChatItem[]; agents: Record<string, SubAgent>; showAll: boolean; nested?: boolean;
 }) {
   const blocks = blocksOf(entriesOf(items));
-  const ctx: Ctx = { agents, showAll, seen };
+  const ctx: Ctx = { agents, showAll };
   return (
     <div className="flex min-w-0 flex-col gap-2">
       {blocks.map((b, i) => {
