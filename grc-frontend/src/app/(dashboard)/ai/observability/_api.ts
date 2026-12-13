@@ -16,7 +16,9 @@ export type SyncProgress = { origin: 'agent' | 'agentless' | null; at: string | 
   ahead?: number | null;
   /** older days a user asked for: their size and what is left to read (null until the PC measured them); asked_at / asked_by:
    *  who confirmed it and when; sent_at: when the PC got the request (null: not picked up yet) */
-  range?: { since: string; total: number | null; left: number | null; asked_at?: string | null; asked_by?: string | null; sent_at?: string | null } | null };
+  range?: { since: string; total: number | null; left: number | null; asked_at?: string | null; asked_by?: string | null; sent_at?: string | null } | null;
+  /** agent PCs: online, offline (no check-in for 15 min, at = last check-in) or removed (its agent revoked, at = when) */
+  pc?: { state: 'online' | 'offline' | 'removed'; at: string | null } };
 /** A source sent without a stream-name header is on this stream. */
 export const DEFAULT_STREAM = 'default';
 
@@ -265,6 +267,8 @@ export type ReadOlderPc = { host_id: number; host_name: string | null; origin: '
 /** After the user confirms: the PCs (all, one host, or one source) read their AI history back to since. Administrators. */
 export const readOlder = async (body: { since: string; host_id?: number; source_id?: number }) =>
   (await apiClient.post<{ since: string; pcs: ReadOlderPc[] }>(`${B}/read-older`, body)).data;
+export const stopReadOlder = async (body: { host_id?: number; source_id?: number }) =>
+  (await apiClient.post<{ stopped: number }>(`${B}/read-older/stop`, body)).data;
 export const getGraph = (range: Range, f: Filters) => get<Graph>('/graph', { range, ...f });
 export const getBehaviour = (range: Range, f: Filters) =>
   get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, ...f });

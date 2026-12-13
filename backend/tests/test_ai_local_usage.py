@@ -830,3 +830,39 @@ def test_chat_shows_a_line_stored_twice_once():
     assert [p.id for p in in_order([old, new, other])] == [2, 3]
     # two identical untimed lines with no timed copy are both real and both stay
     assert [p.id for p in in_order([old, N(id=4, turn_id=54, role="reply", text="Theek hai", at=None)])] == [1, 4]
+
+
+def test_older_days_with_no_files_count_as_read_once_the_pc_has_the_request():
+    """An app with nothing in the asked-for days sends no size: after the PC got the request, that means 0 left."""
+    from datetime import datetime
+    from types import SimpleNamespace as N
+    from grc.modules.ai_observability.local_usage import _progress
+
+    now = datetime(2026, 12, 13, 20, 0)
+    src = N(want_since=datetime(2026, 12, 6), want_sent_at=None, sync_range=None, sync_range_left=None,
+            sync_total=0, sync_done=0, sync_files=0, sync_ahead=None, synced_at=None, sync_origin=None)
+    push = {"progress": {"ollama": {"total": 10, "done": 10, "files": 1, "ahead": 0}}}
+    _progress({"ollama": src}, push, "agent", now)
+    assert src.sync_range is None                      # this push delivers the request: not measured yet
+    src.want_sent_at = now
+    _progress({"ollama": src}, push, "agent", now)
+    assert (src.sync_range, src.sync_range_left) == (0, 0)
+
+
+def test_stop_older_days_clears_the_request():
+    from datetime import datetime
+    from types import SimpleNamespace as N
+    from grc.modules.ai_observability import local_usage as LU
+
+    s = N(want_since=datetime(2026, 12, 6), want_at=datetime(2026, 12, 13), want_by="x", want_sent_at=None,
+          want_error="no saved scan login", sync_range=5, sync_range_left=5)
+
+    class Q:
+        def filter(self, *a):
+            return self
+
+        def all(self):
+            return [s]
+
+    assert LU.cancel_range(N(query=lambda *_: Q()), 1, host_id=7) == 1
+    assert (s.want_since, s.want_error, s.sync_range, s.sync_range_left) == (None, None, None, None)

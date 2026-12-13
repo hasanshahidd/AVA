@@ -7,15 +7,15 @@
 import { useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, History, Loader2 } from 'lucide-react';
+import { CheckCircle2, Clock, History, Loader2, XCircle } from 'lucide-react';
 import { T, focusRing, utc } from '@/lib/interactive/tokens';
-import { errText, readOlder, type Range, type ReadOlderPc, type SyncProgress } from './_api';
+import { errText, readOlder, stopReadOlder, type Range, type ReadOlderPc, type SyncProgress } from './_api';
 import { Modal } from './_dialog';
 import { gb } from './_reading';
 import { btn, dayTime, shortWhen } from './_ui';
 
 /** One program on one PC whose history may hold the range. */
-export type OlderTarget = { app: string; host: string; sync?: SyncProgress | null };
+export type OlderTarget = { app: string; host: string; hostId?: number | null; sync?: SyncProgress | null };
 const DAY_MS = 86_400_000;
 const RANGE_MS: Record<Range, number> = { '15m': 9e5, '1h': 36e5, '24h': DAY_MS, '2d': 2 * DAY_MS, '3d': 3 * DAY_MS, '7d': 7 * DAY_MS,
   '14d': 14 * DAY_MS, '30d': 30 * DAY_MS, '60d': 60 * DAY_MS, '90d': 90 * DAY_MS };
@@ -31,35 +31,54 @@ const needsAsk = (t: OlderTarget, since: string) => {
   return !y.range || ms(y.range.since) > ms(since) + SLACK_MS;
 };
 
-type Status = { host: string; since: string; askedAt?: string | null; by?: string | null; sentAt: string | null; total: number | null; left: number | null; done: boolean };
+type Status = { host: string; hostId?: number | null; pc?: SyncProgress['pc']; since: string; askedAt?: string | null; by?: string | null; sentAt: string | null; total: number | null; left: number | null; done: boolean };
 
 /** Per PC, its programs' requests summed: picked up only when all were; sizes only when all are measured. */
 function statusOf(targets: OlderTarget[]): Status[] {
   const by = new Map<string, NonNullable<SyncProgress['range']>[]>();
   targets.forEach((t) => { if (t.sync?.range) by.set(t.host, [...(by.get(t.host) ?? []), t.sync.range]); });
   return Array.from(by, ([host, rs]) => {
+    const first = targets.find((t) => t.host === host);
     const latest = [...rs].sort((a, b) => ms(b.asked_at) - ms(a.asked_at))[0];
     const sum = (k: 'total' | 'left') => (rs.every((r) => r[k] != null) ? rs.reduce((n, r) => n + (r[k] ?? 0), 0) : null);
     return {
-      host, since: [...rs].sort((a, b) => ms(a.since) - ms(b.since))[0].since, askedAt: latest.asked_at, by: latest.asked_by,
+      host, hostId: first?.hostId, pc: targets.find((t) => t.host === host && t.sync?.pc)?.sync?.pc, since: [...rs].sort((a, b) => ms(a.since) - ms(b.since))[0].since, askedAt: latest.asked_at, by: latest.asked_by,
       sentAt: rs.every((r) => r.sent_at) ? [...rs].sort((a, b) => ms(b.sent_at) - ms(a.sent_at))[0].sent_at ?? null : null,
       total: sum('total'), left: sum('left'), done: rs.every((r) => r.left === 0),
     };
   });
 }
 
-/** "Asked 13:50 by X · HP-PC picked it up 13:51 · reading 2.1 of 3.4 GB" (or Done / Waiting for HP-PC to pick it up). */
+/** One request's journey on one PC: Asked -> picked up at the PC's next check-in (about a minute when it is on) ->
+ *  copying (sized by the PC) -> Done. It ends early, with no spinner, when the PC's agent was removed; it pauses
+ *  while the PC is off (no check-in for 15 min). Until Done it can be stopped (what was copied stays). */
 function StatusLine({ s }: { s: Status }) {
-  const progress = s.done ? <b style={{ color: T.success }}>Done</b>
-    : s.total == null ? 'measuring what is left…' : `reading ${gb(s.total - (s.left ?? 0))} of ${gb(s.total)}`;
+  const qc = useQueryClient();
+  const stop = useMutation({ mutationFn: () => stopReadOlder({ host_id: s.hostId ?? undefined }), onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-obs'] }) });
+  const state = s.done ? 'done' : s.pc?.state === 'removed' ? 'removed' : s.pc?.state === 'offline' ? 'offline' : s.sentAt ? 'copying' : 'waiting';
+  const icon = state === 'done' ? <CheckCircle2 size={13} aria-hidden style={{ color: T.success }} />
+    : state === 'removed' ? <XCircle size={13} aria-hidden style={{ color: T.danger }} />
+    : state === 'offline' ? <Clock size={13} aria-hidden style={{ color: T.muted }} />
+    : <Loader2 size={13} className="animate-spin" aria-hidden style={{ color: T.base }} />;
+  const where = state === 'done' ? <b style={{ color: T.success }}>Done: every older day asked for is copied</b>
+    : state === 'removed' ? <b style={{ color: T.danger }}>Stopped: the CAIVA agent on {s.host} was removed{s.pc?.at ? ` ${shortWhen(s.pc.at)}` : ''}, so these days can&apos;t be copied</b>
+    : state === 'offline' ? <span>Paused: {s.host} has not checked in{s.pc?.at ? ` since ${shortWhen(s.pc.at)}` : ''}. Copying goes on when it is back on</span>
+    : state === 'waiting' ? <span>Waiting for {s.host} to pick it up (at its next check-in, about a minute when it is on)</span>
+    : s.total == null ? <span>{s.host} picked it up {shortWhen(s.sentAt)} · working out how much there is</span>
+    : <span className="tabular-nums">{s.host} picked it up {shortWhen(s.sentAt)} · copying {gb(s.total - (s.left ?? 0))} of {gb(s.total)}</span>;
   return (
-    <p className="m-0 flex flex-wrap items-center gap-x-1.5" data-obs-older-status={s.done ? 'done' : s.sentAt ? 'reading' : 'waiting'}>
-      {s.done ? <CheckCircle2 size={13} aria-hidden style={{ color: T.success }} /> : <Loader2 size={13} className="animate-spin" aria-hidden style={{ color: T.base }} />}
-      <span><b style={{ color: T.text }}>{s.host}</b>, back to {dayTime(s.since)}:</span>
-      <span>Asked {shortWhen(s.askedAt)}{s.by ? ` by ${s.by}` : ''}</span>
-      <span aria-hidden>·</span>
-      {s.sentAt ? <span>{s.host} picked it up {shortWhen(s.sentAt)}</span> : <span>Waiting for {s.host} to pick it up</span>}
-      {s.sentAt && <><span aria-hidden>·</span><span className="tabular-nums">{progress}</span></>}
+    <p className="m-0 flex flex-wrap items-center gap-x-1.5" data-obs-older-status={state}>
+      {icon}
+      <span><b style={{ color: T.text }}>{s.host}</b>, older days back to {dayTime(s.since)}:</span>
+      {s.askedAt && <span>asked {shortWhen(s.askedAt)}{s.by ? ` by ${s.by}` : ''} ·</span>}
+      {where}
+      {state !== 'done' && s.hostId != null && (
+        <button type="button" onClick={() => stop.mutate()} disabled={stop.isPending}
+          className={`ml-1 rounded-md border bg-white px-1.5 py-[1px] text-[11.5px] font-semibold hover:bg-[#F1F4F6] ${focusRing}`} style={{ borderColor: T.border, color: T.ink2 }} data-obs-older-stop>
+          {stop.isPending ? 'Stopping…' : state === 'removed' ? 'Clear' : 'Stop'}
+        </button>
+      )}
+      {stop.isError && <span role="alert" style={{ color: T.danger }}>{errText(stop.error)}</span>}
     </p>
   );
 }

@@ -292,7 +292,7 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
           {note && <p className="m-0 px-3 pb-1.5 text-[12px]" style={{ color: T.muted }} data-chat-note>{note}</p>}
           {source && (
             <div className="px-3 pb-1.5">
-              <OlderDays since={f.since} sourceId={source.id} targets={[{ app: source.label, host: hostOf(source), sync: source.sync }]} />
+              <OlderDays since={f.since} sourceId={source.id} targets={[{ app: source.label, host: hostOf(source), hostId: source.host_asset_id, sync: source.sync }]} />
             </div>
           )}
           {delError && <p role="alert" className="m-0 px-3 pb-1.5 text-[12px] font-semibold" style={{ color: T.danger }}>{delError}</p>}

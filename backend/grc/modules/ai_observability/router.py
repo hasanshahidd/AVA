@@ -385,6 +385,23 @@ def read_older(body: ReadOlder, request: Request, db: Session = Depends(get_db),
     return {"since": stats.iso(since), "pcs": pcs}
 
 
+class StopOlder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    host_id: Optional[int] = None
+    source_id: Optional[int] = None
+
+
+@router.post("/read-older/stop", description="Stop reading the older days asked for (what was read stays)")
+def stop_read_older(body: StopOlder, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    from grc.modules.ai_observability.local_usage import cancel_range
+    tid = _tenant(db)
+    n = cancel_range(db, tid, body.host_id, body.source_id)
+    _audit(request, db, user, tid, "update", "ai_observability_sources", None, "older AI history",
+           f"Stopped reading older AI history on {n} program(s)")
+    db.commit()
+    return {"stopped": n}
+
+
 class BulkDelete(BaseModel):
     model_config = ConfigDict(extra="forbid")
     level: Literal["content", "session"]

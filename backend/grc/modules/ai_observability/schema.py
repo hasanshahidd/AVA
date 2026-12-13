@@ -22,7 +22,7 @@ COLUMNS = {
                            ("texts_unscanned", "INTEGER NOT NULL DEFAULT 0"), ("unscanned_at", "TIMESTAMP"),
                            ("sync_done", "BIGINT"), ("sync_total", "BIGINT"), ("sync_files", "INTEGER"),
                            ("synced_at", "TIMESTAMP"), ("sync_origin", "VARCHAR(12)"), ("sync_state", "JSON"),
-                           ("want_since", "TIMESTAMP"), ("want_at", "TIMESTAMP"), ("want_by", "VARCHAR(200)"), ("want_sent_at", "TIMESTAMP"), ("sync_ahead", "BIGINT"),
+                           ("want_since", "TIMESTAMP"), ("want_at", "TIMESTAMP"), ("want_by", "VARCHAR(200)"), ("want_sent_at", "TIMESTAMP"), ("want_error", "VARCHAR(200)"), ("sync_ahead", "BIGINT"),
                            ("sync_range", "BIGINT"), ("sync_range_left", "BIGINT"), ("read_rev", "INTEGER")],
     "grc_ai_obs_payloads": [("at", "TIMESTAMP"), ("agent", "VARCHAR(40)"), ("deleted_at", "TIMESTAMP")],
     "grc_ai_obs_sessions": [("user_name", "VARCHAR(128)"), ("file_path", "VARCHAR(500)"), ("project", "VARCHAR(500)"),

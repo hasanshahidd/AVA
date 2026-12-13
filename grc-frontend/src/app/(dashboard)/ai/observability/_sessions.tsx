@@ -71,7 +71,7 @@ export function SessionsTab({ range, filters, goConnect }: { range: Range; filte
   const pages = d ? Math.max(1, Math.ceil(d.total / d.page_size)) : 1;
   const since = useMemo(() => rangeSince(range), [range]);
   const sources = useSources().data?.sources ?? [];
-  const targets = sources.filter((x) => x.sync && inScope(x, filters)).map((x) => ({ app: x.label, host: hostOf(x), sync: x.sync }));
+  const targets = sources.filter((x) => x.sync && inScope(x, filters)).map((x) => ({ app: x.label, host: hostOf(x), hostId: x.host_asset_id, sync: x.sync }));
   return (
     <div className="flex flex-col gap-2">
     <OlderDays since={since} targets={targets} hostId={filters.host_id} sourceId={filters.source_id} />

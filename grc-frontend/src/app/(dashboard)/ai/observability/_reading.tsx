@@ -11,14 +11,14 @@ import { DEFAULT_STREAM, QK, getSources, type Filters, type Source, type SyncPro
 import { Empty, SourceMark } from './_ui';
 
 const MAX_ROWS = 4;                       // more programs reading than this: one summary line
-const READING_LINE = "The last 24 hours are read on their own; older days only when someone asks for them (Read back to…). New chats arrive every minute.";
+const READING_LINE = "CAIVA copies each AI app's chats from the PC: new chats every minute and the last 24 hours on its own. Older days are copied only after someone clicks Read back to….";
 
 export const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 export const pctText = (p: number) => `${p.toFixed(p < 10 ? 1 : 0)}%`;
 const READY_BELOW = 1e6;                  // a live session is always a little ahead: under this the last 24 h count as read
 /** Agents >= 1.4.4 read the last 24 hours, then only the older days a user picks: reading = either is unfinished.
  *  Older agents read the whole history: reading = under 100%. */
-export const syncReading = (y?: SyncProgress | null) => !!y && (y.ahead != null
+export const syncReading = (y?: SyncProgress | null) => !!y && y.pc?.state !== 'removed' && y.pc?.state !== 'offline' && (y.ahead != null
   ? y.ahead >= READY_BELOW || (!!y.range && (y.range.left == null || y.range.left > 0))
   : y.total > 0 && (y.percent ?? 0) < 100);
 export const isReading = (s: Source) => syncReading(s.sync);
@@ -29,12 +29,12 @@ export const hostOf = (s: Source) => s.host_asset_name || s.host_name || 'this P
 /** The last 24 hours (and anything new) are read: only older history is left. False when not known. */
 export const recentReady = (s: Source) => s.sync?.ahead != null && s.sync.ahead < READY_BELOW;
 
-/** "Last 24 h ✓ read" / "Last 24 h: 310 MB left" (nothing for an agent that does not report it). */
+/** "Last 24 h: up to date" / "Last 24 h: still copying, 310 MB to go" (nothing for an agent that does not report it). */
 export function RecentState({ s }: { s: Source }) {
   if (s.sync?.ahead == null) return null;
   return recentReady(s)
-    ? <span className="font-semibold" style={{ color: T.success }}>Last 24 h ✓ read</span>
-    : <span className="font-semibold" style={{ color: T.base }}>Last 24 h: {gb(s.sync.ahead)} left</span>;
+    ? <span className="font-semibold" style={{ color: T.success }}>Last 24 h: up to date</span>
+    : <span className="font-semibold" style={{ color: T.base }}>Last 24 h: still copying, {gb(s.sync.ahead)} to go</span>;
 }
 
 /** The sources a tab's PC / Source / Stream filters keep. */
@@ -76,11 +76,11 @@ function RowParts({ s }: { s: Source }) {
   return (<>
     <RecentState s={s} />
     {y.range && (y.range.left == null || y.range.left > 0) && (<>
-      <span style={{ color: T.muted }}>· since {shortDay(y.range.since)}:</span>
-      {rp == null ? <span style={{ color: T.muted }}>measuring…</span> : (<>
+      <span style={{ color: T.muted }}>· older days back to {shortDay(y.range.since)} (asked):</span>
+      {rp == null ? <span style={{ color: T.muted }}>waiting for the PC to say how much there is</span> : (<>
         <Bar percent={rp} label={`${s.label} on ${hostOf(s)}, since ${shortDay(y.range.since)}: ${Math.round(rp)}% read`} />
         <span className="font-semibold tabular-nums" style={{ color: T.text }}>{pctText(rp)}</span>
-        <span className="tabular-nums" style={{ color: T.muted }}>{gb((y.range.total ?? 0) - (y.range.left ?? 0))} of {gb(y.range.total ?? 0)}</span>
+        <span className="tabular-nums" style={{ color: T.muted }}>copied, {gb((y.range.total ?? 0) - (y.range.left ?? 0))} of {gb(y.range.total ?? 0)}</span>
       </>)}
     </>)}
   </>);

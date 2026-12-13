@@ -130,6 +130,29 @@ def _span_agents(db: Session, tid: int) -> Dict[int, List[str]]:
     return out
 
 
+PC_OFFLINE = timedelta(minutes=15)   # agents check in every minute: past this the PC is off or cut off
+
+
+def _pc_states(db: Session, tid: int, host_ids: set) -> Dict[int, Dict[str, Any]]:
+    """Per PC with an agent: online / offline (no check-in for 15 min) / removed (every agent on it revoked)."""
+    from grc.models import ComplianceAgent
+    if not host_ids:
+        return {}
+    by: Dict[int, list] = {}
+    for a in db.query(ComplianceAgent).filter(ComplianceAgent.tenant_id == tid, ComplianceAgent.asset_id.in_(host_ids)):
+        by.setdefault(a.asset_id, []).append(a)
+    now, out = datetime.utcnow(), {}
+    for hid, ags in by.items():
+        live = [a for a in ags if a.status != "revoked"]
+        if not live:
+            last = max((a.revoked_at for a in ags if a.revoked_at), default=None)
+            out[hid] = {"state": "removed", "at": iso(last)}
+            continue
+        seen = max((a.last_heartbeat_at for a in live if a.last_heartbeat_at), default=None)
+        out[hid] = {"state": "online" if seen and now - seen < PC_OFFLINE else "offline", "at": iso(seen)}
+    return out
+
+
 def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
     from grc.models import ITAsset
     rows = sources(db, tid)
@@ -138,9 +161,18 @@ def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
     month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     spent = effective(db, tid, month, None)
     agents = _span_agents(db, tid)
+    pcs = _pc_states(db, tid, {s.host_asset_id for s in rows if s.host_asset_id and s.sync_origin == "agent"})
     out = []
     for s in rows:
         v = source_view(s, hosts.get(s.host_asset_id), hosts.get(s.suggested_host_id))
+        if v.get("sync") is not None and s.sync_origin == "agent" and s.host_asset_id in pcs:
+            v["sync"]["pc"] = pcs[s.host_asset_id]
+        elif v.get("sync") is not None and s.sync_origin == "agentless" and s.want_since is not None:
+            # agentless: the PC's asset is gone, or the last read of the asked-for days could not go on (and why)
+            if s.host_asset_id and s.host_asset_id not in hosts:
+                v["sync"]["pc"] = {"state": "removed", "at": None, "note": "the PC was removed from the inventory"}
+            elif s.want_error:
+                v["sync"]["pc"] = {"state": "offline", "at": iso(s.synced_at), "note": s.want_error}
         v["month_cost_usd"], v["month_tokens"] = spent.get(s.id, (0.0, 0))
         v["agents"] = sorted(agents.get(s.id, []))
         out.append(v)

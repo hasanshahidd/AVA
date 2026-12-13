@@ -90,6 +90,7 @@ class AiObsSource(Base):
     want_at = Column(DateTime, nullable=True)                # when a user confirmed that request
     want_by = Column(String(200), nullable=True)             # who confirmed it
     want_sent_at = Column(DateTime, nullable=True)           # when the PC got it (agent reply / agentless read began)
+    want_error = Column(String(200), nullable=True)          # why an agentless read of those days cannot go on (None: fine)
     want_since = Column(DateTime, nullable=True)             # a user asked for history back to here: read it next
     unscanned_at = Column(DateTime, nullable=True)                  # the last time that happened
     first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)

@@ -33,8 +33,11 @@ const BY = { agent: 'the CAIVA agent on this host, every 5 minutes', agentless: 
 const lastPart = (p?: string | null) => (p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p : null);
 
 type Preset = 'today' | '24h' | '2d' | '3d' | '7d' | '14d' | '30d' | '60d' | '90d' | 'custom';
-const PRESETS: { v: Preset; l: string }[] = [{ v: 'today', l: 'Today' }, { v: '24h', l: '24 h' }, { v: '2d', l: '2 days' }, { v: '3d', l: '3 days' },
-  { v: '7d', l: '7 days' }, { v: '14d', l: '14 days' }, { v: '30d', l: '30 days' }, { v: '60d', l: '2 months' }, { v: '90d', l: '3 months' }, { v: 'custom', l: 'Custom' }];
+// l: the chip (short, so the chips and Custom dates fit one row in the drawer); t: said in full on hover
+const PRESETS: { v: Preset; l: string; t: string }[] = [{ v: 'today', l: 'Today', t: 'Today' }, { v: '24h', l: '24 h', t: 'Last 24 hours' },
+  { v: '2d', l: '2 d', t: 'Last 2 days' }, { v: '3d', l: '3 d', t: 'Last 3 days' }, { v: '7d', l: '7 d', t: 'Last 7 days' },
+  { v: '14d', l: '14 d', t: 'Last 14 days' }, { v: '30d', l: '30 d', t: 'Last 30 days' }, { v: '60d', l: '2 mo', t: 'Last 2 months' },
+  { v: '90d', l: '3 mo', t: 'Last 3 months' }, { v: 'custom', l: 'Custom', t: 'Custom dates' }];
 const DAYS: Record<string, number> = { '24h': 1, '2d': 2, '3d': 3, '7d': 7, '14d': 14, '30d': 30, '60d': 60, '90d': 90 };
 // the default: the agent reads the last 24 hours of a program's history first, so this range fills in soonest
 const DEFAULT_PRESET: Preset = '24h';
@@ -62,10 +65,10 @@ function Chip({ on, onClick, children, title }: { on: boolean; onClick: () => vo
 
 function RangeControl({ r, set }: { r: Range; set: (r: Range) => void }) {
   return (
-    <div className="flex flex-wrap items-center justify-end gap-1.5">
-      <div role="group" aria-label="Time range" className="inline-flex rounded-[7px] border border-[#D5DBE3] p-[2px]">
+    <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto">
+      <div role="group" aria-label="Time range" className="inline-flex shrink-0 rounded-[7px] border border-[#D5DBE3] p-[2px]">
         {PRESETS.filter((p) => p.v !== 'custom').map((p) => (
-          <button key={p.v} type="button" aria-pressed={r.preset === p.v}
+          <button key={p.v} type="button" aria-pressed={r.preset === p.v} title={p.t} aria-label={p.t}
             onClick={() => set({ preset: p.v, since: presetSince(p.v) })}
             className={`cursor-pointer rounded-[5px] border-0 px-2 py-[1px] text-[11.5px] font-semibold ${FOCUS} ${
               r.preset === p.v ? 'bg-[#005B96] text-white' : 'bg-transparent text-[#334155] hover:bg-[#F1F4F6]'}`}>
@@ -89,11 +92,11 @@ function SyncLine({ p }: { p: Program }) {
       <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#475569]" data-ai-usage-sync={rp ?? 0}>
         <Loader2 className="h-3.5 w-3.5 animate-spin text-[#005B96]" aria-hidden />
         <b className="font-semibold text-[#0F172A]">{p.name}</b>
-        {ahead < 1e6 ? <b className="font-semibold text-[#047857]">last 24 h ✓ read</b> : <b className="font-semibold text-[#005B96]">last 24 h: {gb(ahead)} left</b>}
+        {ahead < 1e6 ? <b className="font-semibold text-[#047857]">last 24 h: up to date</b> : <b className="font-semibold text-[#005B96]">last 24 h: still copying, {gb(ahead)} to go</b>}
         {range && (range.left == null || range.left > 0) && (
           <>
-            <span className={MUTED}>· since {shortDay(range.since)}:</span>
-            {rp == null ? <span className={MUTED}>measuring…</span> : (
+            <span className={MUTED}>· older days back to {shortDay(range.since)} (asked):</span>
+            {rp == null ? <span className={MUTED}>waiting for the PC to say how much there is</span> : (
               <>
                 <span className="h-1.5 w-[72px] overflow-hidden rounded-full bg-[#EEF1F4]" role="progressbar" aria-valuemin={0} aria-valuemax={100}
                   aria-valuenow={Math.round(rp)} aria-label={`${p.name} since ${shortDay(range.since)}: ${Math.round(rp)}% read`}>
@@ -280,7 +283,7 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
             This app keeps no chat history on this PC that CAIVA can read (its chats are kept by the vendor online).
             {aiKey === 'claude' ? ' Sessions from its Code tab are listed under Claude Code.' : ''} Below: every AI session read on this PC.</p>}
           <Coverage d={d} progs={progs} custom={range.preset === 'custom'} />
-          <OlderDays since={range.since} hostId={hostId} targets={progs.map((p) => ({ app: p.name, host: 'this PC', sync: p.sync }))} />
+          <OlderDays since={range.since} hostId={hostId} targets={progs.map((p) => ({ app: p.name, host: 'this PC', hostId, sync: p.sync }))} />
           {progs.length > 1 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="App">
             <Chip on={!app} onClick={() => setApp(undefined)} title="All AI programs on this host">All apps {allCount.toLocaleString()}</Chip>
             {progs.map((p) => (

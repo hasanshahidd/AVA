@@ -930,7 +930,12 @@ def _progress(srcs: Dict[str, AiObsSource], payload: Dict[str, Any], origin: str
         src.sync_ahead = _int(p.get("ahead")) if "ahead" in p else None
         if "range" in p:                            # the asked-for days (agents >= 1.4.5 / agentless)
             src.sync_range, src.sync_range_left = _int(p.get("range")), _int(p.get("range_left"))
+        elif "ahead" in p and src.want_since is not None and src.want_sent_at is not None:
+            # the PC already had the request and sends no size: none of this program's files are in those days
+            src.sync_range = src.sync_range_left = 0
         src.synced_at, src.sync_origin = now, origin
+        if origin == "agentless":
+            src.want_error = None                   # this read went through
 
 
 def store_push(db: Session, tenant_id: int, host, payload: Any, origin: str = "agent") -> Dict[str, Any]:
@@ -996,6 +1001,7 @@ def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int
             done.append(s)                           # nothing older left on the PC: already all read
         elif s.want_since is None or since < s.want_since:
             s.want_since, s.want_at, s.want_by, s.want_sent_at = since, now, who[:200], None
+            s.want_error = None
             s.sync_range = s.sync_range_left = None  # unknown until the next read measures the new range
             asked.append(s)
         else:
@@ -1011,6 +1017,9 @@ def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int
             db.commit()
         else:
             note = "No saved login covers this PC, so the next scan reads these days."
+            for s in asked:
+                s.want_error = "no saved scan login covers this PC: add one, or the days are read at its next scan"
+            db.commit()
     elif asked:
         note = "Its agent gets the request at its next check-in (about every minute)."
     names = lambda xs: sorted({USAGE_SOURCES.get(k, {}).get("name", k) for k in (_key_of(s) for s in xs) if k})
@@ -1048,6 +1057,34 @@ def ask_range(db: Session, tenant_id: int, since: datetime, host_id: Optional[in
         logger.warning("AI usage: older days not requested", exc_info=True)
         raise
     return out
+
+
+def note_read_error(db: Session, tenant_id: int, host_id: int, reason: str) -> None:
+    """An agentless read of a PC whose older days were asked for failed: say why on its request (never raises)."""
+    try:
+        for s in db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.host_asset_id == host_id,
+                                              AiObsSource.want_since.isnot(None), AiObsSource.sync_origin == "agentless"):
+            s.want_error = reason[:200]
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.info("AI usage: read error not noted for host %s", host_id, exc_info=True)
+
+
+def cancel_range(db: Session, tenant_id: int, host_id: Optional[int] = None, source_id: Optional[int] = None) -> int:
+    """A user stopped a request for older days: the PCs stop reading them at their next check-in (what was read
+    stays). Returns how many programs had a request."""
+    q = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.want_since.isnot(None))
+    if host_id:
+        q = q.filter(AiObsSource.host_asset_id == host_id)
+    if source_id:
+        q = q.filter(AiObsSource.id == source_id)
+    n = 0
+    for s in q.all():
+        s.want_since = s.want_at = s.want_by = s.want_sent_at = s.want_error = None
+        s.sync_range = s.sync_range_left = None
+        n += 1
+    return n
 
 
 # Raised when a program's reading rules change so that history already read holds less than a new read would
