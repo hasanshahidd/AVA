@@ -1775,3 +1775,46 @@ def test_a_sessions_background_tasks_start_finish_and_run_on_and_its_thinking_sh
     assert c["duration_ms"] >= 9 * 60 * 1000
     detail = env["client"].get(f"/ai-observability/sessions/{sid}").json()
     assert (detail["background"], detail["tool_calls"], detail["files"]) == (3, 3, 0)
+
+
+def test_codex_long_running_commands_and_background_flags_of_other_apps(env):
+    import json as _json
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from grc.modules.ai_observability import local_usage as LU
+    from grc.modules.ai_observability.router import _BG_FLAG
+    assert _BG_FLAG.search('{"command":"npm run dev","isBackground":true}')                 # Copilot Chat
+    assert _BG_FLAG.search('{\n "command": "npm start",\n "is_background": true\n}')       # Gemini CLI
+    assert not _BG_FLAG.search('{"command":"ls","isBackground":false}')
+    sid_ = "0199aaaa-bbbb-cccc-dddd-ffffffffffff"
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=5)
+
+    def cx(sec, typ, **p):
+        return {"timestamp": (t0 + timedelta(seconds=sec)).isoformat() + "Z", "type": typ, "payload": p}
+    lines = [cx(0, "session_meta", id=sid_, cwd="/w"), cx(1, "turn_context", turn_id="t1", model="gpt-x"),
+             cx(1, "event_msg", type="user_message", turn_id="t1", message="build it"),
+             cx(2, "response_item", type="custom_tool_call", name="exec", call_id="call_A", input="tools.shell_command({command:'make'})"),
+             cx(3, "response_item", type="custom_tool_call_output", call_id="call_A", output="Script running with cell ID 1\nWall time 10 seconds"),
+             cx(4, "response_item", type="custom_tool_call", name="exec", call_id="call_B", input="tools.shell_command({command:'serve'})"),
+             cx(5, "response_item", type="custom_tool_call_output", call_id="call_B", output="Script running with cell ID 2\nWall time 10 seconds"),
+             cx(6, "response_item", type="function_call", name="wait", call_id="call_W1", arguments='{"cell_id":"1","yield_time_ms":10000}'),
+             cx(7, "response_item", type="function_call_output", call_id="call_W1", output="Script running with cell ID 1"),
+             cx(30, "response_item", type="function_call", name="wait", call_id="call_W2", arguments='{"cell_id":"1","yield_time_ms":10000}'),
+             cx(40, "response_item", type="function_call_output", call_id="call_W2",
+                output=[{"type": "input_text", "text": "Script completed\nWall time 0.4 seconds"},
+                        {"type": "input_text", "text": "Exit code: 2\nOutput:\nerror"}])]
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=79, host_name="pc79", name="pc79", ip_address="10.0.0.79", tenant_id=1)
+    payload = {"files": [{"key": "codex", "user": "u", "path": f"C:/Users/u/.codex/sessions/2026/12/13/rollout-x-{sid_}.jsonl",
+                          "lines": lines}]}
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")
+        sid = db.query(AiObsSession).filter(AiObsSession.session_key == sid_).one().id
+    finally:
+        db.close()
+    tasks = {t["id"]: t for t in env["client"].get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]}
+    assert set(tasks) == {"call_A", "call_B"}                     # the wait calls are no jobs of their own
+    a, b = tasks["call_A"], tasks["call_B"]
+    assert (a["kind"], a["name"], a["status"], a["duration_ms"]) == ("command", "exec", "failed", 38000)   # exit code 2
+    assert (b["status"], b["ended_at"]) == ("running", None)

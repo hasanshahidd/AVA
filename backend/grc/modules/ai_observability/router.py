@@ -309,6 +309,13 @@ def session_call(sid: int, call_id: str, request: Request, db: Session = Depends
 
 _BG_STATUS = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}
 _BG_ID = re.compile(r"\bwith ID: ([A-Za-z0-9_-]{4,40})")       # "Command running in background with ID: b01i11aq7."
+# a call asked to run in the background: Claude Code run_in_background, Gemini CLI is_background, Copilot Chat isBackground
+_BG_FLAG = re.compile(r'"(?:run_in_background|is_background|isBackground)"\s*:\s*true')
+# Codex: a command still running when its call returned ("Script running with cell ID 1", older "Process running with
+# session ID 7"); a later wait / write_stdin call on that id gets its end ("Script completed", "Process exited with code 0")
+_CX_RUNNING = re.compile(r"^(?:Script running with cell ID|Process running with session ID) (\w+)")
+_CX_ON = re.compile(r'"(?:cell_id|session_id)"\s*:\s*"?(\w+)')
+_CX_CODE = re.compile(r"(?:Process exited with code|Exit code:) (-?\d+)")
 RUNNING_FOR = timedelta(days=1)       # no finish notice and the session quiet longer than this: "unknown", not "running"
 
 
@@ -330,6 +337,35 @@ def _bg_title(text: Optional[str]) -> Optional[str]:
     return v.strip()[:200] if isinstance(v, str) else None
 
 
+def _codex_jobs(db: Session, live: tuple) -> Dict[str, tuple]:
+    """Codex commands that ran on after their call returned: call span id -> (the payload that ended it, its notice
+    fields), or None while no wait call has seen it end."""
+    P = AiObsPayload
+    started = {}
+    for p in db.query(P.span_id, P.text).filter(*live, P.role == "tool_output",
+                                                 P.text.like("% running with % ID %")).order_by(P.id):
+        m = _CX_RUNNING.match(p.text or "")
+        if m:
+            started.setdefault(m.group(1), p.span_id)       # a cell id is not reused within a session
+    out: Dict[str, Optional[tuple]] = {sid_: None for sid_ in started.values()}
+    if not started:
+        return out
+    polls = {p.span_id: _CX_ON.search(p.text or "") for p in db.query(P.span_id, P.text).filter(
+        *live, P.role == "tool_input", P.text.like("%cell_id%") | P.text.like("%session_id%"))}
+    polls = {k: m.group(1) for k, m in polls.items() if m and m.group(1) in started}
+    for chunk in _chunks(polls):
+        for p in db.query(P.span_id, P.text, P.at, P.turn_id, P.id).filter(*live, P.role == "tool_output",
+                                                                             P.span_id.in_(chunk)).order_by(P.at, P.id):
+            t, job = (p.text or "")[:2000], started[polls[p.span_id]]
+            if out.get(job) is not None or not (t.startswith("aborted") or "Script completed" in t[:200]
+                                                or "Process exited with code" in t[:200]):
+                continue                                    # still running when this wait returned
+            code = _CX_CODE.search(t)
+            status = "stopped" if t.startswith("aborted") else "failed" if code and code.group(1) != "0" else "completed"
+            out[job] = (p, {"status": status})
+    return out
+
+
 def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> List[Dict[str, Any]]:
     """The jobs a session started that ran on beside the chat: commands run in the background, and sub-agents. Each
     finishes with a <task-notification> notice (matched by its tool-use-id, else its task id). Read off the stored
@@ -342,8 +378,10 @@ def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> 
     numbered = {t: i for i, t in enumerate(order, 1)}
     in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
     live = P.tenant_id == tid, P.deleted_at.is_(None), P.turn_id.in_(in_session)
-    bg = {p.span_id for p in db.query(P.span_id).filter(*live, P.role == "tool_input",
-                                                        P.text.like('%"run_in_background": true%'))}
+    bg = {p.span_id for p in db.query(P.span_id, P.text).filter(*live, P.role == "tool_input", P.text.ilike("%background%"))
+          if _BG_FLAG.search(p.text or "")}
+    codex = _codex_jobs(db, live)
+    bg |= set(codex)
     agents = {p.span_id: p.agent[1:] for p in db.query(P.span_id, P.agent).filter(*live, P.role == "tool_output",
                                                                                    P.agent.like("@%"))}
     notices = []
@@ -367,7 +405,7 @@ def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> 
         for k in (agents.get(sid_), m.group(1) if m else None):
             if k:
                 task_of[k] = sid_
-    done = {}
+    done = {k: v for k, v in codex.items() if v}
     for p, n in notices:
         sid_ = _sid(n["tool-use-id"]) if n.get("tool-use-id") else task_of.get(n.get("task-id") or "")
         if sid_ in spans:
