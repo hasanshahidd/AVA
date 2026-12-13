@@ -19,6 +19,7 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { QK, errText, getKeys, getOverview, getRoutes, type GroupBy, type HostRow, type Metric, type Overview, type Range, type SplitBy } from './_api';
 import { HealthStrip } from './_health';
 import { Empty, Failed, Loading, Segmented, TD, TH, compact, pct, usd, when } from '@/components/ai/ui';
+import { BlockButton, useBlocking } from './_parts';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 export const RANGES = [{ value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
@@ -55,7 +56,7 @@ function Labeled({ text, children }: { text: string; children: ReactNode }) {
 
 const GROUPS = [{ value: 'key', label: 'Key' }, { value: 'app', label: 'App' }, { value: 'user', label: 'User' }, { value: 'model', label: 'Model' }, { value: 'host', label: 'PC' }] as const;
 type Row = { rowKey: string; id: string | number | null; label: string; provider?: string | null; requests: number; error_rate: number;
-  tokens: number; cost_usd: number; host?: HostRow };
+  tokens: number; cost_usd: number; unpriced: number; host?: HostRow };
 const RANK: Record<Metric, (r: Row) => number> = { requests: (r) => r.requests, tokens: (r) => r.tokens, cost: (r) => r.cost_usd };
 
 /** The request-log filter for one row of the grouped table; null for "(no key)", "(no user)" and "(no model)",
@@ -72,10 +73,11 @@ function filterOf(group: GroupBy, r: Row): Record<string, string> | null {
 /** The top keys / apps / users / models / PCs in one table, ranked by the chosen measure. */
 function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; openRequests: (f: Record<string, string>) => void }) {
   const [group, setGroup] = useState<GroupBy>('key');
+  const blocking = useBlocking();
   const host = group === 'host';
   const rows: Row[] = (host
-    ? d.by_host.map((h) => ({ rowKey: h.key, id: h.id, label: h.label, requests: h.requests, error_rate: h.error_rate, tokens: h.tokens_in + h.tokens_out, cost_usd: h.cost_usd, host: h }))
-    : d.breakdown[group].map((b) => ({ rowKey: String(b.id ?? b.label), id: b.id, label: b.label, provider: b.provider, requests: b.requests, error_rate: b.error_rate, tokens: b.tokens_in + b.tokens_out, cost_usd: b.cost_usd }))
+    ? d.by_host.map((h) => ({ rowKey: h.key, id: h.id, label: h.label, requests: h.requests, error_rate: h.error_rate, tokens: h.tokens_in + h.tokens_out, cost_usd: h.cost_usd, unpriced: h.unpriced_requests, host: h }))
+    : d.breakdown[group].map((b) => ({ rowKey: String(b.id ?? b.label), id: b.id, label: b.label, provider: b.provider, requests: b.requests, error_rate: b.error_rate, tokens: b.tokens_in + b.tokens_out, cost_usd: b.cost_usd, unpriced: b.unpriced_requests }))
   ).sort((a, b) => RANK[metric](b) - RANK[metric](a) || b.requests - a.requests);
   const what = GROUPS.find((g) => g.value === group)?.label ?? 'Key';
   const name = (r: Row) => {
@@ -116,12 +118,14 @@ function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; 
                         <Link href={`/assets/${r.host.id}`} title={`Open the asset ${r.label}`} className={`truncate font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{r.label}</Link>
                         <button type="button" onClick={() => openRequests(filterOf(group, r) ?? {})} className={`shrink-0 text-[11px] hover:underline ${focusRing}`} style={{ color: T.muted }}
                           aria-label={`Open the requests from ${r.label}`}>requests</button>
+                        <BlockButton b={blocking} ip={r.host.ip} hostId={r.host.id} name={r.label} small />
                       </span>
                     ) : host ? (
                       <span className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-semibold" style={{ color: T.ink2 }}>{r.label}</span>
                         {r.host?.ip && <button type="button" onClick={() => openRequests(filterOf(group, r) ?? {})} className={`shrink-0 text-[11px] hover:underline ${focusRing}`} style={{ color: T.muted }}
                           aria-label={`Open the requests from ${r.host.ip}`}>requests</button>}
+                        {r.host && <BlockButton b={blocking} ip={r.host.ip} hostId={null} name={r.label} small />}
                       </span>
                     ) : name(r)}
                     {r.provider && <span className="block truncate text-[10.5px]" style={{ color: T.muted }}>{r.provider}</span>}
@@ -136,7 +140,9 @@ function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; 
                   <td className={`${TD} text-right tabular-nums`}>{compact(r.requests)}</td>
                   <td className={`${TD} text-right tabular-nums`} style={{ color: r.error_rate >= 0.05 ? T.danger : undefined }}>{pct(r.error_rate, 0)}</td>
                   <td className={`${TD} text-right tabular-nums`}>{compact(r.tokens)}</td>
-                  <td className={`${TD} text-right tabular-nums`}>{usd(r.cost_usd)}</td>
+                  <td className={`${TD} text-right tabular-nums`} title={r.unpriced ? `${r.unpriced.toLocaleString()} call${r.unpriced === 1 ? '' : 's'} used a model with no price: not in this sum` : undefined}>
+                    {r.unpriced && r.unpriced >= r.requests ? <span style={{ color: T.muted }}>no price set</span> : <>{usd(r.cost_usd)}{r.unpriced ? <span style={{ color: T.muted }}>*</span> : null}</>}
+                  </td>
                   {host && <td className={`${TD} tabular-nums`}>{when(r.host?.last_seen)}</td>}
                 </tr>
               ))}

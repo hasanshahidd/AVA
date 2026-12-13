@@ -25,12 +25,25 @@ PURGE_BATCH = 1000              # rows per purge statement (short locks on a big
 NO_APP = "(no app tag)"
 NO_USER = "(no user)"
 UNKNOWN_HOST = "Unknown machine"
+SERVER_HOST = "CAIVA server"    # a call from the CAIVA box itself (loopback)
 HOST_ROWS = 200                 # the By PC list
 _FMT = {"day": "%Y-%m-%d 00:00:00", "hour": "%Y-%m-%d %H:00:00", "minute": "%Y-%m-%d %H:%M:00"}
 
 
 def iso(dt: Optional[datetime]) -> Optional[str]:
     return dt.isoformat() + "Z" if dt else None
+
+
+def machine_label(ip: Optional[str], asset_name: Optional[str] = None) -> Optional[str]:
+    """How the calling machine reads: its inventory asset, "CAIVA server" (loopback), "Unknown machine", or None
+    when no address was recorded."""
+    from .callers import is_server
+    return asset_name or (SERVER_HOST if is_server(ip) else UNKNOWN_HOST if ip else None)
+
+
+def provider_label(code: Optional[str]) -> Optional[str]:
+    from grc.modules.ai_models.adapters import PROVIDERS
+    return PROVIDERS.get(code, code) if code else None
 
 
 def _floor(dt: datetime, unit: str) -> datetime:
@@ -148,7 +161,7 @@ def _label(name: str, g: tuple, names: Dict[int, str]) -> Dict[str, Any]:
     if name == "key":
         return {"id": g[0], "label": names.get(g[0], f"Key {g[0]}") if g[0] is not None else "(no key)"}
     if name == "model":
-        return {"id": g[0], "label": g[0] or "(no model)", "provider": g[1]}
+        return {"id": g[0], "label": g[0] or "(no model)", "provider": provider_label(g[1])}
     if name == "user":
         return {"id": g[0], "label": g[0] or NO_USER}
     return {"id": g[0], "label": g[0] or NO_APP}
@@ -205,21 +218,22 @@ def by_host(db: Session, tenant_id: int, f: list) -> List[Dict[str, Any]]:
     q = (db.query(gid.label("g"), func.count(R.id), func.coalesce(func.sum(case((R.outcome == "error", 1), else_=0)), 0),
                   func.count(func.distinct(R.user_ref)), func.count(func.distinct(R.key_id)),
                   func.coalesce(func.sum(R.tokens_in), 0), func.coalesce(func.sum(R.tokens_out), 0),
-                  func.coalesce(func.sum(R.cost_usd), 0.0), func.max(R.created_at))
+                  func.coalesce(func.sum(R.cost_usd), 0.0), func.max(R.created_at), _metrics()[6])
          .filter(*f).group_by(gid).order_by(func.count(R.id).desc()).limit(HOST_ROWS).all())
     ids = [int(g[2:]) for g, *_ in q if g.startswith("a:")]
     names = host_names(db, tenant_id, ids)
     ips = dict(db.query(R.host_asset_id, func.max(R.client_ip)).filter(*f, R.host_asset_id.in_(ids or [-1]))
                .group_by(R.host_asset_id).all())
     out = []
-    for g, n, err, users, keys, ti, to, cost, last in q:
+    for g, n, err, users, keys, ti, to, cost, last, unpriced in q:
         asset = int(g[2:]) if g.startswith("a:") else None
         ip = ips.get(asset) if asset is not None else (g[3:] or None)
         out.append({"key": g, "id": asset, "ip": ip,
-                    "label": names.get(asset, f"Asset {asset}") if asset is not None else UNKNOWN_HOST,
+                    "label": names.get(asset, f"Asset {asset}") if asset is not None else machine_label(ip) or UNKNOWN_HOST,
                     "requests": int(n), "errors": int(err or 0), "error_rate": round(int(err or 0) / n, 4) if n else 0.0,
                     "users": int(users or 0), "keys": int(keys or 0), "tokens_in": int(ti or 0), "tokens_out": int(to or 0),
-                    "cost_usd": round(float(cost or 0), 6), "last_seen": iso(_as_dt(last)) if last else None})
+                    "cost_usd": round(float(cost or 0), 6), "unpriced_requests": int(unpriced or 0),
+                    "last_seen": iso(_as_dt(last)) if last else None})
     return out
 
 
@@ -259,11 +273,13 @@ def request_view(r: AiGatewayRequest, full: bool = False, hosts: Optional[Dict[i
            "key_id": r.key_id, "key_name": r.key_name, "app_tag": r.app_tag, "user": r.user_ref,
            "route": r.route_name, "provider": r.provider, "model": r.model, "upstream_model": r.upstream_model,
            "stream": bool(r.stream), "status_code": r.status_code, "outcome": r.outcome, "error_class": r.error_class,
-           "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cost_usd": r.cost_usd, "latency_ms": r.latency_ms,
+           "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cost_usd": r.cost_usd, "cost_basis": r.cost_basis,
+           "provider_label": provider_label(r.provider), "latency_ms": r.latency_ms,
            "ttft_ms": r.ttft_ms, "guardrail_mode": r.guardrail_mode, "guardrail_decision": r.guardrail_decision,
            "guardrail_count": len(r.guardrail_hits or []), "usage_estimated": bool(r.usage_estimated),
            "client_ip": r.client_ip,
-           "host": {"id": r.host_asset_id, "name": (hosts or {}).get(r.host_asset_id)} if r.host_asset_id else None}
+           "host": {"id": r.host_asset_id, "name": (hosts or {}).get(r.host_asset_id)} if r.host_asset_id else None,
+           "machine": machine_label(r.client_ip, (hosts or {}).get(r.host_asset_id) if r.host_asset_id else None)}
     if full:
         from .health import tokens_per_s
         total = (r.tokens_in or 0) + (r.tokens_out or 0) if r.tokens_in is not None or r.tokens_out is not None else None
@@ -301,7 +317,8 @@ def facets(db: Session, tenant_id: int, since: Optional[datetime]) -> Dict[str, 
 
 # ─── keys and routes ─────────────────────────────────────────────────────────
 
-def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None,
+             refused: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     used = used or {"requests": 0, "tokens": 0, "cost_usd": 0.0}
     return {"id": k.id, "name": k.name, "owner": k.owner, "owner_type": k.owner_type, "owner_email": k.owner_email,
             "owner_team": k.owner_team, "app_tag": k.app_tag,
@@ -310,21 +327,28 @@ def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None) -> Dict[s
             "budget_mode": k.budget_mode, "rpm_limit": k.rpm_limit, "tpm_limit": k.tpm_limit,
             "max_concurrent": k.max_concurrent, "max_output_tokens": k.max_output_tokens,
             "expires_at": iso(k.expires_at), "revoked_at": iso(k.revoked_at), "last_used_at": iso(k.last_used_at),
-            "created_at": iso(k.created_at), "month": used, "budget": budget_state(k, used)}
+            "created_at": iso(k.created_at), "month": used, "budget": budget_state(k, used), "refused": refused}
 
 
 def keys_listed(db: Session, tenant_id: int) -> List[Dict[str, Any]]:
     rows = db.query(AiGatewayKey).filter(AiGatewayKey.tenant_id == tenant_id).order_by(AiGatewayKey.created_at.desc()).all()
+    from .refusals import by_key
     used = month_usage(db, tenant_id, [k.id for k in rows])
-    return [key_view(k, used.get(k.id)) for k in rows]
+    refused = by_key(db, tenant_id, [k.id for k in rows])
+    return [key_view(k, used.get(k.id), refused.get(k.id)) for k in rows]
 
 
-def route_view(r: AiGatewayRoute, conn: Any = None, stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def route_view(r: AiGatewayRoute, conn: Any = None, stats: Optional[Dict[str, Any]] = None,
+               overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """price_basis: tenant | list (the model's price, by name when the provider has none) | None: no price set."""
+    from grc.modules.ai_models import pricing
     from grc.modules.ai_models.adapters import PROVIDERS
+    p = pricing.call_price(conn.provider, r.model, overrides, by_name=True) if conn else None
     return {"id": r.id, "name": r.name, "connection_id": r.connection_id, "model": r.model, "description": r.description,
             "max_output_tokens": r.max_output_tokens, "enabled": bool(r.enabled), "created_at": iso(r.created_at), "updated_at": iso(r.updated_at),
             "connection": ({"id": conn.id, "name": conn.name, "provider": conn.provider,
                             "provider_label": PROVIDERS.get(conn.provider, conn.provider)} if conn else None),
+            "price_basis": p["set_by"] if p else None,
             "last_7d": stats or {"requests": 0, "errors": 0, "cost_usd": 0.0}}
 
 
@@ -338,7 +362,9 @@ def routes_listed(db: Session, tenant_id: int) -> List[Dict[str, Any]]:
                                            func.coalesce(func.sum(case((R.outcome == "error", 1), else_=0)), 0),
                                            func.coalesce(func.sum(R.cost_usd), 0.0))
              .filter(R.tenant_id == tenant_id, R.created_at >= since).group_by(R.route_name)}
-    return [route_view(r, conns.get(r.connection_id), stats.get(r.name)) for r in rows]
+    from grc.modules.ai_models import pricing
+    overrides = pricing.tenant_overrides(db, tenant_id)
+    return [route_view(r, conns.get(r.connection_id), stats.get(r.name), overrides) for r in rows]
 
 
 # ─── AI inventory: gateway routes are sanctioned AI items (plan §8.23, read time) ─
@@ -435,6 +461,8 @@ def purge(db: Session, tenant_id: int, now: Optional[datetime] = None) -> Dict[s
         payloads += db.query(P).filter(P.tenant_id == tenant_id, P.request_pk.in_(ids)).delete(synchronize_session=False)
         deleted += db.query(R).filter(R.tenant_id == tenant_id, R.id.in_(ids)).delete(synchronize_session=False)
         db.commit()
+    from .models import AiGatewayRefusal as F
+    db.query(F).filter(F.tenant_id == tenant_id, F.last_at < log_cut).delete(synchronize_session=False)
     Rv = AiGatewayReservation
     db.query(Rv).filter(Rv.tenant_id == tenant_id, Rv.created_at < now - timedelta(seconds=RESERVATION_TTL_S)).delete(
         synchronize_session=False)

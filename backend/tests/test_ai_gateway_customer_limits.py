@@ -186,11 +186,13 @@ def test_the_stored_prompt_is_what_the_provider_got_and_pii_redact_masks_the_cop
     assert "firewall risk" in p.request_json
 
 
-def test_a_revoked_key_is_logged_without_its_body(env):
+def test_a_revoked_key_is_counted_without_its_body(env):
+    from grc.ai_gateway.customer.models import AiGatewayRefusal
     k = setup_gateway(env)
     api(env).post(f"/ai-gateway/keys/{k['id']}/revoke")
     assert post(env, k["key"], chat_body(messages=[{"role": "user", "content": SECRET_PROMPT}])).status_code == 401
-    assert [x.error_class for x in rows(env)] == ["key_revoked"] and payloads(env) == []
+    assert rows(env) == [] and payloads(env) == []
+    assert [(f.reason, f.key_id) for f in fresh(env, AiGatewayRefusal)] == [("key_revoked", k["id"])]
 
 
 # ─── every call logged, masking failure ──────────────────────────────────────

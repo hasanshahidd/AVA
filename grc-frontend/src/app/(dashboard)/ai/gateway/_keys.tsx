@@ -3,7 +3,7 @@
 /** Gateway keys tab: the gateway's keys (one per app, team or person) with their owner and this month's use against
  *  their budget. Administrators create a key or issue keys for several people at once (each secret shown once, then
  *  only its prefix and last four; _bulk.tsx), change its owner, limits, budget, routes, expiry and capture, or
- *  revoke it. */
+ *  revoke it. Each key shows its refused attempts (revoked, expired, blocked PC); the Blocked PCs list sits below. */
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, KeyRound, Plus, Users } from 'lucide-react';
@@ -14,6 +14,7 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, errText, getKeys, getRoutes, type GatewayKey, type Issued, type KeyBody, type OwnerType } from './_api';
 import { BulkForm, Issued as IssuedList, OWNER_TYPES } from './_bulk';
+import { BlockedPcs } from './_blocked';
 import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from '@/components/ai/ui';
 
 const EMPTY: KeyBody = {
@@ -171,7 +172,7 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
               <colgroup>
                 {/* Key and owner share what is left, so the actions stay on screen at a 1440 px window */}
                 <col /><col /><col style={{ width: 116 }} /><col style={{ width: 74 }} /><col style={{ width: 104 }} />
-                <col style={{ width: 140 }} /><col style={{ width: 90 }} /><col style={{ width: 84 }} /><col style={{ width: 104 }} />{canEdit && <col style={{ width: 160 }} />}
+                <col style={{ width: 140 }} /><col style={{ width: 90 }} /><col style={{ width: 84 }} /><col style={{ width: 150 }} />{canEdit && <col style={{ width: 160 }} />}
               </colgroup>
               <thead>
                 <tr>
@@ -210,7 +211,16 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
                     </td>
                     <td className={`${TD} tabular-nums`}>{k.rpm_limit || k.tpm_limit ? `${k.rpm_limit ? `${compact(k.rpm_limit)} req` : ''}${k.rpm_limit && k.tpm_limit ? ' · ' : ''}${k.tpm_limit ? `${compact(k.tpm_limit)} tok` : ''}` : 'None'}</td>
                     <td className={`${TD} tabular-nums`}>{k.expires_at ? dateOnly(k.expires_at) : 'Never'}</td>
-                    <td className={`${TD} tabular-nums`}>{k.last_used_at ? when(k.last_used_at) : 'Never'}</td>
+                    <td className={`${TD} tabular-nums`}>
+                      {k.last_used_at ? when(k.last_used_at) : 'Never'}
+                      {k.refused?.count ? (
+                        <button type="button" onClick={() => openRequests({ outcome: 'refused', key_id: String(k.id), range: '30d' })} data-key-refused
+                          title={`${k.refused.count.toLocaleString()} refused attempt${k.refused.count === 1 ? '' : 's'} in the last ${k.refused.days} days${k.refused.last_from ? `, last from ${k.refused.last_from}` : ''}${k.refused.last_at ? ` at ${when(k.refused.last_at)}` : ''}`}
+                          className={`block max-w-full truncate text-left text-[11px] font-semibold hover:underline ${focusRing}`} style={{ color: T.danger }}>
+                          {compact(k.refused.count)} refused attempt{k.refused.count === 1 ? '' : 's'}{k.refused.last_from ? `, last from ${k.refused.last_from}` : ''}
+                        </button>
+                      ) : null}
+                    </td>
                     {canEdit && (
                       <td className={`${TD} text-right`}>
                         {k.status !== 'revoked' && (
@@ -228,6 +238,7 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
           </div>
         )}
       </Box>
+      <BlockedPcs openRefused={() => openRequests({ outcome: 'refused', range: '30d' })} />
       <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width="w-full max-w-xl"
         title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created'
           : panel?.mode === 'bulk' ? 'Issue keys for several people' : panel?.mode === 'issued' ? `${panel.keys.length} keys issued` : 'New key'}</span>}

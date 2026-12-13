@@ -36,6 +36,14 @@ def _ip(v: Optional[str]) -> Optional[str]:
     return None if "%" in out else out
 
 
+def is_server(ip: Optional[str]) -> bool:
+    """A loopback address: the call came from the CAIVA box itself (a test, a script or a service on it)."""
+    try:
+        return ipaddress.ip_address((ip or "").strip()).is_loopback
+    except ValueError:
+        return False
+
+
 def client_ip(request) -> Optional[str]:
     peer = getattr(getattr(request, "client", None), "host", None)
     if peer not in TRUSTED_PROXIES:

@@ -10,6 +10,9 @@ grc_ai_gateway_key_usage one row per key per calendar month (UTC): requests, tok
                          purged or deleted with the log, so retention and request deletes do not reset a budget.
 grc_ai_gateway_reservations  one row per call in flight: its estimated tokens and cost, taken under the key's row
                          lock before the upstream call (budget, TPM and concurrency count them), removed when logged.
+grc_ai_gateway_refusals  calls refused before a route (bad / unknown / revoked / expired key, blocked PC): one row per
+                         minute, PC address, key prefix and reason, with a counter (refusals.py). Never the key.
+grc_ai_gateway_blocked_hosts  PCs an administrator stopped from using the gateway (by address, and by inventory asset).
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ from sqlalchemy import (JSON, BigInteger, Boolean, Column, DateTime, Float, Fore
 from grc.models._00_base import Base
 
 __all__ = ["AiGatewayKey", "AiGatewayRoute", "AiGatewayRequest", "AiGatewayPayload", "AiGatewayKeyUsage",
-           "AiGatewayReservation"]
+           "AiGatewayReservation", "AiGatewayRefusal", "AiGatewayBlockedHost"]
 
 
 class AiGatewayKey(Base):
@@ -104,6 +107,7 @@ class AiGatewayRequest(Base):
     tokens_out = Column(Integer, nullable=True)
     usage_estimated = Column(Boolean, nullable=False, default=False)   # the provider sent no usage: chars / 4
     cost_usd = Column(Float, nullable=True)                  # None when the model has no known price
+    cost_basis = Column(String(8), nullable=True)            # list | tenant: whose price cost_usd used
     latency_ms = Column(Integer, nullable=True)
     ttft_ms = Column(Integer, nullable=True)
     guardrail_mode = Column(String(12), nullable=True)       # enforced | buffered | observed
@@ -163,11 +167,46 @@ class AiGatewayReservation(Base):
     __table_args__ = (Index("ix_ai_gw_resv_key_time", "key_id", "created_at"),)
 
 
+class AiGatewayRefusal(Base):
+    __tablename__ = "grc_ai_gateway_refusals"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    minute = Column(DateTime, nullable=False)                # the UTC minute the attempts fell in
+    client_ip = Column(String(45), nullable=False, default="")    # "" when not known
+    key_prefix = Column(String(40), nullable=False, default="")   # cvk_<tenant>.<first 4>, or 6 characters + "…"
+    reason = Column(String(16), nullable=False)              # refusals.REASONS
+    key_id = Column(Integer, nullable=True)                  # the key, when it is one of this tenant's
+    host_asset_id = Column(Integer, nullable=True)
+    endpoint = Column(String(24), nullable=True)
+    count = Column(Integer, nullable=False, default=1)
+    first_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    last_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "minute", "client_ip", "key_prefix", "reason", "key_id",
+                                       name="uq_ai_gw_refusal_minute"),
+                      Index("ix_ai_gw_refusal_tenant_time", "tenant_id", "last_at"),
+                      Index("ix_ai_gw_refusal_key", "key_id"))
+
+
+class AiGatewayBlockedHost(Base):
+    __tablename__ = "grc_ai_gateway_blocked_hosts"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    client_ip = Column(String(45), nullable=True)            # the address blocked
+    host_asset_id = Column(Integer, nullable=True)           # and the inventory asset (any of its addresses)
+    label = Column(String(200), nullable=True)               # the PC's name when it was blocked
+    note = Column(String(300), nullable=True)
+    blocked_by = Column(String(200), nullable=True)
+    blocked_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 # Columns added after these tables first shipped (create_all only makes new tables). Run per tenant engine at start
 # (capture.ensure_columns calls ensure_columns).
 NEW_COLUMNS = {
     "grc_ai_gateway_keys": [("owner_type", "VARCHAR(8)"), ("owner_email", "VARCHAR(200)"), ("owner_team", "VARCHAR(120)")],
-    "grc_ai_gateway_requests": [("client_ip", "VARCHAR(45)"), ("host_asset_id", "INTEGER")],
+    "grc_ai_gateway_requests": [("client_ip", "VARCHAR(45)"), ("host_asset_id", "INTEGER"), ("cost_basis", "VARCHAR(8)")],
 }
 
 

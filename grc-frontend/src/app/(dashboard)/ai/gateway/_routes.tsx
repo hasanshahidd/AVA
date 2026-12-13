@@ -13,7 +13,8 @@ import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, errText, getRoutes, type Connection, type Route, type RouteBody, type TestResult } from './_api';
-import { Empty, Failed, Loading, TD, TH, btn, compact, input, label, ms, primary, usd } from '@/components/ai/ui';
+import { Empty, Failed, Loading, TD, TH, btn, compact, input, label, ms, primary } from '@/components/ai/ui';
+import { Cost } from './_parts';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 function RouteForm({ route, connections, onDone }: { route: Route | null; connections: Connection[]; onDone: () => void }) {
@@ -141,7 +142,7 @@ export function RoutesTab() {
                           {r.enabled ? 'In use' : 'Off'}
                         </span>
                       </td>
-                      <td className={`${TD} tabular-nums`}>{compact(r.last_7d.requests)} calls · {usd(r.last_7d.cost_usd)}
+                      <td className={`${TD} tabular-nums`}>{compact(r.last_7d.requests)} calls · <Cost cost={r.price_basis ? r.last_7d.cost_usd : null} basis={r.price_basis} tokens={r.price_basis ? null : r.last_7d.requests} canSet={canEdit} />
                         {r.last_7d.errors > 0 && <span className="block text-[11px]" style={{ color: T.danger }}>{compact(r.last_7d.errors)} error{r.last_7d.errors === 1 ? '' : 's'}</span>}
                       </td>
                       {canEdit && <td className={TD} aria-live="polite">

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from grc.models import get_db
 from grc.routers.admin_router import check_permission, require_permission
 
-from . import bypass, content
+from . import bypass, content, refusals
 from . import keys as K
 from . import stats
 from .health import THRESHOLDS, health as route_health
@@ -157,6 +157,60 @@ def requests(range: Optional[Literal["24h", "7d", "30d"]] = "24h", start: Option
     # The filter choices depend on the range only: sent with the first page (a new filter starts there), not when paging.
     facets = stats.facets(db, tid, _since(range, start)) if page == 1 else None
     return {**out, "facets": facets, "capture": cfg["capture"], "can_read_content": check_permission(user, db, EDIT)}
+
+
+@router.get("/refusals", description="Calls refused before a route: bad, unknown, revoked or expired key, or a blocked "
+                                     "PC. One row per PC, key prefix and reason per minute, with its count")
+def refused(range: Optional[Literal["24h", "7d", "30d"]] = "24h", reason: Optional[Literal[tuple(refusals.REASONS)]] = None,
+            key_id: Optional[int] = None, host_id: Optional[int] = None, q: Optional[str] = Query(None, max_length=100),
+            page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100), db: Session = Depends(get_db),
+            user=Depends(require_view)):
+    tid = _tenant(db)
+    return {**refusals.listed(db, tid, _since(range, None), page, page_size, reason, key_id, host_id, q),
+            "can_edit": check_permission(user, db, EDIT)}
+
+
+@router.get("/blocked-pcs", description="PCs whose gateway calls are refused")
+def blocked_pcs(db: Session = Depends(get_db), user=Depends(require_view)):
+    tid = _tenant(db)
+    return {"items": refusals.blocked_list(db, tid), "can_edit": check_permission(user, db, EDIT)}
+
+
+class BlockIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_ip: Optional[str] = Field(None, max_length=45)
+    host_id: Optional[int] = None
+    note: Optional[str] = Field(None, max_length=300)
+
+
+@router.post("/blocked-pcs", status_code=201, description="Block a PC (its address, and the inventory asset that has it)")
+def block_pc(body: BlockIn, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    try:
+        row = refusals.block(db, K.tenant_row(db).slug, tid, body.client_ip, body.host_id, body.note, _who(user))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    what = row.label or row.client_ip or f"asset {row.host_asset_id}"
+    _audit(request, db, user, tid, "create", "ai_gateway_blocked_pc", row.id, what[:200],
+           f"Blocked AI gateway calls from {what}", after={"client_ip": row.client_ip, "host_asset_id": row.host_asset_id,
+                                                           "note": row.note})
+    db.commit()
+    return {"id": row.id}
+
+
+@router.delete("/blocked-pcs/{block_id}", description="Unblock a PC")
+def unblock_pc(block_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    from .models import AiGatewayBlockedHost as B
+    tid = _tenant(db)
+    row = db.query(B).filter(B.tenant_id == tid, B.id == block_id).first()
+    if row is None:
+        raise HTTPException(404, "Not blocked")
+    what = row.label or row.client_ip or f"asset {row.host_asset_id}"
+    _audit(request, db, user, tid, "delete", "ai_gateway_blocked_pc", row.id, what[:200],
+           f"Unblocked AI gateway calls from {what}", before={"client_ip": row.client_ip, "host_asset_id": row.host_asset_id})
+    db.delete(row)
+    db.commit()
+    return {"deleted": 1}
 
 
 def _request(db: Session, tid: int, row_id: int) -> AiGatewayRequest:

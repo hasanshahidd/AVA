@@ -26,8 +26,8 @@ from sqlalchemy.pool import StaticPool
 import grc.db as grc_db
 from grc.ai_gateway import gateway
 from grc.ai_gateway.customer import alerts, keys as K, limits, proxy, router as admin, router_v1, stats
-from grc.ai_gateway.customer.models import (AiGatewayKey, AiGatewayKeyUsage, AiGatewayPayload, AiGatewayRequest,
-                                           AiGatewayReservation, AiGatewayRoute)
+from grc.ai_gateway.customer.models import (AiGatewayBlockedHost, AiGatewayKey, AiGatewayKeyUsage, AiGatewayPayload,
+                                           AiGatewayRefusal, AiGatewayRequest, AiGatewayReservation, AiGatewayRoute)
 from grc.ai_gateway.models import AIGuardrailEvent
 from grc.ai_gateway.settings import default_settings
 from grc.models import AIUsageEvent, AuditLog, GRCUser, Permission, Role, RolePermission, Tenant, UserRole, get_db
@@ -65,6 +65,7 @@ def _tenant_db(slug, tid, name):
     eng = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, AiGatewayKey,
               AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, AiGatewayKeyUsage, AiGatewayReservation, WfEvent,
+              AiGatewayRefusal, AiGatewayBlockedHost,
               AIGuardrailEvent, AIUsageEvent):
         m.__table__.create(eng, checkfirst=True)
     make = sessionmaker(bind=eng, expire_on_commit=False)
@@ -199,7 +200,7 @@ def test_revoked_expired_unknown_and_other_tenant_keys_are_refused(env):
     with pytest.raises(Exception) as exc:
         sdk(env, raw[:-4] + "AAAA").chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
     assert getattr(exc.value, "status_code", None) == 401
-    assert rows(env) == []                                   # an unknown key has no tenant to log under
+    assert rows(env) == []                                   # an unknown key is counted as a refusal, not logged
     r = TestClient(env["app"]).post("/ai-gateway/v1/chat/completions", headers={"Authorization": f"Bearer {raw}",
                                     "X-Tenant-Slug": "bank-b"}, json={"model": "chat-default", "messages": []})
     assert r.status_code == 401                              # the request names another tenant than the key
@@ -215,7 +216,11 @@ def test_revoked_expired_unknown_and_other_tenant_keys_are_refused(env):
     with pytest.raises(Exception) as exc:
         client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
     assert exc.value.body["code"] == "key_revoked"
-    assert [r.error_class for r in rows(env)] == ["key_expired", "key_revoked"]
+    assert rows(env) == []                                   # refusals are counted apart, not in the request log
+    db.expire_all()
+    got = sorted((f.reason, f.key_prefix, f.count) for f in db.query(AiGatewayRefusal))
+    assert got == [("key_expired", k["prefix"], 1), ("key_revoked", k["prefix"], 1),
+                   ("unknown_key", k["prefix"], 1)]
     assert env["seen"] == []                                 # nothing reached the provider
 
 
