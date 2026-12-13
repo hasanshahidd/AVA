@@ -1713,3 +1713,65 @@ def test_a_claude_code_chat_reads_back_in_order_with_mid_turn_messages_and_its_s
         assert db.query(AiObsSession).count() == 0
     finally:
         db.close()
+
+
+def test_a_sessions_background_tasks_start_finish_and_run_on_and_its_thinking_shows(env):
+    import json as _json
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from grc.modules.ai_observability import local_usage as LU
+    sk = "11111111-2222-3333-4444-666666666666"
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=10)
+
+    def at(sec):
+        return (t0 + timedelta(seconds=sec)).isoformat() + "Z"
+
+    def ln(**kw):
+        return {"sessionId": sk, **kw}
+
+    def notice(uuid, pid, sec, body):
+        return ln(type="user", uuid=uuid, promptId=pid, timestamp=at(sec), origin={"kind": "task-notification"},
+                  message={"role": "user", "content": f"<task-notification>\n{body}\n</task-notification>"})
+
+    def result(uuid, tid, sec, text, **kw):
+        return ln(type="user", uuid=uuid, promptId="p1", timestamp=at(sec), **kw,
+                  message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]})
+    main = [
+        ln(type="user", uuid="u1", promptId="p1", timestamp=at(0), origin={"kind": "human"},
+           message={"role": "user", "content": "test and review"}),
+        ln(type="assistant", uuid="m1", timestamp=at(2), message={"id": "msg_1", "model": "claude-x", "content": [
+            {"type": "thinking", "thinking": "run tests in the background"},
+            {"type": "tool_use", "id": "toolu_B", "name": "Bash",
+             "input": {"command": "npm test", "description": "run tests", "run_in_background": True}},
+            {"type": "tool_use", "id": "toolu_A", "name": "Agent",
+             "input": {"description": "review", "prompt": "look", "run_in_background": True}},
+            {"type": "tool_use", "id": "toolu_C", "name": "Bash", "input": {"command": "sleep 999", "run_in_background": True}}]}),
+        result("r1", "toolu_B", 3, "Command running in background with ID: b123abc. Output is being written to: x"),
+        result("r2", "toolu_A", 3, "Async agent launched", toolUseResult={"agentId": "a123456789"}),
+        result("r3", "toolu_C", 3, "Command running in background with ID: c999zzz. Output is being written to: y"),
+        notice("n1", "p2", 60, "<task-id>b123abc</task-id>\n<tool-use-id>toolu_B</tool-use-id>\n<status>completed</status>\n"
+                               "<summary>tests passed</summary>"),
+        notice("n2", "p3", 120, "<task-id>a123456789</task-id>\n<status>failed</status>"),     # no tool-use-id: by task id
+    ]
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=78, host_name="pc78", name="pc78", ip_address="10.0.0.78", tenant_id=1)
+    payload = {"files": [{"key": "claude-code", "user": "u", "path": "C:/Users/u/.claude/projects/p/s.jsonl", "lines": main}]}
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")
+        sid = db.query(AiObsSession).filter(AiObsSession.session_key == sk).one().id
+    finally:
+        db.close()
+    page = env["client"].get(f"/ai-observability/sessions/{sid}/conversation").json()
+    assert ("thinking", "run tests in the background") in [(i["role"], i["text"]) for i in page["turns"][0]["items"]]
+    tasks = {t["id"]: t for t in env["client"].get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]}
+    assert set(tasks) == {"toolu_A", "toolu_B", "toolu_C"}
+    b, a, c = tasks["toolu_B"], tasks["toolu_A"], tasks["toolu_C"]
+    assert (b["kind"], b["name"], b["title"], b["status"], b["summary"]) == ("command", "Bash", "run tests", "done", "tests passed")
+    assert (b["started_turn_idx"], b["finished_turn_idx"], b["duration_ms"]) == (1, 2, 58000)
+    assert b["ended_at"] and b["agent_id"] is None
+    assert (a["kind"], a["agent_id"], a["status"], a["finished_turn_idx"], a["title"]) == ("agent", "a123456789", "failed", 3, "review")
+    assert (c["status"], c["ended_at"], c["finished_turn_idx"], c["title"]) == ("running", None, None, "sleep 999")
+    assert c["duration_ms"] >= 9 * 60 * 1000
+    detail = env["client"].get(f"/ai-observability/sessions/{sid}").json()
+    assert (detail["background"], detail["tool_calls"], detail["files"]) == (3, 3, 0)

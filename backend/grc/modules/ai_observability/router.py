@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import datetime
+import json
+import re
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -127,8 +129,12 @@ def session_detail(sid: str, db: Session = Depends(get_db), user=Depends(require
         return out
     if not sid.isdigit():
         raise HTTPException(404, "Session not found")
-    out = stats.session_detail(db, tid, _session(db, tid, int(sid)), check_permission(user, db, EDIT))
+    s = _session(db, tid, int(sid))
+    out = stats.session_detail(db, tid, s, check_permission(user, db, EDIT))
     _with_findings(db, tid, out["rule_hits"])
+    out["background"] = len(background_tasks(db, tid, s, False))
+    out["tool_calls"] = sum(t["tool_calls"] or 0 for t in out["turns"])
+    out["files"] = len((s.activity or {}).get("files") or {})    # distinct files touched (the most used 200 are kept)
     return out
 
 
@@ -299,6 +305,110 @@ def session_call(sid: int, call_id: str, request: Request, db: Session = Depends
     return {"call_id": span_id, "tool": sp.tool_name, "status": sp.status, "duration_ms": sp.duration_ms,
             "started_at": stats.iso(sp.started_at), "turn_idx": idx, "items": [item(p) for p in in_order(ps)],
             "agent": {"id": started, "items": [item(p) for p in in_order(subs)]} if started else None}
+
+
+_BG_STATUS = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}
+_BG_ID = re.compile(r"\bwith ID: ([A-Za-z0-9_-]{4,40})")       # "Command running in background with ID: b01i11aq7."
+RUNNING_FOR = timedelta(days=1)       # no finish notice and the session quiet longer than this: "unknown", not "running"
+
+
+def _chunks(xs, n: int = 500):
+    xs = sorted(xs)
+    return (xs[i:i + n] for i in range(0, len(xs), n))
+
+
+def _bg_title(text: Optional[str]) -> Optional[str]:
+    """What a background call was asked: its description, command or task (the stored, masked tool input)."""
+    if not text:
+        return None
+    try:
+        a = json.loads(text)
+    except ValueError:
+        a = None
+    v = next((a[k] for k in ("description", "command", "prompt") if isinstance(a, dict) and isinstance(a.get(k), str)
+              and a[k].strip()), None) if isinstance(a, dict) else text
+    return v.strip()[:200] if isinstance(v, str) else None
+
+
+def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> List[Dict[str, Any]]:
+    """The jobs a session started that ran on beside the chat: commands run in the background, and sub-agents. Each
+    finishes with a <task-notification> notice (matched by its tool-use-id, else its task id). Read off the stored
+    text: nothing is found for a session read without text capture."""
+    from grc.modules.ai_observability.local_usage import _sid, task_notice
+    T, P, S = AiObsTurn, AiObsPayload, AiObsSpan
+    order = [r[0] for r in db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id).order_by(T.started_at, T.id)]
+    if not order:
+        return []
+    numbered = {t: i for i, t in enumerate(order, 1)}
+    in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
+    live = P.tenant_id == tid, P.deleted_at.is_(None), P.turn_id.in_(in_session)
+    bg = {p.span_id for p in db.query(P.span_id).filter(*live, P.role == "tool_input",
+                                                        P.text.like('%"run_in_background": true%'))}
+    agents = {p.span_id: p.agent[1:] for p in db.query(P.span_id, P.agent).filter(*live, P.role == "tool_output",
+                                                                                   P.agent.like("@%"))}
+    notices = []
+    for p in db.query(P.id, P.turn_id, P.at, P.text).filter(*live, P.role == "event", P.text.like("%<task-notification>%")):
+        n = task_notice(p.text)
+        if n:
+            notices.append((p, n))
+    notices.sort(key=lambda r: (r[0].at or datetime.min, r[0].id))         # the latest notice of a task wins
+    ids = bg | set(agents) | {_sid(n["tool-use-id"]) for _, n in notices if n.get("tool-use-id")}
+    spans, texts = {}, {}
+    for chunk in _chunks(ids):
+        for sp in db.query(S).filter(S.tenant_id == tid, S.turn_id.in_(in_session), S.kind == "execute_tool",
+                                     S.span_id.in_(chunk)):
+            spans[sp.span_id] = sp
+        for p in db.query(P.span_id, P.role, P.text).filter(*live, P.role.in_(("tool_input", "tool_output")),
+                                                            P.span_id.in_(chunk)):
+            texts[(p.span_id, p.role)] = p.text
+    task_of = {}                                                           # a task's own id -> the call that started it
+    for sid_, sp in spans.items():
+        m = _BG_ID.search((texts.get((sid_, "tool_output")) or "")[:400])
+        for k in (agents.get(sid_), m.group(1) if m else None):
+            if k:
+                task_of[k] = sid_
+    done = {}
+    for p, n in notices:
+        sid_ = _sid(n["tool-use-id"]) if n.get("tool-use-id") else task_of.get(n.get("task-id") or "")
+        if sid_ in spans:
+            done[sid_] = (p, n)
+    now, out = datetime.utcnow(), []
+    for sid_, sp in spans.items():
+        agent = agents.get(sid_)
+        ended, status, fin, summary = None, None, None, None
+        if sid_ in done:
+            p, n = done[sid_]
+            ended, status = p.at, _BG_STATUS.get((n.get("status") or "").lower(), "unknown")
+            fin, summary = numbered.get(p.turn_id), n.get("summary")
+        elif sid_ not in bg and (sid_, "tool_output") in texts:            # a sub-agent run in the foreground
+            ended = sp.started_at + timedelta(milliseconds=sp.duration_ms or 0)
+            status, fin = ("failed" if sp.status == "error" else "done"), numbered.get(sp.turn_id)
+        else:
+            status = "running" if now - s.last_at <= RUNNING_FOR else "unknown"
+        end = ended or (now if status == "running" else None)
+        out.append({"id": sid_, "kind": "agent" if agent or sp.tool_name in ("Agent", "Task") else "command",
+                    "name": sp.tool_name or sp.name, "title": _bg_title(texts.get((sid_, "tool_input"))) if can_read else None,
+                    "summary": summary[:200] if can_read and summary else None,
+                    "started_at": stats.iso(sp.started_at), "ended_at": stats.iso(ended),
+                    "duration_ms": max(0, int((end - sp.started_at).total_seconds() * 1000)) if end else None,
+                    "status": status, "started_turn_idx": numbered.get(sp.turn_id), "finished_turn_idx": fin,
+                    "agent_id": agent})
+    return sorted(out, key=lambda r: (r["started_at"] or "", r["id"]))
+
+
+@router.get("/sessions/{sid}/background", description="The session's background jobs (commands run in the background, "
+                                                       "sub-agents): when each started and finished and how it ended "
+                                                       "(what each was asked: admins; audited)")
+def session_background(sid: int, request: Request, db: Session = Depends(get_db), user=Depends(require_view)):
+    tid = _tenant(db)
+    s = _session(db, tid, sid)
+    can_read = check_permission(user, db, EDIT)
+    tasks = background_tasks(db, tid, s, can_read)
+    if can_read and any(t["title"] or t["summary"] for t in tasks):
+        _audit(request, db, user, tid, "view", "ai_observability_session", s.id, s.session_key,
+               f"Viewed the background tasks' captured text of AI observability session {s.id}")
+        db.commit()
+    return {"tasks": tasks}
 
 
 def in_order(ps: list) -> list:
