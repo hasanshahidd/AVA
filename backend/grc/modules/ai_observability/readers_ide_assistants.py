@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from . import readers_files as RF
 from .local_usage import USAGE_SOURCES, Rec, _int, _sid, parse_codex, register
 from .readers_files import _at, _chat, _meta, _result, _say, _stem, _text, _title, _tool, parse_gemini
-from .readers_sqlite import _OPENCODE_QUERIES, _d, _j, _k, _l, _opencode, _Recs, _s, _when
+from .readers_sqlite import _OPENCODE_CAPS, _OPENCODE_QUERIES, _d, _j, _k, _l, _opencode, _Recs, _s, _when
 
 Parser = Callable[[List[Dict[str, Any]], str], List[Rec]]
 
@@ -116,7 +116,7 @@ def _cody(r: _Recs, o: Dict[str, Any]) -> None:
         if _s(o.get("reply")) or _s(o.get("error")):
             call = _k(turn, "a")
             r.chat(sk, ts, turn, call, model=o.get("model"), error=bool(_s(o.get("error"))))
-            r.reply(sk, ts, turn, call, o.get("reply"), call)
+            r.reply(sk, ts, turn, call, o.get("reply") or o.get("error"), call)   # a failed answer: its error
         return
     if not _s(o.get("tool_id")):
         return
@@ -220,6 +220,7 @@ def parse_trae(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 
 # ─── Auggie CLI (~/.augment/sessions-v2/<cwd slug>/<session id>.jsonl: pi session format v3) ─────────────────
 # {"type":"session", id, cwd, timestamp}; {"type":"session_info", name} (pi's /name, the latest wins);
+# {"type":"custom_message", customType, content, display} (an extension's or hook's note sent to the model);
 # {"type":"message", id, timestamp, message: {role: user | assistant |
 # toolResult | bashExecution, ...}}; assistant content [text | thinking | toolCall {id, name, arguments}], model,
 # provider, usage {input, output, cacheRead, cacheWrite}, stopReason, errorMessage. Sources: bordenet/spindle
@@ -239,6 +240,9 @@ def parse_auggie(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             out += _meta(sk, ts, cwd=_s(o.get("cwd")))
             continue
         m, eid = _d(o.get("message")), str(o.get("id") or o.get("timestamp"))
+        if o.get("type") == "custom_message":      # an extension's / hook's note put in the AI's context: no person's
+            out += _say(sk, ts, turn, f"c:{eid}", "event", _text(o.get("content")))
+            continue
         role = m.get("role") if o.get("type") == "message" else None
         if role == "user":
             turn = eid
@@ -299,15 +303,15 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         # shortcut: Tabnine documents only "~/.tabnine/opencode" (6.7.7); the database sits at most two folders down
         "globs": ["~/.tabnine/opencode/opencode*.db", "~/.tabnine/opencode/*/opencode*.db",
                   "~/.tabnine/opencode/*/opencode/opencode*.db"],
-        "queries": _OPENCODE_QUERIES},
+        "queries": _OPENCODE_QUERIES, "caps": _OPENCODE_CAPS},
     "auggie-cli": {
         "name": "Auggie CLI (Augment)", "format": "auggie-cli", "kind": "jsonl",
         "globs": ["~/.augment/sessions-v2/*/*.jsonl"],
-        "keep": {"type": ["session", "message", "session_info"]},
-        "drop": ["message.details", "message.sections", "message.toolsAdded", "message.toolsRemoved",
+        "keep": {"type": ["session", "message", "session_info", "custom_message"]},
+        "drop": ["details", "message.details", "message.sections", "message.toolsAdded", "message.toolsRemoved",
                  "message.content.*.thinking", "message.content.*.thinkingSignature",
                  "message.content.*.thoughtSignature", "message.content.*.data", "message.nestedCalls"],
-        "caps": {"message.content.*.arguments": 2048, "message.output": 2048}},
+        "caps": {"message.content.*.arguments": 8192, "message.output": 8192}},
 }
 
 PARSERS = {"vscode-ext-chats": parse_vscode_ext_chats, "trae": parse_trae, "trae-cli": _renamed(parse_codex, "TRAE CLI"),

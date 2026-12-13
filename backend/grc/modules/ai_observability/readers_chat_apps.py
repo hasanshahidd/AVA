@@ -91,6 +91,13 @@ def parse_open_interpreter(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             out.append(Rec("turn", sk, ts, turn, {"name": "Open Interpreter"}))
             if isinstance(text, str) and text.strip():
                 out.append(Rec("text", sk, ts, turn, {"line": f"u{i}", "role": "prompt", "text": text}))
+        elif role == "user" and typ in ("image", "file"):          # sent with the prompt before it
+            if turn is None:
+                turn, tool = f"m{i}", None
+                out.append(Rec("turn", sk, ts, turn, {"name": "Open Interpreter"}))
+            shown = text if typ == "file" or m.get("format") == "path" else ""   # never an image's base64 bytes
+            out.append(Rec("text", sk, ts, turn, {"line": f"u{i}", "role": "prompt",
+                                                  "text": f"[{typ}] {shown or ''}".strip()}))
         elif role == "assistant" and typ == "message" and isinstance(text, str) and text.strip():
             sid = _sid(f"a{i}")
             out.append(_oi_step(sk, ts, turn, sid, kind="chat", name="model call"))
@@ -453,7 +460,36 @@ def _warp_args(f: int, t: Dict[int, List[Any]]) -> Tuple[str, Any]:
         return name, {"query": _str(t, 1), "path": _str(t, 3)}
     if f == 15:
         return name, {"patterns": [x.decode("utf-8", "replace") for x in t.get(1, [])], "path": _str(t, 2)}
+    if f == 19:                                     # Subagent {task_id, payload}: the sub-agent's own task
+        return name, {"task_id": _str(t, 1), "prompt": _str(t, 2)}
+    if f == 35:                                     # RunAgents {summary, base_prompt, agent_run_configs {name, prompt}}
+        runs = [_pb(x) for x in t.get(8, [])]
+        return name, {"summary": _str(t, 1), "prompt": _str(t, 2),
+                      "agents": [{"name": _str(a, 1), "prompt": _str(a, 2)} for a in runs] or None}
     return name, None
+
+
+def _warp_strs(m: Dict[int, List[Any]], f: int) -> List[str]:
+    return [x.decode("utf-8", "replace") for x in m.get(f, []) if isinstance(x, bytes)]
+
+
+def _warp_output(res: Dict[int, List[Any]]) -> Tuple[Optional[str], bool]:
+    """A non-shell tool result's text (task.proto ToolCallResult) and whether it failed: the sub-agent's answer,
+    the files grep / glob matched, or the error message of a result that failed."""
+    if res.get(23):                                 # SubagentResult {payload}
+        return _str(_sub(res, 23), 1), False
+    f = next((k for k in (3, 5, 6, 9, 10, 16) if res.get(k)), None)   # results with {success = 1, error = 2}
+    if f is None:
+        return None, False
+    r = _sub(res, f)
+    if r.get(2):
+        return _str(_sub(r, 2), 1), True
+    ok = _sub(r, 1)
+    if f == 9:                                      # GrepResult: matched_files {file_path, matched_lines}
+        return "\n".join(p for p in (_str(_pb(x), 1) for x in ok.get(1, [])) if p) or None, False
+    if f == 10:                                     # FileGlobResult: matched_files
+        return "\n".join(_warp_strs(ok, 1)) or None, False
+    return None, False
 
 
 def _warp_charges(md: Dict[int, List[Any]]) -> Dict[str, int]:
@@ -478,7 +514,7 @@ def _warp_request(r: _Recs, sk: str, req: Dict[str, Any]) -> None:
            error=_one(md, 4) == 3, **_warp_charges(md))
 
 
-def _warp_tool_result(r: _Recs, sk: str, ts: datetime, res: Dict[int, List[Any]]) -> None:
+def _warp_tool_result(r: _Recs, sk: str, ts: datetime, res: Dict[int, List[Any]], subs: Dict[str, str]) -> None:
     cid = _str(res, 1)
     if not cid:
         return
@@ -490,13 +526,43 @@ def _warp_tool_result(r: _Recs, sk: str, ts: datetime, res: Dict[int, List[Any]]
     elif res.get(43):                               # denied by a hook
         r.tool_end(sk, ts, None, _k(sk, "t", cid), True)
     elif any(f in res for f in range(3, 43) if f != 11):
-        r.tool_end(sk, ts, None, _k(sk, "t", cid))
+        text, failed = _warp_output(res)
+        r.tool_end(sk, ts, None, _k(sk, "t", cid), failed, text)
+        if cid in subs and r and r[-1].kind == "text":   # the sub-agent's answer: its own lines nest under this step
+            r[-1].data["agent"] = f"@{subs[cid]}"
+
+
+def _warp_message(r: _Recs, sk: str, m: Dict[int, List[Any]], ts: datetime, mid: str, req: Dict[str, Any],
+                  subs: Dict[str, str], sub_task: bool) -> None:
+    if m.get(2) and sub_task:                       # UserQuery {query}: the task a sub-agent was given (the root
+        q = _str(_sub(m, 2), 1)                     # task's prompts are the ai_queries rows)
+        if q and q.strip():
+            r.append(Rec("text", sk, ts, None, {"line": _k(sk, "q", mid), "role": "prompt", "text": q}))
+    elif m.get(3):
+        r.reply(sk, ts, None, _k(sk, "o", mid), _str(_sub(m, 3), 1), req["span"])
+    elif m.get(4):
+        tc = _sub(m, 4)
+        f = next((k for k in sorted(tc) if k != 1), None)
+        if _str(tc, 1) and f is not None:
+            name, args = _warp_args(f, _sub(tc, f))
+            if f == 19 and args.get("task_id"):
+                subs[_str(tc, 1)] = args["task_id"]
+            r.tool(sk, ts, None, _k(sk, "t", _str(tc, 1)), name, {k: v for k, v in (args or {}).items() if v},
+                   parent=req["span"])
+    elif m.get(5):
+        _warp_tool_result(r, sk, ts, _sub(m, 5), subs)
+    elif m.get(25):
+        req["model"] = _str(_sub(m, 25), 1)
+    elif m.get(30):
+        req["meta"] = _sub(m, 30)
 
 
 def _warp_task(r: _Recs, sk: str, blob: bytes) -> None:
     reqs: Dict[str, Dict[str, Any]] = {}
-    task = _pb(blob)
-    if not _str(_sub(task, 3), 1):                   # the root task (no parent): its description names the chat
+    subs: Dict[str, str] = {}                       # tool call id -> the sub-agent task it started
+    task, first = _pb(blob), len(r)
+    sub_task = bool(_str(_sub(task, 3), 1))         # it has a parent: a sub-agent's task
+    if not sub_task:                                # the root task: its description names the chat
         r.title(sk, _str(task, 2))
     for raw in task.get(5, []):
         m = _pb(raw)
@@ -505,24 +571,21 @@ def _warp_task(r: _Recs, sk: str, blob: bytes) -> None:
             continue
         req = reqs.setdefault(rid, {"span": _k(sk, "r", rid or mid), "first": ts, "last": ts})
         req["first"], req["last"] = min(req["first"], ts), max(req["last"], ts)
-        if m.get(3):
-            r.reply(sk, ts, None, _k(sk, "o", mid), _str(_sub(m, 3), 1), req["span"])
-        elif m.get(4):
-            tc = _sub(m, 4)
-            f = next((k for k in sorted(tc) if k != 1), None)
-            if _str(tc, 1) and f is not None:
-                name, args = _warp_args(f, _sub(tc, f))
-                r.tool(sk, ts, None, _k(sk, "t", _str(tc, 1)), name, {k: v for k, v in (args or {}).items() if v},
-                       parent=req["span"])
-        elif m.get(5):
-            _warp_tool_result(r, sk, ts, _sub(m, 5))
-        elif m.get(25):
-            req["model"] = _str(_sub(m, 25), 1)
-        elif m.get(30):
-            req["meta"] = _sub(m, 30)
+        _warp_message(r, sk, m, ts, mid, req, subs, sub_task)
     for req in reqs.values():
         if req.get("model") or req.get("meta"):
             _warp_request(r, sk, req)
+    if sub_task and _str(task, 1):
+        _warp_tag(r[first:], _str(task, 1)[:36])
+
+
+def _warp_tag(recs: List[Rec], agent: str) -> None:
+    """A sub-agent's own lines: shown inside the step that started it, never as the person's."""
+    for x in recs:
+        if x.kind == "text":
+            x.data.setdefault("agent", agent)
+        elif x.kind == "span" and x.data.get("kind"):
+            x.data["agent_name"] = "sub-agent"
 
 
 def parse_warp(lines: List[Dict[str, Any]], path: str) -> List[Rec]:

@@ -384,3 +384,50 @@ def test_warp_root_task_description_names_the_conversation(tmp_path):
     assert _titles(_read("warp", _warp_db(tmp_path / "a.sqlite", named))[2]) == {"conv1": "List the repo files"}
     child = _f(1, "task2") + _f(2, "sub-task") + _f(3, _f(1, "task1"))     # a sub-agent's task: not the chat's name
     assert _titles(_read("warp", _warp_db(tmp_path / "b.sqlite", child))[2]) == {}
+
+
+# ─── whole chat: attachments, sub-agents, tool outputs ───────────────────────
+
+def test_open_interpreter_files_and_images_sent_with_a_prompt():
+    msgs = [{"role": "user", "type": "message", "content": "read this"},
+            {"role": "user", "type": "file", "content": "/w/notes.txt"},
+            {"role": "user", "type": "image", "format": "base64.png", "content": "iVBORw0KGgo="},
+            {"role": "user", "type": "image", "format": "path", "content": "/w/shot.png"}]
+    recs = RC.parse_open_interpreter([LU.header_line(0, T0 / 1000, {})] + msgs, "/h/c/conversations/x.json")
+    assert [r.turn for r in _k(recs, "turn")] == ["m0"]
+    assert _texts(recs, "prompt") == ["read this", "[file] /w/notes.txt", "[image]", "[image] /w/shot.png"]
+    assert all(r.turn == "m0" for r in recs if r.kind == "text")
+
+
+def _warp_sub_tasks():
+    root = [_msg("o1", "r1", S0 + 1, 3, _f(1, "Delegating.")),
+            _msg("t1", "r1", S0 + 2, 4, _f(1, "callS") + _f(19, _f(1, "task2") + _f(2, "find the TODOs"))),
+            _msg("t2", "r1", S0 + 9, 5, _f(1, "callS") + _f(23, _f(1, "3 TODOs found"))),
+            _msg("t3", "r1", S0 + 10, 4, _f(1, "callG") + _f(9, _f(1, "TODO") + _f(2, "/w"))),
+            _msg("t4", "r1", S0 + 11, 5, _f(1, "callG") + _f(9, _f(1, _f(1, _f(1, "/w/a.py")) + _f(1, _f(1, "/w/b.py"))))),
+            _msg("t5", "r1", S0 + 12, 4, _f(1, "callR") + _f(5, _f(1, _f(1, "/w/gone.py")))),
+            _msg("t6", "r1", S0 + 13, 5, _f(1, "callR") + _f(5, _f(2, _f(1, "file not found"))))]
+    sub = [_msg("s1", "r2", S0 + 3, 2, _f(1, "find the TODOs")),
+           _msg("s2", "r2", S0 + 8, 3, _f(1, "3 TODOs found"))]
+    return (_f(1, "task1") + b"".join(_f(5, m) for m in root),
+            _f(1, "task2") + _f(3, _f(1, "task1")) + b"".join(_f(5, m) for m in sub))
+
+
+def test_warp_sub_agent_lines_nest_under_the_step_that_started_it(tmp_path):
+    root, sub = _warp_sub_tasks()
+    p = _warp_db(tmp_path / "warp.sqlite", root)
+    _db(p, "", [("INSERT INTO agent_tasks (conversation_id, task_id, task, last_modified_at) VALUES (?,?,?,?)",
+                 ("conv1", "task2", sub, "2026-12-10 10:00:08"))])
+    recs = _read("warp", p)[2]
+    texts = {(r.data["role"], r.data["text"]): r.data for r in recs if r.kind == "text"}
+    call = texts[("tool_input", json.dumps({"task_id": "task2", "prompt": "find the TODOs"}, indent=1))]
+    assert texts[("tool_output", "3 TODOs found")]["agent"] == "@task2"          # the parent's step that started it
+    assert texts[("tool_output", "3 TODOs found")]["span_id"] == call["span_id"]
+    assert texts[("prompt", "find the TODOs")]["agent"] == "task2"               # the sub-agent's task, not a person's
+    assert texts[("reply", "3 TODOs found")]["agent"] == "task2"
+    assert texts[("prompt", "list files")].get("agent") is None and texts[("reply", "Delegating.")].get("agent") is None
+    assert texts[("tool_output", "/w/a.py\n/w/b.py")]["span_id"] == RC._k("conv1", "t", "callG")
+    assert texts[("tool_output", "file not found")]["span_id"] == RC._k("conv1", "t", "callR")
+    ends = {r.data["span_id"]: r.data["status"] for r in recs if r.kind == "span" and "kind" not in r.data}
+    assert ends[RC._k("conv1", "t", "callR")] == "error" and ends[RC._k("conv1", "t", "callG")] is None
+    assert [r.ts for r in recs if r.ts] == sorted(r.ts for r in recs if r.ts)    # one timeline, in time order

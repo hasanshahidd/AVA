@@ -52,7 +52,7 @@ def _put(path, key, value):
 def _read(path, cursors=None):
     spec = LU._source_spec("windsurf", RW.SOURCES["windsurf"])
     rows, nxt = LU.sqlite_rows(path, spec, cursors or {})
-    rows = json.loads(json.dumps(rows))                       # as sent over the wire
+    rows = json.loads(json.dumps([LU.slim(r, spec, LU.STRING_CAP_TEXT) for r in rows]))   # as sent over the wire
     return rows, nxt, RW.parse_windsurf(rows, path)
 
 
@@ -90,7 +90,7 @@ TR = [
     {"status": "done", "type": "user_input",
      "user_input": {"rules_applied": {"always_on": ["r.md"]}, "user_response": "create a hello world file"}},
     {"planner_response": {"response": "I'll create it."}, "status": "done", "type": "planner_response"},
-    {"code_action": {"new_content": "print('hello')\n" * 400, "path": "/w/hello.py"}, "status": "done",
+    {"code_action": {"new_content": "print('hello')\n" * 800, "path": "/w/hello.py"}, "status": "done",
      "type": "code_action"},
     {"run_command": {"command": "python hello.py"}, "status": "error", "type": "run_command"},
     {"checkpoint": {"note": "x"}, "status": "done", "type": "checkpoint"},
@@ -101,7 +101,7 @@ TR = [
 def test_transcript():
     spec = LU._source_spec("windsurf-transcripts", RW.SOURCES["windsurf-transcripts"])
     lines = [LU.slim(o, spec, LU.STRING_CAP_TEXT) for o in TR]
-    assert len(lines[2]["code_action"]["new_content"]) == 2048
+    assert len(lines[2]["code_action"]["new_content"]) == 8192          # tool text: the store's tool cap
     head = {"$file": {"line": 3, "mtime": "2026-12-10T10:00:00Z"}}
     recs = RW.parse_windsurf_transcript([head] + lines, TR_PATH)
     assert {r.session for r in recs} == {SID1}
@@ -124,3 +124,27 @@ def test_transcript_needs_file_time_and_continues_turn():
     assert RW.parse_windsurf_transcript(TR, TR_PATH) == []                       # no file time: nothing invented
     later = RW.parse_windsurf_transcript([{"$file": {"line": 9, "mtime": T0 / 1000}}] + TR[1:2], TR_PATH)
     assert [r.turn for r in later] == [None, None]                               # joins the session's latest turn
+
+
+def test_long_session_list_is_read_whole(tmp_path):
+    db = str(tmp_path / "state.vscdb")
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+    con.commit()
+    con.close()
+    sessions = [{"sessionId": f"s-{i:04d}", "title": f"Chat {i} " + "t" * 400, "updatedAt": T0 + i} for i in range(200)]
+    _put(db, "windsurf.acp.metadataCache", {"sessions": sessions})
+    assert len(json.dumps({"sessions": sessions})) > LU.STRING_CAP_TEXT
+    rows, _, recs = _read(db)
+    assert len(rows) == 200 and len({r.session for r in recs if "title" in r.data}) == 200
+
+
+def test_transcript_notes_are_events_and_step_output_is_the_tool_output():
+    head = {"$file": {"line": 0, "mtime": "2026-12-10T10:00:00Z"}}
+    lines = [TR[0], {"type": "run_command", "status": "done", "run_command": {"command_line": "ls", "output": "a.txt"}},
+             {"type": "error_message", "status": "done", "error_message": {"message": "model overloaded"}}]
+    recs = RW.parse_windsurf_transcript([head] + lines, TR_PATH)
+    assert [t.data["text"] for t in _k(recs, "text", role="tool_output")] == ["a.txt"]
+    assert "a.txt" not in _k(recs, "text", role="tool_input")[0].data["text"]
+    assert [t.data["text"] for t in _k(recs, "text", role="event")] == ["model overloaded"]
+    assert [t.data["text"] for t in _k(recs, "text", role="prompt")] == ["create a hello world file"]

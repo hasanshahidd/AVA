@@ -119,7 +119,8 @@ def test_cut_line_still_gives_the_call():
     recs = CD.parse_mcp_log(_lines(LU.cut_utf8(full, LU.STRING_CAP_NO_TEXT)), LOG)
     call = _k(recs, "span", kind="execute_tool")[0]
     assert call.data["tool_name"] == "mcp__db__query" and call.session == "mcp:db:2026-12-10"
-    assert not _k(recs, "text")
+    sent = _k(recs, "text", role="tool_input")[0].data          # what it was asked, up to the cut
+    assert sent["span_id"] == call.data["span_id"] and sent["text"].startswith('{"sql": "xxx')
 
 
 def test_ids_are_stable_across_files_and_chunks():
@@ -129,7 +130,7 @@ def test_ids_are_stable_across_files_and_chunks():
     b = CD.parse_mcp_log(lines, LOG.replace("mcp-server-files.log", "mcp1.log"))   # rotated / shared mcp.log copy
     assert [(r.kind, r.session, r.turn, json.dumps(r.data, sort_keys=True, default=str)) for r in a] == \
         [(r.kind, r.session, r.turn, json.dumps(r.data, sort_keys=True, default=str)) for r in b]
-    # a reply whose call came in an earlier chunk is dropped, never attached to a wrong call
+    # a reply whose call came in an earlier chunk is never attached to a wrong call (an empty one gives nothing)
     assert CD.parse_mcp_log(lines[1:], LOG) == []
 
 
@@ -163,3 +164,29 @@ def test_cut_line_never_takes_an_arguments_id_for_the_call_id():
                                    _server("2026-12-10T10:00:02Z", 3, {"content": []})), LOG)
     assert len(_k(recs, "span", kind="execute_tool")) == 1
     assert [r for r in _k(recs, "span") if "kind" not in r.data] == []     # reply 3 is not this call's
+
+
+def test_reply_in_a_later_chunk_still_shows_its_output():
+    first = _lines(_client("2026-12-10T10:00:01Z", 4, "read_file", {"path": "/a"}))
+    later = _lines(_server("2026-12-10T10:00:09Z", 4, {"content": [{"type": "text", "text": "file body"}]}),
+                   _server("2026-12-10T10:00:09.100Z", 5, {"tools": [{"name": "x"}]}))     # tools/list: not a result
+    a, b = CD.parse_mcp_log(first, LOG), CD.parse_mcp_log(later, LOG)
+    call, step = _k(a, "span", kind="execute_tool")[0], _k(b, "span", kind="execute_tool")
+    assert len(step) == 1 and step[0].data["span_id"] != call.data["span_id"]   # never joined by the id alone
+    assert step[0].data.get("tool_name") is None and not step[0].data.get("target")   # the call already counted
+    out = _k(b, "text", role="tool_output")
+    assert [o.data["text"] for o in out] == ["file body"] and out[0].data["span_id"] == step[0].data["span_id"]
+    assert out[0].ts == datetime(2026, 12, 10, 10, 0, 9) and _k(b, "turn")[0].turn == "mcp:files:2026-12-10"
+    assert b == CD.parse_mcp_log(later, LOG)                 # the same ids when read again
+
+
+def test_cut_reply_keeps_the_output_up_to_the_cut():
+    body = "line one\n" + "y" * 3000
+    full = _server("2026-12-10T10:00:02Z", 3, {"content": [{"type": "text", "text": body}]})
+    recs = CD.parse_mcp_log(_lines(_client("2026-12-10T10:00:01Z", 3, "read_file", {"path": "/big"}),
+                                   LU.cut_utf8(full, 600)), LOG)
+    out = _k(recs, "text", role="tool_output")[0].data["text"]
+    assert out.startswith("line one\nyyy") and len(out) < len(body)
+    # a cut inside an escape (\n) still decodes what came before it
+    cut = LU.cut_utf8(full, full.index("\\n") + 1)
+    assert CD._reply_text(None, cut.split("Message from server: ", 1)[1]) == "line one"

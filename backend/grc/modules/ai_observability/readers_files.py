@@ -20,7 +20,8 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
-from .local_usage import USAGE_SOURCES, Rec, _int, _json_text, _sid, _ts, parse_claude_code, register, tool_target
+from .local_usage import (USAGE_SOURCES, Rec, _int, _json_text, _sid, _ts, _typed, parse_claude_code, register,
+                          tool_target)
 
 # ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -125,36 +126,50 @@ def _title(sk: str, name: Any, *unnamed: str) -> List[Rec]:
 
 def _tool(sk: str, ts: datetime, turn: Optional[str], sid: str, name: Any, args: Any, *, parent: Optional[str] = None,
           end: Optional[datetime] = None, agent: Optional[str] = None, status: Optional[str] = None,
-          text: bool = True) -> List[Rec]:
-    """A tool call step (+ its input text)."""
+          text: bool = True, by: Optional[str] = None) -> List[Rec]:
+    """A tool call step (+ its input text). agent: the step's agent name ("sub-agent"); by: the sub-agent whose line
+    this is (its own id), so the chat shows it inside the step that started it."""
     n = str(name or "tool")[:200]
     out = [Rec("span", sk, ts, turn, {"span_id": sid, "parent_span_id": parent, "kind": "execute_tool", "name": n,
                                       "tool_name": n if name else None, "start": ts, "end": end or ts,
                                       "agent_name": agent, "status": status, "target": tool_target(n, args)})]
     if text and args not in (None, "", {}):
-        out.append(Rec("text", sk, ts, turn, {"line": sid, "role": "tool_input", "text": _json_text(args), "span_id": sid}))
+        out.append(Rec("text", sk, ts, turn, {"line": sid, "role": "tool_input", "text": _json_text(args), "span_id": sid,
+                                              **({"agent": by} if by else {})}))
     return out
 
 
 def _result(sk: str, ts: datetime, turn: Optional[str], sid: str, output: Any, error: bool = False,
-            text: bool = True) -> List[Rec]:
-    """A tool call's end (+ its output text)."""
-    out = [Rec("span", sk, ts, turn, {"span_id": sid, "end": ts, "status": "error" if error else None})]
+            text: bool = True, by: Optional[str] = None) -> List[Rec]:
+    """A tool call's end (+ its output text), filed with the call's turn ("result"). by: the sub-agent whose line
+    this is, or "@<id>" on the call that started sub-agent <id>."""
+    out = [Rec("span", sk, ts, turn, {"span_id": sid, "end": ts, "status": "error" if error else None, "result": True})]
     body = output if isinstance(output, str) else (_text(output) if isinstance(output, list) else
                                                    _json_text(output) if output is not None else "")
     if text and body:
-        out.append(Rec("text", sk, ts, turn, {"line": sid, "role": "tool_output", "text": body, "span_id": sid}))
+        out.append(Rec("text", sk, ts, turn, {"line": sid, "role": "tool_output", "text": body, "span_id": sid,
+                                              "result": True, **({"agent": by} if by else {})}))
     return out
 
 
 def _say(sk: str, ts: datetime, turn: Optional[str], line: str, role: str, text: str,
-         span: Optional[str] = None) -> List[Rec]:
+         span: Optional[str] = None, by: Optional[str] = None, queued: bool = False) -> List[Rec]:
+    """One chat line. by: the sub-agent whose line it is; queued: a message that arrived while the AI worked."""
     if not isinstance(text, str) or not text.strip():
         return []
-    d = {"line": _sid(line), "role": role, "text": text}
+    d: Dict[str, Any] = {"line": _sid(line), "role": role, "text": text}
     if span:
         d["span_id"] = span
+    if by:
+        d["agent"] = by[:40]
+    if queued:
+        d["queued"] = True
     return [Rec("text", sk, ts, turn, d)]
+
+
+def _who(text: Any) -> str:
+    """"prompt" for a person's words, "event" for a notice no person typed (a background task's, another session's)."""
+    return "prompt" if _typed(text if isinstance(text, str) else "", None) else "event"
 
 
 def _chat(sk: str, ts: datetime, turn: Optional[str], sid: str, **kw: Any) -> Rec:
@@ -223,29 +238,99 @@ def _vs_session(lines: List[Dict[str, Any]]) -> Dict[str, Any]:
     return state if state is not None else {"requests": loose}
 
 
-def _vs_tools_from_response(sk: str, ts: datetime, rid: str, mid: str, r: Dict[str, Any]) -> List[Rec]:
+_VS_INVOKED = ("toolInvocationSerialized", "toolInvocation")
+_VS_ROUND_SUFFIX = re.compile(r"__vscode-\d+$")          # a round's call id = the invocation's id + "__vscode-<n>"
+
+
+def _vs_invocations(r: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    return {p["toolCallId"]: p for p in _l(r.get("response"))
+            if isinstance(p, dict) and p.get("kind") in _VS_INVOKED and _s(p.get("toolCallId"))}
+
+
+def _vs_outcome(p: Dict[str, Any], ts: datetime) -> Tuple[datetime, datetime, Optional[str], bool]:
+    """A tool invocation's (start, end, output text, failed) as the chat shows it."""
+    tsd = _d(p.get("toolSpecificData"))
+    st = _d(tsd.get("terminalCommandState"))
+    start = _at(st.get("timestamp")) or ts
+    end = start + timedelta(milliseconds=_int(st.get("duration"))) if _int(st.get("duration")) else start
+    rd = p.get("resultDetails")
+    err = (isinstance(rd, dict) and rd.get("isError") is True) or bool(p.get("resultError")) or \
+        (isinstance(st.get("exitCode"), int) and st["exitCode"] != 0)
+    outp = _d(tsd.get("terminalCommandOutput")).get("text")
+    if outp is None and isinstance(rd, dict):
+        outp = "\n".join(o.get("value") for o in _l(rd.get("output"))
+                         if isinstance(o, dict) and o.get("isText") and isinstance(o.get("value"), str))
+    if not outp and isinstance(p.get("resultError"), str):
+        outp = p["resultError"]
+    return start, end, outp or None, err
+
+
+def _vs_tools_from_response(sk: str, ts: datetime, rid: str, mid: str, r: Dict[str, Any],
+                            skip: Tuple[str, ...] = ()) -> List[Rec]:
     out: List[Rec] = []
-    for p in _l(r.get("response")):
-        if not isinstance(p, dict) or p.get("kind") not in ("toolInvocationSerialized", "toolInvocation"):
-            continue
-        tid = _s(p.get("toolCallId"))
-        if not tid:
+    for tid, p in _vs_invocations(r).items():
+        if tid in skip:
             continue
         sid, tsd = _sid(tid), _d(p.get("toolSpecificData"))
         cmd = _s(_d(tsd.get("commandLine")).get("original"))
-        args = {"command": cmd} if cmd else (_d(tsd.get("rawInput")) or None)
-        st = _d(tsd.get("terminalCommandState"))
-        start = _at(st.get("timestamp")) or ts
-        end = start + timedelta(milliseconds=_int(st.get("duration"))) if _int(st.get("duration")) else start
-        rd = p.get("resultDetails")
-        err = (isinstance(rd, dict) and rd.get("isError") is True) or \
-            (isinstance(st.get("exitCode"), int) and st["exitCode"] != 0)
+        args = {"command": cmd} if cmd else (_d(tsd.get("rawInput")) or _d(p.get("resultDetails")).get("input") or None)
+        start, end, outp, err = _vs_outcome(p, ts)
         out += _tool(sk, start, rid, sid, p.get("toolId"), args, parent=mid, end=end)
-        outp = _d(tsd.get("terminalCommandOutput")).get("text")
-        if outp is None and isinstance(rd, dict):
-            outp = "\n".join(o.get("value") for o in _l(rd.get("output"))
-                             if isinstance(o, dict) and o.get("isText") and isinstance(o.get("value"), str))
-        out += _result(sk, end, rid, sid, outp or None, err)
+        out += _result(sk, end, rid, sid, outp, err)
+    return out
+
+
+def _vs_rounds(sk: str, ts: datetime, rid: str, mid: str, r: Dict[str, Any], rounds: List[Dict[str, Any]]) -> List[Rec]:
+    """The model's tool calls (with their arguments), each ended with its invocation's output when the response has it."""
+    inv = _vs_invocations(r)
+    used: List[str] = []
+    out: List[Rec] = []
+    for rd in rounds:
+        rts = _at(rd.get("timestamp")) or ts
+        for tc in _l(rd.get("toolCalls")):
+            if not (isinstance(tc, dict) and _s(tc.get("id"))):
+                continue
+            sid, p = _sid(tc["id"]), inv.get(_VS_ROUND_SUFFIX.sub("", tc["id"])) or inv.get(tc["id"])
+            if p is None:
+                out += _tool(sk, rts, rid, sid, tc.get("name"), tc.get("arguments"), parent=mid)
+                continue
+            used.append(p["toolCallId"])
+            start, end, outp, err = _vs_outcome(p, rts)
+            out += _tool(sk, start, rid, sid, tc.get("name") or p.get("toolId"), tc.get("arguments"), parent=mid, end=end)
+            out += _result(sk, end, rid, sid, outp, err)
+    return out + _vs_tools_from_response(sk, ts, rid, mid, r, tuple(used))    # calls no round names: kept too
+
+
+def _vs_reply(r: Dict[str, Any]) -> str:
+    """The answer as shown: its text, the files it names inline, the questions it asked."""
+    out = []
+    for p in _l(r.get("response")):
+        if not isinstance(p, dict):
+            continue
+        k = p.get("kind")
+        if k in (None, "markdownContent") and isinstance(p.get("value"), str):
+            out.append(p["value"])
+        elif k == "markdownContent" and isinstance(_d(p.get("content")).get("value"), str):
+            out.append(p["content"]["value"])
+        elif k == "inlineReference":
+            ref = _d(p.get("inlineReference"))
+            ref = _d(ref.get("uri")) or ref                 # a Location {uri, range} or a URI
+            name = _s(p.get("name")) or (_parts(_s(ref.get("path")) or _s(ref.get("fsPath")) or "") or [""])[-1]
+            out.append(f"`{name}`" if name else "")
+        elif k == "questionCarousel":
+            out += ["\n\n" + (_s(q.get("message")) or _s(q.get("title")) or "") for q in map(_d, _l(p.get("questions")))]
+    return "".join(out)
+
+
+def _vs_edits(sk: str, ts: datetime, rid: str, mid: str, r: Dict[str, Any]) -> List[Rec]:
+    """Files an edit-mode answer changed (no tool call records them)."""
+    out: List[Rec] = []
+    for i, p in enumerate(_l(r.get("response"))):
+        p = _d(p)
+        if p.get("kind") in ("textEditGroup", "notebookEditGroup") or (p.get("kind") == "codeblockUri" and p.get("isEdit")):
+            f = _s(_d(p.get("uri")).get("fsPath")) or _s(_d(p.get("uri")).get("path"))
+            if f:
+                out += _tool(sk, ts, rid, _sid(f"edit:{rid}:{i}"), "edit_file", {"path": f}, parent=mid)
     return out
 
 
@@ -259,7 +344,9 @@ def _vs_request(sk: str, r: Dict[str, Any], cwd: Optional[str]) -> List[Rec]:
     model = model.split("/", 1)[1] if model and model.startswith("copilot/") else model
     out = _meta(sk, ts, cwd=cwd, version=_d(r.get("agent")).get("extensionVersion"))
     out.append(Rec("turn", sk, ts, rid, {"name": "GitHub Copilot Chat", "model": model}))
-    out += _say(sk, ts, rid, f"p:{rid}", "prompt", _d(r.get("message")).get("text"))
+    # a request VS Code sent itself (isSystemInitiated: a follow-up it started) is no person's prompt
+    prompt = _d(r.get("message")).get("text")
+    out += _say(sk, ts, rid, f"p:{rid}", "event" if r.get("isSystemInitiated") else _who(prompt), prompt)
     tm = _d(res.get("timings"))
     total = _int(tm.get("totalElapsed")) or _int(r.get("elapsedMs"))
     end = _at(_d(r.get("modelState")).get("completedAt")) or (ts + timedelta(milliseconds=total) if total else ts)
@@ -275,17 +362,10 @@ def _vs_request(sk: str, r: Dict[str, Any], cwd: Optional[str]) -> List[Rec]:
     if isinstance(r.get("copilotCredits"), (int, float)):
         chat.data["credits"] = float(r["copilotCredits"])
     out.append(chat)
-    reply = "".join(p["value"] for p in _l(r.get("response"))
-                    if isinstance(p, dict) and p.get("kind") in (None, "markdownContent") and isinstance(p.get("value"), str))
-    out += _say(sk, end, rid, f"r:{rid}", "reply", reply, mid)
+    out += _say(sk, end, rid, f"r:{rid}", "reply", _vs_reply(r), mid)
     rounds = [x for x in _l(md.get("toolCallRounds")) if isinstance(x, dict)]
-    for rd in rounds:
-        rts = _at(rd.get("timestamp")) or ts
-        for tc in _l(rd.get("toolCalls")):
-            if isinstance(tc, dict) and _s(tc.get("id")):
-                out += _tool(sk, rts, rid, _sid(tc["id"]), tc.get("name"), tc.get("arguments"), parent=mid)
-    if not rounds:
-        out += _vs_tools_from_response(sk, ts, rid, mid, r)
+    tools = _vs_rounds(sk, ts, rid, mid, r, rounds) if rounds else _vs_tools_from_response(sk, ts, rid, mid, r)
+    out += tools or _vs_edits(sk, end, rid, mid, r)
     for s in _l(md.get("summaries")):
         u = _d(_d(s).get("usage"))
         if u:
@@ -337,50 +417,80 @@ def _cp_usage(sk: str, ts: datetime, d: Dict[str, Any]) -> List[Rec]:
     return out
 
 
+_CP_MIDTURN = ("steering", "queued")              # user.message delivery: arrived while the AI was working
+
+
+def _cp_user(sk: str, ts: datetime, o: Dict[str, Any], d: Dict[str, Any], st: Dict[str, Any]) -> List[Rec]:
+    """A user.message: the person's prompt (a new turn, or mid-turn when it arrived while the AI worked), a message
+    no person typed (a skill's, another agent's, autopilot's: shown, never counted), or a sub-agent's task."""
+    sub, text = _s(o.get("agentId")), d.get("content")
+    if sub:
+        return _say(sk, ts, st["turn"], f"u:{o.get('id')}", "prompt", text, by=sub)
+    person = d.get("source") in (None, "user") and not d.get("agentAuthored") and not d.get("isAutopilotContinuation")
+    role = _who(text) if person else "event"
+    if d.get("delivery") in _CP_MIDTURN and st["turn"]:
+        return _say(sk, ts, st["turn"], f"u:{o.get('id')}", role, text, queued=True)
+    st["turn"] = _s(d.get("interactionId")) or _s(o.get("id"))
+    if not st["turn"]:
+        return []
+    return [Rec("turn", sk, ts, st["turn"], {"name": "GitHub Copilot CLI", "model": st["model"]})] + \
+        _say(sk, ts, st["turn"], f"u:{o.get('id') or st['turn']}", role, text)
+
+
+def _cp_event(sk: str, ts: datetime, o: Dict[str, Any], st: Dict[str, Any]) -> List[Rec]:
+    typ, d = o.get("type"), _d(o.get("data"))
+    sub = _s(o.get("agentId"))
+    key = _s(d.get("interactionId")) or st["turn"]
+    tag = "sub-agent" if sub else None
+    if typ in ("session.start", "session.resume"):
+        ctx = _d(d.get("context"))
+        st["model"] = _s(d.get("selectedModel")) or st["model"]
+        return _meta(sk, ts, cwd=ctx.get("cwd"), branch=ctx.get("branch"), version=d.get("copilotVersion"))
+    if typ == "session.model_change":
+        st["model"] = _s(d.get("newModel")) or st["model"]
+    elif typ == "user.message":
+        return _cp_user(sk, ts, o, d, st)
+    elif typ == "assistant.message":
+        mid = _sid(d.get("messageId") or o.get("id") or f"m:{o.get('timestamp')}")
+        out = [_chat(sk, ts, key, mid, model=_s(d.get("model")) or st["model"], provider="github-copilot",
+                     tokens_out=_int(d.get("outputTokens")), agent_name=tag)]
+        out += _say(sk, ts, key, f"a:{mid}", "reply", d.get("content"), mid, by=sub)
+        for tr in _l(d.get("toolRequests")):
+            if isinstance(tr, dict) and _s(tr.get("toolCallId")):
+                out += _tool(sk, ts, key, _sid(tr["toolCallId"]), tr.get("name"), tr.get("arguments"), parent=mid,
+                             agent=tag, by=sub)
+        return out
+    elif typ == "subagent.started" and sub and _s(d.get("toolCallId")):
+        st["started"][d["toolCallId"]] = sub                # the task call that started this sub-agent
+    elif typ == "tool.execution_start" and _s(d.get("toolCallId")):
+        return _tool(sk, ts, key, _sid(d["toolCallId"]), d.get("toolName"), d.get("arguments"), agent=tag, by=sub)
+    elif typ == "tool.execution_complete" and _s(d.get("toolCallId")):
+        cid, res = d["toolCallId"], _d(d.get("result"))
+        child = st["started"].get(cid)
+        body = res.get("content") if res.get("content") not in (None, "") else _d(d.get("error")).get("message")
+        return _result(sk, ts, key, _sid(cid), body, d.get("success") is False,
+                       by=sub or (f"@{child}" if child else None))
+    elif typ in ("session.error", "session.warning") and _s(d.get("message")):
+        return _say(sk, ts, key, f"n:{o.get('id')}", "event", d["message"], by=sub)
+    elif typ == "abort" and st["turn"]:
+        return [Rec("end", sk, ts, st["turn"], {"aborted": True})]
+    elif typ == "session.shutdown":
+        return _cp_usage(sk, ts, d)
+    return []
+
+
 def parse_copilot_cli(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     p = _parts(path)
     sk = (p[-2] if p and p[-1] == "events.jsonl" and len(p) > 1 else _stem(path)) or None
     out: List[Rec] = []
-    model, turn = None, None
+    st: Dict[str, Any] = {"model": None, "turn": None, "started": {}}
     for o in lines:
         if o.get("ephemeral") or o.get("checkpoint"):
             continue
-        typ, d, ts = o.get("type"), _d(o.get("data")), _at(o.get("timestamp"))
-        sk = sk or _s(d.get("sessionId"))
-        if ts is None or not sk:
-            continue
-        sub = "sub-agent" if o.get("agentId") else None
-        key = _s(d.get("interactionId")) or turn
-        if typ in ("session.start", "session.resume"):
-            ctx = _d(d.get("context"))
-            out += _meta(sk, ts, cwd=ctx.get("cwd"), branch=ctx.get("branch"), version=d.get("copilotVersion"))
-            model = _s(d.get("selectedModel")) or model
-        elif typ == "session.model_change":
-            model = _s(d.get("newModel")) or model
-        elif typ == "user.message" and not sub and d.get("source") in (None, "user"):
-            turn = _s(d.get("interactionId")) or _s(o.get("id"))
-            if turn:
-                out.append(Rec("turn", sk, ts, turn, {"name": "GitHub Copilot CLI", "model": model}))
-                out += _say(sk, ts, turn, f"u:{o.get('id') or turn}", "prompt", d.get("content"))
-        elif typ == "assistant.message":
-            mid = _sid(d.get("messageId") or o.get("id") or f"m:{o.get('timestamp')}")
-            out.append(_chat(sk, ts, key, mid, model=_s(d.get("model")) or model, provider="github-copilot",
-                             tokens_out=_int(d.get("outputTokens")), agent_name=sub))
-            if not sub:
-                out += _say(sk, ts, key, f"a:{mid}", "reply", d.get("content"), mid)
-            for tr in _l(d.get("toolRequests")):
-                if isinstance(tr, dict) and _s(tr.get("toolCallId")):
-                    out += _tool(sk, ts, key, _sid(tr["toolCallId"]), tr.get("name"), tr.get("arguments"), parent=mid,
-                                 agent=sub, text=not sub)
-        elif typ == "tool.execution_start" and _s(d.get("toolCallId")):
-            out += _tool(sk, ts, key, _sid(d["toolCallId"]), d.get("toolName"), d.get("arguments"), agent=sub, text=False)
-        elif typ == "tool.execution_complete" and _s(d.get("toolCallId")):
-            res = _d(d.get("result"))
-            out += _result(sk, ts, key, _sid(d["toolCallId"]), res.get("content"), d.get("success") is False, not sub)
-        elif typ == "abort" and turn:
-            out.append(Rec("end", sk, ts, turn, {"aborted": True}))
-        elif typ == "session.shutdown":
-            out += _cp_usage(sk, ts, d)
+        sk = sk or _s(_d(o.get("data")).get("sessionId"))
+        ts = _at(o.get("occurredAt")) or _at(o.get("timestamp"))     # occurredAt: a sub-agent's event copied later
+        if ts is not None and sk:
+            out += _cp_event(sk, ts, o, st)
     return out
 
 
@@ -395,11 +505,27 @@ def _gm_project(path: str) -> Optional[str]:
     return None if not name or re.fullmatch(r"[0-9a-f]{64}", name) else name     # a hash names no project
 
 
-def parse_gemini(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
+def _gm_patch(msgs: Dict[str, Dict[str, Any]], patch: Dict[str, Any]) -> None:
+    """A $patch's tool results for calls that had none yet (a result written after its call); other edits of
+    stored messages are left alone."""
+    for u in [patch] + [_d(x) for x in _l(patch.get("updates"))]:
+        m = msgs.get(u.get("id")) if isinstance(u.get("id"), str) else None
+        got = {_d(t).get("id"): _d(t).get("result") for t in _l(u.get("toolCalls")) if _d(t).get("result") is not None}
+        if m is None or not got:
+            continue
+        msgs[u["id"]] = {**m, "toolCalls": [{**tc, "result": got[tc.get("id")]}
+                                            if isinstance(tc, dict) and tc.get("result") is None and tc.get("id") in got
+                                            else tc for tc in _l(m.get("toolCalls"))]}
+
+
+def _gm_messages(lines: List[Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
     msgs: Dict[str, Dict[str, Any]] = {}
     name = None                                      # "summary": the session's name in /resume (metadata, $set)
     for o in lines:
-        if isinstance(o.get("$rewindTo"), str) or isinstance(o.get("$patch"), dict):
+        if isinstance(o.get("$rewindTo"), str):
+            continue
+        if isinstance(o.get("$patch"), dict):
+            _gm_patch(msgs, o["$patch"])
             continue
         if isinstance(o.get("id"), str) and "type" in o:
             msgs[o["id"]] = o
@@ -409,8 +535,33 @@ def parse_gemini(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             for m in _l(_d(o.get("$set")).get("messages")) + _l(o.get("messages")):
                 if isinstance(m, dict) and isinstance(m.get("id"), str):
                     msgs[m["id"]] = m
-    sk, proj = _stem(path), _gm_project(path)
-    sub = "sub-agent" if len(_parts(path)) > 1 and _parts(path)[-2] != "chats" else None
+    return msgs, name
+
+
+def _gm_calls(sk: str, ts: datetime, turn: Optional[str], sid: str, m: Dict[str, Any], tag: Optional[str],
+              by: Optional[str]) -> List[Rec]:
+    out: List[Rec] = []
+    for tc in _l(m.get("toolCalls")):
+        if not isinstance(tc, dict) or not _s(tc.get("id")):
+            continue
+        tts = _ts(tc.get("timestamp")) or ts
+        tid = _sid(tc["id"])
+        out += _tool(sk, tts, turn, tid, tc.get("name"), tc.get("args"), parent=sid, agent=tag, by=by)
+        shown = tc.get("resultDisplay")
+        body = shown if isinstance(shown, str) and shown else [
+            {"text": _json_text(_d(x.get("functionResponse")).get("response"))} for x in _l(tc.get("result"))
+            if isinstance(x, dict) and x.get("functionResponse")]
+        if tc.get("status") in ("success", "error", "cancelled"):
+            out += _result(sk, tts, turn, tid, body, tc.get("status") == "error", by=by)
+    return out
+
+
+def parse_gemini(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
+    msgs, name = _gm_messages(lines)
+    sk, proj, p = _stem(path), _gm_project(path), _parts(path)
+    # a sub-agent's own chat: chats/<parent session id>/<agent id>.jsonl; its lines are tagged with its id
+    by = sk if len(p) > 1 and p[-2] != "chats" else None
+    tag = "sub-agent" if by else None
     out: List[Rec] = []
     turn: Optional[str] = None
     for mid, m in msgs.items():
@@ -420,82 +571,149 @@ def parse_gemini(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         if not out:
             out += _meta(sk, ts, cwd=proj)
         typ = m.get("type")
-        if typ == "user" and not sub:
-            turn = mid
-            out.append(Rec("turn", sk, ts, turn, {"name": "Gemini CLI"}))
-            out += _say(sk, ts, turn, f"u:{mid}", "prompt", _text(m.get("content")))
+        if typ == "user":
+            text = _text(m.get("displayContent")) or _text(m.get("content"))   # displayContent: as the person typed it
+            if not by:
+                turn = mid
+                out.append(Rec("turn", sk, ts, turn, {"name": "Gemini CLI"}))
+            out += _say(sk, ts, turn, f"u:{mid}", "prompt" if by else _who(text), text, by=by)
+        elif typ in ("info", "error", "warning"):                              # the CLI's own notices
+            out += _say(sk, ts, turn, f"n:{mid}", "event", _text(m.get("content")), by=by)
         elif typ == "gemini":
             sid, t = _sid(mid), _d(m.get("tokens"))
             cached = _int(t.get("cached"))
-            out.append(_chat(sk, ts, turn, sid, model=_s(m.get("model")), provider="google", agent_name=sub,
+            out.append(_chat(sk, ts, turn, sid, model=_s(m.get("model")), provider="google", agent_name=tag,
                              tokens_in=max(0, _int(t.get("input")) - cached) + _int(t.get("tool")), cache_read=cached,
                              tokens_out=_int(t.get("output")) + _int(t.get("thoughts"))))
-            if not sub:
-                out += _say(sk, ts, turn, f"a:{mid}", "reply", _text(m.get("content")), sid)
-            for tc in _l(m.get("toolCalls")):
-                if not isinstance(tc, dict) or not _s(tc.get("id")):
-                    continue
-                tts = _ts(tc.get("timestamp")) or ts
-                tid = _sid(tc["id"])
-                out += _tool(sk, tts, turn, tid, tc.get("name"), tc.get("args"), parent=sid, agent=sub, text=not sub)
-                shown = tc.get("resultDisplay")
-                body = shown if isinstance(shown, str) else [
-                    {"text": _json_text(_d(x.get("functionResponse")).get("response"))} for x in _l(tc.get("result"))
-                    if isinstance(x, dict) and x.get("functionResponse")]
-                if tc.get("status") in ("success", "error", "cancelled"):
-                    out += _result(sk, tts, turn, tid, body, tc.get("status") == "error", not sub)
+            out += _say(sk, ts, turn, f"a:{mid}", "reply", _text(m.get("content")), sid, by=by)
+            out += _gm_calls(sk, ts, turn, sid, m, tag, by)
     return out + _title(sk, name)
 
 
 # ─── 5. Qwen Code (~/.qwen/projects/<cwd>/chats/<sessionId>.jsonl) ──────────────────────────────────────────
 
+_QW_IN_TURN = ("mid_turn_user_message", "agent_mention", "agent_message")   # user records inside the turn under way
+
+
+def _qw_user(sk: str, ts: datetime, o: Dict[str, Any], parts: List[Any], st: Dict[str, Any],
+             by: Optional[str]) -> List[Rec]:
+    """A user record: the person's prompt (a new turn), a message the person typed mid-turn, a sub-agent's task, or
+    a record no person wrote (a background task's notice, a cron job, another agent's message, a mod's prompt)."""
+    pay, uid, sub = _d(o.get("systemPayload")), str(o.get("uuid") or ""), o.get("subtype")
+    text = _s(pay.get("displayText")) or _text([p for p in parts if isinstance(p, dict) and "text" in p])
+    if not text.strip():
+        return []
+    if by:
+        return _say(sk, ts, st["turn"], f"u:{uid}", "prompt", text, by=by)
+    typed = o.get("provenance") in (None, "real_user") and sub in (None, "mid_turn_user_message")
+    role = _who(text) if typed else "event"
+    if sub in _QW_IN_TURN and st["turn"]:
+        return _say(sk, ts, st["turn"], f"u:{uid}", role, text, queued=sub == "mid_turn_user_message")
+    st["turn"] = _s(o.get("promptId")) or uid
+    return [Rec("turn", sk, ts, st["turn"], {"name": "Qwen Code", "model": _s(o.get("model"))})] + \
+        _say(sk, ts, st["turn"], f"u:{uid}", role, text)
+
+
+def _qw_system(sk: str, ts: Optional[datetime], o: Dict[str, Any], st: Dict[str, Any]) -> List[Rec]:
+    pay, sub = _d(o.get("systemPayload")), o.get("subtype")
+    if sub == "custom_title":                        # /rename or the automatic title; the latest one wins
+        return _title(sk, pay.get("customTitle"))
+    if ts is None:
+        return []
+    if _s(o.get("agentId")) and _s(pay.get("callId")):
+        st["started"][pay["callId"]] = o["agentId"]  # the agent call that started this sub-agent
+    if sub == "slash_command" and pay.get("phase") == "invocation" and not o.get("agentId"):
+        return _say(sk, ts, st["turn"], f"c:{o.get('uuid')}", "event", pay.get("rawCommand"))
+    return []
+
+
+def _qw_line(sk: str, ts: datetime, o: Dict[str, Any], st: Dict[str, Any]) -> List[Rec]:
+    typ, uid = o.get("type"), str(o.get("uuid") or "")
+    by = _s(o.get("agentId")) or ("sub-agent" if o.get("isSidechain") else None)
+    tag = "sub-agent" if by else None
+    parts = _l(_d(o.get("message")).get("parts"))
+    key = _s(o.get("promptId")) if not by and _s(o.get("promptId")) else st["turn"]
+    if typ == "user":
+        return _qw_user(sk, ts, o, parts, st, by)
+    out: List[Rec] = []
+    if typ == "assistant" and uid:
+        sid, u = _sid(uid), _d(o.get("usageMetadata"))
+        cached = _int(u.get("cachedContentTokenCount"))
+        out.append(_chat(sk, ts, key, sid, model=_s(o.get("model")), provider="qwen", agent_name=tag,
+                         tokens_in=max(0, _int(u.get("promptTokenCount")) - cached), cache_read=cached,
+                         tokens_out=_int(u.get("candidatesTokenCount")) + _int(u.get("thoughtsTokenCount"))))
+        out += _say(sk, ts, key, f"a:{uid}", "reply", _text(parts), sid, by=by)
+        for p in parts:
+            fc = _d(_d(p).get("functionCall"))
+            if _s(fc.get("id")):
+                out += _tool(sk, ts, key, _sid(fc["id"]), fc.get("name"), fc.get("args"), parent=sid, agent=tag, by=by)
+    elif typ == "tool_result":
+        r = _d(o.get("toolCallResult"))
+        fr = next((_d(p.get("functionResponse")) for p in parts if isinstance(p, dict) and p.get("functionResponse")), {})
+        cid = _s(r.get("callId")) or _s(fr.get("id"))
+        if cid:
+            body = r.get("resultDisplay") if isinstance(r.get("resultDisplay"), str) else fr.get("response")
+            child = st["started"].get(cid)
+            out += _result(sk, ts, key, _sid(cid), body, r.get("status") == "error" or bool(r.get("error")),
+                           by=by or (f"@{child}" if child else None))
+    return out
+
+
 def parse_qwen(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     out: List[Rec] = []
-    turn: Optional[str] = None
+    st: Dict[str, Any] = {"turn": None, "started": {}}
     for o in lines:
-        sk, ts, typ = _s(o.get("sessionId")), _ts(o.get("timestamp")), o.get("type")
-        if typ == "system":                          # /rename or the automatic title; the latest one wins
-            if sk and o.get("subtype") == "custom_title":
-                out += _title(sk, _d(o.get("systemPayload")).get("customTitle"))
+        sk, ts = _s(o.get("sessionId")), _ts(o.get("timestamp"))
+        if not sk:
             continue
-        if not sk or ts is None:
+        if o.get("type") == "system":
+            out += _qw_system(sk, ts, o, st)
+            continue
+        if ts is None:
             continue
         ver = o.get("version") if o.get("version") != "unknown" else None
         out += _meta(sk, ts, cwd=o.get("cwd"), version=ver, branch=o.get("gitBranch"))
-        sub = "sub-agent" if o.get("isSidechain") or o.get("agentId") else None
-        parts = _l(_d(o.get("message")).get("parts"))
-        uid = str(o.get("uuid") or "")
-        key = _s(o.get("promptId")) or turn
-        if typ == "user" and not o.get("subtype") and o.get("provenance") in (None, "real_user") and not sub:
-            text = _text([p for p in parts if isinstance(p, dict) and "text" in p])
-            if text.strip():
-                turn = key = _s(o.get("promptId")) or uid
-                out.append(Rec("turn", sk, ts, key, {"name": "Qwen Code", "model": _s(o.get("model"))}))
-                out += _say(sk, ts, key, f"u:{uid}", "prompt", text)
-        elif typ == "assistant" and uid:
-            sid, u = _sid(uid), _d(o.get("usageMetadata"))
-            cached = _int(u.get("cachedContentTokenCount"))
-            out.append(_chat(sk, ts, key, sid, model=_s(o.get("model")), provider="qwen", agent_name=sub,
-                             tokens_in=max(0, _int(u.get("promptTokenCount")) - cached), cache_read=cached,
-                             tokens_out=_int(u.get("candidatesTokenCount")) + _int(u.get("thoughtsTokenCount"))))
-            if not sub:
-                out += _say(sk, ts, key, f"a:{uid}", "reply", _text(parts), sid)
-            for p in parts:
-                fc = _d(_d(p).get("functionCall"))
-                if _s(fc.get("id")):
-                    out += _tool(sk, ts, key, _sid(fc["id"]), fc.get("name"), fc.get("args"), parent=sid, agent=sub,
-                                 text=not sub)
-        elif typ == "tool_result":
-            r = _d(o.get("toolCallResult"))
-            fr = next((_d(p.get("functionResponse")) for p in parts if isinstance(p, dict) and p.get("functionResponse")), {})
-            cid = _s(r.get("callId")) or _s(fr.get("id"))
-            if cid:
-                body = r.get("resultDisplay") if isinstance(r.get("resultDisplay"), str) else fr.get("response")
-                out += _result(sk, ts, key, _sid(cid), body, r.get("status") == "error" or bool(r.get("error")), not sub)
+        out += _qw_line(sk, ts, o, st)
     return out
 
 
 # ─── 6. Jan ({appdata}/Jan/data/threads/<thread>/messages.jsonl + thread.json) ──────────────────────────────
+
+_THINK = re.compile(r"<(think|thought)>.*?(?:</\1>|$)\s*", re.S)       # older replies keep reasoning inline
+
+
+def _jan_text(content: List[Any]) -> str:
+    text = _text([c for c in content if _d(c).get("type") == "text"])
+    pics = sum(1 for c in content if _d(c).get("type") in ("image_url", "input_audio", "input_video"))
+    return "\n\n".join(x for x in (_THINK.sub("", text).strip(), "[image]" * min(pics, 1)) if x)
+
+
+def _jan_tools(sk: str, ts: datetime, end: datetime, turn: Optional[str], sid: str, m: Dict[str, Any]) -> List[Rec]:
+    """Tool calls: content items (Jan 0.6+) and, in older messages, metadata.tool_calls; a failed call's error is
+    kept in metadata.toolErrors."""
+    out: List[Rec] = []
+    md = _d(m.get("metadata"))
+    errs = _d(md.get("toolErrors"))
+    for c in map(_d, _l(m.get("content"))):
+        if c.get("type") == "tool_call" and _s(c.get("tool_call_id")):
+            tid, cid = _sid(c["tool_call_id"]), c["tool_call_id"]
+            out += _tool(sk, ts, turn, tid, c.get("tool_name"), c.get("input"), parent=sid)
+            if c.get("output") is not None or errs.get(cid):
+                out += _result(sk, end, turn, tid, c.get("output") if c.get("output") is not None else errs[cid],
+                               c.get("output") is None)
+    for tc in map(_d, _l(md.get("tool_calls"))):
+        t = _d(tc.get("tool"))
+        cid = _s(t.get("id")) or _s(tc.get("id"))
+        if not cid:
+            continue
+        fn = _d(t.get("function"))
+        out += _tool(sk, ts, turn, _sid(cid), fn.get("name") or tc.get("name"), fn.get("arguments") or tc.get("args"),
+                     parent=sid)
+        res = _d(tc.get("response")).get("content")
+        if res is not None or errs.get(cid):
+            out += _result(sk, end, turn, _sid(cid), res if res is not None else errs[cid], res is None)
+    return out
+
 
 def parse_jan(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     head, lines = _head(lines)
@@ -511,25 +729,22 @@ def parse_jan(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         mid, ts = _s(m.get("id")), _at(m.get("created_at")) or _at(m.get("created"))
         if not mid or ts is None:
             continue
-        content = _l(m.get("content"))
-        if m.get("role") == "user":
+        content, role = _l(m.get("content")), m.get("role")
+        end = max(_at(m.get("completed_at")) or ts, ts)
+        if role == "user":
             turn = mid
+            text = _jan_text(content)
             out.append(Rec("turn", sk, ts, turn, {"name": "Jan", "model": model}))
-            out += _say(sk, ts, turn, f"u:{mid}", "prompt", _text([c for c in content if _d(c).get("type") == "text"]))
-        elif m.get("role") == "assistant":
+            out += _say(sk, ts, turn, f"u:{mid}", _who(text), text)
+        elif role == "assistant":
             sid, u = _sid(mid), _d(_d(m.get("metadata")).get("usage"))
-            end = _at(m.get("completed_at")) or ts
-            out.append(_chat(sk, max(end, ts), turn, sid, start=ts, model=model, provider=provider,
+            out.append(_chat(sk, end, turn, sid, start=ts, model=model, provider=provider,
                              tokens_in=_int(u.get("inputTokens")), tokens_out=_int(u.get("outputTokens")),
                              status="error" if m.get("status") == "error" else None))
-            out += _say(sk, ts, turn, f"a:{mid}", "reply", _text([c for c in content if _d(c).get("type") == "text"]), sid)
-            for c in content:
-                c = _d(c)
-                if c.get("type") == "tool_call" and _s(c.get("tool_call_id")):
-                    tid = _sid(c["tool_call_id"])
-                    out += _tool(sk, ts, turn, tid, c.get("tool_name"), c.get("input"), parent=sid)
-                    if c.get("output") is not None:
-                        out += _result(sk, max(end, ts), turn, tid, c.get("output"))
+            out += _say(sk, ts, turn, f"a:{mid}", "reply", _jan_text(content), sid)
+            out += _jan_tools(sk, ts, end, turn, sid, m)
+        elif role == "tool" and _s(m.get("tool_call_id")):          # a call's output as its own message
+            out += _result(sk, ts, turn, _sid(m["tool_call_id"]), _jan_text(content))
     return out
 
 
@@ -542,29 +757,33 @@ def _credits(items: Any) -> Optional[float]:
     return round(sum(vals), 6) if vals else None
 
 
-def _kiro_v3(sk: str, o: Dict[str, Any], turn: Optional[str], model: Optional[str], sub: Optional[str]) -> Tuple[List[Rec], Optional[str]]:
+def _kiro_v3(sk: str, o: Dict[str, Any], turn: Optional[str], model: Optional[str], by: Optional[str]) -> Tuple[List[Rec], Optional[str]]:
+    """One messages.jsonl line; by: the sub-execution (sub-agent) whose file it is."""
     p, ts, oid = _d(o.get("payload")), _at(o.get("timestamp")), str(o.get("id") or "")
     typ, out = p.get("type"), []
+    tag = "sub-agent" if by else None
     if ts is None:
         return [], turn
-    if typ == "user" and not sub:
-        turn = oid or turn
-        out.append(Rec("turn", sk, ts, turn, {"name": "Kiro", "model": model}))
-        out += _say(sk, ts, turn, f"u:{oid}", "prompt", _text(p.get("content")))
-    elif typ == "assistant" and not sub:
-        out += _say(sk, ts, turn, f"a:{oid}", "reply", _text(p.get("content")))
+    if typ == "user":
+        text = _text(p.get("content"))
+        if not by:
+            turn = oid or turn
+            out.append(Rec("turn", sk, ts, turn, {"name": "Kiro", "model": model}))
+        out += _say(sk, ts, turn, f"u:{oid}", "prompt" if by else _who(text), text, by=by)
+    elif typ == "assistant":
+        out += _say(sk, ts, turn, f"a:{oid}", "reply", _text(p.get("content")), by=by)
     elif typ == "tool_call" and _s(p.get("toolCallId")):
-        out += _tool(sk, ts, turn, _sid(p["toolCallId"]), p.get("toolName"), p.get("args"), agent=sub, text=not sub)
+        out += _tool(sk, ts, turn, _sid(p["toolCallId"]), p.get("toolName"), p.get("args"), agent=tag, by=by)
     elif typ == "tool_result" and _s(p.get("toolCallId")):
-        out += _result(sk, ts, turn, _sid(p["toolCallId"]), p.get("content"), p.get("success") is False, not sub)
+        out += _result(sk, ts, turn, _sid(p["toolCallId"]), p.get("content"), p.get("success") is False, by=by)
     elif typ == "usage_summary":
-        ch = _chat(sk, ts, turn, _sid(f"u:{p.get('executionId') or oid}"), model=model, provider="kiro", agent_name=sub,
+        ch = _chat(sk, ts, turn, _sid(f"u:{p.get('executionId') or oid}"), model=model, provider="kiro", agent_name=tag,
                    status="error" if p.get("status") not in (None, "success") else None)
         c = _credits(p.get("promptTurnSummaries"))
         if c is not None:
             ch.data["credits"] = c
         out.append(ch)
-        if turn and _int(p.get("elapsedTime")) and not sub:
+        if turn and _int(p.get("elapsedTime")) and not by:
             out.append(Rec("end", sk, ts, turn, {"duration_ms": _int(p.get("elapsedTime"))}))
     return out, turn
 
@@ -631,7 +850,7 @@ def parse_kiro(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             out += recs
         ts0 = _at(meta.get("created_at")) or last
         return _meta(sk, ts0, cwd=meta.get("cwd")) + out + _kiro_cli_turns(sk, meta) + _title(sk, meta.get("title"))
-    sub = "sub-agent" if "sub-executions" in p else None
+    sub = _stem(path) if "sub-executions" in p else None    # a sub-agent's run: its lines carry its id
     i = p.index("sub-executions") - 1 if sub else len(p) - 2
     sk = p[i] if i >= 0 else _stem(path)
     meta = _sibling(head, "session.json")
@@ -665,14 +884,15 @@ def _cline_sdk(name: str, doc: Dict[str, Any], path: str) -> List[Rec]:
         mid, ts, blocks = _s(m.get("id")), _at(m.get("ts")), [_d(b) for b in _l(m.get("content"))]
         if not mid or ts is None:
             continue
-        for b in blocks:
-            if b.get("type") == "tool_result" and _s(b.get("tool_use_id")):
-                out += _result(sk, ts, turn, _sid(b["tool_use_id"]), b.get("content"), b.get("is_error") is True)
+        results = [b for b in blocks if b.get("type") == "tool_result" and _s(b.get("tool_use_id"))]
+        for b in results:
+            out += _result(sk, ts, turn, _sid(b["tool_use_id"]), b.get("content"), b.get("is_error") is True)
         text = _text([b for b in blocks if b.get("type") == "text"])
-        if m.get("role") == "user" and text.strip():
+        # text beside tool results is the program's own context (environment details), not the person's words
+        if m.get("role") == "user" and text.strip() and not results:
             turn = mid
             out.append(Rec("turn", sk, ts, turn, {"name": name}))
-            out += _say(sk, ts, turn, f"u:{mid}", "prompt", text)
+            out += _say(sk, ts, turn, f"u:{mid}", _who(text), text)
         elif m.get("role") == "assistant":
             sid, mi, mt = _sid(mid), _d(m.get("modelInfo")), _d(m.get("metrics"))
             out.append(_chat(sk, ts, turn, sid, model=_s(mi.get("id")), provider=_s(mi.get("provider")),
@@ -685,39 +905,105 @@ def _cline_sdk(name: str, doc: Dict[str, Any], path: str) -> List[Rec]:
     return out
 
 
+_CL_EVENTS = ("error", "diff_error", "mistake_limit_reached", "api_req_failed", "shell_integration_warning",
+              "clineignore_error", "rooignore_error", "condense_context_error", "too_many_tools_warning")
+_CL_PROMPTS = ("user_feedback", "user_feedback_diff")
+
+
+def _cl_kind(m: Dict[str, Any]) -> Any:
+    return m.get(m.get("type")) if isinstance(m.get("type"), str) else None
+
+
+def _cl_merge(lines: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A command's output is saved in pieces (one message per batch of lines): joined into one."""
+    out: List[Dict[str, Any]] = []
+    for m in lines:
+        if _cl_kind(m) == "command_output" and out and _cl_kind(out[-1]) == "command_output" \
+                and not m.get("partial") and not out[-1].get("partial"):
+            out[-1] = {**out[-1], "text": "\n".join(x for x in (out[-1].get("text"), m.get("text")) if isinstance(x, str))}
+        else:
+            out.append(m)
+    return out
+
+
+def _cl_prompt(name: str, sk: str, ts: datetime, key: str, text: Any, st: Dict[str, Any]) -> List[Rec]:
+    if st.get("by"):                                 # a sub-task's own task: shown inside the call that started it
+        return _say(sk, ts, None, f"u:{key}", "prompt", text, by=st["by"])
+    st["turn"] = key
+    return [Rec("turn", sk, ts, key, {"name": name, "model": st.get("model")})] + \
+        _say(sk, ts, key, f"u:{key}", _who(text), text)
+
+
+def _cl_tool(sk: str, ts: datetime, m: Dict[str, Any], sub: Any, text: Any, st: Dict[str, Any]) -> List[Rec]:
+    """A tool the AI used: a file / search / sub-task tool (JSON), a command, an MCP tool, the browser."""
+    sid, turn, by = _sid(f"x{m.get('ts')}"), st.get("turn"), st.get("by")
+    info = _cl_json(text)
+    if sub == "command":
+        st["cmd"] = sid
+        name, args = "execute_command", {"command": text}
+    elif sub == "use_mcp_server":
+        st["mcp"] = sid
+        name = f"mcp__{info.get('serverName') or 'server'}__{info.get('toolName') or info.get('type') or 'tool'}"
+        args = info.get("arguments") or info.get("uri") or info
+    elif sub in ("browser_action_launch", "browser_action"):
+        st["browser"] = sid
+        name, args = "browser_action", ({"action": "launch", "url": text} if sub == "browser_action_launch" else info or text)
+    else:
+        name, args = info.get("tool"), info or text
+        if name == "newTask":                        # a sub-task: its id is the parent's next child id
+            kids = st.get("children") or []
+            st.setdefault("tasks", []).append((sid, kids[st.get("spawned", 0)] if st.get("spawned", 0) < len(kids) else None))
+            st["spawned"] = st.get("spawned", 0) + 1
+    return _tool(sk, ts, turn, sid, name, args, agent="sub-agent" if by else None, by=by)
+
+
+def _cl_output(sk: str, ts: datetime, sub: Any, text: Any, st: Dict[str, Any]) -> List[Rec]:
+    turn, by = st.get("turn"), st.get("by")
+    if sub == "subtask_result" and st.get("tasks"):
+        sid, child = st["tasks"].pop(0)
+        return _result(sk, ts, turn, sid, text, by=by or (f"@{child}" if child else None))
+    call = {"command_output": "cmd", "mcp_server_response": "mcp", "browser_action_result": "browser"}.get(sub)
+    if not call or not st.get(call):
+        return []
+    if sub == "browser_action_result":               # the page's log and address, never its screenshot
+        info = _cl_json(text)
+        text = "\n".join(str(info[k]) for k in ("currentUrl", "logs") if info.get(k)) if info else text
+    return _result(sk, ts, turn, st[call], text, by=by)
+
+
 def _cline_msg(name: str, sk: str, m: Dict[str, Any], i: int, nxt: Optional[datetime], st: Dict[str, Any]) -> List[Rec]:
-    """One ui_messages.json entry; st carries the current turn, model and last command step."""
-    ts, typ = _at(m.get("ts")), m.get("type")
-    sub = m.get("say") if typ == "say" else m.get("ask")
+    """One ui_messages.json entry; st carries the current turn, model, last command / MCP / browser step and, in a
+    sub-task, its own id ("by")."""
+    ts, typ, sub = _at(m.get("ts")), m.get("type"), _cl_kind(m)
     if ts is None or m.get("partial"):
         return []
-    key, text, out = f"t{m.get('ts')}", m.get("text"), []
-    if (typ == "say" and (sub == "task" or (sub == "text" and i == 0))) or sub == "user_feedback":
-        st["turn"] = key
-        out.append(Rec("turn", sk, ts, key, {"name": name, "model": st.get("model")}))
-        out += _say(sk, ts, key, f"u:{key}", "prompt", text)
-    elif sub == "api_req_started":
+    key, text, by = f"t{m.get('ts')}", m.get("text"), st.get("by")
+    if (typ == "say" and (sub == "task" or (sub == "text" and i == 0))) or sub in _CL_PROMPTS:
+        return _cl_prompt(name, sk, ts, key, text, st)
+    if sub == "api_req_started":
         info, mi = _cl_json(text), _d(m.get("modelInfo"))
         ch = _chat(sk, ts, st.get("turn"), _sid(f"r{m.get('ts')}"), start=ts, model=_s(mi.get("modelId")) or st.get("model"),
                    provider=_s(mi.get("providerId")) or st.get("provider"), tokens_in=_int(info.get("tokensIn")),
                    tokens_out=_int(info.get("tokensOut")), cache_read=_int(info.get("cacheReads")),
-                   cache_write=_int(info.get("cacheWrites")),
+                   cache_write=_int(info.get("cacheWrites")), agent_name="sub-agent" if by else None,
                    status="error" if info.get("cancelReason") or info.get("streamingFailedMessage") else None)
         ch.data["end"] = max(nxt or ts, ts)
         if isinstance(info.get("cost"), (int, float)):
             ch.data["cost_usd"] = float(info["cost"])
-        out.append(ch)
-    elif sub == "tool":
+        return [ch]
+    if sub in ("tool", "command", "use_mcp_server", "browser_action_launch", "browser_action"):
+        return _cl_tool(sk, ts, m, sub, text, st)
+    if sub in ("command_output", "mcp_server_response", "browser_action_result", "subtask_result"):
+        return _cl_output(sk, ts, sub, text, st)
+    if sub in ("text", "completion_result"):
+        return _say(sk, ts, st.get("turn"), f"a:{key}", "reply", text, by=by)
+    if sub in ("followup", "plan_mode_respond"):     # the AI's question to the person / its plan
         info = _cl_json(text)
-        out += _tool(sk, ts, st.get("turn"), _sid(f"x{m.get('ts')}"), info.get("tool"), info or text)
-    elif sub == "command":
-        st["cmd"] = _sid(f"x{m.get('ts')}")
-        out += _tool(sk, ts, st.get("turn"), st["cmd"], "execute_command", {"command": text})
-    elif sub == "command_output" and st.get("cmd"):
-        out += _result(sk, ts, st.get("turn"), st["cmd"], text)
-    elif sub in ("text", "completion_result"):
-        out += _say(sk, ts, st.get("turn"), f"a:{key}", "reply", text)
-    return out
+        return _say(sk, ts, st.get("turn"), f"a:{key}", "reply", _s(info.get("question")) or _s(info.get("response"))
+                    or text, by=by)
+    if sub in _CL_EVENTS:
+        return _say(sk, ts, st.get("turn"), f"n:{key}", "event", text, by=by)
+    return []
 
 
 def _cline(name: str):
@@ -728,13 +1014,19 @@ def _cline(name: str):
         p = _parts(path)
         sk = p[-2] if len(p) > 1 else _stem(path)
         use = [_d(u) for u in _l(_sibling(head, "task_metadata.json").get("model_usage"))]
+        hist = _sibling(head, "history_item.json")
+        # Roo / Kilo sub-task: filed in its root task's chat, its lines carrying its own id
+        root = _s(hist.get("rootTaskId")) or _s(hist.get("parentTaskId"))
         st: Dict[str, Any] = {"model": _s(use[-1].get("model_id")) if use else None,
-                              "provider": _s(use[-1].get("model_provider_id")) if use else None}
-        ws = _sibling(head, "history_item.json").get("workspace")
+                              "provider": _s(use[-1].get("model_provider_id")) if use else None,
+                              "by": sk if root and root != sk else None,
+                              "children": [c for c in _l(hist.get("childIds")) if isinstance(c, str)]}
+        sk = root or sk
         out: List[Rec] = []
+        lines = _cl_merge(lines)
         for i, m in enumerate(lines):
-            if not out:
-                out += _meta(sk, _at(m.get("ts")), cwd=ws)
+            if not out and not st["by"]:
+                out += _meta(sk, _at(m.get("ts")), cwd=hist.get("workspace"))
             nxt = _at(lines[i + 1].get("ts")) if i + 1 < len(lines) else None
             out += _cline_msg(name, sk, m, i, nxt, st)
         return out
@@ -742,6 +1034,24 @@ def _cline(name: str):
 
 
 # ─── 9. Continue (~/.continue/sessions/<sessionId>.json) - messages carry no time: the file's time is used ──
+
+def _ct_tools(sk: str, ts: datetime, turn: Optional[str], sid: str, item: Dict[str, Any], msg: Dict[str, Any]) -> List[Rec]:
+    """The answer's tool calls: their states (call, status, output), or only the calls when no state was kept."""
+    out: List[Rec] = []
+    states = [_d(tc) for tc in _l(item.get("toolCallStates")) if _s(_d(tc).get("toolCallId"))]
+    for tc in states:
+        tid, fn = _sid(tc["toolCallId"]), _d(_d(tc.get("toolCall")).get("function"))
+        out += _tool(sk, ts, turn, tid, fn.get("name"), fn.get("arguments"), parent=sid)
+        if tc.get("status") in ("done", "errored", "canceled"):
+            body = [{"text": c.get("content")} for c in _l(tc.get("output")) if isinstance(c, dict)]
+            out += _result(sk, ts, turn, tid, body, tc.get("status") == "errored")
+    if not states:
+        for tc in map(_d, _l(msg.get("toolCalls"))):
+            fn = _d(tc.get("function"))
+            if _s(tc.get("id")):
+                out += _tool(sk, ts, turn, _sid(tc["id"]), fn.get("name"), fn.get("arguments"), parent=sid)
+    return out
+
 
 def parse_continue(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     head, lines = _head(lines)
@@ -759,9 +1069,11 @@ def parse_continue(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         msg = _d(_d(item).get("message"))
         mid = _s(msg.get("id")) or f"h{idx}"     # shortcut: positional when the message has no id (older versions)
         if msg.get("role") == "user":
-            turn = mid
+            turn, text = mid, _text(msg.get("content"))
             out.append(Rec("turn", sk, ts, turn, {"name": "Continue", "model": _s(s.get("chatModelTitle"))}))
-            out += _say(sk, ts, turn, f"u:{mid}", "prompt", _text(msg.get("content")))
+            out += _say(sk, ts, turn, f"u:{mid}", _who(text), text)
+        elif msg.get("role") == "tool" and _s(msg.get("toolCallId")):     # a call's output as its own message
+            out += _result(sk, ts, turn, _sid(msg["toolCallId"]), _text(msg.get("content")))
         elif msg.get("role") == "assistant":
             sid, u = _sid(f"a:{mid}"), _d(msg.get("usage"))
             log = next((_d(x) for x in _l(item.get("promptLogs")) if isinstance(x, dict)), {})
@@ -773,14 +1085,7 @@ def parse_continue(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
                              cache_write=_int(_d(u.get("promptTokensDetails")).get("cacheWriteTokens")),
                              tokens_out=_int(u.get("completionTokens"))))
             out += _say(sk, ts, turn, f"a:{mid}", "reply", _text(msg.get("content")), sid)
-            for tc in _l(item.get("toolCallStates")):
-                tc = _d(tc)
-                if _s(tc.get("toolCallId")):
-                    tid, fn = _sid(tc["toolCallId"]), _d(_d(tc.get("toolCall")).get("function"))
-                    out += _tool(sk, ts, turn, tid, fn.get("name"), fn.get("arguments"), parent=sid)
-                    if tc.get("status") in ("done", "errored", "canceled"):
-                        body = [{"text": c.get("content")} for c in _l(tc.get("output")) if isinstance(c, dict)]
-                        out += _result(sk, ts, turn, tid, body, tc.get("status") == "errored")
+            out += _ct_tools(sk, ts, turn, sid, item, msg)
     u = _d(s.get("usage"))
     if u and not any_usage:                          # the CLI keeps only the session's total
         cached = _int(_d(u.get("promptTokensDetails")).get("cachedTokens"))
@@ -852,7 +1157,8 @@ def parse_lmstudio(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
                 continue
             turn = f"m{idx}"                         # shortcut: positional (user messages carry no id), stable unless one is deleted
             out.append(Rec("turn", sk, ts, turn, {"name": "LM Studio", "model": model}))
-            out += _say(sk, ts, turn, f"u:{idx}", "prompt", _text([x for x in _l(v.get("content")) if _d(x).get("type") == "text"]))
+            text = _text([x for x in _l(v.get("content")) if _d(x).get("type") == "text"])
+            out += _say(sk, ts, turn, f"u:{idx}", _who(text), text)
         elif v.get("role") == "assistant" and ts is not None:
             out += _lm_assistant(sk, v, turn, ts, model)
     return out
@@ -877,6 +1183,14 @@ def _ai_num(s: Optional[str]) -> int:
         return 0
 
 
+_AI_TOOLS = ("> Applied edit to ", "> Running ", "> Commit ")
+
+
+def _ai_known(s: str) -> bool:
+    """A line read for the model, its tokens / cost or a step it took (the rest of aider's notes are shown as is)."""
+    return bool(_AI_MODEL.match(s) or _AI_TOKENS.search(s) or _AI_COST.search(s) or s.startswith(_AI_TOOLS))
+
+
 class _Aider:
     def __init__(self, path: str, head: Dict[str, Any]):
         self.sk = "aider:" + hashlib.sha1(path.replace("\\", "/").encode()).hexdigest()[:24]
@@ -887,9 +1201,15 @@ class _Aider:
 
     def flush(self) -> None:
         if self.buf and self.ts is not None and self.turn:
-            role = "prompt" if self.buf_role == "prompt" else "reply"
+            role = self.buf_role if self.buf_role in ("prompt", "event") else "reply"
             self.out += _say(self.sk, self.ts, self.turn, f"L{self.buf_line}", role, "\n".join(self.buf).strip())
         self.buf, self.buf_role = [], ""
+
+    def add(self, role: str, n: int, s: str) -> None:
+        if self.buf_role != role:
+            self.flush()
+            self.buf_role, self.buf_line = role, n
+        self.buf.append(s)
 
     def info(self, n: int, s: str) -> None:
         sk, ts, sid = self.sk, self.ts, _sid(f"L{n}")
@@ -927,14 +1247,13 @@ class _Aider:
                 self.turn, self.buf_role, self.buf_line = f"L{n}", "prompt", n
                 self.out.append(Rec("turn", self.sk, self.ts, self.turn, {"name": "Aider", "model": self.model}))
             self.buf.append(s[4:].strip())
-        elif s.startswith(">") or _AI_COST.match(s):
+        elif (s.startswith(">") or _AI_COST.match(s)) and (_ai_known(s) or not self.turn):
             self.flush()
             self.info(n, s)
+        elif s.startswith(">"):                      # aider's own notes in a turn (warnings, errors, the person's y/n answers)
+            self.add("event", n, s[1:].strip())
         elif self.turn:
-            if self.buf_role != "reply":
-                self.flush()
-                self.buf_role, self.buf_line = "reply", n
-            self.buf.append(s)
+            self.add("reply", n, s)
 
 
 def parse_aider(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
@@ -949,7 +1268,77 @@ def parse_aider(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 
 
 # ─── 12. Cursor agent transcripts (~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl) ──────────
-# Lines carry no time, no id and no model: steps are keyed by line number ($file.line) and timed by the file.
+# Lines carry no id and no model: steps are keyed by line number ($file.line). A person's message carries the minute it
+# was sent (<timestamp>Thursday, Jul 10, 2026, 3:45 PM (UTC+5)</timestamp>); the lines after it are timed by it, and
+# a chunk's lines before its first such time just before it (they belong to the turn under way). No time at all: the
+# file's. Sub-agents write their own file (subagents/<id>.jsonl): their lines carry that id. Tool results are not kept.
+
+_CUR_TIME = re.compile(r"<timestamp>\s*(?:[A-Za-z]+,\s*)?([A-Za-z]{3})[a-z]*\.? (\d{1,2}), (\d{4}),? (\d{1,2}):(\d{2})\s*"
+                       r"([AaPp][Mm])?\s*(?:\(\s*(?:UTC|GMT)\s*(?:([+-])(\d{1,2})(?::?(\d{2}))?)?\s*\))?\s*</timestamp>\s*")
+_CUR_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
+
+
+def _cur_time(text: str) -> Optional[datetime]:
+    m = _CUR_TIME.search(text)
+    if not m:
+        return None
+    mon, day, year, hh, mm, ap, sign, oh, om = m.groups()
+    try:
+        t = datetime.strptime(f"{mon.title()} {day} {year} {hh}:{mm}", "%b %d %Y %H:%M")
+    except ValueError:
+        return None
+    if ap and ap.upper() == "PM" and t.hour < 12:
+        t += timedelta(hours=12)
+    elif ap and ap.upper() == "AM" and t.hour == 12:
+        t -= timedelta(hours=12)
+    off = timedelta(hours=int(oh or 0), minutes=int(om or 0)) * (-1 if sign == "-" else 1)
+    return t - off                                   # naive UTC
+
+
+def _cur_user(text: str) -> Tuple[str, str]:
+    """(role, text): the person's query (with a note of attached pictures), or "event" for what the app added on its
+    own (an MCP tool catalogue, a bare time)."""
+    q = [x for x in _CUR_QUERY.findall(text) if x.strip()]
+    if q:
+        body = "\n\n".join(q)
+        body = f"[image]\n{body}" if "<image_files>" in text else body
+        return _who(body), body
+    body = _CUR_TIME.sub("", text).strip()
+    return ("event" if body.startswith("<") else _who(body)), body
+
+
+def _cur_line(sk: str, ts: datetime, n: str, o: Dict[str, Any], st: Dict[str, Any]) -> List[Rec]:
+    by = st["by"]
+    tag = "sub-agent" if by else None
+    role, blocks = o.get("role"), [_d(b) for b in _l(_d(o.get("message")).get("content"))]
+    text = _text([b for b in blocks if b.get("type") == "text"])
+    out: List[Rec] = []
+    if role == "user":
+        who, body = _cur_user(text)
+        if not body.strip():                         # only a time: nothing was said
+            return []
+        if by:
+            return _say(sk, ts, None, f"u:{n}", "prompt", body, by=by)
+        if who == "prompt":
+            st["turn"] = n
+            out.append(Rec("turn", sk, ts, n, {"name": "Cursor Agent"}))
+        return out + _say(sk, ts, st["turn"], f"u:{n}", who, body)
+    if role == "assistant":
+        mid = _sid(f"{'s' if by else 'm'}{n}")
+        out.append(_chat(sk, ts, st["turn"], mid, start=ts, agent_name=tag))
+        out += _say(sk, ts, st["turn"], f"a:{n}", "reply", text, mid, by=by)
+        for k, b in enumerate(blocks):
+            if b.get("type") == "tool_use":
+                out += _tool(sk, ts, st["turn"], _sid(f"{mid}:{k}"), b.get("name"), b.get("input"), parent=mid,
+                             agent=tag, by=by)
+    elif o.get("type") == "turn_ended" and st["turn"] and not by and o.get("status") == "error":
+        out.append(Rec("end", sk, ts, st["turn"], {"aborted": True}))
+    return out
+
+
+def _cur_texts(o: Dict[str, Any]) -> str:
+    return "".join(_d(b).get("text") or "" for b in _l(_d(o.get("message")).get("content")) if isinstance(_d(b).get("text"), str))
+
 
 def parse_cursor_agent(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     head, lines = _head(lines)
@@ -960,32 +1349,18 @@ def parse_cursor_agent(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     if i < 1 or i + 1 >= len(p):
         return []
     proj, sk = p[i - 1], (p[i + 1] if i + 2 < len(p) else _stem(path))
-    sub = "sub-agent" if "subagents" in p[i:] else None
-    ts, base = _at(head.get("mtime")), _base(head)
+    mtime, base = _at(head.get("mtime")), _base(head)
+    first = next((t for t in (_cur_time(_cur_texts(o)) for o in lines if o.get("role") == "user") if t), None)
+    ts = first - timedelta(milliseconds=1) if first else mtime
     if ts is None:
         return []
-    out = _meta(sk, ts, cwd=proj)
-    turn: Optional[str] = None
+    out = _meta(sk, first or ts, cwd=proj)
+    st: Dict[str, Any] = {"turn": None, "by": _stem(path) if "subagents" in p[i:] else None}
     f = _stem(path)[:8]                              # a session folder can hold more than one transcript
     for j, o in enumerate(lines):
-        n = f"{f}:{base + j}"
-        role, blocks = o.get("role"), [_d(b) for b in _l(_d(o.get("message")).get("content"))]
-        text = _text([b for b in blocks if b.get("type") == "text"])
-        if role == "user" and not sub:
-            turn = n
-            out.append(Rec("turn", sk, ts, turn, {"name": "Cursor Agent"}))
-            out += _say(sk, ts, turn, f"u:{n}", "prompt", text)
-        elif role == "assistant":
-            mid = _sid(f"{'s' if sub else 'm'}{n}")
-            out.append(_chat(sk, ts, turn, mid, start=ts, agent_name=sub))
-            if not sub:
-                out += _say(sk, ts, turn, f"a:{n}", "reply", text, mid)
-            for k, b in enumerate(blocks):
-                if b.get("type") == "tool_use":
-                    out += _tool(sk, ts, turn, _sid(f"{mid}:{k}"), b.get("name"), b.get("input"), parent=mid,
-                                 agent=sub, text=not sub)
-        elif o.get("type") == "turn_ended" and turn and not sub and o.get("status") == "error":
-            out.append(Rec("end", sk, ts, turn, {"aborted": True}))
+        if o.get("role") == "user":
+            ts = _cur_time(_cur_texts(o)) or ts
+        out += _cur_line(sk, ts, f"{f}:{base + j}", o, st)
     return out
 
 
@@ -1017,6 +1392,7 @@ _CLINE_EXT = {"cline": "saoudrizwan.claude-dev", "roo-code": "rooveterinaryinc.r
               "kilo-code-tasks": "kilocode.kilo-code"}
 _CLINE_EDITORS = ("Code", "Code - Insiders", "Code - OSS", "VSCodium", "Cursor", "Windsurf", "Trae", "Kiro")
 _CC = USAGE_SOURCES["claude-code"]
+_TOOL_CAP = 8192                                  # tool input / output kept per step (as Claude Code's)
 
 SOURCES: Dict[str, Dict[str, Any]] = {
     "vscode-copilot-chat": {
@@ -1026,12 +1402,16 @@ SOURCES: Dict[str, Dict[str, Any]] = {
                                                              f"{d}/User/globalStorage/emptyWindowChatSessions/*.json",
                                                              f"{d}/User/globalStorage/emptyWindowChatSessions/*.jsonl")],
         "siblings": ["../workspace.json"], "drop": _VS_DROP,
-        "caps": {"requests.*.response.*.toolSpecificData.terminalCommandOutput.text": 2048,
-                 "requests.*.result.metadata.toolCallRounds.*.toolCalls.*.arguments": 2048,
-                 "v.requests.*.response.*.toolSpecificData.terminalCommandOutput.text": 2048,
-                 "v.requests.*.result.metadata.toolCallRounds.*.toolCalls.*.arguments": 2048,
-                 "v.*.toolSpecificData.terminalCommandOutput.text": 2048,
-                 "v.metadata.toolCallRounds.*.toolCalls.*.arguments": 2048}},
+        "caps": {"requests.*.response.*.toolSpecificData.terminalCommandOutput.text": _TOOL_CAP,
+                 "requests.*.result.metadata.toolCallRounds.*.toolCalls.*.arguments": _TOOL_CAP,
+                 "v.requests.*.response.*.toolSpecificData.terminalCommandOutput.text": _TOOL_CAP,
+                 "v.requests.*.result.metadata.toolCallRounds.*.toolCalls.*.arguments": _TOOL_CAP,
+                 "v.*.toolSpecificData.terminalCommandOutput.text": _TOOL_CAP,
+                 "v.metadata.toolCallRounds.*.toolCalls.*.arguments": _TOOL_CAP,
+                 # a tool's output as the chat shows it (resultDetails), in the whole file and in journal entries
+                 "requests.*.response.*.resultDetails.output": _TOOL_CAP,
+                 "v.requests.*.response.*.resultDetails.output": _TOOL_CAP, "v.*.resultDetails.output": _TOOL_CAP,
+                 "v.resultDetails.output": _TOOL_CAP}},
     "claude-cowork": {
         **{k: _CC[k] for k in ("keep", "pick", "drop", "caps")},
         "name": "Claude Cowork (Claude desktop)", "format": "claude-cowork", "kind": "jsonl",
@@ -1048,43 +1428,47 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "globs": ["~/.copilot/session-state/*/events.jsonl", "~/.copilot/session-state/*.jsonl"],
         "drop": ["data.transformedContent", "data.reasoningOpaque", "data.attachments", "data.toolTelemetry",
                  "data.result.detailedContent", "data.result.contents"],
-        "caps": {"data.arguments": 2048, "data.result.content": 2048, "data.toolRequests.*.arguments": 2048}},
+        "caps": {"data.arguments": _TOOL_CAP, "data.result.content": _TOOL_CAP, "data.toolRequests.*.arguments": _TOOL_CAP}},
     "gemini-cli": {
         "name": "Gemini CLI", "format": "gemini-cli", "kind": "jsonl",
         "globs": ["~/.gemini/tmp/*/chats/session-*.jsonl", "~/.gemini/tmp/*/chats/*/*.jsonl"],
         "drop": ["thoughts", "$set.memoryScratchpad"],
-        "caps": {"toolCalls.*.args": 2048, "toolCalls.*.result": 2048, "toolCalls.*.resultDisplay": 2048}},
+        "caps": {"toolCalls.*.args": _TOOL_CAP, "toolCalls.*.result": _TOOL_CAP, "toolCalls.*.resultDisplay": _TOOL_CAP,
+                 "$patch.toolCalls.*.result": _TOOL_CAP, "$patch.updates.*.toolCalls.*.result": _TOOL_CAP}},
     "gemini-cli-legacy": {
         "name": "Gemini CLI", "format": "gemini-cli", "kind": "json",
         "globs": ["~/.gemini/tmp/*/chats/session-*.json"],
         "drop": ["messages.*.thoughts", "memoryScratchpad"],
-        "caps": {"messages.*.toolCalls.*.args": 2048, "messages.*.toolCalls.*.result": 2048,
-                 "messages.*.toolCalls.*.resultDisplay": 2048}},
+        "caps": {"messages.*.toolCalls.*.args": _TOOL_CAP, "messages.*.toolCalls.*.result": _TOOL_CAP,
+                 "messages.*.toolCalls.*.resultDisplay": _TOOL_CAP}},
     "qwen-code": {
         "name": "Qwen Code", "format": "qwen-code", "kind": "jsonl",
         "globs": ["~/.qwen/projects/*/chats/*.jsonl"],
         "keep": {"type": ["user", "assistant", "tool_result", "system"]},     # system: only its chat name is sent
         "pick": ["sessionId", "timestamp", "type", "subtype", "uuid", "promptId", "version", "cwd", "gitBranch",
                  "isSidechain", "agentId", "provenance", "model", "message", "usageMetadata", "toolCallResult",
-                 "systemPayload.customTitle"],
+                 "systemPayload.customTitle", "systemPayload.displayText", "systemPayload.rawCommand",
+                 "systemPayload.phase", "systemPayload.callId"],
         "drop": ["toolCallResult.responseParts"],
-        "caps": {"message.parts.*.functionCall.args": 2048, "message.parts.*.functionResponse.response": 2048,
-                 "toolCallResult.resultDisplay": 2048}},
+        "caps": {"message.parts.*.functionCall.args": _TOOL_CAP, "message.parts.*.functionResponse.response": _TOOL_CAP,
+                 "toolCallResult.resultDisplay": _TOOL_CAP}},
     "jan": {
         "name": "Jan", "format": "jan", "kind": "jsonl",
         # ~/jan: the data folder of Jan 0.4 (before the per-OS app data folder)
         "globs": ["{appdata}/Jan/data/threads/*/messages.jsonl", "{localappdata}/Jan/data/threads/*/messages.jsonl",
                   "~/jan/threads/*/messages.jsonl"],
         "siblings": ["thread.json"],
-        "caps": {"content.*.input": 2048, "content.*.output": 2048}},
+        "caps": {"content.*.input": _TOOL_CAP, "content.*.output": _TOOL_CAP,
+                 "metadata.tool_calls.*.tool.function.arguments": _TOOL_CAP,
+                 "metadata.tool_calls.*.response.content": _TOOL_CAP}},
     "kiro": {
         "name": "Kiro", "format": "kiro", "kind": "jsonl",
         "globs": ["~/.kiro/sessions/*/sess_*/messages.jsonl", "~/.kiro/sessions/*/sess_*/sub-executions/*.jsonl",
                   "~/.kiro/sessions/cli/*.jsonl"],
         "siblings": ["session.json", "{stem}.json"],
         "drop": ["payload.documents", "payload.images"],
-        "caps": {"payload.args": 2048, "payload.content": 32768, "data.content.*.data.input": 2048,
-                 "data.content.*.data.content": 2048}},
+        "caps": {"payload.args": _TOOL_CAP, "payload.content": 32768, "data.content.*.data.input": _TOOL_CAP,
+                 "data.content.*.data.content": _TOOL_CAP}},
     **{key: {"name": name, "format": key, "kind": "json",
              "globs": [f"{d}/User/globalStorage/{ext}/tasks/*/ui_messages.json" for d in _vs_user_dirs(_CLINE_EDITORS)]
              + (["~/.cline/data/tasks/*/ui_messages.json", "~/.cline/data/sessions/*/*.messages.json"] if key == "cline" else []),
@@ -1097,8 +1481,9 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "globs": ["~/.continue/sessions/*.json"],
         "drop": ["history.*.contextItems", "history.*.editorState", "history.*.promptLogs.*.prompt",
                  "history.*.promptLogs.*.completion"],
-        "caps": {"history.*.toolCallStates.*.output": 2048,
-                 "history.*.toolCallStates.*.toolCall.function.arguments": 2048}},
+        "caps": {"history.*.toolCallStates.*.output": _TOOL_CAP,
+                 "history.*.toolCallStates.*.toolCall.function.arguments": _TOOL_CAP,
+                 "history.*.message.toolCalls.*.function.arguments": _TOOL_CAP}},
     "lmstudio": {
         "name": "LM Studio", "format": "lmstudio", "kind": "json",
         "globs": ["~/.lmstudio/conversations/*.conversation.json", "~/.lmstudio/conversations/**/*.conversation.json",
@@ -1106,8 +1491,8 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "drop": ["systemPrompt", "perChatPredictionConfig", "clientInputFiles", "looseFiles", "notes", "plugins",
                  "pluginConfigs", "messages.*.versions.*.steps.*.genInfo.loadModelConfig",
                  "messages.*.versions.*.steps.*.genInfo.predictionConfig", "messages.*.versions.*.preprocessed"],
-        "caps": {"messages.*.versions.*.steps.*.content.*.content": 2048,
-                 "messages.*.versions.*.steps.*.content.*.parameters": 2048}},
+        "caps": {"messages.*.versions.*.steps.*.content.*.content": _TOOL_CAP,
+                 "messages.*.versions.*.steps.*.content.*.parameters": _TOOL_CAP}},
     "aider": {
         "name": "Aider", "header": True, "format": "aider", "kind": "markdown",
         "globs": ["~/*/.aider.chat.history.md", "~/*/*/.aider.chat.history.md", "~/*/*/*/.aider.chat.history.md"]},
@@ -1115,7 +1500,7 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "name": "Cursor Agent", "header": True, "format": "cursor-agent", "kind": "jsonl",
         "globs": ["~/.cursor/projects/*/agent-transcripts/*/*.jsonl",
                   "~/.cursor/projects/*/agent-transcripts/*/subagents/*.jsonl"],
-        "caps": {"message.content.*.input": 2048}},
+        "caps": {"message.content.*.input": _TOOL_CAP}},
 }
 
 PARSERS = {"vscode-copilot-chat": parse_vscode_chat, "claude-cowork": parse_cowork, "copilot-cli": parse_copilot_cli,
