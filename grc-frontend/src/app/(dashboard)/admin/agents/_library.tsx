@@ -136,7 +136,7 @@ export default function AgentLibrary({ canManage = false, toast, installed, embe
     <section className="space-y-3" data-agent-library>
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
         {part === 'host' ? (
-          <h2 className="mr-1 text-sm font-bold text-slate-900">Read by the host agent <span className="ml-1 text-xs font-medium text-slate-500" data-library-host-count={nHost}>{nHost} products</span></h2>
+          <h2 className="mr-1 text-sm font-bold text-slate-900">Read by the host agent <span className="ml-1 text-xs font-medium text-slate-500" data-library-host-count={nHost}>{q ? `${byHost.length} of ${nHost}` : nHost} products</span></h2>
         ) : <>
         <h2 className="mr-1 text-sm font-bold text-slate-900">Agent library</h2>
         {([['all', `${libAll.length} agents`, 'text-slate-900'], ['built', `${libAll.filter((a) => a.built).length} ready to install`, 'text-emerald-700'],
@@ -193,8 +193,10 @@ export default function AgentLibrary({ canManage = false, toast, installed, embe
       {showHost && byHost.length > 0 && (part === 'host' || level !== 'planned') && !onlyCat && (
         <div className="space-y-2 rounded-xl border border-sky-100 bg-sky-50/40 p-3" data-library-host-read>
           <div className="flex flex-wrap items-baseline gap-2">
-            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">Read by the host agent</h3>
-            <span className="text-xs text-slate-400">{byHost.length}</span>
+            {part !== 'host' && <>   {/* on its own tab the bar above already carries the title and count */}
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">Read by the host agent</h3>
+              <span className="text-xs text-slate-400">{byHost.length}</span>
+            </>}
             <p className="m-0 basis-full text-[11.5px] text-slate-600">
               No login and no agent of their own: the Windows, Linux or macOS agent already on the machine reads each of these every hour
               (and the credentialed scan reads them the same way). They show under their host in the inventory, and count only once tracked as an asset.
