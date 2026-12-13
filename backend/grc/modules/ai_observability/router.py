@@ -187,6 +187,8 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
             prompt_no[tid_] = n
     since, until = _naive(since), _naive(until)
     if since:
+        from .local_usage import ask_range
+        ask_range(db, tid, since, None, s.source_id)       # the chat's older days: its PC reads them now
         base = base.filter(T.started_at >= since)
     if until:
         base = base.filter(T.started_at <= until)
