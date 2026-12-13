@@ -117,6 +117,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle?: string; section?: 
   '/admin/ai-guardrails/activity': { title: 'AI guardrails', section: 'Administration' },
   '/admin/ai-provider': { title: 'AI provider', section: 'Administration' },
   '/admin/ai-models': { title: 'AI model connections', section: 'Administration' },
+  '/admin/risk-scoring': { title: 'Risk scoring', section: 'Administration' },
   '/admin/advisory-automation': { title: 'Advisory automation', section: 'Cybersecurity Assurance' },
   '/is-projects': { title: 'IS Projects', subtitle: 'Track and manage information security projects across the organization' },
 };

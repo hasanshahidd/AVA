@@ -16,7 +16,8 @@ export type TelFactorCfg = { enabled: boolean; weight: number };
 /** An admin-ticked connector field's rule (backend risk_posture/custom_fields.py): each gives risk 0 or 1. */
 export type TelRule = { when: boolean } | { values: string[]; mode: 'in' | 'not_in' } | { empty: true } | { above: number } | { below: number } | { older_than_days: number } | { past: true };
 export type TelCustomCfg = { enabled: boolean; weight: number; rule: TelRule | null; provider?: string; field?: string };
-export type TelCategoryCfg = { enabled: boolean; weight: number; fresh_days: number; factors: Record<string, TelFactorCfg>; custom_factors?: Record<string, TelCustomCfg> };
+/** `connectors`: a connector's own strength (0-100) inside its category; a provider missing from the map is 100. */
+export type TelCategoryCfg = { enabled: boolean; weight: number; fresh_days: number; factors: Record<string, TelFactorCfg>; custom_factors?: Record<string, TelCustomCfg>; connectors?: Record<string, { weight: number }> };
 export type TelConfig = { enabled: boolean; weight: number; categories: Record<string, TelCategoryCfg> };
 export type TelCatalog = Record<string, { label: string; providers?: { provider: string; label: string }[]; factors: Record<string, { label: string; source: string; points: string }> }>;
 
@@ -25,6 +26,7 @@ export type TelFactor = {
   key: string; category: string; category_label: string; factor: string; label: string; source: string; rule: string;
   fresh_days: number; enabled: boolean; weight: number; state: TelState; score: number | null; value: string | null; count: number | null;
   providers: string[]; provider_labels: string[]; connections: string[]; last_seen: string | null; telemetry_points: number; points: number;
+  connector_weight?: number;
 };
 export type AssetTelemetryData = {
   score: number; known: boolean; state: TelState; by_category: Record<string, TelState>; factors: TelFactor[];
@@ -54,9 +56,9 @@ export type TelSummary = {
   assets: TelAssetRow[]; records: TelRecord[];
 };
 /** GET /risk-posture/telemetry/fields: every connector the tenant added, with all its template fields. */
-export type TelField = { key: string; label: string; type: string; builtin_rule: boolean; factor: string; rule_words: string | null; weight: number; seen_values: string[] };
-export type TelFieldProvider = { provider: string; label: string; category: string; connected: boolean; fields: TelField[] };
-export type TelCountedFactor = Pick<TelFactor, 'key' | 'label' | 'category_label' | 'provider_labels' | 'value' | 'score' | 'points'> & { factor_weight: number };
+export type TelField = { key: string; label: string; type: string; builtin_rule: boolean; factor: string; rule_words: string | null; weight: number; seen_values: string[]; assets_with_value?: number };
+export type TelFieldProvider = { provider: string; label: string; category: string; connected: boolean; fields: TelField[]; assets_reported?: number; category_label?: string };
+export type TelCountedFactor = Pick<TelFactor, 'key' | 'label' | 'category_label' | 'provider_labels' | 'value' | 'score' | 'points' | 'connector_weight'> & { factor_weight: number };
 
 /** Factors grouped by the connector (or source) they come from, with each group's subtotal in points. */
 export function groupByConnector<T extends Pick<TelFactor, 'label' | 'category_label' | 'provider_labels' | 'points'>>(factors: T[]) {
