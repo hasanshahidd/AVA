@@ -31,6 +31,7 @@ these into internet_facing, evidence-only ITAssets land in Stage 2.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Set
 
@@ -447,26 +448,18 @@ def fetch_censys(domain: str, token: Optional[str], organization_id: Optional[st
     `{query, page_size (max 100), page_token}`, no `fields`, so each hit is the whole Host resource
     ({ip, dns, autonomous_system, location, services[]{port, protocol, software[], vulns[], threats[],
     exposures[], misconfigs[], compromises[], cert, ...}}), paged by `result.next_page_token`. Every
-    in-scope DNS name on a host gets its ports, protocols, CPEs and CVEs."""
+    in-scope DNS name on a host gets its ports, protocols, CPEs and CVEs.
+
+    Then the same search for the domain's web properties (`web.hostname`, the name itself or any name under
+    it): hits[].webproperty_v1.resource {hostname, port, endpoints, software, vulns, threats, labels, cert,
+    exposures, misconfigs, compromises}, one per hostname:port, folded per name. A plan without the web
+    property dataset is noted; the hosts stand."""
     domain = _norm_domain(domain)
     if not token:
         raise RuntimeError("Censys Personal Access Token missing")
-    params = {"organization_id": organization_id} if organization_id else None
-    payload: Dict[str, Any] = {"query": f'host.dns.names: "{domain}"', "page_size": 100}
     records: List[Dict[str, Any]] = []
-    page = 1
-    while True:
-        try:
-            body = _vendor_call("Censys", "POST", f"{CENSYS_API}/global/search/query", params=params,
-                                json=payload, headers={"Authorization": f"Bearer {token}",
-                                                       "Accept": "application/json"},
-                                timeout=timeout) or {}
-        except Exception as exc:
-            _paged_failed(notes, "host search", page, exc)
-            break
-        result = body.get("result") or {}
-        for hit in result.get("hits") or []:
-            host = ((hit or {}).get("host_v1") or {}).get("resource") or {}
+    for host in _censys_search(f'host.dns.names: "{domain}"', "host", token, organization_id, timeout, notes,
+                               lambda: len(records)):
             ports: Set[int] = set()
             services: List[Dict[str, Any]] = []
             cpes: Set[str] = set()
@@ -484,12 +477,68 @@ def fetch_censys(domain: str, token: Optional[str], organization_id: Optional[st
                 records.append({"name": name, "ips": [host["ip"]] if host.get("ip") else [],
                                 "open_ports": sorted(ports), "services": services, "cpes": sorted(cpes),
                                 "vendor": vendor, "vendor_raw": raw, "cve_rows": _censys_cves(host)})
+    webs: Dict[str, List[Dict[str, Any]]] = {}
+    wq = f'web.hostname: "{domain}" or web.hostname=~`\\.{re.escape(domain)}$`'
+    for wp in _censys_search(wq, "webproperty", token, organization_id, timeout, notes,
+                             lambda: sum(len(v) for v in webs.values())):
+        if wp.get("hostname"):
+            webs.setdefault(_norm_name(wp["hostname"]), []).append(wp)
+    for name, props in webs.items():
+        records.append({"name": name, "open_ports": sorted({p["port"] for p in props if isinstance(p.get("port"), int)}),
+                        "vendor": _censys_web(props), "vendor_raw": {"web_properties": props},
+                        "cve_rows": _censys_cves({"services": props})})  # a web property carries software[] + vulns[]
+    return records
+
+
+def _censys_search(query: str, kind: str, token: str, organization_id: Optional[str], timeout: int,
+                   notes: Optional[List[str]], count):
+    """Every hits[].<kind>_v1.resource of one global search, page by page. A failed first host page raises
+    (the source failed); a refused first web-property page is noted (a dataset the plan may not include)."""
+    params = {"organization_id": organization_id} if organization_id else None
+    payload: Dict[str, Any] = {"query": query, "page_size": 100}
+    page = 1
+    while True:
+        try:
+            body = _vendor_call("Censys", "POST", f"{CENSYS_API}/global/search/query", params=params,
+                                json=payload, headers={"Authorization": f"Bearer {token}",
+                                                       "Accept": "application/json"},
+                                timeout=timeout) or {}
+        except Exception as exc:
+            if kind == "host":
+                _paged_failed(notes, f"{kind} search", page, exc)
+            else:
+                _note(notes, f"{'not read' if page == 1 else 'cut short'}: web properties page {page} ({exc})")
+            return
+        result = body.get("result") or {}
+        for hit in result.get("hits") or []:
+            res = ((hit or {}).get(f"{kind}_v1") or {}).get("resource")
+            if isinstance(res, dict):
+                yield res
         next_token = result.get("next_page_token")
-        if not next_token or _at_limit(notes, "host search", len(records)):
-            break
+        if not next_token or _at_limit(notes, f"{kind} search", count()):
+            return
         payload = {**payload, "page_token": next_token}
         page += 1
-    return records
+
+
+def _censys_web(props: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """A name's web properties (WebProperty model) -> its card keys (web_*: kept apart from the host's own)."""
+    out: Dict[str, Any] = {}
+    for wp in props:
+        _add(out, "web_ports", wp.get("port"))
+        _add(out, "web_labels", *[lb.get("value") for lb in wp.get("labels") or [] if isinstance(lb, dict)])
+        _add(out, "web_software", *[_svc_text(sw.get("vendor"), sw.get("product"), sw.get("version"))
+                                    for sw in wp.get("software") or [] if isinstance(sw, dict) and sw.get("product")])
+        _add(out, "web_vulns", *[v.get("id") for v in wp.get("vulns") or [] if isinstance(v, dict)])
+        _add(out, "web_threats", *[t.get("name") or t.get("id") for t in wp.get("threats") or [] if isinstance(t, dict)])
+        for kind in ("exposures", "misconfigs", "compromises"):
+            _add(out, "web_risks", *[r.get("name") or r.get("id") for r in wp.get(kind) or [] if isinstance(r, dict)])
+        na = ((((wp.get("cert") or {}).get("parsed") or {}).get("validity_period") or {}).get("not_after"))
+        if na and (not out.get("web_cert_not_after") or str(na) < str(out["web_cert_not_after"])):
+            out["web_cert_not_after"] = na
+    if out.get("web_vulns"):  # only when Censys names CVEs: no key is "not measured", never "none"
+        out["web_vuln_count"] = len(out["web_vulns"])
+    return out
 
 
 def _censys_cvss(v: Dict[str, Any]) -> Any:
@@ -968,7 +1017,42 @@ def fetch_netlas(domain: str, api_key: Optional[str], *,
         _netlas_service(hosts.setdefault(name, {}), data)
     records.extend({"name": n, "vendor": {k: v for k, v in agg.items() if k != "responses"},
                     "vendor_raw": {"responses": agg["responses"]}} for n, agg in hosts.items())
+    names = sorted({n for n in (_norm_name(r.get("name") or "") for r in records) if n and _in_scope(n, domain)})
+    for i, name in enumerate(names):
+        if i:
+            time.sleep(_NETLAS_HOST_SPACING_S)
+        try:
+            body = _vendor_call("Netlas", "GET", f"https://app.netlas.io/api/host/{name}/",
+                                headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout) or {}
+        except Exception as exc:  # noqa: BLE001 - plan, daily quota or rate limit: every name alike
+            _note(notes, f"{'not read' if not i else 'cut short'}: host summary from {name} on, "
+                         f"{len(names) - i} of {len(names)} names ({exc})")
+            break
+        if isinstance(body, dict) and body:
+            records.append({"name": name, "vendor": _netlas_host(body), "vendor_raw": {"host": body}})
     return records
+
+
+_NETLAS_HOST_SPACING_S = 1.0  # 60 requests a minute
+
+
+def _netlas_host(b: Dict[str, Any]) -> Dict[str, Any]:
+    """GET /api/host/{name}/ (HostResponseByDomain) -> the card keys its documented examples show: ports[]
+    {port, protocol}, software[]{tag[]{fullname}}, ioc[]{tags, fseen, lseen}, related_domains_count."""
+    out: Dict[str, Any] = {}
+    _add(out, "host_ports", *[p.get("port") for p in b.get("ports") or [] if isinstance(p, dict)])
+    _add(out, "host_software", *[t.get("fullname") or t.get("name") for s in b.get("software") or []
+                                 if isinstance(s, dict) for t in s.get("tag") or [] if isinstance(t, dict)])
+    iocs = [x for x in b.get("ioc") or [] if isinstance(x, dict)]
+    if isinstance(b.get("ioc"), list):  # the section answered: 0 IoCs is a measurement
+        out["ioc_count"] = len(iocs)
+    _add(out, "ioc_tags", *[t for x in iocs for t in x.get("tags") or []])
+    seen = sorted(str(x["lseen"]) for x in iocs if x.get("lseen"))
+    if seen:
+        out["ioc_last_seen"] = seen[-1]
+    if b.get("related_domains_count") is not None:
+        out["related_domains_count"] = b["related_domains_count"]
+    return out
 
 
 def _netlas_service(agg: Dict[str, Any], d: Dict[str, Any]) -> None:
@@ -1022,9 +1106,9 @@ def fetch_urlscan(domain: str, api_key: Optional[str], *,
     (`api-key` header) -> results[].page {domain, ip}; the next, older batch is
     asked for with `search_after` = the last result's `sort` values, until a
     short page. Then the newest scan of each name in full (`GET /api/v1/result/{uuid}/`: verdicts of
-    every engine, lists, processors such as the detected technologies); its `data` section (every
-    request, cookie and console line of the page load) is left out: cookies and requests carry
-    session tokens."""
+    every engine, lists, processors such as the detected technologies) and a summary of every request
+    of its page load (`data.requests[]`: URL without query string, type, status, MIME type, size, IP, ASN).
+    Cookies, console lines, headers and query strings are left out: they carry session tokens."""
     domain = _norm_domain(domain)
     if not api_key:
         raise RuntimeError("urlscan.io API key missing")
@@ -1066,10 +1150,29 @@ def fetch_urlscan(domain: str, api_key: Optional[str], *,
         if isinstance(res, dict) and res:
             detail = {k: v for k, v in res.items() if k != "data"}
             wappa = ((((detail.get("meta") or {}).get("processors") or {}).get("wappa") or {}).get("data")) or []
-            vendor = {"result_detail": detail,
+            reqs = [_urlscan_request(r) for r in ((res.get("data") or {}).get("requests") or []) if isinstance(r, dict)]
+            vendor = {"result_detail": detail, "requests": reqs, "request_count": len(reqs),
+                      "request_types": sorted({r["type"] for r in reqs if r.get("type")}),
+                      "failed_request_count": sum(1 for r in reqs if isinstance(r.get("status"), int)
+                                                  and r["status"] >= 400),
                       "technologies": sorted({w.get("app") for w in wappa if isinstance(w, dict) and w.get("app")})}
-            records.append({"name": name, "vendor": {k: v for k, v in vendor.items() if v}})
+            records.append({"name": name, "vendor": {k: v for k, v in vendor.items() if v or v == 0}})
     return records
+
+
+def _urlscan_request(r: Dict[str, Any]) -> Dict[str, Any]:
+    """One data.requests[] entry (Chrome DevTools request / response + urlscan's asn / geoip) -> its summary."""
+    req = (r.get("request") or {}).get("request") or {}
+    resp = r.get("response") or {}
+    rr = resp.get("response") or {}
+    url = str(req.get("url") or rr.get("url") or "").split("#", 1)[0].split("?", 1)[0]
+    asn = resp.get("asn") or {}
+    out = {"url": url[:500], "method": req.get("method"), "type": (r.get("request") or {}).get("type") or resp.get("type"),
+           "status": rr.get("status"), "mime_type": rr.get("mimeType"), "protocol": rr.get("protocol"),
+           "ip": rr.get("remoteIPAddress"), "port": rr.get("remotePort"), "size": resp.get("dataLength"),
+           "transfer_size": resp.get("encodedDataLength"), "asn": asn.get("asn"), "asn_name": asn.get("name"),
+           "country": (resp.get("geoip") or {}).get("country")}
+    return {k: v for k, v in out.items() if v not in (None, "")}
 
 
 # provider key -> callable(domain, creds, timeout[, notes]). Adding a keyed source is one fetcher above +
