@@ -8,8 +8,18 @@ Wazuh 4.x splits two APIs:
     endpoint, so events are pulled with an indexer `_search`.
 
 Only alerts at or above `min_rule_level` (default 7) are pulled, newest first, paged
-with from/size; vulnerability detector alerts carry their CVE in
-`data.vulnerability.cve`, network alerts their source address in `data.srcip`.
+with search_after (from/size stops at OpenSearch's 10,000-hit window); vulnerability detector alerts carry their
+CVE in `data.vulnerability.cve`, network alerts their source address in `data.srcip`.
+
+Per agent (manager API, spec v4.14): the whole GET /agents record, EVERY SCA policy result (GET /sca/{id}; the
+worst one stays the scored "sca"), and the syscollector inventory: hardware, os, packages, hotfixes, ports,
+processes, netiface, netaddr. The inventory is read in bulk from GET /experimental/syscollector/{kind} (needs
+`experimental_features: true` in the API config) and else per agent from GET /syscollector/{id}/{kind}. The
+syscollector users / groups lists are not read (people: owner rule).
+Vulnerabilities (Wazuh 4.8+): the indexer's `wazuh-states-vulnerabilities-*` state index (scroll); before 4.8,
+GET /vulnerability/{agent_id}. The open CVEs go to the vulnerability register.
+Rate limit: the manager API allows `max_request_per_minute` (300 by default) across ALL users, so manager calls
+are spaced to 250 a minute and a 429 is retried.
 """
 from __future__ import annotations
 
@@ -20,13 +30,18 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
+from ..base import SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import find_cves, http_error, iso_z, parse_ts
 
 logger = logging.getLogger(__name__)
 
 _PAGE = 500
+_INV_PAGE = 10_000      # syscollector page size (the API accepts up to 100,000)
+_VULN_PAGE = 10_000     # indexer scroll page
+_THROTTLE = rep.Throttle(per_minute=250)  # under the manager's default 300 requests a minute (all users)
+_INVENTORY = ("hardware", "os", "packages", "hotfixes", "ports", "processes", "netiface", "netaddr")
 
 
 class WazuhAdapter(SiemAdapter):
@@ -113,21 +128,23 @@ class WazuhAdapter(SiemAdapter):
             filters.append({"range": {"timestamp": {"gt": iso_z(since)}}})
         limit = max(1, limit)
         hits: List[Dict[str, Any]] = []
-        while len(hits) < limit:  # from/size paging (OpenSearch _search)
+        after: Optional[List[Any]] = None
+        while len(hits) < limit:  # search_after paging: from/size cannot pass 10,000 hits
             size = min(_PAGE, limit - len(hits))
-            resp = requests.post(
-                f"{url}/wazuh-alerts-*/_search",
-                auth=auth,
-                json={"from": len(hits), "size": size, "sort": [{"timestamp": {"order": "desc"}}],
-                      "query": {"bool": {"filter": filters}}},
-                verify=self.verify_ssl,
-                timeout=60,
-            )
+            body: Dict[str, Any] = {"from": 0, "size": size, "query": {"bool": {"filter": filters}},
+                                    # `id` (keyword in the wazuh-alerts template) breaks timestamp ties
+                                    "sort": [{"timestamp": {"order": "desc"}},
+                                             {"id": {"order": "asc", "unmapped_type": "keyword"}}]}
+            if after:
+                body["search_after"] = after
+            resp = requests.post(f"{url}/wazuh-alerts-*/_search", auth=auth, json=body,
+                                 verify=self.verify_ssl, timeout=60)
             if resp.status_code != 200:
                 raise http_error("Wazuh indexer search", resp)
             batch = ((resp.json() or {}).get("hits") or {}).get("hits") or []
             hits.extend(batch)
-            if len(batch) < size:
+            after = batch[-1].get("sort") if batch else None
+            if len(batch) < size or not after:
                 break
         return [_hit_to_event(h) for h in hits[:limit]]
 
@@ -137,8 +154,11 @@ class WazuhAdapter(SiemAdapter):
     def _mget(self, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Manager API GET; one re-login on 401 (JWTs live 15 minutes)."""
         for attempt in (0, 1):
-            resp = requests.get(f"{self.console_url}{path}", headers=self._headers(), params=params,
-                                verify=self.verify_ssl, timeout=60)
+            def get():
+                _THROTTLE.wait()
+                return requests.get(f"{self.console_url}{path}", headers=self._headers(), params=params,
+                                    verify=self.verify_ssl, timeout=60)
+            resp = rep.with_retry(get)
             if resp.status_code == 401 and attempt == 0:
                 self.oauth_tokens.pop("jwt", None)
                 continue
@@ -156,24 +176,214 @@ class WazuhAdapter(SiemAdapter):
             if len(batch) < _PAGE:
                 break
         endpoints = [a for a in agents[:limit] if str(a.get("id")) != "000"]  # 000 = the manager itself
-        # SCA is one call per agent; a few in parallel keeps a 5000-agent estate to about a minute.
+        # SCA is one call per agent; the shared throttle keeps the threads under the manager's rate limit.
         with ThreadPoolExecutor(max_workers=_SCA_WORKERS) as pool:
-            scores = list(pool.map(lambda a: self._sca(str(a.get("id"))), endpoints))
-        return [_agent_to_device({**a, "sca": sca}) for a, sca in zip(endpoints, scores)]
+            policies = list(pool.map(lambda a: self._sca(str(a.get("id"))), endpoints))
+        devices = [_agent_to_device({**a, **_sca_fields(p)}) for a, p in zip(endpoints, policies)]
+        self._extra_reads(devices)
+        return devices
 
-    def _sca(self, agent_id: str) -> Optional[Dict[str, Any]]:
-        """The agent's worst SCA policy result (lowest score); None when SCA has not run."""
+    def _sca(self, agent_id: str) -> Optional[List[Dict[str, Any]]]:
+        """Every SCA policy result of the agent; None when it could not be read."""
         try:
             items = (self._mget(f"/sca/{agent_id}").get("data") or {}).get("affected_items") or []
         except Exception:  # noqa: BLE001 - a missing SCA result must not drop the agent
             return None
-        scored = [p for p in items if isinstance(p, dict) and p.get("score") is not None]
-        if not scored:
-            return None
-        return dict(min(scored, key=lambda p: float(p.get("score") or 0)))  # the whole policy result
+        return [p for p in items if isinstance(p, dict)]
+
+    # ─── syscollector inventory + vulnerabilities (optional) ─────────
+
+    def _extra_reads(self, devices: List[EndpointDevice]) -> None:
+        rep.start(self)
+        ids = [d.device_id for d in devices]
+        inv: Dict[str, Optional[Dict[str, List[Dict[str, Any]]]]] = {}
+        for kind in _INVENTORY:
+            limit = SYNC_LIMITS["software"]
+            rows = rep.optional_report(self, f"syscollector {kind}", lambda k=kind: self._inventory(k, ids, limit),
+                                       kind="software")
+            inv[kind] = None if rows is None or rep.truncated(self, f"syscollector {kind}") else \
+                rep.group(rows, lambda r: r.get("agent_id"))
+            rep.count_unmatched(self, f"syscollector {kind}", inv[kind], ids)
+        vulns = rep.optional_report(self, "vulnerabilities", lambda: self._vulnerabilities(ids), kind="vulns",
+                                    empty_is_unknown=False)
+        by_agent = rep.group(vulns, lambda r: r.get("agent_id"))
+        rep.count_unmatched(self, "vulnerabilities", by_agent, ids)
+        complete = not rep.truncated(self, "vulnerabilities")
+        for d in devices:
+            _attach(d, {k: (None if rows is None else rows.get(d.device_id)) for k, rows in inv.items()},
+                    by_agent.get(d.device_id, []) if vulns is not None else None, complete)
+
+    def _pages(self, path: str, limit: int) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        if path.endswith(("/hardware", "/os")) and not path.startswith("/experimental"):
+            # the per-agent hardware / os calls take no paging parameters (one row each)
+            return [r for r in (self._mget(path).get("data") or {}).get("affected_items") or [] if isinstance(r, dict)]
+        while len(out) < limit:
+            data = self._mget(path, {"offset": len(out), "limit": _INV_PAGE}).get("data") or {}
+            batch = [r for r in data.get("affected_items") or [] if isinstance(r, dict)]
+            out.extend(batch)
+            if len(batch) < _INV_PAGE or len(out) >= int(data.get("total_affected_items") or 0):
+                break
+        return out[:limit]
+
+    def _inventory(self, kind: str, ids: List[str], limit: int) -> List[Dict[str, Any]]:
+        """Every agent's syscollector rows of one kind: in bulk when experimental features are on, else per agent."""
+        try:
+            return self._pages(f"/experimental/syscollector/{kind}", limit)
+        except RuntimeError as exc:
+            logger.info("Wazuh bulk syscollector %s unavailable (%s); reading per agent", kind, str(exc)[:120])
+        out: List[Dict[str, Any]] = []
+        for agent_id in ids:
+            out += [{**r, "agent_id": r.get("agent_id") or agent_id}
+                    for r in self._pages(f"/syscollector/{agent_id}/{kind}", limit - len(out))]
+            if len(out) >= limit:
+                break
+        return out[:limit]
+
+    def _vulnerabilities(self, ids: List[str]) -> List[Dict[str, Any]]:
+        """Open CVEs per agent: the 4.8+ state index, else the pre-4.8 manager endpoint."""
+        try:
+            return [_state_vuln(h.get("_source") or {}) for h in self._scroll("wazuh-states-vulnerabilities-*")]
+        except LookupError:  # no state index: a manager before 4.8
+            out: List[Dict[str, Any]] = []
+            for agent_id in ids:
+                out += [{**_legacy_vuln(r), "agent_id": agent_id}
+                        for r in self._pages(f"/vulnerability/{agent_id}", SYNC_LIMITS["vulns"] - len(out))]
+            return out[:SYNC_LIMITS["vulns"]]
+
+    def _scroll(self, index: str) -> List[Dict[str, Any]]:
+        url, auth = self._indexer()
+        resp = requests.post(f"{url}/{index}/_search", params={"scroll": "2m"}, auth=auth, verify=self.verify_ssl,
+                             json={"size": _VULN_PAGE, "query": {"match_all": {}}}, timeout=120)
+        if resp.status_code == 404 or (resp.status_code == 200 and
+                                       ((resp.json() or {}).get("_shards") or {}).get("total") == 0):
+            raise LookupError(index)  # no such index (a wildcard matching nothing answers 0 shards)
+        hits: List[Dict[str, Any]] = []
+        sid = None
+        try:
+            while True:
+                if resp.status_code != 200:
+                    raise http_error("Wazuh indexer vulnerability search", resp)
+                body = resp.json() or {}
+                sid, batch = body.get("_scroll_id"), (body.get("hits") or {}).get("hits") or []
+                hits.extend(batch)
+                if not batch or not sid or len(hits) >= SYNC_LIMITS["vulns"]:
+                    break
+                resp = requests.post(f"{url}/_search/scroll", auth=auth, verify=self.verify_ssl, timeout=120,
+                                     json={"scroll": "2m", "scroll_id": sid})
+        finally:
+            if sid:  # free the scroll context; a failure here only lets it time out
+                try:
+                    requests.delete(f"{url}/_search/scroll", auth=auth, verify=self.verify_ssl, timeout=20,
+                                    json={"scroll_id": sid})
+                except Exception:  # noqa: BLE001
+                    pass
+        return hits[:SYNC_LIMITS["vulns"]]
 
 
 _SCA_WORKERS = 8
+
+
+def _sca_fields(policies: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """Every SCA policy result on the record; the worst (lowest score) stays the scored `sca`."""
+    if policies is None:
+        return {"sca": None}
+    scored = [p for p in policies if p.get("score") is not None]
+    worst = dict(min(scored, key=lambda p: float(p.get("score") or 0))) if scored else None
+    return {"sca": worst, "sca_policies": policies,
+            "sca_summary": {"policies": len(policies),
+                            "failed_checks": sum(int(p.get("fail") or 0) for p in policies),
+                            "below_50": sum(1 for p in scored if float(p.get("score") or 0) < 50)}}
+
+
+def _state_vuln(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """One wazuh-states-vulnerabilities document (Wazuh 4.8+ vulnerability detection)."""
+    v, pkg = doc.get("vulnerability") or {}, doc.get("package") or {}
+    return {"agent_id": str((doc.get("agent") or {}).get("id") or ""),
+            **rep.cve(v.get("id"), software=pkg.get("name"), version=pkg.get("version"), severity=v.get("severity"),
+                      cvss=(v.get("score") or {}).get("base"),
+                      exploitability="under evaluation" if v.get("under_evaluation") else None,
+                      first_seen=v.get("detected_at"))}
+
+
+def _legacy_vuln(r: Dict[str, Any]) -> Dict[str, Any]:
+    """One GET /vulnerability/{agent_id} row (Wazuh before 4.8)."""
+    return rep.cve(r.get("cve"), software=r.get("name"), version=r.get("version"), severity=r.get("severity"),
+                   cvss=r.get("cvss3_score") or r.get("cvss2_score"), first_seen=r.get("detection_time"))
+
+
+def _attach(d: EndpointDevice, inv: Dict[str, Optional[List[Dict[str, Any]]]],
+            vulns: Optional[List[Dict[str, Any]]], complete: bool) -> None:
+    """Syscollector + vulnerabilities onto the device: its own record (Wazuh page) + the agent's shapes."""
+    reads: Dict[str, Any] = {}
+    hw = (inv.get("hardware") or [None])[0]
+    if hw:
+        cpu, ram = hw.get("cpu") or {}, hw.get("ram") or {}
+        if hw.get("board_serial"):
+            reads["firmware"] = {"motherboard": {"serial": hw["board_serial"]}}
+        if cpu:
+            reads["cpu"] = {"model": cpu.get("name"), "logical_processors": cpu.get("cores"), "clock_mhz": cpu.get("mhz")}
+        if ram.get("total"):
+            reads["memory"] = {"total_gb": round(float(ram["total"]) / 1024 / 1024, 1)}  # syscollector reports KB
+        d.raw["hardware"] = hw
+    os_ = (inv.get("os") or [None])[0]
+    if os_:
+        o = os_.get("os") or {}
+        reads["os"] = {"version": o.get("version"), "build": o.get("build"), "architecture": os_.get("architecture"),
+                       "edition": o.get("name")}
+        if os_.get("hostname"):
+            reads["identity"] = {"hostname": os_["hostname"]}
+        d.raw["syscollector_os"] = {k: v for k, v in os_.items() if k != "agent_id"}
+    pkgs = inv.get("packages")
+    if pkgs is not None:
+        d.software = [rep.program(r.get("name"), r.get("version"), r.get("vendor"), "wazuh",
+                                  architecture=r.get("architecture"), format=r.get("format"),
+                                  install_date=r.get("install_time"), location=r.get("location"))
+                      for r in pkgs if r.get("name")]
+        d.raw["packages"] = len(d.software)
+    kbs = inv.get("hotfixes")
+    if kbs:
+        reads["windows_update"] = rep.hotfixes(r.get("hotfix") for r in kbs)
+    nets = _network(inv.get("netiface"), inv.get("netaddr"))
+    if nets:
+        reads["network"] = nets
+        d.mac_address = d.mac_address or next((n["mac"] for n in nets if n.get("mac") and n.get("ipv4")), None)
+    ports = inv.get("ports")
+    if ports is not None:
+        listening = [p for p in ports if str(p.get("state") or "").lower() == "listening" or
+                     str(p.get("protocol") or "").startswith("udp")]
+        d.raw["ports"] = {"listening": len(listening), "list": sorted({
+            f"{p.get('protocol')}/{(p.get('local') or {}).get('port')} {p.get('process') or ''}".strip()
+            for p in listening})[:500]}
+    procs = inv.get("processes")
+    if procs is not None:
+        d.raw["processes"] = {"running": len(procs), "names": sorted({str(p.get("name")) for p in procs if p.get("name")})[:500]}
+    if vulns is not None:
+        d.vulnerabilities, d.vulnerabilities_complete = [{k: v for k, v in c.items() if k != "agent_id"}
+                                                         for c in vulns if c.get("cve")], complete
+        d.raw["vulnerabilities"] = {**(rep.cve_summary(d.vulnerabilities) or {}),
+                                    "cves": sorted({c["cve"] for c in d.vulnerabilities})}
+    d.host_reads = {k: {x: y for x, y in v.items() if y not in (None, "")} if isinstance(v, dict) else v
+                    for k, v in reads.items()} or None
+
+
+def _network(ifaces: Optional[List[Dict[str, Any]]], addrs: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """netiface + netaddr as the agent's network list ({name, mac, ipv4[], ipv6[], ...})."""
+    if not ifaces:
+        return []
+    by_if: Dict[str, List[Dict[str, Any]]] = {}
+    for a in addrs or []:
+        by_if.setdefault(str(a.get("iface")), []).append(a)
+    out = []
+    for i in ifaces:
+        mine = by_if.get(str(i.get("name")), [])
+        mac = i.get("mac") if str(i.get("mac") or "").strip("0:") else None
+        out.append({"name": i.get("name"), "description": i.get("type"), "mac": mac, "state": i.get("state"),
+                    "mtu": i.get("mtu"),
+                    "ipv4": [a.get("address") for a in mine if str(a.get("proto")).lower() == "ipv4" and a.get("address")],
+                    "ipv6": [a.get("address") for a in mine if str(a.get("proto")).lower() == "ipv6" and a.get("address")],
+                    "subnet": next((a.get("netmask") for a in mine if str(a.get("proto")).lower() == "ipv4"), None)})
+    return out
 _AGENT_STATUS = {"active": "online", "disconnected": "offline", "never_connected": "missing", "pending": "pending"}
 
 

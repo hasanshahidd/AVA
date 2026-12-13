@@ -118,7 +118,7 @@ EL_HOSTS = [_endpoint("a1", "dc01", ["127.0.0.1", "::1", "fe80::1", "10.3.0.21"]
 
 
 def test_elastic_defend_endpoints(monkeypatch, db):
-    monkeypatch.setattr(elastic_security, "_PAGE", 1)
+    monkeypatch.setattr(elastic_security, "_HOST_PAGE", 1)
     auth = header("authorization", "ApiKey ek")
     m = VendorMock("kibana.example.com")
     m.route("POST", "/s/sec/api/detection_engine/signals/search", auth=auth, json={"query", "size"},
@@ -176,7 +176,9 @@ def _sentinel_mock(monkeypatch, query_status=200):
     def query(r):
         if query_status != 200:
             return query_status, {"error": {"code": "InsufficientAccessError", "message": "no access to read logs"}}
-        assert r.json["query"].startswith("Heartbeat") and r.json["timespan"] == "P30D"
+        if not r.json["query"].startswith("Heartbeat"):  # the optional tables: not in this workspace
+            return 400, {"error": {"code": "BadArgumentError", "message": "Failed to resolve table expression"}}
+        assert r.json["timespan"] == "P730D"                   # every machine the workspace still holds
         return {"tables": [{"name": "PrimaryResult", "columns": [{"name": n, "type": t} for n, t in HB_COLUMNS],
                             "rows": HB_ROWS}]}
     m.route("POST", "/v1" + WS + "/query", auth=bearer("la-tok"), json={"query"}, reply=query)
@@ -203,7 +205,8 @@ def test_sentinel_heartbeat_machines(monkeypatch, db):
     fs, fsec = _section(db, "sentinel", host_name="FILESRV")
     assert fs.ip_address is None and fsec["agent_status"] == "online"
     assert "azure_resource_id" not in fsec["data"]                            # empty values are left out
-    assert not [k for k in _factors(fs) if k.startswith("sentinel__")]         # display only, nothing scored
+    # nothing measured: the update / protection tables this workspace lacks were not read
+    assert not [k for k, f in _factors(fs).items() if k.startswith("sentinel__") and f["state"] == "measured"]
 
 
 def test_sentinel_without_log_access_still_syncs_incidents(monkeypatch, db):

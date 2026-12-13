@@ -19,6 +19,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import epoch, find_cves, http_error
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,12 @@ class QRadarAdapter(SiemAdapter):
     devices_optional = True  # needs the Assets capability on the token; offenses sync without it
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
-        return [_asset_to_device(a) for a in self._ranged("/api/asset_model/assets", None, limit)]
+        devices = [_asset_to_device(a) for a in self._ranged("/api/asset_model/assets", None, limit)]
+        rep.start(self)
+        self.read_notes["vulnerabilities (QVM)"] = (
+            "not read: per-asset CVEs exist only behind QRadar Vulnerability Manager saved searches (licensed "
+            "add-on, asynchronous task); the asset model's vulnerability_count / risk_score_sum are kept")
+        return devices
 
 
 def _offense_to_event(it: Dict[str, Any]) -> SecurityEvent:

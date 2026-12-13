@@ -23,6 +23,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import find_cves, http_error, parse_ts, since_or_default
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,8 @@ class GraylogAdapter(SiemAdapter):
             if len(batch) < _PAGE or len(sidecars) >= int(body.get("total") or 0):
                 break
             page += 1
+        rep.start(self)
+        self.read_notes["installed software / CVEs"] = "not offered: sidecars report collector state only"
         return [_sidecar_to_device(s) for s in sidecars[:limit]]
 
 

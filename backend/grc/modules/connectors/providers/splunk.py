@@ -37,13 +37,14 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import epoch, find_cves, first, http_error, parse_ts, sev_word, since_or_default
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SPL = "search `notable` | search severity!=informational"
 _PAGE = 1000
-_HOSTS_LOOKBACK = "-30d"  # hosts that sent any data in this window
+_HOSTS_LOOKBACK = "0"  # all time (epoch 0): every host the indexes know; lastTime says how stale each one is
 
 
 class SplunkAdapter(SiemAdapter):
@@ -89,8 +90,11 @@ class SplunkAdapter(SiemAdapter):
     devices_optional = True  # a role that cannot read every index still syncs its events
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
-        """Every host that sent data in the last 30 days (`| metadata type=hosts`): name and event times."""
+        """Every host the indexes hold data from (`| metadata type=hosts`, all time): name and event times.
+        Splunk keeps no installed-software / CVE list per host (only whatever add-on data is indexed)."""
         spl = f"| metadata type=hosts index=* | sort 0 - lastTime | head {max(1, limit)}"
+        rep.start(self)
+        self.read_notes["installed software / CVEs"] = "not offered: Splunk has no per-host inventory API"
         return [_host_to_device(r) for r in self._search(spl, _HOSTS_LOOKBACK, limit) if r.get("host")]
 
     def _search(self, spl: str, earliest: Any, limit: int) -> List[Dict[str, Any]]:

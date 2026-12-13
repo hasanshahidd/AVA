@@ -24,6 +24,13 @@ Isolate vs Unisolate per machine = network isolation) and GET /api/deviceavinfo
 its open CVEs, a current snapshot). A report the app may not read is skipped and
 noted on the sync; what the asset holds from it stays. Lists page via
 @odata.nextLink.
+More per-device exports (same pageSize / nextLink paging, 30 calls a minute):
+  * Software.Read.All: SoftwareInventoryNoProductCodeByMachine (programs without a CPE, added to the list),
+    HardwareFirmwareInventoryByMachine (manufacturer / model / BIOS), BrowserExtensionsInventoryByMachine;
+  * Vulnerability.Read.All: SecureConfigurationsAssessmentByMachine (misconfigurations),
+    certificateAssessmentByMachine (expired certificates).
+Not read: /machines/{id}/logonusers (people: owner rule), per-machine recommendations / missing KBs (one call
+per machine at 100 a minute; the CVE export already carries the fixes).
 """
 from __future__ import annotations
 
@@ -187,10 +194,20 @@ class DefenderAdapter(SiemAdapter):
                               SYNC_LIMITS["software"], "software inventory", "deviceId")
         cves = self._by_machine("/api/machines/SoftwareVulnerabilitiesByMachine", {"pageSize": _EXPORT_PAGE},
                                 SYNC_LIMITS["vulns"], "vulnerabilities", "deviceId")
+        extra = {what: self._by_machine(f"/api/machines/{path}", {"pageSize": _EXPORT_PAGE}, SYNC_LIMITS[kind], what, key)
+                 for what, path, kind, key in _EXTRA_EXPORTS}
         if self.read_notes.get("software inventory") == "truncated":
             sw = None  # a cut-off export would shorten the last machine's list: keep every list as it is
+        if sw is not None and extra.get("software without a product code") and \
+                self.read_notes.get("software without a product code") != "truncated":
+            more = extra["software without a product code"]
+            sw = {mid: sw.get(mid, []) + [{k[:1].lower() + k[1:]: v for k, v in r.items()} for r in more.get(mid, [])]
+                  for mid in {*sw, *more}}
         complete = self.read_notes.get("vulnerabilities") != "truncated"
-        return [_machine_to_device(m, isolated.get(m.get("id")), av, sw, cves, complete) for m in machines]
+        ids = {str(m.get("id")) for m in machines}
+        self.unmatched = {what: n for what, rows in (("software inventory", sw), ("vulnerabilities", cves), *extra.items())
+                          if rows and (n := sum(1 for k in rows if k not in ids))}
+        return [_machine_to_device(m, isolated.get(m.get("id")), av, sw, cves, complete, extra) for m in machines]
 
     def _by_machine(self, path: str, params: Dict[str, Any], limit: int, what: str,
                     key: str) -> Optional[Dict[str, List[Dict[str, Any]]]]:
@@ -208,7 +225,7 @@ class DefenderAdapter(SiemAdapter):
         self.read_notes[what] = "truncated" if len(rows) >= limit else f"{len(rows)} rows"
         out: Dict[str, List[Dict[str, Any]]] = {}
         for r in rows:
-            out.setdefault(str(r.get(key)), []).append(r)
+            out.setdefault(str(_f(r, key)), []).append(r)
         return out
 
     def _isolation_state(self) -> Dict[str, bool]:
@@ -242,12 +259,25 @@ class DefenderAdapter(SiemAdapter):
         return rows[:limit]
 
 
+# (what, export path, SYNC_LIMITS kind, the export's device-id key)
+# The docs' tables spell fields PascalCase, their JSON examples camelCase (as the existing exports): read both.
+_EXTRA_EXPORTS = (("software without a product code", "SoftwareInventoryNoProductCodeByMachine", "software", "deviceId"),
+                  ("hardware and firmware", "HardwareFirmwareInventoryByMachine", "software", "deviceId"),
+                  ("browser extensions", "BrowserExtensionsInventoryByMachine", "software", "deviceId"),
+                  ("secure configuration", "SecureConfigurationsAssessmentByMachine", "vulns", "deviceId"),
+                  ("certificates", "certificateAssessmentByMachine", "software", "deviceId"))
+
+
+def _f(r: Dict[str, Any], name: str) -> Any:
+    """A field by its camelCase name, else its PascalCase spelling."""
+    return r.get(name) if r.get(name) is not None else r.get(name[:1].upper() + name[1:])
+
 _HEALTH = {"active": "online", "inactive": "inactive", "impairedcommunication": "unhealthy",
            "nosensordata": "unhealthy", "nosensordataimpairedcommunication": "unhealthy"}
 
 
 def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool], av=None, sw=None, cves=None,
-                       complete: bool = True) -> EndpointDevice:
+                       complete: bool = True, extra=None) -> EndpointDevice:
     mid = str(m.get("id"))
     av_row = (av or {}).get(mid, [None])[0]
     programs = [_program(r) for r in sw[mid]] if sw is not None and mid in sw else None
@@ -262,10 +292,51 @@ def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool], av=None, sw=
             "open_cves": len(open_cves) if open_cves is not None else None,
             "critical_cves": sum(1 for c in open_cves or [] if c["severity"] == "critical") if open_cves is not None else None,
         }.items() if v is not None}
+    reads = _extra_blocks(mid, extra or {}, raw)
     dev = _device(m, isolated, raw)
     dev.software, dev.vulnerabilities, dev.vulnerabilities_complete = programs, open_cves, complete
-    dev.host_reads = _av_block(av_row) if av is not None else None
+    dev.host_reads = {**(_av_block(av_row) if av is not None else {}), **reads} or None
     return dev
+
+
+def _extra_blocks(mid: str, extra: Dict[str, Any], raw: Dict[str, Any]) -> Dict[str, Any]:
+    """The extra exports onto the machine record (Defender page) and the agent's firmware block."""
+    def rows(what: str) -> Optional[List[Dict[str, Any]]]:
+        got = extra.get(what)
+        return None if got is None else got.get(mid, [])
+    reads: Dict[str, Any] = {}
+    hw = rows("hardware and firmware")
+    if hw:
+        kind = lambda r: str(_f(r, "componentType") or "").lower()  # noqa: E731
+        system = next((r for r in hw if kind(r) in ("hardware", "system")), {})
+        bios = next((r for r in hw if kind(r) in ("bios", "firmware")), {})
+        raw["hardware"] = {"manufacturer": _f(system, "manufacturer"), "model": _f(system, "componentName"),
+                           "bios_vendor": _f(bios, "manufacturer"), "bios_version": _f(bios, "componentVersion"),
+                           "components": [f"{_f(r, 'componentType')}: {_f(r, 'manufacturer') or ''} "
+                                          f"{_f(r, 'componentName') or ''} {_f(r, 'componentVersion') or ''}".strip()
+                                          for r in hw]}
+        if bios:
+            reads["firmware"] = {"bios": {"vendor": _f(bios, "manufacturer") or "",
+                                          "version": _f(bios, "componentVersion") or ""}}
+    ext = rows("browser extensions")
+    if ext is not None:
+        raw["browser_extensions"] = {"total": len(ext), "high_risk": sum(
+            1 for r in ext if str(_f(r, "extensionRisk") or "").lower() in ("high", "critical"))}
+    cfg = rows("secure configuration")
+    if cfg is not None:
+        applicable = [r for r in cfg if _f(r, "isApplicable") is not False]
+        failed = [r for r in applicable if _f(r, "isCompliant") is False]
+        raw["secure_config"] = {"assessed": len(applicable), "failed": len(failed),
+                                "high_impact_failed": sum(1 for r in failed if _num(_f(r, "configurationImpact")) >= 7),
+                                "failed_names": sorted({str(_f(r, "configurationName")) for r in failed
+                                                        if _f(r, "configurationName")})[:200]}
+    certs = rows("certificates")
+    if certs is not None:
+        now = datetime.now(timezone.utc)
+        exp = [_f(r, "expirationDate") or _f(r, "notAfter") for r in certs]
+        raw["certificates"] = {"total": len(certs),
+                               "expired": sum(1 for e in exp if e and _aware(_parse_ts(str(e))) < now)}
+    return reads
 
 
 _AV_IDS = ("id", "machineId", "computerDnsName", "osKind", "osPlatform", "osVersion", "rbacGroupId", "rbacGroupName")
@@ -325,6 +396,17 @@ def _device(m: Dict[str, Any], isolated: Optional[bool], raw: Dict[str, Any]) ->
         last_seen=_parse_ts(m["lastSeen"]) if m.get("lastSeen") else None,
         raw=raw,
     )
+
+
+def _num(v: Any) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _aware(d: datetime) -> datetime:
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
 def _parse_ts(value: Any) -> datetime:
