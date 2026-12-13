@@ -1393,6 +1393,8 @@ def parse_cursor_agent(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     out = _meta(sk, first or ts, cwd=proj)
     st: Dict[str, Any] = {"turn": None, "by": _stem(path) if "subagents" in p[i:] else None}
     f = _stem(path)[:8]                              # a session folder can hold more than one transcript
+    if first is None and base > 0:                  # a later piece with no time in it: goes on at the file's last time
+        out.append(Rec("session", sk, None, data={"resume": {"steps": f"{'s' if st['by'] else 'm'}{f}:", "at": ts}}))
     for j, o in enumerate(lines):
         if o.get("role") == "user":
             ts = _cur_time(_cur_texts(o)) or ts

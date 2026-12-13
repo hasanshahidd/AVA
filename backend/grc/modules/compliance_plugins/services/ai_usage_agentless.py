@@ -224,7 +224,8 @@ def complete_lines(chunk: bytes) -> Tuple[List[bytes], int]:
     end = chunk.rfind(b"\n")
     if end < 0:
         return [], 0
-    return chunk[:end + 1].splitlines(), end + 1
+    # "\n" only, as the agent (bytes.splitlines would also cut at a lone "\r" in a text line)
+    return [x.rstrip(b"\r") for x in chunk[:end].split(b"\n")], end + 1
 
 
 # ─── transport ───────────────────────────────────────────────────────────────
