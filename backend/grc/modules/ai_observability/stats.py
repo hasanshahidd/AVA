@@ -100,7 +100,18 @@ def sync_view(s: AiObsSource) -> Dict[str, Any]:
             if s.want_since else None}
 
 
-def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:
+def source_approval(s: AiObsSource, amap=None) -> Dict[str, Any]:
+    """The AI inventory decision for the source's app on its PC: approvals are kept in one place (AI Observability >
+    AI tools); the source row's own approval columns are no longer read or written."""
+    from sqlalchemy.orm import object_session
+    from grc.modules.ai_inventory.approval import approval_for
+    ref = s.ai_item_ref or ""
+    key = s.catalogue_key or (ref.partition(":")[2] if ref and not ref.startswith("otel:") else f"otel:{s.service_name}")
+    return approval_for(object_session(s), s.tenant_id, key, s.host_asset_id, _map=amap)
+
+
+def source_view(s: AiObsSource, host=None, suggested=None, amap=None) -> Dict[str, Any]:
+    decision = source_approval(s, amap)
     return {"id": s.id, "label": source_label(s), "service_name": s.service_name, "service_version": s.service_version,
             "agent_name": s.agent_name, "host_name": s.host_name, "host_ip": s.host_ip, "stream": s.stream,
             "catalogue_key": s.catalogue_key, "host_asset_id": s.host_asset_id, "key_id": s.key_id,
@@ -111,7 +122,7 @@ def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:
             "ai_item_ref": s.ai_item_ref,
             "registered": bool(s.host_asset_id and s.ai_item_ref and not s.ai_item_ref.startswith("otel:")),
             "texts_unscanned": s.texts_unscanned or 0, "unscanned_at": iso(s.unscanned_at),
-            "approval": s.approval, "approval_by": s.approval_by, "approval_at": iso(s.approval_at),
+            "approval": decision["status"], "approval_by": decision["decided_by"], "approval_at": decision["decided_at"],
             "budget_usd": s.budget_usd, "models": list(s.models_seen or []), "has_traces": bool(s.has_traces),
             "first_seen": iso(s.first_seen), "last_seen": iso(s.last_seen), "sync": sync_view(s)}
 
@@ -163,9 +174,11 @@ def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
     spent = effective(db, tid, month, None)
     agents = _span_agents(db, tid)
     pcs = _pc_states(db, tid, {s.host_asset_id for s in rows if s.host_asset_id and s.sync_origin == "agent"})
+    from grc.modules.ai_inventory.approval import approval_map
+    amap = approval_map(db, tid)
     out = []
     for s in rows:
-        v = source_view(s, hosts.get(s.host_asset_id), hosts.get(s.suggested_host_id))
+        v = source_view(s, hosts.get(s.host_asset_id), hosts.get(s.suggested_host_id), amap)
         if v.get("sync") is not None and s.sync_origin == "agent" and s.host_asset_id in pcs:
             v["sync"]["pc"] = pcs[s.host_asset_id]
         elif v.get("sync") is not None and s.sync_origin == "agentless" and s.want_since is not None:

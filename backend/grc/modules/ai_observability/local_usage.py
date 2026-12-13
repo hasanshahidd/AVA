@@ -43,7 +43,7 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
                     "keep": {"type": ["user", "assistant", "attachment", "custom-title", "ai-title", "cost-state", "pr-link"]},
                     "recent_field": "timestamp",     # each line stands alone: the last RECENT_FIRST days are read first
                     "pick": ["type", "uuid", "promptId", "timestamp", "sessionId", "isSidechain", "isMeta", "agentId",
-                             "origin.kind", "origin.name", "toolUseResult.agentId", "attachment.type", "attachment.prompt",
+                             "origin.kind", "origin.name", "toolUseResult.agentId", "toolUseResult.isAsync", "attachment.type", "attachment.prompt",
                              "attachment.commandMode", "attachment.origin.kind", "attachment.origin.name",
                              "customTitle", "aiTitle", "totalCostUSD", "totalLinesAdded", "totalLinesRemoved",
                              "totalAPIDuration", "prUrl", "prNumber", "prRepository",
@@ -305,6 +305,15 @@ def _started_agent(o: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
     return m.group(1) if m else None
 
 
+ASYNC_LAUNCH = "Async agent launched"     # how the result of an Agent call run in the background begins
+
+
+def _launched_async(o: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    r = o.get("toolUseResult")
+    return (isinstance(r, dict) and r.get("isAsync") is True) or \
+        _blocks_text(b.get("content")).lstrip().startswith(ASYNC_LAUNCH)
+
+
 def task_notice(text: str) -> Optional[Dict[str, str]]:
     """A background task's finish notice (<task-notification>): its task-id, tool-use-id, status and summary."""
     if "<task-notification>" not in (text or ""):
@@ -330,8 +339,11 @@ def _cc_user(o, m, sk, ts, line_id, agent) -> List[Rec]:
         tid = str(b.get("tool_use_id") or "")
         if not tid:
             continue
-        out.append(Rec("span", sk, ts, None, {"span_id": _sid(tid), "end": ts, "result": True,
-                                               "status": "error" if b.get("is_error") else None}))
+        if _launched_async(o, b):      # a sub-agent started in the background: it ends with its finish notice, not here
+            out.append(Rec("span", sk, ts, None, {"span_id": _sid(tid), "result": True, "target": {"background": True}}))
+        else:
+            out.append(Rec("span", sk, ts, None, {"span_id": _sid(tid), "end": ts, "result": True,
+                                                   "status": "error" if b.get("is_error") else None}))
         started = None if agent else _started_agent(o, b)
         out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{tid}"), "role": "tool_output", "result": True,
                                                "text": _blocks_text(b.get("content")), "span_id": _sid(tid), "at": ts,
