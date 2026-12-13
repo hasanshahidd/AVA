@@ -114,3 +114,74 @@ def test_vendor_reads_run_with_no_transaction_open(db, monkeypatch):
     executor._collect_external(db, run, job, SimpleNamespace(value="bank.com"), {}, {"shodan": {}})
     assert seen == {"domain": "bank.com", "open": False, "cursors": {"shodan": {}}}
     assert job.status == "running" and job.attempts == 1
+
+
+NAMES = [f"h{i:04d}.bank.com" for i in range(4500)]
+WINDOW_NOTE = "cut short: bank.com: read 2000 of 4500 names this run; the rest follow next run"
+
+
+def _big_domain(monkeypatch):
+    monkeypatch.setattr(ec, "fetch_crtsh", lambda domain, **kw: [{"name_value": "\n".join(NAMES)}])
+    monkeypatch.setitem(ec.KEYED_SOURCES, "shodan", lambda d, c, t, n=None, cur=None: [])
+
+
+def _run(cursors, seen=None):
+    notes = {}
+    obs = ec.collect_domain("bank.com", resolve=False, sources={"shodan": {}}, notes=notes, cursors=cursors,
+                            seen=seen)
+    return [o["fqdn"] for o in obs], notes
+
+
+def test_names_over_the_limit_rotate_so_three_runs_cover_4500_names_and_each_run_says_so(monkeypatch):
+    _big_domain(monkeypatch)
+    cursors, covered = {"shodan": {}}, []
+    for _ in range(3):
+        got, notes = _run(cursors)
+        assert len(got) == 2000
+        assert notes["shodan"] == [WINDOW_NOTE]
+        covered.append(set(got))
+    assert set().union(*covered) == set(NAMES)
+    assert covered[0].isdisjoint(covered[1])
+    assert cursors["shodan"]["bank.com names"] == NAMES[1499]   # run 3: last 500, wrapped round to 1,500 more
+
+
+def test_names_no_earlier_run_wrote_go_first(monkeypatch):
+    _big_domain(monkeypatch)
+    got, _ = _run({"shodan": {}}, seen=set(NAMES[:4000]))
+    assert set(NAMES[4000:]) <= set(got) and set(got) - set(NAMES[4000:]) == set(NAMES[:1500])
+
+
+def test_names_outside_the_window_keep_their_asset_and_findings(db, monkeypatch):
+    _big_domain(monkeypatch)
+    cursors = {"shodan": {}}
+    got, notes = _run(cursors)
+    inside, outside = (ITAsset(tenant_id=1, name=n, asset_type="infrastructure",
+                               platform_properties={"connector_shodan": {"data": {"ports": [443]}}})
+                       for n in (got[0], NAMES[-1]))
+    assert NAMES[-1] not in got
+    db.add_all([inside, outside, IntegrationConnection(tenant_id=1, integration_type="shodan", category="easm_source",
+                                                       connection_name="Shodan", console_url="https://api.shodan.io",
+                                                       is_active=True)])
+    db.flush()
+    db.add(DiscoveryObservation(tenant_id=1, run_id=9, job_id=1, source="external", fqdn=inside.name,
+                                resolution="merged", resolved_asset_id=inside.id, raw={"connectors": {"shodan": {
+                                    "record_id": inside.name, "data": {}, "cves": [{"cve": "CVE-2024-0001"}]}}}))
+    db.commit()
+    calls = []
+    monkeypatch.setattr(connector_asset, "write_connector_vulns",
+                        lambda db, *, batches, complete, **kw: calls.append(([b[0].id for b in batches], complete)) or 1)
+    easm_sync.record_easm_run(db, 9, 1, notes, cursors)
+    assert calls == [([inside.id], False)]          # the outside asset is never handed to the closer; none closed
+    kept = db.get(ITAsset, outside.id)
+    assert kept.platform_properties == {"connector_shodan": {"data": {"ports": [443]}}}
+    row = db.query(SyncHistory).one()
+    assert row.sync_metadata["extra_reads"] == [WINDOW_NOTE]
+    assert executor.load_easm_cursors(db, 1) == {"shodan": {"bank.com names": NAMES[1999]}}
+
+
+def test_seen_names_are_this_domains_earlier_external_names(db):
+    db.add_all([DiscoveryObservation(tenant_id=1, run_id=1, source=s, fqdn=f, resolution="merged")
+                for s, f in (("external", "a.bank.com"), ("external", "bank.com"), ("external", "x.other.com"),
+                             ("cidr", "b.bank.com"), ("external", "evilbank.com"))])
+    db.commit()
+    assert executor._seen_names(db, 1, "bank.com") == {"a.bank.com", "bank.com"}

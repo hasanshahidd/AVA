@@ -48,7 +48,7 @@ CRTSH_URL = "https://crt.sh/"
 DEFAULT_TIMEOUT = 30
 # Cap names processed per run so one very large domain can't write unbounded
 # observation rows or hold the executor's DB transaction open through a long
-# sequential DNS pass. Not silent — collect_domain logs when it truncates.
+# sequential DNS pass. Not a cut: over it, each run reads the next window (_name_window).
 DEFAULT_MAX_NAMES = 2000
 _HEADERS = {"User-Agent": "complywerse-easm/1.0 (+asset-discovery)"}
 
@@ -1357,12 +1357,37 @@ def _connector_sections(fqdn: str, vendor: Dict[str, Dict[str, Any]],
     return out
 
 
+def _name_window(domain: str, names: List[str], max_names: int, seen: Optional[Set[str]],
+                 cursors: Optional[Dict[str, Dict[str, Any]]]) -> List[str]:
+    """This run's `max_names` of a domain's sorted names: names no earlier run wrote first, then the rest
+    rotating from where the last run stopped, wrapping round (connectors' Rotation). The position is kept in
+    every source's cursors (cursors[provider]["<domain> names"]), so it rides their sync history like the
+    per-name reads. `seen` None = unknown: every name rotates."""
+    from grc.modules.connectors.providers._device_reports import Rotation
+    what = f"{domain} names"
+    fresh = [] if seen is None else [n for n in names if n not in seen]
+    window = fresh[:max_names]
+    pos = next(({what: c[what]} for c in (cursors or {}).values() if what in c), {})
+    old = names if seen is None else [n for n in names if n in seen]
+    if old and len(window) < max_names:
+        rot = Rotation(pos, what, old, key=lambda n: n, seconds=float("inf"), max_items=max_names - len(window))
+        window += list(rot)
+        rot.finish()
+    for c in (cursors or {}).values():
+        if what in pos:
+            c[what] = pos[what]
+        else:
+            c.pop(what, None)
+    return sorted(window)
+
+
 def collect_domain(domain: str, *, resolve: bool = True,
                    timeout: int = DEFAULT_TIMEOUT,
                    max_names: int = DEFAULT_MAX_NAMES,
                    sources: Optional[Dict[str, Dict[str, str]]] = None,
                    notes: Optional[Dict[str, List[str]]] = None,
                    cursors: Optional[Dict[str, Dict[str, Any]]] = None,
+                   seen: Optional[Set[str]] = None,
                    ) -> List[Dict[str, Any]]:
     """One domain seed -> observation-shaped dicts, one per in-scope name.
 
@@ -1381,6 +1406,7 @@ def collect_domain(domain: str, *, resolve: bool = True,
     a failed source) so the caller can put it on the connector's sync history.
     `cursors` (optional) holds, per provider, where its per-name reads stopped; each source continues there and
     stores where the next run continues (the caller keeps them on the connector's sync history).
+    `seen` (optional): names earlier runs already wrote; over `max_names` the unseen ones go first (_name_window).
     """
     domain = _norm_domain(domain)
     sources = sources or {}
@@ -1433,15 +1459,14 @@ def collect_domain(domain: str, *, resolve: bool = True,
     merged = _merge_names(domain, sourced)
     names = sorted(merged)
     if len(names) > max_names:
-        # No silent truncation: cap a very large domain and say so. Deterministic
-        # slice (names are sorted) so a re-scan is stable; raise the cap or page
-        # through the sources in a later stage if a real domain needs more.
-        logger.warning("external_collect: %s returned %d names; capping at %d",
+        # A very large domain: this run writes a window of max_names and the next runs the rest (never a
+        # permanent cut). "cut short" keeps the register from closing CVEs on an asset only part-read here.
+        logger.warning("external_collect: %s returned %d names; this run reads %d of them",
                        domain, len(names), max_names)
+        names = _name_window(domain, names, max_names, seen, cursors)
         for provider in (notes if notes is not None else {}):
-            _note(notes[provider], f"cut short: {len(names) - max_names} of {len(names)} names over the "
-                                   f"run's {max_names}-name limit were not written")
-        names = names[:max_names]
+            _note(notes[provider], f"cut short: {domain}: read {len(names)} of {len(merged)} names this run; "
+                                   f"the rest follow next run")
 
     observations: List[Dict[str, Any]] = []
     # ponytail: sequential DNS resolve, O(names). Fine for a bounded run; move DNS

@@ -825,14 +825,30 @@ def _collect_external(
     """The network half of an EASM job: marks the job running, reads the source creds, COMMITS, then runs
     collect_domain with no transaction open. The vendor reads can take hours; an open transaction would sit
     idle holding its locks that long (a queued ALTER TABLE behind it once froze the inventory)."""
+    from .external_collect import _norm_domain, collect_domain
+    domain = scope.value
+    seen = _seen_names(db, run.tenant_id, _norm_domain(domain))  # first: a failed read rolls back, job untouched
     job.status = "running"
     job.started_at = datetime.utcnow()
     job.attempts = (job.attempts or 0) + 1
     sources = load_easm_source_creds(db, run.tenant_id)
-    domain = scope.value
     db.commit()  # nothing below touches the session until the observations are written
-    from .external_collect import collect_domain
-    return collect_domain(domain, sources=sources, notes=easm_notes, cursors=easm_cursors)
+    return collect_domain(domain, sources=sources, notes=easm_notes, cursors=easm_cursors, seen=seen)
+
+
+def _seen_names(db: Session, tenant_id: int, domain: str) -> Optional[Set[str]]:
+    """Names of this domain earlier EASM runs wrote, so a domain over its per-run name limit reads new names
+    first. None (never fatal) when they cannot be read: every name then rotates."""
+    from sqlalchemy import or_
+    try:
+        rows = db.query(DiscoveryObservation.fqdn).filter(
+            DiscoveryObservation.tenant_id == tenant_id, DiscoveryObservation.source == "external",
+            or_(DiscoveryObservation.fqdn == domain, DiscoveryObservation.fqdn.like(f"%.{domain}"))).distinct()
+        return {f for (f,) in rows}
+    except Exception:  # noqa: BLE001
+        logger.warning("external_collect: earlier EASM names not read for tenant %s", tenant_id, exc_info=True)
+        db.rollback()
+        return None
 
 
 def _run_external_job(
