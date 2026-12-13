@@ -504,7 +504,7 @@ def _endpoint_factor(fkey: str, pp: Dict[str, Any], asset) -> Optional[Tuple[flo
     d, sp = data("defender"), data("security_products")
     if d is not None and str(d.get("engine_version") or "") in ("", "0.0.0.0")             and (d.get("signature_age_days") or 0) >= _SIG_UNKNOWN_DAYS:
         d = None  # Get-MpComputerStatus answered with its blank placeholder: the read failed, not "Defender off"
-    at, src = getattr(asset, "last_seen_at", None), ["host agent"]
+    at, src = getattr(asset, "last_seen_at", None), [(d or {}).get("source") or "host agent"]  # a connector fills it too
     if fkey == "av_off":
         if d is None and sp is None:
             return None

@@ -244,6 +244,8 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
     if cat in ("siem", "edr", "identity"):  # all SiemAdapter event feeds
         result = adapter.run_sync(since=conn.last_sync_at)
         _write_devices(getattr(adapter, "devices", None) or [], conn, db, result)
+        if getattr(adapter, "read_notes", None):  # which optional reports were read, cut short or refused
+            result.details["extra_reads"] = adapter.read_notes
         return result
     if cat == "pentest":
         result = adapter.run_sync(since=conn.last_sync_at)
@@ -865,8 +867,9 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
     meta = get_provider_meta(conn.integration_type)
     if not meta:
         return
-    from ...services.connector_asset import upsert_reported_asset
-    created = updated = 0
+    from ...services.connector_asset import land_host_reads, land_software, upsert_reported_asset, write_connector_vulns
+    created = updated = programs = 0
+    vuln_batches = []
     for d in devices:
         try:
             with db.begin_nested():
@@ -878,13 +881,29 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
                              "serial_number": d.serial_number, "os_version": d.os_name},
                     raw=d.raw or {}, last_seen=d.last_seen,
                     extra={"agent_status": d.agent_status, "isolated": d.isolated})
+                if asset is not None:
+                    land_host_reads(asset, d.host_reads)
+                    programs += 1 if land_software(db, asset, d.software) else 0
             if asset is not None:
                 created += 1 if is_new else 0
                 updated += 0 if is_new else 1
+                if d.vulnerabilities is not None:
+                    vuln_batches.append((asset, d.host_name or d.ip_address, d.vulnerabilities,
+                                         d.vulnerabilities_complete))
         except Exception as exc:  # noqa: BLE001 - one bad device must not lose the rest
             result.errors.append(f"device {d.device_id}: {exc}")
     db.commit()
-    result.details["assets"] = {"devices": len(devices), "created": created, "updated": updated}
+    result.details["assets"] = {"devices": len(devices), "created": created, "updated": updated,
+                                **({"software_lists": programs} if programs else {})}
+    if vuln_batches:  # after the commit: the register writer commits per host
+        try:
+            result.details["assets"]["vulnerabilities"] = write_connector_vulns(
+                db, tenant_id=conn.tenant_id, provider=meta.provider, label=meta.label,
+                batches=[b[:3] for b in vuln_batches], complete=all(b[3] for b in vuln_batches))
+        except Exception as exc:  # noqa: BLE001 - the devices above stand
+            db.rollback()
+            logger.exception("%s: CVEs not written to the register", conn.integration_type)
+            result.errors.append(f"vulnerabilities: {exc}")
 
 
 _EXPLOIT_IDS_KEEP = 500  # ids remembered per asset so an overlapping re-sync never counts a confirmation twice

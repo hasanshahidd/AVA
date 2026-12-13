@@ -357,3 +357,106 @@ def facet_counts(db, tenant_ids) -> Dict[str, Any]:
                 fields[f"{meta.provider}.{f.key}"] = {"label": f"{meta.label}: {f.label}", "provider": meta.provider,
                                                       "values": values}
     return {"reported_by": reported, "connector_fields": fields}
+
+
+# ─── Extra device reads (software / open CVEs / agent-shape blocks), the same places the agent writes ──────
+
+def land_host_reads(asset, reads: Optional[Dict[str, Dict[str, Any]]]) -> None:
+    """Agent-shape blocks a connector read (Defender antivirus health -> platform_properties.defender), so Risk
+    Posture and the asset screens read them like the agent's. A block the host agent / agentless read succeeded
+    for is never touched; a connector-written one is refreshed."""
+    if not reads:
+        return
+    from grc.modules.asset_discovery.services.platform_collectors.status import discovered
+    props = dict(getattr(asset, "platform_properties", None) or {})
+    for key, data in reads.items():
+        cur = props.get(key)
+        if isinstance(cur, dict) and cur.get("status") == "discovered" and cur.get("source") != "connector":
+            continue
+        props[key] = {**discovered(data), "source": "connector"}
+    asset.platform_properties = props
+
+
+def land_software(db, asset, items: Optional[List[Dict[str, Any]]]) -> bool:
+    """A connector's installed-program list -> asset.detected_software_json through the agent's own enrich step.
+    Only when the asset has no list yet or the last one came from this same source: the agent's read wins."""
+    if items is None:
+        return False
+    sources = {str(i.get("source")) for i in items if isinstance(i, dict)} or {"connector"}
+    current = [e for e in (getattr(asset, "detected_software_json", None) or []) if isinstance(e, dict)]
+    if any(str(e.get("source")) not in sources for e in current):
+        return False
+    from grc.modules.compliance_plugins.services.software_normaliser import enrich_inventory, preserve_promotions
+    asset.detected_software_json = preserve_promotions(current, enrich_inventory(db, items))
+    try:
+        from grc.modules.compliance_plugins.services.security_classifier import apply_posture
+        apply_posture(asset)
+    except Exception:  # noqa: BLE001 - posture is derived; never lose the inventory over it
+        logger.exception("connector software: security posture computation failed")
+    return True
+
+
+def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batches, complete: bool) -> int:
+    """Open CVEs a connector reports per device -> the vulnerability register, through the same writer and in the
+    same row shape the agent's package-CVE match uses (_rrow + _write_rows), source 'connector:<provider>'.
+    `batches` = [(asset, host, [cve dicts])]. A CVE the connector stops reporting is closed as fixed, unless the
+    read was cut short. A host whose CVE set did not change since the last sync is skipped (no rewrite)."""
+    import hashlib
+    from grc.models import Vulnerability
+    from grc.modules.pentest.dedup_tables import severity_from_cvss
+    from grc.modules.pentest.repo_scan_tools import _rrow
+    from grc.modules.pentest.service import _close_fixed_agent_findings, _dedup_findings, _write_rows
+    src = f"connector:{provider}"[:50]
+    total = 0
+    for asset, host, cves in batches:
+        rows = []
+        for c in cves:
+            cve = str(c.get("cve") or "").strip()
+            if not cve:
+                continue
+            sw = " ".join(x for x in (c.get("vendor"), c.get("software")) if x).replace("_", " ")
+            comp = f"{c.get('software')}@{c.get('version')}" if c.get("software") else cve
+            auth = severity_from_cvss(c.get("cvss")) if c.get("cvss") is not None else None
+            fix = f"; fix: {c['fix']}" if c.get("fix") else ""
+            r = _rrow(asset.id, host or "", provider, f"{cve} in {sw} {c.get('version') or ''}".strip(),
+                      auth or c.get("severity") or "info", component=comp[:120],
+                      cve=cve if cve.upper().startswith("CVE-") else None, key=f"{cve}:{comp}",
+                      evidence=f"{label} reports {cve} on {sw} {c.get('version') or ''} "
+                               f"(exploitability: {c.get('exploitability') or 'unknown'}{fix})",
+                      cvss=c.get("cvss"), severity_authoritative=bool(auth))
+            r["fields"].update(source=src, plugin_family=f"{label} (vulnerability management)")
+            rows.append(r)
+        digest = hashlib.sha1("|".join(sorted(f"{r['vid']}:{r['fields']['severity']}" for r in rows))
+                              .encode()).hexdigest()
+        props = dict(getattr(asset, "platform_properties", None) or {})
+        marks = dict(props.get("connector_vulns") or {})
+        if (marks.get(provider) or {}).get("digest") == digest:
+            continue
+        start = datetime.utcnow()
+        if rows:
+            total += _write_rows(db, tenant_id, asset.id, _dedup_findings(rows))
+            if complete:
+                _close_fixed_agent_findings(db, tenant_id, asset.id, start, _src_filter=(Vulnerability.source == src),
+                                            _closed_by="CONNECTOR_VERIFIED", _basis=f"{provider}_no_longer_reports")
+        elif complete:
+            _close_all_from(db, tenant_id, asset.id, src, provider)  # the connector now reports none open
+        marks[provider] = {"digest": digest, "open": len(rows), "synced_at": datetime.now(timezone.utc).isoformat()}
+        props["connector_vulns"] = marks
+        asset.platform_properties = props
+        db.commit()
+    return total
+
+
+def _close_all_from(db, tenant_id: int, asset_id: int, src: str, provider: str) -> None:
+    """Close every open finding `src` holds on this asset, as fixed (the connector reports none any more).
+    Same closure fields as the pentest module's re-scan closure; decided states (accepted / false positive) stay."""
+    from grc.models import Vulnerability as V, VulnerabilityAssetLink as L
+    from grc.modules.pentest.service import _CLOSED_STATUSES
+    now = datetime.utcnow()
+    for v in (db.query(V).join(L, L.vulnerability_id == V.id)
+              .filter(L.asset_id == asset_id, V.tenant_id == tenant_id, V.source == src,
+                      V.status.notin_(tuple(_CLOSED_STATUSES))).all()):
+        v.status, v.scanner_status, v.closed_at, v.resolved_at = "auto_closed_fixed", "not-detected", now, now
+        v.closed_by = "CONNECTOR_VERIFIED"
+        v.closure_evidence = {"basis": f"{provider}_no_longer_reports", "asset_id": asset_id,
+                              "closed_at": now.isoformat() + "Z"}
