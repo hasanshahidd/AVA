@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testSource() *usageSource {
@@ -39,7 +41,7 @@ func TestUsageMarkdownLines(t *testing.T) {
 	p := filepath.Join(t.TempDir(), ".aider.chat.history.md")
 	_ = os.WriteFile(p, []byte("# aider chat started at 2026-12-12 10:00:00\n#### fix it\npartial"), 0o600)
 	f := &usageFile{src: &usageSource{Key: "aider", Kind: "markdown"}, path: p}
-	lines, off, _, nl, err := usageReadLines(f, 0, 1<<20, 512)
+	lines, off, _, nl, err := usageReadLines(f, 0, 0, 1<<20, 512)
 	if err != nil || len(lines) != 2 || nl != 2 || off != int64(len("# aider chat started at 2026-12-12 10:00:00\n#### fix it\n")) {
 		t.Fatalf("markdown: %v %d %v", lines, off, err)
 	}
@@ -155,7 +157,7 @@ func TestUsageReadLinesStopsAtPartialLine(t *testing.T) {
 	body := `{"type":"user","message":{"content":"hi"}}` + "\n" + `{"type":"system"}` + "\n" + `{"type":"assistant"`
 	_ = os.WriteFile(p, []byte(body), 0o600)
 	f := &usageFile{src: testSource(), path: p, size: int64(len(body))}
-	lines, off, _, nl, err := usageReadLines(f, 0, 1<<20, 512)
+	lines, off, _, nl, err := usageReadLines(f, 0, 0, 1<<20, 512)
 	if err != nil || len(lines) != 1 {
 		t.Fatalf("want 1 kept line, got %d (%v)", len(lines), err)
 	}
@@ -229,5 +231,100 @@ func TestAiPasswdHomesAndDomainFolders(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(dir, "carol", ".config"), 0o700)
 	if !aiOnlyFolders(corp) || aiOnlyFolders(filepath.Join(dir, "carol")) {
 		t.Fatal("a domain folder holds only folders; a home has dot files")
+	}
+}
+
+func TestUsageRecentFirstJumpsToTheLastDaysThenFillsTheRest(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "s.jsonl")
+	day0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var b strings.Builder
+	pad := strings.Repeat("x", 400)
+	for i := 0; i < 10*1000; i++ { // 10 days, 1000 lines a day, ~4.5 MB
+		ts := day0.Add(time.Duration(i) * 24 * time.Hour / 1000).Format(time.RFC3339Nano)
+		fmt.Fprintf(&b, `{"type":"user","timestamp":%q,"n":%d,"pad":%q}`+"\n", ts, i, pad)
+	}
+	if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(p)
+	src := &usageSource{Key: "claude-code", Kind: "jsonl", RecentField: "timestamp"}
+	f := &usageFile{src: src, path: p, size: fi.Size()}
+	st := usageState{Off: map[string]int64{}, Line: map[string]int64{}, Gap: map[string]usageGap{}}
+	cutoff := day0.Add(8 * 24 * time.Hour)
+	usageTailFirst(f, &st, cutoff)
+	g, ok := st.Gap[p]
+	if !ok || g.From != 0 || g.To != st.Off[p] || g.At != g.To {
+		t.Fatalf("gap %+v off %d", g, st.Off[p])
+	}
+	first, _, _, _, err := usageReadLines(f, st.Off[p], 0, 1<<20, 512)
+	if err != nil || len(first) == 0 {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	_ = json.Unmarshal(first[0], &m)
+	ts, _ := time.Parse(time.RFC3339Nano, m["timestamp"].(string))
+	if ts.Before(cutoff) || ts.After(cutoff.Add(5*time.Minute)) {
+		t.Fatalf("first recent line at %v, want just after %v", ts, cutoff)
+	}
+	// already recent from where it stands: no jump
+	st2 := usageState{Off: map[string]int64{p: g.To}, Line: map[string]int64{}, Gap: map[string]usageGap{}}
+	usageTailFirst(f, &st2, cutoff)
+	if _, ok := st2.Gap[p]; ok || st2.Off[p] != g.To {
+		t.Fatalf("jumped again: %v", st2.Gap)
+	}
+	// progress counts the skipped part as not read
+	pr := usageProgress([]usageFile{*f}, st.Off, st.Gap, map[string]bool{})
+	if pr["claude-code"]["done"] != 0 {
+		t.Fatalf("progress %v", pr)
+	}
+	// the older part fills back in time: newest chunk first, every line once, ending at the file start
+	seen := map[float64]bool{}
+	prevFirst := 1e18
+	for steps := 0; ; steps++ {
+		if steps > 100 {
+			t.Fatal("backfill does not end")
+		}
+		if g.At >= g.To {
+			if g = usageNextChunk(f, g); g.To <= g.From {
+				break
+			}
+		}
+		lines, to, _, _, err := usageReadLines(f, g.At, g.To, 1<<30, 512)
+		if err != nil || to != g.To {
+			t.Fatalf("chunk read to %d want %d (%v)", to, g.To, err)
+		}
+		var firstN float64 = -1
+		for _, l := range lines {
+			var x map[string]any
+			_ = json.Unmarshal(l, &x)
+			v := x["n"].(float64)
+			if seen[v] {
+				t.Fatalf("line %v read twice", v)
+			}
+			seen[v] = true
+			if firstN < 0 {
+				firstN = v
+			}
+		}
+		if firstN >= prevFirst {
+			t.Fatalf("chunk starting at line %v is not older than the previous (%v)", firstN, prevFirst)
+		}
+		prevFirst = firstN
+		g.At = to
+		g.To, g.At = g.Cs, g.Cs
+		if g.To <= g.From {
+			break
+		}
+	}
+	recentN := 8 * 1000 // lines before the cutoff
+	if len(seen) != recentN {
+		t.Fatalf("backfill read %d lines, want %d", len(seen), recentN)
+	}
+	// a user waiting for older days: wanted until the chunk start is older than the wish
+	w := day0.Add(5 * 24 * time.Hour)
+	if !(usageGap{Ct: day0.Add(6 * 24 * time.Hour).Format(time.RFC3339Nano)}).wanted(w) ||
+		(usageGap{Ct: day0.Add(4 * 24 * time.Hour).Format(time.RFC3339Nano)}).wanted(w) || (usageGap{}).wanted(time.Time{}) {
+		t.Fatal("wanted")
 	}
 }

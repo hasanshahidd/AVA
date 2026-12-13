@@ -294,9 +294,111 @@ def _progress(files: List[Dict[str, Any]], pos: Dict[str, Dict[str, Any]]) -> Di
     for f in files:
         d = out.setdefault(f["key"], {"total": 0, "done": 0, "files": 0})
         d["total"] += f["size"]
-        d["done"] += min(int(pos.get(f["key"], {}).get(f["path"], 0) or 0), f["size"])
+        g = pos.get(f["key"], {}).get("g|" + f["path"])
+        d["done"] += max(0, min(int(pos.get(f["key"], {}).get(f["path"], 0) or 0), f["size"]) - (g[1] - g[0] if g else 0))
         d["files"] += 1
     return out
+
+
+RECENT_MIN = 1 << 20              # less unread than this: a file is read in order
+PROBE = 64 << 10                  # bytes read at each step of the search for the recent part
+GAP_CHUNK = 4 << 20               # the skipped older part is read back in time in pieces of this size
+BACKFILL_BYTES = 8 << 20          # of older history per scan when no user waits for it
+
+
+def _objs(lines: List[bytes], s: Dict[str, Any], spec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Session lines as the reader wants them (markdown text, or the kept and slimmed JSON objects)."""
+    from grc.modules.ai_observability import local_usage as LU
+    out = []
+    for raw in lines:
+        if s["kind"] == "markdown":
+            out.append({"text": LU.cut_utf8(raw.decode("utf-8", "replace").rstrip("\r"), spec["string_cap"])})
+            continue
+        try:
+            o = json.loads(raw.decode("utf-8", "replace"))     # invalid bytes replaced, as the agent's Go does
+        except ValueError:
+            continue
+        if isinstance(o, dict) and LU.kept(o, s):
+            out.append(LU.slim(o, s, spec["string_cap"]))
+    return out
+
+
+def _when(v: Optional[str]) -> Optional[datetime]:
+    """An RFC 3339 time as naive UTC, or None."""
+    from datetime import timezone
+    try:
+        t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t
+
+
+def _line_time(raw: bytes, field: str) -> Optional[str]:
+    try:
+        o = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    v = o.get(field) if isinstance(o, dict) else None
+    return v if isinstance(v, str) and _when(v) else None
+
+
+def _probe_time(chunk: bytes, skip_first: bool, field: str) -> Tuple[int, Optional[datetime]]:
+    """Where the first whole line in chunk starts, and the first time on a line from there (None: none found)."""
+    start = chunk.find(b"\n") + 1 if skip_first else 0
+    if skip_first and start == 0:
+        return len(chunk), None
+    lines, _ = complete_lines(chunk[start:])
+    return start, next((_when(t) for t in (_line_time(r, field) for r in lines[:50]) if t), None)
+
+
+def _jump_to_recent(remote: "_Remote", files: List[Dict[str, Any]], by_key: Dict[str, Any],
+                    pos: Dict[str, Dict[str, Any]], recent: Optional[str]) -> None:
+    """Recent first: a file whose unread part starts before `recent` continues from its first line at or after it (a
+    binary search on byte offsets, all files at once); the skipped part is kept as "g|<file>": [from, to, time]."""
+    cutoff = _when(recent)
+    if cutoff is None:
+        return
+    span: Dict[str, List[int]] = {}
+    field: Dict[str, str] = {}
+    for f in files:
+        s, p = by_key[f["key"]], f["path"]
+        off = int(pos[f["key"]].get(p, 0) or 0)
+        if s.get("recent_field") and not s.get("header") and s["kind"] == "jsonl" and f["size"] - off >= RECENT_MIN \
+                and not pos[f["key"]].get("g|" + p):
+            span[p], field[p] = [off, f["size"], off], s["recent_field"]
+    if not span:
+        return
+    first = dict(zip(span, remote.read([(p, span[p][0], PROBE) for p in span])))
+    for p in list(span):                            # already recent where it stands (or no times): read in order
+        t = _probe_time(first[p], False, field[p])[1]
+        if t is None or t >= cutoff:
+            del span[p]
+    while True:
+        active = [p for p, (lo, hi, _f) in span.items() if hi - lo > PROBE]
+        if not active:
+            break
+        mids = {p: span[p][0] + (span[p][1] - span[p][0]) // 2 for p in active}
+        for p, chunk in zip(active, remote.read([(p, mids[p], PROBE) for p in active])):
+            t = _probe_time(chunk, True, field[p])[1]
+            span[p][0 if t is not None and t < cutoff else 1] = mids[p]
+    if not span:
+        return
+    exact = remote.read([(p, lo, 2 * PROBE + (hi - lo)) for p, (lo, hi, _f) in span.items()])
+    for (p, (lo, _hi, frm)), chunk in zip(span.items(), exact):
+        skip = chunk.find(b"\n") + 1 if lo > frm else 0
+        if lo > frm and not skip:
+            continue
+        at = lo + skip
+        for raw in chunk[skip:].split(b"\n")[:-1]:  # byte-exact: the offset counts every line's own length
+            t = _when(_line_time(raw, field[p]))
+            if t is not None and t >= cutoff:
+                break
+            at += len(raw) + 1
+        f = next(x for x in files if x["path"] == p)
+        if at - frm < RECENT_MIN or at >= f["size"]:
+            continue
+        pos[f["key"]][p] = at
+        pos[f["key"]]["g|" + p] = [frm, at, None]
 
 
 def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> Dict[str, Any]:
@@ -319,6 +421,7 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
         if _kind(by_key, f) in LINE_KINDS and pos[f["key"]].get(f["path"], 0) > f["size"]:
             pos[f["key"]][f["path"]] = 0            # rewritten
             pos[f["key"]]["l|" + f["path"]] = 0
+            pos[f["key"]]["g|" + f["path"]] = None
     started, read_total, stored = time.monotonic(), 0, {"lines": 0, "pushes": 0}
     pending: List[Dict[str, Any]] = []
     pending_bytes, pending_pos = 0, []
@@ -345,6 +448,7 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
         stored["pushes"] += 1
         pending, pending_bytes, pending_pos = [], 0, []
 
+    _jump_to_recent(remote, files, by_key, pos, spec.get("recent"))
     todo = [f for f in files if _kind(by_key, f) in LINE_KINDS and pos[f["key"]].get(f["path"], 0) < f["size"]]
     want = {f["path"]: READ_CHUNK for f in todo}
     while todo and read_total < SCAN_BYTES and time.monotonic() - started < SCAN_SECONDS:
@@ -364,18 +468,7 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
                     nxt.append(f)
                     continue
                 used = len(chunk)                   # longer than BIG_LINE: skipped (its tail fails to parse)
-            s = by_key[f["key"]]
-            objs = []
-            for raw in lines:
-                if s["kind"] == "markdown":
-                    objs.append({"text": LU.cut_utf8(raw.decode("utf-8", "replace").rstrip("\r"), spec["string_cap"])})
-                    continue
-                try:
-                    o = json.loads(raw.decode("utf-8", "replace"))     # invalid bytes replaced, as the agent's Go does
-                except ValueError:
-                    continue
-                if isinstance(o, dict) and LU.kept(o, s):
-                    objs.append(LU.slim(o, s, spec["string_cap"]))
+            objs = _objs(lines, by_key[f["key"]], spec)
             line = int(pos[f["key"]].get("l|" + f["path"], 0) or 0)
             pending.append({"key": f["key"], "user": f["user"], "path": f["path"],
                             "lines": head(f, line) + objs if objs else []})
@@ -388,6 +481,36 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
             if pending_bytes >= PUSH_BYTES:
                 flush()
         todo = nxt + todo[16:]
+    # the older parts the jump skipped, newest file first and newest days first: a little each scan, or all the
+    # scan has left while a user waits for days not read yet
+    wish = LU.wanted_since(db, tid, host.id)
+    wish_at = _when(wish) if wish else None
+    back = 0
+    for f in files:
+        gk = "g|" + f["path"]
+        while pos[f["key"]].get(gk) and read_total < SCAN_BYTES and time.monotonic() - started < SCAN_SECONDS:
+            frm, to, ct = pos[f["key"]][gk]
+            if back >= BACKFILL_BYTES and not (wish_at and (_when(ct) is None or _when(ct) >= wish_at)):
+                break
+            at = max(frm, to - GAP_CHUNK)
+            db.commit()
+            chunk = remote.read([(f["path"], at, to - at)])[0]
+            read_total += len(chunk)
+            back += len(chunk)
+            cut = 0
+            if at > frm:                            # the line cut at `at` belongs to the next chunk back
+                cut = chunk.find(b"\n") + 1 or len(chunk)   # shortcut: one line longer than GAP_CHUNK is skipped
+            lines, _used = complete_lines(chunk[cut:])
+            field = by_key[f["key"]].get("recent_field") or ""
+            ct = next((t for t in (_line_time(r, field) for r in lines[:50]) if t), ct)
+            gap = [frm, at + cut, ct] if at + cut > frm else None
+            pos[f["key"]][gk] = gap                 # applied now: the loop reads it; saved with the next push
+            pending.append({"key": f["key"], "user": f["user"], "path": f["path"],
+                            "lines": _objs(lines, by_key[f["key"]], spec)})
+            pending_pos.append((f["key"], gk, gap))
+            pending_bytes += sum(len(r) for r in lines)
+            if pending_bytes >= PUSH_BYTES:
+                flush()
     for f in files:                                 # whole files and databases: read again only when they changed
         k = _kind(by_key, f)
         if k in LINE_KINDS or pos[f["key"]].get("m|" + f["path"]) == _marker(f):
@@ -438,7 +561,7 @@ def _kind(by_key: Dict[str, Any], f: Dict[str, Any]) -> str:
 
 def _file_of(p: str) -> str:
     """The file a position entry belongs to: "m|<file>" (change marker) and "c|<file>|<query>" (database cursor)."""
-    if p.startswith(("m|", "l|")):
+    if p.startswith(("m|", "l|", "g|")):
         return p[2:]
     if p.startswith("c|"):
         return p[2:].rsplit("|", 1)[0]
@@ -563,3 +686,26 @@ def start_in_background(bind, tenant_id: int, host_id: int, creds: Dict[str, Any
         return
     threading.Thread(target=run_for_host, args=(bind, tenant_id, host_id, creds, transport), daemon=True,
                      name=f"ai-usage-{host_id}").start()
+
+
+def read_now(db: Session, tenant_id: int, host_id: int) -> bool:
+    """Read one host's AI history now (a user asked for days not read yet), with its saved scan login. False when no
+    saved login covers it (the next scan reads it). Never raises: the page that asked must still load."""
+    try:
+        from grc.models import ITAsset
+        from grc.modules.asset_discovery.services.deep_collect import _credentials_dict, select_credential
+        host = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.id == host_id).first()
+        if host is None or not host.ip_address:
+            return False
+        fam = (host.os_family or "").lower()       # as the asset rescan picks it
+        transport = "linux" if fam.startswith(("linux", "ubuntu", "debian", "rhel", "centos", "fedora", "darwin", "mac")) \
+            else "windows"
+        prof = select_credential(db, tenant_id, host.ip_address, transport)
+        if prof is None:
+            return False
+        start_in_background(db.get_bind(), tenant_id, host_id, _credentials_dict(prof, host.ip_address, transport),
+                            transport)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.info("AI usage (agentless): read now not started for host %s", host_id, exc_info=True)
+        return False

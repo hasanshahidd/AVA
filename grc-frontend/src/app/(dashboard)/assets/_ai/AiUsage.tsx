@@ -4,17 +4,20 @@
  * "AI usage on this host": what the AI programs on the host (Claude Code, Codex, Copilot Chat, ...) were used for over
  * a chosen time range, read off their own session files by the CAIVA agent (every 5 minutes) or by the agentless scan
  * (each scan / rescan). App and user chips filter; the sessions are a paged table, each opening its conversation.
- * While a program's history is still being read, a one-line progress shows and the numbers refresh every 5 s.
+ * While a program's history is still being read (the last 24 hours first), a progress line per program shows, a line
+ * under the range says how complete the shown range is, and the numbers refresh every 5 s.
  * GET /ai-observability/local-usage.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, FolderOpen, GitBranch, Loader2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, GitBranch, Loader2 } from 'lucide-react';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 import { usePermissions } from '@/hooks/usePermissions';
 import { getLocalUsage, QK, type LocalUsage, type LocalUsageSession } from '../../ai/observability/_api';
 import { DateTimeRange, shortWhen } from '../../ai/observability/_ui';
+import { gb, pctText } from '../../ai/observability/_reading';
 import { compact, Metric, ms, usd } from './AiActivity';
 import { AiNetUsage } from './AiNetUsage';
 import type { AiItem } from './aiApi';
@@ -26,12 +29,16 @@ const PAGE = 25;
 const DAY = 86_400_000;
 const RULE_HITS_HELP = 'Prompts, answers or tool steps that broke an AI rule, e.g. a password or personal data sent to the AI. Masked and raised as a finding.';
 const BY = { agent: 'the CAIVA agent on this host, every 5 minutes', agentless: 'the agentless scan, at each scan and rescan' } as const;
-const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 const lastPart = (p?: string | null) => (p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p : null);
 
-type Preset = 'today' | '7d' | '30d' | 'custom';
-const PRESETS: { v: Preset; l: string }[] = [{ v: 'today', l: 'Today' }, { v: '7d', l: '7 days' }, { v: '30d', l: '30 days' }, { v: 'custom', l: 'Custom' }];
-const presetSince = (p: Preset) => (p === 'today' ? new Date(new Date().setHours(0, 0, 0, 0)) : new Date(Date.now() - (p === '30d' ? 30 : 7) * DAY)).toISOString();
+type Preset = 'today' | '24h' | '7d' | '30d' | 'custom';
+const PRESETS: { v: Preset; l: string }[] = [{ v: 'today', l: 'Today' }, { v: '24h', l: '24 h' }, { v: '7d', l: '7 days' }, { v: '30d', l: '30 days' }, { v: 'custom', l: 'Custom' }];
+const DAYS: Record<string, number> = { '24h': 1, '7d': 7, '30d': 30 };
+// the default: the agent reads the last 24 hours of a program's history first, so this range fills in soonest
+const DEFAULT_PRESET: Preset = '24h';
+const presetSince = (p: Preset) => (p === 'today' ? new Date(new Date().setHours(0, 0, 0, 0)) : new Date(Date.now() - (DAYS[p] ?? 1) * DAY)).toISOString();
+const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+const readingNow = (p: Program) => !!p.sync.total && (p.sync.percent ?? 0) < 100;
 type Range = { preset: Preset; since?: string; until?: string };
 
 type Program = LocalUsage['programs'][number];
@@ -76,7 +83,20 @@ function SyncLine({ p }: { p: Program }) {
         aria-valuenow={Math.round(percent)} aria-label={`${p.name} history read: ${Math.round(percent)}%`}>
         <span className="block h-full rounded-full bg-[#005B96] transition-[width] duration-700" style={{ width: `${Math.max(3, percent)}%` }} />
       </span>
-      <span className={MUTED}>({gb(done)} of {gb(total)} in {files ?? 0} session file{files === 1 ? '' : 's'}) · newest shows first</span>
+      <span className={MUTED}>({gb(done)} of {gb(total)} in {files ?? 0} session file{files === 1 ? '' : 's'}) · the last 24 hours are read first</span>
+    </p>
+  );
+}
+
+/** Under the range: which days are shown and how much of each program's history has been read. */
+function Coverage({ d }: { d: LocalUsage }) {
+  const reading = d.programs.filter(readingNow);
+  const shown = `Showing ${day(d.range.since)} – ${day(d.range.until)}`;
+  return (
+    <p className="m-0 text-[11.5px] text-[#475569]" data-ai-usage-coverage={reading.length ? 'reading' : 'read'}>
+      {reading.length
+        ? `${shown}. ${reading.map((p) => `${p.name} history read ${pctText(p.sync.percent ?? 0)}`).join(', ')}: the last 24 hours are read first; older days fill in over the next hours.`
+        : d.programs.some((p) => p.sync.total) ? `${shown} · all history read` : `${shown} · history not read yet`}
     </p>
   );
 }
@@ -121,7 +141,7 @@ function SessionsTable({ rows, showApp, range }: { rows: LocalUsageSession[]; sh
                   </span>
                 )}
               </td>
-              {showApp && <td className="truncate px-1.5 text-[#334155]" title={s.app_name}>{s.app_name}</td>}
+              {showApp && <td className="truncate px-1.5 text-[#334155]" title={s.app_name}><span className="flex min-w-0 items-center gap-1.5"><BrandLogo kind="ai" id={s.app} name={s.app_name} size={16} decorative /><span className="truncate">{s.app_name}</span></span></td>}
               <td className="truncate px-1.5 text-[#475569]" title={s.last_activity ? `Last active ${shortWhen(s.last_activity)}` : undefined}>{shortWhen(s.started_at)}</td>
               <td className={NUM}>{s.turns.toLocaleString()}</td>
               <td className={NUM} title={`${s.tokens_out.toLocaleString()} out · ${s.tokens_in.toLocaleString()} in · ${s.cache_read.toLocaleString()} cached`}>{compact(s.tokens_out)}</td>
@@ -137,7 +157,7 @@ function SessionsTable({ rows, showApp, range }: { rows: LocalUsageSession[]; sh
 
 /** The usage of one host's AI programs; aiKey preselects one app (the AI item the drawer is for). */
 export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
-  const [range, setRangeState] = useState<Range>(() => ({ preset: '7d', since: presetSince('7d') }));
+  const [range, setRangeState] = useState<Range>(() => ({ preset: DEFAULT_PRESET, since: presetSince(DEFAULT_PRESET) }));
   const [app, setAppState] = useState<string | undefined>(aiKey);
   const [user, setUserState] = useState<string | undefined>();
   const [offset, setOffset] = useState(0);
@@ -159,7 +179,9 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
   });
   const d = q.data;
   // the drawer's app has no history read on this host (another app has): show all apps instead of an empty list
-  const missing = !!d && !!app && d.programs.length > 0 && !d.programs.some((p) => p.key === app);
+  // the drawer passes its AI item's catalogue key ("claude"); a program matches by its own key or its AI item's
+  const isApp = (p: { key: string; catalogue?: string | null }) => !!app && (p.key === app || p.catalogue === app);
+  const missing = !!d && !!app && d.programs.length > 0 && !d.programs.some(isApp);
   useEffect(() => { if (missing) setAppState(undefined); }, [missing]);
   if (d && !d.programs.length) {                   // no program whose history CAIVA reads: only the network watch (if any)
     return <AiNetUsage hostId={hostId} since={range.since} until={range.until} header={
@@ -170,7 +192,7 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
   }
 
   const progs = d?.programs ?? [];
-  const shown = progs.find((p) => p.key === app) ?? [...progs].sort((a, b) => (b.sync.at ?? '').localeCompare(a.sync.at ?? ''))[0];
+  const shown = progs.find(isApp) ?? [...progs].sort((a, b) => (b.sync.at ?? '').localeCompare(a.sync.at ?? ''))[0];
   const t = d?.totals;
   const allCount = progs.reduce((n, p) => n + p.totals.sessions, 0);
   // the session page opens on the same time range; a preset's end is "now", so only a custom end is passed on
@@ -185,7 +207,14 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
           title="Read off each AI program's own session files on this host: every session, prompt, answer, tool call, token, cost and timing.">
           AI usage on this host
         </h3>
-        <RangeControl r={range} set={setRange} />
+        <span className="flex flex-wrap items-center gap-2">
+          <RangeControl r={range} set={setRange} />
+          {/* the full sessions list (search, rule hits, cost) for this app, or for all of them */}
+          <Link href={`/ai/observability?tab=sessions&range=7d&host=${hostId}${app && shown && isApp(shown) ? `&source=${shown.source_id}` : ''}`}
+            className={`inline-flex items-center gap-1 text-[11.5px] font-semibold ${LINK}`} data-ai-usage-open-obs>
+            Open in AI Observability <ExternalLink className="h-3 w-3" aria-hidden />
+          </Link>
+        </span>
       </div>
 
       {q.isLoading ? (
@@ -195,10 +224,11 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
           <button type="button" onClick={() => q.refetch()} className={`cursor-pointer border-0 bg-transparent p-0 font-semibold ${LINK}`}>Try again</button></p>
       ) : (
         <div className={`flex flex-col gap-2 transition-opacity ${q.isPlaceholderData ? 'opacity-60' : ''}`} aria-busy={q.isFetching}>
+          <Coverage d={d} />
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="App">
             <Chip on={!app} onClick={() => setApp(undefined)} title="All AI programs on this host">All apps {allCount.toLocaleString()}</Chip>
             {progs.map((p) => (
-              <Chip key={p.key} on={app === p.key} onClick={() => setApp(p.key)}>{p.name} <span className="tabular-nums opacity-80">{p.totals.sessions.toLocaleString()}</span></Chip>
+              <Chip key={p.key} on={isApp(p)} onClick={() => setApp(p.key)}><BrandLogo kind="ai" id={p.key} name={p.name} size={14} decorative />{p.name} <span className="tabular-nums opacity-80">{p.totals.sessions.toLocaleString()}</span></Chip>
             ))}
           </div>
           {d.users.length > 1 ? (
@@ -243,6 +273,11 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
                 )}
               </div>
             </>
+          ) : progs.some(readingNow) ? (
+            <p role="status" className="m-0 flex items-center gap-1.5 text-[12px] text-[#475569]" data-ai-usage-reading>
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#005B96]" aria-hidden />
+              No sessions in this range yet: the history is still being read (the last 24 hours first). They appear here as they are read.
+            </p>
           ) : (
             <p className={`m-0 text-[12px] ${MUTED}`}>
               {t?.sessions === 0 && allCount === 0 && !progs.some((p) => p.sync.total)

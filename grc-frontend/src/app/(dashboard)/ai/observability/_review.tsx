@@ -14,9 +14,10 @@ import { alertDialog, confirmDialog } from '../../helpdesk/_confirm';
 import { KEYS as EVAL_KEYS, api as evalApi } from '../evaluations/_api';
 import {
   FEED_LABEL, QK, deleteJob, deleteQueue, errText, getDiscovery, getJobs, getQueues, getReview, reviewTurn, runJob, saveJob, saveQueue, turnToDataset,
-  type EvalJob, type FeedKind, type Range, type ReviewQueue, type ReviewQueues, type ReviewRow, type ScoreConfig, type ScoreValue, type Turn,
+  type EvalJob, type FeedKind, type Filters, type Range, type ReviewQueue, type ReviewQueues, type ReviewRow, type ScoreConfig, type ScoreValue, type Turn,
 } from './_api';
 import { QualityTrend } from './_quality';
+import { StillReading, useReadingNote } from './_reading';
 import { Box, DENSE, Empty, Failed, Loading, Segmented, TD, TH, btn, input, label, ms, primary, usd, when } from './_ui';
 
 const REASON_C: Record<string, string> = { error: T.danger, slow: T.warning, expensive: '#7C3AED', rule: '#9A3412', evaluation: T.danger };
@@ -199,10 +200,11 @@ function Queue({ queueId, setQueueId, toDataset }: { queueId: number | null; set
   );
 }
 
-function Discovery({ range, kind, setKind, queue, toDataset }: { range: Range; kind: FeedKind | ''; setKind: (k: FeedKind | '') => void; queue: ReviewQueue | undefined; toDataset: (t: Turn) => void }) {
+function Discovery({ range, filters, kind, setKind, queue, toDataset }: { range: Range; filters: Filters; kind: FeedKind | ''; setKind: (k: FeedKind | '') => void; queue: ReviewQueue | undefined; toDataset: (t: Turn) => void }) {
   const qc = useQueryClient();
   const [rng, setRng] = useState<Range>(range === '1h' || range === '24h' ? '7d' : range);
-  const q = useQuery({ queryKey: QK.discovery(rng, kind), queryFn: () => getDiscovery(rng, kind || null) });
+  const q = useQuery({ queryKey: QK.discovery(rng, kind, filters), queryFn: () => getDiscovery(rng, kind || null, filters) });
+  const note = useReadingNote(filters);
   const send = useMutation({ mutationFn: (id: number) => reviewTurn(id, { action: 'queue', queue_id: queue?.id ?? null }), onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-obs'] }),
     onError: (e) => alertDialog(errText(e)) });
   const d = q.data;
@@ -218,7 +220,7 @@ function Discovery({ range, kind, setKind, queue, toDataset }: { range: Range; k
           <Segmented label="Range" value={rng} options={[{ value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const} onChange={setRng} />
         </div>
       )}>
-      {q.isLoading ? <Loading what="turns" /> : q.isError || !d ? <Failed message="Could not load the turns." onRetry={() => q.refetch()} /> : d.rows.length === 0 ? (
+      {q.isLoading ? <Loading what="turns" /> : q.isError || !d ? <Failed message="Could not load the turns." onRetry={() => q.refetch()} /> : d.rows.length === 0 && note && !kind ? <StillReading note={note} /> : d.rows.length === 0 ? (
         <Empty title="Nothing unhealthy">{kind ? `No turns with this reason (${FEED_LABEL[kind].toLowerCase()}) in this range.` : 'No failed, slow, expensive or rule-breaking turns in this range.'}</Empty>
       ) : (
         <div className="overflow-x-auto">
@@ -336,7 +338,7 @@ function Jobs() {
   );
 }
 
-export function ReviewTab({ range }: { range: Range }) {
+export function ReviewTab({ range, filters }: { range: Range; filters: Filters }) {
   const [turn, setTurn] = useState<Turn | null>(null);
   const [queueId, setQueueId] = useState<number | null>(null);
   const [kind, setKind] = useState<FeedKind | ''>('');
@@ -346,7 +348,7 @@ export function ReviewTab({ range }: { range: Range }) {
   const showFailing = () => { setKind('evaluation'); disc.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
   return (
     <div className="flex flex-col gap-3">
-      <div ref={disc} className="scroll-mt-2"><Discovery range={range} kind={kind} setKind={setKind} queue={queue} toDataset={setTurn} /></div>
+      <div ref={disc} className="scroll-mt-2"><Discovery range={range} filters={filters} kind={kind} setKind={setKind} queue={queue} toDataset={setTurn} /></div>
       <Queue queueId={queueId} setQueueId={setQueueId} toDataset={setTurn} />
       <QualityTrend showFailing={showFailing} />
       <Jobs />

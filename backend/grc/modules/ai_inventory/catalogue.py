@@ -18,7 +18,7 @@ import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
-CATALOGUE_VERSION = "2026.12.4"
+CATALOGUE_VERSION = "2026.12.5"
 
 CATEGORIES: Dict[str, str] = {
     "local_model_server": "Local model server",
@@ -185,11 +185,11 @@ ENTRIES: List[Dict[str, Any]] = [
     # ── AI coding agents and chat apps whose own session files AI usage reads (keys = the usage source keys) ──
     _e("codex", "Codex", "coding_tool", "OpenAI", "cloud", _CLOUD,
        match=r"^codex$|^codex (cli|\d)|^openai codex|^@openai/codex", needles=["openai codex", "@openai/codex"], procs=["codex"],
-       paths={'win': ['%USERPROFILE%\\.codex'], 'mac': ['~/.codex'], 'linux': ['~/.codex']}, domains=("chatgpt.com", "openai.com"),
+       paths={'win': ['%USERPROFILE%\\.codex'], 'mac': ['~/.codex'], 'linux': ['~/.codex']},  # no domains: ChatGPT's own (an address two items claim is dropped)
        data_note="Code context and prompts are processed by OpenAI."),
     _e("gemini-cli", "Gemini CLI", "coding_tool", "Google", "cloud", _CLOUD,
        match=r"^gemini[- ]cli\b|^@google/gemini-cli", needles=["@google/gemini-cli"], paths={'win': ['%USERPROFILE%\\.gemini'], 'mac': ['~/.gemini'], 'linux': ['~/.gemini']},
-       domains=("generativelanguage.googleapis.com",), data_note="Code context and prompts are processed by Google."),
+       data_note="Code context and prompts are processed by Google."),  # no domains: Gemini's own
     _e("qwen-code", "Qwen Code", "coding_tool", "Alibaba", "cloud", _CLOUD,
        match=r"^qwen[- ]code\b|^@qwen-code/qwen-code", needles=["@qwen-code/qwen-code"], paths={'win': ['%USERPROFILE%\\.qwen'], 'mac': ['~/.qwen'], 'linux': ['~/.qwen']},
        data_note="Code context and prompts are processed by Alibaba Cloud (Qwen) or the configured provider."),

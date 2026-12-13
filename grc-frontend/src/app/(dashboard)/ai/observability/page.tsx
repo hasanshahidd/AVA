@@ -4,14 +4,15 @@
  *  the AI gateway's request log), and whether it was allowed. Insights, sessions, the agent graph and behaviour,
  *  governance rules with their findings, review and discovery, and the onboarding of new sources with ingest keys. */
 import { useEffect, useMemo, useState } from 'react';
-import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { Activity, RefreshCw } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { ConfirmHost } from '../../helpdesk/_confirm';
 import { Segmented, btn } from '@/components/ai/ui';
-import { DEFAULT_STREAM, QK, RANGES, RANGE_KEYS, getSources, type Filters, type Range } from './_api';
+import { DEFAULT_STREAM, RANGES, RANGE_KEYS, type Filters, type Range } from './_api';
+import { ReadingBanner, inScope, isReading, useSources } from './_reading';
 import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';
 import { GraphTab, BehaviourTab } from './_agents';
@@ -35,19 +36,31 @@ const FILTER_LABEL = 'flex items-center gap-1.5 text-[12px] font-semibold';
 export default function AiObservabilityPage() {
   const [tab, setTab] = useUrlState<Tab>('tab', 'insights', TAB_KEYS);
   const [range, setRange] = useUrlState<Range>('range', '24h', RANGE_KEYS, 'replace');
+  const [host, setHost] = useUrlState<string>('host', '', undefined, 'replace');
   const [src, setSrc] = useUrlState<string>('source', '', undefined, 'replace');
   const [stream, setStream] = useUrlState<string>('stream', '', undefined, 'replace');
   const [agent, setAgent] = useUrlState<string>('agent', '', undefined, 'replace');
   const [every, setEvery] = useState(0);
   const qc = useQueryClient();
   const fetching = useIsFetching({ queryKey: ['ai-obs'] }) > 0;
-  const sources = useQuery({ queryKey: QK.sources, queryFn: getSources });
+  const sources = useSources();
   const sourceId = /^\d+$/.test(src) ? Number(src) : null;
+  const hostId = /^\d+$/.test(host) ? Number(host) : null;
   const scoped = SCOPED.includes(tab);
-  const filters = useMemo<Filters>(() => ({ source_id: sourceId ?? undefined, stream: stream || undefined, agent: agent || undefined }), [sourceId, stream, agent]);
+  const filters = useMemo<Filters>(() => ({ host_id: hostId ?? undefined, source_id: sourceId ?? undefined, stream: stream || undefined, agent: agent || undefined }),
+    [hostId, sourceId, stream, agent]);
   const all = useMemo(() => sources.data?.sources ?? [], [sources.data]);
   const streams = useMemo(() => Array.from(new Set(all.map((s) => s.stream ?? DEFAULT_STREAM))).sort(), [all]);
-  const inStream = all.filter((s) => !stream || (s.stream ?? DEFAULT_STREAM) === stream);
+  // PCs = the inventory assets the sources run on (a source not linked to an asset has no PC to filter by)
+  const hosts = useMemo(() => {
+    const m = new Map<number, string>();
+    all.forEach((s) => { if (s.host_asset_id && !m.has(s.host_asset_id)) m.set(s.host_asset_id, s.host_asset_name || s.host_name || `PC ${s.host_asset_id}`); });
+    if (hostId && !m.has(hostId)) m.set(hostId, `PC ${hostId}`);
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [all, hostId]);
+  const inStream = all.filter((s) => (!stream || (s.stream ?? DEFAULT_STREAM) === stream) && (!hostId || s.host_asset_id === hostId));
+  // the "still reading" banner follows the filters on the tabs that have them, else shows every PC
+  const reading = all.filter((s) => isReading(s) && (!scoped || inScope(s, filters)));
   const agents = Array.from(new Set([...inStream.filter((s) => !sourceId || s.id === sourceId).flatMap((s) => s.agents ?? []), ...(agent ? [agent] : [])])).sort();
   // Auto-refresh refetches the open tab's data (only while the page is visible); Refresh does it once.
   useEffect(() => {
@@ -80,11 +93,20 @@ export default function AiObservabilityPage() {
       {scoped && (
         <div className="flex flex-wrap items-center gap-2 pb-3">
           {tab !== 'review' && <Segmented label="Time range" value={range} options={RANGES} onChange={(v) => setRange(v)} />}
+          {(hosts.length > 0 || hostId) && (
+            <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
+              PC
+              <select value={host} onChange={(e) => { setHost(e.target.value || null); setSrc(null); }} className={SELECT} style={{ borderColor: T.border }} data-obs-host-filter>
+                <option value="">All PCs</option>
+                {hosts.map((h) => <option key={h.id} value={String(h.id)}>{h.name}</option>)}
+              </select>
+            </label>
+          )}
           <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
             Source
             <select value={src} onChange={(e) => setSrc(e.target.value || null)} className={`rounded-md border bg-white px-2 py-1 text-[12.5px] font-normal ${focusRing}`}
               style={{ borderColor: T.border }} data-obs-source-filter>
-              <option value="">All sources{tab !== 'review' && tab !== 'behaviour' && !stream && !agent ? ' and the AI gateway' : ''}</option>
+              <option value="">All sources{tab !== 'review' && tab !== 'behaviour' && !stream && !agent && !hostId ? ' and the AI gateway' : ''}</option>
               {inStream.map((s) => <option key={s.id} value={String(s.id)}>{s.label}{s.host_name ? ` · ${s.host_name}` : ''}</option>)}
             </select>
           </label>
@@ -120,6 +142,7 @@ export default function AiObservabilityPage() {
           </div>
         </div>
       )}
+      <ReadingBanner rows={reading} />
       <OneWindow className="pr-1">
         {tab === 'insights' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={() => setTab('onboarding')} />}
         {tab === 'sessions' && <SessionsTab range={range} filters={filters} goConnect={() => setTab('onboarding')} />}
@@ -127,7 +150,7 @@ export default function AiObservabilityPage() {
         {tab === 'behaviour' && <BehaviourTab range={range} filters={filters} />}
         {tab === 'network' && <NetworkTab range={range} setRange={(v) => setRange(v)} />}
         {tab === 'rules' && <RulesTab />}
-        {tab === 'review' && <ReviewTab range={range} />}
+        {tab === 'review' && <ReviewTab range={range} filters={filters} />}
         {tab === 'onboarding' && <OnboardingTab />}
       </OneWindow>
       <ConfirmHost />

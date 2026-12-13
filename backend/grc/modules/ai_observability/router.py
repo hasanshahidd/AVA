@@ -65,22 +65,24 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 # ─── monitoring ──────────────────────────────────────────────────────────────
 
 @router.get("/insights", description="Cards, trends, latency by model, requests and errors, by model, data health")
-def insights(range: Range = "24h", source_id: Optional[int] = None, gateway: bool = True,
+def insights(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.insights(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent)
+    return stats.insights(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent, host_id=host_id)
 
 
 @router.get("/sessions", description="Sessions (telemetry and AI gateway), searchable and paged")
 def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200), source_id: Optional[int] = None,
-             status: Optional[Literal["ok", "error"]] = None, gateway: bool = True, page: int = Query(1, ge=1),
+             host_id: Optional[int] = None, status: Optional[Literal["ok", "error"]] = None, gateway: bool = True,
+             page: int = Query(1, ge=1),
              page_size: int = Query(25, ge=1, le=100), sort: str = Query("-last_activity", max_length=20),
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     text = check_permission(user, db, EDIT)
     out = stats.sessions_list(db, tid, rng=range, q=q, source_id=source_id, status=status, include_gateway=gateway,
-                              page=page, page_size=page_size, sort=sort, with_text=text, stream=stream, agent=agent)
+                              page=page, page_size=page_size, sort=sort, with_text=text, stream=stream, agent=agent,
+                              host_id=host_id)
     return {**out, "capture_text": K.settings_of(K.tenant_row(db))["capture_text"], "can_read_content": text}
 
 
@@ -265,17 +267,17 @@ def delete_sessions(body: BulkDelete, request: Request, db: Session = Depends(ge
 
 
 @router.get("/graph", description="Agents, sub-agents, models and tools, with call counts")
-def agent_graph(range: Range = "24h", source_id: Optional[int] = None, gateway: bool = True,
+def agent_graph(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
                 stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
                 db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.graph(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent)
+    return stats.graph(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent, host_id=host_id)
 
 
 @router.get("/behaviour", description="Per agent: tool preferences, loops and failure patterns")
-def agent_behaviour(range: Range = "24h", source_id: Optional[int] = None,
+def agent_behaviour(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None,
                     stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
                     db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.behaviour(db, _tenant(db), range, source_id, stream=stream, agent=agent)
+    return stats.behaviour(db, _tenant(db), range, source_id, stream=stream, agent=agent, host_id=host_id)
 
 
 # ─── sources ─────────────────────────────────────────────────────────────────
@@ -364,14 +366,15 @@ EVIDENCE_FIELDS = [("created_at", "When (UTC)"), ("rule", "Rule"), ("severity", 
 
 
 def evidence_rows(db: Session, tid: int, since: Optional[datetime], rule: Optional[str], source_id: Optional[int],
-                  limit: int = 5000) -> List[Dict[str, Any]]:
+                  limit: int = 5000, host_id: Optional[int] = None) -> List[Dict[str, Any]]:
     q = db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == tid)
     if since is not None:
         q = q.filter(AiObsRuleHit.created_at >= since)
     if rule:
         q = q.filter(AiObsRuleHit.rule == rule)
-    if source_id:
-        q = q.filter(AiObsRuleHit.source_id == source_id)
+    sids = stats.scope_ids(db, tid, source_id, None, host_id)
+    if sids is not None:
+        q = q.filter(AiObsRuleHit.source_id.in_(sids or [-1]))
     srcs = {s.id: s for s in stats.sources(db, tid)}
     out = []
     for h in q.order_by(AiObsRuleHit.created_at.desc()).limit(limit).all():
@@ -383,11 +386,11 @@ def evidence_rows(db: Session, tid: int, since: Optional[datetime], rule: Option
 @router.get("/evidence", description="Rule hits as evidence (metadata only); format=csv downloads them")
 def evidence(range: Optional[Range] = "30d",
              rule: Optional[Literal["model_allowlist", "risky_tool", "data_leak", "budget", "unscanned", "ai_service"]] = None,
-             source_id: Optional[int] = None, format: Literal["json", "csv"] = "json", db: Session = Depends(get_db),
-             user=Depends(require_view)):
+             source_id: Optional[int] = None, host_id: Optional[int] = None, format: Literal["json", "csv"] = "json",
+             db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     since = stats.window(range)[0] if range else None
-    rows = evidence_rows(db, tid, since, rule, source_id)
+    rows = evidence_rows(db, tid, since, rule, source_id, host_id=host_id)
     if format == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
@@ -588,9 +591,9 @@ FeedKind = Literal["error", "slow", "expensive", "rule", "evaluation"]
 
 
 @router.get("/discovery", description="Unhealthy turns: errors, slow, expensive, rule hits, failed online evaluation")
-def discovery(range: Range = "7d", source_id: Optional[int] = None, kind: Optional[FeedKind] = None,
-              db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.discovery(db, _tenant(db), range, source_id, kind=kind)
+def discovery(range: Range = "7d", source_id: Optional[int] = None, host_id: Optional[int] = None,
+              kind: Optional[FeedKind] = None, db: Session = Depends(get_db), user=Depends(require_view)):
+    return stats.discovery(db, _tenant(db), range, source_id, kind=kind, host_id=host_id)
 
 
 @router.get("/quality", description="Online evaluation scores over time per scorer, and the turns that failed")

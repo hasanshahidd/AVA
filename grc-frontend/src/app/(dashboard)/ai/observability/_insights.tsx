@@ -10,6 +10,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from 'recharts';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { QK, getInsights, type Filters, type Insights, type Range } from './_api';
+import { StillReading, useReadingNote } from './_reading';
 import {
   AXIS, Box, Chart, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Legend, Loading, PALETTE, Segmented, TD, TH, TIP,
   btn, compact, ms, pct, primary, tickOf, tipLabel, usd, type Kpi,
@@ -138,6 +139,7 @@ function Health({ d }: { d: Insights }) {
 export function InsightsTab({ range, filters, openSessions, goConnect }: { range: Range; filters: Filters; openSessions: () => void; goConnect: () => void }) {
   const q = useQuery({ queryKey: QK.insights(range, filters), queryFn: () => getInsights(range, filters) });
   const [tokenView, setTokenView] = useState<TokenView>('model');
+  const note = useReadingNote(filters);
   const d = q.data;
   const svc = useMemo(() => (d ? d.timeline.services.map((s, i) => ({ label: s, color: PALETTE[i % PALETTE.length] })) : []), [d]);
   // one colour per model, the same in the token and cost charts
@@ -155,11 +157,14 @@ export function InsightsTab({ range, filters, openSessions, goConnect }: { range
       </Box>
     );
   }
+  if (note && !d.totals.traces && !d.totals.tokens && !d.totals.sessions) {
+    return <Box title="Insights"><StillReading note={note} /></Box>;
+  }
   const tiles = kpis(d);
   return (
     <div className="flex flex-col gap-3" data-obs-insights>
       <div className={`grid grid-cols-2 gap-2 ${tiles.length > 7 ? 'sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9' : 'sm:grid-cols-4 xl:grid-cols-7'}`}>
-        {tiles.map((k) => <KpiTile key={k.label} k={k} />)}
+        {tiles.map((k) => <KpiTile key={k.label} k={k} pending={!!note} />)}
       </div>
       <div className="grid gap-3 xl:grid-cols-2">
         <Box title="Requests over time" sub="Traces per source"><Legend items={svc} /><ServiceChart d={d} data={d.timeline.requests_by_service} name="requests" /></Box>

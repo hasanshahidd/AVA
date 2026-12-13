@@ -643,3 +643,67 @@ def test_claude_code_prompt_drops_the_apps_own_notes():
         {"type": "image", "source": {}}, {"type": "text", "text": "<system-reminder>status only</system-reminder>"}]}}
     texts = [r.data["text"] for r in LU.parse_claude_code([note, only], "/h/.claude/projects/p/s1.jsonl") if r.kind == "text"]
     assert len(texts) == 1 and "system-reminder" not in texts[0] and texts[0].endswith("fix the logo")
+
+
+def test_an_ai_item_key_stands_for_all_its_usage_sources():
+    assert LU.usage_keys("claude") == {"claude-desktop-mcp", "claude-cowork"}
+    assert {"vscode-copilot-chat", "copilot-cli"} <= LU.usage_keys("github-copilot")
+    assert LU.usage_keys("codex") == {"codex"} and LU.usage_keys(None) == set() and LU.usage_keys("gpu") == set()
+
+
+def test_agentless_reads_the_last_day_first_then_older_days_back_in_time(monkeypatch):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    day0 = datetime(2026, 12, 1)
+    lines = [json.dumps({"type": "user", "timestamp": (day0 + timedelta(minutes=i * 14.4)).isoformat() + "Z",
+                         "sessionId": "s", "message": {"role": "user", "content": f"n{i} " + "x" * 300}})
+             for i in range(10 * 100)]                          # 10 days, 100 lines a day
+    data = ("\n".join(lines) + "\n").encode()
+    path = "/home/u/.claude/projects/p/s.jsonl"
+    cutoff = day0 + timedelta(days=9)
+    spec = {"sources": [LU._source_spec("claude-code", CC)], "string_cap": CAP, "recent": cutoff.isoformat() + "Z",
+            "since": "2026-11-01T00:00:00Z"}
+    store, pushed = {"claude-code": {}}, []
+
+    class Remote:
+        windows = False
+
+        def __init__(self, *_a):
+            pass
+
+        def run(self, *_a, **_k):
+            return ""
+
+        def read(self, reqs):
+            return [data[o:o + n] for _p, o, n in reqs]
+
+    monkeypatch.setattr(A, "_Remote", Remote)
+    monkeypatch.setattr(A, "parse_listing", lambda *_a: [{"key": "claude-code", "user": "u", "path": path,
+                                                         "size": len(data), "mtime": 0.0, "wal": False,
+                                                         "wal_size": 0, "wal_mtime": 0.0}])
+    monkeypatch.setattr(A, "_positions", lambda *_a: json.loads(json.dumps(store)))
+    monkeypatch.setattr(A, "_save_positions", lambda _db, _t, _h, pos: store.update(json.loads(json.dumps(pos))))
+    monkeypatch.setattr(A, "RECENT_MIN", 1 << 10)
+    monkeypatch.setattr(A, "GAP_CHUNK", 60 << 10)
+    monkeypatch.setattr(A, "BACKFILL_BYTES", 60 << 10)
+    monkeypatch.setattr(LU, "agent_spec", lambda *_a: spec)
+    monkeypatch.setattr(LU, "wanted_since", lambda *_a: None)
+    monkeypatch.setattr(LU, "store_push", lambda _db, _t, _h, body, origin: pushed.append(
+        [ln["timestamp"] for f in body["files"] for ln in f["lines"] if "timestamp" in ln]))
+    db, host = SimpleNamespace(commit=lambda: None), SimpleNamespace(id=1, tenant_id=1)
+
+    A.collect_usage(db, host, {}, "linux")
+    got = [t for batch in pushed for t in batch]
+    recent = [json.loads(ln)["timestamp"] for ln in lines[900:]]
+    assert got[:100] == recent                                  # the last day first, whole and in order
+    assert store["claude-code"]["g|" + path]                    # older days still to read (a small share per scan)
+    for _ in range(40):
+        if not store["claude-code"].get("g|" + path):
+            break
+        A.collect_usage(db, host, {}, "linux")
+    got = [t for batch in pushed for t in batch]
+    every = [json.loads(ln)["timestamp"] for ln in lines]
+    assert sorted(got) == every                                 # every line once, none twice
+    older = got[100:]
+    assert older[0] > older[-1]                                 # filled back in time: newest older days first
+    assert A._progress(A.parse_listing(), store)["claude-code"]["done"] == len(data)

@@ -1575,3 +1575,38 @@ def test_an_agent_named_like_its_service_is_the_source_not_its_own_sub_agent(env
     assert any(e["source"] == root and e["target"].startswith("model:") for e in g["edges"])
     kinds = {a["id"]: a["kind"] for a in c.get("/ai-observability/behaviour?range=24h").json()["agents"]}
     assert kinds == {root: "agent", "agent:reviewer": "subagent"}
+
+
+# ─── host (PC) filter and read progress ──────────────────────────────────────
+
+def test_host_filter_limits_every_scoped_view_to_that_pcs_sources(env):
+    key = new_key(env, allowed_hosts=["ws01"])
+    h = host(env)
+    ok(post(env, "traces", trace(host="ws01", session="on-pc"), key))       # linked to the ws01 asset
+    ok(post(env, "traces", trace(host="ws02", session="elsewhere"), key))   # not on any asset
+    c = env["client"]
+    assert c.get("/ai-observability/insights?range=24h").json()["totals"]["traces"] == 2
+    for hid, n in ((h.id, 1), (h.id + 999, 0)):
+        assert c.get(f"/ai-observability/insights?range=24h&host_id={hid}").json()["totals"]["traces"] == n
+        rows = c.get(f"/ai-observability/sessions?range=24h&host_id={hid}").json()["rows"]
+        assert [r["session_key"] for r in rows] == (["on-pc"] if n else [])
+        roots = [x for x in c.get(f"/ai-observability/graph?range=24h&host_id={hid}").json()["nodes"] if x["kind"] == "agent"]
+        assert len(roots) == n
+        assert c.get(f"/ai-observability/behaviour?range=24h&host_id={hid}").status_code == 200
+        assert c.get(f"/ai-observability/discovery?range=24h&host_id={hid}").status_code == 200
+        assert c.get(f"/ai-observability/evidence?host_id={hid}").status_code == 200
+
+
+def test_sources_carry_their_read_progress(env):
+    key = new_key(env)
+    ok(post(env, "traces", trace(), key))
+    src = env["client"].get("/ai-observability/sources").json()["sources"][0]
+    assert src["sync"] == {"origin": None, "at": None, "files": None, "done": 0, "total": 0, "percent": None}
+
+    def reading(db):
+        s = db.query(AiObsSource).one()
+        s.sync_done, s.sync_total, s.sync_files, s.sync_origin = 3 * 2**30, 12 * 2**30, 40, "agent"
+        db.commit()
+    q(env, reading)
+    sync = env["client"].get("/ai-observability/sources").json()["sources"][0]["sync"]
+    assert (sync["percent"], sync["done"], sync["files"], sync["origin"]) == (25.0, 3 * 2**30, 40, "agent")

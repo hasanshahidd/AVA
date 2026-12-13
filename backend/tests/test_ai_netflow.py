@@ -170,3 +170,11 @@ def test_proxy_confirmation_upgrades_confidence(db):
     sync_ai_items(db, 1, resolver=resolver, now=T0)
     db.refresh(a)
     assert _items(a)["chatgpt"]["confidence"] == "confirmed"
+
+
+def test_no_two_catalogue_items_claim_one_domain():
+    from grc.modules.ai_inventory.catalogue import ENTRIES
+    owner = {}
+    for e in ENTRIES:
+        for d in e["domains"]:
+            assert owner.setdefault(d, e["key"]) == e["key"], f"{d}: {owner[d]} and {e['key']} (its addresses would be dropped)"

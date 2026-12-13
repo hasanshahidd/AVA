@@ -11,6 +11,7 @@ import '@xyflow/react/dist/style.css';
 import { Bot, Cpu, Network, Wrench, type LucideIcon } from 'lucide-react';
 import { T } from '@/lib/interactive/tokens';
 import { QK, getBehaviour, getGraph, type Filters, type Graph, type GraphNode, type Range } from './_api';
+import { StillReading, useReadingNote } from './_reading';
 import { Box, DENSE, Empty, Failed, ItemLinks, Loading, TD, TH, compact, pct } from './_ui';
 
 const COLUMN = { agent: 0, subagent: 1, model: 2, tool: 2 } as const;
@@ -57,6 +58,7 @@ function layout(g: Graph): { nodes: Node<NodeData>[]; edges: Edge[] } {
 
 export function GraphTab({ range, filters }: { range: Range; filters: Filters }) {
   const q = useQuery({ queryKey: QK.graph(range, filters), queryFn: () => getGraph(range, filters) });
+  const note = useReadingNote(filters);
   const flow = useMemo(() => (q.data ? layout(q.data) : null), [q.data]);
   if (q.isLoading) return <Loading what="the agent graph" />;
   if (q.isError || !q.data || !flow) return <Failed message="Could not load the agent graph." onRetry={() => q.refetch()} />;
@@ -72,7 +74,7 @@ export function GraphTab({ range, filters }: { range: Range; filters: Filters })
               <Controls showInteractive={false} position="bottom-right" />
             </ReactFlow>
           </div>
-        ) : <Empty title="No agent activity in this range">The graph is built from traces: sources that only send metrics or logs appear in Insights.</Empty>}
+        ) : note ? <StillReading note={note} /> : <Empty title="No agent activity in this range">The graph is built from traces: sources that only send metrics or logs appear in Insights.</Empty>}
       </Box>
       {agents.length > 0 && (
         <Box title="Agents in the graph">
@@ -94,9 +96,10 @@ export function GraphTab({ range, filters }: { range: Range; filters: Filters })
 
 export function BehaviourTab({ range, filters }: { range: Range; filters: Filters }) {
   const q = useQuery({ queryKey: QK.behaviour(range, filters), queryFn: () => getBehaviour(range, filters) });
+  const note = useReadingNote(filters);
   if (q.isLoading) return <Loading what="agent behaviour" />;
   if (q.isError || !q.data) return <Failed message="Could not load agent behaviour." onRetry={() => q.refetch()} />;
-  if (!q.data.agents.length) return <Box title="Agent behaviour"><Empty title="No agent activity in this range">Behaviour is read from traces with tool calls.</Empty></Box>;
+  if (!q.data.agents.length) return <Box title="Agent behaviour">{note ? <StillReading note={note} /> : <Empty title="No agent activity in this range">Behaviour is read from traces with tool calls.</Empty>}</Box>;
   return (
     <div className="grid gap-3 xl:grid-cols-2" data-obs-behaviour>
       {q.data.agents.map((a) => (

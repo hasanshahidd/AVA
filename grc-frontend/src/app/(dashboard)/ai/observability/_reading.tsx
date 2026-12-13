@@ -1,0 +1,116 @@
+'use client';
+
+/** "Still reading this PC's AI history": the CAIVA agent (or the agentless scan) reads each AI program's history on a
+ *  PC in parts, the last 24 hours first. While any part is unread, every tab shows how far it is instead of looking
+ *  empty. Private. */
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Loader2 } from 'lucide-react';
+import { T, focusRing } from '@/lib/interactive/tokens';
+import { DEFAULT_STREAM, QK, getSources, type Filters, type Source } from './_api';
+import { Empty, SourceMark } from './_ui';
+
+const MAX_ROWS = 4;                       // more programs reading than this: one summary line
+const READING_LINE = "Reading this PC's AI history: the last 24 hours first, then older days. New sessions appear as they are read.";
+
+export const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+export const pctText = (p: number) => `${p.toFixed(p < 10 ? 1 : 0)}%`;
+export const isReading = (s: Source) => !!s.sync && s.sync.total > 0 && (s.sync.percent ?? 0) < 100;
+export const hostOf = (s: Source) => s.host_asset_name || s.host_name || 'this PC';
+
+/** The sources a tab's PC / Source / Stream filters keep. */
+export const inScope = (s: Source, f: Filters) =>
+  (!f.host_id || s.host_asset_id === f.host_id) && (!f.source_id || s.id === f.source_id) && (!f.stream || (s.stream ?? DEFAULT_STREAM) === f.stream);
+
+/** The /sources list; while a history is being read it refreshes every 10 s, else every minute. */
+export function useSources() {
+  return useQuery({
+    queryKey: QK.sources, queryFn: getSources,
+    refetchInterval: (q) => (q.state.data?.sources.some(isReading) ? 10_000 : 60_000),
+  });
+}
+
+function overall(rows: Source[]) {
+  const done = rows.reduce((n, s) => n + (s.sync?.done ?? 0), 0);
+  const total = rows.reduce((n, s) => n + (s.sync?.total ?? 0), 0);
+  return { done, total, percent: total ? (100 * done) / total : 0 };
+}
+
+export function Bar({ percent, label, width = 120 }: { percent: number; label: string; width?: number }) {
+  return (
+    <span className="inline-block h-1.5 shrink-0 overflow-hidden rounded-full" style={{ width, background: T.track }} role="progressbar"
+      aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)} aria-label={label}>
+      <span className="block h-full rounded-full transition-[width] duration-700" style={{ width: `${Math.max(3, percent)}%`, background: T.base }} />
+    </span>
+  );
+}
+
+/** The banner above every tab: one row per PC and program still being read (one summary line past MAX_ROWS). */
+export function ReadingBanner({ rows }: { rows: Source[] }) {
+  const [open, setOpen] = useState(false);
+  if (!rows.length) return null;
+  const all = overall(rows);
+  const pcs = new Set(rows.map(hostOf)).size;
+  const many = rows.length > MAX_ROWS;
+  return (
+    <section role="status" aria-live="polite" className="mb-3 rounded-xl border px-3 py-2" style={{ borderColor: T.border, background: T.soft }} data-obs-reading={rows.length}>
+      <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]" style={{ color: T.ink2 }}>
+        <Loader2 size={14} className="animate-spin" style={{ color: T.base }} aria-hidden />
+        {many ? (
+          <>
+            <b style={{ color: T.text }}>Reading the AI history of {rows.length} programs on {pcs} PC{pcs === 1 ? '' : 's'}: {pctText(all.percent)}</b>
+            <Bar percent={all.percent} label={`AI history read: ${Math.round(all.percent)}%`} />
+            <span className="tabular-nums" style={{ color: T.muted }}>{gb(all.done)} of {gb(all.total)}</span>
+            <button type="button" className={`ml-1 font-semibold hover:underline ${focusRing}`} style={{ color: T.base }} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+              {open ? 'Hide each' : 'Show each'}
+            </button>
+          </>
+        ) : <span>{READING_LINE}</span>}
+      </p>
+      {many && <p className="m-0 mt-0.5 pl-[22px] text-[11.5px]" style={{ color: T.muted }}>{READING_LINE}</p>}
+      {(!many || open) && (
+        <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0">
+          {rows.map((s) => {
+            const p = s.sync?.percent ?? 0;
+            return (
+              <li key={s.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]" data-obs-reading-row={s.id}>
+                <SourceMark catalogueKey={s.catalogue_key} name={s.label} size={16} />
+                <span className="font-semibold" style={{ color: T.text }}>{hostOf(s)}</span>
+                <span style={{ color: T.ink2 }}>{s.label}</span>
+                <Bar percent={p} label={`${s.label} on ${hostOf(s)}: ${Math.round(p)}% read`} />
+                <span className="font-semibold tabular-nums" style={{ color: T.text }}>{pctText(p)}</span>
+                <span className="tabular-nums" style={{ color: T.muted }}>{gb(s.sync?.done ?? 0)} of {gb(s.sync?.total ?? 0)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export type ReadingNote = { title: string; body: string; percent: number };
+
+/** What an empty tab says while a source in its filters is still being read (null when none is). */
+export function useReadingNote(f: Filters): ReadingNote | null {
+  const { data } = useQuery({ queryKey: QK.sources, queryFn: getSources });
+  const rows = (data?.sources ?? []).filter((s) => isReading(s) && inScope(s, f));
+  if (!rows.length) return null;
+  const hosts = Array.from(new Set(rows.map(hostOf)));
+  const { percent } = overall(rows);
+  const who = hosts.length === 1 ? `${hosts[0]}'s` : `${hosts.length} PCs'`;
+  return { title: `Still reading ${who} AI history (${pctText(percent)})`, percent,
+    body: 'Sessions appear as they are read: the last 24 hours first, then older days.' };
+}
+
+/** The empty state of a tab while the history is being read. */
+export function StillReading({ note }: { note: ReadingNote }) {
+  return (
+    <div data-obs-still-reading>
+      <Empty title={note.title} action={<span className="flex items-center gap-2"><Loader2 size={14} className="animate-spin" style={{ color: T.base }} aria-hidden />
+        <Bar percent={note.percent} label={`AI history read: ${Math.round(note.percent)}%`} width={180} /></span>}>
+        {note.body}
+      </Empty>
+    </div>
+  );
+}

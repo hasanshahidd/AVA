@@ -84,6 +84,13 @@ def source_label(s: AiObsSource) -> str:
     return s.agent_name or s.service_name
 
 
+def sync_view(s: AiObsSource) -> Dict[str, Any]:
+    """How far the agent / agentless scan has read the program's history on its host (bytes; percent None = unknown)."""
+    done, total = s.sync_done or 0, s.sync_total or 0
+    return {"origin": s.sync_origin, "at": iso(s.synced_at), "files": s.sync_files, "done": done, "total": total,
+            "percent": round(100 * done / total, 1) if total else None}
+
+
 def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:
     return {"id": s.id, "label": source_label(s), "service_name": s.service_name, "service_version": s.service_version,
             "agent_name": s.agent_name, "host_name": s.host_name, "host_ip": s.host_ip, "stream": s.stream,
@@ -97,7 +104,7 @@ def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:
             "texts_unscanned": s.texts_unscanned or 0, "unscanned_at": iso(s.unscanned_at),
             "approval": s.approval, "approval_by": s.approval_by, "approval_at": iso(s.approval_at),
             "budget_usd": s.budget_usd, "models": list(s.models_seen or []), "has_traces": bool(s.has_traces),
-            "first_seen": iso(s.first_seen), "last_seen": iso(s.last_seen)}
+            "first_seen": iso(s.first_seen), "last_seen": iso(s.last_seen), "sync": sync_view(s)}
 
 
 def sources(db: Session, tid: int) -> List[AiObsSource]:
@@ -134,13 +141,17 @@ def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
 
 # ─── filters: source, stream, sub-agent ──────────────────────────────────────
 
-def scope_ids(db: Session, tid: int, source_id: Optional[int], stream: Optional[str]) -> Optional[List[int]]:
-    """The source ids a view is limited to (None = every source). A source without a stream is on "default"."""
-    if not source_id and not stream:
+def scope_ids(db: Session, tid: int, source_id: Optional[int], stream: Optional[str],
+              host_id: Optional[int] = None) -> Optional[List[int]]:
+    """The source ids a view is limited to (None = every source). A source without a stream is on "default";
+    host_id = the sources on that inventory asset (PC)."""
+    if not source_id and not stream and not host_id:
         return None
     q = db.query(AiObsSource.id).filter(AiObsSource.tenant_id == tid)
     if source_id:
         q = q.filter(AiObsSource.id == source_id)
+    if host_id:
+        q = q.filter(AiObsSource.host_asset_id == host_id)
     if stream:
         q = q.filter(func.coalesce(AiObsSource.stream, DEFAULT_STREAM) == stream)
     return [r[0] for r in q]
@@ -320,10 +331,11 @@ def _totals(db: Session, tid: int, since: datetime, until: datetime, sids: Optio
 
 
 def insights(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
-             now: Optional[datetime] = None, stream: Optional[str] = None, agent: Optional[str] = None) -> Dict[str, Any]:
+             now: Optional[datetime] = None, stream: Optional[str] = None, agent: Optional[str] = None,
+             host_id: Optional[int] = None) -> Dict[str, Any]:
     since, until, unit = window(rng, now)
     prev_since = since - (until - since)
-    sids = scope_ids(db, tid, source_id, stream)
+    sids = scope_ids(db, tid, source_id, stream, host_id)
     gw_on = include_gateway and sids is None and not agent      # the gateway has no stream and no sub-agents
     turns = _turn_rows(db, tid, since, until, sids, agent)
     spans = _span_rows(db, tid, since, until, sids, agent)
@@ -618,11 +630,11 @@ _SORTS = {"last_activity": lambda r: r["last_activity"] or "", "cost": lambda r:
 
 def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_id: Optional[int], status: Optional[str],
                   include_gateway: bool, page: int, page_size: int, sort: str, with_text: bool,
-                  stream: Optional[str] = None, agent: Optional[str] = None) -> Dict[str, Any]:
+                  stream: Optional[str] = None, agent: Optional[str] = None, host_id: Optional[int] = None) -> Dict[str, Any]:
     since, until, _ = window(rng)
     S = AiObsSession
     qry = db.query(S).filter(S.tenant_id == tid, S.last_at >= since)
-    sids = scope_ids(db, tid, source_id, stream)
+    sids = scope_ids(db, tid, source_id, stream, host_id)
     if sids is not None:
         qry = qry.filter(S.source_id.in_(sids or [-1]))
     if agent:   # sessions in which the sub-agent ran a step in the window
@@ -841,9 +853,9 @@ def _owner(r, idx: Dict[str, Any], root: str, alias: Optional[str] = None) -> st
 
 
 def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
-          stream: Optional[str] = None, agent: Optional[str] = None) -> Dict[str, Any]:
+          stream: Optional[str] = None, agent: Optional[str] = None, host_id: Optional[int] = None) -> Dict[str, Any]:
     since, until, _ = window(rng)
-    sids = scope_ids(db, tid, source_id, stream)
+    sids = scope_ids(db, tid, source_id, stream, host_id)
     srcs = {s.id: s for s in sources(db, tid)}
     nodes: Dict[str, Dict[str, Any]] = {}
     edges: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -889,11 +901,11 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
 
 
 def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None, stream: Optional[str] = None,
-              agent: Optional[str] = None) -> Dict[str, Any]:
+              agent: Optional[str] = None, host_id: Optional[int] = None) -> Dict[str, Any]:
     since, until, _ = window(rng)
     srcs = {s.id: s for s in sources(db, tid)}
     agents: Dict[str, Dict[str, Any]] = {}
-    sids = scope_ids(db, tid, source_id, stream)
+    sids = scope_ids(db, tid, source_id, stream, host_id)
     for turn_id, spans in _spans_with_turns(db, tid, since, until, sids, agent).items():
         sid = spans[0].source_id
         s = srcs.get(sid)
@@ -944,13 +956,14 @@ def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None, 
 # ─── Discovery: unhealthy turns ──────────────────────────────────────────────
 
 def discovery(db: Session, tid: int, rng: str, source_id: Optional[int] = None, limit: int = 200,
-              kind: Optional[str] = None) -> Dict[str, Any]:
+              kind: Optional[str] = None, host_id: Optional[int] = None) -> Dict[str, Any]:
     """Turns with a reason to look (kind: only those with that reason)."""
     since, until, _ = window(rng)
     T = AiObsTurn
     q = db.query(T).filter(T.tenant_id == tid, T.started_at >= since, T.started_at < until)
-    if source_id:
-        q = q.filter(T.source_id == source_id)
+    sids = scope_ids(db, tid, source_id, None, host_id)
+    if sids is not None:
+        q = q.filter(T.source_id.in_(sids or [-1]))
     rows = q.order_by(T.started_at.desc()).limit(ROW_CAP).all()
     slow = max(pct([t.duration_ms for t in rows], 0.95) or 0, 30_000)
     costs = [t.cost_usd for t in rows if t.cost_usd]

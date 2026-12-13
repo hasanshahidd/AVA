@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from . import ingest, link, rules
 from .models import AiObsPayload, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
+from .stats import sync_view
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
                               for t in ("*/*.jsonl", "*/*/subagents/*.jsonl")],
                     # titles name the chat; cost-state = Claude Code's own totals; pr-link = a pull request it opened
                     "keep": {"type": ["user", "assistant", "custom-title", "ai-title", "cost-state", "pr-link"]},
+                    "recent_field": "timestamp",     # each line stands alone: the last RECENT_FIRST days are read first
                     "pick": ["type", "uuid", "promptId", "timestamp", "sessionId", "isSidechain", "isMeta",
                              "customTitle", "aiTitle", "totalCostUSD", "totalLinesAdded", "totalLinesRemoved",
                              "totalAPIDuration", "prUrl", "prNumber", "prRepository",
@@ -845,6 +847,35 @@ SQLITE_MAX_ROWS = 5000            # rows per query per read; the rest follow on 
 WHOLE_FILE_MAX = 32 << 20         # a "json" history file larger than this is not read (reported as unreadable)
 
 
+RECENT_FIRST = timedelta(days=1)
+
+
+def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int, host_id: int) -> None:
+    """A user looks further back than the collectors have read: they read that part next (agent: its next push reply;
+    agentless: a read of this host's AI history starts now, with the host's saved scan login)."""
+    if since >= now - RECENT_FIRST:
+        return
+    changed = False
+    for s in srcs:
+        if (s.sync_total or 0) > (s.sync_done or 0) and (s.want_since is None or since < s.want_since):
+            s.want_since, changed = since, True
+    if changed:
+        db.commit()
+        if any(s.sync_origin == "agentless" for s in srcs):
+            from grc.modules.compliance_plugins.services.ai_usage_agentless import read_now
+            read_now(db, tenant_id, host_id)
+
+
+def wanted_since(db: Session, tenant_id: int, host_id: int) -> Optional[str]:
+    """How far back a user asked to see this host's history, while some of it is still unread (RFC 3339, or None)."""
+    from sqlalchemy import func
+    fps = [hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest() for k in USAGE_SOURCES]
+    w = (db.query(func.min(AiObsSource.want_since))
+         .filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint.in_(fps),
+                 AiObsSource.sync_total > func.coalesce(AiObsSource.sync_done, 0)).scalar())
+    return w.replace(microsecond=0).isoformat() + "Z" if w else None
+
+
 def _source_spec(k: str, v: Dict[str, Any]) -> Dict[str, Any]:
     """One program as the collectors see it: where (globs and listing roots per OS), how (kind) and what to keep.
     kind jsonl / markdown: new lines since the last read; json: the whole file again when it changed;
@@ -854,6 +885,8 @@ def _source_spec(k: str, v: Dict[str, Any]) -> Dict[str, Any]:
            "roots": {o: roots(os_globs(v["globs"], o)) for o in OS_NAMES},
            "keep": v.get("keep") or {}, "pick": v.get("pick") or [], "drop": v.get("drop") or [], "caps": v.get("caps") or {}}
     out["depths"] = {o: {r: root_depth(out["globs"][o], r) for r in out["roots"][o]} for o in OS_NAMES}
+    if v.get("recent_field"):                       # lines stand alone: the collectors read the last days first
+        out["recent_field"] = v["recent_field"]
     if v.get("siblings") or v.get("header"):        # the reader wants a {"$file": ...} first line (header_line)
         out["header"], out["siblings"] = True, list(v.get("siblings") or [])
     if out["kind"] == "sqlite":
@@ -982,7 +1015,9 @@ def agent_spec(db: Session, tenant_id: int) -> Dict[str, Any]:
     days = min(cfg["retention_days"], cfg["payload_retention_days"]) if cfg["capture_text"] else cfg["retention_days"]
     return {"sources": [_source_spec(k, v) for k, v in USAGE_SOURCES.items()],
             "since": (datetime.utcnow() - timedelta(days=days)).replace(microsecond=0).isoformat() + "Z",
-            "text": cfg["capture_text"], "string_cap": STRING_CAP_TEXT if cfg["capture_text"] else STRING_CAP_NO_TEXT}
+            "text": cfg["capture_text"], "string_cap": STRING_CAP_TEXT if cfg["capture_text"] else STRING_CAP_NO_TEXT,
+            # the agent reads these days first (newest activity shows at once), then the older history
+            "recent": (datetime.utcnow() - RECENT_FIRST).replace(microsecond=0).isoformat() + "Z"}
 
 
 # ─── read side: one host's AI usage (AI item page) ───────────────────────────
@@ -1008,6 +1043,20 @@ def _range(since: Optional[datetime], until: Optional[datetime], now: datetime) 
     return (since or until - timedelta(days=7)), until
 
 
+def _catalogue_of(k: str) -> Optional[str]:
+    """The AI catalogue entry (the AI item) a usage source belongs to."""
+    from .link import catalogue_key_for
+    return catalogue_key_for(USAGE_SOURCES[k]["name"])
+
+
+def usage_keys(key: Optional[str]) -> set:
+    """The usage sources an app key stands for: itself, or every source of an AI item (catalogue key "claude": the
+    Claude desktop MCP log and Claude Cowork)."""
+    if key is None or key in USAGE_SOURCES:
+        return {key} if key else set()
+    return {k for k in USAGE_SOURCES if _catalogue_of(k) == key}
+
+
 def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = None, since: Optional[datetime] = None,
                until: Optional[datetime] = None, user: Optional[str] = None, offset: int = 0,
                limit: int = USAGE_PAGE) -> Dict[str, Any]:
@@ -1020,7 +1069,8 @@ def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = N
     base = {"host_id": host_id, "live_window_minutes": int(LIVE_WINDOW.total_seconds() // 60),
             "range": {"since": iso(since), "until": iso(until)}, "programs": [], "users": [], "models": [], "folders": [],
             "totals": None, "sessions": [], "total_sessions": 0, "offset": offset, "limit": limit}
-    if key is not None and key not in USAGE_SOURCES:     # an AI item whose history CAIVA does not read
+    keys = usage_keys(key)
+    if key is not None and not keys:                     # an AI item whose history CAIVA does not read
         return base
     fps = {hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest(): k for k in USAGE_SOURCES}
     srcs = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint.in_(list(fps))).all()
@@ -1028,6 +1078,7 @@ def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = N
         return base
     S, T = AiObsSession, AiObsTurn
     by_id = {src.id: fps[src.fingerprint] for src in srcs}
+    _note_wish(db, srcs, since, now, tenant_id, host_id)
 
     def scoped(q, model, ids):
         q = q.filter(model.tenant_id == tenant_id, model.source_id.in_(ids))
@@ -1061,14 +1112,13 @@ def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = N
 
     for src in srcs:
         k = by_id[src.id]
-        done, total = src.sync_done or 0, src.sync_total or 0
         base["programs"].append({
-            "key": k, "name": USAGE_SOURCES[k]["name"], "source_id": src.id, "models": list(src.models_seen or []),
-            "sync": {"origin": src.sync_origin, "at": iso(src.synced_at), "files": src.sync_files, "done": done,
-                     "total": total, "percent": round(100 * done / total, 1) if total else None},
+            "key": k, "name": USAGE_SOURCES[k]["name"], "catalogue": _catalogue_of(k), "source_id": src.id,
+            "models": list(src.models_seen or []),
+            "sync": sync_view(src),
             "totals": totals([src.id])})
     base["programs"].sort(key=lambda p: (-p["totals"]["sessions"], p["name"]))
-    ids = [src.id for src in srcs if key is None or by_id[src.id] == key]
+    ids = [src.id for src in srcs if key is None or by_id[src.id] in keys]
     if not ids:
         return base
     base["totals"] = totals(ids)

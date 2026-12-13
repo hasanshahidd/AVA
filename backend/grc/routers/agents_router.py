@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.4.1"
+AGENT_VERSION = "1.4.2"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -970,7 +970,9 @@ def _store_ai_usage(db: Session, agent, body: Dict[str, Any]) -> Dict[str, Any]:
     host = db.get(ITAsset, agent.asset_id) if agent.asset_id else None
     if host is None or host.tenant_id != agent.tenant_id:
         raise HTTPException(409, "report the host first")
-    return {"ok": True, **store_push(db, agent.tenant_id, host, body, "agent")}
+    from grc.modules.ai_observability.local_usage import wanted_since
+    out = {"ok": True, **store_push(db, agent.tenant_id, host, body, "agent")}
+    return {**out, "want": wanted_since(db, agent.tenant_id, host.id)}   # agents >= 1.4.2 read that history next
 
 
 AI_NET_MAX_BODY = 4 << 20         # a day of minutes for a busy PC is well under 1 MB

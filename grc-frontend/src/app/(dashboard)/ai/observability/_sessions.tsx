@@ -8,6 +8,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { QK, getSessions, type Filters, type Range, type SessionRow } from './_api';
+import { StillReading, useReadingNote } from './_reading';
 import { Box, DENSE, Empty, Failed, ItemLinks, Loading, Segmented, SourceMark, StatusDot, TD, TH, btn, compact, ms, primary, usd, when } from './_ui';
 
 const SORTS = [
@@ -65,6 +66,7 @@ export function SessionsTab({ range, filters, goConnect }: { range: Range; filte
   const params = { range, q: q || undefined, ...filters, status: status || undefined, sort, page, page_size: 25 };
   const s = useQuery({ queryKey: QK.sessions(params), queryFn: () => getSessions(params), placeholderData: keepPreviousData });
   const d = s.data;
+  const note = useReadingNote(filters);
   const pages = d ? Math.max(1, Math.ceil(d.total / d.page_size)) : 1;
   return (
     <Box title="Sessions" sub={d ? `${d.total.toLocaleString()} in this range${d.can_read_content ? '' : ' · prompt search is for administrators'}` : undefined}
@@ -81,7 +83,7 @@ export function SessionsTab({ range, filters, goConnect }: { range: Range; filte
           <Segmented label="Sort" value={sort} options={SORTS} onChange={setSort} />
         </div>
       }>
-      {s.isLoading ? <Loading what="sessions" /> : s.isError || !d ? <Failed message="Could not load the sessions." onRetry={() => s.refetch()} /> : d.rows.length === 0 ? (
+      {s.isLoading ? <Loading what="sessions" /> : s.isError || !d ? <Failed message="Could not load the sessions." onRetry={() => s.refetch()} /> : d.rows.length === 0 && note && !q && !status ? <StillReading note={note} /> : d.rows.length === 0 ? (
         <Empty title={q || status ? 'No session matches' : 'No sessions in this range'}
           action={!q && !status && !d.sources.length ? <button type="button" className={primary} style={{ background: T.base }} onClick={goConnect}>Connect a tool</button> : undefined}>
           {q || status ? 'Try another search, status or a longer time range.' : 'Sessions appear as soon as a connected tool or the AI gateway sends a request.'}

@@ -6,8 +6,10 @@ export { errText } from '../gateway/_api';
 export type Range = '15m' | '1h' | '24h' | '7d' | '30d';
 export const RANGES = [{ value: '15m', label: '15 min' }, { value: '1h', label: '1 h' }, { value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
 export const RANGE_KEYS: Range[] = ['15m', '1h', '24h', '7d', '30d'];
-/** The Source / Stream / Sub-agent filters of the monitoring tabs (unset = all). */
-export type Filters = { source_id?: number; stream?: string; agent?: string };
+/** The PC / Source / Stream / Sub-agent filters of the monitoring tabs (unset = all). host_id = the PC's asset id. */
+export type Filters = { host_id?: number; source_id?: number; stream?: string; agent?: string };
+/** How far a program's history on its PC has been read (bytes); percent null = size not known yet. */
+export type SyncProgress = { origin: 'agent' | 'agentless' | null; at: string | null; files: number | null; done: number; total: number; percent: number | null };
 /** A source sent without a stream-name header is on this stream. */
 export const DEFAULT_STREAM = 'default';
 
@@ -24,6 +26,7 @@ export type Source = {
   texts_unscanned: number; unscanned_at: string | null;
   /** Sub-agent names (span gen_ai.agent.name) its turns ran in the last 30 days (the /sources list only). */
   agents?: string[];
+  sync?: SyncProgress;
 };
 
 export type Totals = {
@@ -80,7 +83,9 @@ export type LocalUsage = {
   host_id: number; live_window_minutes: number; range: { since: string; until: string };
   programs: {
     key: string; name: string; source_id: number; models: string[];
-    sync: { origin: 'agent' | 'agentless' | null; at: string | null; files: number | null; done: number; total: number; percent: number | null };
+    /** The AI item (catalogue key) this program belongs to. */
+    catalogue?: string | null;
+    sync: SyncProgress;
     totals: LocalUsageTotals;
   }[];
   /** For the chosen app (or all apps): null when the host has none of them. */
@@ -208,7 +213,7 @@ export const QK = {
   evidence: (r: string, rule: string) => ['ai-obs', 'evidence', r, rule] as const,
   keys: ['ai-obs', 'keys'] as const,
   onboarding: ['ai-obs', 'onboarding'] as const,
-  discovery: (r: Range, kind?: string) => ['ai-obs', 'discovery', r, kind ?? ''] as const,
+  discovery: (r: Range, kind?: string, f: Filters = {}) => ['ai-obs', 'discovery', r, kind ?? '', f] as const,
   review: (s: string, queueId?: number | null) => ['ai-obs', 'review', s, queueId ?? null] as const,
   queues: ['ai-obs', 'review-queues'] as const,
   quality: (r: Range, job: number | null) => ['ai-obs', 'quality', r, job] as const,
@@ -233,7 +238,8 @@ export const getEvidence = (range: string, rule: string) =>
   get<{ rows: RuleHit[]; total: number; by_rule: Record<string, number>; can_edit: boolean }>('/evidence', { range: range || undefined, rule: rule || undefined });
 export const getKeys = () => get<{ keys: IngestKey[]; can_edit: boolean }>('/keys');
 export const getOnboarding = () => get<Onboarding>('/onboarding');
-export const getDiscovery = (range: Range, kind?: FeedKind | null) => get<Discovery>('/discovery', { range, kind: kind || undefined });
+export const getDiscovery = (range: Range, kind?: FeedKind | null, f: Filters = {}) =>
+  get<Discovery>('/discovery', { range, kind: kind || undefined, host_id: f.host_id, source_id: f.source_id });
 export const getReview = (status: 'queued' | 'reviewed', queueId?: number | null) => get<ReviewPage>('/review', { status, queue_id: queueId ?? undefined });
 export const getQueues = () => get<ReviewQueues>('/review-queues');
 export const getQuality = (range: Range, jobId: number | null) => get<Quality>('/quality', { range, job_id: jobId ?? undefined });

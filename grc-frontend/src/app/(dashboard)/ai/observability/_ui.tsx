@@ -21,7 +21,8 @@ export const KIND_LABEL = { invoke_agent: 'Agent', chat: 'Model call', execute_t
 
 export type Kpi = { label: string; value: string; now?: number | null; before?: number | null; goodUp?: boolean | null; hint?: string; sub?: string; bad?: boolean };
 
-export function KpiTile({ k }: { k: Kpi }) {
+/** pending: older days are still being read, so a missing earlier period says so. */
+export function KpiTile({ k, pending }: { k: Kpi; pending?: boolean }) {
   const d = k.now == null || k.before == null || k.before === 0 ? null : (k.now - k.before) / k.before;
   const good = d == null || d === 0 || k.goodUp == null ? null : (d > 0) === k.goodUp;
   return (
@@ -32,7 +33,7 @@ export function KpiTile({ k }: { k: Kpi }) {
         <span className="line-clamp-2 text-[11px] leading-snug tabular-nums" style={{ color: T.muted }} title={k.sub}>{k.sub}</span>
       ) : (
         <span className="flex items-center gap-0.5 truncate text-[11px] tabular-nums" style={{ color: good == null ? T.muted : good ? T.success : T.danger }}>
-          {d == null ? 'no earlier data' : <>{d > 0 ? <ArrowUpRight size={12} aria-hidden /> : <ArrowDownRight size={12} aria-hidden />}
+          {d == null ? (pending ? 'older days still being read' : 'no earlier data') : <>{d > 0 ? <ArrowUpRight size={12} aria-hidden /> : <ArrowDownRight size={12} aria-hidden />}
             {Math.abs(d * 100).toFixed(d !== 0 && Math.abs(d) < 0.1 ? 1 : 0)}% vs previous</>}
         </span>
       )}

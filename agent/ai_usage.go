@@ -53,13 +53,18 @@ type usageSource struct {
 	MaxBytes int64               `json:"max_bytes"`
 	Header   bool                `json:"header"`   // the reader wants a {"$file": ...} first line (usageHeader)
 	Siblings []string            `json:"siblings"` // small JSON files next to each file, sent in that header
-	dropOK   map[string]bool
+	// RecentField: the line field holding its time (RFC 3339). A file whose unread part starts before the spec's
+	// Recent is read from Recent on first (recent activity shows at once), the older part afterwards. Only for
+	// sources whose lines stand alone (no header).
+	RecentField string `json:"recent_field"`
+	dropOK      map[string]bool
 }
 
 type usageSpec struct {
 	Sources   []usageSource `json:"sources"`
 	Since     string        `json:"since"`
 	StringCap int           `json:"string_cap"`
+	Recent    string        `json:"recent"` // RFC 3339: read from here first (see RecentField)
 }
 
 type usageFile struct {
@@ -354,7 +359,7 @@ func usageCut(s string, n int) string {
 
 // usageReadLines reads whole lines from off, up to max bytes of shaped JSON. Returns the shaped lines and the new
 // offset (after the last whole line). A trailing line without its newline is left for the next run.
-func usageReadLines(f *usageFile, off int64, maxOut int, capN int) ([]json.RawMessage, int64, int, int64, error) {
+func usageReadLines(f *usageFile, off, end int64, maxOut int, capN int) ([]json.RawMessage, int64, int, int64, error) {
 	fh, err := usageOpen(f.path)
 	if err != nil {
 		return nil, off, 0, 0, err
@@ -366,7 +371,7 @@ func usageReadLines(f *usageFile, off int64, maxOut int, capN int) ([]json.RawMe
 	r := bufio.NewReaderSize(fh, 256<<10)
 	var out []json.RawMessage
 	outBytes, raw, lines := 0, 0, int64(0)
-	for outBytes < maxOut {
+	for outBytes < maxOut && (end <= 0 || off < end) {
 		line, n, skipped, err := usageLine(r)
 		if err != nil { // EOF or a partial last line: stop before it
 			break
@@ -439,6 +444,8 @@ type usageState struct {
 	Line map[string]int64           `json:"line"` // lines before Off (the header's "line")
 	Mark map[string]string          `json:"mark"`
 	Cur  map[string]json.RawMessage `json:"cur"`
+	Gap  map[string]usageGap        `json:"gap"`  // recent-first: the older part still to read
+	Want string                     `json:"want"` // RFC 3339, from the server: a user asked for history back to here
 }
 
 func usageLoadState() usageState {
@@ -458,6 +465,9 @@ func usageLoadState() usageState {
 	if st.Cur == nil {
 		st.Cur = map[string]json.RawMessage{}
 	}
+	if st.Gap == nil {
+		st.Gap = map[string]usageGap{}
+	}
 	return st
 }
 
@@ -469,7 +479,7 @@ func usageSaveState(st usageState) {
 	}
 }
 
-func usageProgress(files []usageFile, off map[string]int64, unreadable map[string]bool) map[string]map[string]int64 {
+func usageProgress(files []usageFile, off map[string]int64, gap map[string]usageGap, unreadable map[string]bool) map[string]map[string]int64 {
 	out := map[string]map[string]int64{}
 	for _, f := range files {
 		if unreadable[f.path] { // left out: the bar can reach 100%
@@ -481,6 +491,9 @@ func usageProgress(files []usageFile, off map[string]int64, unreadable map[strin
 			out[f.src.Key] = d
 		}
 		done := off[f.path]
+		if g, ok := gap[f.path]; ok {
+			done -= g.unread() // the skipped older part is not read yet
+		}
 		if done > f.size {
 			done = f.size
 		}
@@ -613,7 +626,11 @@ func usageSiblings(f *usageFile) map[string]any {
 }
 
 func cloneState(st usageState) usageState {
-	n := usageState{Off: map[string]int64{}, Line: map[string]int64{}, Mark: map[string]string{}, Cur: map[string]json.RawMessage{}}
+	n := usageState{Off: map[string]int64{}, Line: map[string]int64{}, Mark: map[string]string{}, Cur: map[string]json.RawMessage{},
+		Gap: map[string]usageGap{}, Want: st.Want}
+	for k, v := range st.Gap {
+		n.Gap[k] = v
+	}
 	for k, v := range st.Off {
 		n.Off[k] = v
 	}
@@ -636,11 +653,14 @@ func usageRun(apiToken string, deadline time.Time) error {
 	}
 	files := usageFiles(spec, aiHomes(runtime.GOOS))
 	st := usageLoadState()
+	recent, _ := time.Parse(time.RFC3339, spec.Recent)
+	want, _ := time.Parse(time.RFC3339, st.Want)
 	live := map[string]bool{}
 	for _, f := range files {
 		live[f.path] = true
 		if (f.src.Kind == "" || f.src.Kind == "jsonl" || f.src.Kind == "markdown") && st.Off[f.path] > f.size {
 			st.Off[f.path], st.Line[f.path] = 0, 0 // rewritten: read again (the server ignores what it already has)
+			delete(st.Gap, f.path)
 		}
 	}
 	for p := range st.Off { // gone, or older than the history window
@@ -648,6 +668,7 @@ func usageRun(apiToken string, deadline time.Time) error {
 			delete(st.Off, p)
 			delete(st.Line, p)
 			delete(st.Mark, p)
+			delete(st.Gap, p)
 		}
 	}
 	for k := range st.Cur {
@@ -662,12 +683,18 @@ func usageRun(apiToken string, deadline time.Time) error {
 	next := cloneState(st) // positions of what is pending; saved once the server stored it
 	flush := func() error {
 		rb, code, err := post(base()+"/api/agents/ai-usage", apiToken, map[string]any{
-			"files": pending, "progress": usageProgress(files, next.Off, unreadable)})
+			"files": pending, "progress": usageProgress(files, next.Off, next.Gap, unreadable)})
 		if err != nil {
 			return err
 		}
 		if code != 200 {
 			return fmt.Errorf("push refused (%d): %.200s", code, string(rb))
+		}
+		var reply struct {
+			Want string `json:"want"` // the next run fills older history back to here at full speed
+		}
+		if json.Unmarshal(rb, &reply) == nil {
+			next.Want = reply.Want
 		}
 		st, pending, pendingBytes, pushed = cloneState(next), nil, 0, true
 		usageSaveState(st)
@@ -727,9 +754,10 @@ func usageRun(apiToken string, deadline time.Time) error {
 				return err
 			}
 		default: // jsonl, markdown
+			usageTailFirst(f, &next, recent)
 			for next.Off[f.path] < f.size && readTotal < usageReadBudget && time.Now().Before(deadline) {
 				off := next.Off[f.path]
-				lines, to, raw, n, err := usageReadLines(f, off, usagePushBytes-pendingBytes, spec.StringCap)
+				lines, to, raw, n, err := usageReadLines(f, off, 0, usagePushBytes-pendingBytes, spec.StringCap)
 				if err != nil {
 					unreadable[f.path] = true
 					break
@@ -752,8 +780,196 @@ func usageRun(apiToken string, deadline time.Time) error {
 			}
 		}
 	}
+	// then the older parts recent-first skipped, newest file first and newest days first: a small share of each run,
+	// or all that is left of it while a user waits for days not read yet (spec.Want)
+	backfill := 0
+	for i := range files {
+		f := &files[i]
+		for g, ok := next.Gap[f.path]; ok && readTotal < usageReadBudget && time.Now().Before(deadline); g, ok = next.Gap[f.path] {
+			if backfill >= usageBackfillBudget && !g.wanted(want) {
+				break
+			}
+			if g.At >= g.To { // start the next chunk back in time
+				if g = usageNextChunk(f, g); g.To <= g.From {
+					delete(next.Gap, f.path)
+					break
+				}
+			}
+			lines, to, raw, _, err := usageReadLines(f, g.At, g.To, usagePushBytes-pendingBytes, spec.StringCap)
+			if err != nil {
+				unreadable[f.path] = true
+				break
+			}
+			readTotal += raw
+			backfill += raw
+			if to == g.At {
+				to = g.To // a cut line at the chunk's end: nothing more to read in it
+			}
+			g.At = to
+			if g.At >= g.To {
+				g.To, g.At = g.Cs, g.Cs // chunk done: the unread part ends where it began
+			}
+			if g.To <= g.From {
+				delete(next.Gap, f.path)
+			} else {
+				next.Gap[f.path] = g
+			}
+			if err := add(f, lines); err != nil {
+				return err
+			}
+		}
+	}
 	if len(pending) > 0 || !pushed && len(files) > 0 { // the rest, or just the progress when nothing was new
 		return flush()
 	}
 	return nil
+}
+
+// usageTailFirst: a recent-first file whose unread part starts before spec.Recent jumps to its first line from
+// Recent on (found by the time in each line's RecentField); what it skips is read after the run's forward reads
+// (state Gap). Lines are assumed to be written in time order, as session logs are.
+func usageTailFirst(f *usageFile, st *usageState, recent time.Time) {
+	if f.src.RecentField == "" || recent.IsZero() || f.src.Header || f.src.Kind == "markdown" {
+		return
+	}
+	off := st.Off[f.path]
+	if _, has := st.Gap[f.path]; has || f.size-off < usageRecentMin {
+		return
+	}
+	fh, err := usageOpen(f.path)
+	if err != nil {
+		return
+	}
+	defer fh.Close()
+	start, ok := usageRecentStart(fh, off, f.size, f.src.RecentField, recent)
+	if !ok || start-off < usageRecentMin || start >= f.size {
+		return
+	}
+	st.Gap[f.path] = usageGap{From: off, Cs: start, At: start, To: start}
+	st.Off[f.path] = start
+}
+
+const (
+	usageRecentMin      = 1 << 20  // less unread than this: read the file in order
+	usageBackfillChunk  = 8 << 20  // the older part is filled back in time in steps of this size
+	usageBackfillBudget = 16 << 20 // raw bytes of older history per run when no user is waiting for it
+)
+
+// usageGap: the older part of a file recent-first skipped, [From, To) still unread except [At, To) of the current
+// chunk [Cs, To) already read up to At. Ct: the time of the chunk's first line (how far back it has filled).
+type usageGap struct {
+	From int64  `json:"from"`
+	Cs   int64  `json:"cs"`
+	At   int64  `json:"at"`
+	To   int64  `json:"to"`
+	Ct   string `json:"ct,omitempty"`
+}
+
+func (g usageGap) unread() int64 { return (g.Cs - g.From) + (g.To - g.At) }
+
+// wanted: a user waits for history back to want and this gap has not filled back that far yet.
+func (g usageGap) wanted(want time.Time) bool {
+	if want.IsZero() {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339Nano, g.Ct)
+	return err != nil || !t.Before(want)
+}
+
+// usageNextChunk starts the next chunk back in time: the line start at or after max(From, To-chunk) up to To.
+func usageNextChunk(f *usageFile, g usageGap) usageGap {
+	pos := max(g.From, g.To-usageBackfillChunk)
+	cs := g.From
+	fh, err := usageOpen(f.path)
+	if err != nil {
+		return usageGap{From: g.From, Cs: g.From, At: g.From, To: g.To}
+	}
+	defer fh.Close()
+	r := bufio.NewReaderSize(fh, 64<<10)
+	if pos > g.From {
+		if _, err := fh.Seek(pos, io.SeekStart); err == nil {
+			if b, err := r.ReadBytes('\n'); err == nil && pos+int64(len(b)) < g.To {
+				cs = pos + int64(len(b))
+			}
+		}
+	}
+	ct := ""
+	if _, err := fh.Seek(cs, io.SeekStart); err == nil {
+		r.Reset(fh)
+		if b, err := r.ReadBytes('\n'); err == nil {
+			var m map[string]json.RawMessage
+			var v string
+			if json.Unmarshal(b, &m) == nil && json.Unmarshal(m[f.src.RecentField], &v) == nil {
+				ct = v
+			}
+		}
+	}
+	return usageGap{From: g.From, Cs: cs, At: cs, To: g.To, Ct: ct}
+}
+
+// usageRecentStart: the start of the first line at or after lo (a line start) whose time is at or after cutoff,
+// within 64 KB (binary search on byte offsets).
+func usageRecentStart(fh *os.File, lo, size int64, field string, cutoff time.Time) (int64, bool) {
+	// at: the first line start at or after pos and the first time found from there (a few lines may carry none)
+	at := func(pos int64) (int64, time.Time, bool) {
+		if _, err := fh.Seek(pos, io.SeekStart); err != nil {
+			return 0, time.Time{}, false
+		}
+		r := bufio.NewReaderSize(fh, 64<<10)
+		if pos > lo {
+			b, err := r.ReadBytes('\n')
+			if err != nil {
+				return size, time.Time{}, false
+			}
+			pos += int64(len(b))
+		}
+		first := pos
+		for i := 0; i < 50; i++ {
+			b, err := r.ReadBytes('\n')
+			if err != nil {
+				return first, time.Time{}, false
+			}
+			var m map[string]json.RawMessage
+			var v string
+			if json.Unmarshal(b, &m) == nil && json.Unmarshal(m[field], &v) == nil {
+				if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+					return first, t, true
+				}
+			}
+		}
+		return first, time.Time{}, false
+	}
+	if _, t, ok := at(lo); !ok || !t.Before(cutoff) {
+		return lo, false // already recent from where it stands (or no times): nothing to skip
+	}
+	hi := size
+	for hi-lo > 64<<10 {
+		mid := lo + (hi-lo)/2
+		if _, t, ok := at(mid); ok && t.Before(cutoff) {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	// exact: from the line start at lo, the first line whose time is at or after cutoff (within ~64 KB)
+	pos, _, _ := at(lo)
+	if _, err := fh.Seek(pos, io.SeekStart); err != nil {
+		return 0, false
+	}
+	r := bufio.NewReaderSize(fh, 64<<10)
+	for pos < size {
+		b, err := r.ReadBytes('\n')
+		if err != nil {
+			break
+		}
+		var m map[string]json.RawMessage
+		var v string
+		if json.Unmarshal(b, &m) == nil && json.Unmarshal(m[field], &v) == nil {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.Before(cutoff) {
+				return pos, pos > 0
+			}
+		}
+		pos += int64(len(b))
+	}
+	return pos, pos > 0
 }
