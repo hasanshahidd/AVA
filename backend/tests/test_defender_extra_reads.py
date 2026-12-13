@@ -60,6 +60,8 @@ def register(monkeypatch):
     monkeypatch.setattr(service, "_write_rows", lambda db, tid, aid, rows: got["rows"].extend(rows) or len(rows))
     monkeypatch.setattr(service, "_close_fixed_agent_findings", lambda *a, **k: got["closed"].append(a[2]) or 0)
     monkeypatch.setattr(connector_asset, "_close_all_from", lambda *a: got["closed_all"].append(a[2]))
+    got["state"] = ({}, set())  # ({vid: status} already in the register, CVEs another source holds open)
+    monkeypatch.setattr(connector_asset, "_register_state", lambda *a: got["state"])
     return got
 
 
@@ -148,10 +150,67 @@ def test_a_refused_report_leaves_the_asset_as_it_was(monkeypatch, db, register):
     assert res.details["extra_reads"]["vulnerabilities"].startswith("not read")
 
 
-def test_passive_defender_writes_no_antivirus_block():
+def test_passive_defender_drops_only_the_block_it_wrote():
     from grc.modules.connectors.providers.defender import _av_block
-    assert _av_block({**AV, "avMode": "1"}) is None             # another antivirus is primary: not measured
-    assert _av_block(None) is None
+    assert _av_block({**AV, "avMode": "1"}) == {"defender": None}   # another antivirus is primary: not measured
+    mine = SimpleNamespace(platform_properties={"defender": {"status": "discovered", "source": "connector", "data": {}}})
+    agent = SimpleNamespace(platform_properties={"defender": {"status": "discovered", "data": {"realtime_protection": True}}})
+    connector_asset.land_host_reads(mine, {"defender": None})
+    connector_asset.land_host_reads(agent, {"defender": None})
+    assert "defender" not in mine.platform_properties and agent.platform_properties["defender"]["data"]
+
+
+def test_an_analysts_decision_and_another_sources_cve_are_kept(db, register):
+    from grc.modules.connectors.providers.defender import _cve
+    a = ITAsset(tenant_id=1, name="WS1", asset_type="workstation")
+    db.add(a)
+    db.commit()
+    cves = [_cve(c) for c in CVES]
+    connector_asset.write_connector_vulns(db, tenant_id=1, provider="defender", label="Defender",
+                                          batches=[(a, "ws1", cves)], complete=True)
+    first = {r["cve_id"]: r["vid"] for r in register["rows"]}
+    register["rows"].clear()
+    a.platform_properties = {}                                  # force a rewrite
+    register["state"] = ({first["CVE-2026-0001"]: "risk_accepted"}, {"CVE-2026-0002"})
+    connector_asset.write_connector_vulns(db, tenant_id=1, provider="defender", label="Defender",
+                                          batches=[(a, "ws1", cves)], complete=True)
+    (row,) = register["rows"]                                   # 0002 is the agent's already: not added twice
+    assert row["cve_id"] == "CVE-2026-0001"
+    assert "status" not in row["fields"] and "severity" not in row["fields"]   # the decision stays
+
+
+def test_an_empty_vulnerability_export_wipes_nothing(monkeypatch, db, register):
+    global CVES
+    saved, CVES = CVES, []
+    try:
+        m = _mde(monkeypatch)
+        try:
+            res = _sync(db)
+        finally:
+            m.stop()
+    finally:
+        CVES = saved
+    assert res.details["extra_reads"]["vulnerabilities"].startswith("empty")
+    assert register["closed_all"] == [] and register["rows"] == []
+
+
+def test_the_sync_history_keeps_the_worst_events_when_there_are_many(monkeypatch):
+    from grc.modules.connectors import base
+    from grc.modules.connectors.base import SecurityEvent, SiemAdapter
+    monkeypatch.setattr(base, "EVENTS_KEPT", 2)
+
+    class Feed(SiemAdapter):
+        provider = "x"
+
+        def test_connection(self):
+            return None
+
+        def fetch_events(self, *, since=None, limit=500):
+            return [SecurityEvent(source_event_id=str(i), severity=s, rule_name="r", timestamp=datetime(2026, 1, i + 1))
+                    for i, s in enumerate(("low", "critical", "medium", "high"))]
+
+    res = Feed(console_url=None, credentials={}, config={}).run_sync()
+    assert [e["id"] for e in res.details["events"]] == ["1", "3"] and res.details["events_total"] == 4
 
 
 def test_a_host_with_no_open_cves_left_closes_the_connectors_findings(db, register):

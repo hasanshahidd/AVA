@@ -105,7 +105,9 @@ def get_fields(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     connected = {p for p, active, status in conns if active and status == "connected"}
     metas = [m for m in (get_provider_meta(p) for p in sorted({c[0] for c in conns}))
              if m and not m.internal and m.asset_fields and m.category in cat]
-    reported, with_value = _coverage(tel.inventory_assets(db, tenant_id, owner_id), [m.provider for m in metas])
+    from grc.models import ITAsset
+    rows = tel.inventory_query(db, tenant_id, owner_id).with_entities(ITAsset.platform_properties).yield_per(500)
+    reported, with_value = _coverage(rows, [m.provider for m in metas])
     out = []
     for meta in metas:
         seen = _seen_values(db, tenant_id, meta, owner_id)
@@ -128,7 +130,7 @@ def _coverage(assets, providers: List[str]):
     reported = {p: 0 for p in providers}
     with_value: Dict[str, Dict[str, int]] = {p: {} for p in providers}
     for a in assets:
-        pp = a.platform_properties if isinstance(a.platform_properties, dict) else {}
+        pp = a.platform_properties if isinstance(a.platform_properties, dict) else {}  # a row or an asset
         for p in providers:
             sec = pp.get(section_key(p))
             if not isinstance(sec, dict):

@@ -75,7 +75,7 @@ class ZulipAdapter(CollabAdapter):
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
         return []  # no recordings API
 
-    def fetch_devices(self) -> List[EndpointDevice]:
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         """The self-hosted Zulip server (server_settings has no host name: the server URL names it)."""
         host = (urlparse(base_url(self.console_url, LABEL)).hostname or "").lower()
         if not host or host.endswith(_CLOUD):

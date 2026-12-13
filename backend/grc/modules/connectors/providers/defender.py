@@ -187,6 +187,8 @@ class DefenderAdapter(SiemAdapter):
                               SYNC_LIMITS["software"], "software inventory", "deviceId")
         cves = self._by_machine("/api/machines/SoftwareVulnerabilitiesByMachine", {"pageSize": _EXPORT_PAGE},
                                 SYNC_LIMITS["vulns"], "vulnerabilities", "deviceId")
+        if self.read_notes.get("software inventory") == "truncated":
+            sw = None  # a cut-off export would shorten the last machine's list: keep every list as it is
         complete = self.read_notes.get("vulnerabilities") != "truncated"
         return [_machine_to_device(m, isolated.get(m.get("id")), av, sw, cves, complete) for m in machines]
 
@@ -199,6 +201,9 @@ class DefenderAdapter(SiemAdapter):
         except Exception as exc:  # noqa: BLE001 - an optional report never fails the device sync
             logger.warning("Microsoft Defender %s not read: %s", what, exc)
             self.read_notes[what] = f"not read: {str(exc)[:200]}"
+            return None
+        if not rows and path != "/api/deviceavinfo":  # an unlicensed / not-yet-computed export answers empty:
+            self.read_notes[what] = "empty: kept what the assets hold"  # never read that as "nothing installed / open"
             return None
         self.read_notes[what] = "truncated" if len(rows) >= limit else f"{len(rows)} rows"
         out: Dict[str, List[Dict[str, Any]]] = {}
@@ -259,7 +264,7 @@ def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool], av=None, sw=
         }.items() if v is not None}
     dev = _device(m, isolated, raw)
     dev.software, dev.vulnerabilities, dev.vulnerabilities_complete = programs, open_cves, complete
-    dev.host_reads = _av_block(av_row)
+    dev.host_reads = _av_block(av_row) if av is not None else None
     return dev
 
 
@@ -289,11 +294,12 @@ def _cve(r: Dict[str, Any]) -> Dict[str, Any]:
             "first_seen": r.get("firstSeenTimestamp")}
 
 
-def _av_block(av: Optional[Dict[str, Any]]) -> Optional[Dict[str, Dict[str, Any]]]:
+def _av_block(av: Optional[Dict[str, Any]]) -> Dict[str, Optional[Dict[str, Any]]]:
     """Antivirus health in the agent's platform_properties.defender shape. Only an ACTIVE Defender is written:
-    in passive mode another antivirus is primary and Defender's report cannot name it."""
+    in passive mode (another antivirus is primary, which Defender's report cannot name) or with no row, the
+    block is {"defender": None} = drop the one this connector wrote before (an agent's own read stays)."""
     if not av or str(av.get("avMode")) != _AV_ACTIVE:
-        return None
+        return {"defender": None}
     data: Dict[str, Any] = {"antivirus_enabled": True, "engine_version": str(av.get("avEngineVersion") or ""),
                             "signature_version": str(av.get("avSignatureVersion") or ""),
                             "source": "Microsoft Defender for Endpoint"}

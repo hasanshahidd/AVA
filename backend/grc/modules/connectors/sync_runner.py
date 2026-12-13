@@ -830,6 +830,9 @@ def _apply_ci(asset, ci, integration_type: str, source: str, connection_id=None)
                        "manufacturer": ci.manufacturer, "model": ci.model, "location": ci.location,
                        "os_version": ci.os_name})
     if own:
+        if cols.get("os_version") and cols["os_version"] != getattr(asset, "os_version", None):
+            for col in ("os_family", "os_normalized", "os_build", "os_edition"):  # re-derived below from the new OS
+                setattr(asset, col, None)
         for col, val in cols.items():
             if val not in (None, "") and hasattr(asset, col):
                 setattr(asset, col, val)

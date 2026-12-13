@@ -68,7 +68,7 @@ class MattermostAdapter(CollabAdapter):
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
         return []  # no recordings API
 
-    def fetch_devices(self) -> List[EndpointDevice]:
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         """The self-hosted Mattermost server: one asset per cluster node (cluster/status, admin token),
         else one for the server URL. Each carries the server health, build and security settings."""
         host = (urlparse(base_url(self.console_url, LABEL)).hostname or "").lower()

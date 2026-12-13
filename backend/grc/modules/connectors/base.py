@@ -30,6 +30,12 @@ SYNC_LIMITS = {"devices": 50_000, "events": 20_000, "exploits": 20_000, "transcr
                "software": 300_000, "vulns": 300_000}  # rows of a fleet-wide software / CVE export
 
 
+# The sync history row (Risk Posture alerts, RCA, the asset alerts tab read it) keeps at most this many events.
+# shortcut: the rest are counted, not stored; move events to their own table if a tenant needs every one kept.
+EVENTS_KEPT = 2_000
+_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+
+
 def note_truncated(result: "SyncResult", kind: str, got: int) -> None:
     """Flag a read that stopped at its limit, so the sync history shows that records were left unread."""
     if got >= SYNC_LIMITS[kind]:
@@ -408,6 +414,10 @@ class SiemAdapter(BaseConnectorAdapter):
             events = self.fetch_events(since=since, limit=SYNC_LIMITS["events"])
             result.items_pulled = len(events)
             note_truncated(result, "events", len(events))
+            if len(events) > EVENTS_KEPT:  # every event was read; the history row keeps the worst / newest
+                result.details["events_total"] = len(events)
+                events = sorted(events, key=lambda e: (_SEV_RANK.get(str(e.severity or "").lower(), 0),
+                                                       _iso_utc(e.timestamp) or ""), reverse=True)[:EVENTS_KEPT]
             result.details["events"] = [
                 {
                     "id": e.source_event_id,

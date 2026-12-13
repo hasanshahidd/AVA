@@ -396,6 +396,10 @@ def land_host_reads(asset, reads: Optional[Dict[str, Dict[str, Any]]]) -> None:
         cur = props.get(key)
         if isinstance(cur, dict) and cur.get("status") == "discovered" and cur.get("source") != "connector":
             continue
+        if data is None:  # the connector no longer reports it: drop only a block a connector wrote
+            if isinstance(cur, dict) and cur.get("source") == "connector":
+                props.pop(key)
+            continue
         props[key] = {**discovered(data), "source": "connector"}
     asset.platform_properties = props
 
@@ -423,15 +427,20 @@ def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batc
     """Open CVEs a connector reports per device -> the vulnerability register, through the same writer and in the
     same row shape the agent's package-CVE match uses (_rrow + _write_rows), source 'connector:<provider>'.
     `batches` = [(asset, host, [cve dicts])]. A CVE the connector stops reporting is closed as fixed, unless the
-    read was cut short. A host whose CVE set did not change since the last sync is skipped (no rewrite)."""
+    read was cut short. A host whose CVE set did not change since the last sync is skipped (no rewrite).
+    An analyst's decision on a finding (accepted, false positive, in progress...) is never reset, a CVE another
+    source already holds open on the host is not added twice, and one sync writes at most CVE_ROWS_PER_SYNC rows
+    (each new finding is classified, possibly by the AI model): the hosts left over follow on the next sync."""
     import hashlib
     from grc.models import Vulnerability
     from grc.modules.pentest.dedup_tables import severity_from_cvss
     from grc.modules.pentest.repo_scan_tools import _rrow
     from grc.modules.pentest.service import _close_fixed_agent_findings, _dedup_findings, _write_rows
     src = f"connector:{provider}"[:50]
-    total = 0
+    total = written = 0
     for asset, host, cves in batches:
+        if written >= CVE_ROWS_PER_SYNC:
+            break
         rows = []
         for c in cves:
             cve = str(c.get("cve") or "").strip()
@@ -455,7 +464,16 @@ def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batc
         marks = dict(props.get("connector_vulns") or {})
         if (marks.get(provider) or {}).get("digest") == digest:
             continue
+        status, held = _register_state(db, tenant_id, asset.id, [r["vid"] for r in rows], src)
+        rows = [r for r in rows if r["cve_id"] not in held]
+        for r in rows:
+            if r["vid"] in status:                   # an existing finding: the analyst's state stays
+                r["fields"].pop("status", None)
+                if status[r["vid"]] != "open":
+                    for k in ("severity", "severity_authoritative"):
+                        r["fields"].pop(k, None)
         start = datetime.utcnow()
+        written += len(rows)
         if rows:
             total += _write_rows(db, tenant_id, asset.id, _dedup_findings(rows))
             if complete:
@@ -468,6 +486,21 @@ def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batc
         asset.platform_properties = props
         db.commit()
     return total
+
+
+CVE_ROWS_PER_SYNC = 5_000
+
+
+def _register_state(db, tenant_id: int, asset_id: int, vids: List[str], src: str):
+    """({vuln_id: status} of these findings already in the register, {CVE ids another source holds open on
+    this asset})."""
+    from grc.models import Vulnerability as V, VulnerabilityAssetLink as L
+    from grc.modules.pentest.service import _CLOSED_STATUSES
+    status = dict(db.query(V.vuln_id, V.status).filter(V.tenant_id == tenant_id, V.vuln_id.in_(vids)).all()) if vids else {}
+    held = {c for (c,) in db.query(V.cve_id).join(L, L.vulnerability_id == V.id)
+            .filter(L.asset_id == asset_id, V.tenant_id == tenant_id, V.source != src, V.cve_id.isnot(None),
+                    V.status.notin_(tuple(_CLOSED_STATUSES))).distinct().all()}
+    return {k: (v or "open") for k, v in status.items()}, held
 
 
 def _close_all_from(db, tenant_id: int, asset_id: int, src: str, provider: str) -> None:

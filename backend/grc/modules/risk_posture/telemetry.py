@@ -311,7 +311,8 @@ def _known_only(raw: Any) -> Any:
             if isinstance(cv.get("factors"), dict):
                 cv["factors"] = {fk: fv for fk, fv in cv["factors"].items() if fk in cat[ck]["factors"]}
             if isinstance(cv.get("connectors"), dict):
-                cv["connectors"] = {p: v for p, v in cv["connectors"].items() if get_provider_meta(p)}
+                cv["connectors"] = {p: v for p, v in cv["connectors"].items()
+                                    if (m := get_provider_meta(str(p))) is not None and not m.internal}
             if isinstance(cv.get("custom_factors"), dict):
                 cv["custom_factors"] = {fk: fv for fk, fv in cv["custom_factors"].items()
                                         if (hit := template_field(str(fk))) and hit[0].category == ck}
@@ -791,6 +792,11 @@ def apply_uplift(res: Dict[str, Any], tel: Dict[str, Any], cfg: Dict[str, Any]) 
 
 def inventory_assets(db, tenant_id: int, owner_id: Optional[int] = None) -> list:
     """The assets Risk Posture scores. MIRRORS the predicate in service.compute_tenant_posture."""
+    return inventory_query(db, tenant_id, owner_id).all()
+
+
+def inventory_query(db, tenant_id: int, owner_id: Optional[int] = None):
+    """inventory_assets as a query, for callers that need only some columns."""
     from sqlalchemy import func, or_
     from grc.models import ITAsset
     from grc.modules.vuln_management._adhoc_filter import not_uncredentialed
@@ -802,7 +808,7 @@ def inventory_assets(db, tenant_id: int, owner_id: Optional[int] = None) -> list
     )
     if owner_id is not None:
         q = q.filter(or_(ITAsset.owner_id == owner_id, ITAsset.owner_id.is_(None)))
-    return q.all()
+    return q
 
 
 def _iso(d: Optional[datetime]) -> Optional[str]:
