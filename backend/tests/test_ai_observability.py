@@ -1693,3 +1693,23 @@ def test_a_claude_code_chat_reads_back_in_order_with_mid_turn_messages_and_its_s
     assert call["tool"] == "Agent" and call["turn_idx"] == 1 and [i["role"] for i in call["items"]] == ["tool_input", "tool_output"]
     assert [i["text"] for i in call["agent"]["items"]] == ["look", "found 2 bugs"]
     assert env["client"].get(f"/ai-observability/sessions/{sid}/calls/toolu_none").status_code == 404
+
+    # one message deleted by hovering it: gone from the chat, and a re-read of the same file does not bring it back
+    done = next(i for i in page["turns"][0]["items"] if i["text"] == "Done.")
+    assert env["client"].delete(f"/ai-observability/sessions/{sid}/items/{done['id']}").status_code == 200
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")
+    finally:
+        db.close()
+    again = env["client"].get(f"/ai-observability/sessions/{sid}/conversation").json()
+    assert "Done." not in [i["text"] for i in again["turns"][0]["items"]]
+    assert env["client"].delete(f"/ai-observability/sessions/{sid}/items/{done['id']}").status_code == 404
+    # the whole session deleted: picking a range again (a re-read) never records it again
+    assert env["client"].delete(f"/ai-observability/sessions/{sid}?level=session").status_code == 200
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")
+        assert db.query(AiObsSession).count() == 0
+    finally:
+        db.close()

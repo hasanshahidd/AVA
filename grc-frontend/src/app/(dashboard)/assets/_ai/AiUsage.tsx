@@ -8,7 +8,7 @@
  * under the range says how complete the shown range is, and the numbers refresh every 5 s.
  * GET /ai-observability/local-usage.
  */
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
@@ -221,8 +221,12 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
   const d = q.data;
   // the drawer passes its AI item's catalogue key ("claude"); a program matches by its own key or its AI item's
   const isApp = (p: { key: string; catalogue?: string | null }) => !!app && (p.key === app || p.catalogue === app);
-  // an app's drawer shows that app only: other programs on the host are on the host page and in AI Observability
-  const progs = (d?.programs ?? []).filter((p) => !aiKey || p.key === aiKey || p.catalogue === aiKey);
+  // an app's drawer shows that app only; an app with no history of its own here (e.g. Claude desktop keeps its chats
+  // online; its Code tab writes Claude Code sessions) shows the PC's sessions instead, never only the network
+  const own = (d?.programs ?? []).filter((p) => !aiKey || p.key === aiKey || p.catalogue === aiKey);
+  const borrowed = !!aiKey && !!d && !own.length && d.programs.length > 0;
+  useEffect(() => { if (borrowed) setApp(undefined); }, [borrowed]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const progs = borrowed ? d.programs : own;
   if (d && !progs.length) {                        // no history CAIVA reads for it here: only the network watch (if any)
     if (aiKey && !netServiceOf(aiKey)) return (
       <section className="border-t border-[#EEF1F4] py-2.5" data-ai-section-block="usage" data-ai-usage-no-history>
@@ -271,6 +275,9 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
           <button type="button" onClick={() => q.refetch()} className={`cursor-pointer border-0 bg-transparent p-0 font-semibold ${LINK}`}>Try again</button></p>
       ) : (
         <div className={`flex flex-col gap-2 transition-opacity ${q.isPlaceholderData ? 'opacity-60' : ''}`} aria-busy={q.isFetching}>
+          {borrowed && <p className="m-0 rounded-[8px] bg-[#F1F5F9] px-2.5 py-1.5 text-[11.5px] text-[#475569]" data-ai-usage-borrowed>
+            This app keeps no chat history on this PC that CAIVA can read (its chats are kept by the vendor online).
+            {aiKey === 'claude' ? ' Sessions from its Code tab are listed under Claude Code.' : ''} Below: every AI session read on this PC.</p>}
           <Coverage d={d} progs={progs} />
           {progs.length > 1 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="App">
             <Chip on={!app} onClick={() => setApp(undefined)} title="All AI programs on this host">All apps {allCount.toLocaleString()}</Chip>

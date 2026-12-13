@@ -16,15 +16,15 @@ LOCK_TIMEOUT = "5s"
 _FLOAT0 = "DOUBLE PRECISION NOT NULL DEFAULT 0"
 COLUMNS = {
     "grc_ai_obs_keys": [("allowed_hosts", "JSON")],
-    "grc_ai_obs_sources": [("host_link", "VARCHAR(12)"), ("suggested_host_id", "INTEGER"), ("host_link_by", "VARCHAR(200)"),
+    "grc_ai_obs_sources": [("deleted_keys", "JSON"), ("host_link", "VARCHAR(12)"), ("suggested_host_id", "INTEGER"), ("host_link_by", "VARCHAR(200)"),
                            ("host_link_at", "TIMESTAMP"), ("linked_at", "TIMESTAMP"), ("month", "VARCHAR(7)"),
                            ("month_span_usd", _FLOAT0), ("month_metric_usd", _FLOAT0),
                            ("texts_unscanned", "INTEGER NOT NULL DEFAULT 0"), ("unscanned_at", "TIMESTAMP"),
                            ("sync_done", "BIGINT"), ("sync_total", "BIGINT"), ("sync_files", "INTEGER"),
                            ("synced_at", "TIMESTAMP"), ("sync_origin", "VARCHAR(12)"), ("sync_state", "JSON"),
-                           ("want_since", "TIMESTAMP"), ("sync_ahead", "BIGINT"),
+                           ("want_since", "TIMESTAMP"), ("want_at", "TIMESTAMP"), ("want_by", "VARCHAR(200)"), ("want_sent_at", "TIMESTAMP"), ("sync_ahead", "BIGINT"),
                            ("sync_range", "BIGINT"), ("sync_range_left", "BIGINT"), ("read_rev", "INTEGER")],
-    "grc_ai_obs_payloads": [("at", "TIMESTAMP"), ("agent", "VARCHAR(40)")],
+    "grc_ai_obs_payloads": [("at", "TIMESTAMP"), ("agent", "VARCHAR(40)"), ("deleted_at", "TIMESTAMP")],
     "grc_ai_obs_sessions": [("user_name", "VARCHAR(128)"), ("file_path", "VARCHAR(500)"), ("project", "VARCHAR(500)"),
                             ("app_version", "VARCHAR(64)"), ("origin", "VARCHAR(12)"), ("git_branch", "VARCHAR(200)"),
                             ("activity", "JSON"), ("title", "VARCHAR(300)")],
