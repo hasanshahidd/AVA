@@ -424,12 +424,20 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
   const onboarded = devs.filter((x) => x.in_inventory).length;
   const active = d?.lifecycle.find((l) => l.label === 'active')?.n ?? 0;
   const tone = GRADE_TONE[p?.grade ?? ''] ?? SEV.info;
+  // owner 2026-12-13: the headline is the register's own managed count (same rows as IT Asset Inventory's "Total
+  // assets"); hosts a network sweep found without credentials are not managed, so they are counted beside it.
+  const mg = useQuery({ queryKey: ['assets', 'estate-managed', sc.f], staleTime: 30_000, queryFn: async () => {
+    const rows = await loadAssets();
+    const n = (f: Filters) => applyAssetFilters(rows, { ...sc.f, rollup: '1', ...f }).length;
+    return { total: n({}), internal: n({ side: 'internal' }), external: n({ side: 'external' }), all: n({ scope: 'all' }) };
+  } });
+  const m = mg.data;
   const cells: { key: string; label: string; href: string; loading: boolean; value: ReactNode; sub: ReactNode; f?: Filters; n?: number }[] = [
-    { key: 'estate', label: 'Asset estate', href: REG, loading: estate.isLoading, f: { rollup: '1' }, n: d ? d.rolled_total ?? d.total : undefined,
-      // Headline is the rolled managed-asset count (apex domain = one asset, the
-      // Register / Risk Posture basis); hosts shown alongside so "6 assets" and a
-      // 12-host estate never read as a contradiction.
-      value: d ? nfmt(d.rolled_total ?? d.total) : '—', sub: d ? <>{nfmt(d.total)} hosts<Dot c={EXT_C} />{nfmt(d.rolled_external ?? d.external.total)} external<Dot c={INT_C} />{nfmt(d.internal.total)} internal</> : 'unavailable' },
+    { key: 'estate', label: 'Managed assets', href: REG, loading: mg.isLoading, f: { rollup: '1', scope: '' }, n: m?.total,
+      // one registrable domain = one asset (the register's basis); the not-managed rest stays visible in the sub line
+      value: m ? nfmt(m.total) : '—',
+      sub: m ? <span title={`${nfmt(m.all - m.total)} more found by a network sweep without credentials (cameras, printers, bare IPs): not managed until onboarded from IT Asset Discovery. The other cards on this page count them too.`}>
+        {nfmt(m.internal)} internal<Dot c={EXT_C} />{nfmt(m.external)} external<Dot c={GREY} />{nfmt(m.all - m.total)} not managed</span> : mg.isError ? 'unavailable' : '' },
     { key: 'health', label: 'Inventory health', href: '/risk-posture', loading: inv.isLoading,
       value: p?.score != null ? <span className="inline-flex items-baseline gap-2">{p.score.toFixed(1)}<span className="text-[12px] font-medium text-[#64748B]">/ 100</span><Pill tone={tone}>{tone.label}</Pill></span> : '—',
       sub: p?.score != null ? 'target 85 · see Risk posture' : inv.data ? 'not scored yet' : 'unavailable' },
