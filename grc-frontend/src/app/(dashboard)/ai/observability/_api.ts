@@ -103,14 +103,23 @@ export type LocalUsageParams = { key?: string; since?: string; until?: string; h
 
 /** A page of a session as a chat (GET /sessions/{id}/conversation). */
 /** role 'event' = a message no person typed (a background task finished, another AI session, a system notice). */
+/** One line of a chat, in the order it happened (at: when; null on lines stored before times were kept, then by storage order).
+ * agent: on a sub-agent's own lines, that sub-agent's id; on the parent's Agent/Task tool_output, the id it started (look it up in ChatPage.agents).
+ * A 'prompt' after the AI already worked in the same turn was typed by the person while the AI was working.
+ * 'event': not typed by a person (a background task's notice, another session's or a sub-agent's message, a system notice). */
 export type ChatItem = { role: 'prompt' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
-  secrets_masked: number; pii_masked: boolean; span_id: string | null; tool: string | null; tool_status: 'ok' | 'error' | null; tool_ms: number | null };
+  secrets_masked: number; pii_masked: boolean; span_id: string | null; tool: string | null; tool_status: 'ok' | 'error' | null; tool_ms: number | null;
+  at?: string | null; agent?: string | null };
+/** A sub-agent's own timeline: the task it was given (first 'prompt'), its steps and its final report (last 'reply'). */
+export type SubAgent = { id: string; items: ChatItem[] };
 /** idx is the prompt's number in the whole session (whatever the filter); duration_ms is its active time. */
 export type ChatTurn = { id: number; idx: number; /** the person's prompt number; null: begun by a background task or another session */
   prompt_no?: number | null; by_person?: boolean; started_at: string | null; ended_at: string | null; duration_ms: number; first_token_ms: number | null;
   model: string | null; tokens_in: number; tokens_out: number; cache_read: number; cache_write: number; cost_usd: number | null; status: 'ok' | 'error';
   errors: number; rule_hits: number; tool_calls: number; tools_used: { name: string; count: number }[]; items: ChatItem[] };
-export type ChatPage = { total: number; turns_in_session: number; offset: number; can_read_content: boolean; content_deleted: boolean; turns: ChatTurn[] };
+export type ChatPage = { total: number; turns_in_session: number; offset: number; can_read_content: boolean; content_deleted: boolean; turns: ChatTurn[];
+  /** the sub-agents the shown turns started, by id */
+  agents?: Record<string, SubAgent> };
 /** since / until ISO (UTC); q = text search (administrators only). */
 export type ChatParams = { offset: number; limit?: number; since?: string; until?: string; only?: 'errors' | 'rule_hits'; q?: string };
 export type SessionPage = {
