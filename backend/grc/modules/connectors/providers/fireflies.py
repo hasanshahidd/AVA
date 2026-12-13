@@ -26,9 +26,7 @@ logger = logging.getLogger(__name__)
 FIREFLIES_ENDPOINT = "https://api.fireflies.ai/graphql"
 
 
-_LIST_QUERY = """
-query Transcripts($limit: Int, $skip: Int, $fromDate: DateTime) {
-  transcripts(limit: $limit, skip: $skip, fromDate: $fromDate) {
+_BASE_FIELDS = """
     id
     title
     date
@@ -38,16 +36,42 @@ query Transcripts($limit: Int, $skip: Int, $fromDate: DateTime) {
       overview
       action_items
       keywords
-      bullet_gist
+      bullet_gist%s
     }
     sentences {
       speaker_name
       text
       start_time
-    }
+    }%s"""
+# The rest of the documented Transcript metadata (docs.fireflies.ai/schema/transcript). Never asked for:
+# organizer / host e-mails, attendee and user records, shared_with, media URLs (people and signed links).
+_META_FIELDS = """
+    dateString
+    privacy
+    transcript_url
+    meeting_link
+    calendar_id
+    cal_id
+    calendar_type
+    is_live
+    speakers { id }
+    channels { id title is_private }
+    meeting_info { fred_joined silent_meeting summary_status }
+    analytics {
+      sentiments { negative_pct neutral_pct positive_pct }
+      categories { questions date_times metrics tasks }
+      speakers { speaker_id duration word_count longest_monologue monologues_count filler_words questions
+                 duration_pct words_per_minute }
+    }"""
+_QUERY = """
+query Transcripts($limit: Int, $skip: Int, $fromDate: DateTime) {
+  transcripts(limit: $limit, skip: $skip, fromDate: $fromDate) {%s
   }
 }
 """
+_LIST_QUERY = _QUERY % (_BASE_FIELDS % ("", ""))
+_FULL_QUERY = _QUERY % (_BASE_FIELDS % ("\n      meeting_type", _META_FIELDS))
+_TEXT = ("sentences", "participants", "summary")  # the minutes' own content, and attendee e-mails
 
 LABEL = "Fireflies"
 _PAGE = 50  # Fireflies caps `transcripts(limit:)` at 50; `skip` walks older pages
@@ -92,8 +116,18 @@ class FirefliesAdapter(TranscribeAdapter):
         if since:
             variables["fromDate"] = iso(since)
         out: List[MeetingTranscript] = []
+        self.read_notes: Dict[str, str] = {}
+        query = _FULL_QUERY
         while len(out) < limit:
-            items = self._graphql(_LIST_QUERY, variables).get("transcripts") or []
+            try:
+                items = self._graphql(query, variables).get("transcripts") or []
+            except RuntimeError as exc:
+                if query is _LIST_QUERY or "authentication rejected" in str(exc):
+                    raise
+                # a field the workspace's plan does not serve: the transcripts themselves still come in
+                self.read_notes["transcript metadata"] = f"not read: {str(exc)[:200]}"
+                query = _LIST_QUERY
+                continue
             out.extend(_transcript(t) for t in items[: limit - len(out)])
             if len(items) < variables["limit"]:
                 break
@@ -119,7 +153,10 @@ def _transcript(t: Dict[str, Any]) -> MeetingTranscript:
         transcript_markdown=_sentences_to_markdown(t.get("sentences") or []),
         summary=summary_obj.get("overview") or _text(summary_obj.get("bullet_gist")),
         action_items=_action_items(summary_obj.get("action_items")),
-        raw=t,
+        raw={**{k: v for k, v in t.items() if k not in _TEXT},
+             "summary": {k: summary_obj.get(k) for k in ("keywords", "meeting_type") if summary_obj.get(k)},
+             "speaker_count": len(t.get("speakers") or []) or len({s.get("speaker_name") for s in t.get("sentences") or []
+                                                                  if s.get("speaker_name")})},
     )
 
 

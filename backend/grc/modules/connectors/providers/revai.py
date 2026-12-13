@@ -89,7 +89,10 @@ class RevAiAdapter(TranscribeAdapter):
             duration_minutes=round(seconds / 60) if isinstance(seconds, (int, float)) else None,
             attendees=speakers(pairs),
             transcript_markdown=speaker_markdown(pairs),
-            raw={"job_id": job.get("id"), "metadata": job.get("metadata")},
+            # the Job object minus its media / callback URLs; speaker_count is counted from the transcript
+            raw={"job_id": job.get("id"), **{k: v for k, v in job.items() if k not in ("media_url", "callback_url",
+                                                                                   "notification_config", "id")},
+                 "speaker_count": len(speakers(pairs))},
         )
 
 

@@ -9,6 +9,9 @@ Auth: Entra ID app registration, client-credentials flow (same as
   * Calendars.ReadWrite  → POST /users/{organiser}/events (Teams online meeting)
   * DeviceManagementManagedDevices.Read.All (optional) → GET /deviceManagement/managedDevices
     (Intune devices onto the inventory; the collab sync just notes it when missing)
+  * Organization.Read.All (optional) → GET /organization: the tenant record (plans, domains, directory
+    sync, tenant type; people's contact details left out) plus the organiser calendar's settings. It lands
+    only on an asset that already carries the tenant's default verified domain; always on the sync history.
 Recordings are not exposed on the calendar/mail surface: use the Microsoft
 Teams connector for recording pickup.
 """
@@ -17,7 +20,7 @@ from __future__ import annotations
 import logging
 from html import escape
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from ..base import (
@@ -28,9 +31,10 @@ from ..base import (
     MeetingRequest,
 )
 from ..registry import ProviderField, ProviderMeta
+from ._collab_reads import optional, without
 from ._saas_http import check, probe
 from .entra import intune_managed_devices
-from .msteams import MsTeamsAdapter
+from .msteams import MsTeamsAdapter, tenant_record
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +116,15 @@ class Office365Adapter(CollabAdapter):
         # land in Stream / Teams. Use the MS Teams adapter for recording
         # pickup instead.
         return []
+
+    def fetch_workspace(self) -> Tuple[Optional[str], Dict[str, Any]]:
+        self.read_notes = getattr(self, "read_notes", None) or {}
+        host, raw = tenant_record(self, self.read_notes, teamwork=False)
+        cal = optional(self.read_notes, "organiser calendar", lambda: check(
+            self._request("GET", f"/users/{self._organiser()}/calendar"), LABEL, "calendar").json())
+        if isinstance(cal, dict):  # the mailbox owner's name / address are not kept
+            raw["organiser_calendar"] = without(cal, ("owner", "@odata.context"))
+        return host, raw
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         return intune_managed_devices(lambda url, params=None: self._request("GET", url, params=params),

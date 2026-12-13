@@ -7,7 +7,9 @@ on every call.
   * send_message:    POST /api/v1/chat.postMessage  {roomId | channel, text}
     (a target starting with '#' or '@' is sent as `channel`, otherwise as `roomId`)
   * fetch_devices:   GET  /api/v1/statistics (read-only; `view-statistics` permission): the
-    self-hosted server onto the inventory with its host OS, Node / MongoDB versions and deployment
+    self-hosted server onto the inventory with its host OS, Node / MongoDB versions and deployment, plus
+    GET /api/info (build and commit; view-statistics) and GET /api/v1/instances.get (each cluster instance's
+    host and OS; view-statistics), each a note in read_notes when refused
 
 Rocket.Chat has no meeting-scheduling or recording REST API, so
 schedule_meeting raises a clear error and list_recent_recordings returns [].
@@ -22,6 +24,7 @@ from urllib.parse import urlparse
 
 from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, EndpointDevice, MeetingRequest
 from ..registry import ProviderField, ProviderMeta
+from ._collab_reads import optional
 from ._saas_http import base_url, check, http, probe
 
 LABEL = "Rocket.Chat"
@@ -31,11 +34,11 @@ _CLOUD = (".rocket.chat",)  # Rocket.Chat Cloud workspaces run on Rocket.Chat's 
 class RocketChatAdapter(CollabAdapter):
     provider = "rocketchat"
 
-    def _request(self, method: str, path: str, **kwargs):
+    def _request(self, method: str, path: str, *, api: str = "/api/v1", **kwargs):
         token, user_id = self.credentials.get("auth_token"), self.credentials.get("user_id")
         if not (token and user_id):
             raise RuntimeError(f"{LABEL}: personal access token or user id is missing")
-        url = f"{base_url(self.console_url, LABEL)}/api/v1{path}"
+        url = f"{base_url(self.console_url, LABEL)}{api}{path}"
         return http(method, url, label=LABEL, verify=self.verify_ssl,
                     headers={"X-Auth-Token": token, "X-User-Id": user_id, "Accept": "application/json"}, **kwargs)
 
@@ -72,6 +75,19 @@ class RocketChatAdapter(CollabAdapter):
             return []
         stats = check(self._request("GET", "/statistics"), LABEL, "statistics").json() or {}
         stats.pop("statsToken", None)  # a cloud-registration token, not server data
+        self.read_notes: Dict[str, str] = {}
+        info = optional(self.read_notes, "server info", lambda: check(
+            self._request("GET", "/info", api="/api"), LABEL, "info").json())
+        if isinstance(info, dict):  # without view-statistics the build / commit block is simply absent
+            stats["server_info"] = {k: v for k, v in info.items() if k not in ("success", "supportedVersions")}
+            commit = (stats["server_info"].get("info") or {}).get("commit")
+            if isinstance(commit, dict):
+                commit.pop("author", None)  # a developer's name
+        instances = optional(self.read_notes, "instances", lambda: check(
+            self._request("GET", "/instances.get"), LABEL, "instances.get").json().get("instances"))
+        if instances:
+            stats["instances"] = [{k: v for k, v in i.items() if k != "broadcastAuth"} for i in instances
+                                  if isinstance(i, dict)]
         os_ = stats.get("os") or {}
         os_name = " ".join(str(x) for x in (os_.get("type"), os_.get("release")) if x) or None
         return [EndpointDevice(device_id=str(stats.get("uniqueId") or host), host_name=host, os_name=os_name, raw=stats)]

@@ -101,8 +101,10 @@ def test_meeting_and_paged_recordings(graph):
     assert out["meeting_id"] == "OM1" and out["join_url"].startswith("https://teams.microsoft.com/")
     recs = a.list_recent_recordings(since=datetime(2026, 11, 19, tzinfo=timezone.utc))
     assert [r["recording_id"] for r in recs] == ["R1", "R2"]
+    raw = recs[1].pop("raw")  # the whole callRecording, minus the organiser
     assert recs[1] == {"recording_id": "R2", "subject": None, "meeting_id": "MT2", "started_at": "2026-11-21T09:00:00Z",
                        "ended_at": "2026-11-21T09:40:00Z", "download_url": f"{GRAPH}/r2/content"}
+    assert raw["id"] == "R2" and "meetingOrganizer" not in raw
 
 
 def test_webhook_posts_adaptive_card(graph):
