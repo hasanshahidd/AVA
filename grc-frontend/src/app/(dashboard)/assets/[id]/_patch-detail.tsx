@@ -13,8 +13,10 @@ import { catalogUrl } from './_patches-model';
 
 type Cve = { cve: string; severity: string; impact: string; title: string };
 type OnDevice = { id: number; cve: string; title: string; status: string; severity: string; fixed: boolean };
+type Change = { area: string; text: string };
 type KbDetails = {
-  kb: string; found: boolean; title: string; notes: string[]; security: boolean; released: string;
+  kb: string; found: boolean; title: string; notes: string[]; changes: Change[]; inherited: { kb: string; title: string; changes: Change[] } | null;
+  security: boolean; released: string;
   products: string[]; products_total: number; cves: Cve[]; by_severity: [string, number][]; by_impact: [string, number][];
   support_url: string; on_device: OnDevice[];
 };
@@ -30,13 +32,41 @@ const H = ({ children }: { children: React.ReactNode }) => <div className="text-
 const MAX_CVES = 50;
 
 function why(d: KbDetails): string {
-  if (!d.security) return d.notes.length ? 'A non-security update: Microsoft released it for the improvements and fixes below.' : 'A non-security update (no security fixes listed by Microsoft).';
+  if (!d.security) return d.notes.length || d.changes.length ? 'A non-security update: Microsoft released it for the changes below.' : 'A non-security update (no security fixes listed by Microsoft).';
   const sev = d.by_severity.map(([s, n]) => `${n} ${s}`).join(', ');
   const imp = d.by_impact.slice(0, 3).map(([s, n]) => `${s.toLowerCase()} (${n})`).join(', ');
   return `Security update fixing ${d.cves.length} vulnerabilit${d.cves.length === 1 ? 'y' : 'ies'} (${sev}). Main risks closed: ${imp}.`;
 }
 
-export function PatchDetail({ assetId, kb, onBack }: { assetId: number; kb: string; onBack: () => void }) {
+const ChangeList = ({ items }: { items: Change[] }) => (
+  <ul className="flex flex-col gap-1.5">
+    {items.map((c, i) => (
+      <li key={i} className="flex gap-2 leading-snug">
+        <span className="shrink-0 self-start rounded-md border border-[#cfe0f0] bg-[#EFF5FA] px-1.5 py-[1px] text-[10.5px] font-semibold text-[#014A81]">{c.area}</span>
+        <span>{c.text}</span>
+      </li>
+    ))}
+  </ul>
+);
+
+/** "26200.10251" style build numbers in a KB title / the asset's os_build */
+const builds = (s: string) => Array.from(String(s || '').matchAll(/\b(\d{5})\.(\d{1,6})\b/g)).map((m) => [Number(m[1]), Number(m[2])] as const);
+
+function onThisPc(d: KbDetails, installed?: string, osBuild?: string | null): string[] {
+  const out: string[] = [];
+  if (installed && installed !== '—') out.push(`Installed on this PC on ${installed}.`);
+  const pc = builds(osBuild || '')[0];
+  const kbB = builds(d.title).filter(([maj]) => pc && maj === pc[0]);
+  if (pc && kbB.length) {
+    const [, min] = kbB[0];
+    out.push(pc[1] === min ? `This PC runs build ${pc[0]}.${pc[1]}, the build this update installs: it is the newest Windows update on this PC.`
+      : pc[1] > min ? `This PC has since moved to build ${pc[0]}.${pc[1]}; later updates carry these fixes forward.`
+      : `This PC reports build ${pc[0]}.${pc[1]}, older than this update's ${pc[0]}.${min}; a restart may still be pending.`);
+  }
+  return out;
+}
+
+export function PatchDetail({ assetId, kb, installed, kind, osBuild, onBack }: { assetId: number; kb: string; installed?: string; kind?: string; osBuild?: string | null; onBack: () => void }) {
   const q = useQuery({
     queryKey: ['asset-patch', assetId, kb], staleTime: 3_600_000, retry: 1,
     queryFn: async () => (await apiClient.get(`/assets/${assetId}/patches/${encodeURIComponent(kb)}`)).data as KbDetails,
@@ -45,12 +75,23 @@ export function PatchDetail({ assetId, kb, onBack }: { assetId: number; kb: stri
   const fixedHere = d?.on_device.filter((f) => f.fixed) ?? [];
   const stillOpen = d?.on_device.filter((f) => !f.fixed) ?? [];
   return (
-    <div data-patch-detail={kb} className="text-[12px] text-[#3a4653]">
+    <div data-patch-detail={kb} className="px-5 py-4 text-[12px] text-[#3a4653]">
       <button type="button" onClick={onBack} className="text-[#005B96] font-semibold text-[11.5px] mb-2">← All patches</button>
       <div className="text-[15px] font-bold text-[#0f1f2b]">{kb}</div>
       {q.isLoading && <div className="text-[#8a95a1] mt-2">Reading Microsoft's details for {kb}…</div>}
       {q.isError && <div className="text-[#b42318] mt-2">Could not reach Microsoft for {kb} right now. Try again in a moment, or open the catalog link below.</div>}
-      {d && !d.found && <div className="text-[#6b7787] mt-2">Microsoft publishes no details for {kb} (no security-guide entry and no support article). This is normal for some servicing-stack and preview updates.</div>}
+      {d && !d.found && (
+        <>
+          <H>What we know</H>
+          <div className="flex flex-col gap-1">
+            {kind && kind !== '—' && <div>Windows records it on this PC as <b className="text-[#0f1f2b]">{kind}</b>.</div>}
+            {installed && installed !== '—' && <div>Installed on this PC on <b className="text-[#0f1f2b]">{installed}</b>.</div>}
+            <div>Microsoft's Security Update Guide lists <b className="text-[#0f1f2b]">no vulnerability</b> fixed by {kb}, so it closes no security findings.</div>
+          </div>
+          <H>Why there is no change list</H>
+          <div className="text-[#6b7787]">Microsoft has published no article for {kb}. Its name and purpose are only in this PC's own Windows Update history, which the scan does not read yet.</div>
+        </>
+      )}
       {d?.found && (
         <>
           {d.title && <div className="text-[12.5px] text-[#0f1f2b] mt-0.5">{d.title}</div>}
@@ -61,6 +102,7 @@ export function PatchDetail({ assetId, kb, onBack }: { assetId: number; kb: stri
           {d.by_severity.length > 0 && <div className="flex flex-wrap gap-1 mt-1.5">{d.by_severity.map(([s, n]) => <Pill key={s} t={s} n={n} />)}</div>}
 
           <H>On this device</H>
+          {onThisPc(d, installed, osBuild).map((t, i) => <div key={i} className="mb-1">{t}</div>)}
           {d.on_device.length === 0 ? (
             <div className="text-[#6b7787]">{d.security ? 'None of the vulnerabilities this patch fixes were ever found on this device.' : 'Not a security patch, so it closes no findings.'}</div>
           ) : (
@@ -77,7 +119,19 @@ export function PatchDetail({ assetId, kb, onBack }: { assetId: number; kb: stri
             </div>
           )}
 
-          {d.notes.length > 0 && (<><H>What Microsoft says it changes</H><ul className="list-disc pl-4 flex flex-col gap-0.5">{d.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></>)}
+          {(d.changes.length > 0 || d.notes.length > 0) && (
+            <>
+              <H>What changed (Microsoft's notes)</H>
+              {d.changes.length > 0 ? <ChangeList items={d.changes} /> : <ul className="list-disc pl-4 flex flex-col gap-1">{d.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+            </>
+          )}
+          {d.inherited && (
+            <>
+              <H>Also included: the changes of {d.inherited.kb}</H>
+              <div className="text-[11px] text-[#8a95a1] mb-1.5">{d.kb} builds on {d.inherited.kb}{d.inherited.title ? ` (${d.inherited.title})` : ''}, so installing it also brings these:</div>
+              <ChangeList items={d.inherited.changes} />
+            </>
+          )}
 
           {d.cves.length > 0 && (
             <>

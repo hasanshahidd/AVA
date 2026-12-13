@@ -75,33 +75,48 @@ def _fetch_html(url: str) -> str:
     return body
 
 
-def _support_page(num: str) -> dict:
-    """{'title', 'notes'} from Microsoft's support article for the KB ({} when there is none)."""
-    body = _fetch_html(f"https://support.microsoft.com/en-us/help/{num}")
+# "[Secure Boot] This update …" — Microsoft's per-area change lines (the real "what changed" list)
+_TAGGED = re.compile(r"^\[([^\]]{2,80})\]\s*(.{20,})$", re.S)
+# an out-of-band update whose change list lives on the update it builds on
+_FROM_KB = re.compile(r"(?i)contains fixes and quality improvements from KB(\d{6,8})")
+_MAX_CHANGE = 700
+
+
+def parse_support_html(body: str, num: str) -> dict:
+    """{'title', 'changes': [{'area', 'text'}], 'notes', 'from_kb'} from a KB support article."""
     if not body or f"KB{num}" not in body:
         return {}
     from bs4 import BeautifulSoup  # installed (bs4 4.12); imported here so the module loads without it
     soup = BeautifulSoup(body, "html.parser")
     title = html.unescape((soup.title.string or "") if soup.title else "").split("|")[0].strip()
+    head = next((h for h in soup.find_all(["h2", "h3"])
+                 if re.search(r"improvement|highlight|summary|fix|resolve", h.get_text(" ", strip=True), re.I)), None)
+    changes: List[dict] = []
     notes: List[str] = []
-    for h in soup.find_all(["h2", "h3"]):
-        if not re.search(r"highlight|improvement|summary|fix|resolve", h.get_text(" ", strip=True), re.I):
-            continue
-        for el in h.find_all_next(["li", "p", "h2"], limit=60):
-            if el.name == "h2" and el is not h:
-                break
-            if el.name == "p" and el.find_parent("li"):
-                continue  # already taken with its <li>
-
-            t = re.sub(r"\s+", " ", el.get_text(" ", strip=True))
-            # sentences only: "Windows 11, version 24H2" (the applies-to list) is too short to be a note
-            if 40 <= len(t) <= 400 and t not in notes and not _BOILERPLATE.search(t):
-                notes.append(t)
-            if len(notes) >= _MAX_NOTES:
-                break
-        if notes:
+    seen: set = set()
+    from_kb = ""
+    for el in (head.find_all_next(["li", "p", "h2"]) if head else []):
+        if el.name == "h2" and el is not head:
             break
-    return {"title": title, "notes": notes}
+        t = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).replace(" :", ":")
+        m = _FROM_KB.search(t)
+        if m and m.group(1) != num:
+            from_kb = f"KB{m.group(1)}"
+        if not t or t in seen or _BOILERPLATE.search(t):
+            continue
+        seen.add(t)
+        tag = _TAGGED.match(t)
+        if tag and not any(c["text"].startswith(tag.group(2)[:80]) for c in changes):
+            text = tag.group(2).strip()
+            changes.append({"area": tag.group(1).strip(),
+                            "text": text if len(text) <= _MAX_CHANGE else text[:_MAX_CHANGE].rsplit(" ", 1)[0] + "…"})
+        elif not tag and len(t) >= 40 and len(notes) < _MAX_NOTES:
+            notes.append(t[:_MAX_CHANGE])   # sentences only: the applies-to list ("Windows 11, version 24H2") is shorter
+    return {"title": title, "changes": changes, "notes": notes, "from_kb": from_kb}
+
+
+def _support_page(num: str) -> dict:
+    return parse_support_html(_fetch_html(f"https://support.microsoft.com/en-us/help/{num}"), num)
 
 
 def kb_details(kb: str) -> dict:
@@ -125,11 +140,18 @@ def kb_details(kb: str) -> dict:
     products = sorted({str(r.get("product")) for r in rows if r.get("product")})
     dates = sorted(str(r.get("releaseDate") or "")[:10] for r in rows if r.get("releaseDate"))
     page = _support_page(num)
+    inherited = None
+    if page.get("from_kb"):   # one hop only: the update this one builds on
+        base = _support_page(kb_number(page["from_kb"]))
+        if base.get("changes"):
+            inherited = {"kb": page["from_kb"], "title": base.get("title") or "", "changes": base["changes"]}
     return {
         "kb": f"KB{num}",
         "found": bool(cves or page),
         "title": page.get("title") or "",
-        "notes": page.get("notes") or [],
+        "changes": page.get("changes") or [],
+        "notes": [] if page.get("changes") else (page.get("notes") or []),
+        "inherited": inherited,
         "security": bool(cves),
         "released": dates[0] if dates else "",
         "products": products[:8], "products_total": len(products),

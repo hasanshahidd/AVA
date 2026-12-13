@@ -34,3 +34,20 @@ def test_old_posture_gets_category_items_on_read_without_losing_fields():
     assert got["has_antivirus"] is True and "category_items" in got and "category_items" not in old
     assert _posture_with_items(None, [{"name": "x"}]) is None
     assert _posture_with_items(old, []) is old
+
+
+def test_support_article_change_lines_and_the_update_it_builds_on():
+    from grc.modules.sbp_inventory.kb_details import parse_support_html
+    body = """<html><head><title>December 10, 2026—KB5143579 (OS Builds 26200.10251) | Microsoft</title></head><body>
+    <h2>Improvements</h2>
+    <p>This security update contains fixes and quality improvements from KB5135566 (released December 8, 2026).</p>
+    <li>Windows 11, version 24H2</li>
+    <p>The following summary outlines key issues addressed by this update.</p>
+    <li>[Printing] This update addresses an issue where printing might fail for zero-size images.</li>
+    <p>[Printing] This update addresses an issue where printing might fail for zero-size images.</p>
+    <h2>Known issues in this update</h2><li>[Bluetooth] Not a change of this update, a known issue listed later.</li>
+    </body></html>"""
+    d = parse_support_html(body, "5143579")
+    assert d["title"].startswith("December 10, 2026") and d["from_kb"] == "KB5135566"
+    assert d["changes"] == [{"area": "Printing", "text": "This update addresses an issue where printing might fail for zero-size images."}]
+    assert parse_support_html("<html>no kb here</html>", "5143579") == {}

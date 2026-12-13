@@ -772,10 +772,12 @@ function LinuxSecurityCards({ A, review }: { A: any; review: Record<string, stri
       {pendRows.length > 0 && (
         <AnimatedModal isOpen={showPending} onClose={() => setShowPending(false)} size="2xl" title="Pending security updates"
           subtitle={`${A.raw.asset?.name || 'This asset'} · ${pending ?? pendRows.length} waiting to install${manager ? ` · ${manager}` : ''}`}>
+          <div className="px-5 py-4">
           {pendRows.some((r) => r.available)
             ? <GenericTable name="Pending security updates" max="max-h-[60vh]" headers={['Package', 'Installed', 'Available', 'From']} rows={pendRows.map((r) => [r.name, r.installed || '—', r.available || '—', r.from || '—'])} />
             : <GenericTable name="Pending security updates" max="max-h-[60vh]" headers={['Package', 'Advisory', 'Severity']} rows={pendRows.map((r) => [r.name, r.from || '—', r.severity || '—'])} />}
           {typeof pending === 'number' && pending > pendRows.length && <div className="text-[11px] text-[#8a95a1] mt-1.5">The scan named the first {pendRows.length} of {pending}.</div>}
+          </div>
         </AnimatedModal>
       )}
     </div>
@@ -917,14 +919,14 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
       {patchRows.length > 0 && (
         <AnimatedModal isOpen={showPatches} onClose={() => { setShowPatches(false); setOpenKb(null); }} size="2xl" title="Installed patches"
           subtitle={`${A.raw.asset?.name || 'This asset'} · ${wu?.hotfix_count ?? patchRows.length} installed${wu?.last_installed ? ` · last on ${String(wu.last_installed).replace(/^(\d\d)\/(\d\d)\/(\d{4}).*/, '$3-$1-$2')}` : ''}`}>
-          {openKb && A.raw.asset?.id ? <PatchDetail assetId={A.raw.asset.id} kb={openKb} onBack={() => setOpenKb(null)} /> : (
-            <>
+          {openKb && A.raw.asset?.id ? <PatchDetail assetId={A.raw.asset.id} kb={openKb} installed={patchRows.find((r) => r.id === openKb)?.installed} kind={patchRows.find((r) => r.id === openKb)?.type} osBuild={A.raw.asset?.os_build || pp?.recon?.windows?.os_build} onBack={() => setOpenKb(null)} /> : (
+            <div className="px-5 py-4">
               {!isFullPatchList(wu, patchRows) && <div className="text-[11px] text-[#9a6410] mb-1.5">This device's last scan{A.raw.asset?.last_seen_at ? ` (${String(A.raw.asset.last_seen_at).slice(0, 10)})` : ''} kept only the latest {patchRows.length} of {wu?.hotfix_count} patches. The next credentialed scan stores the full list.</div>}
               <div className="text-[11px] text-[#8a95a1] mb-1.5">Click a patch to see what it is, why Microsoft released it, what it fixed, and what it fixed on this device.</div>
               <GenericTable name="Installed patches" max="max-h-[60vh]" headers={['KB', 'Type', 'Installed', 'Details']}
                 rows={patchRows.map((r) => [r.id, r.type || '—', r.installed || '—',
                   <span key={r.id} className="flex gap-3 whitespace-nowrap"><button type="button" data-kb-open={r.id} onClick={() => setOpenKb(r.id)} className="text-[#005B96] font-semibold">What it fixed →</button><a href={catalogUrl(r.id)} target="_blank" rel="noopener noreferrer" className="text-[#6b7787]">Catalog ↗</a></span>])} />
-            </>
+            </div>
           )}
         </AnimatedModal>
       )}
