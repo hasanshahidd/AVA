@@ -26,7 +26,8 @@ from __future__ import annotations
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from itertools import islice
+from typing import Any, Dict, List, Optional, Set
 
 from .. import guarded_http as requests
 
@@ -176,10 +177,22 @@ class WazuhAdapter(SiemAdapter):
             if len(batch) < _PAGE:
                 break
         endpoints = [a for a in agents[:limit] if str(a.get("id")) != "000"]  # 000 = the manager itself
-        # SCA is one call per agent; the shared throttle keeps the threads under the manager's rate limit.
+        rep.start(self)
+        # SCA is one call per agent: a bounded share per sync (the rest follow next sync); the shared throttle
+        # keeps the threads under the manager's rate limit.
+        rot = rep.rotation(self, "sca per agent", endpoints, key=lambda a: a.get("id"))
+        sca: Dict[str, Optional[List[Dict[str, Any]]]] = {}
+        it = iter(rot)
         with ThreadPoolExecutor(max_workers=_SCA_WORKERS) as pool:
-            policies = list(pool.map(lambda a: self._sca(str(a.get("id"))), endpoints))
-        devices = [_agent_to_device({**a, **_sca_fields(p)}) for a, p in zip(endpoints, policies)]
+            while batch := [str(a.get("id")) for a in islice(it, _SCA_WORKERS)]:
+                sca.update(zip(batch, pool.map(self._sca, batch)))
+        rep.finish(self, rot)
+        devices = []
+        for a in endpoints:
+            aid = str(a.get("id"))
+            d = _agent_to_device({**a, **_sca_fields(sca[aid])} if aid in sca else a)
+            d.partial = aid not in sca  # SCA read on a later sync: the asset keeps its earlier SCA fields
+            devices.append(d)
         self._extra_reads(devices)
         return devices
 
@@ -194,24 +207,32 @@ class WazuhAdapter(SiemAdapter):
     # ─── syscollector inventory + vulnerabilities (optional) ─────────
 
     def _extra_reads(self, devices: List[EndpointDevice]) -> None:
-        rep.start(self)
         ids = [d.device_id for d in devices]
         inv: Dict[str, Optional[Dict[str, List[Dict[str, Any]]]]] = {}
+        per_agent: List[str] = []
         for kind in _INVENTORY:
-            limit = SYNC_LIMITS["software"]
-            rows = rep.optional_report(self, f"syscollector {kind}", lambda k=kind: self._inventory(k, ids, limit),
-                                       kind="software")
-            inv[kind] = None if rows is None or rep.truncated(self, f"syscollector {kind}") else \
+            what = f"syscollector {kind}"
+            rows = rep.optional_report(self, what, lambda k=kind: self._pages(f"/experimental/syscollector/{k}",
+                                                                              SYNC_LIMITS["software"]), kind="software")
+            if rows is None and self.read_notes[what].startswith("not read"):
+                per_agent.append(kind)  # bulk needs `experimental_features: true`; else read per agent below
+                continue
+            inv[kind] = None if rows is None or rep.truncated(self, what) else \
                 rep.group(rows, lambda r: r.get("agent_id"))
-            rep.count_unmatched(self, f"syscollector {kind}", inv[kind], ids)
+            rep.count_unmatched(self, what, inv[kind], ids)
+        read_inv = self._inventory_per_agent(per_agent, ids, inv) if per_agent else None
+        self._vuln_read: Optional[Set[str]] = None
         vulns = rep.optional_report(self, "vulnerabilities", lambda: self._vulnerabilities(ids), kind="vulns",
                                     empty_is_unknown=False)
         by_agent = rep.group(vulns, lambda r: r.get("agent_id"))
         rep.count_unmatched(self, "vulnerabilities", by_agent, ids)
         complete = not rep.truncated(self, "vulnerabilities")
         for d in devices:
+            read_vulns = vulns is not None and (self._vuln_read is None or d.device_id in self._vuln_read)
             _attach(d, {k: (None if rows is None else rows.get(d.device_id)) for k, rows in inv.items()},
-                    by_agent.get(d.device_id, []) if vulns is not None else None, complete)
+                    by_agent.get(d.device_id, []) if read_vulns else None, complete)
+            d.partial = d.partial or (read_inv is not None and d.device_id not in read_inv) or (
+                vulns is not None and not read_vulns)
 
     def _pages(self, path: str, limit: int) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
@@ -226,32 +247,54 @@ class WazuhAdapter(SiemAdapter):
                 break
         return out[:limit]
 
-    def _inventory(self, kind: str, ids: List[str], limit: int) -> List[Dict[str, Any]]:
-        """Every agent's syscollector rows of one kind: in bulk when experimental features are on, else per agent."""
-        try:
-            return self._pages(f"/experimental/syscollector/{kind}", limit)
-        except RuntimeError as exc:
-            logger.info("Wazuh bulk syscollector %s unavailable (%s); reading per agent", kind, str(exc)[:120])
-        out: List[Dict[str, Any]] = []
-        for agent_id in ids:
-            out += [{**r, "agent_id": r.get("agent_id") or agent_id}
-                    for r in self._pages(f"/syscollector/{agent_id}/{kind}", limit - len(out))]
-            if len(out) >= limit:
-                break
-        return out[:limit]
+    def _inventory_per_agent(self, kinds: List[str], ids: List[str], inv: Dict[str, Any]) -> Set[str]:
+        """The syscollector kinds the bulk read refused, per agent (GET /syscollector/{id}/{kind}): every kind for a
+        bounded share of the agents each sync, the rest on the next ones. A kind refused for an agent is not read
+        for any (noted). Fills inv[kind] = {agent_id: rows}; returns the agents read."""
+        rot = rep.rotation(self, "syscollector per agent", ids, key=str)
+        got: Dict[str, Dict[str, List[Dict[str, Any]]]] = {k: {} for k in kinds}
+        failed: Dict[str, str] = {}
+        for agent_id in rot:
+            for kind in kinds:
+                if kind in failed:
+                    continue
+                try:
+                    rows = self._pages(f"/syscollector/{agent_id}/{kind}", SYNC_LIMITS["software"])
+                except Exception as exc:  # noqa: BLE001 - an optional report never fails the device sync
+                    failed[kind] = str(exc)[:200]
+                    continue
+                if rows:  # an empty answer is "not measured", never "nothing installed"
+                    got[kind][agent_id] = [{**r, "agent_id": r.get("agent_id") or agent_id} for r in rows]
+        read = rot.read_keys
+        rep.finish(self, rot)
+        for kind in kinds:
+            what = f"syscollector {kind}"
+            if kind in failed:
+                self.read_notes[what], inv[kind] = f"not read: {failed[kind]}", None
+            else:
+                self.read_notes[what] = f"{sum(map(len, got[kind].values()))} rows (per agent)"
+                inv[kind] = {a: rows for a, rows in got[kind].items() if a in read}
+        return read
 
     def _vulnerabilities(self, ids: List[str]) -> List[Dict[str, Any]]:
-        """Open CVEs per agent: the 4.8+ state index, else the pre-4.8 manager endpoint."""
+        """Open CVEs per agent: the 4.8+ state index, else the pre-4.8 manager endpoint (a bounded share of the
+        agents per sync; self._vuln_read = the agents read)."""
         try:
-            return [_state_vuln(h.get("_source") or {}) for h in self._scroll("wazuh-states-vulnerabilities-*")]
+            return self._scroll("wazuh-states-vulnerabilities-*")
         except LookupError:  # no state index: a manager before 4.8
+            rot = rep.rotation(self, "vulnerabilities per agent", ids, key=str)
             out: List[Dict[str, Any]] = []
-            for agent_id in ids:
+            for agent_id in rot:
                 out += [{**_legacy_vuln(r), "agent_id": agent_id}
                         for r in self._pages(f"/vulnerability/{agent_id}", SYNC_LIMITS["vulns"] - len(out))]
-            return out[:SYNC_LIMITS["vulns"]]
+                if len(out) >= SYNC_LIMITS["vulns"]:
+                    break  # this agent counts as not read: its rows are dropped below and read next sync
+            self._vuln_read = rot.read_keys
+            rep.finish(self, rot)
+            return [r for r in out if r["agent_id"] in self._vuln_read]
 
     def _scroll(self, index: str) -> List[Dict[str, Any]]:
+        """Every vulnerability state document, each page converted as it arrives (raw hits are not kept)."""
         url, auth = self._indexer()
         resp = requests.post(f"{url}/{index}/_search", params={"scroll": "2m"}, auth=auth, verify=self.verify_ssl,
                              json={"size": _VULN_PAGE, "query": {"match_all": {}}}, timeout=120)
@@ -266,7 +309,8 @@ class WazuhAdapter(SiemAdapter):
                     raise http_error("Wazuh indexer vulnerability search", resp)
                 body = resp.json() or {}
                 sid, batch = body.get("_scroll_id"), (body.get("hits") or {}).get("hits") or []
-                hits.extend(batch)
+                hits.extend(_state_vuln(h.get("_source") or {}) for h in batch)
+                del body
                 if not batch or not sid or len(hits) >= SYNC_LIMITS["vulns"]:
                     break
                 resp = requests.post(f"{url}/_search/scroll", auth=auth, verify=self.verify_ssl, timeout=120,

@@ -24,10 +24,14 @@ from typing import Any, Dict, List, Optional
 from ..base import CmdbAdapter, ConfigurationItem, ConnectionTestResult
 from ..registry import ProviderField, ProviderMeta
 from . import _cmdb_kit as kit
+from . import _device_reports as rep
 from ._saas_http import base_url, check, http, probe
 
 LABEL = "Freshservice"
 _PAGE = 100  # Freshservice per_page maximum
+# The per-application installations read must finish in one sync (a device's list needs every application), so it
+# gets a longer budget than the per-asset reads that go round over syncs.
+_INSTALL_SECONDS = 3 * rep.ITEM_SECONDS
 _SUFFIX = re.compile(r"_\d+$")
 _PEOPLE = ("requester", "agent")   # relationship ends that are people: kind kept, id not
 _CONTRACT_KEYS = ("id", "name", "contract_number", "contract_type_id", "status", "start_date", "end_date",
@@ -87,23 +91,35 @@ class FreshserviceAssetsAdapter(CmdbAdapter):
         sw = self._software(known)
         rels = self._relationships(known)
         contracts = self._contracts(known)
+        # one call per asset: a share of the assets each sync (rep.Rotation), the rest on the following syncs
+        rot = rep.rotation(self, "components per asset", known, key=str)
         comps = kit.extra_read(self, "components (assets/{display_id}/components)",
-                               lambda: [(d, self._list(f"/api/v2/assets/{d}/components", "components")) for d in known],
+                               lambda: [(d, self._list(f"/api/v2/assets/{d}/components", "components")) for d in rot],
                                limit=10 ** 9)
-        comps_by = dict(comps) if comps is not None else None
-        return [_to_ci(a, sw, rels, contracts, comps_by) for a in assets]
+        rep.finish(self, rot)
+        comps_by = dict(comps) if comps is not None else {}
+        cis = []
+        for a in assets:
+            ci = _to_ci(a, sw, rels, contracts, comps_by)
+            ci.partial = str(a.get("display_id")) not in comps_by  # components wait for a later sync: kept
+            cis.append(ci)
+        return cis
 
     def _software(self, known: set) -> Optional[Dict[str, List[Dict[str, Any]]]]:
         """display_id -> [{app, installation}] from GET /api/v2/applications and, per application that is
         installed anywhere, GET /api/v2/applications/{id}/installations (installation_machine_id = the
         device's display id)."""
         def read():
-            rows = []
-            for app in self._list("/api/v2/applications", "applications", "application"):
-                if app.get("installation_count") == 0:
-                    continue
-                for inst in self._list(f"/api/v2/applications/{app.get('id')}/installations", "installations"):
-                    rows.append({"app": app, "installation": inst})
+            apps = [a for a in self._list("/api/v2/applications", "applications", "application")
+                    if a.get("installation_count") != 0]
+            rot = rep.Rotation({}, "installations", apps, key=lambda a: a.get("id"), seconds=_INSTALL_SECONDS)
+            rows = [{"app": app, "installation": inst} for app in rot
+                    for inst in self._list(f"/api/v2/applications/{app.get('id')}/installations", "installations")]
+            if rot.done < len(apps):
+                # shortcut: a cut-off read writes no software lists (the assets keep theirs) and starts over next
+                # sync; merge per application in land_software if a tenant's applications outgrow _INSTALL_SECONDS
+                raise RuntimeError(f"read {rot.done} of {len(apps)} applications within this sync's budget; "
+                                   "installed-software lists kept until one sync reads every application")
             return rows
         got = kit.extra_read(self, "software installations (applications/{id}/installations)", read)
         if got is None:

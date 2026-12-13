@@ -447,14 +447,20 @@ class LansweeperAdapter(CmdbAdapter):
             return {"site_id": site, "sites_visible": len(sites)}
         return probe(LABEL, run, "Connected to Lansweeper: site is accessible.")
 
-    def _read(self, fields: List[str], limit: int) -> List[Dict[str, Any]]:
-        items: List[Dict[str, Any]] = []
+    def _read(self, fields: List[str], limit: int, on_page=None) -> List[Dict[str, Any]]:
+        """Up to `limit` assets with `fields`; with `on_page`, each page goes to it as it arrives and is not kept
+        (a count placeholder per item is returned, so the caller still sees how many were read)."""
+        items: List[Any] = []
         page, cursor = "FIRST", None
         while len(items) < limit:
             res = (self._gql(_assets_query(self._site_id(), page, cursor, fields)).get("site") or {}) \
                 .get("assetResources") or {}
-            got = res.get("items") or []
-            items.extend(i for i in got if isinstance(i, dict))
+            got = [i for i in res.get("items") or [] if isinstance(i, dict)][:limit - len(items)]
+            if on_page:
+                on_page(got)
+                items.extend([None] * len(got))
+            else:
+                items.extend(got)
             cursor = (res.get("pagination") or {}).get("next")
             if not got or not cursor:
                 break
@@ -469,15 +475,23 @@ class LansweeperAdapter(CmdbAdapter):
         missing: set = set()
         for n, fields in enumerate(_chunks(), 1):
             what = f"asset details part {n} ({fields[1].split('.')[0]}..{fields[-1].split('.')[0]})"
-            got = kit.extra_read(self, what, lambda: self._read(fields, limit), limit=limit + 1)
+            unmatched = [0]
+
+            def merge(page: List[Dict[str, Any]]) -> None:  # each page merged as it arrives, never a whole chunk held
+                for i in page:
+                    if str(i.get("key")) in by_key:
+                        _merge(by_key[str(i.get("key"))], i)
+                    else:
+                        unmatched[0] += 1
+            got = kit.extra_read(self, what, lambda: self._read(fields, limit, merge), limit=limit + 1)
             if got is None:
                 missing.update(f.split(".")[0] for f in fields[1:])
                 continue
-            kit.unmatched(self, what, sum(1 for i in got if str(i.get("key")) not in by_key))
-            for i in got:
-                if str(i.get("key")) in by_key:
-                    _merge(by_key[str(i.get("key"))], i)
-        return [_to_ci(i, missing) for i in items]
+            kit.unmatched(self, what, unmatched[0])
+        cis = [_to_ci(i, missing) for i in items]
+        for ci in cis:  # a part not read (refused, or failed part-way) keeps what the assets hold
+            ci.partial = bool(missing)
+        return cis
 
 
 def _merge(into: Dict[str, Any], more: Dict[str, Any]) -> None:

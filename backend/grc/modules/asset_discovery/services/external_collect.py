@@ -240,6 +240,26 @@ def _at_limit(notes: Optional[List[str]], what: str, n: int) -> bool:
     return False
 
 
+_NAME_SECONDS = 300.0  # per-name reads one source may spend in one run (the connectors' ITEM_SECONDS)
+
+
+def _rotate(cursor: Optional[Dict[str, Any]], what: str, items) -> Any:
+    """One run's share of a per-name / per-address read (connectors' Rotation): it starts where the last run
+    stopped (`cursor`, this source's cursors, kept on its sync history) and stops at the per-source time budget."""
+    from grc.modules.connectors.providers._device_reports import Rotation
+    return Rotation({} if cursor is None else cursor, what, items, key=lambda i: i, seconds=_NAME_SECONDS)
+
+
+def _rotated(notes: Optional[List[str]], rot: Any, read: Set[str], names_of) -> List[Dict[str, Any]]:
+    """Store where the next run continues, note a partial read ("partial: ...", not a cut: the names it did read
+    are complete) and mark each name whose per-name read did not happen this run: its card keeps the fields it
+    holds and its CVEs are not closed (easm_sync)."""
+    note = rot.finish()
+    if note:
+        _note(notes, f"partial: {rot.what}: {note.replace('sync', 'run')}")
+    return [{"name": n, "partial": True} for item in rot.order if item not in read for n in names_of(item)]
+
+
 def _no_whois(rec: Any) -> Dict[str, Any]:
     """The vendor record minus its whois block (registrant names / e-mails are personal data)."""
     return {k: v for k, v in rec.items() if k not in ("whois", "whois_data")} if isinstance(rec, dict) else {}
@@ -256,8 +276,8 @@ def _cve_row(cve: Any, *, software: Any = None, vendor: Any = None, version: Any
     return {k: v for k, v in row.items() if v not in (None, "")}
 
 
-def fetch_shodan(domain: str, api_key: Optional[str], *,
-                 timeout: int = DEFAULT_TIMEOUT, notes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def fetch_shodan(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_TIMEOUT,
+                 notes: Optional[List[str]] = None, cursor: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Shodan passive DNS (subdomains) + host-search banners + each address's full host record.
 
     `GET /dns/domain/{domain}?page=n` yields the name list (`subdomains[]` bare labels and
@@ -330,7 +350,9 @@ def fetch_shodan(domain: str, api_key: Optional[str], *,
             break
         page += 1
 
-    for i, (ip, names) in enumerate(sorted(names_by_ip.items())):
+    rot, read = _rotate(cursor, f"{domain} host records", names_by_ip), set()
+    for i, ip in enumerate(rot):
+        names = names_by_ip[ip]
         if i:
             time.sleep(_SHODAN_HOST_SPACING_S)  # Shodan's documented 1 request a second
         try:
@@ -342,6 +364,7 @@ def fetch_shodan(domain: str, api_key: Optional[str], *,
         except Exception as exc:  # noqa: BLE001 - the banners from the search stand
             _note(notes, f"not read: host record of {ip} ({exc})")
             continue
+        read.add(ip)
         if not isinstance(host, dict):
             continue
         for h in names:
@@ -355,6 +378,7 @@ def fetch_shodan(domain: str, api_key: Optional[str], *,
                                     "cpes": list(b.get("cpe23") or b.get("cpe") or []), "cve_rows": _shodan_cves(b)})
             if host.get("last_update") and str(host["last_update"]) > str(agg.get("last_update") or ""):
                 agg["last_update"] = host["last_update"]
+    records.extend(_rotated(notes, rot, read, lambda ip: names_by_ip[ip]))
     for h, agg in hosts.items():
         raw = {"matches": agg["matches"], **({"hosts": agg["hosts"]} if agg.get("hosts") else {})}
         records.append({"name": h, "vendor": {k: v for k, v in agg.items() if k not in ("matches", "hosts")},
@@ -614,8 +638,8 @@ def _censys_host(host: Dict[str, Any]) -> Dict[str, Any]:
 _ST_API = "https://api.securitytrails.com/v1"
 
 
-def fetch_securitytrails(domain: str, api_key: Optional[str], *,
-                         timeout: int = DEFAULT_TIMEOUT, notes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def fetch_securitytrails(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_TIMEOUT,
+                         notes: Optional[List[str]] = None, cursor: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """SecurityTrails: the subdomain list, then everything the API documents about each name.
 
     CRITICAL: `/domain/{domain}/subdomains` returns BARE LABELS ("www", "mail.corp"), NOT FQDNs — each
@@ -657,7 +681,8 @@ def fetch_securitytrails(domain: str, api_key: Optional[str], *,
         for n in {_norm_name(x) for x in c.get("dns_names") or [] if isinstance(x, str)}:
             records.append({"name": n, "vendor": {"certificates": [c]}, "_st_cert": c})
 
-    for i, name in enumerate(names):
+    rot, read = _rotate(cursor, f"{domain} name details", names), set()
+    for i, name in enumerate(rot):
         try:
             detail = get(f"/domain/{name}")
         except _RateLimited as exc:
@@ -666,8 +691,10 @@ def fetch_securitytrails(domain: str, api_key: Optional[str], *,
         except Exception as exc:  # noqa: BLE001
             _note(notes, f"not read: details of {name} ({exc})")
             continue
+        read.add(name)
         if isinstance(detail, dict) and detail:
             records.append({"name": name, "vendor": _st_fold(detail), "vendor_raw": detail})
+    records.extend(_rotated(notes, rot, read, lambda n: [n]))
     return _st_merge_certs(records)
 
 
@@ -754,10 +781,11 @@ _OTX = "https://otx.alienvault.com/api/v1/indicators"
 # Indicator sections the OTX DirectConnect API documents (whois is left out: registrant data is personal).
 _OTX_DOMAIN_SECTIONS = ("geo", "malware", "url_list", "http_scans")
 _OTX_HOST_SECTIONS = ("general", "geo", "malware", "url_list", "http_scans")
+_OTX_CALL_SPACING_S = 0.4  # OTX allows 10,000 requests an hour per key: about 2.5 a second
 
 
-def fetch_otx(domain: str, api_key: Optional[str], *,
-              timeout: int = DEFAULT_TIMEOUT, notes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def fetch_otx(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_TIMEOUT,
+              notes: Optional[List[str]] = None, cursor: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """AlienVault OTX: `GET /indicators/domain/{d}/passive_dns` -> passive_dns[] of {hostname, address,
     record_type} (one unpaged reply), the seed domain's general / geo / malware / url_list / http_scans
     sections, and every in-scope hostname's own sections (`/indicators/hostname/{h}/{section}`). A section
@@ -785,26 +813,31 @@ def fetch_otx(domain: str, api_key: Optional[str], *,
             seed[section] = got
     if seed:
         records.append({"name": domain, "vendor": seed})
-    hostnames = sorted({_norm_name(r["name"]) for r in records if r.get("name")} - {domain})
-    for i, h in enumerate(hostnames):
-        if not _in_scope(h, domain):
-            continue
+    hostnames = sorted(h for h in {_norm_name(r["name"]) for r in records if r.get("name")} - {domain}
+                       if _in_scope(h, domain))
+    rot, read, stopped = _rotate(cursor, f"{domain} hostname sections", hostnames), set(), False
+    for i, h in enumerate(rot):
         sections: Dict[str, Any] = {}
         for section in _OTX_HOST_SECTIONS:
+            time.sleep(_OTX_CALL_SPACING_S)
             try:
                 got = get("hostname", h, section)
             except _RateLimited as exc:
                 _note(notes, f"cut short: hostname sections stopped after {i} of {len(hostnames)} names ({exc})")
-                return records
+                stopped = True
+                break
             except Exception as exc:  # noqa: BLE001
                 _note(notes, f"not read: hostname {section} section ({exc})")
                 continue
             if isinstance(got, dict) and got:
                 sections[section] = got
+        if stopped:
+            break
+        read.add(h)
         if sections:
             general = sections.pop("general", {})
             records.append({"name": h, "vendor": {**_no_whois(general), **sections}})
-    return records
+    return records + _rotated(notes, rot, read, lambda h: [h])
 
 
 _FULLHUNT = "https://fullhunt.io/api/v1"
@@ -867,8 +900,8 @@ def _fofa_size(fields) -> int:
     return 500 if "body" in fields else 2000 if {"cert", "banner"} & set(fields) else _FOFA_PAGE
 
 
-def fetch_fofa(domain: str, api_key: Optional[str], *, email: Optional[str] = None,
-               timeout: int = DEFAULT_TIMEOUT, notes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def fetch_fofa(domain: str, api_key: Optional[str], *, email: Optional[str] = None, timeout: int = DEFAULT_TIMEOUT,
+               notes: Optional[List[str]] = None, cursor: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """FOFA search `domain="{d}"`: `GET /api/v1/search/all?qbase64=...&fields=<every field the account's
     tier opens>&page=n&size=<cap>` -> results[] rows, `size` = total matches, then the host aggregation
     `GET /api/v1/host/{name}?detail=true` (ports with products) per name. `host` may carry a scheme and
@@ -932,7 +965,8 @@ def fetch_fofa(domain: str, api_key: Optional[str], *, email: Optional[str] = No
         if page * size >= int(body.get("size") or 0) or _at_limit(notes, "search", len(records)):
             break
         page += 1
-    for i, name in enumerate(sorted(hosts)):
+    rot, read = _rotate(cursor, f"{domain} host aggregation", hosts), set()
+    for i, name in enumerate(rot):
         if i:
             time.sleep(_FOFA_HOST_SPACING_S)
         try:
@@ -945,6 +979,7 @@ def fetch_fofa(domain: str, api_key: Optional[str], *, email: Optional[str] = No
         if detail.get("error"):
             _note(notes, f"not read: host aggregation ({str(detail.get('errmsg'))[:120]})")
             break
+        read.add(name)
         agg = hosts[name]
         agg["host_detail"] = detail
         for p in detail.get("ports") or []:
@@ -958,7 +993,7 @@ def fetch_fofa(domain: str, api_key: Optional[str], *, email: Optional[str] = No
                     "vendor_raw": {"fields": list(fields), "results": agg["results"],
                                    **({"host": agg["host_detail"]} if agg.get("host_detail") else {})}}
                    for n, agg in hosts.items())
-    return records
+    return records + _rotated(notes, rot, read, lambda n: [n])
 
 
 _NETLAS_PAGE, _NETLAS_MAX_START = 20, 9980  # Netlas serves 20 documents a call; `start` goes to 9,980
@@ -987,8 +1022,8 @@ def _netlas_search(index: str, q: str, api_key: str, timeout: int, notes: Option
             return
 
 
-def fetch_netlas(domain: str, api_key: Optional[str], *,
-                 timeout: int = DEFAULT_TIMEOUT, notes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def fetch_netlas(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_TIMEOUT,
+                 notes: Optional[List[str]] = None, cursor: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Netlas: domains search `GET /api/domains/?q=...` (DNS records per name) and responses search
     `GET /api/responses/?q=host:...` (every scanned service: port, protocol, http, certificate, cve[],
     tag[], geo, isp, whois.asn), API key as Bearer, 20 a call by `start`. Services fold per host."""
@@ -1018,7 +1053,8 @@ def fetch_netlas(domain: str, api_key: Optional[str], *,
     records.extend({"name": n, "vendor": {k: v for k, v in agg.items() if k != "responses"},
                     "vendor_raw": {"responses": agg["responses"]}} for n, agg in hosts.items())
     names = sorted({n for n in (_norm_name(r.get("name") or "") for r in records) if n and _in_scope(n, domain)})
-    for i, name in enumerate(names):
+    rot, read = _rotate(cursor, f"{domain} host summaries", names), set()
+    for i, name in enumerate(rot):
         if i:
             time.sleep(_NETLAS_HOST_SPACING_S)
         try:
@@ -1028,9 +1064,10 @@ def fetch_netlas(domain: str, api_key: Optional[str], *,
             _note(notes, f"{'not read' if not i else 'cut short'}: host summary from {name} on, "
                          f"{len(names) - i} of {len(names)} names ({exc})")
             break
+        read.add(name)
         if isinstance(body, dict) and body:
             records.append({"name": name, "vendor": _netlas_host(body), "vendor_raw": {"host": body}})
-    return records
+    return records + _rotated(notes, rot, read, lambda n: [n])
 
 
 _NETLAS_HOST_SPACING_S = 1.0  # 60 requests a minute
@@ -1178,17 +1215,19 @@ def _urlscan_request(r: Dict[str, Any]) -> Dict[str, Any]:
 # provider key -> callable(domain, creds, timeout[, notes]). Adding a keyed source is one fetcher above +
 # one row here + its connector adapter (connectors/providers/<key>.py). `notes` collects what a source could
 # not read (plan, quota, rate limit) for its connector's sync history.
-KEYED_SOURCES = {
-    "shodan": lambda d, c, t, n=None: fetch_shodan(d, c.get("api_key"), timeout=t, notes=n),
-    "censys": lambda d, c, t, n=None: fetch_censys(d, c.get("personal_access_token"), c.get("organization_id"),
-                                                   timeout=t, notes=n),
-    "securitytrails": lambda d, c, t, n=None: fetch_securitytrails(d, c.get("api_key"), timeout=t, notes=n),
-    "virustotal": lambda d, c, t, n=None: fetch_virustotal(d, c.get("api_key"), timeout=t, notes=n),
-    "otx": lambda d, c, t, n=None: fetch_otx(d, c.get("api_key"), timeout=t, notes=n),
-    "fullhunt": lambda d, c, t, n=None: fetch_fullhunt(d, c.get("api_key"), timeout=t, notes=n),
-    "fofa": lambda d, c, t, n=None: fetch_fofa(d, c.get("api_key"), email=c.get("email"), timeout=t, notes=n),
-    "netlas": lambda d, c, t, n=None: fetch_netlas(d, c.get("api_key"), timeout=t, notes=n),
-    "urlscan": lambda d, c, t, n=None: fetch_urlscan(d, c.get("api_key"), timeout=t, notes=n),
+KEYED_SOURCES = {  # (domain, creds, timeout, notes, cursor): cursor = this source's per-name read cursors
+    "shodan": lambda d, c, t, n=None, cur=None: fetch_shodan(d, c.get("api_key"), timeout=t, notes=n, cursor=cur),
+    "censys": lambda d, c, t, n=None, cur=None: fetch_censys(d, c.get("personal_access_token"), c.get("organization_id"),
+                                                             timeout=t, notes=n),
+    "securitytrails": lambda d, c, t, n=None, cur=None: fetch_securitytrails(d, c.get("api_key"), timeout=t, notes=n,
+                                                                             cursor=cur),
+    "virustotal": lambda d, c, t, n=None, cur=None: fetch_virustotal(d, c.get("api_key"), timeout=t, notes=n),
+    "otx": lambda d, c, t, n=None, cur=None: fetch_otx(d, c.get("api_key"), timeout=t, notes=n, cursor=cur),
+    "fullhunt": lambda d, c, t, n=None, cur=None: fetch_fullhunt(d, c.get("api_key"), timeout=t, notes=n),
+    "fofa": lambda d, c, t, n=None, cur=None: fetch_fofa(d, c.get("api_key"), email=c.get("email"), timeout=t, notes=n,
+                                                         cursor=cur),
+    "netlas": lambda d, c, t, n=None, cur=None: fetch_netlas(d, c.get("api_key"), timeout=t, notes=n, cursor=cur),
+    "urlscan": lambda d, c, t, n=None, cur=None: fetch_urlscan(d, c.get("api_key"), timeout=t, notes=n),
 }
 
 
@@ -1266,10 +1305,14 @@ def _merge_names(domain: str, sourced: List[Any]) -> Dict[str, Dict[str, Any]]:
             name = _norm_name(rec.get("name", ""))
             if not name or not _in_scope(name, domain):
                 continue
+            if rec.get("partial"):  # this source's per-name read of the name waits for a later run (adds no name)
+                if name in merged:
+                    merged[name]["partial"].add(tag)
+                continue
             b = merged.setdefault(name, {
                 "evidence": set(), "ips": set(),
                 "open_ports": set(), "services": [], "cpes": set(), "vendor": {}, "vendor_raw": {},
-                "cve_rows": {},
+                "cve_rows": {}, "partial": set(),
             })
             b["evidence"].add(tag)
             b["ips"].update(rec.get("ips") or [])
@@ -1289,7 +1332,8 @@ def _merge_names(domain: str, sourced: List[Any]) -> Dict[str, Dict[str, Any]]:
 
 def _connector_sections(fqdn: str, vendor: Dict[str, Dict[str, Any]],
                         vendor_raw: Dict[str, Dict[str, Any]],
-                        cve_rows: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
+                        cve_rows: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+                        partial: Optional[Set[str]] = None) -> Dict[str, Any]:
     """{provider: {record_id, data, raw[, cves]}}: each source's registered asset fields for this name
     (data), everything it sent about the name (raw, whois dropped) and, when the source measured the
     name's services, the CVEs it names there (cves, for the vulnerability register)."""
@@ -1307,6 +1351,9 @@ def _connector_sections(fqdn: str, vendor: Dict[str, Dict[str, Any]],
     for provider, rows in (cve_rows or {}).items():
         if provider in out:
             out[provider]["cves"] = rows
+    for provider in partial or ():  # not fully read this run: the card keeps earlier fields, no CVE is closed
+        if provider in out:
+            out[provider]["partial"] = True
     return out
 
 
@@ -1315,6 +1362,7 @@ def collect_domain(domain: str, *, resolve: bool = True,
                    max_names: int = DEFAULT_MAX_NAMES,
                    sources: Optional[Dict[str, Dict[str, str]]] = None,
                    notes: Optional[Dict[str, List[str]]] = None,
+                   cursors: Optional[Dict[str, Dict[str, Any]]] = None,
                    ) -> List[Dict[str, Any]]:
     """One domain seed -> observation-shaped dicts, one per in-scope name.
 
@@ -1331,6 +1379,8 @@ def collect_domain(domain: str, *, resolve: bool = True,
     logged and skipped — one dead source never kills the others or the run.
     `notes` (optional) collects, per provider, what a source could not read (plan, quota, rate limit,
     a failed source) so the caller can put it on the connector's sync history.
+    `cursors` (optional) holds, per provider, where its per-name reads stopped; each source continues there and
+    stores where the next run continues (the caller keeps them on the connector's sync history).
     """
     domain = _norm_domain(domain)
     sources = sources or {}
@@ -1362,7 +1412,8 @@ def collect_domain(domain: str, *, resolve: bool = True,
         attempted += 1
         try:
             sourced.append((provider, fetch(domain, sources[provider] or {}, timeout,
-                                            None if notes is None else notes.setdefault(provider, []))))
+                                            None if notes is None else notes.setdefault(provider, []),
+                                            None if cursors is None else cursors.setdefault(provider, {}))))
         except Exception as exc:
             logger.warning("external_collect: %s source failed for %s", provider, domain, exc_info=True)
             if notes is not None:
@@ -1407,7 +1458,7 @@ def collect_domain(domain: str, *, resolve: bool = True,
             open_ports=sorted(b["open_ports"]) or None,
             services=b["services"] or None,
             cpes=sorted(b["cpes"]) or None,
-            connectors=_connector_sections(fqdn, b["vendor"], b["vendor_raw"], b["cve_rows"]) or None,
+            connectors=_connector_sections(fqdn, b["vendor"], b["vendor_raw"], b["cve_rows"], b["partial"]) or None,
         ))
     return observations
 

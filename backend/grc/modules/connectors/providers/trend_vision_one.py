@@ -26,6 +26,7 @@ api.xdr.trendmicro.co.jp, api.mea.xdr.trendmicro.com.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
@@ -45,6 +46,9 @@ _DEVICE_TOP = 1000  # documented maximum `top` of the endpoint list
 _CREM_TOP = 200     # documented maximum `top` of asrm/vulnerableDevices
 _APPS_TOP = 1000    # documented maximum `top` of asrm/highRiskDevices and attackSurfaceLocalApps
 _CVE_CLOSED = {"closed", "mitigated"}
+# shortcut: device app lists are only written by a sync that reads every app's /devices within this time (a partial
+# pass would shorten lists); past it the assets keep their lists. Keep app rows between syncs if a tenant outgrows it.
+_APPS_SECONDS = 3 * rep.ITEM_SECONDS
 
 
 class TrendVisionOneAdapter(SiemAdapter):
@@ -83,24 +87,36 @@ class TrendVisionOneAdapter(SiemAdapter):
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         rows = self._items(f"{self._base()}/v3.0/endpointSecurity/endpoints", {"top": _DEVICE_TOP}, limit,
                            "endpoint list")
+        rep.start(self)
         devices = [_endpoint_to_device(e) for e in self._with_details(rows)]
+        for d in devices:  # details read on a later sync: the asset keeps the detail fields it holds
+            d.partial = d.device_id not in self._details_read
         self._crem(devices)
         return devices
 
     def _with_details(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Each row merged with its endpoint details (a 429 waits and retries); a refused call (no role, API
-        error) stops further detail calls, so the remaining rows keep the list record only."""
-        out, details_ok = [], True
-        for e in rows:
-            detail = self._details(e.get("agentGuid")) if details_ok else None
-            details_ok = details_ok and detail is not None
-            out.append(_merge(detail or {}, e))
-        return out
+        """Each row merged with its endpoint details (a 429 waits and retries), for a bounded share of the
+        endpoints per sync (the rest on the next ones; self._details_read = the agentGuids read); a refused call
+        (no role, API error) stops further detail calls, so the remaining rows keep the list record only."""
+        rot = rep.rotation(self, "endpoint details", rows, key=lambda e: e.get("agentGuid"))
+        details: Dict[str, Dict[str, Any]] = {}
+        refused = False
+        for e in rot:
+            detail = self._details(e.get("agentGuid"))
+            if detail is None:
+                refused = True
+                break
+            details[str(e.get("agentGuid"))] = detail
+        self._details_read = set(details)
+        rep.finish(self, rot)
+        if refused:
+            self.read_notes["endpoint details"] = (f"stopped after {len(details)} of {len(rows)}: the API refused "
+                                                   "endpoint details; the assets keep the detail fields they hold")
+        return [_merge(details.get(str(e.get("agentGuid"))) or {}, e) for e in rows]
 
     # ─── Cyber Risk Exposure Management (optional) ───────────────────
 
     def _crem(self, devices: List[EndpointDevice]) -> None:
-        rep.start(self)
         base = f"{self._base()}/v3.0/asrm"
         def unique(pairs) -> Dict[str, Any]:  # a name / IP two devices share (NAT, VDI, DHCP) matches neither
             seen: Dict[str, Any] = {}
@@ -120,7 +136,10 @@ class TrendVisionOneAdapter(SiemAdapter):
         risky = rep.optional_report(self, "high-risk devices", lambda: self._items(
             f"{base}/highRiskDevices", {"top": _APPS_TOP}, SYNC_LIMITS["devices"], "high-risk devices"),
             empty_is_unknown=False)
+        self._apps_cut = None
         apps = rep.optional_report(self, "local applications", lambda: self._local_apps(base), kind="software")
+        if self._apps_cut:
+            self.read_notes["local applications"] = self._apps_cut
         unmatched: Dict[str, int] = {}
 
         def by_device(rows: Optional[List[Dict[str, Any]]], what: str, name_key: str, ip_key: str) -> Dict[str, Any]:
@@ -136,7 +155,7 @@ class TrendVisionOneAdapter(SiemAdapter):
         scores = by_device(risky, "high-risk devices", "deviceName", "ip")
         progs = by_device(apps, "local applications", "name", "ipAddresses")
         self.unmatched.update(unmatched)
-        cut_apps = rep.truncated(self, "local applications")
+        cut_apps = rep.truncated(self, "local applications") or bool(self._apps_cut)
         # cut off, or a row we could not place (its device may be one of ours): never read as "fixed"
         cut_vulns = vuln is not None and (len(vuln) >= SYNC_LIMITS["devices"] or bool(unmatched.get("vulnerable devices")))
         if cut_vulns:
@@ -146,12 +165,19 @@ class TrendVisionOneAdapter(SiemAdapter):
                     if vuln is not None else None,
                     (scores.get(d.device_id) or [None])[0], None if cut_apps or apps is None else progs.get(d.device_id))
             d.vulnerabilities_complete = not cut_vulns  # a cut-off list never closes the CVEs it did not reach
+            d.partial = d.partial or bool(self._apps_cut)  # the app count read earlier stays on the asset
 
     def _local_apps(self, base: str) -> List[Dict[str, Any]]:
         """attackSurfaceLocalApps lists apps, not devices: each app's /devices rows, tagged with the app."""
         out: List[Dict[str, Any]] = []
-        for app in self._items(f"{base}/attackSurfaceLocalApps", {"top": _APPS_TOP}, SYNC_LIMITS["software"],
-                               "local applications"):
+        apps = self._items(f"{base}/attackSurfaceLocalApps", {"top": _APPS_TOP}, SYNC_LIMITS["software"],
+                           "local applications")
+        deadline = time.monotonic() + _APPS_SECONDS
+        for n, app in enumerate(apps):
+            if n and time.monotonic() >= deadline:
+                self._apps_cut = (f"cut short: the devices of {n} of {len(apps)} applications were read in this sync's "
+                                  "time; the assets keep their software lists")
+                break
             for dev in self._items(f"{base}/attackSurfaceLocalApps/{quote(str(app.get('id')), safe='')}/devices",
                                    None, SYNC_LIMITS["software"], "local application devices"):
                 out.append({**dev, "_app": app})
