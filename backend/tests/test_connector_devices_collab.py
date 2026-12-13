@@ -113,7 +113,7 @@ def test_webex_devices_land_on_assets_and_score(monkeypatch, db):
     assert data["error_codes"] == ["sipprofileregistration"] and data["workspace_id"] == "WS-1"
     assert data["last_seen"] == "2023-08-15T14:04:00.444Z" and data["active_interface"] == "wired"
     assert "PERSON-SECRET" not in str(sec) and "sample_device@" not in str(sec)    # no personal data kept
-    assert (known.ip_address, known.primary_mac, known.model) == ("10.20.0.31", "11:22:33:44:AA:FF", "Cisco Webex DX80")
+    assert (known.ip_address, known.primary_mac, known.model) == ("10.20.0.31", "11:22:33:44:aa:ff", "Cisco Webex DX80")
 
     by = _factors(known)
     # measured (not stale) although lastSeen is old: the status is what Control Hub reports now
@@ -203,7 +203,7 @@ def test_zoom_room_devices_land_on_assets_and_score(monkeypatch, db):
                            "app_version": "5.9.1 (2581)", "device_system": "Win10 Build 19043.1266",
                            "firmware": "1.1.1", "manufacturer": "Poly", "model": "Studio X50",
                            "mac_addresses": ["01-23-45-67-89-AB"]}
-    assert (pc.host_name, pc.ip_address, pc.primary_mac) == ("ZR-BOARD", "10.30.0.12", "01-23-45-67-89-AB")
+    assert (pc.host_name, pc.ip_address, pc.primary_mac) == ("ZR-BOARD", "10.30.0.12", "01:23:45:67:89:ab")
     assert (pc.manufacturer, pc.model) == ("Poly", "Studio X50")
     assert _factors(pc)["zoom__status"]["score"] == 1.0
     ctrl = db.query(ITAsset).filter(ITAsset.host_name == "ZR-BOARD-CTRL").one()

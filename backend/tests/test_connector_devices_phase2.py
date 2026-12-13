@@ -113,7 +113,7 @@ def test_intune_devices_land_on_assets_and_score(monkeypatch, db):
     assert sec["data"]["compliance"] == "noncompliant" and sec["data"]["encrypted"] is False
     assert "userPrincipalName" not in str(sec)                     # no personal data kept
     assert known.os_version == "Windows 11 (agent)"               # agent value wins
-    assert (known.manufacturer, known.model, known.primary_mac) == ("Dell Inc.", "Latitude 7440", "A1B2C3D4E5F6")
+    assert (known.manufacturer, known.model, known.primary_mac) == ("Dell Inc.", "Latitude 7440", "a1:b2:c3:d4:e5:f6")
     assert reported_by(known)[0]["provider"] == "entra"
 
     by = _factors(known)

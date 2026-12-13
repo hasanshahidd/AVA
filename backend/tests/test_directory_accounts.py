@@ -159,7 +159,7 @@ def test_idp_connector_sync_reports_counts_and_audits(db):
         external_provider = P
         truncated = False
 
-        def fetch_users(self):
+        def fetch_users(self, limit=None):
             return [DirectoryUser(external_id=f"id-{n}", email=f"{n}@bank.com", display_name=n)
                     for n in ("a", "b", "c", "d", "e")] + \
                    [DirectoryUser(external_id="id-new", email="new@bank.com", display_name="New")]
