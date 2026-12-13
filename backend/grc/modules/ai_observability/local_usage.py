@@ -1108,9 +1108,11 @@ def cancel_range(db: Session, tenant_id: int, host_id: Optional[int] = None, sou
 
 # Raised when a program's reading rules change so that history already read holds less than a new read would
 # (2: Claude Code messages that arrived while the AI worked, notices, sub-agents' own lines, line times;
-# 3: the model's thinking, Claude Code / Codex / LM Studio / Jan).
+# 3: the model's thinking, in every reader that has it as plain text).
 READ_REV = 3
-REREAD_KEYS = ("claude-code", "codex", "lmstudio", "jan")
+REREAD_KEYS = ("claude-code", "claude-cowork", "codex", "trae-cli", "lmstudio", "jan", "vscode-copilot-chat", "copilot-cli",
+               "gemini-cli", "gemini-cli-legacy", "qwen-code", "tabnine-cli", "tabnine-cli-legacy", "cline", "roo-code",
+               "kilo-code-tasks", "auggie-cli", "cherry-studio", "ollama")
 
 
 def reread_keys(db: Session, tenant_id: int, host_id: int) -> List[str]:

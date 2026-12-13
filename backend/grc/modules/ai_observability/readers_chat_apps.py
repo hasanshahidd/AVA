@@ -244,6 +244,8 @@ def _cs_messages(table: str, session: str, deleted: str) -> str:
     return f"""SELECT 'msg' AS src, m.id, m.{session} AS session_id, m.parent_id, m.role, m.status, m.model_id,
   (SELECT group_concat(json_extract(p.value, '$.text'), char(10) || char(10)) FROM json_each({_CS_DATA}, '$.parts') p
    WHERE json_extract(p.value, '$.type') = 'text') AS text,
+  (SELECT group_concat(json_extract(p.value, '$.text'), char(10) || char(10)) FROM json_each({_CS_DATA}, '$.parts') p
+   WHERE json_extract(p.value, '$.type') = 'reasoning') AS reasoning,
   CASE WHEN json_valid(m.message_snapshot) THEN json_extract(m.message_snapshot, '$.model.id') END AS snap_model,
   {stats}, m.created_at, m.updated_at, {deleted} AS deleted_at,
   m.updated_at * 1000 + COALESCE(m.fts_rowid, 0) % 1000 AS cur
@@ -291,6 +293,7 @@ def _cs_reply(r: _Recs, sk: str, ts: datetime, o: Dict[str, Any]) -> None:
            error=o.get("status") == "error", tokens_in=fresh, tokens_out=o.get("tokens_out"), cache_read=cr, cache_write=cw)
     if turn and _num(o.get("first_ms")):
         r.append(Rec("end", sk, ts, turn, {"first_token_ms": int(o["first_ms"])}))
+    r.say(sk, end, turn, _k("th", o["id"]), "thinking", o.get("reasoning"), span)
     r.reply(sk, end, turn, span, o.get("text"), span)
 
 

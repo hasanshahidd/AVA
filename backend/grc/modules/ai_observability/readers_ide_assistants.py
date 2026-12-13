@@ -255,6 +255,9 @@ def parse_auggie(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
                              tokens_in=_int(u.get("input")), tokens_out=_int(u.get("output")),
                              cache_read=_int(u.get("cacheRead")), cache_write=_int(u.get("cacheWrite")),
                              status="error" if err else None))
+            out += _say(sk, ts, turn, f"th:{eid}", "thinking", "\n\n".join(
+                b["thinking"] for b in map(_d, _l(m.get("content"))) if b.get("type") == "thinking"
+                and isinstance(b.get("thinking"), str)), sid)
             out += _say(sk, ts, turn, f"a:{eid}", "reply", _text(m.get("content")), sid)
             for b in _l(m.get("content")):
                 if isinstance(b, dict) and b.get("type") == "toolCall" and _s(b.get("id")):
@@ -309,7 +312,7 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "globs": ["~/.augment/sessions-v2/*/*.jsonl"],
         "keep": {"type": ["session", "message", "session_info", "custom_message"]},
         "drop": ["details", "message.details", "message.sections", "message.toolsAdded", "message.toolsRemoved",
-                 "message.content.*.thinking", "message.content.*.thinkingSignature",
+                 "message.content.*.thinkingSignature",
                  "message.content.*.thoughtSignature", "message.content.*.data", "message.nestedCalls"],
         "caps": {"message.content.*.arguments": 8192, "message.output": 8192}},
 }

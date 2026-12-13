@@ -219,6 +219,7 @@ def test_cherry_studio_topic_messages_tools_and_tokens(tmp_path):
     assert sorted(nxt) == ["0", "1"]                             # agent_session_message absent: those queries skipped
     assert [r.turn for r in _k(recs, "turn")] == [RC._k("m", "u1")]          # root and the deleted message left out
     assert _texts(recs, "prompt") == ["fetch the page"] and _texts(recs, "reply") == ["Here it is."]
+    assert _texts(recs, "thinking") == ["hidden"]                    # the reasoning part, shown apart
     chat = _k(recs, "span", kind="chat")[0]
     assert chat.turn == RC._k("m", "u1")
     assert (chat.data["model"], chat.data["provider"], chat.data["tokens_in"], chat.data["cache_read"],
