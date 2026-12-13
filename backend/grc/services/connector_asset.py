@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -289,14 +289,17 @@ def score_value(fdef, value: Any, now: Optional[datetime] = None) -> Optional[fl
     if value is None or not rule:
         return None
     if fdef.type == "date":
-        if "past" not in rule:
+        if "past" not in rule and "older_than_days" not in rule:
             return None
         try:
             d = datetime.fromisoformat(str(value).replace("Z", "+00:00")[:32])
         except ValueError:
             return None
         d = d.replace(tzinfo=None) if d.tzinfo is None else d.astimezone(timezone.utc).replace(tzinfo=None)
-        return float(rule["past"]) if d < (now or datetime.utcnow()) else 0.0
+        now = now or datetime.utcnow()
+        if "older_than_days" in rule:  # a last-seen / last-contact date: full risk once it is that stale
+            return 1.0 if d < now - timedelta(days=int(rule["older_than_days"])) else 0.0
+        return float(rule["past"]) if d < now else 0.0
     if fdef.type == "number":
         try:
             # str(...).rstrip("%"): some vendors send a percentage string ("81%", GravityZone riskScore.value)

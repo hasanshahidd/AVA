@@ -35,7 +35,8 @@ class AssetField:
     (platform_properties.connector_<provider>.data.<key>).
 
     `score` makes the field a Risk Posture factor the tenant can switch on and weight:
-    enum/bool/text -> {lower-cased value: risk 0..1}; date -> {"past": risk} (the date has passed);
+    enum/bool/text -> {lower-cased value: risk 0..1}; date -> {"past": risk} (the date has passed)
+    or {"older_than_days": n} (full risk once the date is more than n days ago);
     number -> {"lo": value at risk 0, "hi": value at full risk} (linear, either direction).
     A value the score does not name is shown, not scored."""
     key: str                      # stored key

@@ -117,6 +117,8 @@ _GENERIC_FACTORS = {"alerts": {"label": "Alerts on the host", "weight": 100, "ki
 def _rule_words(fdef) -> str:
     """The scoring rule of a connector field, in plain words."""
     rule = fdef.score or {}
+    if fdef.type == "date" and "older_than_days" in rule:
+        return f"older than {rule['older_than_days']} days = full weight"
     if fdef.type == "date":
         return f"date passed = {round(float(rule.get('past', 1)) * 100)}% of the weight"
     if fdef.type == "number":

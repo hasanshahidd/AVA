@@ -118,7 +118,7 @@ class FreshserviceAdapter(TicketingAdapter):
                 ticket_id=str(tk.get("id")), priority=str(tk["priority"]) if tk.get("priority") is not None else None,
                 state=_STATUS_NAME.get(tk.get("status"), str(tk.get("status") or "")) or None,
                 category=tk.get("category") or None, title=tk.get("subject") or None, opened_at=parse_dt(tk.get("created_at")),
-                ci_id=str(a.get("display_id") or "") or None, name=a.get("name") or None)
+                due_at=parse_dt(tk.get("due_by")), ci_id=str(a.get("display_id") or "") or None, name=a.get("name") or None)
                 for a in tk.get("assets") or [])
         return out[:limit]
 

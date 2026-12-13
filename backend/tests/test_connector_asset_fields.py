@@ -262,6 +262,9 @@ def test_every_registered_field_is_well_formed():
             assert 0 <= f.weight <= 100, (p.provider, f.key)
             if f.score and f.type == "number":
                 assert {"lo", "hi"} <= set(f.score), (p.provider, f.key)
+            elif f.score and f.type == "date":
+                assert set(f.score) in ({"past"}, {"older_than_days"}), (p.provider, f.key)
+                assert 0 <= f.score.get("past", 0) <= 1 and int(f.score.get("older_than_days", 1)) > 0, (p.provider, f.key)
             elif f.score:
                 assert all(0 <= v <= 1 for v in f.score.values()), (p.provider, f.key)
                 assert all(k == k.lower() for k in f.score), (p.provider, f.key)

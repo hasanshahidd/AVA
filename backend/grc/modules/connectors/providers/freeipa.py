@@ -15,7 +15,10 @@ Users are listed the way the IPA web UI lists them: `user_find` with pkey_only
 cut the list; that is logged so an admin can raise it.
 
 Hosts (fetch_devices): `host_find` with all=True, the IPA host registry (fqdn, OS, platform, location,
-MAC addresses, enrolment). The sync runner writes each host onto its asset after the user import.
+MAC addresses, Kerberos delegation flags, certificate, group / rule membership). host_find does not
+compute enrolment (has_keytab / has_password: host_show does), so those two are read by a `batch` of
+`host_show` in chunks of 100; a failed batch leaves them unmeasured. The sync runner writes each host
+onto its asset after the user import.
 
 Docs: https://freeipa.readthedocs.io/en/latest/api/basic_usage.html
 """
@@ -132,15 +135,33 @@ class FreeIpaDirectoryAdapter(DirectoryAdapter):
         if found.get("truncated"):
             logger.warning("FreeIPA host_find was truncated by the server search size limit "
                            "(ipasearchrecordslimit); only the first %s hosts are read", found.get("count"))
+        hosts = [e for e in (found.get("result") or [])[:limit] if isinstance(e, dict) and _first(e, "fqdn")]
+        enrolment = self._host_enrolment([_first(e, "fqdn") for e in hosts])
         out: List[EndpointDevice] = []
-        for e in (found.get("result") or [])[:limit]:
-            if not isinstance(e, dict) or not _first(e, "fqdn"):
-                continue
+        for e in hosts:
             # one-value LDAP lists flattened, so the asset fields read plain values
             raw = {k: v[0] if isinstance(v, list) and len(v) == 1 else v for k, v in e.items()}
+            raw.update(enrolment.get(_first(e, "fqdn")) or {})
             out.append(EndpointDevice(device_id=_first(e, "ipauniqueid") or _first(e, "fqdn"),
                                       host_name=_first(e, "fqdn"), mac_address=_first(e, "macaddress"),
                                       os_name=_first(e, "nsosversion"), raw=raw))
+        return out
+
+    def _host_enrolment(self, fqdns: List[Optional[str]]) -> Dict[str, Dict[str, Any]]:
+        """{fqdn: {has_keytab, has_password}} from host_show (only it computes them). Best effort."""
+        out: Dict[str, Dict[str, Any]] = {}
+        names = [f for f in fqdns if f]
+        for i in range(0, len(names), _BATCH):
+            calls = [{"method": "host_show", "params": [[f], {}]} for f in names[i:i + _BATCH]]
+            try:
+                results = self._rpc("batch", calls, {}).get("results") or []
+            except Exception:  # noqa: BLE001 - the registry itself still lands; enrolment stays unmeasured
+                logger.warning("FreeIPA host_show batch failed; host enrolment not read", exc_info=True)
+                continue
+            for item in results:
+                entry = (item or {}).get("result") if isinstance(item, dict) else None
+                if isinstance(entry, dict) and _first(entry, "fqdn"):
+                    out[_first(entry, "fqdn")] = {k: entry[k] for k in ("has_keytab", "has_password") if k in entry}
         return out
 
 

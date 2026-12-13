@@ -167,7 +167,9 @@ class ManageEngineSdpAdapter(TicketingAdapter):
             out.extend(AssetTicket(
                 ticket_id=rid, priority=(r.get("priority") or {}).get("name"), state=(r.get("status") or {}).get("name"),
                 category=(r.get("category") or {}).get("name"), title=r.get("subject") or None,
-                opened_at=parse_dt(_ms(r.get("created_time"))), ci_id=str(a.get("id") or "") or None, name=a.get("name") or None)
+                opened_at=parse_dt(_ms(r.get("created_time"))), ci_id=str(a.get("id") or "") or None, name=a.get("name") or None,
+                overdue=r["is_overdue"] if isinstance(r.get("is_overdue"), bool) else None,
+                due_at=parse_dt(_ms(r.get("due_by_time"))))
                 for a in r.get("assets") or [])
         return out[:limit]
 

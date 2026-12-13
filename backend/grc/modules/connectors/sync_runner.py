@@ -402,7 +402,8 @@ def _sync_ticketing(adapter: TicketingAdapter, conn: IntegrationConnection, db: 
 # ─── Ticketing tool → assets (its asset module + the open tickets naming each asset) ─────────
 
 _TICKETS_LISTED = 20       # open tickets listed per asset, newest first
-_SUMMARY_KEYS = ("open_incidents", "open_changes", "highest_priority", "oldest_open_days", "last_ticket", "tickets")
+_SUMMARY_KEYS = ("open_incidents", "open_changes", "highest_priority", "oldest_open_days", "last_ticket", "tickets",
+                 "open_critical", "open_high", "overdue_tickets")
 _SEVERITIES = ("critical", "high", "medium", "low")
 
 
@@ -527,13 +528,20 @@ def _ticket_summary(adapter, rows, old: Dict[str, Any]) -> Dict[str, Any]:
     incidents = [t for t in rows if t.kind != "change"]
     sevs = [s for s in (_ticket_severity(adapter, t.priority) for t in incidents) if s]
     opened = [_utc_naive(t.opened_at) for t in rows if t.opened_at]
+    now = datetime.utcnow()
+    sla = {(t.kind, t.ticket_id): t.overdue if t.overdue is not None else _utc_naive(t.due_at) < now
+           for t in rows if t.overdue is not None or t.due_at}
     out: Dict[str, Any] = {
         "open_incidents": len(incidents),
+        "open_critical": sevs.count("critical") if sevs else None,
+        "open_high": sevs.count("high") if sevs else None,
+        "overdue_tickets": sum(sla.values()) if sla else None,  # None = the tool reports no SLA: not measured
         "highest_priority": min(sevs, key=_SEVERITIES.index) if sevs else None,
-        "oldest_open_days": (datetime.utcnow() - min(opened)).days if opened else None,
+        "oldest_open_days": (now - min(opened)).days if opened else None,
         "last_ticket": _iso(max(opened)) if opened else old.get("last_ticket"),
         "tickets": [{k: v for k, v in {"number": t.ticket_id, "kind": t.kind, "priority": t.priority, "state": t.state,
-                                       "category": t.category, "opened_at": _iso(t.opened_at), "title": t.title}.items()
+                                       "category": t.category, "opened_at": _iso(t.opened_at), "title": t.title,
+                                       "overdue": sla.get((t.kind, t.ticket_id)) or None}.items()
                      if v not in (None, "")} for t in rows[:_TICKETS_LISTED]],
     }
     if "change" in adapter.asset_ticket_kinds:

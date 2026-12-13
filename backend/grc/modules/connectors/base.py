@@ -172,6 +172,9 @@ class AssetTicket:
     ip_address: Optional[str] = None
     serial_number: Optional[str] = None
     mac_address: Optional[str] = None
+    # SLA, where the tool reports it: its own breach flag, else the resolve-by time it set (past = overdue)
+    overdue: Optional[bool] = None
+    due_at: Optional[datetime] = None
 
 
 _WEBHOOK_ID_KEYS = ("ticket_id", "request_id", "incident_number", "number", "key", "id")
