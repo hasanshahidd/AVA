@@ -34,14 +34,22 @@ from ...services.connector_credentials import (
 from .base import (
     CollabAdapter,
     PenTestAdapter,
+    SYNC_LIMITS,
     SiemAdapter,
     SyncResult,
     TicketingAdapter,
     TranscribeAdapter,
+    note_truncated,
 )
 from .registry import build_adapter, get_provider_meta
 
 logger = logging.getLogger(__name__)
+
+
+def _noted(result: SyncResult, kind: str, items):
+    """`items`, after flagging on `result` a read that stopped at its SYNC_LIMITS cap."""
+    note_truncated(result, kind, len(items))
+    return items
 
 
 def run_inline_sync(conn: IntegrationConnection, db: Session, actor_user_id: Optional[int] = None,
@@ -245,7 +253,8 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
         result = adapter.run_sync()
         if hasattr(adapter, "fetch_devices"):  # room / desk devices, where the vendor lists them
             try:
-                devices = adapter.fetch_devices()
+                devices = adapter.fetch_devices(limit=SYNC_LIMITS["devices"])
+                note_truncated(result, "devices", len(devices))
             except Exception as exc:  # noqa: BLE001 - a missing device scope must never fail the collab probe
                 logger.warning("%s device list skipped: %s", conn.integration_type, exc)
                 result.details["devices_error"] = str(exc)[:500]
@@ -392,7 +401,6 @@ def _sync_ticketing(adapter: TicketingAdapter, conn: IntegrationConnection, db: 
 
 # ─── Ticketing tool → assets (its asset module + the open tickets naming each asset) ─────────
 
-_TICKET_ASSET_CAP = 5000   # shortcut: tickets / assets read per sync; page further when a client needs more
 _TICKETS_LISTED = 20       # open tickets listed per asset, newest first
 _SUMMARY_KEYS = ("open_incidents", "open_changes", "highest_priority", "oldest_open_days", "last_ticket", "tickets")
 _SEVERITIES = ("critical", "high", "medium", "low")
@@ -407,12 +415,13 @@ def _write_ticket_assets(adapter, conn: IntegrationConnection, db: Session, resu
         return
     tickets = None
     try:
-        tickets = adapter.fetch_asset_tickets(limit=_TICKET_ASSET_CAP)
+        tickets = adapter.fetch_asset_tickets(limit=SYNC_LIMITS["tickets"])
+        note_truncated(result, "tickets", len(tickets or []))
     except Exception as exc:  # noqa: BLE001
         logger.warning("%s: open tickets per asset not read", conn.integration_type, exc_info=True)
         result.errors.append(f"asset tickets: {exc}")
     before = _summarised_assets(db, conn, meta) if tickets is not None else {}  # read before the asset module rewrites them
-    steps = [("assets", lambda: _write_tool_assets(adapter.fetch_assets(limit=_TICKET_ASSET_CAP), conn, db, meta, result))]
+    steps = [("assets", lambda: _write_tool_assets(_noted(result, "assets", adapter.fetch_assets(limit=SYNC_LIMITS["assets"])), conn, db, meta, result))]
     if tickets is not None:
         steps.append(("ticket summary", lambda: _write_ticket_summaries(adapter, tickets, before, conn, db, meta, result)))
     for what, step in steps:
@@ -558,11 +567,12 @@ def _sync_transcribe(adapter: TranscribeAdapter, conn: IntegrationConnection, db
     """Pull transcripts since the last sync and file each one as a completed
     committee meeting with draft minutes (see `_persist_transcripts`)."""
     try:
-        transcripts = adapter.fetch_transcripts(since=conn.last_sync_at)
+        transcripts = adapter.fetch_transcripts(since=conn.last_sync_at, limit=SYNC_LIMITS["transcripts"])
     except Exception as exc:  # noqa: BLE001
         logger.exception("Transcribe fetch_transcripts failed")
         return SyncResult(success=False, errors=[str(exc)])
     result = SyncResult(success=True, items_pulled=len(transcripts))
+    note_truncated(result, "transcripts", len(transcripts))
     result.details["transcripts"] = [
         {"id": t.source_id, "title": t.title,
          "started_at": t.started_at.isoformat() if t.started_at else None,
@@ -660,7 +670,8 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
     from ...models import ITAsset
     result = SyncResult(success=True)
     try:
-        cis = adapter.fetch_cis(since=conn.last_sync_at)
+        cis = adapter.fetch_cis(since=conn.last_sync_at, limit=SYNC_LIMITS["cis"])
+        note_truncated(result, "cis", len(cis))
     except Exception as exc:  # noqa: BLE001
         logger.exception("cmdb fetch_cis failed")
         return SyncResult(success=False, errors=[str(exc)])
@@ -797,28 +808,30 @@ def _looks_like_ip(v: str) -> bool:
 
 
 def _apply_ci(asset, ci, integration_type: str, source: str, connection_id=None) -> None:
-    """Copy CI fields onto the asset. Only sets a column when the CI actually
-    provides a value (never blanks an existing field). Sets required asset_type
-    on create and stamps provenance + the remote CI id."""
-    def put(col, val):
-        if val not in (None, "") and hasattr(asset, col):
-            setattr(asset, col, val)
-
-    put("host_name", ci.host_name)
-    put("ip_address", ci.ip_address)
-    put("fqdn", ci.fqdn)
-    put("primary_mac", ci.mac_address)
-    put("serial_number", ci.serial_number)
-    put("manufacturer", ci.manufacturer)
-    put("model", ci.model)
-    put("location", ci.location)
-    put("os_version", ci.os_name)
+    """Copy CI fields onto the asset, in the shape the agent / agentless paths store them. A host the agent,
+    a scan or another source filled keeps its values: the CMDB only fills what is empty, and only updates
+    hosts it created itself (owner rule: same fields, same meaning, whichever path read the host).
+    A CMDB record is a register entry, not proof the machine is on, so last seen is stamped only on create."""
+    from ...services.connector_asset import _fill_os, fill_empty, same_shape
+    own = getattr(asset, "id", None) is None or (getattr(asset, "origin_source", None) == "cmdb"
+                                                  and getattr(asset, "source_system", None) == integration_type)
+    cols = same_shape({"host_name": ci.host_name, "ip_address": ci.ip_address, "fqdn": ci.fqdn,
+                       "primary_mac": ci.mac_address, "serial_number": ci.serial_number,
+                       "manufacturer": ci.manufacturer, "model": ci.model, "location": ci.location,
+                       "os_version": ci.os_name})
+    if own:
+        for col, val in cols.items():
+            if val not in (None, "") and hasattr(asset, col):
+                setattr(asset, col, val)
+    else:
+        fill_empty(asset, cols)
+    _fill_os(asset, {})
     if not getattr(asset, "asset_type", None):
         asset.asset_type = "infrastructure"
-    put("source_system", integration_type)
-    put("last_seen_source", source)
-    if hasattr(asset, "last_seen_at"):
+    fill_empty(asset, {"source_system": integration_type})
+    if hasattr(asset, "last_seen_at") and getattr(asset, "last_seen_at", None) is None:
         asset.last_seen_at = datetime.utcnow()
+        asset.last_seen_source = source
     if hasattr(asset, "origin_source") and not getattr(asset, "origin_source", None):
         asset.origin_source = "cmdb"
     # Remote CI id → platform_properties, so push-back + provenance stay idempotent.
@@ -1035,7 +1048,8 @@ def _sync_directory(adapter, conn: IntegrationConnection, db: Session,
 
     result = SyncResult(success=True)
     try:
-        people = adapter.fetch_users()
+        people = adapter.fetch_users(limit=SYNC_LIMITS["users"])
+        note_truncated(result, "users", len(people))
     except Exception as exc:
         logger.exception("Directory fetch_users failed for connection %s", conn.id)
         result.success = False
@@ -1059,7 +1073,8 @@ def _sync_directory(adapter, conn: IntegrationConnection, db: Session,
         result.details["directory_warnings"] = outcome.warnings
     if hasattr(adapter, "fetch_devices"):  # a directory with a device / host inventory: those land on assets too
         try:
-            devices = adapter.fetch_devices()
+            devices = adapter.fetch_devices(limit=SYNC_LIMITS["devices"])
+            note_truncated(result, "devices", len(devices))
         except Exception as exc:  # noqa: BLE001 - the people import above stands
             logger.warning("Directory device list failed for connection %s: %s", conn.id, exc)
             if getattr(adapter, "devices_optional", False):

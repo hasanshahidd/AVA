@@ -207,7 +207,7 @@ def test_qradar_asset_model_lands_on_assets(db, monkeypatch):
     assert sec["data"] == {"vulnerability_count": 12, "risk_score_sum": 74.5, "unified_name": "db01", "asset_type": "Server",
                            "hostnames": ["db01.bank.local"], "ip_addresses": ["10.2.0.7"],
                            "mac_addresses": ["00:50:56:AA:BB:01"]}
-    assert db01.ip_address == "10.2.0.7" and db01.primary_mac == "00:50:56:AA:BB:01"
+    assert db01.ip_address == "10.2.0.7" and db01.primary_mac == "00:50:56:aa:bb:01"
     assert "Jane" not in str(db01.platform_properties)  # owner names are personal data: never kept
     assert len(m.requests_to("/api/asset_model/assets")) == 2  # paged by the Range header
 

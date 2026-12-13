@@ -22,6 +22,19 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# Per-sync read limits, high on purpose: a connector must never silently drop data (owner rule). A sync that
+# reaches one is flagged on its history row (details["truncated"]) and logged, so the gap is seen, not lost.
+# shortcut: a sync holds its records in memory; stream them page by page if a tenant outgrows these.
+SYNC_LIMITS = {"devices": 50_000, "events": 20_000, "exploits": 20_000, "transcripts": 1_000,
+               "assets": 50_000, "cis": 50_000, "tickets": 50_000, "users": 200_000}
+
+
+def note_truncated(result: "SyncResult", kind: str, got: int) -> None:
+    """Flag a read that stopped at its limit, so the sync history shows that records were left unread."""
+    if got >= SYNC_LIMITS[kind]:
+        result.details.setdefault("truncated", []).append(kind)
+        logger.warning("connector sync read hit the %s limit (%d); the rest was not read", kind, got)
+
 
 # ─── Shared dataclasses ─────────────────────────────────────────────
 
@@ -383,8 +396,9 @@ class SiemAdapter(BaseConnectorAdapter):
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
-            events = self.fetch_events(since=since)
+            events = self.fetch_events(since=since, limit=SYNC_LIMITS["events"])
             result.items_pulled = len(events)
+            note_truncated(result, "events", len(events))
             result.details["events"] = [
                 {
                     "id": e.source_event_id,
@@ -406,7 +420,8 @@ class SiemAdapter(BaseConnectorAdapter):
             result.errors.append(str(exc))
         self.devices: List[EndpointDevice] = []   # the sync runner writes each one onto its asset
         try:
-            devices = self.devices = self.fetch_devices()
+            devices = self.devices = self.fetch_devices(limit=SYNC_LIMITS["devices"])
+            note_truncated(result, "devices", len(devices))
         except Exception as exc:  # noqa: BLE001 — inventory failing must not hide the detections
             if self.devices_optional:
                 logger.warning("%s device list skipped: %s", self.provider, exc)
@@ -457,8 +472,9 @@ class PenTestAdapter(BaseConnectorAdapter):
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
-            confirms = self.exploits = self.fetch_exploits(since=since)
+            confirms = self.exploits = self.fetch_exploits(since=since, limit=SYNC_LIMITS["exploits"])
             result.items_pulled = len(confirms)
+            note_truncated(result, "exploits", len(confirms))
             result.details["exploits"] = [
                 {
                     "id": c.source_id,
@@ -567,8 +583,9 @@ class TranscribeAdapter(BaseConnectorAdapter):
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
-            transcripts = self.fetch_transcripts(since=since)
+            transcripts = self.fetch_transcripts(since=since, limit=SYNC_LIMITS["transcripts"])
             result.items_pulled = len(transcripts)
+            note_truncated(result, "transcripts", len(transcripts))
             result.details["transcripts"] = [
                 {
                     "id": t.source_id,

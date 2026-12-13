@@ -399,3 +399,22 @@ def test_device42_import_through_sync_runner(fake, db):
     assert existing.platform_properties["cmdb"]["device42"]["ci_id"] == "17"
     new = db.query(ITAsset).filter(ITAsset.host_name == "app02").one()
     assert new.ip_address == "10.1.1.9" and new.last_seen_source == "cmdb:device42"
+
+
+def test_cmdb_fills_gaps_but_never_overwrites_what_the_agent_read(fake, db):
+    """Owner rule: the same host reads the same whichever path filled it. The CMDB only fills empty columns on a
+    host it did not create, writes MAC in the agent's form, and does not mark an old record 'seen now'."""
+    from datetime import datetime
+    seen = datetime(2026, 1, 2, 3, 4, 5)
+    agent = ITAsset(tenant_id=1, name="esx01", asset_type="server", serial_number="SN-D42", ip_address="10.9.9.9",
+                    origin_source="agent", last_seen_at=seen, last_seen_source="agent")
+    db.add(agent)
+    db.commit()
+    fake.add("GET", "/api/1.0/devices/all/", _d42_route([D42_DEVICE], 500))
+    conn = SimpleNamespace(id=1, tenant_id=1, category="cmdb", integration_type="device42",
+                           provider_config={}, last_sync_at=None)
+    assert sync_runner._dispatch_sync(_adapter(device42, D42_CREDS), conn, db).success
+    db.refresh(agent)
+    assert agent.ip_address == "10.9.9.9"                                   # the agent's value stays
+    assert (agent.manufacturer, agent.primary_mac) == ("Cisco", "aa:bb:cc:dd:ee:01")  # gaps filled, agent form
+    assert (agent.last_seen_at, agent.last_seen_source) == (seen, "agent")
