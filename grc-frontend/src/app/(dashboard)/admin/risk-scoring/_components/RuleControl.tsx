@@ -52,7 +52,7 @@ export default function RuleControl({ f, rule, disabled, onChange }: { f: TelFie
           ))}
           <input key={extra.join('|')} defaultValue={extra.join(', ')} disabled={disabled} placeholder={f.seen_values.length ? 'other values, comma-separated' : 'values, comma-separated'}
             onBlur={(e) => onChange({ ...rule, values: [...values.filter((v) => f.seen_values.includes(v)), ...e.target.value.split(',').map((s) => s.trim()).filter(Boolean)] })}
-            className="w-[150px] rounded border border-slate-300 px-1 py-0.5 text-[10.5px]" aria-label={`${f.label} values`} />
+            className="w-[130px] rounded border border-slate-300 px-1 py-0.5 text-[10.5px]" aria-label={`${f.label} values`} />
         </>
       ) : null}
       {rule && ('above' in rule || 'below' in rule) ? (

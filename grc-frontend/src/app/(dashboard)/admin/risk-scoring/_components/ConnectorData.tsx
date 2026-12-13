@@ -38,8 +38,8 @@ function SourceBox({ ty, s, cfg, active, onOpen }: { ty: TelType; s: TelSource; 
           <span className="grid h-[52px] w-[52px] shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-[#005B96]" aria-hidden><Icon size={22} /></span>
         ) : <ConnectorLogo provider={s.key} label={s.label} size={52} />}
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900" title={s.label}>{s.label}</h4>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <h4 className="min-w-0 break-words text-sm font-semibold leading-5 text-slate-900">{s.label}</h4>
             {s.builtin ? <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-[var(--color-base-soft)] text-[var(--color-base)]">Built-in</span>
               : s.connected ? <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">Connected</span>
                 : <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">Not connected</span>}
@@ -129,7 +129,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
               </span>
             </div>
             {ty.note ? <p className="text-[10.5px] text-amber-700">{ty.note}</p> : null}
-            <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {ty.sources.map((s) => (
                 <SourceBox key={s.key} ty={ty} s={s} cfg={cfg} active={open?.key === s.key}
                   onOpen={() => setSel(open?.key === s.key ? null : { ck: ty.key, src: s.key })} />

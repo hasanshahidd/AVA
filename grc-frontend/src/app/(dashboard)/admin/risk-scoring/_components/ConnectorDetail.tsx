@@ -38,7 +38,7 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
           </p>
         </div>
         <div className="w-[300px] max-w-full">
-          <Total label={`${s.label} total`} total={total} zeroOk />
+          <Total label="This connector's total" total={total} zeroOk />
           {editable ? <button type="button" onClick={() => setCfg(splitEvenly(cfg, ck, s.key))} className={`${link} mt-1 text-[11px]`}>Split the ticked shares evenly</button> : null}
         </div>
       </div>
@@ -83,9 +83,9 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
                 <tr className="border-b border-slate-200 text-left text-[10.5px] text-slate-500">
                   <th className="w-[34px] font-medium"><span className="sr-only">Counted</span></th>
                   <th className="font-medium">Field</th>
-                  <th className="min-w-[260px] font-medium">Bad when</th>
+                  <th className="min-w-[220px] font-medium">Bad when</th>
                   <th className="w-[96px] text-right font-medium">Share</th>
-                  <th className="w-[96px] text-right font-medium">Assets with a value</th>
+                  <th className="w-[72px] text-right font-medium leading-tight" title="How many of your assets received this field">Assets with it</th>
                 </tr>
               </thead>
               <tbody>
@@ -96,7 +96,7 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
                     <tr key={f.factor} data-tel-field={f.factor} className="border-b border-slate-100 align-top">
                       <td><input type="checkbox" checked={on} disabled={off} onChange={(e) => setCfg(withTicks(cfg, ck, s.key, [f], e.target.checked))} aria-label={`${s.label} ${f.label} counted`} /></td>
                       <td className="text-slate-800">{f.label}<span className="ml-1 text-[10px] text-slate-400">{f.type}</span></td>
-                      <td className="min-w-[260px]">
+                      <td className="min-w-[220px]">
                         {f.builtin_rule ? <span className="text-slate-600">{f.rule_words}</span>
                           : on || rule ? <RuleControl f={f} rule={rule} disabled={off} onChange={(r) => setCfg(withItem(cfg, ck, s.key, f.factor, { rule: r }))} />
                             : <span className="text-slate-400">Information only</span>}

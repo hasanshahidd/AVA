@@ -58,7 +58,7 @@ export function Total({ label, total, zeroOk = false }: { label: string; total: 
   const none = zeroOk && total === 0;
   const tone = ok ? 'border-emerald-200 bg-emerald-50' : none ? 'border-slate-200 bg-slate-50' : 'border-rose-200 bg-rose-50';
   return (
-    <div className={`mt-2 flex items-center justify-between rounded border p-2.5 ${tone}`} data-share-total={total}>
+    <div className={`mt-2 flex items-center justify-between gap-3 rounded border p-2.5 ${tone}`} data-share-total={total}>
       <span className="text-xs text-slate-600">{label}</span>
       <span className={`text-sm font-bold ${ok ? 'text-emerald-700' : none ? 'text-slate-500' : 'text-rose-700'}`}>{total.toFixed(1)}% {ok ? '✓' : none ? '— nothing counted' : '— must equal 100%'}</span>
     </div>
