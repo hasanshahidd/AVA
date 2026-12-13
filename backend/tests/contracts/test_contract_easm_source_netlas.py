@@ -50,3 +50,22 @@ def test_server_error_is_clean(netlas):
     _, state = netlas
     state["fail"] = True
     assert_server_error("netlas", {"api_key": KEY}, KEY)
+
+
+def test_host_summary_per_name(netlas, monkeypatch):
+    """GET /api/host/{name}/ -> HostResponseByDomain (cdn.netlas.io/netlas-openapi-3.0.json examples)."""
+    from grc.modules.asset_discovery.services import external_collect as ec
+    m, _ = netlas
+    monkeypatch.setattr(ec, "_NETLAS_HOST_SPACING_S", 0)
+    m.route("GET", r"/api/host/h\d+\.bank\.com/", auth=bearer(KEY), reply=lambda r: {
+        "type": "domain", "domain": r.path.split("/")[3], "related_domains": [], "related_domains_count": 0,
+        "dns": {}, "ports": [{"protocol": "https", "prot4": "tcp", "port": 443, "prot7": "http"}],
+        "software": [{"tag": [{"name": "nginx", "fullname": "Nginx", "category": ["Web servers"]}], "uri": "https://x/"}],
+        "ioc": [{"lseen": "2024-01-19T00:00Z", "fseen": "2024-01-19T00:00Z", "domain": "h7.bank.com", "tags": ["malware"]}],
+        "source": []})
+    obs = collect(monkeypatch, "netlas", {"api_key": KEY})
+    card = obs["h7.bank.com"]["raw"]["connectors"]["netlas"]
+    assert card["data"]["host_ports"] == [443] and card["data"]["host_software"] == ["Nginx"]
+    assert (card["data"]["ioc_count"], card["data"]["ioc_tags"]) == (1, ["malware"])
+    assert card["raw"]["host"]["type"] == "domain"
+    assert len(m.requests_to(r"/api/host/.*")) == 25           # every name, the attacker's name never asked

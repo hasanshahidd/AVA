@@ -2545,6 +2545,16 @@ ASSET_FIELDS.update({
         F("labels", "Labels", "labels", "list"),
         # services[].vulns[] {kev, metrics.cvss_v31.score}; the CVEs also go to the register
         F("kev_count", "CVEs on CISA KEV (Censys)", "kev_count", "number", score={"lo": 0, "hi": 1}, weight=40),
+        # web.hostname search -> hits[].webproperty_v1.resource (hostname:port), folded per name
+        F("web_ports", "Web property ports", "web_ports", "list"),
+        F("web_labels", "Web property labels", "web_labels", "list"),
+        F("web_software", "Web software", "web_software", "list"),
+        F("web_vuln_count", "Known CVEs on its web properties", "web_vuln_count", "number",
+          score={"lo": 0, "hi": 1}, weight=30),
+        F("web_vulns", "Web property CVEs", "web_vulns", "list"),
+        F("web_threats", "Threats on its web properties", "web_threats", "list"),
+        F("web_risks", "Web exposures / misconfigs / compromises", "web_risks", "list"),
+        F("web_cert_expiry", "Web certificate expires", "web_cert_not_after", "date", score={"past": 1.0}, weight=20),
         F("kev_vulns", "CVEs on CISA KEV", "kev_vulns", "list"),
         F("max_cvss", "Highest CVSS of its CVEs", "max_cvss", "number"),
         # services[].{compromises, exposures, misconfigs}[] (Censys Risk model)
@@ -2645,7 +2655,7 @@ ASSET_FIELDS.update({
         F("cert_thumbprint", "HTTPS certificate SHA-256", "last_https_certificate.thumbprint_sha256"),
         F("cert_serial", "HTTPS certificate serial", "last_https_certificate.serial_number"),
     ],
-    "otx": [  # passive_dns[] per hostname; pulse_info from /indicators/domain/{seed}/general (seed only)
+    "otx": [  # passive_dns[] per hostname; pulse_info from each name's /general section
         # Not scored: OTX's API docs describe a pulse as a threat-intel collection that names the
         # indicator, not as a malicious verdict (a targeted or popular name is referenced too).
         F("pulse_count", "OTX pulses referencing it", "pulse_info.count", "number"),
@@ -2664,6 +2674,8 @@ ASSET_FIELDS.update({
         F("indicator_link", "OTX indicator page", "indicator_link"),
         F("indicator", "Indicator (seed)", "indicator"),
         F("type_title", "Indicator kind (seed)", "type_title"),
+        # /malware section {count, data[]{hash}, next, previous}: samples that contacted the name (not a verdict)
+        F("malware_count", "Malware samples seen contacting it", "malware.count", "number"),
     ],
     "fofa": [  # GET /api/v1/search/all rows, folded per host
         F("ports", "Open ports", "ports", "list"),
@@ -2736,6 +2748,13 @@ ASSET_FIELDS.update({
         F("city", "City", "city"),
         F("jarm", "JARM fingerprint", "jarm"),
         F("last_scanned", "Last scanned by Netlas", "last_scanned", "date"),
+        # GET /api/host/{name}/ (the OpenAPI spec's HostResponseByDomain examples)
+        F("host_ports", "Open ports (host summary)", "host_ports", "list"),
+        F("host_software", "Software (host summary)", "host_software", "list"),
+        F("ioc_count", "Third-party IoCs naming it", "ioc_count", "number", score={"lo": 0, "hi": 1}, weight=30),
+        F("ioc_tags", "IoC tags", "ioc_tags", "list"),
+        F("ioc_last_seen", "IoC last seen", "ioc_last_seen", "date"),
+        F("related_domains_count", "Related domains", "related_domains_count", "number"),
     ],
     "urlscan": [  # GET /api/v1/search -> results[] (newest scan of the name)
         # Not scored: urlscan documents verdicts.malicious as "a verdict exists", not "is malicious".
@@ -2789,6 +2808,10 @@ ASSET_FIELDS.update({
         F("domain_age_days", "Domain age (days)", "result_detail.page.domainAgeDays", "number"),
         F("apex_age_days", "Apex domain age (days)", "result_detail.page.apexDomainAgeDays", "number"),
         F("city", "City", "result_detail.page.city"),
+        # data.requests[] of the page load, summarised (no cookies, headers or query strings)
+        F("request_count", "Requests in the page load", "request_count", "number"),
+        F("failed_request_count", "Requests that failed (HTTP 4xx/5xx)", "failed_request_count", "number"),
+        F("request_types", "Request types", "request_types", "list"),
     ],
 })
 # ─── Ticketing: the open tickets each asset is named in (the tool's own CI / asset / object link) ─────────
