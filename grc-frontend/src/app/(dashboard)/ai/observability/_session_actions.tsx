@@ -15,7 +15,7 @@ import { Empty, Failed, Loading, btn, input, label, primary, usd } from './_ui';
 
 const POLL_MS = 3000;
 const POLL_FOR_MS = 3 * 60 * 1000;
-const TEXT_OFF = 'Text capture was off for this session, so there is no prompt or reply for a judge to read. Turn on text capture in Connect & keys to evaluate new sessions.';
+const TEXT_OFF = 'Text capture was off for this session, so there is no prompt or reply for a judge to read. Turn on text capture in Administration, AI telemetry, to evaluate new sessions.';
 
 function ReviewPanel({ sid, onClose }: { sid: string; onClose: () => void }) {
   const qc = useQueryClient();
@@ -61,7 +61,7 @@ function EvaluatePanel({ sid, onClose, onQueued }: { sid: string; onClose: () =>
   return (
     <RightSlidePanel isOpen onClose={onClose} title="Evaluate the session" subtitle="Scores its turns that have captured text now, with an online eval job's judge">
       {q.isLoading ? <Loading what="the eval jobs" /> : q.isError || !q.data ? <Failed message="Could not load the eval jobs." onRetry={() => q.refetch()} /> : !jobs.length ? (
-        <Empty title="No eval jobs">Create an online evaluation job in <Link href="/ai/observability?tab=review" className="font-semibold hover:underline" style={{ color: T.base }}>Review &amp; discovery</Link>; its judge, scorers and cost cap are used here.</Empty>
+        <Empty title="No eval jobs">Create an online evaluation job in <Link href="/ai/evaluations/review" className="font-semibold hover:underline" style={{ color: T.base }}>LLM Evaluations, Human review</Link>; its judge, scorers and cost cap are used here.</Empty>
       ) : (
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); run.mutate(); }}>
           {run.isError && <Failed message={errText(run.error, 'evaluate this session')} />}

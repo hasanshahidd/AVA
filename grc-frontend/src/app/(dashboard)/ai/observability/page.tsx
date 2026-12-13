@@ -1,9 +1,12 @@
 'use client';
 
-/** AI Governance > AI Observability (plan §8.27): what AI agents and LLM apps did (from their OpenTelemetry data and
- *  the AI gateway's request log), and whether it was allowed. Insights, sessions, the agent graph and behaviour,
- *  governance rules with their findings, review and discovery, and the onboarding of new sources with ingest keys. */
+/** AI Governance > AI Observability (plan §8.27): what AI agents and LLM apps did (read by the CAIVA agent, sent as
+ *  OpenTelemetry, or from the AI gateway's request log), and whether it was allowed. Four tabs: Dashboard (with the
+ *  policy hits), Sessions, Agents (behaviour, and the graph of who called what) and AI services (network). Moved out:
+ *  human review to LLM Evaluations, the rule settings to Administration > AI guardrails, ingest keys and text capture
+ *  to Administration > AI telemetry; their old ?tab= links still land there. */
 import { useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { Activity, RefreshCw } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
@@ -15,26 +18,29 @@ import { DEFAULT_STREAM, RANGES, RANGE_KEYS, type Filters, type Range } from './
 import { ReadingBanner, inScope, isReading, useSources } from './_reading';
 import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';
-import { GraphTab, BehaviourTab } from './_agents';
-import { RulesTab } from './_rules';
-import { ReviewTab } from './_review';
-import { OnboardingTab } from './_onboarding';
+import { AgentsTab } from './_behaviour';
 import { NetworkTab } from './_network';
 
 const TABS = [
-  { key: 'insights', label: 'Insights' }, { key: 'sessions', label: 'Sessions' }, { key: 'graph', label: 'Agent graph' },
-  { key: 'behaviour', label: 'Agent behaviour' }, { key: 'network', label: 'AI services (network)' }, { key: 'rules', label: 'Rules & findings' },
-  { key: 'review', label: 'Review & discovery' }, { key: 'onboarding', label: 'Connect & keys' },
+  { key: 'dashboard', label: 'Dashboard' }, { key: 'sessions', label: 'Sessions' }, { key: 'agents', label: 'Agents' }, { key: 'network', label: 'AI services' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
-const SCOPED: Tab[] = ['insights', 'sessions', 'graph', 'behaviour', 'review'];
+const SCOPED: Tab[] = ['dashboard', 'sessions', 'agents'];
+/** Old ?tab= values: the tab they became, or the page they moved to. */
+const OLD_TAB: Record<string, Tab> = { insights: 'dashboard', rules: 'dashboard', graph: 'agents', behaviour: 'agents' };
+const MOVED: Record<string, string> = { review: '/ai/evaluations/review', onboarding: '/admin/ai-telemetry' };
+const TELEMETRY_SETUP = '/admin/ai-telemetry';
 const REFRESH = [{ ms: 0, label: 'Off' }, { ms: 30_000, label: '30 s' }, { ms: 60_000, label: '1 min' }, { ms: 300_000, label: '5 min' }];
 const SELECT = `max-w-[260px] rounded-md border bg-white px-2 py-1 text-[12.5px] font-normal ${focusRing}`;
 const FILTER_LABEL = 'flex items-center gap-1.5 text-[12px] font-semibold';
 
 export default function AiObservabilityPage() {
-  const [tab, setTab] = useUrlState<Tab>('tab', 'insights', TAB_KEYS);
+  const router = useRouter();
+  const rawTab = useSearchParams()?.get('tab') ?? '';
+  const [tabKey, setTab] = useUrlState<Tab>('tab', 'dashboard', TAB_KEYS);
+  const tab: Tab = OLD_TAB[rawTab] ?? tabKey;
+  useEffect(() => { if (MOVED[rawTab]) router.replace(MOVED[rawTab]); }, [rawTab, router]);
   const [range, setRange] = useUrlState<Range>('range', '24h', RANGE_KEYS, 'replace');
   const [host, setHost] = useUrlState<string>('host', '', undefined, 'replace');
   const [src, setSrc] = useUrlState<string>('source', '', undefined, 'replace');
@@ -92,7 +98,7 @@ export default function AiObservabilityPage() {
       </div>
       {scoped && (
         <div className="flex flex-wrap items-center gap-2 pb-3">
-          {tab !== 'review' && <Segmented label="Time range" value={range} options={RANGES} onChange={(v) => setRange(v)} />}
+          <Segmented label="Time range" value={range} options={RANGES} onChange={(v) => setRange(v)} />
           {(hosts.length > 0 || hostId) && (
             <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
               PC
@@ -106,11 +112,11 @@ export default function AiObservabilityPage() {
             Source
             <select value={src} onChange={(e) => setSrc(e.target.value || null)} className={`rounded-md border bg-white px-2 py-1 text-[12.5px] font-normal ${focusRing}`}
               style={{ borderColor: T.border }} data-obs-source-filter>
-              <option value="">All sources{tab !== 'review' && tab !== 'behaviour' && !stream && !agent && !hostId ? ' and the AI gateway' : ''}</option>
+              <option value="">All sources{tab !== 'agents' && !stream && !agent && !hostId ? ' and the AI gateway' : ''}</option>
               {inStream.map((s) => <option key={s.id} value={String(s.id)}>{s.label}{s.host_name ? ` · ${s.host_name}` : ''}</option>)}
             </select>
           </label>
-          {tab !== 'review' && (streams.length > 1 || stream) && (
+          {(streams.length > 1 || stream) && (
             <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
               Stream
               <select value={stream} onChange={(e) => setStream(e.target.value || null)} className={SELECT} style={{ borderColor: T.border }} data-obs-stream-filter>
@@ -119,7 +125,7 @@ export default function AiObservabilityPage() {
               </select>
             </label>
           )}
-          {tab !== 'review' && agents.length > 0 && (
+          {agents.length > 0 && (
             <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
               Sub-agent
               <select value={agent} onChange={(e) => setAgent(e.target.value || null)} className={SELECT} style={{ borderColor: T.border }} data-obs-agent-filter>
@@ -144,14 +150,10 @@ export default function AiObservabilityPage() {
       )}
       <ReadingBanner rows={reading} />
       <OneWindow className="pr-1">
-        {tab === 'insights' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={() => setTab('onboarding')} />}
-        {tab === 'sessions' && <SessionsTab range={range} filters={filters} goConnect={() => setTab('onboarding')} />}
-        {tab === 'graph' && <GraphTab range={range} filters={filters} />}
-        {tab === 'behaviour' && <BehaviourTab range={range} filters={filters} />}
+        {tab === 'dashboard' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={() => router.push(TELEMETRY_SETUP)} />}
+        {tab === 'sessions' && <SessionsTab range={range} filters={filters} goConnect={() => router.push(TELEMETRY_SETUP)} />}
+        {tab === 'agents' && <AgentsTab range={range} filters={filters} initial={rawTab === 'graph' ? 'graph' : undefined} />}
         {tab === 'network' && <NetworkTab range={range} setRange={(v) => setRange(v)} />}
-        {tab === 'rules' && <RulesTab />}
-        {tab === 'review' && <ReviewTab range={range} filters={filters} />}
-        {tab === 'onboarding' && <OnboardingTab />}
       </OneWindow>
       <ConfirmHost />
     </div>

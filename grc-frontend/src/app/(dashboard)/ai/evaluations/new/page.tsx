@@ -141,11 +141,11 @@ const SOURCE_TEXT: Record<RealSource, { title: string; text: string; off: string
       ['Come back here once your apps have made some calls: their replies can then be scored', '', ''],
     ] },
   observability: { title: 'AI Observability conversations', text: 'Turns of the AI apps and agents that report to AI Observability, with their captured text.',
-    off: 'AI Observability is not capturing prompt and reply text (it is off by default), so only turns captured earlier can be scored.', where: '/ai/observability/settings', home: '/ai/observability',
+    off: 'AI Observability is not capturing prompt and reply text (it is off by default), so only turns captured earlier can be scored.', where: '/admin/ai-telemetry', home: '/ai/observability',
     empty: 'AI Observability is not capturing prompt and reply text yet',
     setup: [
       ['Connect your AI app or agent to AI Observability', '/ai/observability', 'Open AI Observability'],
-      ['In its settings, turn on capturing prompt and reply text (capture_text; off by default)', '/ai/observability/settings', 'Observability settings'],
+      ['In Administration, AI telemetry, turn on keeping prompt and reply text (off by default)', '/admin/ai-telemetry', 'AI telemetry settings'],
       ['Come back here once your apps have had some conversations: they can then be scored', '', ''],
     ] },
 };

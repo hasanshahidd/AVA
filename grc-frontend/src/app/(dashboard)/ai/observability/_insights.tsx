@@ -1,15 +1,17 @@
 'use client';
 
-/** Insights: cards against the previous period (plus Claude Code's active time and CLI sessions when sent), requests
+/** Dashboard (was Insights): cards against the previous period (plus Claude Code's active time and CLI sessions when sent), requests
  *  and errors over time by source, steps by kind, tokens and cost over time by model (tokens also in and out), latency
  *  percentiles by model, spend and tokens by model and by source, and the data-health checks. Tokens and cost come
- *  from the spans, or from the source's metrics when its spans carry none. */
+ *  from the spans, or from the source's metrics when its spans carry none. Policy hits (the PC usage rules' hits) close
+ *  the page. */
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from 'recharts';
 import { T, focusRing } from '@/lib/interactive/tokens';
-import { QK, getInsights, type Filters, type Insights, type Range } from './_api';
+import { QK, getInsights, type Filters, type Insights, type Range, type Totals } from './_api';
+import { PolicyHits } from './_rules';
 import { StillReading, useReadingNote } from './_reading';
 import {
   AXIS, Box, Chart, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Legend, Loading, PALETTE, Segmented, TD, TH, TIP,
@@ -30,9 +32,19 @@ function hm(s: number): string {
   return m < 60 ? `${m} m` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} m`;
 }
 
+/** Fields the server may send (newer servers): sources active in the range, calls with no known price, cache writes,
+ *  failed answers apart from failed tool steps. Missing: the older fields are used, worded for what they mean. */
+type Totals2 = Totals & { sources_active?: number; unpriced_calls?: number; cache_write?: number;
+  answer_errors?: number; answer_error_rate?: number; tool_steps?: number; tool_step_errors?: number };
+
 function kpis(d: Insights): Kpi[] {
-  const t = d.totals;
-  const p = d.previous;
+  const t: Totals2 = d.totals;
+  const p: Totals2 = d.previous;
+  const since = Date.parse(d.from);
+  const sending = t.sources_active ?? d.sources.filter((s) => s.last_seen && Date.parse(s.last_seen) >= since).length;
+  const cacheR = t.cache_read ?? 0;
+  const cacheW = t.cache_write ?? 0;
+  const split = t.tool_step_errors != null;
   const activity: Kpi[] = [
     ...(t.active_time_s != null ? [{ label: 'Active time', value: hm(t.active_time_s), now: t.active_time_s, before: p.active_time_s, goodUp: null,
       hint: 'Time people actively used Claude Code (its active-time metric)' }] : []),
@@ -41,13 +53,22 @@ function kpis(d: Insights): Kpi[] {
   ];
   return [
     { label: 'Traces', value: compact(t.traces), now: t.traces, before: p.traces, goodUp: null, hint: 'One trace = one turn of an agent (or one gateway request)' },
-    { label: 'Sessions', value: compact(t.sessions ?? 0), sub: `${compact(d.sources.length)} source${d.sources.length === 1 ? '' : 's'} sending` },
-    { label: 'Error rate', value: pct(t.error_rate), now: t.error_rate, before: p.error_rate, goodUp: false, hint: `${t.errors.toLocaleString()} turns with a failed step` },
+    { label: 'Sessions', value: compact(t.sessions ?? 0), sub: `${compact(sending)} source${sending === 1 ? '' : 's'} sending in this range` },
+    split
+      ? { label: 'Failed answers', value: pct(t.answer_error_rate ?? t.error_rate), now: t.answer_error_rate ?? t.error_rate, before: p.answer_error_rate ?? p.error_rate, goodUp: false,
+        hint: `${(t.answer_errors ?? t.errors).toLocaleString()} answers ended in an error` }
+      : { label: 'Turns with a failed step', value: pct(t.error_rate), now: t.error_rate, before: p.error_rate, goodUp: false,
+        hint: `${t.errors.toLocaleString()} turns where a step failed (a failed tool step counts, even when the answer was fine)` },
+    ...(split ? [{ label: 'Failed tool steps', value: t.tool_steps ? pct((t.tool_step_errors ?? 0) / t.tool_steps) : '—', goodUp: false,
+      sub: `${compact(t.tool_step_errors ?? 0)} of ${compact(t.tool_steps ?? 0)} tool steps`, hint: 'A tool step that failed; the agent often retries and still answers' }] : []),
     { label: 'Latency p50', value: ms(t.p50_ms), now: t.p50_ms, before: p.p50_ms, goodUp: false },
     { label: 'Latency p95', value: ms(t.p95_ms), now: t.p95_ms, before: p.p95_ms, goodUp: false },
     { label: 'Tokens', value: compact(t.tokens), now: t.tokens, before: p.tokens, goodUp: null,
-      hint: `${t.tokens_in.toLocaleString()} in, ${t.tokens_out.toLocaleString()} out${t.cache_read ? `, ${t.cache_read.toLocaleString()} read from cache` : ''}` },
-    { label: 'Cost', value: usd(t.cost_usd), now: t.cost_usd, before: p.cost_usd, goodUp: false, hint: 'Sent by the tool, else priced from the model price list' },
+      sub: cacheR || cacheW ? `${compact(t.tokens_in)} fresh · ${compact(cacheR)} cache read${t.cache_write != null ? ` · ${compact(cacheW)} cache write` : ''}` : undefined,
+      hint: `${t.tokens_in.toLocaleString()} fresh in, ${t.tokens_out.toLocaleString()} out${cacheR ? `, ${cacheR.toLocaleString()} read from cache` : ''}${cacheW ? `, ${cacheW.toLocaleString()} written to cache` : ''}` },
+    { label: 'Cost', value: usd(t.cost_usd), now: t.cost_usd, before: p.cost_usd, goodUp: false,
+      sub: `est. at list price${t.unpriced_calls ? ` · ${compact(t.unpriced_calls)} call${t.unpriced_calls === 1 ? '' : 's'} with no price` : ''}`,
+      hint: 'Sent by the tool, else priced from the model list price. Discounts and calls to models with no known price are not counted.' },
     ...activity,
   ];
 }
@@ -150,9 +171,9 @@ export function InsightsTab({ range, filters, openSessions, goConnect }: { range
     return (
       <Box title="No AI telemetry yet">
         <Empty title="Nothing has been received yet"
-          action={<button type="button" className={primary} style={{ background: T.base }} onClick={goConnect}>Connect a tool</button>}>
-          Create an ingest key, then point Claude Code, GitHub Copilot, Cursor, an SDK app or an OpenTelemetry Collector at this tenant.
-          Requests through the AI gateway appear here as soon as they are made.
+          action={<button type="button" className={primary} style={{ background: T.base }} onClick={goConnect}>Set up an app</button>}>
+          The CAIVA agent reads the AI apps on the PCs it runs on by itself: nothing to set up. Apps that send their own usage data
+          (OpenTelemetry) need an ingest key, in Administration, AI telemetry. Requests through the AI gateway appear here as soon as they are made.
         </Empty>
       </Box>
     );
@@ -230,7 +251,8 @@ export function InsightsTab({ range, filters, openSessions, goConnect }: { range
         </Box>
         <Box title="Data health" sub="Share of the incoming data missing a field the views need"><Health d={d} /></Box>
       </div>
-      <Box title="Cost over time" sub="By model"><Legend items={models} /><CostChart d={d} models={models} /></Box>
+      <Box title="Cost over time" sub="By model, estimated at list price"><Legend items={models} /><CostChart d={d} models={models} /></Box>
+      <PolicyHits range={range} filters={filters} />
     </div>
   );
 }
