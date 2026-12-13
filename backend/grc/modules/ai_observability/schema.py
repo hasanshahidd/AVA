@@ -73,6 +73,13 @@ SUPERSEDE_LEAKS = (
     "WHERE t.session_id = grc_ai_obs_sessions.id), 0) WHERE rule_hits > 0",
 )
 
+# the Claude app's own summary jobs stored before they were told apart, whose files are gone (no re-read reaches them):
+# no prompt of a person and its prompt is the job's. Not listed (merged_into = 0); set it back to NULL to list one again
+HIDE_APP_JOBS = ("UPDATE grc_ai_obs_sessions SET merged_into = 0 WHERE merged_into IS NULL AND turns = 0 AND EXISTS ("
+                 "SELECT 1 FROM grc_ai_obs_turns t JOIN grc_ai_obs_payloads p ON p.turn_id = t.id "
+                 "WHERE t.session_id = grc_ai_obs_sessions.id AND p.role = 'prompt' "
+                 "AND p.text LIKE 'Below is a conversation log from a Claude Code coding session%')")
+
 
 @contextmanager
 def _begin(engine: Engine, pg: bool):
@@ -117,6 +124,12 @@ def ensure(engine: Engine) -> None:
             if inspector.has_table(table) and name not in indexes(table):
                 conn.execute(text(ddl))
         conn.execute(text(DEMOTE_LINKS))
+    def cols(table: str) -> set:
+        return {c["name"] for c in sa_inspect(engine).get_columns(table)} if inspector.has_table(table) else set()
+    if {"turns", "merged_into"} <= cols("grc_ai_obs_sessions") and {"session_id"} <= cols("grc_ai_obs_turns") \
+            and {"turn_id", "role", "text"} <= cols("grc_ai_obs_payloads"):
+        with _begin(engine, pg) as conn:
+            conn.execute(text(HIDE_APP_JOBS))
     if pg and UNIQUE_POINTS_NAME not in indexes("grc_ai_obs_metric_points"):
         try:
             with _begin(engine, pg) as conn:

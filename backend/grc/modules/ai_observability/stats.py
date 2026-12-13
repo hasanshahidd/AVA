@@ -249,13 +249,14 @@ def turn_sums(db: Session, tid: int, since: datetime, until: Optional[datetime],
     q = (db.query(T.source_id, func.count(T.id), func.coalesce(func.sum(case((T.status == "error", 1), else_=0)), 0),
                   func.coalesce(func.sum(T.cost_usd), 0.0), func.coalesce(func.sum(T.tokens_in), 0),
                   func.coalesce(func.sum(T.tokens_out), 0), func.coalesce(func.sum(T.cache_read), 0),
-                  func.coalesce(func.sum(T.cache_write), 0), func.coalesce(func.sum(T.failed_steps), 0))
+                  func.coalesce(func.sum(T.cache_write), 0), func.coalesce(func.sum(T.failed_steps), 0),
+                  func.coalesce(func.sum(T.tool_calls), 0))
          .filter(T.tenant_id == tid, T.started_at >= since))
     if until is not None:
         q = q.filter(T.started_at < until)
     q = _scoped(q, tid, since, sids, agent)
     return {r[0]: {"turns": int(r[1]), "errors": int(r[2]), "cost": float(r[3] or 0), "in": int(r[4]), "out": int(r[5]),
-                   "cache_read": int(r[6]), "cache_write": int(r[7]), "failed_steps": int(r[8])}
+                   "cache_read": int(r[6]), "cache_write": int(r[7]), "failed_steps": int(r[8]), "tool_calls": int(r[9])}
             for r in q.group_by(T.source_id).all()}
 
 
@@ -375,11 +376,27 @@ def _totals(db: Session, tid: int, since: datetime, until: datetime, sids: Optio
             # tokens_in is fresh input only; input read from / written to the prompt cache is counted apart
             "cache_write": int(tok["cache_write"]),
             "failed_steps": sum(t.get("failed_steps", 0) for t in sums.values()),     # tool steps; not errors
+            # the Dashboard's names: answers (model calls) that failed vs tool steps that failed; calls with no price
+            "answer_errors": errs, "answer_error_rate": round(errs / n, 4) if n else 0.0,
+            "tool_steps": sum(t.get("tool_calls", 0) for t in sums.values()),
+            "tool_step_errors": sum(t.get("failed_steps", 0) for t in sums.values()),
+            "unpriced_calls": _unpriced(db, tid, since, until, sids, agent) + sum(1 for r in gw if r.cost_usd is None
+                                                                               and (r.tokens_in or r.tokens_out)),
             # sources that sent something in this range (not every source ever seen)
             "sources_active": len(set(sums) | {s for s, m in mets.items() if any(m.values())}) + (1 if gw else 0),
             "sessions": int(sq.scalar() or 0) + len({gw_session_id(r) for r in gw}),
             "active_time_s": round(active, 1) if active is not None else None,
             "cli_sessions": _metric_total(mets, "cli_sessions")}
+
+
+def _unpriced(db: Session, tid: int, since: datetime, until: datetime, sids: Optional[List[int]],
+              agent: Optional[str]) -> int:
+    """Model calls in the window that used tokens but have no price (no list price and none set by the tenant)."""
+    S, T = AiObsSpan, AiObsTurn
+    q = (db.query(func.count(S.id)).join(T, T.id == S.turn_id)
+         .filter(S.tenant_id == tid, S.kind == "chat", S.cost_usd.is_(None), S.started_at >= since, S.started_at < until,
+                 or_(S.tokens_in > 0, S.tokens_out > 0)))
+    return int(_scoped(q, tid, since, sids, agent).scalar() or 0)
 
 
 def insights(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
@@ -605,7 +622,7 @@ def data_health(db: Session, turns, spans, srcs: Dict[int, AiObsSource]) -> List
         {"key": "host", "label": "Sources not matched to an asset", "pct": share(
             sum(1 for sid in used if srcs.get(sid) and not srcs[sid].host_asset_id), len(used)),
          "hint": "Send host.name (or host.ip) as a resource attribute. A host found that way is only suggested: confirm it "
-                 "under Rules & findings > Sources, or list it in the ingest key's Allowed hosts to link automatically."},
+                 "under Administration → AI guardrails → PC usage rules, or list it in the ingest key's Allowed hosts to link automatically."},
     ]
 
 

@@ -2226,8 +2226,39 @@ def test_insights_count_only_sources_that_sent_in_range_and_cache_tokens_apart_a
     assert tot["sources_active"] == 1                                   # the PC that sent nothing today is not counted
     n = ST.LOOP_TURNS_SHOWN + 2
     assert (tot["tokens_in"], tot["cache_read"], tot["cache_write"]) == (n, 10 * n, 5 * n)
+    assert (tot["tool_steps"], tot["tool_step_errors"], tot["answer_errors"], tot["answer_error_rate"],
+            tot["unpriced_calls"]) == (3 * n, 0, 0, 0.0, 0)
     by = {m["model"]: m for m in c.get("/ai-observability/insights?range=24h").json()["by_model"]}
     assert by["claude-opus-4-8"]["unpriced"] == 0 and by["claude-opus-4-8"]["cost_usd"] > 0
     agents = c.get("/ai-observability/behaviour?range=24h").json()["agents"]
     a = next(x for x in agents if x["loops"])
     assert (a["loops"], a["loop_turn_count"], len(a["loop_turns"])) == (n, n, ST.LOOP_TURNS_SHOWN)
+
+
+def test_an_app_job_stored_before_whose_file_is_gone_is_hidden_at_start(env):
+    from datetime import datetime
+    from grc.modules.ai_observability import schema
+    now = datetime.utcnow()
+    db = env["dbs"]["acme"]()
+    try:
+        src = AiObsSource(tenant_id=1, fingerprint="f-job", service_name="claude-code", first_seen=now, last_seen=now)
+        db.add(src)
+        db.flush()
+        ids = []
+        for key, prompt in (("job", "Below is a conversation log from a Claude Code coding session. Summarise"),
+                            ("auto", "a scheduled check")):
+            s = AiObsSession(tenant_id=1, source_id=src.id, session_key=key, started_at=now, last_at=now, turns=0)
+            db.add(s)
+            db.flush()
+            t = AiObsTurn(tenant_id=1, session_id=s.id, source_id=src.id, trace_id=f"x:{key}", started_at=now,
+                          ended_at=now, by_person=False)
+            db.add(t)
+            db.flush()
+            db.add(AiObsPayload(tenant_id=1, turn_id=t.id, span_id="l1", role="prompt", text=prompt))
+            ids.append(s.id)
+        db.commit()
+        schema.ensure(db.get_bind())
+        db.expire_all()
+        assert [db.get(AiObsSession, i).merged_into for i in ids] == [0, None]     # only the app's job
+    finally:
+        db.close()
