@@ -727,10 +727,16 @@ export interface OverviewOpts {
 
 export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
   const pp = asset?.platform_properties || {};
+  // An EDR connector (Defender, CrowdStrike, …) that reports this host protects it, as on the estate overview
+  // (estate_overview/service.py edr_conn); the host agent's own scan alone missed it.
+  const edrConnectors: string[] = Object.entries(pp as Record<string, any>)
+    .filter(([k, v]) => k.startsWith('connector_') && v && typeof v === 'object' && v.category === 'edr')
+    .map(([k, v]) => v.label || v.provider || k.slice('connector_'.length));
   const kind = (asset?.platform_kind && asset.platform_kind !== 'server') ? asset.platform_kind
     : (asset?.os_family || asset?.platform_kind === 'server' ? 'server' : (asset?.platform_kind || 'server'));
   const software = o.software || asset?.detected_software_json || [];
   const posture = o.posture || asset?.security_posture || {};
+  const hasEdr = !!posture?.has_edr || edrConnectors.length > 0;
   const dash = (v: any) => (isEmpty(v) ? '—' : v);
   const date = (s: any) => (s ? String(s).slice(0, 10) : '—');
   const K = o.kpis || {};
@@ -1052,8 +1058,8 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       // false alarm (it reads as a finding). Show the honest state in a neutral tone.
       signals: outside ? extSignals : [
         { label: 'Antivirus', value: posture?.has_antivirus ? (posture.antivirus_products?.join(', ') || 'Present') : 'None detected', tone: posture?.has_antivirus ? 'ok' : 'bad' },
-        { label: 'EDR', value: posture?.has_edr ? (posture.edr_products?.join(', ') || 'Present') : (posture?.edr_stopped?.length ? `${posture.edr_stopped.join(', ')} (stopped)` : 'None detected'), tone: posture?.has_edr ? 'ok' : 'bad' },
-        { label: 'Endpoint Protected', value: posture?.endpoint_protected ? 'Yes' : 'No', tone: posture?.endpoint_protected ? 'ok' : 'bad' },
+        { label: 'EDR', value: hasEdr ? [...(posture?.has_edr ? (posture.edr_products?.length ? posture.edr_products : ['Present']) : []), ...edrConnectors].join(', ') : (posture?.edr_stopped?.length ? `${posture.edr_stopped.join(', ')} (stopped)` : 'None detected'), tone: hasEdr ? 'ok' : 'bad' },
+        { label: 'Endpoint Protected', value: posture?.endpoint_protected || edrConnectors.length ? 'Yes' : 'No', tone: posture?.endpoint_protected || edrConnectors.length ? 'ok' : 'bad' },
         { label: 'Packages Found', href: '?a.ov=software', value: String(posture?.software_total ?? software.length), tone: 'muted' },
       ],
       softwareHeaders: ['Name', 'Version', 'Tracked as asset'],
