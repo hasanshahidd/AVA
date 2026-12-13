@@ -9,12 +9,19 @@ organiser (a Zoom user id or email):
   * send_message:           POST /v2/chat/users/{organiser}/messages  {message, to_channel}
   * schedule_meeting:       POST /v2/users/{organiser}/meetings  (type 2, cloud auto-recording)
   * list_recent_recordings: GET  /v2/users/{organiser}/recordings?from&to&page_size (next_page_token paging)
-  * fetch_devices:          GET  /v2/rooms (next_page_token paging), then GET /v2/rooms/{roomId}/devices
+  * fetch_devices:          GET  /v2/rooms (next_page_token paging), then GET /v2/rooms/{roomId}/devices,
+                            the room profile GET /v2/rooms/{roomId} and its meeting-security and alert settings
+                            GET /v2/rooms/{roomId}/settings?setting_type=meeting|alert
+  * fetch_workspace:        GET  /v2/accounts/me/settings (all sections, then option=security; account:read:admin);
+                            reports: GET /v2/report/operationlogs, last 30 days (report:read:admin; operator e-mails
+                            not kept). A scope the app lacks is a note in read_notes.
 
 Scopes: user:read:admin, chat_message:write:admin, meeting:write:admin,
 recording:read:admin (or their granular equivalents). Zoom Rooms devices
 (optional, needs a Zoom Rooms licence): room:read:admin, or granular
-zoom_rooms:read:list_rooms:admin + zoom_rooms:read:list_devices:admin.
+zoom_rooms:read:list_rooms:admin + zoom_rooms:read:list_devices:admin (+ zoom_rooms:read:room:admin and
+zoom_rooms:read:room_settings:admin for the profile / settings). Account settings: account:read:admin;
+operation logs: report:read:admin.
 
 API reference: https://developers.zoom.us/docs/api/
 """
@@ -22,7 +29,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from .. import guarded_http as requests
@@ -35,6 +42,7 @@ from ..base import (
     MeetingRequest,
 )
 from ..registry import ProviderField, ProviderMeta
+from ._collab_reads import optional, pages, without
 from ._saas_http import check, http, iso
 
 logger = logging.getLogger(__name__)
@@ -42,8 +50,9 @@ logger = logging.getLogger(__name__)
 ZOOM_BASE = "https://api.zoom.us/v2"
 ZOOM_OAUTH_URL = "https://zoom.us/oauth/token"
 LABEL = "Zoom"
-MAX_WINDOW_DAYS = 30  # Zoom caps a recordings query at one month
-_MAX_PAGES = 20  # shortcut: caps a recording sweep at 20 pages of 300; raise if organisers record more
+MAX_WINDOW_DAYS = 30  # Zoom caps a recordings / operation-log query at one month
+_ROOM_SECRETS = ("activation_code", "room_passcode", "support_email", "support_phone")  # setup secrets, contacts
+_RECORDING_SECRETS = ("recording_play_passcode", "share_url", "download_url", "play_url")  # access to the media
 
 
 class ZoomAdapter(CollabAdapter):
@@ -148,7 +157,7 @@ class ZoomAdapter(CollabAdapter):
                     now - timedelta(days=MAX_WINDOW_DAYS))
         params = {"from": start.strftime("%Y-%m-%d"), "to": now.strftime("%Y-%m-%d"), "page_size": 300}
         out = []
-        for _ in range(_MAX_PAGES):
+        while True:  # every page (next_page_token); the window is at most one month
             body = check(self._request("GET", f"/users/{self._organiser()}/recordings", params=params),
                          LABEL, "list recordings").json()
             for m in body.get("meetings") or []:
@@ -158,8 +167,11 @@ class ZoomAdapter(CollabAdapter):
                     "started_at": m.get("start_time"),
                     "ended_at": _recording_end(m),
                     "download_url": (m.get("recording_files") or [{}])[0].get("download_url"),
+                    # the rest of the meetings[] record and its files, minus passcodes and media links
+                    "raw": {**without(m, _RECORDING_SECRETS + ("recording_files",)),
+                            "recording_files": [without(f, _RECORDING_SECRETS) for f in m.get("recording_files") or []]},
                 })
-            if not body.get("next_page_token"):
+            if not body.get("next_page_token") or body["next_page_token"] == params.get("next_page_token"):
                 break
             params = {**params, "next_page_token": body["next_page_token"]}
         return out
@@ -169,6 +181,7 @@ class ZoomAdapter(CollabAdapter):
         shortcut: one devices call per room; switch to a bulk device API if room counts outgrow the rate limit."""
         out: List[EndpointDevice] = []
         params: Dict[str, Any] = {}
+        self.read_notes: Dict[str, str] = {}
         while len(out) < limit:
             body = check(self._request("GET", "/rooms", params=params), LABEL, "list rooms").json()
             for room in body.get("rooms") or []:
@@ -176,18 +189,56 @@ class ZoomAdapter(CollabAdapter):
                     break
                 rid = quote(str(room.get("id") or ""), safe="")
                 devs = check(self._request("GET", f"/rooms/{rid}/devices"), LABEL, "list room devices").json()
-                out.extend(_room_device(d, room) for d in devs.get("devices") or [] if isinstance(d, dict) and d.get("id"))
+                devs = [d for d in devs.get("devices") or [] if isinstance(d, dict) and d.get("id")]
+                if devs:
+                    room = {**room, **self._room_detail(rid)}
+                out.extend(_room_device(d, room) for d in devs)
             if not body.get("next_page_token"):
                 break
             params = {"next_page_token": body["next_page_token"]}
         return out[:limit]
 
 
+    def _room_detail(self, rid: str) -> Dict[str, Any]:
+        """The room's profile and its meeting-security / alert settings (each optional: a note when refused)."""
+        get = lambda path, what, **kw: check(self._request("GET", path, **kw), LABEL, what).json()  # noqa: E731
+        out: Dict[str, Any] = {}
+        prof = optional(self.read_notes, "room profile", lambda: get(f"/rooms/{rid}", "room profile"))
+        if isinstance(prof, dict):
+            out["profile"] = {**prof, "basic": without(prof.get("basic"), _ROOM_SECRETS)}
+        for kind in ("meeting", "alert"):
+            got = optional(self.read_notes, f"room {kind} settings", lambda k=kind: get(
+                f"/rooms/{rid}/settings", f"room {k} settings", params={"setting_type": k}))
+            if isinstance(got, dict):
+                out.setdefault("settings", {}).update(got)
+        return out
+
+    def fetch_workspace(self) -> Tuple[Optional[str], Dict[str, Any]]:
+        """The Zoom account's settings (no host name: kept on the sync history) and its operation logs."""
+        self.read_notes = getattr(self, "read_notes", None) or {}
+        get = lambda path, what, **kw: check(self._request("GET", path, **kw), LABEL, what).json()  # noqa: E731
+        raw: Dict[str, Any] = {"account_settings": get("/accounts/me/settings", "account settings")}
+        sec = optional(self.read_notes, "account security settings",
+                       lambda: get("/accounts/me/settings", "account security settings", params={"option": "security"}))
+        if sec:
+            raw["account_security"] = sec
+        now = datetime.now(timezone.utc)
+        window = {"from": (now - timedelta(days=MAX_WINDOW_DAYS)).strftime("%Y-%m-%d"), "to": now.strftime("%Y-%m-%d"),
+                  "page_size": 300}
+
+        def page(cursor):
+            body = get("/report/operationlogs", "operation logs", params={**window, **({"next_page_token": cursor} if cursor else {})})
+            return [without(r, ("operator",)) for r in body.get("operation_logs") or []], body.get("next_page_token")
+        logs = optional(self.read_notes, "operation logs", lambda: pages(page))
+        self.reports = {"operation_logs": logs} if logs is not None else {}
+        return None, raw
+
+
 def _room_device(d: Dict[str, Any], room: Optional[Dict[str, Any]] = None) -> EndpointDevice:
     macs = [m for m in d.get("device_mac_addresses") or [] if m]
     status = d.get("status")
     # the List Zoom Rooms record rides along (room status, location, tags); its activation code is a setup secret
-    room = {k: v for k, v in (room or {}).items() if k != "activation_code"}
+    room = without(room or {}, ("activation_code",))
     return EndpointDevice(device_id=str(d["id"]), host_name=d.get("device_hostname") or None,
                           ip_address=d.get("ip_address") or None, mac_address=macs[0] if macs else None,
                           serial_number=d.get("serial_number") or None, os_name=d.get("device_system") or None,

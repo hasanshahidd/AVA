@@ -262,7 +262,10 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
                 logger.warning("%s device list skipped: %s", conn.integration_type, exc)
                 result.details["devices_error"] = str(exc)[:500]
             else:
+                _count_unmatched(result, "devices", sum(1 for d in devices if not (
+                    d.serial_number or d.mac_address or d.host_name or d.ip_address)))  # nothing to match or name it by
                 _write_devices(devices, conn, db, result)
+        _collab_extras(adapter, conn, db, result)
         return result
     if cat == "transcribe":
         return _sync_transcribe(adapter, conn, db)
@@ -572,6 +575,50 @@ def _apply_ticket_summary(asset, adapter, conn: IntegrationConnection, meta, row
     asset.platform_properties = props
 
 
+def _count_unmatched(result: SyncResult, report: str, n: int) -> None:
+    """Records a report could not link to any asset, shown on the sync history (never dropped silently)."""
+    if n:
+        result.details.setdefault("unmatched", {})[report] = n
+
+
+def _collab_extras(adapter, conn: IntegrationConnection, db: Session, result: SyncResult) -> None:
+    """What a collab vendor documents beside its devices: the workspace / tenant record and admin reports.
+    The workspace lands only on an asset that already matches its host name (a vendor cloud tenant is never
+    created as an asset); either way it is kept, flattened, on the sync history. Reports (audit / access /
+    integration logs) describe the tenant, not one asset: kept on the sync history, the newest EVENTS_KEPT
+    rows, all counted."""
+    from ...services.connector_asset import flatten_record, upsert_reported_asset
+    from .base import EVENTS_KEPT
+    if hasattr(adapter, "fetch_workspace"):
+        try:
+            host, raw = adapter.fetch_workspace()
+        except Exception as exc:  # noqa: BLE001 - the probe above stands
+            logger.warning("%s workspace read skipped: %s", conn.integration_type, exc)
+            result.details["workspace_error"] = str(exc)[:500]
+        else:
+            result.details["workspace"] = flatten_record(raw)
+            meta, asset = get_provider_meta(conn.integration_type), None
+            if host and raw and meta:
+                try:
+                    with db.begin_nested():
+                        asset, _ = upsert_reported_asset(db, tenant_id=conn.tenant_id, meta=meta, connection_id=conn.id,
+                                                         record_id=host, identity={"host_name": host}, columns={},
+                                                         raw=raw, create=False)
+                    db.commit()
+                except Exception as exc:  # noqa: BLE001 - kept on the history above
+                    db.rollback()
+                    result.errors.append(f"workspace: {exc}")
+            if asset is None:
+                _count_unmatched(result, "workspace", 1)
+            else:
+                result.details["workspace_asset_id"] = asset.id
+    for name, rows in (getattr(adapter, "reports", None) or {}).items():
+        result.details.setdefault("reports", {})[name] = {
+            "count": len(rows), "rows": [flatten_record(r) for r in rows[:EVENTS_KEPT]]}
+    if getattr(adapter, "read_notes", None):  # which optional reads were read, cut short or refused
+        result.details["extra_reads"] = adapter.read_notes
+
+
 # ─── Transcript fan-out ─────────────────────────────────────────────
 
 def _sync_transcribe(adapter: TranscribeAdapter, conn: IntegrationConnection, db: Session) -> SyncResult:
@@ -584,12 +631,18 @@ def _sync_transcribe(adapter: TranscribeAdapter, conn: IntegrationConnection, db
         return SyncResult(success=False, errors=[str(exc)])
     result = SyncResult(success=True, items_pulled=len(transcripts))
     note_truncated(result, "transcripts", len(transcripts))
+    from ...services.connector_asset import flatten_record
     result.details["transcripts"] = [
         {"id": t.source_id, "title": t.title,
          "started_at": t.started_at.isoformat() if t.started_at else None,
-         "duration": t.duration_minutes}
+         "duration": t.duration_minutes,
+         **({"fields": flatten_record(t.raw)} if t.raw else {})}  # the vendor's metadata (no text, no people)
         for t in transcripts
     ]
+    if getattr(adapter, "read_notes", None):
+        result.details["extra_reads"] = adapter.read_notes
+    if not (conn.provider_config or {}).get("committee_id"):  # nowhere to file them: counted, kept as stats only
+        _count_unmatched(result, "transcripts", len(transcripts))
     try:
         result.details["minutes_created"] = _persist_transcripts(transcripts, conn, db)
     except Exception as exc:  # noqa: BLE001 — filing minutes must not lose the pull stats

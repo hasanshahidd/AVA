@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 from ..base import MeetingTranscript, TranscribeAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._collab_reads import without
 from ._saas_http import check, committee_field, iso, parse_dt, probe
 from ._vtt import parse_vtt, speaker_markdown, speakers
 from .msteams import MsTeamsAdapter
@@ -31,6 +32,11 @@ logger = logging.getLogger(__name__)
 
 LABEL = "Teams transcripts"
 _FIRST_SYNC_DAYS = 30
+# onlineMeeting keys that are people, join / dial-in details or passcodes; its settings (recording,
+# transcription, lobby, presenters, encryption, meeting type ...) are kept as the transcript's metadata
+_MEETING_PRIVATE = ("participants", "joinInformation", "joinWebUrl", "joinUrl", "chatInfo", "audioConferencing",
+                    "videoTeleconferenceId", "joinMeetingIdSettings", "cloudVideoInteropInfo", "attendeeReport",
+                    "subject", "@odata.context", "externalId", "meetingOptionsWebUrl")
 
 
 class MsTeamsTranscriptsAdapter(TranscribeAdapter):
@@ -78,13 +84,15 @@ class MsTeamsTranscriptsAdapter(TranscribeAdapter):
         meeting_path = f"/users/{quote(self._organiser(), safe='@')}/onlineMeetings/{item['meetingId']}"
         vtt = check(self._request("GET", f"{meeting_path}/transcripts/{item['id']}/content",
                                   params={"$format": "text/vtt"}), LABEL, "download transcript").text
-        subject = None
+        subject, settings = None, {}
         try:
             meeting = self._request("GET", meeting_path)
             if meeting.status_code == 200:
-                subject = meeting.json().get("subject")
-        except Exception:  # noqa: BLE001 — subject is cosmetic
-            logger.debug("%s: meeting subject lookup failed", LABEL, exc_info=True)
+                body = meeting.json()
+                subject = body.get("subject")
+                settings = without(body, _MEETING_PRIVATE)
+        except Exception:  # noqa: BLE001 — subject and settings are metadata only
+            logger.debug("%s: meeting lookup failed", LABEL, exc_info=True)
         pairs = parse_vtt(vtt)
         started, ended = parse_dt(item.get("createdDateTime")), parse_dt(item.get("endDateTime"))
         return MeetingTranscript(
@@ -95,7 +103,10 @@ class MsTeamsTranscriptsAdapter(TranscribeAdapter):
             duration_minutes=round((ended - started).total_seconds() / 60) if started and ended else None,
             attendees=speakers(pairs),
             transcript_markdown=speaker_markdown(pairs),
-            raw={"meeting_id": item.get("meetingId"), "transcript_id": item.get("id")},
+            raw={"meeting_id": item.get("meetingId"), "transcript_id": item.get("id"),
+                 # callTranscript: callId, contentCorrelationId, created / end times, content URLs (organizer kept out)
+                 **without(item, ("meetingOrganizer", "content", "metadataContent", "id", "meetingId")),
+                 **({"meeting": settings} if settings else {}), "speaker_count": len(speakers(pairs))},
         )
 
 

@@ -101,8 +101,15 @@ _PERSONAL = ("email", "mail", "upn", "userprincipalname", "username", "user_name
 _MAX_ALL_FIELDS = 2000   # shortcut: hard cap per vendor record; raise if a vendor sends more
 
 
+# Keys a substring above would catch that name no person: Slack's team.email_domain (the workspace's allowed
+# sign-up domain) and Rocket.Chat's totalUserEmail2fa (a count of users).
+_NOT_PERSONAL = ("email_domain", "totaluseremail2fa")
+
+
 def _personal(key: str) -> bool:
     k = key.lower().replace("-", "").replace(" ", "")
+    if k in _NOT_PERSONAL:
+        return False
     # owned_by / managed_by / sys_created_by / last_mod_by ... name a person; managed_by_group does not end so.
     return k.endswith("_by") or any(p in k for p in _PERSONAL)
 

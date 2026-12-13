@@ -24,7 +24,7 @@ from ..base import MeetingTranscript, TranscribeAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import check, committee_field, iso, parse_dt, probe
 from ._vtt import parse_vtt, speaker_markdown, speakers
-from .zoom import ZoomAdapter
+from .zoom import _RECORDING_SECRETS, ZoomAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -53,12 +53,17 @@ class ZoomTranscriptsAdapter(TranscribeAdapter):
 
     def fetch_transcripts(self, *, since: Optional[datetime] = None, limit: int = 50) -> List[MeetingTranscript]:
         now = datetime.now(timezone.utc)
-        floor = now - timedelta(days=_MAX_WINDOW_DAYS)
-        start = parse_dt(iso(since)) - timedelta(days=1) if since else floor
-        # shortcut: never look back more than one month per pull; a sync gap longer than that loses older transcripts
-        start = max(start, floor)
-        params = {"from": start.strftime("%Y-%m-%d"), "to": now.strftime("%Y-%m-%d"), "page_size": 300}
+        start = parse_dt(iso(since)) - timedelta(days=1) if since else now - timedelta(days=_MAX_WINDOW_DAYS)
         out: List[MeetingTranscript] = []
+        # Zoom serves at most one month per query: a longer sync gap is read month by month
+        while start.date() <= now.date() and len(out) < limit:
+            end = min(start + timedelta(days=_MAX_WINDOW_DAYS), now)
+            self._window(start, end, limit, out)
+            start = end + timedelta(days=1)
+        return out[:limit]
+
+    def _window(self, start: datetime, end: datetime, limit: int, out: List[MeetingTranscript]) -> None:
+        params = {"from": start.strftime("%Y-%m-%d"), "to": end.strftime("%Y-%m-%d"), "page_size": 300}
         while len(out) < limit:
             body = check(self._request("GET", f"/users/{self._user()}/recordings", params=params),
                          LABEL, "list recordings").json()
@@ -76,7 +81,6 @@ class ZoomTranscriptsAdapter(TranscribeAdapter):
             if not token:
                 break
             params = {**params, "next_page_token": token}
-        return out[:limit]
 
     def _transcript(self, meeting: dict, f: dict) -> MeetingTranscript:
         vtt = check(self._request("GET", f["download_url"]), LABEL, "download transcript").text
@@ -91,7 +95,11 @@ class ZoomTranscriptsAdapter(TranscribeAdapter):
             duration_minutes=int(duration) if isinstance(duration, (int, float)) else None,
             attendees=speakers(pairs),
             transcript_markdown=speaker_markdown(pairs),
-            raw={"meeting_id": meeting.get("id"), "uuid": meeting.get("uuid"), "file_id": f.get("id")},
+            # the meetings[] record and the transcript file, without passcodes, share / media links
+            raw={"meeting_id": meeting.get("id"), "uuid": meeting.get("uuid"), "file_id": f.get("id"),
+                 **{k: v for k, v in meeting.items() if k not in _RECORDING_SECRETS + ("recording_files", "id", "uuid")},
+                 "transcript_file": {k: v for k, v in f.items() if k not in _RECORDING_SECRETS},
+                 "speaker_count": len(speakers(pairs))},
         )
 
 

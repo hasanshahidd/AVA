@@ -8,6 +8,10 @@ who hosts the committee meetings; scope
   * GET /v2/{conferenceRecord}/participants                 (display names)
   * GET /v2/{conferenceRecord}/transcripts
   * GET /v2/{transcript}/entries                            (pageToken paging)
+  * metadata kept per transcript (no text, no names): the conferenceRecord, the transcript (state, times,
+    Docs destination), participant count, the record's recordings (GET /v2/{conferenceRecord}/recordings)
+    and the space's settings (GET /v2/{space}: access type, moderation, auto recording / transcription);
+    each optional read is a note in read_notes when refused
 
 API reference: https://developers.google.com/meet/api/reference/rest/v2
 """
@@ -22,6 +26,7 @@ from .. import guarded_http
 from ..base import MeetingTranscript, TranscribeAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import check, committee_field, http, iso, parse_dt, probe
+from ._collab_reads import optional
 from ._vtt import speaker_markdown, speakers
 
 logger = logging.getLogger(__name__)
@@ -86,6 +91,7 @@ class GoogleMeetAdapter(TranscribeAdapter):
     def fetch_transcripts(self, *, since: Optional[datetime] = None, limit: int = 50) -> List[MeetingTranscript]:
         start = since or datetime.now(timezone.utc) - timedelta(days=_FIRST_SYNC_DAYS)
         out: List[MeetingTranscript] = []
+        self.read_notes: Dict[str, str] = {}
         for record in self._pages("conferenceRecords", "conferenceRecords", "list conference records",
                                   filter=f'start_time>="{iso(start)}"', pageSize=100):
             if len(out) >= limit:
@@ -106,6 +112,17 @@ class GoogleMeetAdapter(TranscribeAdapter):
         for p in self._pages(f"{name}/participants", "participants", "list participants", pageSize=250):
             user = p.get("signedinUser") or p.get("anonymousUser") or p.get("phoneUser") or {}
             people[p.get("name")] = user.get("displayName") or "Participant"
+        recordings = optional(self.read_notes, "recordings", lambda: [
+            {k: v for k, v in r.items() if k != "driveDestination"} | {"in_drive": bool(r.get("driveDestination"))}
+            for r in self._pages(f"{name}/recordings", "recordings", "list recordings")])
+        space = optional(self.read_notes, "space", lambda: self._get(record["space"], "get space")) \
+            if record.get("space") else None
+        meta = {"conference_record": name, "space": record.get("space"), **{k: record.get(k) for k in (
+                    "startTime", "endTime", "expireTime") if record.get(k)},
+                "participant_count": len(people),
+                **({"recordings": recordings} if recordings else {}),
+                # the space's settings; its meeting code / URI and phone / SIP access are join details
+                **({"space_config": space.get("config")} if isinstance(space, dict) and space.get("config") else {})}
         out = []
         for t in transcripts:
             pairs = [(people.get(e.get("participant")), e.get("text") or "")
@@ -119,7 +136,8 @@ class GoogleMeetAdapter(TranscribeAdapter):
                 duration_minutes=round((ended - started).total_seconds() / 60) if started and ended else None,
                 attendees=speakers(pairs) or sorted(set(people.values())),
                 transcript_markdown=speaker_markdown(pairs),
-                raw={"conference_record": name, "space": record.get("space"), "transcript": t["name"]},
+                raw={**meta, "transcript": t["name"], "speaker_count": len(speakers(pairs)),
+                     "transcript_meta": {k: v for k, v in t.items() if k != "name"}},  # state, times, Docs file
             ))
         return out
 

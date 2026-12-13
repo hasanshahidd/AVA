@@ -18,6 +18,7 @@ from typing import List, Optional
 from ..base import MeetingTranscript, TranscribeAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, committee_field, http, iso, parse_dt, probe
+from ._collab_reads import without
 from ._vtt import speaker_markdown, speakers
 from .revai import media_title
 
@@ -25,6 +26,14 @@ logger = logging.getLogger(__name__)
 
 LABEL = "AssemblyAI"
 DEFAULT_BASE = "https://api.assemblyai.com"
+# The Transcript object minus its text (already in the minutes, and spoken words name people), the media /
+# webhook URLs (signed links, webhook secrets) and the deprecated summary copies: every other documented
+# field (language, confidence, speech model, durations, feature switches, warnings ...) is kept as metadata.
+_NOT_METADATA = ("text", "words", "utterances", "unredacted_text", "unredacted_words", "unredacted_utterances",
+                 "chapters", "summary", "auto_highlights_result", "entities", "sentiment_analysis_results",
+                 "content_safety_labels", "iab_categories_result", "translated_texts", "speech_understanding",
+                 "prompt", "keyterms_prompt", "word_boost", "custom_spelling", "audio_url", "webhook_url",
+                 "webhook_auth_header_name", "webhook_auth_header_value")
 
 
 class AssemblyAiAdapter(TranscribeAdapter):
@@ -78,7 +87,7 @@ class AssemblyAiAdapter(TranscribeAdapter):
             attendees=speakers(pairs),
             transcript_markdown=speaker_markdown(pairs) or (t.get("text") or ""),
             summary=t.get("summary") or None,
-            raw={"id": t.get("id"), "audio_url": t.get("audio_url")},
+            raw={**without(t, _NOT_METADATA), "speaker_count": len(speakers(pairs))},
         )
 
 

@@ -10,6 +10,11 @@ mail relay (Exchange, Postfix, SES, SendGrid SMTP and so on). Standard library o
     the event UID as meeting_id. There is no join URL, because email is not a
     meeting platform.
   * list_recent_recordings: [] (email carries no recordings).
+  * fetch_devices: the bank's own mail relay onto the inventory (read-only: connect, EHLO, STARTTLS, QUIT;
+    no message is sent): the 220 greeting, the EHLO name and every ESMTP extension it advertises
+    (RFC 5321 §4.1.1.1: SIZE, AUTH mechanisms, STARTTLS, PIPELINING, ...), the TLS protocol / cipher and the
+    server certificate (subject, issuer, validity, SANs; only when the certificate is verified), and the
+    address it answered from. A public mail service (Exchange Online, SES, SendGrid, ...) is not an asset.
 
 Reference: RFC 5321 (SMTP), RFC 5545 (iCalendar), RFC 6047 (iMIP).
 """
@@ -24,7 +29,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from typing import Any, Dict, List, Optional
 
-from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, MeetingRequest
+from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, EndpointDevice, MeetingRequest
 from .. import url_guard
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import probe
@@ -32,9 +37,22 @@ from ._saas_http import probe
 LABEL = "SMTP email"
 SMTP_TIMEOUT = 30
 _SECURITY = ("starttls", "ssl", "none")
+# Public mail services: their hosts are the vendor's, not the bank's. shortcut: extend when a tenant uses another.
+_CLOUD_RELAYS = (".office365.com", ".outlook.com", ".amazonaws.com", ".sendgrid.net", ".gmail.com", ".googlemail.com",
+                 ".mailgun.org", ".sparkpostmail.com", ".postmarkapp.com", ".mandrillapp.com", ".mailjet.com",
+                 ".sendinblue.com", ".brevo.com", ".zoho.com", ".zeptomail.com")
 
 
-class _PinnedSMTP(smtplib.SMTP):
+class _Greeting:
+    """Keeps the server's 220 greeting (smtplib reads and drops it on connect)."""
+    greeting = None
+
+    def connect(self, host="localhost", port=0, source_address=None):
+        self.greeting = super().connect(host, port, source_address)
+        return self.greeting
+
+
+class _PinnedSMTP(_Greeting, smtplib.SMTP):
     """Connects to a url_guard-checked address of the host (no DNS rebinding); STARTTLS
     still verifies the certificate against the host name."""
 
@@ -42,7 +60,7 @@ class _PinnedSMTP(smtplib.SMTP):
         return url_guard.connect(host, port, timeout, source_address=self.source_address)
 
 
-class _PinnedSMTPSSL(smtplib.SMTP_SSL):
+class _PinnedSMTPSSL(_Greeting, smtplib.SMTP_SSL):
     def _get_socket(self, host, port, timeout):
         sock = url_guard.connect(host, port, timeout, source_address=self.source_address)
         return self.context.wrap_socket(sock, server_hostname=self._host)
@@ -162,6 +180,22 @@ class SmtpEmailAdapter(CollabAdapter):
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
         return []  # email carries no recordings
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        """The configured relay as one asset, with what it tells any client that connects."""
+        host, port, security = self._settings()
+        if ("." + host.lower()).endswith(_CLOUD_RELAYS):
+            return []
+        smtp = self._open()
+        try:
+            record = _relay_record(smtp, port, security)
+        finally:
+            try:
+                smtp.quit()
+            except Exception:  # noqa: BLE001 — best-effort close
+                pass
+        return [EndpointDevice(device_id=f"{host.lower()}:{port}", host_name=host.lower(),
+                               ip_address=record.pop("peer_ip", None), agent_status="online", raw=record)]
+
     def _base_message(self, subject: str, to: List[str]) -> EmailMessage:
         msg = EmailMessage()
         msg["Subject"] = " ".join((subject or "").split())[:250]  # no CR/LF header injection
@@ -170,6 +204,44 @@ class SmtpEmailAdapter(CollabAdapter):
         msg["Date"] = formatdate(localtime=False)
         msg["Message-ID"] = make_msgid(domain=self._sender().rsplit("@", 1)[-1])
         return msg
+
+
+def _relay_record(smtp: smtplib.SMTP, port: int, security: str) -> Dict[str, Any]:
+    text = lambda b: (b or b"").decode("utf-8", "replace").strip()  # noqa: E731
+    greeting = getattr(smtp, "greeting", None) or (None, b"")
+    sock = smtp.sock
+    record: Dict[str, Any] = {
+        "port": port, "security": security, "banner": text(greeting[1]),
+        "ehlo_name": text(smtp.ehlo_resp).splitlines()[0] if smtp.ehlo_resp else None,
+        "esmtp_features": dict(smtp.esmtp_features), "extensions": sorted(smtp.esmtp_features),
+        "auth_mechanisms": sorted((smtp.esmtp_features.get("auth") or "").split()),
+        "encrypted": isinstance(sock, ssl.SSLSocket),
+    }
+    try:
+        record["peer_ip"] = sock.getpeername()[0]
+    except (OSError, AttributeError, IndexError):
+        pass
+    if isinstance(sock, ssl.SSLSocket):
+        name, _proto, bits = sock.cipher() or (None, None, None)
+        record["tls"] = {"version": sock.version(), "cipher": name, "cipher_bits": bits}
+        cert = sock.getpeercert() or {}  # empty when the certificate is not verified
+        if cert:
+            record["certificate"] = {
+                "subject": {k: v for rdn in cert.get("subject") or () for k, v in rdn},
+                "issuer": {k: v for rdn in cert.get("issuer") or () for k, v in rdn},
+                "not_before": _cert_time(cert.get("notBefore")), "not_after": _cert_time(cert.get("notAfter")),
+                "serial_number": cert.get("serialNumber"),
+                "subject_alt_names": [v for _k, v in cert.get("subjectAltName") or ()]}
+    return {k: v for k, v in record.items() if v not in (None, "", [], {})}
+
+
+def _cert_time(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        return datetime.fromtimestamp(ssl.cert_time_to_seconds(value), tz=timezone.utc).isoformat()
+    except ValueError:
+        return value
 
 
 def _recipients(raw: Optional[str]) -> List[str]:

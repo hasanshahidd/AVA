@@ -79,8 +79,12 @@ def test_templates_have_unique_keys_and_keep_the_earlier_scores():
                         ("google_directory", "google_workspace"), ("duo_directory", "duo")):
         assert [(f.key, f.path) for f in ASSET_FIELDS[twin]] == [(f.key, f.path) for f in ASSET_FIELDS[ident]]
         assert not any(f.score for f in ASSET_FIELDS[twin])
-    assert not any(("activationLock" in f.path or "email" in f.path.lower()) and f.type != "bool"  # a server's
-                   for p in ASSET_FIELDS for f in ASSET_FIELDS[p])  # "e-mail sign-in on" switch is not personal data
+    # a server's "e-mail sign-in on" switch, a count of users with e-mail 2FA, a workspace's allowed sign-up
+    # domain and a server's e-mail notification health are not personal data
+    assert not any(("activationLock" in f.path or "email" in f.path.lower())
+                   and f.type not in ("bool", "number")
+                   and f.path not in ("team.email_domain", "support_packet.notifications.email.status")
+                   for p in ASSET_FIELDS for f in ASSET_FIELDS[p])
 
 
 # ─── Google Workspace: ChromeOS + mobile devices ──────────────────────

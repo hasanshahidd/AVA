@@ -88,7 +88,8 @@ def test_fetch_follows_next_link_and_reissues_token(graph):
     t = out[0]
     assert t.title == "Audit committee 1" and t.duration_minutes == 45 and t.attendees == ["Ana Lee", "Bob"]
     assert t.transcript_markdown == "**Ana Lee:**\nQuorum confirmed.\n\n**Bob:**\nMoving to item two."
-    assert t.raw == {"meeting_id": "MT1", "transcript_id": "tr1"}
+    assert t.raw == {"meeting_id": "MT1", "transcript_id": "tr1", "createdDateTime": "2026-11-21T09:00:00Z",
+                     "endDateTime": "2026-11-21T09:45:00Z", "meeting": {"id": "MT1"}, "speaker_count": 2}
 
 
 def test_server_error_is_clean(graph):
