@@ -382,16 +382,24 @@ def all_os_key_tokens(db: Session) -> set[str]:
     if cached is not None:
         return set(cached)
     toks: set[str] = set()
-    rows = (
-        db.query(CompliancePlugin.os_keys)
-        .filter(CompliancePlugin.enabled.is_(True), CompliancePlugin.os_keys.isnot(None))
-        .all()
-    )
-    for (ok,) in rows:
-        if isinstance(ok, list):
-            for t in ok:
-                if isinstance(t, str):
-                    toks.add(t)
+    if db.get_bind().dialect.name == "postgresql":
+        # The distinct tokens straight from SQL: decoding ~30k os_keys arrays in Python took ~0.5 s.
+        from sqlalchemy import text
+        toks = {t for (t,) in db.execute(text(
+            "SELECT DISTINCT e #>> '{}' FROM grc_compliance_plugins p, jsonb_array_elements("
+            " CASE WHEN jsonb_typeof(p.os_keys::jsonb) = 'array' THEN p.os_keys::jsonb ELSE '[]'::jsonb END) AS e"
+            " WHERE p.enabled IS TRUE AND p.os_keys IS NOT NULL AND jsonb_typeof(e) = 'string'"))}
+    else:
+        rows = (
+            db.query(CompliancePlugin.os_keys)
+            .filter(CompliancePlugin.enabled.is_(True), CompliancePlugin.os_keys.isnot(None))
+            .all()
+        )
+        for (ok,) in rows:
+            if isinstance(ok, list):
+                for t in ok:
+                    if isinstance(t, str):
+                        toks.add(t)
     db.info["_os_key_tokens"] = frozenset(toks)
     return toks
 

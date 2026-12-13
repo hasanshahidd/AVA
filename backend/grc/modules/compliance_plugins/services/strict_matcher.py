@@ -173,31 +173,49 @@ def applicable_plugins_for_asset(
          the scan path sees 0 applicable rules. Strict still wins when
          present; soft only fires when the operator hasn't mapped the OS.
     """
-    benchmark_name: Optional[str] = None
-    mapping = pick_benchmark_for_os(db, tenant_id, os_normalized)
-    if mapping is not None:
-        benchmark_name = mapping.benchmark_name
-    elif os_normalized:
-        from .software_normaliser import benchmark_for_software_key
-        benchmark_name = benchmark_for_software_key(db, os_normalized)
-        if benchmark_name:
-            logger.info(
-                "strict_matcher: soft fallback resolved tenant_id=%s os=%s → %s "
-                "(no operator-owned mapping)",
-                tenant_id, os_normalized, benchmark_name,
-            )
-
+    benchmark_name = _os_benchmark_name(db, tenant_id, os_normalized)
     if not benchmark_name:
         return ([], None)
+    return (_automated_rules_query(db.query(CompliancePlugin), tenant_id, benchmark_name).all(), benchmark_name)
 
+
+def applicable_plugin_ids_for_os(db: Session, tenant_id: int, os_normalized: Optional[str]) -> set:
+    """Ids of applicable_plugins_for_asset's rules: the same benchmark resolution and filter, without loading each
+    rule's full row (callers that only filter results by rule id)."""
+    benchmark_name = _os_benchmark_name(db, tenant_id, os_normalized)
+    if not benchmark_name:
+        return set()
+    return {pid for (pid,) in _automated_rules_query(db.query(CompliancePlugin.id), tenant_id, benchmark_name)}
+
+
+def _os_benchmark_name(db: Session, tenant_id: int, os_normalized: Optional[str]) -> Optional[str]:
+    """Strict operator mapping first, else the soft os_keys fallback (see applicable_plugins_for_asset)."""
+    mapping = pick_benchmark_for_os(db, tenant_id, os_normalized)
+    if mapping is not None:
+        return mapping.benchmark_name
+    if not os_normalized:
+        return None
+    from .software_normaliser import benchmark_for_software_key
+    benchmark_name = benchmark_for_software_key(db, os_normalized)
+    if benchmark_name:
+        logger.info(
+            "strict_matcher: soft fallback resolved tenant_id=%s os=%s → %s "
+            "(no operator-owned mapping)",
+            tenant_id, os_normalized, benchmark_name,
+        )
+    return benchmark_name
+
+
+def _automated_rules_query(q, tenant_id: int, benchmark_name: str):
+    """The automated-rule filter shared by the full-row and the ids-only lookups."""
     # Per-tenant DB architecture: every row in this tenant's DB *is* this
     # tenant's, but the CIS plugin seed leaves tenant_id NULL on the
     # built-in rule rows (system-wide intent). Accept both: plugin
     # rows tagged with this tenant_id AND the system-wide NULL rows
     # — same pattern as the BenchmarkOsMapping lookup above. Without
     # this the matcher returns zero plugins on every seeded tenant.
-    plugins = (
-        db.query(CompliancePlugin)
+    return (
+        q
         .filter(
             or_(
                 CompliancePlugin.tenant_id == tenant_id,
@@ -219,9 +237,7 @@ def applicable_plugins_for_asset(
             # of the automated pass-rate denominator (same n/a scoring rule).
             CompliancePlugin.runner_type != "manual",
         )
-        .all()
     )
-    return (plugins, benchmark_name)
 
 
 def applicable_benchmarks_for_asset(db: Session, tenant_id: int, asset) -> List[dict]:

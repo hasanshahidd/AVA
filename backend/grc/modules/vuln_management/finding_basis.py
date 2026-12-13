@@ -175,11 +175,17 @@ def _basis_fingerprint(db, tenant_ids: List[int]) -> Tuple:
 
 def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
     """Cached _load_basis (see _BASIS_TTL): the same Basis, built once per data change instead of once per request."""
-    import time
     if not tenant_ids:
         return _load_basis(db, tenant_ids, distinct=distinct)
+    return basis_cached(db, tenant_ids, distinct, lambda: _load_basis(db, tenant_ids, distinct=distinct))
+
+
+def basis_cached(db, tenant_ids: List[int], tag: Any, build):
+    """build() shared under the basis cache: rebuilt only when the basis tables change (fingerprint, the write hooks
+    below) or after _BASIS_TTL. Only for values computed from _BASIS_TABLES alone; callers must not mutate the result."""
+    import time
     url = db.get_bind().url
-    key = (url.host, url.port, url.database, tuple(sorted(tenant_ids)), distinct)
+    key = (url.host, url.port, url.database, tuple(sorted(tenant_ids)), tag)
     with _basis_guard:
         lock = _basis_locks.setdefault(key, __import__("threading").Lock())
     with lock:   # concurrent callers wait for the one build instead of each building it
@@ -190,11 +196,11 @@ def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
             with db.begin_nested():
                 fp = _basis_fingerprint(db, tenant_ids)
         except Exception:  # noqa: BLE001 - a DB without one of these tables: build uncached, as before
-            return _load_basis(db, tenant_ids, distinct=distinct)
+            return build()
         if hit and hit[1] == fp and now - hit[0] < _BASIS_TTL:
             hit[3] = now
             return hit[2]
-        basis = _load_basis(db, tenant_ids, distinct=distinct)
+        basis = build()
         _basis_cache[key] = [time.monotonic(), fp, basis, time.monotonic()]
         return basis
 

@@ -357,7 +357,7 @@ def score_inventory(db, tids, now=None, only_ids=None):
     # results belong to a superseded benchmark reads 'awaiting scan' on both screens.
     try:
         from grc.modules.compliance_plugins.services.strict_matcher import (
-            applicable_plugins_for_asset, manual_plugin_ids_for_asset)
+            applicable_plugin_ids_for_os, manual_plugin_ids_for_asset)
         _by_id = {a.id: a for a in all_assets}
         _os_by_id = {a.id: (a.os_normalized, a.tenant_id) for a in all_assets if getattr(a, 'os_normalized', None)}
         _appl_cache = {}
@@ -366,8 +366,7 @@ def score_inventory(db, tids, now=None, only_ids=None):
             if _aid not in _os_by_id:
                 continue  # no OS mapping: kept as-is, as the CIS page does
             if _os_by_id[_aid] not in _appl_cache:
-                _pl, _ = applicable_plugins_for_asset(db, _os_by_id[_aid][1], _os_by_id[_aid][0])
-                _appl_cache[_os_by_id[_aid]] = {p.id for p in _pl}
+                _appl_cache[_os_by_id[_aid]] = applicable_plugin_ids_for_os(db, _os_by_id[_aid][1], _os_by_id[_aid][0])
             _appl = _appl_cache[_os_by_id[_aid]]
             if _appl:  # manual attestations are verdicts too (one combined score)
                 _appl = _appl | manual_plugin_ids_for_asset(db, _os_by_id[_aid][1], _by_id[_aid])

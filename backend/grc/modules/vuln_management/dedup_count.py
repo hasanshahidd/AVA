@@ -106,9 +106,16 @@ def distinct_vuln_count(db: Session, user_tenants: list, *,
 
 
 def distinct_vuln_counts(db: Session, user_tenants: list, *, inventory_only: bool = True) -> Tuple[int, int]:
-    """(total, open) distinct counts from ONE load + fold — callers needing both avoid folding twice."""
+    """(total, open) distinct counts from ONE load + fold — callers needing both avoid folding twice. Shared under
+    the finding-basis cache (it reads only findings, their links and assets): a page load no longer re-folds."""
     if not user_tenants:
         return 0, 0
+    from .finding_basis import basis_cached
+    return basis_cached(db, user_tenants, ("distinct_counts", inventory_only),
+                        lambda: _distinct_vuln_counts(db, user_tenants, inventory_only=inventory_only))
+
+
+def _distinct_vuln_counts(db: Session, user_tenants: list, *, inventory_only: bool) -> Tuple[int, int]:
     # Only the columns the fold + open test read — full rows decode every JSON column (~4 s on 8k rows).
     q = db.query(Vulnerability).options(load_only(
         Vulnerability.id, Vulnerability.cve_id, Vulnerability.title, Vulnerability.affected_url,
