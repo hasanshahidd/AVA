@@ -131,3 +131,57 @@ def test_partial_ticket_read_keeps_the_unread_open_tickets_and_drops_closed_ones
     fields = db.get(ITAsset, a.id).platform_properties["connector_freshservice"]["all_fields"]
     assert fields.get("tickets.0.fields.custom_fields.zone") == "dmz" or any(
         k.endswith("custom_fields.zone") for k in fields)
+
+
+# ─── JumpCloud System Insights: one sync holds a window of systems, the rest follow ──────────
+
+def test_jumpcloud_insights_window_rotates_and_unread_systems_keep_their_fields(monkeypatch, db):
+    from grc.modules.connectors.providers import jumpcloud
+    from tests.vendor_mock import VendorMock, header
+    systems = [{"_id": sid, "hostname": f"mac-{sid}", "os": "Mac OS X", "lastContact": "2026-12-13T00:00:00Z",
+                "networkInterfaces": [{"address": f"192.168.4.{n}", "family": "IPv4", "internal": False}]}
+               for n, sid in enumerate(("s1", "s2", "s3"), 1)]
+    info = [{"system_id": s["_id"], "hardware_vendor": "Apple", "cpu_brand": f"M{n}"} for n, s in enumerate(systems, 1)]
+    monkeypatch.setattr(jumpcloud, "_INSIGHTS_WINDOW", 2)
+    m = VendorMock("console.jumpcloud.com")
+    m.route("GET", "/api/systems", auth=header("x-api-key", "k1"), query={"limit", "skip"},
+            reply=lambda r: {"results": systems if r.query["skip"] == "0" else []})
+    m.route("GET", "/api/v2/systeminsights/system_info", auth=header("x-api-key", "k1"), query={"limit", "skip"},
+            reply=lambda r: info if r.query["skip"] == "0" else [])
+    conn = SimpleNamespace(id=4, tenant_id=1, integration_type="jumpcloud", category="identity")
+    m.start(monkeypatch)
+    try:
+        first = jumpcloud.JumpCloudAdapter(console_url=None, credentials={"api_key": "k1"})
+        devices = first.fetch_devices()
+        assert [d.partial for d in devices] == [False, False, True]
+        assert devices[0].raw["insights"]["system_info"]["cpu_brand"] == "M1" and "insights" not in devices[2].raw
+        assert first.read_notes["System Insights systems"] == "read 2 of 3 this sync; the rest follow next sync"
+        sync_runner._write_devices(devices, conn, db, SimpleNamespace(details={}, errors=[]))
+        second = jumpcloud.JumpCloudAdapter(console_url=None, credentials={"api_key": "k1"})
+        second.cursors = dict(first.cursors)
+        devices = second.fetch_devices()
+    finally:
+        m.stop()
+    assert [d.partial for d in devices] == [False, True, False]       # s3, then round to s1
+    sync_runner._write_devices(devices, conn, db, SimpleNamespace(details={}, errors=[]))
+    s2 = db.query(ITAsset).filter(ITAsset.host_name == "mac-s2").one()
+    assert s2.platform_properties["connector_jumpcloud"]["all_fields"]["insights.system_info.cpu_brand"] == "M2"
+
+
+def test_scoped_software_read_replaces_only_the_programs_it_read(db):
+    a = ITAsset(tenant_id=1, name="WS9", asset_type="workstation")
+    db.add(a)
+    db.commit()
+    prog = lambda n, v: {"name": n, "version": v, "vendor": None, "source": "trend_vision_one"}  # noqa: E731
+    assert connector_asset.land_software(db, a, [prog("7-Zip", "23.01"), prog("Notepad++", "8.6")])
+    # this sync read only 7-Zip's devices (upgraded) and Putty's (not on this host): Notepad++ stays
+    assert connector_asset.land_software(db, a, [prog("7-Zip", "24.08")], scope={"7-Zip", "PuTTY"},
+                                         source="trend_vision_one")
+    assert sorted((e["name"], e["version"]) for e in a.detected_software_json) == [("7-Zip", "24.08"), ("Notepad++", "8.6")]
+    # next sync reads Notepad++: no longer on this host
+    assert connector_asset.land_software(db, a, [], scope={"Notepad++"}, source="trend_vision_one")
+    assert [e["name"] for e in a.detected_software_json] == ["7-Zip"]
+    # the agent's own list is never touched by a connector
+    a.detected_software_json = [{"name": "Chrome", "version": "1", "source": "registry"}]
+    assert not connector_asset.land_software(db, a, [], scope={"Chrome"}, source="trend_vision_one")
+    assert a.detected_software_json == [{"name": "Chrome", "version": "1", "source": "registry"}]

@@ -178,6 +178,30 @@ def test_trend_endpoint_details_rotate_and_unread_endpoints_are_partial(monkeypa
     assert ad.read_notes["endpoint details"].startswith("read 1 of 2")
 
 
+def test_trend_local_apps_rotate_and_devices_keep_their_other_programs(one_per_sync):
+    from grc.modules.connectors.base import EndpointDevice
+    apps = [{"id": "p1", "name": "7-Zip"}, {"id": "p2", "name": "PuTTY"}]
+
+    def items(url, params, limit, action):
+        if url.endswith("/attackSurfaceLocalApps"):
+            return apps
+        if "/attackSurfaceLocalApps/" in url:
+            return [{"name": "ws1", "installedFilePath": url.split("/")[-2]}]
+        raise RuntimeError("Trend Vision One returned 403")    # no CREM licence for the other reports
+    scopes = []
+    cursors: dict = {}
+    for _ in range(2):
+        ad = TrendVisionOneAdapter(console_url="https://api.xdr.trendmicro.com", credentials={"api_token": "t"})
+        ad.cursors, ad._items = cursors, items
+        rep.start(ad)
+        d = EndpointDevice(device_id="g1", host_name="ws1", raw={})
+        ad._crem([d])
+        assert d.partial and ad.read_notes["local applications per app"].startswith("read 1 of 2")
+        assert "applications" not in d.raw.get("crem", {})      # a count over part of the apps: the earlier stays
+        scopes.append((d.software_scope, [p["name"] for p in d.software]))
+    assert scopes == [({"7-Zip"}, ["7-Zip"]), ({"PuTTY"}, ["PuTTY"])]
+
+
 # ─── CrowdStrike: Spotlight / Discover pages converted as they arrive ──────
 
 def test_crowdstrike_rows_are_converted_per_page():

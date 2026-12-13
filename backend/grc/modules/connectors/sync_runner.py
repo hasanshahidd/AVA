@@ -822,7 +822,8 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
                 _apply_ci(asset, ci, conn.integration_type, source, connection_id=conn.id)
                 db.flush()
                 # the CMDB's installed-software report, only where no agent / other source holds the list
-                programs += 1 if land_software(db, asset, getattr(ci, "software", None)) else 0
+                programs += 1 if land_software(db, asset, getattr(ci, "software", None),
+                                               getattr(ci, "software_scope", None), conn.integration_type) else 0
                 if getattr(ci, "vulnerabilities", None) is not None:
                     vuln_batches.append((asset, ci.host_name or ci.ip_address or ci.name, ci.vulnerabilities,
                                          ci.vulnerabilities_complete))
@@ -1035,7 +1036,8 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
                 if asset is not None:
                     # a directory twin shares its identity connector's device read, so both are one writer
                     land_host_reads(asset, d.host_reads, conn.integration_type.removesuffix("_directory"))
-                    programs += 1 if land_software(db, asset, d.software) else 0
+                    programs += 1 if land_software(db, asset, d.software, getattr(d, "software_scope", None),
+                                                   conn.integration_type) else 0
             unidentified += 1 if asset is None else 0
             if asset is not None:
                 created += 1 if is_new else 0

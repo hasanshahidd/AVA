@@ -430,15 +430,23 @@ def _merge_products(cur: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def land_software(db, asset, items: Optional[List[Dict[str, Any]]]) -> bool:
+def land_software(db, asset, items: Optional[List[Dict[str, Any]]], scope: Optional[Iterable[str]] = None,
+                  source: Optional[str] = None) -> bool:
     """A connector's installed-program list -> asset.detected_software_json through the agent's own enrich step.
-    Only when the asset has no list yet or the last one came from this same source: the agent's read wins."""
+    Only when the asset has no list yet or the last one came from this same source: the agent's read wins.
+    `scope`: this sync read only the programs so named (a per-application read going round over syncs), so the
+    list's other programs stay; `source` names the connector's program source when `items` is empty."""
     if items is None:
         return False
-    sources = {str(i.get("source")) for i in items if isinstance(i, dict)} or {"connector"}
+    sources = {str(i.get("source")) for i in items if isinstance(i, dict)} or {source or "connector"}
     current = [e for e in (getattr(asset, "detected_software_json", None) or []) if isinstance(e, dict)]
     if any(str(e.get("source")) not in sources for e in current):
         return False
+    if scope is not None:
+        read = {" ".join(str(n).lower().split()) for n in scope}
+        items = [e for e in current if " ".join(str(e.get("name") or "").lower().split()) not in read] + list(items)
+        if not items and not current:
+            return False
     from grc.modules.compliance_plugins.services.software_normaliser import enrich_inventory, preserve_promotions
     asset.detected_software_json = preserve_promotions(current, enrich_inventory(db, items))
     try:

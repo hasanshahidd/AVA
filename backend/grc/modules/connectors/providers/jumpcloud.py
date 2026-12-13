@@ -22,6 +22,7 @@ from .. import guarded_http as requests
 
 from ..base import SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._adapter_kit import FETCH_TIMEOUT, iso_z, ok, parse_ts, probe
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,9 @@ class JumpCloudAdapter(SiemAdapter):
         """Every system (v1 /systems, all pages), then the fleet-wide System Insights tables, joined on system_id:
         hardware / OS / uptime / Secure Boot / TPM / firewall / security center / BitLocker / disk encryption /
         patches / network interfaces, and the installed programs (macOS apps, Windows programs, Linux packages).
-        A table the key may not read (or that is empty, e.g. System Insights off) is noted and changes nothing."""
+        A table the key may not read (or that is empty, e.g. System Insights off) is noted and changes nothing.
+        One sync holds the System Insights rows of at most _INSIGHTS_WINDOW systems (memory): the rest follow on the
+        next syncs (cursor "System Insights systems") and keep what their assets hold meanwhile."""
         rows: List[Dict[str, Any]] = []
         while len(rows) < limit:
             resp = requests.get(f"{CONSOLE_API}/systems", headers=self._headers(), verify=self.verify_ssl,
@@ -92,43 +95,58 @@ class JumpCloudAdapter(SiemAdapter):
         rows = rows[:limit]
         self.read_notes: Dict[str, str] = {}
         self.unmatched: Dict[str, int] = {}
-        ids = {str(r.get("_id") or r.get("id")) for r in rows}
-        tables = {t: self._insights(t, ids) for t in _INSIGHTS}
+        ids = {_sid(r) for r in rows}
+        rot = rep.rotation(self, "System Insights systems", rows, key=_sid, max_items=_INSIGHTS_WINDOW,
+                           seconds=float("inf"))
+        window = {_sid(r) for r in rot}
+        rep.finish(self, rot)
+        tables = {t: self._insights(t, ids, window) for t in _INSIGHTS}
         for t in _INSIGHTS:  # a cut-off table would give the last systems a short / wrong read: not used at all
             if self.read_notes.get(t) == "truncated" and t not in _SOFTWARE_TABLES:
                 tables[t] = None
         software = {t: tables.pop(t) for t in _SOFTWARE_TABLES}
         sw_ok = any(v is not None for v in software.values()) and not any(
             self.read_notes.get(t) == "truncated" for t in _SOFTWARE_TABLES)  # a cut-off table shortens a list
-        return [_system_to_device(r, tables, software if sw_ok else None) for r in rows]
+        devices = []
+        for r in rows:
+            mine = _sid(r) in window
+            d = _system_to_device(r, tables if mine else None, software if sw_ok and mine else None)
+            d.partial = not mine
+            devices.append(d)
+        return devices
 
-    def _insights(self, table: str, ids: set) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-        """system_id -> rows of one System Insights table (GET /api/v2/systeminsights/<table>, 10,000 a page);
-        None when it could not be read or came back empty."""
+    def _insights(self, table: str, ids: set, window: set) -> Optional[Dict[str, List[Dict[str, Any]]]]:
+        """system_id -> rows of one System Insights table (GET /api/v2/systeminsights/<table>, 10,000 a page) for
+        the systems in this sync's window (the other rows are dropped page by page); None when it could not be
+        read or came back empty."""
         limit = SYNC_LIMITS["software"]
         rows: List[Dict[str, Any]] = []
+        seen: set = set()
+        skip = 0
         try:
             while len(rows) < limit:
                 resp = requests.get(f"{CONSOLE_API}/v2/systeminsights/{table}", headers=self._headers(),
                                     verify=self.verify_ssl, timeout=FETCH_TIMEOUT,
-                                    params={"limit": _INSIGHTS_PAGE, "skip": len(rows)})
+                                    params={"limit": _INSIGHTS_PAGE, "skip": skip})
                 page = ok(VENDOR, resp, f"System Insights {table}").json()
                 page = [r for r in page if isinstance(r, dict)] if isinstance(page, list) else []
-                rows.extend(page)
+                skip += len(page)
+                seen.update(str(r.get("system_id")) for r in page)
+                rows.extend(r for r in page if str(r.get("system_id")) in window)
                 if len(page) < _INSIGHTS_PAGE:
                     break
         except Exception as exc:  # noqa: BLE001 - an optional table never fails the device sync
             logger.warning("JumpCloud System Insights %s not read: %s", table, exc)
             self.read_notes[table] = f"not read: {str(exc)[:200]}"
             return None
-        if not rows:
+        if not seen:
             self.read_notes[table] = "empty: kept what the assets hold"
             return None
         self.read_notes[table] = "truncated" if len(rows) >= limit else f"{len(rows)} rows"
         out: Dict[str, List[Dict[str, Any]]] = {}
         for r in rows:
             out.setdefault(str(r.get("system_id")), []).append(r)
-        missing = len(set(out) - ids)
+        missing = len(seen - ids)
         if missing:  # rows for systems the systems list did not return (deleted since, or past the device limit)
             self.unmatched[f"System Insights {table}"] = missing
         return out
@@ -136,6 +154,9 @@ class JumpCloudAdapter(SiemAdapter):
 
 _SYS_PAGE = 100  # the v1 /systems page ceiling
 _INSIGHTS_PAGE = 10_000  # the System Insights page ceiling
+# Systems whose System Insights rows (~45 tables each) one sync holds; the rest follow on the next syncs.
+# shortcut: every sync still pages each whole table to pick the window's rows (the tables take no system_id list).
+_INSIGHTS_WINDOW = 2_000
 # One row per system: kept whole under raw["insights"][table]. Lists (several rows per system) are kept whole too.
 _ONE_ROW = ("system_info", "os_version", "uptime", "secureboot", "tpm_info", "windows_security_center", "alf",
             "chassis_info", "battery", "connectivity", "kernel_info", "azure_instance_metadata", "sharing_preferences",
@@ -164,6 +185,10 @@ _HOME = re.compile(r"([\\/](?:Users|home)[\\/])[^\\/]+", re.IGNORECASE)
 _BL_PROTECTION = {0: "Off", 1: "On", 2: "Unknown"}
 _BL_VOLUME = {0: "FullyDecrypted", 1: "FullyEncrypted", 2: "EncryptionInProgress", 3: "DecryptionInProgress",
               4: "EncryptionPaused", 5: "DecryptionPaused"}
+
+
+def _sid(r: Dict[str, Any]) -> str:
+    return str(r.get("_id") or r.get("id"))
 
 
 def _system_to_device(r: Dict[str, Any], tables: Optional[Dict[str, Any]] = None,

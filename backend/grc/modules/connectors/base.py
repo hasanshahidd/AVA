@@ -350,6 +350,9 @@ class EndpointDevice:
     # True when this sync read only part of the device's reports (its per-device reads wait for a later sync):
     # the asset keeps every earlier field this record lacks.
     partial: bool = False
+    # With `software`: the names of the programs this sync read, when a per-application read goes round over
+    # syncs; the asset's other programs from this connector stay (connector_asset.land_software). None = whole list.
+    software_scope: Optional[set] = None
 
 
 @dataclass
@@ -690,6 +693,7 @@ class ConfigurationItem:
     vulnerabilities: Optional[List[Dict[str, Any]]] = None
     vulnerabilities_complete: bool = True
     partial: bool = False   # as EndpointDevice.partial: the asset keeps every earlier field this record lacks
+    software_scope: Optional[set] = None   # as EndpointDevice.software_scope
 
 
 class CmdbAdapter(BaseConnectorAdapter):

@@ -26,7 +26,6 @@ api.xdr.trendmicro.co.jp, api.mea.xdr.trendmicro.com.
 from __future__ import annotations
 
 import logging
-import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
@@ -46,9 +45,6 @@ _DEVICE_TOP = 1000  # documented maximum `top` of the endpoint list
 _CREM_TOP = 200     # documented maximum `top` of asrm/vulnerableDevices
 _APPS_TOP = 1000    # documented maximum `top` of asrm/highRiskDevices and attackSurfaceLocalApps
 _CVE_CLOSED = {"closed", "mitigated"}
-# shortcut: device app lists are only written by a sync that reads every app's /devices within this time (a partial
-# pass would shorten lists); past it the assets keep their lists. Keep app rows between syncs if a tenant outgrows it.
-_APPS_SECONDS = 3 * rep.ITEM_SECONDS
 
 
 class TrendVisionOneAdapter(SiemAdapter):
@@ -136,10 +132,8 @@ class TrendVisionOneAdapter(SiemAdapter):
         risky = rep.optional_report(self, "high-risk devices", lambda: self._items(
             f"{base}/highRiskDevices", {"top": _APPS_TOP}, SYNC_LIMITS["devices"], "high-risk devices"),
             empty_is_unknown=False)
-        self._apps_cut = None
+        self._apps_scope = None
         apps = rep.optional_report(self, "local applications", lambda: self._local_apps(base), kind="software")
-        if self._apps_cut:
-            self.read_notes["local applications"] = self._apps_cut
         unmatched: Dict[str, int] = {}
 
         def by_device(rows: Optional[List[Dict[str, Any]]], what: str, name_key: str, ip_key: str) -> Dict[str, Any]:
@@ -155,7 +149,8 @@ class TrendVisionOneAdapter(SiemAdapter):
         scores = by_device(risky, "high-risk devices", "deviceName", "ip")
         progs = by_device(apps, "local applications", "name", "ipAddresses")
         self.unmatched.update(unmatched)
-        cut_apps = rep.truncated(self, "local applications") or bool(self._apps_cut)
+        cut_apps = rep.truncated(self, "local applications")
+        scope = None if cut_apps or apps is None else self._apps_scope  # the apps this sync read, when not all
         # cut off, or a row we could not place (its device may be one of ours): never read as "fixed"
         cut_vulns = vuln is not None and (len(vuln) >= SYNC_LIMITS["devices"] or bool(unmatched.get("vulnerable devices")))
         if cut_vulns:
@@ -163,26 +158,29 @@ class TrendVisionOneAdapter(SiemAdapter):
         for d in devices:
             _attach(d, [c for row in cves.get(d.device_id, []) for c in row.get("cveRecords") or []]
                     if vuln is not None else None,
-                    (scores.get(d.device_id) or [None])[0], None if cut_apps or apps is None else progs.get(d.device_id))
+                    (scores.get(d.device_id) or [None])[0], None if cut_apps or apps is None
+                    else progs.get(d.device_id, [] if scope is not None else None))
             d.vulnerabilities_complete = not cut_vulns  # a cut-off list never closes the CVEs it did not reach
-            d.partial = d.partial or bool(self._apps_cut)  # the app count read earlier stays on the asset
+            if scope is not None:  # only these apps were read: the device's other programs and app count stay
+                d.software_scope, d.partial = scope, True
+                d.raw.get("crem", {}).pop("applications", None)
 
     def _local_apps(self, base: str) -> List[Dict[str, Any]]:
-        """attackSurfaceLocalApps lists apps, not devices: each app's /devices rows, tagged with the app."""
+        """attackSurfaceLocalApps lists apps, not devices: each app's /devices rows, tagged with the app. One call
+        per app, so a share of the apps each sync (cursor "local applications per app"); when not all were read,
+        self._apps_scope = the names of the ones read (the devices' other programs stay)."""
         out: List[Dict[str, Any]] = []
         apps = self._items(f"{base}/attackSurfaceLocalApps", {"top": _APPS_TOP}, SYNC_LIMITS["software"],
                            "local applications")
-        deadline = time.monotonic() + _APPS_SECONDS
-        for n, app in enumerate(apps):
-            if n and time.monotonic() >= deadline:
-                self._apps_cut = (f"cut short: the devices of {n} of {len(apps)} applications were read in this sync's "
-                                  "time; the assets keep their software lists")
-                break
+        rot = rep.rotation(self, "local applications per app", apps, key=lambda a: a.get("id"))
+        for app in rot:
             for dev in self._items(f"{base}/attackSurfaceLocalApps/{quote(str(app.get('id')), safe='')}/devices",
                                    None, SYNC_LIMITS["software"], "local application devices"):
                 out.append({**dev, "_app": app})
             if len(out) >= SYNC_LIMITS["software"]:
                 break
+        if not rep.finish(self, rot):
+            self._apps_scope = {str(a.get("name")) for a in rot.order[:rot.done] if a.get("name")}
         return out[:SYNC_LIMITS["software"]]
 
     def _details(self, guid: Any) -> Optional[Dict[str, Any]]:
