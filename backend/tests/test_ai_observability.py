@@ -1064,6 +1064,7 @@ def test_schema_ensure_adds_the_new_columns_to_existing_tables():
         c.execute(text("CREATE TABLE grc_ai_obs_eval_jobs (id INTEGER PRIMARY KEY)"))
         c.execute(text("CREATE TABLE grc_ai_obs_turns (id INTEGER PRIMARY KEY)"))
         c.execute(text("CREATE TABLE grc_ai_obs_sessions (id INTEGER PRIMARY KEY)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_payloads (id INTEGER PRIMARY KEY)"))
         c.execute(text("CREATE TABLE grc_ai_eval_scorers (id INTEGER PRIMARY KEY)"))
         c.execute(text("INSERT INTO grc_ai_eval_scorers (id) VALUES (1)"))
     schema.ensure(eng)
@@ -1633,3 +1634,62 @@ def test_the_prompts_card_counts_only_turns_a_person_began():
     cards = stats._cards(turns, 0.0, 0, 0, 0, 0)
     assert cards["turns"] == 2  # the background-task turn is not one of the person's prompts
     assert cards["errors"] == 1 and cards["duration_total_ms"] == 20
+
+
+def test_a_claude_code_chat_reads_back_in_order_with_mid_turn_messages_and_its_sub_agent(env, monkeypatch):
+    import json as _json
+    from types import SimpleNamespace
+    from grc.modules.ai_observability import local_usage as LU
+    sk = "11111111-2222-3333-4444-555555555555"
+
+    def ln(**kw):
+        return {"sessionId": sk, **kw}
+    main = [
+        ln(type="user", uuid="u1", promptId="p1", timestamp="2026-12-10T10:00:00Z", origin={"kind": "human"},
+           message={"role": "user", "content": "fix the page"}),
+        ln(type="assistant", uuid="m1", timestamp="2026-12-10T10:00:02Z", message={"id": "msg_1", "model": "claude-x", "content": [
+            {"type": "text", "text": "Looking."},
+            {"type": "tool_use", "id": "toolu_A", "name": "Agent", "input": {"description": "review", "prompt": "look"}}]}),
+        ln(type="attachment", uuid="q1", timestamp="2026-12-10T10:00:03Z",
+           attachment={"type": "queued_command", "prompt": "also the width", "origin": {"kind": "human"}}),
+        # the result carries a newer promptId (a message arrived meanwhile): still filed with its call
+        ln(type="user", uuid="r1", promptId="p2", timestamp="2026-12-10T10:00:04Z", toolUseResult={"agentId": "a123456789"},
+           message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_A", "content": "launched"}]}),
+        ln(type="assistant", uuid="m2", timestamp="2026-12-10T10:00:09Z",
+           message={"id": "msg_2", "model": "claude-x", "content": [{"type": "text", "text": "Done."}]}),
+        ln(type="user", uuid="u2", promptId="p3", isMeta=True, timestamp="2026-12-10T10:05:00Z", origin={"kind": "peer", "name": "GRC"},
+           message={"role": "user", "content": '<cross-session-message from-name="GRC">deployed</cross-session-message>'}),
+        ln(type="assistant", uuid="m3", timestamp="2026-12-10T10:05:02Z",
+           message={"id": "msg_3", "model": "claude-x", "content": [{"type": "text", "text": "Noted."}]}),
+    ]
+    sub = [ln(type="user", uuid="s1", isSidechain=True, agentId="a123456789", timestamp="2026-12-10T10:00:05Z",
+              message={"role": "user", "content": "look"}),
+           ln(type="assistant", uuid="s2", isSidechain=True, agentId="a123456789", timestamp="2026-12-10T10:00:07Z",
+              message={"id": "msg_s", "model": "claude-x", "content": [{"type": "text", "text": "found 2 bugs"}]})]
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=77, host_name="pc77", name="pc77", ip_address="10.0.0.77", tenant_id=1)
+    payload = {"files": [{"key": "claude-code", "user": "u", "path": "C:/Users/u/.claude/projects/p/s.jsonl", "lines": main},
+                         {"key": "claude-code", "user": "u", "path": f"C:/Users/u/.claude/projects/p/s/subagents/agent-a123456789.jsonl",
+                          "lines": sub}]}
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")
+        LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")       # re-sent: nothing doubles
+        sid = db.query(AiObsSession).one().id
+    finally:
+        db.close()
+    page = env["client"].get(f"/ai-observability/sessions/{sid}/conversation").json()
+    assert [t["by_person"] for t in page["turns"]] == [True, False]
+    first = [(i["role"], i["text"], i["agent"]) for i in page["turns"][0]["items"]]
+    assert first == [("prompt", "fix the page", None), ("reply", "Looking.", None),
+                     ("tool_input", first[2][1], None), ("prompt", "also the width", None),
+                     ("tool_output", "launched", "a123456789"), ("reply", "Done.", None)]
+    assert page["turns"][0]["prompt_no"] == 1 and page["turns"][1]["prompt_no"] is None
+    assert [(i["role"], i["text"]) for i in page["turns"][1]["items"]][0][0] == "event"
+    assert [(i["role"], i["text"]) for i in page["agents"]["a123456789"]["items"]] == [("prompt", "look"), ("reply", "found 2 bugs")]
+    tail = env["client"].get(f"/ai-observability/sessions/{sid}/conversation?limit=1&tail=true").json()
+    assert tail["offset"] == 1 and [t["idx"] for t in tail["turns"]] == [2]    # a chat opens at its latest turn
+    call = env["client"].get(f"/ai-observability/sessions/{sid}/calls/toolu_A").json()
+    assert call["tool"] == "Agent" and call["turn_idx"] == 1 and [i["role"] for i in call["items"]] == ["tool_input", "tool_output"]
+    assert [i["text"] for i in call["agent"]["items"]] == ["look", "found 2 bugs"]
+    assert env["client"].get(f"/ai-observability/sessions/{sid}/calls/toolu_none").status_code == 404

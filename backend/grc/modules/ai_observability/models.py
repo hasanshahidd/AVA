@@ -82,6 +82,7 @@ class AiObsSource(Base):
     synced_at = Column(DateTime, nullable=True)
     sync_origin = Column(String(12), nullable=True)          # agent | agentless
     sync_state = Column(JSON, nullable=True)                 # agentless read positions {path: bytes read}
+    read_rev = Column(Integer, nullable=True)                # the reading rules this source's history was read with
     sync_ahead = Column(BigInteger, nullable=True)           # bytes of new / last-24-hour history not read yet
     sync_range = Column(BigInteger, nullable=True)           # bytes of the days a user asked for (want_since on)
     sync_range_left = Column(BigInteger, nullable=True)      # ... of them not read yet (None: not reported yet)
@@ -198,12 +199,15 @@ class AiObsPayload(Base):
     tenant_id = Column(Integer, nullable=False)
     turn_id = Column(Integer, ForeignKey("grc_ai_obs_turns.id", ondelete="CASCADE"), nullable=False, index=True)
     span_id = Column(String(32), nullable=True)
-    role = Column(String(12), nullable=False)                # prompt | reply | tool_input | tool_output
+    role = Column(String(12), nullable=False)                # prompt | reply | tool_input | tool_output | event
     text = Column(Text, nullable=False)                      # masked
     truncated = Column(Boolean, nullable=False, default=False)
     secrets_masked = Column(Integer, nullable=False, default=0)
     pii_masked = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    at = Column(DateTime, nullable=True)                     # when the line was written (chat order); None: stored before
+    # a sub-agent's own lines: its id; the parent's tool output that started it: "@" + its id
+    agent = Column(String(40), nullable=True)
 
 
 class AiObsMetricPoint(Base):

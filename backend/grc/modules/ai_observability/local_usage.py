@@ -38,9 +38,12 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
                     "globs": [f"~/{d}/projects/{t}" for d in (".claude", ".config/claude")
                               for t in ("*/*.jsonl", "*/*/subagents/*.jsonl")],
                     # titles name the chat; cost-state = Claude Code's own totals; pr-link = a pull request it opened
-                    "keep": {"type": ["user", "assistant", "custom-title", "ai-title", "cost-state", "pr-link"]},
+                    # attachment: only its queued_command kind is used (messages that arrived while the AI worked)
+                    "keep": {"type": ["user", "assistant", "attachment", "custom-title", "ai-title", "cost-state", "pr-link"]},
                     "recent_field": "timestamp",     # each line stands alone: the last RECENT_FIRST days are read first
-                    "pick": ["type", "uuid", "promptId", "timestamp", "sessionId", "isSidechain", "isMeta",
+                    "pick": ["type", "uuid", "promptId", "timestamp", "sessionId", "isSidechain", "isMeta", "agentId",
+                             "origin.kind", "origin.name", "toolUseResult.agentId", "attachment.type", "attachment.prompt",
+                             "attachment.commandMode", "attachment.origin.kind", "attachment.origin.name",
                              "customTitle", "aiTitle", "totalCostUSD", "totalLinesAdded", "totalLinesRemoved",
                              "totalAPIDuration", "prUrl", "prNumber", "prRepository",
                              "isCompactSummary", "isApiErrorMessage", "error", "cwd", "version", "gitBranch", "message.id",
@@ -49,8 +52,8 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
                              "message.usage.cache_creation_input_tokens", "message.usage.iterations"],
                     "drop": ["message.content.*.signature", "message.content.*.source.data",
                              "message.content.*.content.*.source.data", "message.usage.iterations.*.cache_creation"],
-                    "caps": {"message.content.*.content": 2048, "message.content.*.content.*.text": 2048,
-                             "message.content.*.input": 2048}},
+                    "caps": {"message.content.*.content": 8192, "message.content.*.content.*.text": 8192,
+                             "message.content.*.input": 8192}},
     "codex": {"name": "Codex", "format": "codex", "kind": "jsonl",
               # session_index.jsonl: {id, thread_name, updated_at} per rename, the names Codex's thread list shows
               "globs": ["~/.codex/sessions/*/*/*/*.jsonl", "~/.codex/archived_sessions/*.jsonl",
@@ -59,11 +62,11 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
               "keep": {"type": ["session_meta", "turn_context", "event_msg", "response_item", None]},
               "pick": [],
               "drop": ["payload.base_instructions", "payload.encrypted_content", "payload.dynamic_tools"],
-              "caps": {"payload.output": 2048, "payload.output.*.text": 2048, "payload.arguments": 2048,
-                       "payload.input": 2048, "payload.last_agent_message": 512}},
+              "caps": {"payload.output": 8192, "payload.output.*.text": 8192, "payload.arguments": 8192,
+                       "payload.input": 8192, "payload.last_agent_message": 512}},
 }
 STRING_CAP_TEXT, STRING_CAP_NO_TEXT = 32768, 512        # other strings, with / without text capture
-TOOL_TEXT_CAP = 2048                                     # tool input / output text kept per step
+TOOL_TEXT_CAP = 8192                                     # tool input / output text kept per step
 MAX_FILES = 200                  # per push
 MAX_LINES = 40_000               # per push
 MAX_TURNS_PER_PUSH = 20_000      # a history chunk is never cut by the OTLP per-batch caps
@@ -75,7 +78,10 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 # Claude Code lines that are not a person's prompt: tool output, slash-command echo, interruptions, injected notes
 _NOT_PROMPT = ("<local-command-", "[Request interrupted", "<system-reminder>", "Caveat: The messages below")
 # lines in the user's place that no person typed (older Claude Code writes no "origin" to tell)
-_NOT_TYPED = ("<task-notification", "<cross-session-message", "<artifact-content", "[SYSTEM NOTIFICATION")
+_NOT_TYPED = ("<task-notification", "<cross-session-message", "<artifact-content", "[SYSTEM NOTIFICATION", "<agent-message",
+              "Another Claude session sent a message",
+              # the Claude app's own jobs run as a chat (a summary of a session for the next one)
+              "Below is a conversation log from a Claude Code coding session")
 _REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)\s*", re.S)   # notes the app adds, not the user's words
 
 
@@ -263,6 +269,109 @@ def _cc_usage(u: Any) -> Dict[str, int]:
     return top
 
 
+# who wrote a line in the user's place (Claude Code 2.x "origin"): human | peer (another session) | task-notification ...
+_NOTICE_KINDS = ("peer", "task-notification")
+_AGENT_ID = re.compile(r"\bagentId:\s*([A-Za-z0-9_-]{6,36})")
+
+
+def _origin_kind(o: Dict[str, Any]) -> Optional[str]:
+    origin = o.get("origin")
+    return origin.get("kind") if isinstance(origin, dict) and isinstance(origin.get("kind"), str) else None
+
+
+def _sub_agent(o: Dict[str, Any]) -> Optional[str]:
+    a = o.get("agentId")
+    return a[:36] if isinstance(a, str) and a else "sub-agent"
+
+
+def _started_agent(o: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
+    """The sub-agent an Agent / Task call started (its tool result names it)."""
+    r = o.get("toolUseResult")
+    if isinstance(r, dict) and isinstance(r.get("agentId"), str) and r["agentId"]:
+        return r["agentId"][:36]
+    m = _AGENT_ID.search(_blocks_text(b.get("content"))[:4000])
+    return m.group(1) if m else None
+
+
+def _typed(text: str, origin_kind: Optional[str]) -> bool:
+    no_person = text.lstrip().startswith(_NOT_TYPED)
+    return origin_kind == "human" and not no_person if origin_kind else not no_person
+
+
+def _cc_user(o, m, sk, ts, line_id, agent) -> List[Rec]:
+    """A user line: tool results (filed with the call they answer), else a prompt or a notice (a new turn)."""
+    out: List[Rec] = []
+    content = m.get("content")
+    results = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"] if isinstance(content, list) else []
+    for b in results:
+        tid = str(b.get("tool_use_id") or "")
+        if not tid:
+            continue
+        out.append(Rec("span", sk, ts, None, {"span_id": _sid(tid), "end": ts, "result": True,
+                                               "status": "error" if b.get("is_error") else None}))
+        started = None if agent else _started_agent(o, b)
+        out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{tid}"), "role": "tool_output", "result": True,
+                                               "text": _blocks_text(b.get("content")), "span_id": _sid(tid), "at": ts,
+                                               "agent": agent or (f"@{started}" if started else None)}))
+    text = _REMINDER.sub("", _blocks_text(content)).strip() if not results else ""
+    if not text or text == "[image]" or text.lstrip().startswith(_NOT_PROMPT):
+        return out
+    typed = _typed(text, _origin_kind(o))
+    if agent:                                   # the task a sub-agent was given (or a message sent to it)
+        out.append(Rec("text", sk, ts, None, {"line": _sid(line_id), "role": "prompt" if typed else "event", "text": text,
+                                              "at": ts, "agent": agent}))
+        return out
+    pid = str(o.get("promptId") or line_id)
+    out.append(Rec("turn", sk, ts, pid, {"name": "Claude Code"}))
+    # a background task's notice or another session's message: shown apart, not counted as a prompt
+    out.append(Rec("text", sk, ts, pid, {"line": _sid(line_id), "role": "prompt" if typed else "event", "text": text, "at": ts}))
+    return out
+
+
+def _cc_queued(a, sk, ts, line_id, agent) -> List[Rec]:
+    """A message that arrived while the AI was working (the person's, a background task's notice, another session's):
+    part of the turn under way, at the point it arrived."""
+    if a.get("type") != "queued_command":
+        return []
+    text = _REMINDER.sub("", _blocks_text(a.get("prompt"))).strip()
+    if not text or text == "[image]" or text.lstrip().startswith(_NOT_PROMPT):
+        return []
+    origin = a.get("origin") if isinstance(a.get("origin"), dict) else {}
+    kind = origin.get("kind") if isinstance(origin.get("kind"), str) else None
+    if kind is None and a.get("commandMode") == "task-notification":
+        kind = "task-notification"
+    role = "prompt" if _typed(text, kind) else "event"
+    return [Rec("text", sk, ts, None, {"line": _sid(f"q:{line_id}"), "role": role, "text": text, "at": ts, "agent": agent,
+                                       "queued": True})]
+
+
+def _cc_assistant(o, m, sk, ts, prev_ts, line_id, side, agent) -> List[Rec]:
+    out: List[Rec] = []
+    mid, model = _sid(m["id"]), m.get("model") if isinstance(m.get("model"), str) else None
+    start = prev_ts if prev_ts is not None and prev_ts <= ts else None   # None: the store finds the line before
+    failed = bool(o.get("isApiErrorMessage") or o.get("error"))
+    out.append(Rec("span", sk, ts, None, {
+        "span_id": mid, "kind": "chat", "name": "model call", "start": start, "end": ts,
+        "model": None if model == "<synthetic>" else model, "provider": "anthropic",
+        "agent_name": "sub-agent" if side else None, "status": "error" if failed else None,
+        **_cc_usage(m.get("usage"))}))
+    for b in m.get("content") or []:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].strip():
+            out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{len(out)}"), "role": "reply", "text": b["text"],
+                                                  "span_id": mid, "at": ts, "agent": agent}))
+        elif b.get("type") == "tool_use" and b.get("id"):
+            tid = _sid(b["id"])
+            out.append(Rec("span", sk, ts, None, {
+                "span_id": tid, "parent_span_id": mid, "kind": "execute_tool", "name": str(b.get("name") or "tool")[:200],
+                "tool_name": str(b.get("name") or "")[:200] or None, "start": ts, "end": ts,
+                "agent_name": "sub-agent" if side else None, "target": tool_target(b.get("name"), b.get("input"))}))
+            out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{tid}"), "role": "tool_input",
+                                                  "text": _json_text(b.get("input")), "span_id": tid, "at": ts, "agent": agent}))
+    return out
+
+
 def parse_claude_code(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     out: List[Rec] = []
     prev_ts: Optional[datetime] = None
@@ -285,55 +394,19 @@ def parse_claude_code(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         if not isinstance(sk, str) or not sk or ts is None:
             continue
         side = bool(o.get("isSidechain"))
+        agent = _sub_agent(o) if side else None          # a sub-agent's own line: shown inside the step that started it
         meta = {k: v for k, v in (("cwd", o.get("cwd")), ("version", o.get("version")), ("branch", o.get("gitBranch")))
                 if isinstance(v, str) and v}
-        if meta:
+        if meta and not side:
             out.append(Rec("session", sk, ts, data=meta))
         m = o.get("message") if isinstance(o.get("message"), dict) else {}
         kind, line_id = o.get("type"), str(o.get("uuid") or "")
-        if kind == "user" and not o.get("isMeta") and not o.get("isCompactSummary"):
-            content = m.get("content")
-            results = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"] if isinstance(content, list) else []
-            for b in results:
-                tid = str(b.get("tool_use_id") or "")
-                if tid:
-                    out.append(Rec("span", sk, ts, o.get("promptId"), {"span_id": _sid(tid), "end": ts,
-                                                                       "status": "error" if b.get("is_error") else None}))
-                    if not side:
-                        out.append(Rec("text", sk, ts, o.get("promptId"), {"line": _sid(f"{line_id}:{tid}"), "role": "tool_output",
-                                                                           "text": _blocks_text(b.get("content")), "span_id": _sid(tid)}))
-            text = _REMINDER.sub("", _blocks_text(content)).strip() if not results else ""
-            if text and text != "[image]" and not side and not text.lstrip().startswith(_NOT_PROMPT):
-                pid = str(o.get("promptId") or line_id)
-                origin = o.get("origin") if isinstance(o.get("origin"), dict) else None
-                typed = origin.get("kind") == "human" if origin else not text.lstrip().startswith(_NOT_TYPED)
-                out.append(Rec("turn", sk, ts, pid, {"name": "Claude Code"}))
-                # a background task's notice or another session's message: shown apart, not counted as a prompt
-                out.append(Rec("text", sk, ts, pid, {"line": _sid(line_id), "role": "prompt" if typed else "event",
-                                                     "text": text}))
+        if kind == "user" and not o.get("isCompactSummary") and (not o.get("isMeta") or _origin_kind(o) in _NOTICE_KINDS):
+            out.extend(_cc_user(o, m, sk, ts, line_id, agent))
+        elif kind == "attachment" and isinstance(o.get("attachment"), dict):
+            out.extend(_cc_queued(o["attachment"], sk, ts, line_id, agent))
         elif kind == "assistant" and m.get("id"):
-            mid, model = _sid(m["id"]), m.get("model") if isinstance(m.get("model"), str) else None
-            start = prev_ts if prev_ts is not None and prev_ts <= ts else None   # None: the store finds the line before
-            failed = bool(o.get("isApiErrorMessage") or o.get("error"))
-            out.append(Rec("span", sk, ts, None, {
-                "span_id": mid, "kind": "chat", "name": "model call", "start": start, "end": ts,
-                "model": None if model == "<synthetic>" else model, "provider": "anthropic",
-                "agent_name": "sub-agent" if side else None, "status": "error" if failed else None,
-                **_cc_usage(m.get("usage"))}))
-            for b in m.get("content") or []:
-                if not isinstance(b, dict):
-                    continue
-                if b.get("type") == "text" and not side and isinstance(b.get("text"), str) and b["text"].strip():
-                    out.append(Rec("text", sk, ts, None, {"line": _sid(line_id), "role": "reply", "text": b["text"], "span_id": mid}))
-                elif b.get("type") == "tool_use" and b.get("id"):
-                    tid = _sid(b["id"])
-                    out.append(Rec("span", sk, ts, None, {
-                        "span_id": tid, "parent_span_id": mid, "kind": "execute_tool", "name": str(b.get("name") or "tool")[:200],
-                        "tool_name": str(b.get("name") or "")[:200] or None, "start": ts, "end": ts,
-                        "agent_name": "sub-agent" if side else None, "target": tool_target(b.get("name"), b.get("input"))}))
-                    if not side:
-                        out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{tid}"), "role": "tool_input",
-                                                              "text": _json_text(b.get("input")), "span_id": tid}))
+            out.extend(_cc_assistant(o, m, sk, ts, prev_ts, line_id, side, agent))
         prev_ts = ts
     return out
 
@@ -518,7 +591,8 @@ def source_for(b: ingest.Batch, host, key: str, now: datetime) -> AiObsSource:
         src = AiObsSource(tenant_id=b.tid, fingerprint=fp, service_name=USAGE_SOURCES[key]["name"], host_name=(host.host_name or host.name or None),
                           host_ip=host.ip_address, first_seen=now, last_seen=now, models_seen=[], approval="unreviewed",
                           has_traces=True, catalogue_key=key, host_asset_id=host.id, host_link="confirmed",
-                          host_link_by="CAIVA agent (on the host)", host_link_at=now, ai_item_ref=row_id(host.id, {"key": key}))
+                          host_link_by="CAIVA agent (on the host)", host_link_at=now, ai_item_ref=row_id(host.id, {"key": key}),
+                          read_rev=READ_REV)
         db.add(src)
         db.flush()
         b.new_sources.add(src.id)
@@ -599,10 +673,20 @@ class _Store:
             t.model = t.model or model
         return t
 
+    def call_turn(self, t: AiObsTurn, sid: str) -> AiObsTurn:
+        """The turn of the tool call a result answers (a message that arrived meanwhile may have begun a newer turn)."""
+        sp = self.spans.get((t.session_id, sid))
+        if sp is None:
+            sp = (self.db.query(AiObsSpan).join(AiObsTurn, AiObsTurn.id == AiObsSpan.turn_id)
+                  .filter(AiObsTurn.session_id == t.session_id, AiObsSpan.span_id == sid).first())
+        if sp is None or sp.turn_id == t.id:
+            return t
+        return self.db.get(AiObsTurn, sp.turn_id) or t
+
     # steps
     def span(self, t: AiObsTurn, d: Dict[str, Any]) -> AiObsSpan:
         sid = d["span_id"]
-        sp = self.spans.get((t.session_id, sid))
+        sp = self.spans.get((t.session_id, sid)) or self.b.__dict__.setdefault("usage_spans", {}).get((t.session_id, sid))
         if sp is None:
             sp = (self.db.query(AiObsSpan).join(AiObsTurn, AiObsTurn.id == AiObsSpan.turn_id)
                   .filter(AiObsTurn.session_id == t.session_id, AiObsSpan.span_id == sid).first())
@@ -624,6 +708,7 @@ class _Store:
         elif start is not None and start < sp.started_at:
             sp.started_at = start
         self.spans[(t.session_id, sid)] = sp
+        self.b.__dict__.setdefault("usage_spans", {})[(t.session_id, sid)] = sp
         if end is not None:
             sp.duration_ms = min(max(sp.duration_ms or 0, int((end - sp.started_at).total_seconds() * 1000)), 2 ** 31 - 1)
         for k in ("tokens_in", "tokens_out", "cache_read", "cache_write"):
@@ -676,13 +761,17 @@ class _Store:
         s = self.db.get(AiObsSession, t.session_id)
         if s is not None and s.content_deleted_at is not None:
             return                                   # an administrator deleted this session's text: never re-read it
-        if role == "prompt":
+        at, agent = d.get("at"), (d.get("agent") or None)
+        sub = bool(agent) and not agent.startswith("@")   # a sub-agent's own line: never the person's prompt
+        if sub:
+            pass                                     # a sub-agent's task or step: the turn stays as it was
+        elif role == "prompt":
             t.by_person = True
         elif role == "event" and t.by_person is None:
             t.by_person = False
-        if role == "prompt" and t.prompt_length is None:
+        if role == "prompt" and not sub and t.prompt_length is None:
             t.prompt_length = len(raw)               # set once: a re-sent line never counts twice
-        if role == "prompt" and t.session_id not in self.titled:
+        if role == "prompt" and not sub and not d.get("queued") and t.session_id not in self.titled:
             self.titled.add(t.session_id)
             s = self.db.get(AiObsSession, t.session_id)
             if s is not None and not s.title:
@@ -691,8 +780,13 @@ class _Store:
             return
         self.texts.add((t.id, line, role))
         b = self.b
-        if self.db.query(AiObsPayload.id).filter(AiObsPayload.turn_id == t.id, AiObsPayload.span_id == line,
-                                                 AiObsPayload.role == role).first():
+        old = self.db.query(AiObsPayload).filter(AiObsPayload.turn_id == t.id, AiObsPayload.span_id == line,
+                                                 AiObsPayload.role == role).first()
+        if old is not None:                          # stored before times and sub-agents were kept: fill them in
+            if old.at is None and at is not None:
+                old.at = at
+            if old.agent is None and agent:
+                old.agent = agent[:40]
             return
         if b.text_left <= 0:
             b.counts["texts_unscanned"] += 1
@@ -703,7 +797,7 @@ class _Store:
         b.text_left -= min(len(raw), ingest.TEXT_CAP, b.text_left)
         if b.cfg["capture_text"]:
             self.db.add(AiObsPayload(tenant_id=b.tid, turn_id=t.id, span_id=line, role=role, text=masked, truncated=cut,
-                                     secrets_masked=n, pii_masked=b.cfg["pii_mask"]))
+                                     secrets_masked=n, pii_masked=b.cfg["pii_mask"], at=at, agent=agent[:40] if agent else None))
             t.has_content = True
         if n or pii:
             b.leaks[t.id]["secrets"] += n
@@ -745,6 +839,8 @@ class _Store:
                 continue
             else:
                 t = self.turn(r.session, r.turn, r.ts)
+                if t is not None and r.data.get("result") and r.data.get("span_id"):
+                    t = self.call_turn(t, r.data["span_id"])
             if t is None:
                 continue
             if r.kind == "span" and r.data.get("kind") == "chat" and r.data.get("start") is None:
@@ -763,7 +859,8 @@ class _Store:
                     if 0 <= first <= ingest.IDLE_GAP.total_seconds() * 1000:
                         t.first_token_ms = int(first)
             elif r.kind == "text":
-                self.text(t, r.data)
+                # every reader's line keeps its time (the chat is shown in the order things happened)
+                self.text(t, r.data if r.data.get("at") else {**r.data, "at": r.ts})
         self.db.flush()
         for t_id, last in self.last.items():          # the turn lasts until its latest line (answer time)
             root = self.db.query(AiObsSpan).filter(AiObsSpan.turn_id == t_id, AiObsSpan.kind == "invoke_agent").first()
@@ -905,6 +1002,28 @@ def ask_range(db: Session, tenant_id: int, since: datetime, host_id: Optional[in
     except Exception:  # noqa: BLE001
         db.rollback()
         logger.info("AI usage: older days not requested", exc_info=True)
+
+
+# Raised when a program's reading rules change so that history already read holds less than a new read would
+# (2: Claude Code messages that arrived while the AI worked, notices, sub-agents' own lines, line times).
+READ_REV = 2
+REREAD_KEYS = ("claude-code",)
+
+
+def reread_keys(db: Session, tenant_id: int, host_id: int) -> List[str]:
+    """The programs whose history on this host was read with older rules: read again once (what is stored already is
+    not stored twice, it gains what it lacked). Marked at once, so it is asked for one time only."""
+    from grc.modules.ai_observability.models import AiObsSource
+    keys: List[str] = []
+    for k in REREAD_KEYS:
+        fp = hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest()
+        src = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint == fp).first()
+        if src is not None and (src.read_rev or 0) < READ_REV:
+            src.read_rev = READ_REV
+            keys.append(k)
+    if keys:
+        db.commit()
+    return keys
 
 
 def holds_history(db: Session, tenant_id: int, host_id: int) -> bool:
