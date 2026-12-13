@@ -85,6 +85,8 @@ function detailOf(c: ToolCall): Detail {
   const name = c.tool.replace(/^mcp__.+?__/, '');
   const low = name.toLowerCase();
   const path = arg('file_path') ?? arg('notebook_path');
+  // the AI's own words for the command when it wrote some (Claude Code does); the command itself shows when opened
+  if (['Bash', 'PowerShell'].includes(c.tool) && arg('description')) return { text: arg('description') };
   if (['Bash', 'PowerShell'].includes(c.tool) && arg('command')) return { text: oneLine(arg('command') ?? ''), mono: true };
   if (['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(c.tool) && path) return fileDetail(path, c.tool === 'Read' ? readRange(arg) : undefined);
   if (['Grep', 'Glob'].includes(c.tool) && arg('pattern')) return { strong: arg('pattern'), text: arg('path') ? `in ${arg('path')}` : undefined, mono: true };

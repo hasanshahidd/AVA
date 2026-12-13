@@ -3,16 +3,16 @@
 /** What happened in one turn, in the order it happened: the AI's words (Markdown), each tool call as one line,
  *  messages no person typed as dividers, and prompts the person sent while the AI was working at the point they were
  *  sent. A divider or a sub-agent's step opens the side window. Long runs of steps show their first and last 3. Private. */
-import { Fragment, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Bell, ChevronDown, ChevronRight, PanelRightOpen, User } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { ChatItem, SubAgent } from '../../_api';
-import { shortWhen } from '../../_ui';
+import { ms, shortWhen } from '../../_ui';
 import { Deletable } from './_delete';
 import { useOpenDetail } from './_detail_ctx';
-import { ToolStep, masked, type ToolCall } from './_tool_step';
+import { ToolStep, failedCall, masked, type ToolCall } from './_tool_step';
 
 /** Answer Markdown at chat size: no page-size headings; code and tables scroll inside the bubble. */
 const head = (size: string) => function Heading({ children }: { children?: ReactNode }) {
@@ -205,7 +205,6 @@ function blocksOf(entries: Entry[]): Block[] {
   }, []);
 }
 
-const RUN_MAX = 8, RUN_EDGE = 3;
 type Ctx = { agents: Record<string, SubAgent>; showAll: boolean };
 const SUB_TOOLS = ['Agent', 'Task'];
 
@@ -222,28 +221,52 @@ function Step({ c, ctx }: { c: ToolCall; ctx: Ctx }) {
   return <ToolStep c={c} note={sub ? `${n} step${n === 1 ? '' : 's'} inside` : undefined} onOpen={() => open({ kind: 'call', call: c })} />;
 }
 
-/** A run of calls; past RUN_MAX the middle folds into one "N more steps" button (nothing dropped). */
+/** "Ran 5 commands, read 2 files · 23 s": what a run of steps did, in words. */
+function runSummary(calls: ToolCall[]): string {
+  const n = (k: string) => calls.filter((c) => KIND_OF(c.tool) === k).length;
+  const plural = (x: number, one: string, many: string) => (x ? `${x} ${x === 1 ? one : many}` : '');
+  const parts = [
+    n('cmd') && `ran ${plural(n('cmd'), 'command', 'commands')}`, n('read') && `read ${plural(n('read'), 'file', 'files')}`,
+    n('edit') && `changed ${plural(n('edit'), 'file', 'files')}`, n('search') && plural(n('search'), 'search', 'searches'),
+    n('web') && plural(n('web'), 'web step', 'web steps'), n('agent') && `started ${plural(n('agent'), 'sub-agent', 'sub-agents')}`,
+    n('other') && plural(n('other'), 'other step', 'other steps'),
+  ].filter(Boolean) as string[];
+  const text = parts.join(', ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+const KIND_OF = (tool: string) => {
+  if (['Bash', 'PowerShell', 'BashOutput', 'KillShell'].includes(tool) || /shell|exec_command|run_in_terminal/i.test(tool)) return 'cmd';
+  if (['Read', 'NotebookRead'].includes(tool) || /read_file/i.test(tool)) return 'read';
+  if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(tool) || /apply_patch|write_file|replace/i.test(tool)) return 'edit';
+  if (['Grep', 'Glob'].includes(tool) || /search|grep|glob|find/i.test(tool)) return 'search';
+  if (['WebFetch', 'WebSearch'].includes(tool) || /browser|navigate|chrome|playwright/i.test(tool)) return 'web';
+  if (SUB_TOOLS.includes(tool)) return 'agent';
+  return 'other';
+};
+
+/** A run of steps: one step shows as it is; more fold into one line ("Ran 5 commands · 23 s"), closed like the app shows
+ *  it, opening to every step (each opens to what it was asked and what came back). */
 function ToolRun({ calls, ctx }: { calls: ToolCall[]; ctx: Ctx }) {
-  const [all, setAll] = useState(false);
-  const fold = calls.length > RUN_MAX && !all && !ctx.showAll;
-  const shown = fold ? [...calls.slice(0, RUN_EDGE), ...calls.slice(-RUN_EDGE)] : calls;
-  const hidden = calls.length - 2 * RUN_EDGE;
+  const [open, setOpen] = useState(false);
+  if (calls.length === 1) return <ul className="m-0 flex list-none flex-col p-0" data-chat="tools" data-chat-steps={1}><Step c={calls[0]} ctx={ctx} /></ul>;
+  const shown = open || ctx.showAll;
+  const failed = calls.filter(failedCall).length;
+  const took = calls.reduce((t, c) => t + (c.input?.tool_ms ?? c.output?.tool_ms ?? 0), 0);
   return (
-    <ul className="m-0 flex list-none flex-col p-0" data-chat="tools" data-chat-steps={calls.length}>
-      {shown.map((c, i) => (
-        <Fragment key={c.id}>
-          {fold && i === RUN_EDGE && (
-            <li>
-              <button type="button" onClick={() => setAll(true)} aria-expanded={false}
-                className={`my-0.5 ml-1.5 w-fit rounded-md px-1.5 py-[2px] text-[11.5px] font-semibold hover:bg-[#F1F4F6] ${focusRing}`} style={{ color: T.base }}>
-                ▸ {hidden} more steps
-              </button>
-            </li>
-          )}
-          <Step c={c} ctx={ctx} />
-        </Fragment>
-      ))}
-    </ul>
+    <div className="min-w-0" data-chat="tools" data-chat-steps={calls.length}>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={shown}
+        className={`flex w-fit max-w-full items-center gap-1.5 rounded-md px-1.5 py-[3px] text-left text-[12px] font-semibold hover:bg-[#F1F4F6] ${focusRing}`} style={{ color: T.ink2 }}>
+        {shown ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
+        <span className="truncate">{runSummary(calls)}</span>
+        {took > 0 && <span className="shrink-0 font-normal tabular-nums" style={{ color: T.muted }}>· {ms(took)}</span>}
+        {failed > 0 && <span className="shrink-0 rounded-full px-1.5 text-[10.5px]" style={{ color: T.danger, background: '#FEE2E2' }}>{failed} failed</span>}
+      </button>
+      {shown && (
+        <ul className="m-0 ml-3 flex list-none flex-col border-l p-0 pl-1.5" style={{ borderColor: T.line }}>
+          {calls.map((c) => <Step key={c.id} c={c} ctx={ctx} />)}
+        </ul>
+      )}
+    </div>
   );
 }
 
