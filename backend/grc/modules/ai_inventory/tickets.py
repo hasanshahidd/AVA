@@ -106,4 +106,4 @@ def sync_rejected_tickets(db, host, items: List[Dict[str, Any]], written: set) -
         name = it.get("name") or it["key"]
         gone = it.get("status") == "removed" or vid not in written
         _close(db, tid, link, f"{name} is no longer found on {pc} by the latest scan." if gone and approval_status(it) == "rejected"
-               else f"{name} is no longer rejected in AI inventory (decision now: {approval_status(it).replace('_', ' ')}).")
+               else f"{name} is no longer rejected in AI inventory (decision now: {approval_status(it).replace('_', ' ').replace('unreviewed', 'not reviewed')}).")

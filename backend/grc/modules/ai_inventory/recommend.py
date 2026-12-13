@@ -23,7 +23,7 @@ def recommend(t: Dict[str, Any]) -> Dict[str, Any]:
     sdk. Returns {suggested, points, reasons (2-4 plain sentences), conditions (for approve with conditions)}."""
     risks: List[tuple] = []          # (points, reason, condition or None)
     fine: List[str] = []
-    who = t.get("provider") or "the vendor"
+    who = t.get("provider") if t.get("provider") not in (None, "", "various") else "the vendor"   # "various": a catalogue entry for many vendors
     if not t.get("known"):
         risks.append((3, "Not a vendor CAIVA knows: nobody has checked where its data goes.", None))
     if t.get("exposed_hosts"):

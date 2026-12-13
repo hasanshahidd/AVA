@@ -27,6 +27,7 @@ def test_suggestion_is_deterministic_with_plain_reasons():
     assert len(bad["reasons"]) == 4 and bad["reasons"][0].startswith("Not a vendor CAIVA knows")
     assert "open to the network on 2 PCs" in bad["reasons"][1]
     assert R.recommend(_t(category="browser_extension", sdk=True))["points"] == 2
+    assert R.recommend(_t(provider="various", deployment="cloud"))["reasons"][0] == "Prompts and anything pasted go to the vendor's cloud."
 
 
 @pytest.fixture()
