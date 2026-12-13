@@ -141,6 +141,7 @@ class SentinelOneAdapter(SiemAdapter):
     def _extra_reads(self, devices: List[EndpointDevice]) -> None:
         rep.start(self)
         ids = [d.device_id for d in devices]
+        self._apps_read = None  # the agents the per-agent fallback read this sync (None = the fleet export: all)
         apps = rep.group(rep.optional_report(self, "installed applications", lambda: self._applications(ids),
                                              kind="software"), lambda r: r.get("agentId"))
         risks = rep.optional_report(self, "application risks", lambda: self._paged(
@@ -157,6 +158,7 @@ class SentinelOneAdapter(SiemAdapter):
         for d in devices:
             _attach(d, None if cut_apps or d.device_id not in apps else apps[d.device_id],
                     cves.get(d.device_id, []) if risks is not None else None, complete)
+            d.partial = self._apps_read is not None and d.device_id not in self._apps_read
 
     def _applications(self, ids: List[str]) -> List[Dict[str, Any]]:
         """The fleet export (deprecated in v2.1, still served); per agent when the server no longer has it."""
@@ -166,16 +168,20 @@ class SentinelOneAdapter(SiemAdapter):
         except RuntimeError as exc:
             if "(404)" not in str(exc) and "(410)" not in str(exc):
                 raise
+        # one call per agent: a bounded share of the agents per sync, the rest on the next ones
+        rot = rep.rotation(self, "installed applications per agent", ids, key=str)
         out: List[Dict[str, Any]] = []
-        for agent_id in ids:
+        for agent_id in rot:
             resp = self._get("/agents/applications", params={"ids": agent_id})
             if resp.status_code != 200:
                 raise RuntimeError(f"SentinelOne agent applications failed ({resp.status_code}): {resp.text[:200]}")
             out.extend({**r, "agentId": agent_id, "type": "app", "installedAt": r.get("installedDate")}
                        for r in (resp.json() or {}).get("data") or [] if isinstance(r, dict))
             if len(out) >= SYNC_LIMITS["software"]:
-                break
-        return out[:SYNC_LIMITS["software"]]
+                break  # this agent counts as not read: its rows are dropped below and read next sync
+        self._apps_read = rot.read_keys
+        rep.finish(self, rot)
+        return [r for r in out if r["agentId"] in self._apps_read]
 
     def _paged(self, path: str, params: Dict[str, Any], limit: int, action: str) -> List[Dict[str, Any]]:
         """Follow pagination.nextCursor (max 1000 rows per page) up to `limit` rows."""

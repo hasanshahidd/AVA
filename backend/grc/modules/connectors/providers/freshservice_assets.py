@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 from ..base import CmdbAdapter, ConfigurationItem, ConnectionTestResult
 from ..registry import ProviderField, ProviderMeta
 from . import _cmdb_kit as kit
+from . import _device_reports as rep
 from ._saas_http import base_url, check, http, probe
 
 LABEL = "Freshservice"
@@ -84,26 +85,38 @@ class FreshserviceAssetsAdapter(CmdbAdapter):
             page += 1
         assets = assets[:limit]
         known = {str(a.get("display_id")) for a in assets if a.get("display_id") is not None}
+        self._sw_scope = None
         sw = self._software(known)
         rels = self._relationships(known)
         contracts = self._contracts(known)
+        # one call per asset: a share of the assets each sync (rep.Rotation), the rest on the following syncs
+        rot = rep.rotation(self, "components per asset", known, key=str)
         comps = kit.extra_read(self, "components (assets/{display_id}/components)",
-                               lambda: [(d, self._list(f"/api/v2/assets/{d}/components", "components")) for d in known],
+                               lambda: [(d, self._list(f"/api/v2/assets/{d}/components", "components")) for d in rot],
                                limit=10 ** 9)
-        comps_by = dict(comps) if comps is not None else None
-        return [_to_ci(a, sw, rels, contracts, comps_by) for a in assets]
+        rep.finish(self, rot)
+        comps_by = dict(comps) if comps is not None else {}
+        cis = []
+        for a in assets:
+            ci = _to_ci(a, sw, rels, contracts, comps_by, self._sw_scope)
+            # components (or the other applications' installations) wait for a later sync: the asset keeps them
+            ci.partial = str(a.get("display_id")) not in comps_by or self._sw_scope is not None
+            cis.append(ci)
+        return cis
 
     def _software(self, known: set) -> Optional[Dict[str, List[Dict[str, Any]]]]:
         """display_id -> [{app, installation}] from GET /api/v2/applications and, per application that is
         installed anywhere, GET /api/v2/applications/{id}/installations (installation_machine_id = the
-        device's display id)."""
+        device's display id). One call per application, so a share of them each sync (cursor "installations per
+        application"); when not all were read, self._sw_scope = the names of the ones read (other programs stay)."""
         def read():
-            rows = []
-            for app in self._list("/api/v2/applications", "applications", "application"):
-                if app.get("installation_count") == 0:
-                    continue
-                for inst in self._list(f"/api/v2/applications/{app.get('id')}/installations", "installations"):
-                    rows.append({"app": app, "installation": inst})
+            apps = [a for a in self._list("/api/v2/applications", "applications", "application")
+                    if a.get("installation_count") != 0]
+            rot = rep.rotation(self, "installations per application", apps, key=lambda a: a.get("id"))
+            rows = [{"app": app, "installation": inst} for app in rot
+                    for inst in self._list(f"/api/v2/applications/{app.get('id')}/installations", "installations")]
+            if not rep.finish(self, rot):
+                self._sw_scope = {str(a.get("name")) for a in rot.order[:rot.done] if a.get("name")}
             return rows
         got = kit.extra_read(self, "software installations (applications/{id}/installations)", read)
         if got is None:
@@ -157,7 +170,7 @@ class FreshserviceAssetsAdapter(CmdbAdapter):
                 kit.group(got, lambda r: r.get("display_id"), known, self, "contracts").items()}
 
 
-def _to_ci(a: Dict[str, Any], sw=None, rels=None, contracts=None, comps=None) -> ConfigurationItem:
+def _to_ci(a: Dict[str, Any], sw=None, rels=None, contracts=None, comps=None, scope=None) -> ConfigurationItem:
     tf = {_SUFFIX.sub("", k): v for k, v in (a.get("type_fields") or {}).items()}
     g = lambda k: (str(tf.get(k)).strip() or None) if tf.get(k) not in (None, "") else None  # noqa: E731
     name = (a.get("name") or "").strip() or g("hostname") or g("serial_number") or ""
@@ -167,8 +180,8 @@ def _to_ci(a: Dict[str, Any], sw=None, rels=None, contracts=None, comps=None) ->
     # Whole record (list + include=type_fields returns every attribute), type_fields keyed without the
     # asset-type suffix so registered paths read the same for every type: https://api.freshservice.com/#view_all_assets
     raw: Dict[str, Any] = {**a, "type_fields": tf}
-    installs = (sw or {}).get(did) if sw is not None else None
-    if installs is not None:
+    installs = sw.get(did, [] if scope is not None else None) if sw is not None else None
+    if installs is not None and scope is None:  # a count over part of the applications: the earlier one stays
         raw["software_installations"] = len(installs)
     if rels is not None:
         raw["relationships"] = rels.get(did, [])
@@ -191,7 +204,7 @@ def _to_ci(a: Dict[str, Any], sw=None, rels=None, contracts=None, comps=None) ->
         mac_address=g("mac_address") or (nic.get("mac_address") or None),
         serial_number=g("serial_number"), os_name=os_name, status=g("asset_state"), raw=raw,
         criticality=(str(a.get("impact")).strip() or None) if a.get("impact") else None,  # low / medium / high
-        software=software,
+        software=software, software_scope=scope if installs is not None else None,
     )
 
 

@@ -82,6 +82,61 @@ class Throttle:
             time.sleep(delay)
 
 
+# Per-item vendor calls (one per device / app / name) one sync may spend on one report. The worker and the 2 GB
+# box are shared, so a big tenant's per-item reads go round over several syncs instead of one long one.
+ITEM_SECONDS = 300.0
+
+
+class Rotation:
+    """One sync's share of a per-item read: the items sorted by key, starting after the one the last sync
+    stopped at (`cursors[what]`), wrapping round, until `seconds` or `max_items` is spent (at least one item is
+    always read). Iterate it; an item counts as read once the loop asks for the next one (or ends), so a loop that
+    breaks on a rate limit re-reads that item next time. Then finish(): it stores where the next sync continues
+    and returns the sync-history note ("read N of M this sync; the rest follow next sync"), None when all were read."""
+
+    def __init__(self, cursors: Dict[str, Any], what: str, items: Iterable[Any], key: Callable[[Any], Any],
+                 *, seconds: float = ITEM_SECONDS, max_items: Optional[int] = None):
+        self.cursors, self.what, self.key = cursors, what, lambda i: str(key(i))
+        order = sorted(items, key=self.key)
+        after = cursors.get(what)
+        start = next((n for n, i in enumerate(order) if self.key(i) > str(after)), 0) if after is not None else 0
+        self.order, self.seconds, self.max_items, self.done = order[start:] + order[:start], seconds, max_items, 0
+
+    def __iter__(self):
+        deadline = time.monotonic() + self.seconds
+        for n, item in enumerate(self.order):
+            if n and (time.monotonic() >= deadline or (self.max_items is not None and n >= self.max_items)):
+                return
+            yield item
+            self.done = n + 1
+
+    @property
+    def read_keys(self) -> set:
+        return {self.key(i) for i in self.order[:self.done]}
+
+    def finish(self) -> Optional[str]:
+        total = len(self.order)
+        if self.done >= total:
+            self.cursors.pop(self.what, None)
+            return None
+        if self.done:
+            self.cursors[self.what] = self.key(self.order[self.done - 1])
+        return f"read {self.done} of {total} this sync; the rest follow next sync"
+
+
+def rotation(adapter, what: str, items: Iterable[Any], key: Callable[[Any], Any], **kw: Any) -> Rotation:
+    """A Rotation over the adapter's cursors (the sync runner loads and stores them between syncs)."""
+    return Rotation(adapter.__dict__.setdefault("cursors", {}), what, items, key, **kw)
+
+
+def finish(adapter, rot: Rotation) -> bool:
+    """Store the cursor, note a partial read on read_notes[what]; True when every item was read."""
+    note = rot.finish()
+    if note:
+        adapter.__dict__.setdefault("read_notes", {})[rot.what] = note
+    return note is None
+
+
 def with_retry(call: Callable[[], Any], tries: int = 4) -> Any:
     """call() -> response; a 429 / 503 is retried after the vendor's Retry-After (else 2, 4, 8 s)."""
     resp = call()

@@ -270,8 +270,10 @@ class CrowdStrikeAdapter(SiemAdapter):
             out.extend(resp.json().get("resources") or [])
         return out
 
-    def _cursor(self, path: str, params: Dict[str, Any], limit: int, out: List[Dict[str, Any]]) -> None:
-        """Follow meta.pagination.after (a combined-API cursor) until it runs out or `out` holds `limit` rows."""
+    def _cursor(self, path: str, params: Dict[str, Any], limit: int, out: List[Dict[str, Any]],
+                convert=lambda r: r) -> None:
+        """Follow meta.pagination.after (a combined-API cursor) until it runs out or `out` holds `limit` rows,
+        each page converted as it arrives (to the small dicts the device reads need: raw rows are not kept)."""
         after: Optional[str] = None
         while len(out) < limit:
             resp = self._get(path, params={**params, **({"after": after} if after else {})})
@@ -279,7 +281,7 @@ class CrowdStrikeAdapter(SiemAdapter):
                 raise RuntimeError(f"{path} {resp.status_code}: {resp.text[:200]}")
             body = resp.json() or {}
             page = body.get("resources") or []
-            out.extend(page)
+            out.extend(convert(r) for r in page)
             after = ((body.get("meta") or {}).get("pagination") or {}).get("after")
             if not page or not after:
                 break
@@ -288,7 +290,7 @@ class CrowdStrikeAdapter(SiemAdapter):
         out: List[Dict[str, Any]] = []
         self._cursor("/spotlight/combined/vulnerabilities/v1",
                      {"filter": "status:['open','reopen']", "facet": ["cve", "remediation"],
-                      "limit": _SPOTLIGHT_PAGE}, SYNC_LIMITS["vulns"], out)
+                      "limit": _SPOTLIGHT_PAGE}, SYNC_LIMITS["vulns"], out, _spotlight_row)
         return out[:SYNC_LIMITS["vulns"]]
 
     def _discover(self, aids: List[str]) -> List[Dict[str, Any]]:
@@ -296,7 +298,8 @@ class CrowdStrikeAdapter(SiemAdapter):
         for i in range(0, len(aids), _DISCOVER_HOSTS):
             ids = ",".join(f"'{a}'" for a in aids[i:i + _DISCOVER_HOSTS])
             self._cursor("/discover/combined/applications/v1", {"filter": f"host.aid:[{ids}]",
-                                                                "limit": _DISCOVER_PAGE}, SYNC_LIMITS["software"], out)
+                                                                "limit": _DISCOVER_PAGE}, SYNC_LIMITS["software"], out,
+                         _discover_row)
             if len(out) >= SYNC_LIMITS["software"]:
                 break
         return out[:SYNC_LIMITS["software"]]
@@ -314,11 +317,12 @@ def _attach(d: EndpointDevice, state: Optional[Dict[str, Any]], vulns: Optional[
     if state and str(state.get("state") or "").lower() in ("online", "offline"):
         d.agent_status = str(state["state"]).lower()   # the sensor's live state beats a last-seen guess
         d.raw["online_state"] = state["state"]
-    if vulns is not None:
-        d.vulnerabilities, d.vulnerabilities_complete = [_spotlight_cve(v) for v in vulns], complete
+    if vulns is not None:  # rows as _spotlight_row made them
+        d.vulnerabilities, d.vulnerabilities_complete = [{k: x for k, x in v.items() if k not in _ROW_ONLY}
+                                                         for v in vulns], complete
         d.raw["spotlight"] = {**(rep.cve_summary(d.vulnerabilities) or {}),
-                              "kev_cves": sum(1 for v in vulns if ((v.get("cve") or {}).get("cisa_info") or {}).get("is_cisa_kev")),
-                              "exprt_critical": sum(1 for v in vulns if str((v.get("cve") or {}).get("exprt_rating")).upper() == "CRITICAL"),
+                              "kev_cves": sum(1 for v in vulns if v["kev"]),
+                              "exprt_critical": sum(1 for v in vulns if v["exprt_critical"]),
                               "cves": sorted({c["cve"] for c in d.vulnerabilities if c["cve"]})}
     if apps is not None:
         d.software = [rep.program(a.get("name"), a.get("version"), a.get("vendor"), "crowdstrike",
@@ -330,6 +334,22 @@ def _attach(d: EndpointDevice, state: Optional[Dict[str, Any]], vulns: Optional[
     if d.raw.get("bios_manufacturer") or d.raw.get("bios_version"):  # the agent's firmware block
         d.host_reads = {"firmware": {"bios": {"vendor": d.raw.get("bios_manufacturer") or "",
                                               "version": d.raw.get("bios_version") or ""}}}
+
+
+_ROW_ONLY = ("aid", "exprt_critical")
+_APP_KEYS = ("name", "version", "vendor", "installation_timestamp", "category", "last_used_timestamp", "is_suspicious",
+             "is_malicious")
+
+
+def _spotlight_row(v: Dict[str, Any]) -> Dict[str, Any]:
+    """One Spotlight vulnerability as the register row + the host it is on + the counts the device record keeps."""
+    return {**_spotlight_cve(v), "aid": v.get("aid"),
+            "exprt_critical": str((v.get("cve") or {}).get("exprt_rating")).upper() == "CRITICAL"}
+
+
+def _discover_row(a: Dict[str, Any]) -> Dict[str, Any]:
+    """One Discover application: the keys the program list and the device's counts read."""
+    return {**{k: a.get(k) for k in _APP_KEYS}, "host": {"aid": (a.get("host") or {}).get("aid")}}
 
 
 def _spotlight_cve(v: Dict[str, Any]) -> Dict[str, Any]:

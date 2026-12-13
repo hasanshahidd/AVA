@@ -120,15 +120,23 @@ def sn(monkeypatch):
         return {"result": rows[off:off + lim]}
 
     def table(r):
-        assert (r.query["sysparm_query"], r.query["sysparm_display_value"]) == ("active=true", "all")
+        q, rows = r.query["sysparm_query"], state["rows"].get(r.match.group(1), [])
+        assert r.query["sysparm_display_value"] == "all"
         assert "sysparm_fields" not in r.query                    # the whole record, custom fields included
-        return page(r, [_dv(x) for x in state["rows"].get(r.match.group(1), [])])
+        if q == "active=true^cmdb_ciISNOTEMPTY":                  # a ticket naming no CI is no asset's ticket
+            rows = [x for x in rows if x["cmdb_ci"]]
+        else:                                                     # tickets naming CIs only through task_ci
+            assert q.startswith("active=true^sys_idIN"), q
+            rows = [x for x in rows if x["sys_id"] in q.removeprefix("active=true^sys_idIN").split(",")]
+        return page(r, [_dv(x) for x in rows])
     m.route("GET", r"/api/now/table/(incident|change_request)", auth=basic("svc", "pw"), required=params, reply=table)
 
     def task_ci(r):  # affected CIs: INC3 also affects srv01 (ci1)
-        assert (r.query["sysparm_query"], r.query["sysparm_display_value"]) == ("task.active=true", "false")
-        return page(r, [{"sys_id": "x1", "task": "t3", "ci_item": "ci1"}] if state["rows"] else [])
-    m.route("GET", "/api/now/table/task_ci", auth=basic("svc", "pw"), required=params, reply=task_ci)
+        assert (r.query["sysparm_query"], r.query["sysparm_display_value"], r.query["sysparm_fields"]) == (
+            "task.active=true", "false", "task,ci_item")
+        return page(r, [{"task": "t3", "ci_item": "ci1"}] if state["rows"] else [])
+    m.route("GET", "/api/now/table/task_ci", auth=basic("svc", "pw"), required=params | {"sysparm_fields"},
+            reply=task_ci)
 
     def sla(r):  # Task SLA engine: INC1's resolution SLA is breached, INC3's is running
         assert r.query["sysparm_query"] == "task.active=true^active=true"

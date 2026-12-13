@@ -349,7 +349,8 @@ def _apply_connectors(asset: ITAsset, raw: Dict[str, Any]) -> None:
             continue
         write_section(asset, provider=provider, label=meta.label, category=meta.category,
                       connection_id=sec.get("connection_id"), record_id=sec.get("record_id"),
-                      data=sec.get("data") or {}, last_seen=datetime.utcnow(), raw=sec.get("raw"))
+                      data=sec.get("data") or {}, last_seen=datetime.utcnow(), raw=sec.get("raw"),
+                      partial=bool(sec.get("partial")))  # a name the source did not fully read keeps its fields
 
 
 def _create_from(db: Session, tenant_id: int, obs: DiscoveryObservation) -> ITAsset:

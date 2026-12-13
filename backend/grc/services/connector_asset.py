@@ -135,16 +135,21 @@ def flatten_record(raw: Any, prefix: str = "", out: Optional[Dict[str, Any]] = N
 
 def write_section(asset, *, provider: str, label: str, category: str, connection_id: Optional[int],
                   record_id: Optional[str], data: Dict[str, Any], last_seen: Any = None,
-                  extra: Optional[Dict[str, Any]] = None, raw: Optional[Dict[str, Any]] = None) -> None:
+                  extra: Optional[Dict[str, Any]] = None, raw: Optional[Dict[str, Any]] = None,
+                  partial: bool = False) -> None:
     """Replace this provider's section on the asset (a new dict, so the JSON column is marked dirty).
-    `raw` is the vendor's whole record: kept flattened in `all_fields` so nothing it sends is lost."""
+    `raw` is the vendor's whole record: kept flattened in `all_fields` so nothing it sends is lost.
+    `partial`: this sync read only part of the record, so every earlier field it lacks is kept."""
     props = dict(getattr(asset, "platform_properties", None) or {})
+    old = props.get(section_key(provider)) if partial else None
+    old = old if isinstance(old, dict) else {}
+    fields = {**(old.get("all_fields") or {}), **(flatten_record(raw) if isinstance(raw, dict) and raw else {})}
     props[section_key(provider)] = {
         "status": "discovered", "source": "connector", "provider": provider, "label": label,
         "category": category, "connection_id": connection_id, "record_id": record_id,
         "last_seen": _iso(last_seen), "synced_at": datetime.now(timezone.utc).isoformat(),
-        "data": dict(data or {}), **(extra or {}),
-        **({"all_fields": flatten_record(raw)} if isinstance(raw, dict) and raw else {}),
+        "data": {**(old.get("data") or {}), **(data or {})}, **(extra or {}),
+        **({"all_fields": dict(list(fields.items())[-_MAX_ALL_FIELDS:])} if fields else {}),
     }
     asset.platform_properties = props
 
@@ -242,7 +247,7 @@ def _journal_created(db, asset, label: str) -> None:
 def upsert_reported_asset(db, *, tenant_id: int, meta, connection_id: Optional[int], record_id: Optional[str],
                           identity: Dict[str, Any], columns: Dict[str, Any], raw: Dict[str, Any],
                           last_seen: Any = None, extra: Optional[Dict[str, Any]] = None,
-                          create: bool = True) -> Tuple[Optional[Any], bool]:
+                          create: bool = True, partial: bool = False) -> Tuple[Optional[Any], bool]:
     """Match (serial, MAC, FQDN, host name, IP, name) or create the asset a connector record is
     about, write the provider's section and fill empty columns. Returns (asset, created)."""
     from grc.models import ITAsset
@@ -274,7 +279,7 @@ def upsert_reported_asset(db, *, tenant_id: int, meta, connection_id: Optional[i
     _fill_os(asset, data)
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
                   connection_id=connection_id, record_id=record_id,
-                  data=data, last_seen=last_seen, extra=extra, raw=raw)
+                  data=data, last_seen=last_seen, extra=extra, raw=raw, partial=partial)
     # Last seen = when the vendor last heard from the device (an off PC must not look seen at every sync);
     # a fresher agent / scan time is kept, but this connector corrects its own earlier value. No vendor time: sync time.
     source = f"{meta.category}:{meta.provider}"
@@ -425,15 +430,23 @@ def _merge_products(cur: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def land_software(db, asset, items: Optional[List[Dict[str, Any]]]) -> bool:
+def land_software(db, asset, items: Optional[List[Dict[str, Any]]], scope: Optional[Iterable[str]] = None,
+                  source: Optional[str] = None) -> bool:
     """A connector's installed-program list -> asset.detected_software_json through the agent's own enrich step.
-    Only when the asset has no list yet or the last one came from this same source: the agent's read wins."""
+    Only when the asset has no list yet or the last one came from this same source: the agent's read wins.
+    `scope`: this sync read only the programs so named (a per-application read going round over syncs), so the
+    list's other programs stay; `source` names the connector's program source when `items` is empty."""
     if items is None:
         return False
-    sources = {str(i.get("source")) for i in items if isinstance(i, dict)} or {"connector"}
+    sources = {str(i.get("source")) for i in items if isinstance(i, dict)} or {source or "connector"}
     current = [e for e in (getattr(asset, "detected_software_json", None) or []) if isinstance(e, dict)]
     if any(str(e.get("source")) not in sources for e in current):
         return False
+    if scope is not None:
+        read = {" ".join(str(n).lower().split()) for n in scope}
+        items = [e for e in current if " ".join(str(e.get("name") or "").lower().split()) not in read] + list(items)
+        if not items and not current:
+            return False
     from grc.modules.compliance_plugins.services.software_normaliser import enrich_inventory, preserve_promotions
     asset.detected_software_json = preserve_promotions(current, enrich_inventory(db, items))
     try:

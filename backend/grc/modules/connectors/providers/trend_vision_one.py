@@ -83,24 +83,36 @@ class TrendVisionOneAdapter(SiemAdapter):
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         rows = self._items(f"{self._base()}/v3.0/endpointSecurity/endpoints", {"top": _DEVICE_TOP}, limit,
                            "endpoint list")
+        rep.start(self)
         devices = [_endpoint_to_device(e) for e in self._with_details(rows)]
+        for d in devices:  # details read on a later sync: the asset keeps the detail fields it holds
+            d.partial = d.device_id not in self._details_read
         self._crem(devices)
         return devices
 
     def _with_details(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Each row merged with its endpoint details (a 429 waits and retries); a refused call (no role, API
-        error) stops further detail calls, so the remaining rows keep the list record only."""
-        out, details_ok = [], True
-        for e in rows:
-            detail = self._details(e.get("agentGuid")) if details_ok else None
-            details_ok = details_ok and detail is not None
-            out.append(_merge(detail or {}, e))
-        return out
+        """Each row merged with its endpoint details (a 429 waits and retries), for a bounded share of the
+        endpoints per sync (the rest on the next ones; self._details_read = the agentGuids read); a refused call
+        (no role, API error) stops further detail calls, so the remaining rows keep the list record only."""
+        rot = rep.rotation(self, "endpoint details", rows, key=lambda e: e.get("agentGuid"))
+        details: Dict[str, Dict[str, Any]] = {}
+        refused = False
+        for e in rot:
+            detail = self._details(e.get("agentGuid"))
+            if detail is None:
+                refused = True
+                break
+            details[str(e.get("agentGuid"))] = detail
+        self._details_read = set(details)
+        rep.finish(self, rot)
+        if refused:
+            self.read_notes["endpoint details"] = (f"stopped after {len(details)} of {len(rows)}: the API refused "
+                                                   "endpoint details; the assets keep the detail fields they hold")
+        return [_merge(details.get(str(e.get("agentGuid"))) or {}, e) for e in rows]
 
     # ─── Cyber Risk Exposure Management (optional) ───────────────────
 
     def _crem(self, devices: List[EndpointDevice]) -> None:
-        rep.start(self)
         base = f"{self._base()}/v3.0/asrm"
         def unique(pairs) -> Dict[str, Any]:  # a name / IP two devices share (NAT, VDI, DHCP) matches neither
             seen: Dict[str, Any] = {}
@@ -120,6 +132,7 @@ class TrendVisionOneAdapter(SiemAdapter):
         risky = rep.optional_report(self, "high-risk devices", lambda: self._items(
             f"{base}/highRiskDevices", {"top": _APPS_TOP}, SYNC_LIMITS["devices"], "high-risk devices"),
             empty_is_unknown=False)
+        self._apps_scope = None
         apps = rep.optional_report(self, "local applications", lambda: self._local_apps(base), kind="software")
         unmatched: Dict[str, int] = {}
 
@@ -137,6 +150,7 @@ class TrendVisionOneAdapter(SiemAdapter):
         progs = by_device(apps, "local applications", "name", "ipAddresses")
         self.unmatched.update(unmatched)
         cut_apps = rep.truncated(self, "local applications")
+        scope = None if cut_apps or apps is None else self._apps_scope  # the apps this sync read, when not all
         # cut off, or a row we could not place (its device may be one of ours): never read as "fixed"
         cut_vulns = vuln is not None and (len(vuln) >= SYNC_LIMITS["devices"] or bool(unmatched.get("vulnerable devices")))
         if cut_vulns:
@@ -144,19 +158,29 @@ class TrendVisionOneAdapter(SiemAdapter):
         for d in devices:
             _attach(d, [c for row in cves.get(d.device_id, []) for c in row.get("cveRecords") or []]
                     if vuln is not None else None,
-                    (scores.get(d.device_id) or [None])[0], None if cut_apps or apps is None else progs.get(d.device_id))
+                    (scores.get(d.device_id) or [None])[0], None if cut_apps or apps is None
+                    else progs.get(d.device_id, [] if scope is not None else None))
             d.vulnerabilities_complete = not cut_vulns  # a cut-off list never closes the CVEs it did not reach
+            if scope is not None:  # only these apps were read: the device's other programs and app count stay
+                d.software_scope, d.partial = scope, True
+                d.raw.get("crem", {}).pop("applications", None)
 
     def _local_apps(self, base: str) -> List[Dict[str, Any]]:
-        """attackSurfaceLocalApps lists apps, not devices: each app's /devices rows, tagged with the app."""
+        """attackSurfaceLocalApps lists apps, not devices: each app's /devices rows, tagged with the app. One call
+        per app, so a share of the apps each sync (cursor "local applications per app"); when not all were read,
+        self._apps_scope = the names of the ones read (the devices' other programs stay)."""
         out: List[Dict[str, Any]] = []
-        for app in self._items(f"{base}/attackSurfaceLocalApps", {"top": _APPS_TOP}, SYNC_LIMITS["software"],
-                               "local applications"):
+        apps = self._items(f"{base}/attackSurfaceLocalApps", {"top": _APPS_TOP}, SYNC_LIMITS["software"],
+                           "local applications")
+        rot = rep.rotation(self, "local applications per app", apps, key=lambda a: a.get("id"))
+        for app in rot:
             for dev in self._items(f"{base}/attackSurfaceLocalApps/{quote(str(app.get('id')), safe='')}/devices",
                                    None, SYNC_LIMITS["software"], "local application devices"):
                 out.append({**dev, "_app": app})
             if len(out) >= SYNC_LIMITS["software"]:
                 break
+        if not rep.finish(self, rot):
+            self._apps_scope = {str(a.get("name")) for a in rot.order[:rot.done] if a.get("name")}
         return out[:SYNC_LIMITS["software"]]
 
     def _details(self, guid: Any) -> Optional[Dict[str, Any]]:

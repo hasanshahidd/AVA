@@ -277,7 +277,8 @@ CASES = {
         {"m1": [{"softwareName": "chrome", "endOfSupportStatus": "EOS Version"}]},
         {"m1": [{"cveId": "CVE-2026-1", "vulnerabilitySeverityLevel": "Critical"}]}, True, DEFENDER_EXTRA),
     "crowdstrike": lambda: _with(crowdstrike._host_to_device(CROWDSTRIKE), crowdstrike._attach,
-                                 CS_STATE, [CS_VULN], [CS_APP], True),
+                                 CS_STATE, [crowdstrike._spotlight_row(CS_VULN)],  # pages are converted as read
+                                 [crowdstrike._discover_row(CS_APP)], True),
     "sentinelone": lambda: _with(sentinelone._agent_to_device(SENTINELONE), sentinelone._attach,
                                  [S1_APP, S1_KB], [S1_RISK], True),
     "carbon_black": lambda: _with(carbon_black._device(CARBON_BLACK), carbon_black._attach_va,

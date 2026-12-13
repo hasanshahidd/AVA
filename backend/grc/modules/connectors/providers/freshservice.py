@@ -18,6 +18,7 @@ from ..base import (
     AssetTicket, ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus,
 )
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._saas_http import base_url, check, http, parse_dt, probe, ticket_text
 
 logger = logging.getLogger(__name__)
@@ -46,9 +47,10 @@ class FreshserviceAdapter(TicketingAdapter):
         key = self.credentials.get("api_key")
         if not key:
             raise RuntimeError(f"{LABEL}: API key is missing")
-        resp = http(method, f"{base_url(self.console_url, LABEL)}{path}", label=LABEL,
-                    verify=self.verify_ssl, auth=(key, "X"),
-                    headers=headers or {"Accept": "application/json", "Content-Type": "application/json"}, **kw)
+        url = f"{base_url(self.console_url, LABEL)}{path}"
+        resp = rep.with_retry(lambda: http(  # a 429 waits for Retry-After (per-minute plan rate limits)
+            method, url, label=LABEL, verify=self.verify_ssl, auth=(key, "X"),
+            headers=headers or {"Accept": "application/json", "Content-Type": "application/json"}, **kw))
         return check(resp, LABEL, action, ok=ok)
 
     # ── two-way sync ──
@@ -102,8 +104,11 @@ class FreshserviceAdapter(TicketingAdapter):
     def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
         """Open and pending incidents (GET /api/v2/tickets/filter), each viewed whole with its assets, stats,
         tags and impacted services: the list has no asset link, so one view per ticket. The viewed ticket
-        (custom_fields, due_by / fr_due_by / is_escalated SLA fields included) is kept as raw."""
+        (custom_fields, due_by / fr_due_by / is_escalated SLA fields included) is kept as raw.
+        Views go round over syncs (rep.Rotation "ticket views", ITEM_SECONDS a sync): when this sync viewed only
+        part, open_ticket_ids (every listed open ticket) lets the summaries keep the tickets not viewed."""
         self.read_notes: Dict[str, str] = {}
+        self.__dict__.pop("open_ticket_ids", None)
         include = _INCLUDE
         found: List[Dict[str, Any]] = []
         page = 1
@@ -115,7 +120,9 @@ class FreshserviceAdapter(TicketingAdapter):
                 break
             page += 1
         out: List[AssetTicket] = []
-        for t in found[:limit]:
+        found = found[:limit]
+        rot = rep.rotation(self, "ticket views", found, key=lambda t: t["id"])
+        for t in rot:
             resp = self._call("GET", f"/api/v2/tickets/{t['id']}", "read ticket assets", ok=(200, 400, 404),
                               params={"include": include})
             if resp.status_code == 400 and include != "assets":
@@ -133,6 +140,8 @@ class FreshserviceAdapter(TicketingAdapter):
                 due_at=parse_dt(tk.get("due_by")), ci_id=str(a.get("display_id") or "") or None, name=a.get("name") or None,
                 raw=tk)
                 for a in tk.get("assets") or [])
+        if not rep.finish(self, rot):
+            self.open_ticket_ids = {str(t["id"]) for t in found}
         return out[:limit]
 
     def test_connection(self) -> ConnectionTestResult:
