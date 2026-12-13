@@ -475,6 +475,9 @@ class ExploitConfirmation:
     raw: Dict[str, Any] = field(default_factory=dict)
     # the vendor's own severity of the finding as critical | high | medium | low | info; None = not given
     severity: Optional[str] = None
+    # the finding as the vulnerability register keeps it (sync_runner._finding_rows): title, description,
+    # recommendation, cwe, cvss, cvss_vector, url, evidence, kev; only what the vendor documents and sent
+    finding: Dict[str, Any] = field(default_factory=dict)
 
 
 class PenTestAdapter(BaseConnectorAdapter):

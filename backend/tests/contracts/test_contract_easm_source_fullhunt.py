@@ -1,6 +1,6 @@
 """Contract: FullHunt API v1 (docs.fullhunt.io). `X-API-KEY` header.
-GET /api/v1/auth/status; GET /api/v1/domain/{domain}/subdomains -> {domain, hosts: [fqdn], metadata}
-in one unpaged reply."""
+GET /api/v1/auth/status; GET /api/v1/domain/{domain}/details -> {domain, hosts: [host objects], metadata}
+in one unpaged reply (field names: github.com/fullhunt/fullhunt-skill endpoints.md; docs.fullhunt.io refuses)."""
 import pytest
 
 from tests.contracts._easm_kit import assert_server_error, assert_test_connection, collect
@@ -19,11 +19,12 @@ def fh(monkeypatch):
         if state["fail"]:
             return 500, {"message": "error", "status": 500}
         return {"domain": "bank.com", "status": 200, "message": "",
-                "metadata": {"all_results_count": 3, "domain": "bank.com"},
-                "hosts": ["sso.bank.com", "api.bank.com", "notbank.com"]}
+                "metadata": {"all_results_count": 3, "available_results_for_user": 3, "domain": "bank.com"},
+                "hosts": [{"host": h, "domain": h.split(".", 1)[-1], "ip_address": "203.0.113.70",
+                           "network_ports": [443], "is_live": True} for h in ("sso.bank.com", "api.bank.com", "notbank.com")]}
 
     m.route("GET", "/api/v1/auth/status", auth=auth, reply={"status": 200, "user": {"email": "secops@bank.com"}})
-    m.route("GET", "/api/v1/domain/bank.com/subdomains", auth=auth, reply=subs)
+    m.route("GET", "/api/v1/domain/bank.com/details", auth=auth, reply=subs)
     m.start(monkeypatch)
     yield m, state
     m.stop()

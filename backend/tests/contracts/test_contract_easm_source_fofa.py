@@ -48,7 +48,8 @@ def test_test_connection(fofa):
 def test_collector_pages_search_all(fofa, monkeypatch):
     m, _ = fofa
     obs = collect(monkeypatch, "fofa", {"api_key": KEY})
-    assert len(obs) == 1002 and len(m.requests_to("/api/v1/search/all")) == 2
+    # every documented field is asked for; `body` among them caps a page at 500 rows (FOFA's documented limit)
+    assert len(obs) == 1002 and [r.query["size"] for r in m.requests_to("/api/v1/search/all")] == ["500"] * 3
     h1 = obs["h1.bank.com"]["raw"]
     assert h1["ip_addresses"] == ["203.0.113.1"] and h1["open_ports"] == [8443]
     assert h1["services"] == [{"port": 8443, "service_name": "https"}]

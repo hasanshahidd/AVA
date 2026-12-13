@@ -56,8 +56,9 @@ CASES = {
         want={"promo.bank.com": {"198.51.100.40"}}),
     "fullhunt": dict(
         health=[("GET", "fullhunt.io/api/v1/auth/status", FakeResp(200, {"status": "ok"}))],
-        fetch=[("GET", "fullhunt.io/api/v1/domain/bank.com/subdomains", FakeResp(200, {
-            "domain": "bank.com", "hosts": ["sso.bank.com", "notbank.com"]}))],
+        fetch=[("GET", "fullhunt.io/api/v1/domain/bank.com/details", FakeResp(200, {
+            "domain": "bank.com", "hosts": [{"host": "sso.bank.com", "domain": "bank.com"},
+                                            {"host": "notbank.com", "domain": "notbank.com"}]}))],
         creds={"api_key": SECRET},
         want={"sso.bank.com": set()}),
     "fofa": dict(
