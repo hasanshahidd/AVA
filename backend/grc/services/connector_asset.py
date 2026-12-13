@@ -400,8 +400,21 @@ def land_host_reads(asset, reads: Optional[Dict[str, Dict[str, Any]]]) -> None:
             if isinstance(cur, dict) and cur.get("source") == "connector":
                 props.pop(key)
             continue
+        if key == "security_products" and isinstance(cur, dict) and isinstance(cur.get("data"), dict):
+            data = _merge_products(cur["data"], data)  # two EDR connectors on one host each keep their entry
         props[key] = {**discovered(data), "source": "connector"}
     asset.platform_properties = props
+
+
+def _merge_products(cur: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
+    """security_products lists (antivirus by name, edr_xdr by product): the new connector's entries replace
+    its own earlier ones, another connector's entries stay."""
+    out = dict(cur)
+    for lst, key in (("antivirus", "name"), ("edr_xdr", "product")):
+        if lst in new:
+            mine = {e.get(key) for e in new[lst] if isinstance(e, dict)}
+            out[lst] = [e for e in cur.get(lst) or [] if isinstance(e, dict) and e.get(key) not in mine] + list(new[lst])
+    return out
 
 
 def land_software(db, asset, items: Optional[List[Dict[str, Any]]]) -> bool:

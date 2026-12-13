@@ -13,6 +13,10 @@ Auth: an API key + its numeric key ID (Settings → Configurations → API Keys)
   * standard key: `Authorization: <key>`, `x-xdr-auth-id: <id>`
   * advanced key: `Authorization: sha256(key + nonce + timestamp_ms)` plus
     `x-xdr-nonce` / `x-xdr-timestamp` headers (replay-protected; recommended).
+get_endpoint returns the whole documented endpoint record (cortex-docs .../endpoint-management.md). Installed
+applications and per-host CVEs (Host Inventory / Vulnerability Assessment) are not in the REST API: they exist
+only as XQL datasets behind the Host Insights add-on, metered by query quota, with no documented field schema,
+so they are not read (noted on each sync). A 429 is retried after Retry-After.
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import epoch, find_cves, first, http_error, parse_ts, require, sev_word
 
 logger = logging.getLogger(__name__)
@@ -53,9 +58,9 @@ class CortexXdrAdapter(SiemAdapter):
         return self._call("alerts/get_alerts", request_data)
 
     def _call(self, path: str, request_data: Dict[str, Any]) -> Dict[str, Any]:
-        resp = requests.post(f"{self.console_url}/public_api/v1/{path}",
-                             headers=self._headers(), json={"request_data": request_data},
-                             verify=self.verify_ssl, timeout=60)
+        resp = rep.with_retry(lambda: requests.post(f"{self.console_url}/public_api/v1/{path}",
+                                                    headers=self._headers(), json={"request_data": request_data},
+                                                    verify=self.verify_ssl, timeout=60))
         if resp.status_code != 200:
             raise http_error(f"Cortex XDR {path.rsplit('/', 1)[-1]}", resp)
         return (resp.json() or {}).get("reply") or {}
@@ -98,6 +103,9 @@ class CortexXdrAdapter(SiemAdapter):
             offset += _PAGE
             if len(rows) < _PAGE or offset >= int(reply.get("total_count") or 0):
                 break
+        rep.start(self)
+        self.read_notes["installed applications / CVEs"] = (
+            "not read: only in XQL datasets (Host Insights add-on, query quota) with no documented schema")
         return devices[:limit]
 
 

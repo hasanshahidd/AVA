@@ -22,7 +22,17 @@ CrowdStrike in favour of the unified Alerts API, so this adapter uses v2.)
 The API client (in the Falcon console) must have the **Alerts READ**
 scope, otherwise the queries endpoint returns 403, and **Hosts READ** for the
 device inventory (GET /devices/queries/devices-scroll/v1 + POST
-/devices/entities/devices/v2: last_seen and containment status).
+/devices/entities/devices/v2: last_seen and containment status; GET
+/devices/entities/online-state/v1: online / offline now).
+Optional, read when the API client has the scope (else noted on the sync, the assets keep what they hold):
+  * **Vulnerabilities READ** (Falcon Spotlight): GET /spotlight/combined/vulnerabilities/v1, every open /
+    reopened vulnerability with its cve + remediation facets (`after` cursor, 5000 a page) -> the host's
+    open CVEs (vulnerability register) and counts on the CrowdStrike section;
+  * **Assets READ** (Falcon Discover / Exposure Management): GET /discover/combined/applications/v1 per batch
+    of hosts (`after` cursor, 1000 a page) -> the host's installed applications.
+Reference: developer.crowdstrike.com/api-reference/collections/{spotlight,discover,hosts}; FalconPy endpoint
+modules (_spotlight_vulnerabilities.py, _discover.py, _hosts.py). Rate limits: 429 + X-Ratelimit-* headers,
+retried after Retry-After.
 """
 from __future__ import annotations
 
@@ -33,8 +43,9 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
+from ..base import SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import find_cves
 
 logger = logging.getLogger(__name__)
@@ -110,8 +121,8 @@ class CrowdStrikeAdapter(SiemAdapter):
     def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> requests.Response:
         """GET with a single token-refresh retry on 401."""
         url = f"{self._base_url()}{path}"
-        resp = requests.get(url, headers=self._auth_headers(), params=params,
-                            verify=self.verify_ssl, timeout=60)
+        resp = rep.with_retry(lambda: requests.get(url, headers=self._auth_headers(), params=params,
+                                                   verify=self.verify_ssl, timeout=60))
         if resp.status_code == 401:
             resp = requests.get(url, headers=self._auth_headers(force_refresh=True),
                                 params=params, verify=self.verify_ssl, timeout=60)
@@ -119,8 +130,8 @@ class CrowdStrikeAdapter(SiemAdapter):
 
     def _post(self, path: str, json_body: Dict[str, Any]) -> requests.Response:
         url = f"{self._base_url()}{path}"
-        resp = requests.post(url, headers=self._auth_headers(), json=json_body,
-                             verify=self.verify_ssl, timeout=60)
+        resp = rep.with_retry(lambda: requests.post(url, headers=self._auth_headers(), json=json_body,
+                                                    verify=self.verify_ssl, timeout=60))
         if resp.status_code == 401:
             resp = requests.post(url, headers=self._auth_headers(force_refresh=True),
                                  json=json_body, verify=self.verify_ssl, timeout=60)
@@ -227,7 +238,110 @@ class CrowdStrikeAdapter(SiemAdapter):
             if resp.status_code != 200:
                 raise RuntimeError(f"CrowdStrike device details failed ({resp.status_code}): {resp.text[:300]}")
             devices.extend(_host_to_device(h) for h in resp.json().get("resources") or [])
+        self._extra_reads(devices)
         return devices
+
+    # ─── optional per-host reports ───────────────────────────────────
+
+    def _extra_reads(self, devices: List[EndpointDevice]) -> None:
+        rep.start(self)
+        aids = [d.device_id for d in devices]
+        state = rep.optional_report(self, "online state", lambda: self._online_state(aids), empty_is_unknown=False)
+        vulns = rep.group(rep.optional_report(self, "spotlight vulnerabilities", self._spotlight, kind="vulns",
+                                              empty_is_unknown=False), lambda r: r.get("aid"))
+        apps = rep.group(rep.optional_report(self, "discover applications", lambda: self._discover(aids),
+                                             kind="software"), lambda r: (r.get("host") or {}).get("aid"))
+        rep.count_unmatched(self, "spotlight vulnerabilities", vulns, aids)
+        cut_apps = rep.truncated(self, "discover applications")  # a cut-off list would shorten a host's programs
+        read_vulns = "spotlight vulnerabilities" in self.read_notes and not self.read_notes[
+            "spotlight vulnerabilities"].startswith("not read")
+        online = {str(r.get("id")): r for r in state or []}
+        for d in devices:
+            _attach(d, online.get(d.device_id), vulns.get(d.device_id, []) if read_vulns else None,
+                    None if cut_apps or d.device_id not in apps else apps[d.device_id],
+                    not rep.truncated(self, "spotlight vulnerabilities"))
+
+    def _online_state(self, aids: List[str]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for i in range(0, len(aids), _STATE_BATCH):
+            resp = self._get("/devices/entities/online-state/v1", params={"ids": aids[i:i + _STATE_BATCH]})
+            if resp.status_code != 200:
+                raise RuntimeError(f"online-state {resp.status_code}: {resp.text[:200]}")
+            out.extend(resp.json().get("resources") or [])
+        return out
+
+    def _cursor(self, path: str, params: Dict[str, Any], limit: int, out: List[Dict[str, Any]]) -> None:
+        """Follow meta.pagination.after (a combined-API cursor) until it runs out or `out` holds `limit` rows."""
+        after: Optional[str] = None
+        while len(out) < limit:
+            resp = self._get(path, params={**params, **({"after": after} if after else {})})
+            if resp.status_code != 200:
+                raise RuntimeError(f"{path} {resp.status_code}: {resp.text[:200]}")
+            body = resp.json() or {}
+            page = body.get("resources") or []
+            out.extend(page)
+            after = ((body.get("meta") or {}).get("pagination") or {}).get("after")
+            if not page or not after:
+                break
+
+    def _spotlight(self) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        self._cursor("/spotlight/combined/vulnerabilities/v1",
+                     {"filter": "status:['open','reopen']", "facet": ["cve", "remediation"],
+                      "limit": _SPOTLIGHT_PAGE}, SYNC_LIMITS["vulns"], out)
+        return out[:SYNC_LIMITS["vulns"]]
+
+    def _discover(self, aids: List[str]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for i in range(0, len(aids), _DISCOVER_HOSTS):
+            ids = ",".join(f"'{a}'" for a in aids[i:i + _DISCOVER_HOSTS])
+            self._cursor("/discover/combined/applications/v1", {"filter": f"host.aid:[{ids}]",
+                                                                "limit": _DISCOVER_PAGE}, SYNC_LIMITS["software"], out)
+            if len(out) >= SYNC_LIMITS["software"]:
+                break
+        return out[:SYNC_LIMITS["software"]]
+
+
+_STATE_BATCH = 100       # ids per online-state call
+_SPOTLIGHT_PAGE = 5000   # documented maximum `limit` of the combined vulnerabilities API
+_DISCOVER_PAGE = 1000    # documented maximum `limit` of the combined applications API
+_DISCOVER_HOSTS = 100    # host aids per Discover filter
+
+
+def _attach(d: EndpointDevice, state: Optional[Dict[str, Any]], vulns: Optional[List[Dict[str, Any]]],
+            apps: Optional[List[Dict[str, Any]]], complete: bool) -> None:
+    """The per-host reports onto the device: its own record (CrowdStrike page) + the agent's shapes."""
+    if state and str(state.get("state") or "").lower() in ("online", "offline"):
+        d.agent_status = str(state["state"]).lower()   # the sensor's live state beats a last-seen guess
+        d.raw["online_state"] = state["state"]
+    if vulns is not None:
+        d.vulnerabilities, d.vulnerabilities_complete = [_spotlight_cve(v) for v in vulns], complete
+        d.raw["spotlight"] = {**(rep.cve_summary(d.vulnerabilities) or {}),
+                              "kev_cves": sum(1 for v in vulns if ((v.get("cve") or {}).get("cisa_info") or {}).get("is_cisa_kev")),
+                              "exprt_critical": sum(1 for v in vulns if str((v.get("cve") or {}).get("exprt_rating")).upper() == "CRITICAL"),
+                              "cves": sorted({c["cve"] for c in d.vulnerabilities if c["cve"]})}
+    if apps is not None:
+        d.software = [rep.program(a.get("name"), a.get("version"), a.get("vendor"), "crowdstrike",
+                                  install_date=a.get("installation_timestamp"), category=a.get("category"),
+                                  last_used=a.get("last_used_timestamp")) for a in apps if a.get("name")]
+        d.raw["discover"] = {"applications": len(d.software),
+                             "suspicious": sum(1 for a in apps if a.get("is_suspicious")),
+                             "malicious": sum(1 for a in apps if a.get("is_malicious"))}
+    if d.raw.get("bios_manufacturer") or d.raw.get("bios_version"):  # the agent's firmware block
+        d.host_reads = {"firmware": {"bios": {"vendor": d.raw.get("bios_manufacturer") or "",
+                                              "version": d.raw.get("bios_version") or ""}}}
+
+
+def _spotlight_cve(v: Dict[str, Any]) -> Dict[str, Any]:
+    c, app = v.get("cve") or {}, (v.get("apps") or [{}])[0] or v.get("app") or {}
+    ents = (v.get("remediation") or {}).get("entities") or []
+    fix = next((e.get("action") or e.get("title") for e in ents if isinstance(e, dict)), None)
+    return {**rep.cve(c.get("id"), software=app.get("product_name_version") or app.get("product_name_normalized"),
+                      vendor=app.get("vendor_normalized"),
+                      severity=c.get("severity"), cvss=c.get("base_score"),
+                      exploitability=c.get("exprt_rating") or c.get("exploit_status"), fix=fix,
+                      first_seen=v.get("created_timestamp")),
+            "kev": bool((c.get("cisa_info") or {}).get("is_cisa_kev"))}
 
 
 def _host_to_device(h: Dict[str, Any]) -> EndpointDevice:
@@ -316,7 +430,8 @@ META = ProviderMeta(
                       help_text="From Falcon console → Support → API Clients & Keys."),
         ProviderField(key="client_secret", label="API Client Secret",
                       kind="password", required=True,
-                      help_text="Shown once when the API client is created. Scopes: Alerts READ, Hosts READ."),
+                      help_text="Shown once when the API client is created. Scopes: Alerts READ, Hosts READ; "
+                                "optional Vulnerabilities READ (Spotlight CVEs) and Assets READ (installed apps)."),
     ],
     adapter_cls=CrowdStrikeAdapter,
     docs_url="https://falcon.crowdstrike.com/documentation/page/a2a7fc0e/crowdstrike-oauth2-based-apis",

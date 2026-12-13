@@ -1,7 +1,7 @@
 """Contract: Wazuh 4.x. Manager API (documentation.wazuh.com/current/user-manual/api/reference.html):
 POST /security/user/authenticate (basic) -> {"data": {"token"}}; GET / with `Authorization: Bearer <jwt>`.
 Alerts live in the Wazuh indexer (OpenSearch): POST /wazuh-alerts-*/_search (basic auth) with
-query DSL, paged with from/size; hits.hits[]._source carries rule, agent, data.srcip, timestamp."""
+query DSL, paged with search_after (from + size may not pass 10,000); hits.hits[]._source carries rule, agent, data.srcip, timestamp."""
 import os
 
 os.environ.setdefault("SESSION_SECRET", "test-contract")
@@ -51,8 +51,14 @@ def wz(monkeypatch):
         gt = next((f["range"]["timestamp"]["gt"] for f in flt[1:] if "timestamp" in f.get("range", {})), None)
         rows = [a for a in ALERTS if a["rule"]["level"] >= min_level
                 and (gt is None or datetime.fromisoformat(a["timestamp"]) > datetime.fromisoformat(gt.replace("Z", "+00:00")))]
+        key = lambda a: (a["timestamp"], a["id"])  # noqa: E731 - sort: timestamp desc, id (tie-break)
+        rows.sort(key=lambda a: a["timestamp"], reverse=True)
+        after = body.get("search_after")
+        if after:
+            rows = [a for a in rows if key(a) < tuple(after)]
         page = rows[body["from"]:body["from"] + body["size"]]
-        return {"hits": {"total": {"value": len(rows)}, "hits": [{"_id": f"x{a['id']}", "_source": a} for a in page]}}
+        return {"hits": {"total": {"value": len(rows)},
+                         "hits": [{"_id": f"x{a['id']}", "_source": a, "sort": list(key(a))} for a in page]}}
 
     idx.route("GET", "/", auth=basic("admin", IDX_PW), reply={"version": {"number": "2.13.0"}})
     idx.route("POST", r"/wazuh-alerts-\*/_search", auth=basic("admin", IDX_PW),
@@ -84,8 +90,8 @@ def test_fetch_pages_from_size_and_maps_telemetry(wz):
     mgr, idx, _ = wz
     events = _a(mgr, idx).fetch_events(since=datetime(2026, 11, 27, tzinfo=timezone.utc))
     assert [e.source_event_id for e in events] == ["1764231300.1", "1764231200.2", "1764231100.3"]
-    sent = [c.json["from"] for c in idx.requests_to(r"/wazuh-alerts-\*/_search")]
-    assert sent == [0, 2]  # second page followed; the short page ends it
+    sent = [c.json.get("search_after") for c in idx.requests_to(r"/wazuh-alerts-\*/_search")]
+    assert sent == [None, ["2026-11-27T08:13:20.000+0000", "1764231200.2"]]  # second page after the last hit
     brute, cve, fim = events
     assert (brute.severity, brute.affected_host, brute.affected_ip, brute.user) == ("high", "web01", "203.0.113.9", "root")
     assert brute.timestamp == datetime(2026, 11, 27, 8, 15, tzinfo=timezone.utc)

@@ -15,13 +15,20 @@ https://management.azure.com/.default. The app registration needs the
 **Microsoft Sentinel Reader** role on the workspace (or its resource group).
 
 Device list: the machines whose agent reports to the workspace, from the Log Analytics
-`Heartbeat` table (latest heartbeat per Computer over 30 days), queried through the
+`Heartbeat` table (latest heartbeat per Computer over the workspace's interactive retention), queried through the
 resource-centric Logs API with a second token for https://api.loganalytics.azure.com:
 
     POST https://api.loganalytics.azure.com/v1/subscriptions/{sub}/resourceGroups/{rg}
          /providers/Microsoft.OperationalInsights/workspaces/{ws}/query   {"query", "timespan"}
 
 Needs read access to the workspace's logs (Sentinel Reader or Log Analytics Reader).
+Optional tables, read when the workspace holds them (else noted on the sync; a missing table answers 400):
+  * ConfigurationData (Change Tracking & Inventory, ConfigDataType "Software"): each machine's installed software,
+    the latest record per program over 7 days (the inventory re-reports what is installed);
+  * UpdateSummary (Update Management, retired 2024 but kept in older workspaces): missing update counts;
+  * ProtectionStatus (antimalware assessment): the machine's antimalware state and signatures.
+Reference: learn.microsoft.com/azure/azure-monitor/reference/tables/{heartbeat,configurationdata,updatesummary,
+protectionstatus}.
 """
 from __future__ import annotations
 
@@ -33,9 +40,10 @@ from urllib.parse import quote
 
 from .. import guarded_http as requests
 
-from ..base import (ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
+from ..base import (SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
                     agent_status_from_last_seen)
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import (BearerTokenMixin, client_credentials_token, find_cves, http_error,
                       iso_z, parse_ts, require, sev_word)
 from ._adapter_kit import same_origin
@@ -51,6 +59,21 @@ _PAGE = 200
 _HEARTBEAT_KQL = """Heartbeat
 | summarize arg_max(TimeGenerated, *) by Computer
 | top {limit} by TimeGenerated desc"""
+_RETENTION = "P730D"  # Log Analytics' longest interactive retention: every machine the workspace still holds
+_SOFTWARE_KQL = """ConfigurationData
+| where ConfigDataType == "Software"
+| summarize arg_max(TimeGenerated, *) by Computer, SoftwareName, Publisher
+| project Computer, SoftwareName, CurrentVersion, Publisher, SoftwareType, TimeGenerated
+| take {limit}"""
+_UPDATES_KQL = """UpdateSummary
+| summarize arg_max(TimeGenerated, *) by Computer"""
+_PROTECTION_KQL = """ProtectionStatus
+| summarize arg_max(TimeGenerated, *) by Computer"""
+_UPDATE_COLS = ("CriticalUpdatesMissing", "SecurityUpdatesMissing", "OtherUpdatesMissing", "TotalUpdatesMissing",
+                "OldestMissingSecurityUpdateInDays", "OldestMissingSecurityUpdateBucket", "RestartPending",
+                "WindowsUpdateSetting", "WindowsUpdateAgentVersion", "OsVersion", "TimeGenerated")
+_PROTECTION_COLS = ("ProtectionStatus", "ProtectionStatusRank", "ThreatStatus", "ThreatStatusRank",
+                    "TypeofProtection", "SignatureVersion", "ScanDate", "AMProductVersion", "TimeGenerated")
 
 
 class SentinelAdapter(BearerTokenMixin, SiemAdapter):
@@ -142,19 +165,62 @@ class SentinelAdapter(BearerTokenMixin, SiemAdapter):
 
     devices_optional = True  # needs read on the workspace's logs; incidents still sync without it
 
-    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+    def _kql(self, query: str, timespan: str, what: str) -> List[Dict[str, Any]]:
         token, _ = self._fetch_token(_LOGS)
-        resp = requests.post(f"{_LOGS}/v1{self._workspace_path()}/query", verify=self.verify_ssl, timeout=120,
-                             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-                             json={"query": _HEARTBEAT_KQL.format(limit=max(1, int(limit))), "timespan": "P30D"})
+        resp = rep.with_retry(lambda: requests.post(
+            f"{_LOGS}/v1{self._workspace_path()}/query", verify=self.verify_ssl, timeout=120,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            json={"query": query, "timespan": timespan}))
         if resp.status_code != 200:
-            raise http_error("Microsoft Sentinel Heartbeat query", resp)
+            raise http_error(f"Microsoft Sentinel {what} query", resp)
         tables = (resp.json() or {}).get("tables") or []
         if not tables:
             return []
         cols = [c.get("name") for c in tables[0].get("columns") or []]
-        return [_heartbeat_to_device(dict(zip(cols, row))) for row in tables[0].get("rows") or []
-                if isinstance(row, list)]
+        return [dict(zip(cols, row)) for row in tables[0].get("rows") or [] if isinstance(row, list)]
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        rows = self._kql(_HEARTBEAT_KQL.format(limit=max(1, int(limit))), _RETENTION, "Heartbeat")
+        devices = [_heartbeat_to_device(r) for r in rows]
+        self._extra_reads(devices)
+        return devices
+
+    def _extra_reads(self, devices: List[EndpointDevice]) -> None:
+        rep.start(self)
+        key = lambda r: str(r.get("Computer") or "").lower()  # noqa: E731
+        sw = rep.group(rep.optional_report(self, "installed software", lambda: self._kql(
+            _SOFTWARE_KQL.format(limit=SYNC_LIMITS["software"]), "P7D", "ConfigurationData"), kind="software"), key)
+        upd = rep.group(rep.optional_report(self, "update summary", lambda: self._kql(
+            _UPDATES_KQL, "P7D", "UpdateSummary")), key)
+        prot = rep.group(rep.optional_report(self, "protection status", lambda: self._kql(
+            _PROTECTION_KQL, "P7D", "ProtectionStatus")), key)
+        names = [str(d.device_id).lower() for d in devices]
+        for what, rows in (("installed software", sw), ("update summary", upd), ("protection status", prot)):
+            rep.count_unmatched(self, what, rows, names)
+        cut = rep.truncated(self, "installed software")
+        for d in devices:
+            k = str(d.device_id).lower()
+            _attach(d, None if cut or k not in sw else sw[k], (upd.get(k) or [None])[0], (prot.get(k) or [None])[0])
+
+
+def _attach(d: EndpointDevice, sw: Optional[List[Dict[str, Any]]], upd: Optional[Dict[str, Any]],
+            prot: Optional[Dict[str, Any]]) -> None:
+    """The optional tables onto the machine: its own record (Sentinel page) + the agent's shapes."""
+    if sw is not None:
+        d.software = [rep.program(r.get("SoftwareName"), r.get("CurrentVersion"), r.get("Publisher"), "sentinel",
+                                  type=r.get("SoftwareType")) for r in sw if r.get("SoftwareName")]
+        d.raw["installed_software"] = len(d.software)
+    if upd:
+        d.raw["update_summary"] = {c: upd.get(c) for c in _UPDATE_COLS if upd.get(c) not in (None, "")}
+    if prot:
+        d.raw["protection"] = {c: prot.get(c) for c in _PROTECTION_COLS if prot.get(c) not in (None, "")}
+        status = str(prot.get("ProtectionStatus") or "").strip().lower()
+        on = _PROTECTION_ON.get(status)  # other states (unknown, not reporting, action required) say nothing
+        d.host_reads = rep.antivirus(str(prot.get("TypeofProtection") or "Antimalware"), on,
+                                     False if status == "signatures out of date" else None)
+
+
+_PROTECTION_ON = {"real time protection": True, "signatures out of date": True, "no real time protection": False}
 
 
 def _heartbeat_to_device(r: Dict[str, Any]) -> EndpointDevice:

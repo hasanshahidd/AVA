@@ -246,6 +246,8 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
         _write_devices(getattr(adapter, "devices", None) or [], conn, db, result)
         if getattr(adapter, "read_notes", None):  # which optional reports were read, cut short or refused
             result.details["extra_reads"] = adapter.read_notes
+        if getattr(adapter, "unmatched", None):  # report rows whose device the device list does not hold
+            result.details.setdefault("unmatched", {}).update(adapter.unmatched)
         return result
     if cat == "pentest":
         result = adapter.run_sync(since=conn.last_sync_at)
@@ -895,6 +897,9 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
                 if asset is not None:
                     land_host_reads(asset, d.host_reads)
                     programs += 1 if land_software(db, asset, d.software) else 0
+            if asset is None:  # nothing to match or create it by: counted, never silently lost
+                unmatched = result.details.setdefault("unmatched", {})
+                unmatched["devices"] = unmatched.get("devices", 0) + 1
             if asset is not None:
                 created += 1 if is_new else 0
                 updated += 0 if is_new else 1

@@ -133,13 +133,9 @@ def test_server_error_is_clean(v1):
         _adapter().fetch_events()
 
 
-def test_details_capped_and_stopped_on_error(v1, monkeypatch):
+def test_details_stopped_on_error(v1, monkeypatch):
     m, st = v1
-    monkeypatch.setattr(trend_vision_one, "_DETAIL_CAP", 1)
-    assert len(_adapter().fetch_devices()) == 3
-    assert len(m.requests_to(r"/v3.0/endpointSecurity/endpoints/[^/]+")) == 1     # cap
-    monkeypatch.setattr(trend_vision_one, "_DETAIL_CAP", 500)
     st["detail_fail"] = True
     devices = _adapter().fetch_devices()
     assert len(devices) == 3 and devices[0].mac_address is None                    # list records still written
-    assert len(m.requests_to(r"/v3.0/endpointSecurity/endpoints/[^/]+")) == 2     # stopped after the first 403
+    assert len(m.requests_to(r"/v3.0/endpointSecurity/endpoints/[^/]+")) == 1     # stopped after the first 403

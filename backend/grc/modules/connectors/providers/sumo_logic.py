@@ -27,6 +27,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import (find_cves, http_error, iso_z, parse_ts, require, sev_from_score,
                       sev_word, since_or_default)
 
@@ -38,6 +39,7 @@ _MAX_WAIT_SECONDS = 120
 _DONE = "DONE GATHERING RESULTS"
 _FAILED = ("CANCELLED", "FORCE PAUSED")
 _PAGE = 10000  # documented per-request maximum for /messages
+_JOB_MAX = 100_000  # documented ceiling of messages one search job returns (the sync limit is lower)
 
 
 class SumoLogicAdapter(SiemAdapter):
@@ -108,7 +110,7 @@ class SumoLogicAdapter(SiemAdapter):
 
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
         query = self.config.get("query") or _DEFAULT_QUERY
-        rows = self._run_job(self._session(), query, since_or_default(since), max(1, min(limit, 10000)))
+        rows = self._run_job(self._session(), query, since_or_default(since), max(1, min(limit, _JOB_MAX)))
         return [_row_to_event(r) for r in rows]
 
     devices_optional = True  # needs the View Collectors capability; the search still syncs without it
@@ -126,6 +128,8 @@ class SumoLogicAdapter(SiemAdapter):
             collectors.extend(batch)
             if len(batch) < count:
                 break
+        rep.start(self)
+        self.read_notes["installed software / CVEs"] = "not offered: collectors carry no host inventory"
         return [_collector_to_device(c) for c in collectors[:limit]]
 
 

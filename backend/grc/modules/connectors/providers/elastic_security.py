@@ -24,11 +24,13 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import find_cves, first, http_error, iso_z, parse_ts, sev_word
 
 logger = logging.getLogger(__name__)
 
 _PAGE = 500
+_HOST_PAGE = 100  # documented maximum pageSize of GET /api/endpoint/metadata (a bigger one is refused / cut)
 
 
 def _get(src: Dict[str, Any], path: str) -> Any:
@@ -107,15 +109,18 @@ class ElasticSecurityAdapter(SiemAdapter):
         page = 0  # Kibana's metadata list is 0-based
         while len(hosts) < limit:
             resp = requests.get(url, headers=self._headers(), verify=self.verify_ssl, timeout=60,
-                                params={"page": page, "pageSize": _PAGE})
+                                params={"page": page, "pageSize": _HOST_PAGE})
             if resp.status_code != 200:
                 raise http_error("Elastic endpoint list", resp)
             body = resp.json() or {}
             batch = [h for h in body.get("data") or [] if isinstance(h, dict)]
             hosts.extend(batch)
-            if len(batch) < _PAGE or len(hosts) >= int(body.get("total") or 0):
+            if len(batch) < _HOST_PAGE or len(hosts) >= int(body.get("total") or 0):
                 break
             page += 1
+        rep.start(self)
+        self.read_notes["installed software / CVEs"] = (
+            "not offered by the Elastic Defend endpoint API (osquery / CNVM indices are not a documented host API)")
         return [_host_to_device(h) for h in hosts[:limit]]
 
 
