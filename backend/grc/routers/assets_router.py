@@ -2134,6 +2134,39 @@ def asset_open_findings(
     return {"asset": {"id": asset.id, "name": asset.name}, "total": len(rows), "findings": rows}
 
 
+@router.get("/{asset_id}/patches/{kb}")
+def asset_patch_details(
+    asset_id: int,
+    kb: str,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """One installed Windows KB: what Microsoft says it is (title, release, notes, the CVEs it fixes) and,
+    on THIS asset, the findings for those CVEs: closed ones are what the patch fixed here; one still open
+    while the KB is installed is most likely stale or a false match. Read-only, tenant-scoped; only the KB
+    number goes to Microsoft."""
+    from grc.models import Vulnerability, VulnerabilityAssetLink
+    from grc.modules.sbp_inventory.kb_details import kb_details, kb_number
+    from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
+    asset = _get_asset_for_user(asset_id, current_user, db)
+    if not kb_number(kb):
+        raise HTTPException(status_code=400, detail="Not a KB number (expected e.g. KB5034763)")
+    d = kb_details(kb)
+    cves = [c["cve"] for c in d.get("cves") or []]
+    on_device = []
+    if cves:
+        rows = (db.query(Vulnerability.id, Vulnerability.cve_id, Vulnerability.title, Vulnerability.status, Vulnerability.severity)
+                .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
+                .filter(VulnerabilityAssetLink.asset_id == asset.id,
+                        Vulnerability.tenant_id.in_(get_user_tenants(current_user, db)),
+                        Vulnerability.template_type.is_(None),
+                        Vulnerability.cve_id.in_(cves))
+                .all())
+        on_device = [{"id": r.id, "cve": r.cve_id, "title": r.title, "status": r.status or "open", "severity": r.severity,
+                      "fixed": (r.status or "open") in RESOLVED_STATUSES} for r in rows]
+    return {**d, "on_device": on_device}
+
+
 @router.get("/{asset_id}/vuln-risk-profile")
 def asset_vuln_risk_profile(
     asset_id: int,
@@ -4287,6 +4320,10 @@ def get_detected_software(
             posture = summarize_posture(inventory, asset.platform_properties)
         except Exception:
             posture = None
+    elif isinstance(posture, dict) and "category_items" not in posture and inventory:
+        # stored before the per-category names existed: add them on read (no write), so the chips can filter
+        from ..modules.compliance_plugins.services.security_classifier import summarize_posture
+        posture = {**posture, "category_items": summarize_posture(inventory)["category_items"]}
     return {
         "asset_id": asset.id,
         "inventory": inventory,

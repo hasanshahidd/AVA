@@ -172,6 +172,7 @@ def summarize_posture(detected_software: Optional[List[Dict[str, Any]]],
     antivirus: List[str] = []
     edr: List[str] = []
     categories: Dict[str, int] = {}
+    category_items: Dict[str, List[str]] = {}   # which packages each count is (the chips filter by it)
 
     sec = _deep(platform_properties, "security_products")
     agents = [e for e in (sec.get("edr_xdr") or []) if isinstance(e, dict) and e.get("product")]
@@ -187,6 +188,7 @@ def summarize_posture(detected_software: Optional[List[Dict[str, Any]]],
             continue
         cat = classify(entry) or "application"
         categories[cat] = categories.get(cat, 0) + 1
+        category_items.setdefault(cat, []).append(str(entry.get("name") or ""))
         label = _product_label(entry)
         if cat == "antivirus" and label.lower() not in seen_av:
             antivirus.append(label)
@@ -219,6 +221,7 @@ def summarize_posture(detected_software: Optional[List[Dict[str, Any]]],
         "endpoint_protected": bool(antivirus or edr),
         "security_tools": antivirus + edr,
         "categories": categories,
+        "category_items": category_items,
         "software_total": len(items),
         "computed_at": datetime.utcnow().isoformat(),
     }

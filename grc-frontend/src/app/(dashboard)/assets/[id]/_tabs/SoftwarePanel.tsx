@@ -44,6 +44,7 @@ import { GuideMarker, useGuide } from '@/components/guide';
 import { TrackSoftware, toSetupEntry } from '@/components/assets/TrackSoftware';
 import { AiBadge } from '../../_ai/AiAssetPanel';
 import { usePermissions } from '@/hooks/usePermissions';
+import { swCatLabel, swCategoryOf } from '../_card-defs';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -81,11 +82,6 @@ const selStyle: React.CSSProperties = {
 
 // Real security-posture categories (security_classifier.py) — same labels the
 // prior panel used, now driving the mock's "By category" breakdown.
-const CAT_LABELS: Record<string, string> = {
-  antivirus: 'Antivirus', edr: 'EDR / XDR', database: 'Databases',
-  web_server: 'Web servers', backup: 'Backup', remote_access: 'Remote access',
-  vpn: 'VPN', container: 'Containers', monitoring: 'Monitoring', application: 'Other apps',
-};
 const CAT_COLORS = [AC, BLUE, VIOLET, AMBER, GREEN, RED, FAINT];
 
 const SOURCE_STYLES: Record<string, { bg: string; fg: string }> = {
@@ -258,12 +254,16 @@ export default function SoftwarePanel({
   // Search + filters over the installed software of this asset, in the URL (?c.software.*).
   const itemsKey = detected.dataUpdatedAt;
   const stableItems = useMemo(() => items, [itemsKey]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const L = useListSearch(SOFTWARE_LIST, stableItems);
+  const catOf = useMemo(() => swCategoryOf(posture), [posture]);
+  const softwareList = useMemo<ListDef<any>>(() => (catOf.size ? { ...SOFTWARE_LIST, facets: [{ key: 'category', label: 'Category', type: 'enum', get: (s: any) => catOf.get(String(s.name ?? '')) }, ...(SOFTWARE_LIST.facets ?? [])] } : SOFTWARE_LIST), [catOf]);
+  const L = useListSearch(softwareList, stableItems);
   const publishers = useMemo(() => Array.from(new Set(stableItems.map((x: any) => x.publisher ?? x.vendor).filter(Boolean))), [stableItems]);   // "Unique publishers" tile
   const filtered = L.rows;
   const shown = Math.min(filtered.length, 200);
   // a summary count shows its packages: the full list below, filters cleared
   const showList = () => { L.clear(); document.getElementById('asset-software-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  // a category count shows just that category's packages (when the posture names them)
+  const showCategory = (cat: string) => { if (!catOf.size) return showList(); L.setS({ q: '', matchOn: L.s.matchOn, filters: { category: swCatLabel(cat) } }); document.getElementById('asset-software-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 
   const cats: Record<string, number> = posture?.categories ?? {};
   const catEntries = Object.entries(cats).sort((a, b) => (b[1] as number) - (a[1] as number));
@@ -334,7 +334,7 @@ export default function SoftwarePanel({
                   {catEntries.map(([cat, n], i) => (
                     <span key={cat} className="inline-flex items-center" style={{ gap: 6, fontSize: 11.5, color: SEC }}>
                       <i className="inline-block rounded-sm" style={{ width: 7, height: 7, background: CAT_COLORS[i % CAT_COLORS.length] }} />
-                      {CAT_LABELS[cat] ?? cat} · <b style={{ color: INK, fontWeight: 600 }}><button type="button" onClick={showList} title="Show the installed packages below" style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{n as number}</button></b>
+                      {swCatLabel(cat)} · <b style={{ color: INK, fontWeight: 600 }}><button type="button" onClick={() => showCategory(cat)} title={`Show the ${swCatLabel(cat)} packages below`} style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{n as number}</button></b>
                     </span>
                   ))}
                 </div>

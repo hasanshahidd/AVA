@@ -411,6 +411,16 @@ def _routed_ipv4(network: Any) -> Optional[str]:
     return None
 
 
+def _routed_mac(network: Any) -> Optional[str]:
+    """MAC of the adapter that has a default gateway (the one _routed_ipv4 reads), normalised."""
+    from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
+    data = (network or {}).get("data") if isinstance(network, dict) else None
+    for nic in data if isinstance(data, list) else []:
+        if isinstance(nic, dict) and any(nic.get("gateway") or []) and normalize_mac(nic.get("mac")):
+            return normalize_mac(nic.get("mac"))
+    return None
+
+
 def _apply_deep_identity(asset: ITAsset, pp: Dict[str, Any]) -> None:
     """Copy the agent's own hardware identity and routed IP onto the asset's columns.
     The deep probe already reports them (pp['identity'], pp['network']) but they only
@@ -428,6 +438,9 @@ def _apply_deep_identity(asset: ITAsset, pp: Dict[str, Any]) -> None:
     # The agent is ground truth for its own host: refresh a missing / link-local / changed address.
     if ip and ip != asset.ip_address:
         asset.ip_address = ip
+    mac = _routed_mac(pp.get("network"))   # same field + format the agentless path fills (_clean_hw)
+    if mac and mac != asset.primary_mac:
+        asset.primary_mac = mac
 
 
 @change_source("agent")
