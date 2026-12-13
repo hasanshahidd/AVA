@@ -281,7 +281,7 @@ def test_jan_messages_with_thread_model():
     lines = [{"id": "m1", "thread_id": "t1", "role": "user", "created_at": T0, "completed_at": T0,
               "content": [{"type": "text", "text": {"value": "hello", "annotations": []}}]},
              {"id": "m2", "thread_id": "t1", "role": "assistant", "created_at": 1796896801, "completed_at": 1796896803,
-              "status": "ready", "content": [{"type": "text", "text": {"value": "hi there", "annotations": []}},
+              "status": "ready", "content": [{"type": "text", "text": {"value": "<think>plan</think>hi there", "annotations": []}},
                                              {"type": "tool_call", "tool_call_id": "tc", "tool_name": "fetch",
                                               "input": {"url": "https://example.org/a"}, "output": "ok"}],
               "metadata": {"usage": {"inputTokens": 12, "outputTokens": 3}}}]
@@ -291,6 +291,8 @@ def test_jan_messages_with_thread_model():
     assert (chat["model"], chat["provider"], chat["tokens_in"], chat["tokens_out"]) == ("llama-x", "llamacpp", 12, 3)
     assert (chat["end"] - chat["start"]).total_seconds() == 2                   # seconds and ms both read
     assert _k(recs, "span", kind="execute_tool")[0].data["target"] == {"web": "example.org"}
+    said = [(r.data["role"], r.data["text"]) for r in recs if r.kind == "text" and r.data["role"] in ("thinking", "reply")]
+    assert said == [("thinking", "plan"), ("reply", "hi there")]       # inline reasoning shown as thinking
 
 
 # ─── 7. Kiro ─────────────────────────────────────────────────────────────────
@@ -455,7 +457,8 @@ def test_lmstudio_conversation():
     chat = _k(recs, "span", kind="chat")[0].data
     assert (chat["tokens_in"], chat["tokens_out"], (chat["end"] - chat["start"]).total_seconds()) == (100, 30, 2.0)
     assert _k(recs, "end")[0].data["first_token_ms"] == 250
-    assert [r.data["text"] for r in _k(recs, "text", role="reply")] == ["answer"]  # thinking left out
+    assert [r.data["text"] for r in _k(recs, "text", role="reply")] == ["answer"]
+    assert [r.data["text"] for r in _k(recs, "text", role="thinking")] == ["hmm"]   # the thinking step, shown apart
     assert _k(recs, "span", kind="execute_tool")[0].data["target"] == {"web": "a.test"}
     assert [r.data["status"] for r in recs if r.kind == "span" and "kind" not in r.data] == ["error"]
 

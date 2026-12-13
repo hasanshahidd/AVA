@@ -866,3 +866,61 @@ def test_stop_older_days_clears_the_request():
 
     assert LU.cancel_range(N(query=lambda *_: Q()), 1, host_id=7) == 1
     assert (s.want_since, s.want_error, s.sync_range, s.sync_range_left) == (None, None, None, None)
+
+
+def test_claude_code_thinking_is_kept_in_order_and_a_signature_only_block_is_skipped():
+    lines = [LU.slim(o, CC, CAP) for o in CC_LINES if LU.kept(o, CC)]
+    recs = LU.parse_claude_code(lines, "/home/bob/.claude/projects/p/s.jsonl")
+    said = [(r.data["role"], r.data["text"]) for r in recs if r.kind == "text" and r.data.get("span_id") == "msg_1"]
+    assert said == [("thinking", "hmm"), ("reply", "listing now")]           # as written, before the answer
+    th = _kinds(recs, "text", role="thinking")[0]
+    assert th.data["at"] == th.ts and th.data["agent"] is None
+    empty = _cc(type="assistant", uuid="a9", message={"id": "msg_9", "content": [
+        {"type": "thinking", "thinking": "", "signature": "SIG"}, {"type": "text", "text": "ok"}]})
+    side = _cc(type="assistant", uuid="a8", isSidechain=True, agentId="a123456789", message={"id": "msg_8", "content": [
+        {"type": "thinking", "thinking": "sub plan"}]})
+    got = [(r.data["role"], r.data["text"], r.data["agent"]) for r in LU.parse_claude_code([empty, side], "p")
+           if r.kind == "text"]
+    assert got == [("reply", "ok", None), ("thinking", "sub plan", "a123456789")]
+
+
+def test_codex_reasoning_summary_is_thinking():
+    lines = CX_LINES + [_cx("response_item", "2026-12-10T10:00:03Z", type="reasoning", id="rs_1", turn_id="t1",
+                            summary=[{"type": "summary_text", "text": "**Planning** the fix"}], encrypted_content="ENC"),
+                        _cx("response_item", "2026-12-10T10:00:03Z", type="reasoning", id="rs_2", summary=[])]
+    recs = LU.parse_codex([LU.slim(o, CX, CAP) for o in lines if LU.kept(o, CX)], CX_PATH)
+    assert [(r.data["text"], r.turn) for r in _kinds(recs, "text", role="thinking")] == [("**Planning** the fix", "t1")]
+
+
+def test_task_notice_fields():
+    n = LU.task_notice("<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>toolu_B</tool-use-id>\n"
+                       "<status>completed</status>\n<summary>tests passed</summary>\n</task-notification>")
+    assert n == {"task-id": "b1", "tool-use-id": "toolu_B", "status": "completed", "summary": "tests passed"}
+    assert LU.task_notice("please fix") is None
+
+
+def test_thinking_reread_asks_each_pc_once_for_its_history_again():
+    from types import SimpleNamespace as N
+    assert LU.READ_REV == 3 and {"claude-code", "codex"} <= set(LU.REREAD_KEYS)
+    srcs = {k: N(read_rev=2) for k in LU.REREAD_KEYS}
+    fps = {__import__("hashlib").sha256(f"local|7|{k}".encode()).hexdigest(): s for k, s in srcs.items()}
+    asked = []
+
+    class Q:
+        def __init__(self):
+            self.fp = None
+
+        def filter(self, *conds):
+            for c in conds:                       # AiObsSource.fingerprint == fp
+                v = getattr(getattr(c, "right", None), "value", None)
+                if isinstance(v, str) and len(v) == 64:
+                    self.fp = v
+            return self
+
+        def first(self):
+            return fps.get(self.fp)
+
+    db = N(query=lambda *_: Q(), commit=lambda: asked.append(1))
+    assert sorted(LU.reread_keys(db, 1, 7)) == sorted(LU.REREAD_KEYS) and asked
+    assert LU.reread_keys(db, 1, 7) == []                                    # once only
+    assert all(s.read_rev == 3 for s in srcs.values())

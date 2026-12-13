@@ -680,6 +680,7 @@ def parse_qwen(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 # ─── 6. Jan ({appdata}/Jan/data/threads/<thread>/messages.jsonl + thread.json) ──────────────────────────────
 
 _THINK = re.compile(r"<(think|thought)>.*?(?:</\1>|$)\s*", re.S)       # older replies keep reasoning inline
+_THOUGHT = re.compile(r"<(think|thought)>(.*?)(?:</\1>|$)", re.S)        # that reasoning, shown as thinking
 
 
 def _jan_text(content: List[Any]) -> str:
@@ -741,6 +742,8 @@ def parse_jan(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             out.append(_chat(sk, end, turn, sid, start=ts, model=model, provider=provider,
                              tokens_in=_int(u.get("inputTokens")), tokens_out=_int(u.get("outputTokens")),
                              status="error" if m.get("status") == "error" else None))
+            said = _text([c for c in content if _d(c).get("type") == "text"])
+            out += _say(sk, ts, turn, f"t:{mid}", "thinking", "\n\n".join(x.strip() for _, x in _THOUGHT.findall(said)), sid)
             out += _say(sk, ts, turn, f"a:{mid}", "reply", _jan_text(content), sid)
             out += _jan_tools(sk, ts, end, turn, sid, m)
         elif role == "tool" and _s(m.get("tool_call_id")):          # a call's output as its own message
@@ -1124,9 +1127,10 @@ def _lm_assistant(sk: str, v: Dict[str, Any], turn: Optional[str], ts: datetime,
             first = False
             out.append(_chat(sk, end, turn, parent, start=ts, model=_s(gi.get("identifier")) or model, provider="lmstudio",
                              tokens_in=_int(stats.get("promptTokensCount")), tokens_out=_int(stats.get("predictedTokensCount"))))
-        if step.get("type") == "contentBlock" and _d(step.get("style")).get("type") != "thinking":
+        if step.get("type") == "contentBlock":
             text = _text([c for c in _l(step.get("content")) if _d(c).get("type") == "text"])
-            out += _say(sk, ts, turn, f"a:{step.get('stepIdentifier') or ts.isoformat()}", "reply", text, parent)
+            role = "thinking" if _d(step.get("style")).get("type") == "thinking" else "reply"
+            out += _say(sk, ts, turn, f"a:{step.get('stepIdentifier') or ts.isoformat()}", role, text, parent)
         for c in [_d(x) for x in _l(step.get("content"))]:
             if c.get("type") == "toolCallRequest" and c.get("callId") is not None:
                 out += _tool(sk, ts, turn, _sid(f"c{c['callId']}"), c.get("name"),

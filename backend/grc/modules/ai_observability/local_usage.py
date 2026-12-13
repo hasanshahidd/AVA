@@ -84,6 +84,7 @@ _NOT_TYPED = ("<task-notification", "<cross-session-message", "<artifact-content
               "Another Claude session sent a message",
               # the Claude app's own jobs run as a chat (a summary of a session for the next one)
               "Below is a conversation log from a Claude Code coding session")
+_NOTICE_TAG = re.compile(r"<(task-id|tool-use-id|status|summary)>(.*?)</\1>", re.S)
 _REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)\s*", re.S)   # notes the app adds, not the user's words
 
 
@@ -295,6 +296,17 @@ def _started_agent(o: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
     return m.group(1) if m else None
 
 
+def task_notice(text: str) -> Optional[Dict[str, str]]:
+    """A background task's finish notice (<task-notification>): its task-id, tool-use-id, status and summary."""
+    if "<task-notification>" not in (text or ""):
+        return None
+    body = text.split("<task-notification>", 1)[1].split("</task-notification>", 1)[0]
+    found: Dict[str, str] = {}
+    for k, v in _NOTICE_TAG.findall(body):
+        found.setdefault(k, v.strip())
+    return found or None
+
+
 def _typed(text: str, origin_kind: Optional[str]) -> bool:
     no_person = text.lstrip().startswith(_NOT_TYPED)
     return origin_kind == "human" and not no_person if origin_kind else not no_person
@@ -360,9 +372,11 @@ def _cc_assistant(o, m, sk, ts, prev_ts, line_id, side, agent) -> List[Rec]:
     for b in m.get("content") or []:
         if not isinstance(b, dict):
             continue
-        if b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].strip():
-            out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{len(out)}"), "role": "reply", "text": b["text"],
-                                                  "span_id": mid, "at": ts, "agent": agent}))
+        if b.get("type") in ("text", "thinking") and isinstance(b.get(b["type"]), str) and b[b["type"]].strip():
+            # thinking: the model's reasoning before it answers (some versions keep only a signature: nothing to show)
+            out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{len(out)}"),
+                                                  "role": "reply" if b["type"] == "text" else "thinking",
+                                                  "text": b[b["type"]], "span_id": mid, "at": ts, "agent": agent}))
         elif b.get("type") == "tool_use" and b.get("id"):
             tid = _sid(b["id"])
             out.append(Rec("span", sk, ts, None, {
@@ -467,6 +481,11 @@ def parse_codex(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             if text.strip():
                 out.append(Rec("text", sk, ts, turn, {"line": _sid(str(p.get("id") or f"a:{o.get('timestamp')}:{i}")),
                                                       "role": "reply", "text": text}))
+        elif typ == "response_item" and ptyp == "reasoning":
+            text = _blocks_text(p.get("summary"), ("summary_text",))      # the summary Codex shows (the rest is encrypted)
+            if text.strip():
+                out.append(Rec("text", sk, ts, turn, {"line": _sid(str(p.get("id") or f"r:{o.get('timestamp')}:{i}")),
+                                                      "role": "thinking", "text": text}))
         elif typ == "response_item" and ptyp in ("function_call", "custom_tool_call", "local_shell_call") and p.get("call_id"):
             cid = _sid(p["call_id"])
             args = p.get("arguments") if "arguments" in p else p.get("input")
@@ -1088,9 +1107,10 @@ def cancel_range(db: Session, tenant_id: int, host_id: Optional[int] = None, sou
 
 
 # Raised when a program's reading rules change so that history already read holds less than a new read would
-# (2: Claude Code messages that arrived while the AI worked, notices, sub-agents' own lines, line times).
-READ_REV = 2
-REREAD_KEYS = ("claude-code",)
+# (2: Claude Code messages that arrived while the AI worked, notices, sub-agents' own lines, line times;
+# 3: the model's thinking, Claude Code / Codex / LM Studio / Jan).
+READ_REV = 3
+REREAD_KEYS = ("claude-code", "codex", "lmstudio", "jan")
 
 
 def reread_keys(db: Session, tenant_id: int, host_id: int) -> List[str]:
