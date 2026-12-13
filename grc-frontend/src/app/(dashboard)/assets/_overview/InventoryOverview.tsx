@@ -45,7 +45,7 @@ import {
 } from '../../dashboard/_components/kit';
 import { BarList, StackBar, type BarRow, type Part } from '../../dashboard/_components/charts';
 import { Drill, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, TileMenu, merge, usePageFilters, type Datum, type Filters } from '@/components/interactive';
-import { ASSET_FACETS, applyAssetFilters, loadAssets } from '@/lib/interactive/assetBasis';
+import { ASSET_FACETS, applyAssetFilters, loadAssets, sharedGet } from '@/lib/interactive/assetBasis';
 import { usePageEntity } from '@/lib/interactive/pageFilters';
 import { softwareRegister, softwareRegisterKey } from '@/lib/interactive/softwareApi';
 
@@ -119,7 +119,7 @@ function useScope(): { on: boolean; ids?: number[]; f: Filters } {
   return { on: pf.active, ids: pf.active ? q.data : undefined, f: pf.filters };
 }
 /** GET the whole estate, or POST the filtered asset set (an id list does not fit a query string). */
-const overview = async (path: string, ids?: number[]) => (ids ? await apiClient.post(path, { ids }) : await apiClient.get(path)).data;
+const overview = async (path: string, ids?: number[]) => (ids ? (await apiClient.post(path, { ids })).data : await sharedGet(path));
 const lc = (s: string) => s.trim().toLowerCase();
 /** The filter value behind a server label: the facet option with that label, else the lower-cased label. */
 const facetValue = (key: string, label: string) =>
@@ -513,7 +513,7 @@ function ScoreRing({ score, grade }: { score: number | null; grade: string | nul
 function AdvisoryExposureCard({ className }: { className: string }) {
   const q = useQuery({
     queryKey: ['advisories', 'affected-assets'],
-    queryFn: async () => { try { return (await apiClient.get('/advisories/affected-assets')).data as any; } catch { return null; } },
+    queryFn: async () => { try { return await sharedGet('/advisories/affected-assets'); } catch { return null; } },
   });
   const sc = useScope();
   const inv = useQuery({ queryKey: ['assets', 'inventory-ids'], queryFn: async () => new Set((await loadAssets()).map((a) => a.id)), staleTime: 30_000 });

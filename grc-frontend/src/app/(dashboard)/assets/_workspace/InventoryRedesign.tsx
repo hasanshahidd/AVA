@@ -28,7 +28,7 @@ import { Search, Download, Plus, AlertTriangle, Eye, Pencil, Trash2, Plug, X } f
 import '../inventory-redesign.css';
 import { Drill, FilterChips, LegendRows, SavedViews, SmartSearch, StackBar, TileMenu, merge, updateUrl, usePageFilters, useUrlFilters, useUrlSmartSearch, type Filters } from '@/components/interactive';
 import { matches } from '@/lib/interactive/mark';
-import { LANE_LABEL, agentManaged, applyAssetFilters, critOf, fetchEstateTags, fetchRiskBands, hasCia, laneOf, modeOf, withTags } from '@/lib/interactive/assetBasis';
+import { LANE_LABEL, agentManaged, applyAssetFilters, critOf, fetchEstateTags, fetchRiskBands, hasCia, laneOf, modeOf, sharedGet, withTags } from '@/lib/interactive/assetBasis';
 import { writeNs } from '@/lib/interactive/filters';
 import { NotApplied, notAppliedKeys } from '@/components/interactive/NotApplied';
 import AssetCompare, { COMPARE_MAX } from '@/components/assets/AssetCompare';
@@ -227,7 +227,7 @@ export default function InventoryRedesign(p: Props) {
   // Read-only: no scanning, just the durable applicability rows. [[ava backend owns the data]]
   const adv = useQuery({
     queryKey: ['advisories', 'affected-assets'],
-    queryFn: async () => { try { return (await apiClient.get('/advisories/affected-assets')).data as any; } catch { return null; } },
+    queryFn: async () => { try { return await sharedGet('/advisories/affected-assets'); } catch { return null; } },
   });
   const affected = useMemo(() => {
     const m = new Map<number, number>();

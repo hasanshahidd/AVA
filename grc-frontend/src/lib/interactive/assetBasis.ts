@@ -241,14 +241,36 @@ export function applyAssetFilters<T extends AssetRec>(all: T[], f: Filters, q?: 
 }
 
 /* ---------- loading ---------- */
+const inflight = new Map<string, Promise<any>>();
+/** GET `url` once for every caller that asks while it is in flight (the overview's cards and loadAssets ask for the
+ *  same lists as the page mounts). Nothing is kept after it settles, so no answer is ever older than a plain GET. */
+export function sharedGet<T = any>(url: string): Promise<T> {
+  let p = inflight.get(url);
+  if (!p) {
+    p = apiClient.get(url).then((r) => r.data).finally(() => inflight.delete(url));
+    inflight.set(url, p);
+  }
+  return p;
+}
 export const fetchEstateTags = async (): Promise<Record<string, EstateTags>> => {
-  try { return ((await apiClient.get('/estate-overview/tags')).data?.tags ?? {}) as Record<string, EstateTags>; } catch { return {}; }
+  try { return ((await sharedGet('/estate-overview/tags'))?.tags ?? {}) as Record<string, EstateTags>; } catch { return {}; }
 };
 export const fetchAdvisoryCounts = async (): Promise<Map<number, number>> => {
   const m = new Map<number, number>();
-  try { for (const g of (await apiClient.get('/advisories/affected-assets')).data?.assets ?? []) m.set(g.asset_id, (g.items ?? []).length); } catch { /* advisories module off: nobody is affected */ }
+  try { for (const g of (await sharedGet('/advisories/affected-assets'))?.assets ?? []) m.set(g.asset_id, (g.items ?? []).length); } catch { /* advisories module off: nobody is affected */ }
   return m;
 };
+let rowsCache: { at: number; rows: Promise<AssetRec[]> } | null = null;
+/** GET /assets (every inventory row). The register's own query always fetches it fresh; loadAssets reuses that answer
+ *  for 30 s (its own cache window), so the Inventory page downloads the list once, not twice. */
+export function fetchAssetRows(fresh = false, timeout?: number): Promise<AssetRec[]> {
+  if (fresh || !rowsCache || Date.now() - rowsCache.at > 30_000) {
+    const rows = apiClient.get('/assets', { params: { limit: 100000 }, ...(timeout ? { timeout } : {}) }).then((r) => r.data as AssetRec[]);
+    rows.catch(() => { if (rowsCache?.rows === rows) rowsCache = null; });
+    rowsCache = { at: Date.now(), rows };
+  }
+  return rowsCache.rows;
+}
 export const withTags = <T extends { id: number }>(rows: T[], tags?: Record<string, EstateTags> | null, adv?: Map<number, number> | null): (T & { tags?: EstateTags; advisories?: number })[] =>
   rows.map((a) => ({ ...a, tags: tags?.[String(a.id)], advisories: adv?.get(a.id) ?? 0 }));
 
@@ -257,7 +279,7 @@ let cache: { at: number; rows: Promise<AssetRec[]> } | null = null;
 export function loadAssets(fresh = false): Promise<AssetRec[]> {
   if (fresh || !cache || Date.now() - cache.at > 30_000) {
     const rows = Promise.all([
-      apiClient.get('/assets', { params: { limit: 100000 } }).then((r) => (r.data ?? []) as AssetRec[]),
+      fetchAssetRows(fresh).then((a) => a ?? []),
       fetchEstateTags(), fetchAdvisoryCounts(),
     ]).then(([a, t, adv]) => {
       for (const x of a) rememberName('asset', x.id, x.name);   // any "Asset: <id>" chip then reads the name

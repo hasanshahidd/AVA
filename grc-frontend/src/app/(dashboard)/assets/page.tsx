@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import apiClient from '@/lib/api';
+import { fetchAssetRows } from '@/lib/interactive/assetBasis';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -107,7 +108,7 @@ export default function AssetsPage() {
 
   const { data: assets, isLoading, error, isFetching } = useQuery({
     queryKey: ['assets'],
-    queryFn: async ({ signal }) => {
+    queryFn: async () => {
       // Load the WHOLE register, not the backend's default first page (limit=100).
       // The register rolls external subdomains up under their apex and shows a
       // "N subs" badge + a total; capped at 100 rows it under-counted both (e.g.
@@ -117,8 +118,9 @@ export default function AssetsPage() {
       // saturates the backend process this endpoint can stall for tens of seconds;
       // a hard cap + react-query retry turns an indefinite spinner into a quick
       // retry, and keepPreviousData keeps the last-known table on screen meanwhile.
-      const response = await apiClient.get('/assets', { params: { limit: 100000 }, timeout: 45000, signal });
-      return response.data;
+      // Shared with loadAssets (the overview's cards), so the page downloads the list once. No abort signal: the
+      // overview may be reading the same answer; cancelQueries still drops it for this query.
+      return (await fetchAssetRows(true, 45000)) as unknown as ITAsset[];
     },
     placeholderData: keepPreviousData,
     retry: 3,
