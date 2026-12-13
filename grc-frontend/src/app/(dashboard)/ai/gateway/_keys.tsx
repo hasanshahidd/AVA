@@ -169,8 +169,9 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
           <div className="overflow-x-auto">
             <table className={`w-full min-w-[1120px] table-fixed border-collapse ${DENSE}`}>
               <colgroup>
-                <col style={{ width: '16%' }} /><col style={{ width: '15%' }} /><col style={{ width: 150 }} /><col style={{ width: 74 }} /><col style={{ width: '13%' }} />
-                <col style={{ width: 170 }} /><col style={{ width: 110 }} /><col style={{ width: 96 }} /><col style={{ width: 112 }} />{canEdit && <col style={{ width: 120 }} />}
+                {/* Key and owner share what is left, so the actions stay on screen at a 1440 px window */}
+                <col /><col /><col style={{ width: 116 }} /><col style={{ width: 74 }} /><col style={{ width: 104 }} />
+                <col style={{ width: 140 }} /><col style={{ width: 90 }} /><col style={{ width: 84 }} /><col style={{ width: 104 }} />{canEdit && <col style={{ width: 160 }} />}
               </colgroup>
               <thead>
                 <tr>
@@ -198,7 +199,7 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
                         {[k.owner_email, k.owner_team].filter(Boolean).join(' · ')}
                       </span>
                     </td>
-                    <td className={`${TD} truncate font-mono text-[11.5px]`} title="Only the start and the last four characters are kept for display">{k.prefix}…{k.last4}</td>
+                    <td className={`${TD} truncate`} title={`${k.prefix}…${k.last4} (only the start and the last four characters are kept)`}><span className="font-mono text-[11px]">{k.prefix.split('.').pop()}…{k.last4}</span></td>
                     <td className={TD}><StatusChip status={k.status} /></td>
                     <td className={`${TD} truncate`} title={k.allowed_routes?.join(', ')}>{k.allowed_routes == null ? 'All' : k.allowed_routes.length ? k.allowed_routes.join(', ') : 'None'}</td>
                     <td className={TD}>

@@ -58,13 +58,15 @@ type Row = { rowKey: string; id: string | number | null; label: string; provider
   tokens: number; cost_usd: number; host?: HostRow };
 const RANK: Record<Metric, (r: Row) => number> = { requests: (r) => r.requests, tokens: (r) => r.tokens, cost: (r) => r.cost_usd };
 
-/** The request-log filter for one row of the grouped table. */
-function filterOf(group: GroupBy, r: Row): Record<string, string> {
-  if (group === 'host') return r.host?.id != null ? { host_id: String(r.host.id) } : r.host?.ip ? { q: r.host.ip } : {};
-  if (group === 'key') return { key_id: String(r.id ?? '') };
-  if (group === 'model') return { model: String(r.id ?? '') };
-  if (group === 'user') return { q: String(r.id ?? '') };
-  return { app_tag: r.label };
+/** The request-log filter for one row of the grouped table; null for "(no key)", "(no user)" and "(no model)",
+ *  which the log cannot filter on (an empty filter would open every request). */
+function filterOf(group: GroupBy, r: Row): Record<string, string> | null {
+  if (group === 'host') return r.host?.id != null ? { host_id: String(r.host.id) } : r.host?.ip ? { q: r.host.ip } : null;
+  if (group === 'app') return { app_tag: r.label };
+  if (r.id == null || r.id === '') return null;
+  if (group === 'key') return { key_id: String(r.id) };
+  if (group === 'model') return { model: String(r.id) };
+  return { q: String(r.id) };
 }
 
 /** The top keys / apps / users / models / PCs in one table, ranked by the chosen measure. */
@@ -76,12 +78,16 @@ function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; 
     : d.breakdown[group].map((b) => ({ rowKey: String(b.id ?? b.label), id: b.id, label: b.label, provider: b.provider, requests: b.requests, error_rate: b.error_rate, tokens: b.tokens_in + b.tokens_out, cost_usd: b.cost_usd }))
   ).sort((a, b) => RANK[metric](b) - RANK[metric](a) || b.requests - a.requests);
   const what = GROUPS.find((g) => g.value === group)?.label ?? 'Key';
-  const name = (r: Row) => (
-    <button type="button" onClick={() => openRequests(filterOf(group, r))} title={`Open the requests of ${r.label}`}
-      className={`flex max-w-full items-center gap-1.5 text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
-      {group === 'model' && <BrandLogo kind="model" id={r.label} name={r.label} size={16} decorative />}<span className="truncate">{r.label}</span>
-    </button>
-  );
+  const name = (r: Row) => {
+    const f = filterOf(group, r);
+    if (!f) return <span className="block truncate font-semibold" style={{ color: T.ink2 }}>{r.label}</span>;
+    return (
+      <button type="button" onClick={() => openRequests(f)} title={`Open the requests of ${r.label}`}
+        className={`flex max-w-full items-center gap-1.5 text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
+        {group === 'model' && <BrandLogo kind="model" id={r.label} name={r.label} size={16} decorative />}<span className="truncate">{r.label}</span>
+      </button>
+    );
+  };
   return (
     <Box title={host ? 'By PC' : `Top ${what.toLowerCase()}s`} sub={host ? 'The machine each call came from: an inventory asset, else its address.' : undefined}
       right={<span className="inline-flex items-center gap-1.5"><span className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>Group by</span>
@@ -108,13 +114,13 @@ function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; 
                     {host && r.host?.id != null ? (
                       <span className="flex min-w-0 items-center gap-2">
                         <Link href={`/assets/${r.host.id}`} title={`Open the asset ${r.label}`} className={`truncate font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{r.label}</Link>
-                        <button type="button" onClick={() => openRequests(filterOf(group, r))} className={`shrink-0 text-[11px] hover:underline ${focusRing}`} style={{ color: T.muted }}
+                        <button type="button" onClick={() => openRequests(filterOf(group, r) ?? {})} className={`shrink-0 text-[11px] hover:underline ${focusRing}`} style={{ color: T.muted }}
                           aria-label={`Open the requests from ${r.label}`}>requests</button>
                       </span>
                     ) : host ? (
                       <span className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-semibold" style={{ color: T.ink2 }}>{r.label}</span>
-                        {r.host?.ip && <button type="button" onClick={() => openRequests(filterOf(group, r))} className={`shrink-0 text-[11px] hover:underline ${focusRing}`} style={{ color: T.muted }}
+                        {r.host?.ip && <button type="button" onClick={() => openRequests(filterOf(group, r) ?? {})} className={`shrink-0 text-[11px] hover:underline ${focusRing}`} style={{ color: T.muted }}
                           aria-label={`Open the requests from ${r.host.ip}`}>requests</button>}
                       </span>
                     ) : name(r)}

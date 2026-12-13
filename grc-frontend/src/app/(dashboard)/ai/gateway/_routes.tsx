@@ -142,7 +142,7 @@ export function RoutesTab() {
                         </span>
                       </td>
                       <td className={`${TD} tabular-nums`}>{compact(r.last_7d.requests)} calls · {usd(r.last_7d.cost_usd)}
-                        {r.last_7d.errors > 0 && <span className="block text-[11px]" style={{ color: T.danger }}>{compact(r.last_7d.errors)} errors</span>}
+                        {r.last_7d.errors > 0 && <span className="block text-[11px]" style={{ color: T.danger }}>{compact(r.last_7d.errors)} error{r.last_7d.errors === 1 ? '' : 's'}</span>}
                       </td>
                       {canEdit && <td className={TD} aria-live="polite">
                         {t === 'running' ? <span style={{ color: T.muted }}>Testing…</span>

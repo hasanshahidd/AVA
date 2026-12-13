@@ -96,6 +96,8 @@ export const LATENCY_LEGEND = [{ label: 'p95 latency', color: '#005B96' }, { lab
 
 export function LatencyErrorChart({ timeline, bucket, range }: Series) {
   const data = useMemo(() => timeline.map((p) => ({ t: p.t, p95: p.p95_ms, p50: p.p50_ms, err: p.requests ? +(p.error_rate * 100).toFixed(2) : null })), [timeline]);
+  // Traffic in a single bucket gives a line of one point, which draws nothing: show the points then.
+  const dot = data.filter((p) => p.err != null).length < 2 ? { r: 3 } : false;
   return (
     <Chart name="health">
       <LineChart data={data} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
@@ -104,9 +106,9 @@ export function LatencyErrorChart({ timeline, bucket, range }: Series) {
         <YAxis yAxisId="ms" tick={AXIS} tickLine={false} axisLine={false} width={48} tickFormatter={(v) => ms(Number(v))} />
         <YAxis yAxisId="pct" orientation="right" tick={AXIS} tickLine={false} axisLine={false} width={34} tickFormatter={(v) => `${v}%`} domain={[0, 'auto']} />
         <Tooltip labelFormatter={tipLabel} contentStyle={TIP} formatter={(v, n) => (n === 'Error rate' ? [`${v}%`, n] : [ms(Number(v)), String(n)])} />
-        <Line yAxisId="ms" type="monotone" dataKey="p95" name="p95 latency" stroke="#005B96" strokeWidth={1.75} dot={false} connectNulls isAnimationActive={false} />
-        <Line yAxisId="ms" type="monotone" dataKey="p50" name="p50 latency" stroke="#0EA5E9" strokeWidth={1.5} strokeDasharray="4 3" dot={false} connectNulls isAnimationActive={false} />
-        <Line yAxisId="pct" type="monotone" dataKey="err" name="Error rate" stroke="#B91C1C" strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} />
+        <Line yAxisId="ms" type="monotone" dataKey="p95" name="p95 latency" stroke="#005B96" strokeWidth={1.75} dot={dot} connectNulls isAnimationActive={false} />
+        <Line yAxisId="ms" type="monotone" dataKey="p50" name="p50 latency" stroke="#0EA5E9" strokeWidth={1.5} strokeDasharray="4 3" dot={dot} connectNulls isAnimationActive={false} />
+        <Line yAxisId="pct" type="monotone" dataKey="err" name="Error rate" stroke="#B91C1C" strokeWidth={1.5} dot={dot} connectNulls isAnimationActive={false} />
       </LineChart>
     </Chart>
   );
