@@ -660,6 +660,9 @@ func usageRun(apiToken string, deadline time.Time) error {
 		return nil
 	}
 	files := usageFiles(spec, aiHomes(runtime.GOOS))
+	// whole files and databases first: each is read only when it changed, so a long session-log backlog (read in
+	// budgeted pieces) cannot keep them waiting; newest first within each group as before
+	sort.SliceStable(files, func(i, j int) bool { return !usageLineKind(files[i].src) && usageLineKind(files[j].src) })
 	st := usageLoadState()
 	recent, _ := time.Parse(time.RFC3339, spec.Recent)
 	resumed := len(st.Off)+len(st.Mark)+len(st.Cur) > 0 // positions from earlier runs: the server should hold that history
@@ -986,4 +989,8 @@ func usageRecentStart(fh *os.File, lo, size int64, field string, cutoff time.Tim
 		pos += int64(len(b))
 	}
 	return pos, pos > 0
+}
+
+func usageLineKind(s *usageSource) bool {
+	return s.Kind == "" || s.Kind == "jsonl" || s.Kind == "markdown"
 }

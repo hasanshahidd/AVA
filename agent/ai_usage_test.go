@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -326,5 +327,14 @@ func TestUsageRecentFirstJumpsToTheLastDaysThenFillsTheRest(t *testing.T) {
 	if !(usageGap{Ct: day0.Add(6 * 24 * time.Hour).Format(time.RFC3339Nano)}).wanted(w) ||
 		(usageGap{Ct: day0.Add(4 * 24 * time.Hour).Format(time.RFC3339Nano)}).wanted(w) || (usageGap{}).wanted(time.Time{}) {
 		t.Fatal("wanted")
+	}
+}
+
+func TestUsageWholeFilesComeBeforeSessionLogs(t *testing.T) {
+	line, db := &usageSource{Kind: "jsonl"}, &usageSource{Kind: "sqlite"}
+	files := []usageFile{{src: line, path: "new.jsonl"}, {src: line, path: "old.jsonl"}, {src: db, path: "chat.db"}}
+	sort.SliceStable(files, func(i, j int) bool { return !usageLineKind(files[i].src) && usageLineKind(files[j].src) })
+	if files[0].path != "chat.db" || files[1].path != "new.jsonl" || files[2].path != "old.jsonl" {
+		t.Fatalf("order %v %v %v", files[0].path, files[1].path, files[2].path)
 	}
 }

@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.4.2"
+AGENT_VERSION = "1.4.3"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
