@@ -2,7 +2,8 @@
 
   model_allowlist  medium  a model call to a model not on the tenant's allow-list ('*' wildcards)
   risky_tool       high    a shell / file-write tool ran on a host that is production, in PCI scope or internet facing
-  data_leak        high    a secret or personal data in a prompt, reply or tool argument (masking counts; no text kept)
+  data_leak        high    a real secret (key, token, password literal) or card / IBAN / CNIC / SSN in a prompt, reply or
+                           tool argument (leaks.py; masking stays wider); each value once per session; no text kept
   budget           medium  a source spent more than its monthly budget (the source's own, else the rule's)
   unscanned        low     texts past a batch's scan budget were neither scanned nor kept (once per source per day)
   ai_service       medium  a PC talked to an AI service not on the approved list (network watch, net_usage.py; one
@@ -21,6 +22,7 @@ analysts close in the Vulnerabilities register.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import datetime
 from fnmatch import fnmatchcase
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,7 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from . import keys as K
-from .models import AiObsRuleHit, AiObsSource, AiObsTurn
+from .models import AiObsRuleHit, AiObsSession, AiObsSource, AiObsTurn
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +60,7 @@ MAX_HITS = 200                    # per batch
 MODEL_BUCKET = "unlisted model"
 SWEEP_BATCH = 1000
 UNCONFIRMED_NOTE = " (host not confirmed yet)"
+LEAKS_KEPT = 2000                 # value digests kept per session for the data-leak rule
 
 
 def month_start(now: Optional[datetime] = None) -> datetime:
@@ -106,7 +109,8 @@ class Hits:
             return
         if turn is not None and turn.id is not None and self.db.query(AiObsRuleHit.id).filter(
                 AiObsRuleHit.tenant_id == self.tid, AiObsRuleHit.rule == rule, AiObsRuleHit.source_id == src.id,
-                AiObsRuleHit.turn_id == turn.id, AiObsRuleHit.subject == subject[:200]).first() is not None:
+                AiObsRuleHit.turn_id == turn.id, AiObsRuleHit.subject == subject[:200],
+                AiObsRuleHit.superseded.is_(False)).first() is not None:
             self.seen.add(key)                       # already recorded by an earlier send of the same lines
             return
         if self.max is not None and len(self.rows) >= self.max:
@@ -134,6 +138,7 @@ def evaluate(db: Session, batch, max_hits: Optional[int] = MAX_HITS) -> Hits:
     hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.tenant_id == batch.tid, ITAsset.id.in_(host_ids or [-1]))}
     allow = rules["model_allowlist"]
     tools = rules["risky_tools"]
+    seen: Dict[int, Any] = {}
     for sp, turn, leak in batch.new_spans:
         src = by_id.get(turn.source_id)
         if src is None:
@@ -149,14 +154,42 @@ def evaluate(db: Session, batch, max_hits: Optional[int] = MAX_HITS) -> Hits:
                 hits.add("risky_tool", src, sp.tool_name, f"Tool {sp.tool_name} ran on a {', '.join(why)} host"
                          f"{UNCONFIRMED_NOTE if unconfirmed else ''} "
                          f"({'failed' if sp.status == 'error' else 'completed'}).", turn, sp.span_id, unconfirmed, judged)
-        if rules["data_leak"]["enabled"] and (leak["secrets"] or leak["pii"]):
-            what = [f"{leak['secrets']} secret(s)" if leak["secrets"] else "", f"{leak['pii']} personal-data item(s)" if leak["pii"] else ""]
-            subject = "secret" if leak["secrets"] else "personal data"
+        new = _new_leaks(db, turn, leak.get("found") or {}, seen) if rules["data_leak"]["enabled"] else {}
+        if new:
+            sec = Counter(k for c, k in new.values() if c == "secret")
+            pii = Counter(k for c, k in new.values() if c == "pii")
+            what = [f"{sum(sec.values())} secret(s){_names(sec)}" if sec else "",
+                    f"{sum(pii.values())} personal-data item(s){_names(pii)}" if pii else ""]
+            subject = "secret" if sec else "personal data"
             where = f"the {sp.name}" if sp.kind == "text" else f"the {sp.kind} step {sp.name}"
             hits.add("data_leak", src, subject, f"{' and '.join(w for w in what if w)} in {where} (masked; the text is not "
                      f"kept by this rule).", turn, sp.span_id)
     unscanned(db, batch, hits, by_id)
     return hits
+
+
+def _names(kinds: Counter) -> str:
+    """": CNIC x2, IBAN" from the kinds found (empty when none were named)."""
+    return ": " + ", ".join(f"{k} x{n}" if n > 1 else k for k, n in sorted(kinds.items())) if kinds else ""
+
+
+def _new_leaks(db: Session, turn: AiObsTurn, found: Dict[str, Tuple[str, str]], seen: Dict[int, Any]
+               ) -> Dict[str, Tuple[str, str]]:
+    """The leaks of found (leaks.py: {value digest: (class, kind)}) not seen before in the turn's session: the same
+    secret pasted again in one chat counts once. The digests seen are kept on the session (activity.leaks_seen)."""
+    if not found:
+        return {}
+    sid = turn.session_id
+    s = db.get(AiObsSession, sid) if sid else None
+    if sid not in seen:
+        seen[sid] = (s, set(((s.activity or {}).get("leaks_seen") or []) if s is not None else []))
+    s, known = seen[sid]
+    new = {d: v for d, v in found.items() if d not in known}
+    if new and s is not None:
+        known.update(new)
+        # shortcut: past LEAKS_KEPT distinct values in one chat an arbitrary few are forgotten (and could count again)
+        s.activity = {**(s.activity or {}), "leaks_seen": sorted(known)[-LEAKS_KEPT:]}
+    return new
 
 
 def unscanned(db: Session, batch, hits: Hits, by_id: Dict[int, AiObsSource]) -> None:
@@ -268,7 +301,8 @@ def sweep(db: Session, tenant_id: int, source_id: Optional[int] = None) -> int:
     from grc.models import ITAsset
     H, S = AiObsRuleHit, AiObsSource
     q = (db.query(H, S).join(S, S.id == H.source_id)
-         .filter(H.tenant_id == tenant_id, H.vuln_id.is_(None), S.host_asset_id.isnot(None), S.host_link.isnot(None)))
+         .filter(H.tenant_id == tenant_id, H.vuln_id.is_(None), H.superseded.is_(False), S.host_asset_id.isnot(None),
+                 S.host_link.isnot(None)))
     q = q.filter(S.id == source_id) if source_id is not None else q.filter(H.retired.is_(False))
     rows = q.order_by(H.id).limit(SWEEP_BATCH).all()
     if not rows:

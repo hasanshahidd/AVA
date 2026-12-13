@@ -184,9 +184,10 @@ def _write_identity(db: Session, tenant_id: int, asset, conn, keys: Dict[str, tu
     from grc.modules.pentest import service as _pt
     from .approval import approval_for
     from .findings import identity_row
-    rows = [identity_row(asset.id, _asset_label(asset), k, app or (entry(k) or {}).get("name") or k, _directory(conn), org)
-            for k, (org, app) in sorted(keys.items())
-            if approval_for(db, tenant_id, k, asset.id, _map=amap)["status"] == "rejected"]
+    decided = {k: approval_for(db, tenant_id, k, asset.id, _map=amap) for k in keys}
+    rows = [identity_row(asset.id, _asset_label(asset), k, app or (entry(k) or {}).get("name") or k, _directory(conn), org,
+                         decided[k]["conditions"])
+            for k, (org, app) in sorted(keys.items()) if decided[k]["status"] == "rejected"]
     if rows:
         _pt._write_rows(db, tenant_id, asset.id, rows)
     return {r["vid"] for r in rows}

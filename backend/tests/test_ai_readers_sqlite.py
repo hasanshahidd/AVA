@@ -96,6 +96,7 @@ def test_ollama_turn_reply_thinking_time_and_tool(tmp_path):
     tool = next(iter(_spans(recs, "execute_tool").values()))
     assert tool["tool_name"] == "web_fetch" and tool["target"] == {"web": "example.com"}
     assert _texts(recs, "prompt") == ["what is new"] and _texts(recs, "reply") == ["here"]
+    assert _texts(recs, "thinking") == ["thinking..."]
     assert _texts(recs, "tool_output") == ["page text"]
     # every span joins the prompt's turn
     assert {r.turn for r in recs if r.kind in ("span", "text")} == {turns[0].turn}

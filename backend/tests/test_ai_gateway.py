@@ -359,7 +359,7 @@ NOT_PHONES = ["CVE-2024-12345", "CVE-2021-44228", "10.1.2.3", "192.168.100.200",
 def _fallback_phone(text):
     from grc.ai_gateway import detectors
     recs = detectors._load()["raw"]["rails"]["config"]["sensitive_data_detection"]["recognizers"]
-    return [m.group(0) for rx in detectors._fallback_patterns(recs)["PHONE_NUMBER"] for m in rx.finditer(text)]
+    return [m.group(0) for rx, _score in detectors._fallback_patterns(recs)["PHONE_NUMBER"] for m in rx.finditer(text)]
 
 
 def _live_phone(text):

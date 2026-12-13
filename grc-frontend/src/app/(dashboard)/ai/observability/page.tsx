@@ -1,73 +1,97 @@
 'use client';
 
-/** AI Governance > AI Observability (plan §8.27): what AI agents and LLM apps did (from their OpenTelemetry data and
- *  the AI gateway's request log), and whether it was allowed. Insights, sessions, the agent graph and behaviour,
- *  governance rules with their findings, review and discovery, and the onboarding of new sources with ingest keys. */
+/** AI Governance > AI Observability (plan §8.27): what AI agents and LLM apps did (read by the CAIVA agent, sent as
+ *  OpenTelemetry, or from the AI gateway's request log), and whether it was allowed. Four tabs: Dashboard (with the
+ *  policy hits), Sessions, Agents (behaviour, and the graph of who called what) and AI services (network). Moved out:
+ *  human review to LLM Evaluations, the rule settings to Administration > AI guardrails, ingest keys and text capture
+ *  to Administration > AI telemetry; their old ?tab= links still land there. */
 import { useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { Activity, RefreshCw } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { ConfirmHost } from '../../helpdesk/_confirm';
-import { Segmented, btn } from '@/components/ai/ui';
-import { DEFAULT_STREAM, RANGES, RANGE_KEYS, type Filters, type Range } from './_api';
+import { btn } from '@/components/ai/ui';
+import { DEFAULT_STREAM, RANGE_KEYS, type Filters, type Range } from './_api';
+import { DateRange, coverRange, type Custom } from './_range';
 import { ReadingBanner, inScope, isReading, useSources } from './_reading';
 import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';
-import { GraphTab, BehaviourTab } from './_agents';
-import { RulesTab } from './_rules';
-import { ReviewTab } from './_review';
-import { OnboardingTab } from './_onboarding';
+import { AgentsTab } from './_behaviour';
 import { NetworkTab } from './_network';
+import { ToolsTab } from './_tools';
 
 const TABS = [
-  { key: 'insights', label: 'Insights' }, { key: 'sessions', label: 'Sessions' }, { key: 'graph', label: 'Agent graph' },
-  { key: 'behaviour', label: 'Agent behaviour' }, { key: 'network', label: 'AI services (network)' }, { key: 'rules', label: 'Rules & findings' },
-  { key: 'review', label: 'Review & discovery' }, { key: 'onboarding', label: 'Connect & keys' },
+  { key: 'dashboard', label: 'Dashboard' }, { key: 'sessions', label: 'Sessions' }, { key: 'agents', label: 'Agents' }, { key: 'network', label: 'AI services' }, { key: 'tools', label: 'AI tools' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
-const SCOPED: Tab[] = ['insights', 'sessions', 'graph', 'behaviour', 'review'];
-const REFRESH = [{ ms: 0, label: 'Off' }, { ms: 30_000, label: '30 s' }, { ms: 60_000, label: '1 min' }, { ms: 300_000, label: '5 min' }];
+const SCOPED: Tab[] = ['dashboard', 'sessions', 'agents'];
+/** Old ?tab= values: the tab they became, or the page they moved to. */
+const OLD_TAB: Record<string, Tab> = { insights: 'dashboard', rules: 'dashboard', graph: 'agents', behaviour: 'agents' };
+const MOVED: Record<string, string> = { review: '/ai/evaluations/review', onboarding: '/admin/ai-telemetry' };
+const TELEMETRY_SETUP = '/admin/ai-telemetry';
+const AUTO_REFRESH_MS = 60_000;
+const TICK_MS = 10_000;
+/** "updated 20 s ago" */
+const ago = (t: number) => { const s = Math.round((Date.now() - t) / 1000); return s < 10 ? 'just now' : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`; };
 const SELECT = `max-w-[260px] rounded-md border bg-white px-2 py-1 text-[12.5px] font-normal ${focusRing}`;
 const FILTER_LABEL = 'flex items-center gap-1.5 text-[12px] font-semibold';
 
 export default function AiObservabilityPage() {
-  const [tab, setTab] = useUrlState<Tab>('tab', 'insights', TAB_KEYS);
-  const [range, setRange] = useUrlState<Range>('range', '24h', RANGE_KEYS, 'replace');
+  const router = useRouter();
+  const rawTab = useSearchParams()?.get('tab') ?? '';
+  const [tabKey, setTab] = useUrlState<Tab>('tab', 'dashboard', TAB_KEYS);
+  const tab: Tab = OLD_TAB[rawTab] ?? tabKey;
+  useEffect(() => { if (MOVED[rawTab]) router.replace(MOVED[rawTab]); }, [rawTab, router]);
+  const [rangeKey, setRange] = useUrlState<Range>('range', '24h', RANGE_KEYS, 'replace');
+  const [from, setFrom] = useUrlState<string>('from', '', undefined, 'replace');
+  const [to, setTo] = useUrlState<string>('to', '', undefined, 'replace');
   const [host, setHost] = useUrlState<string>('host', '', undefined, 'replace');
   const [src, setSrc] = useUrlState<string>('source', '', undefined, 'replace');
   const [stream, setStream] = useUrlState<string>('stream', '', undefined, 'replace');
-  const [agent, setAgent] = useUrlState<string>('agent', '', undefined, 'replace');
-  const [every, setEvery] = useState(0);
+  const [picked, setPicked] = useState(false);
   const qc = useQueryClient();
   const fetching = useIsFetching({ queryKey: ['ai-obs'] }) > 0;
+  const [updated, setUpdated] = useState(() => Date.now());
+  const [, setTick] = useState(0);
   const sources = useSources();
   const sourceId = /^\d+$/.test(src) ? Number(src) : null;
   const hostId = /^\d+$/.test(host) ? Number(host) : null;
   const scoped = SCOPED.includes(tab);
-  const filters = useMemo<Filters>(() => ({ host_id: hostId ?? undefined, source_id: sourceId ?? undefined, stream: stream || undefined, agent: agent || undefined }),
-    [hostId, sourceId, stream, agent]);
+  const custom: Custom = from && !Number.isNaN(Date.parse(from)) ? { since: from, until: to || undefined } : null;
+  // a custom range: the tabs that take only a preset get the shortest one that reaches back to its start
+  const range: Range = custom ? coverRange(custom.since) : rangeKey;
+  const filters = useMemo<Filters>(() => ({ host_id: hostId ?? undefined, source_id: sourceId ?? undefined, stream: stream || undefined }),
+    [hostId, sourceId, stream]);
   const all = useMemo(() => sources.data?.sources ?? [], [sources.data]);
   const streams = useMemo(() => Array.from(new Set(all.map((s) => s.stream ?? DEFAULT_STREAM))).sort(), [all]);
-  // PCs = the inventory assets the sources run on (a source not linked to an asset has no PC to filter by)
-  const hosts = useMemo(() => {
-    const m = new Map<number, string>();
-    all.forEach((s) => { if (s.host_asset_id && !m.has(s.host_asset_id)) m.set(s.host_asset_id, s.host_asset_name || s.host_name || `PC ${s.host_asset_id}`); });
-    if (hostId && !m.has(hostId)) m.set(hostId, `PC ${hostId}`);
-    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
-  }, [all, hostId]);
-  const inStream = all.filter((s) => (!stream || (s.stream ?? DEFAULT_STREAM) === stream) && (!hostId || s.host_asset_id === hostId));
+  // one filter for where the AI ran: each PC (all its apps), and under it each app on it; apps on no PC on their own
+  const places = useMemo(() => {
+    const m = new Map<string, { label: string; hostId: number | null; apps: typeof all }>();
+    all.filter((s) => !stream || (s.stream ?? DEFAULT_STREAM) === stream).forEach((s) => {
+      const k = s.host_asset_id ? `h${s.host_asset_id}` : 'none';
+      const g = m.get(k) ?? { label: s.host_asset_id ? s.host_asset_name || s.host_name || `PC ${s.host_asset_id}` : 'Not linked to a PC', hostId: s.host_asset_id, apps: [] };
+      m.set(k, { ...g, apps: [...g.apps, s] });
+    });
+    return Array.from(m.values()).sort((a, b) => (a.hostId == null ? 1 : b.hostId == null ? -1 : a.label.localeCompare(b.label)));
+  }, [all, stream]);
+  const place = sourceId ? `s${sourceId}` : hostId ? `h${hostId}` : '';
+  const pickPlace = (v: string) => {
+    setHost(v.startsWith('h') ? v.slice(1) : null);
+    setSrc(v.startsWith('s') ? v.slice(1) : null);
+  };
   // the "still reading" banner follows the filters on the tabs that have them, else shows every PC
   const reading = all.filter((s) => isReading(s) && (!scoped || inScope(s, filters)));
-  const agents = Array.from(new Set([...inStream.filter((s) => !sourceId || s.id === sourceId).flatMap((s) => s.agents ?? []), ...(agent ? [agent] : [])])).sort();
-  // Auto-refresh refetches the open tab's data (only while the page is visible); Refresh does it once.
+  // the page refreshes itself every minute (while it is visible); Refresh does it now; the button says when it last did
   useEffect(() => {
-    if (!every) return undefined;
-    const t = setInterval(() => { if (document.visibilityState === 'visible') qc.invalidateQueries({ queryKey: ['ai-obs'] }); }, every);
-    return () => clearInterval(t);
-  }, [every, qc]);
+    const t = setInterval(() => { if (document.visibilityState === 'visible') qc.invalidateQueries({ queryKey: ['ai-obs'] }); }, AUTO_REFRESH_MS);
+    const tick = setInterval(() => setTick((n) => n + 1), TICK_MS);
+    return () => { clearInterval(t); clearInterval(tick); };
+  }, [qc]);
+  useEffect(() => { if (!fetching) setUpdated(Date.now()); }, [fetching]);
 
   return (
     <div className="flex min-h-0 flex-col" data-ai-observability={tab}>
@@ -91,26 +115,26 @@ export default function AiObservabilityPage() {
         </nav>
       </div>
       {scoped && (
-        <div className="flex flex-wrap items-center gap-2 pb-3">
-          {tab !== 'review' && <Segmented label="Time range" value={range} options={RANGES} onChange={(v) => setRange(v)} />}
-          {(hosts.length > 0 || hostId) && (
+        <div className="flex flex-wrap items-center gap-2 pb-3" data-obs-filter-bar>
+          <DateRange range={rangeKey} custom={custom}
+            onPick={(r) => { setFrom(null); setTo(null); setRange(r); setPicked(true); }}
+            onCustom={(since, until) => { setFrom(since); setTo(until ?? null); setPicked(true); }} />
+
+          {places.length > 0 && (
             <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
-              PC
-              <select value={host} onChange={(e) => { setHost(e.target.value || null); setSrc(null); }} className={SELECT} style={{ borderColor: T.border }} data-obs-host-filter>
-                <option value="">All PCs</option>
-                {hosts.map((h) => <option key={h.id} value={String(h.id)}>{h.name}</option>)}
+              <span className="sr-only">PC or app</span>
+              <select value={place} onChange={(e) => pickPlace(e.target.value)} className={SELECT} style={{ borderColor: T.border }} data-obs-place-filter>
+                <option value="">All PCs and apps{tab !== 'agents' && !stream ? ', and the AI gateway' : ''}</option>
+                {places.map((g) => (
+                  <optgroup key={g.label} label={g.label}>
+                    {g.hostId != null && <option value={`h${g.hostId}`}>{g.label}: every app</option>}
+                    {g.apps.map((s) => <option key={s.id} value={`s${s.id}`}>{s.label}{g.hostId == null && s.host_name ? ` · ${s.host_name}` : ''}</option>)}
+                  </optgroup>
+                ))}
               </select>
             </label>
           )}
-          <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
-            Source
-            <select value={src} onChange={(e) => setSrc(e.target.value || null)} className={`rounded-md border bg-white px-2 py-1 text-[12.5px] font-normal ${focusRing}`}
-              style={{ borderColor: T.border }} data-obs-source-filter>
-              <option value="">All sources{tab !== 'review' && tab !== 'behaviour' && !stream && !agent && !hostId ? ' and the AI gateway' : ''}</option>
-              {inStream.map((s) => <option key={s.id} value={String(s.id)}>{s.label}{s.host_name ? ` · ${s.host_name}` : ''}</option>)}
-            </select>
-          </label>
-          {tab !== 'review' && (streams.length > 1 || stream) && (
+          {(streams.length > 1 || stream) && (
             <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
               Stream
               <select value={stream} onChange={(e) => setStream(e.target.value || null)} className={SELECT} style={{ borderColor: T.border }} data-obs-stream-filter>
@@ -119,39 +143,21 @@ export default function AiObservabilityPage() {
               </select>
             </label>
           )}
-          {tab !== 'review' && agents.length > 0 && (
-            <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
-              Sub-agent
-              <select value={agent} onChange={(e) => setAgent(e.target.value || null)} className={SELECT} style={{ borderColor: T.border }} data-obs-agent-filter>
-                <option value="">All agents</option>
-                {agents.map((a) => <option key={a} value={a}>{a}</option>)}
-              </select>
-            </label>
-          )}
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
-              Auto-refresh
-              <select value={every} onChange={(e) => setEvery(Number(e.target.value))} className={SELECT} style={{ borderColor: T.border }} data-obs-auto-refresh>
-                {REFRESH.map((o) => <option key={o.ms} value={o.ms}>{o.label}</option>)}
-              </select>
-            </label>
-            <button type="button" className={`${btn} inline-flex items-center gap-1.5 bg-white`} style={{ borderColor: T.border, color: T.ink2 }}
-              onClick={() => qc.invalidateQueries({ queryKey: ['ai-obs'] })} disabled={fetching} data-obs-refresh>
-              <RefreshCw size={13} aria-hidden className={fetching ? 'animate-spin' : ''} style={{ color: T.base }} />{fetching ? 'Refreshing' : 'Refresh'}
-            </button>
-          </div>
+          <button type="button" className={`${btn} ml-auto inline-flex items-center gap-1.5 bg-white`} style={{ borderColor: T.border, color: T.ink2 }}
+            onClick={() => qc.invalidateQueries({ queryKey: ['ai-obs'] })} disabled={fetching} data-obs-refresh
+            title="The page also refreshes itself every minute">
+            <RefreshCw size={13} aria-hidden className={fetching ? 'animate-spin' : ''} style={{ color: T.base }} />
+            {fetching ? 'Refreshing…' : <>Refresh <span className="font-normal" style={{ color: T.muted }}>· updated {ago(updated)}</span></>}
+          </button>
         </div>
       )}
       <ReadingBanner rows={reading} />
       <OneWindow className="pr-1">
-        {tab === 'insights' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={() => setTab('onboarding')} />}
-        {tab === 'sessions' && <SessionsTab range={range} filters={filters} goConnect={() => setTab('onboarding')} />}
-        {tab === 'graph' && <GraphTab range={range} filters={filters} />}
-        {tab === 'behaviour' && <BehaviourTab range={range} filters={filters} />}
+        {tab === 'dashboard' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={() => router.push(TELEMETRY_SETUP)} />}
+        {tab === 'sessions' && <SessionsTab range={range} custom={custom} asked={picked} filters={filters} goConnect={() => router.push(TELEMETRY_SETUP)} />}
+        {tab === 'agents' && <AgentsTab range={range} filters={filters} initial={rawTab === 'graph' ? 'graph' : undefined} />}
         {tab === 'network' && <NetworkTab range={range} setRange={(v) => setRange(v)} />}
-        {tab === 'rules' && <RulesTab />}
-        {tab === 'review' && <ReviewTab range={range} filters={filters} />}
-        {tab === 'onboarding' && <OnboardingTab />}
+        {tab === 'tools' && <ToolsTab />}
       </OneWindow>
       <ConfirmHost />
     </div>

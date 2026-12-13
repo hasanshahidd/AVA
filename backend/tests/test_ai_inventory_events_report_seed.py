@@ -80,6 +80,7 @@ def test_set_status_calls_set_approval(approvals):
 @pytest.mark.parametrize("params, msg", [
     ({"catalogue_key": "ollama", "status": "maybe"}, "Unknown AI approval status"),
     ({"catalogue_key": "ollama", "status": "approved_with_conditions"}, "Give the conditions"),
+    ({"catalogue_key": "cursor", "status": "rejected"}, "Give the reason"),
     ({"status": "approved"}, "catalogue key or the request ticket"),
     ({"catalogue_key": "ollama"}, "Missing required"),
     ({"catalogue_key": "nope", "status": "approved"}, "Unknown AI catalogue key"),
@@ -143,7 +144,8 @@ def test_ticket_answer_is_matched_and_recorded(db, approvals, catalogue, notes, 
     out = _run(db, {"ticket_id": str(tid), "status": decision})
     key = "cursor" if answer == "Cursor" else "ollama"  # a catalogue key is used as is, free text is matched
     assert out == {"ok": True, "catalogue_key": key, "status": decision, "matched": True}
-    assert approvals == [(T, None, key, decision, None, None)] and notes == []
+    reason = f"Turned down on Help Desk request #{tid}" if decision == "rejected" else None   # the ticket is the reason
+    assert approvals == [(T, None, key, decision, reason, None)] and notes == []
 
 
 @pytest.mark.parametrize("answer", ["Some Unknown AI", ""])

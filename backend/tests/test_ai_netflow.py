@@ -140,7 +140,7 @@ def test_rejected_service_raises_a_netflow_finding_unreviewed_does_not(db):
     seen(db, "10.0.0.5", CLAUDE_IP, last=T0)
     sync_ai_items(db, 1, resolver=resolver, now=T0)
     assert db.query(Vulnerability).count() == 0
-    set_approval(db, 1, 7, "claude", "rejected")
+    set_approval(db, 1, 7, "claude", "rejected", "not allowed")
     (v,) = db.query(Vulnerability).all()
     assert v.source == "netflow:ai" and v.severity == "medium" and v.title == "Rejected AI tool: Claude"
     set_approval(db, 1, 7, "claude", "approved")

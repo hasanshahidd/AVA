@@ -15,6 +15,11 @@ export type Totals = {
   cost_usd: number; unpriced_requests: number; p50_ms: number | null; p95_ms: number | null;
   rpm_avg?: number; rpm_peak?: number;
 };
+
+/** The Cost tile: "no price set" when nothing priced was spent but some calls had an unpriced model, "< $0.0001" for a real but tiny cost (never "$0.0000"). */
+const costTile = (t: Totals) =>
+  !t.cost_usd && t.unpriced_requests > 0 ? 'no price set' : t.cost_usd > 0 && t.cost_usd < 0.0001 ? '< $0.0001' : usd(t.cost_usd);
+
 export type Point = Totals & { t: string };
 export type Breakdown = Totals & { id: string | number | null; label: string; provider?: string | null };
 export type Bucket = 'hour' | 'day';
@@ -59,7 +64,7 @@ export function kpis(t: Totals, p: Totals, noun = 'Requests'): Kpi[] {
     { label: 'Latency p95', value: ms(t.p95_ms), now: t.p95_ms, before: p.p95_ms, goodUp: false },
     { label: 'Tokens', value: compact(t.tokens_in + t.tokens_out), now: t.tokens_in + t.tokens_out, before: p.tokens_in + p.tokens_out,
       goodUp: null, hint: `${t.tokens_in.toLocaleString()} in, ${t.tokens_out.toLocaleString()} out` },
-    { label: 'Cost', value: usd(t.cost_usd), now: t.cost_usd, before: p.cost_usd, goodUp: false,
+    { label: 'Cost', value: costTile(t), now: t.cost_usd, before: p.cost_usd, goodUp: false,
       hint: t.unpriced_requests ? `${t.unpriced_requests.toLocaleString()} ${lower} used a model without a price and are not in this sum` : undefined },
   ];
 }
@@ -96,6 +101,8 @@ export const LATENCY_LEGEND = [{ label: 'p95 latency', color: '#005B96' }, { lab
 
 export function LatencyErrorChart({ timeline, bucket, range }: Series) {
   const data = useMemo(() => timeline.map((p) => ({ t: p.t, p95: p.p95_ms, p50: p.p50_ms, err: p.requests ? +(p.error_rate * 100).toFixed(2) : null })), [timeline]);
+  // Traffic in a single bucket gives a line of one point, which draws nothing: show the points then.
+  const dot = data.filter((p) => p.err != null).length < 2 ? { r: 3 } : false;
   return (
     <Chart name="health">
       <LineChart data={data} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
@@ -104,9 +111,9 @@ export function LatencyErrorChart({ timeline, bucket, range }: Series) {
         <YAxis yAxisId="ms" tick={AXIS} tickLine={false} axisLine={false} width={48} tickFormatter={(v) => ms(Number(v))} />
         <YAxis yAxisId="pct" orientation="right" tick={AXIS} tickLine={false} axisLine={false} width={34} tickFormatter={(v) => `${v}%`} domain={[0, 'auto']} />
         <Tooltip labelFormatter={tipLabel} contentStyle={TIP} formatter={(v, n) => (n === 'Error rate' ? [`${v}%`, n] : [ms(Number(v)), String(n)])} />
-        <Line yAxisId="ms" type="monotone" dataKey="p95" name="p95 latency" stroke="#005B96" strokeWidth={1.75} dot={false} connectNulls isAnimationActive={false} />
-        <Line yAxisId="ms" type="monotone" dataKey="p50" name="p50 latency" stroke="#0EA5E9" strokeWidth={1.5} strokeDasharray="4 3" dot={false} connectNulls isAnimationActive={false} />
-        <Line yAxisId="pct" type="monotone" dataKey="err" name="Error rate" stroke="#B91C1C" strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} />
+        <Line yAxisId="ms" type="monotone" dataKey="p95" name="p95 latency" stroke="#005B96" strokeWidth={1.75} dot={dot} connectNulls isAnimationActive={false} />
+        <Line yAxisId="ms" type="monotone" dataKey="p50" name="p50 latency" stroke="#0EA5E9" strokeWidth={1.5} strokeDasharray="4 3" dot={dot} connectNulls isAnimationActive={false} />
+        <Line yAxisId="pct" type="monotone" dataKey="err" name="Error rate" stroke="#B91C1C" strokeWidth={1.5} dot={dot} connectNulls isAnimationActive={false} />
       </LineChart>
     </Chart>
   );

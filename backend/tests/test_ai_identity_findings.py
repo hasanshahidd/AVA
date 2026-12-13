@@ -60,7 +60,7 @@ def _identity(db):
 def test_rejected_granted_app_is_a_finding_on_the_connector_asset_and_closes_when_gone(db):
     idp = host(db, name="Entra tenant", host_name="bank.onmicrosoft.com", ip_address=None)
     _conn(db, asset=idp)
-    set_approval(db, 1, 7, "chatgpt", "rejected")
+    set_approval(db, 1, 7, "chatgpt", "rejected", "not allowed")
     out = _sync(db, _Fake([GPT, GPT_ALL, PPLX]))
     assert out["1"]["findings"] == "on the connector's asset"
     vid = vuln_id(idp.id, IDENTITY_DEF, "chatgpt")
@@ -78,20 +78,20 @@ def test_rejected_granted_app_is_a_finding_on_the_connector_asset_and_closes_whe
 def test_approval_change_closes_now_and_reopens_from_todays_grants(db):
     idp = host(db, name="Entra tenant", host_name="bank.onmicrosoft.com", ip_address=None)
     _conn(db, asset=idp)
-    set_approval(db, 1, 7, "chatgpt", "rejected")
+    set_approval(db, 1, 7, "chatgpt", "rejected", "not allowed")
     _sync(db, _Fake([GPT]))
     vid = vuln_id(idp.id, IDENTITY_DEF, "chatgpt")
     set_approval(db, 1, 7, "chatgpt", "approved")
     assert _identity(db)[vid].status == "auto_closed_fixed"
-    set_approval(db, 1, 7, "chatgpt", "rejected")                      # granted in today's fetch: reopens, same id
+    set_approval(db, 1, 7, "chatgpt", "rejected", "not allowed")                      # granted in today's fetch: reopens, same id
     assert _identity(db)[vid].status == "open" and db.query(Vulnerability).count() == 1
-    set_approval(db, 1, 7, "perplexity", "rejected")                   # not granted today: nothing opens
+    set_approval(db, 1, 7, "perplexity", "rejected", "not allowed")                   # not granted today: nothing opens
     assert list(_identity(db)) == [vid]
 
 
 def test_no_asset_means_no_finding_and_the_saas_list_says_so(db):
     _conn(db, cid=1, provider="entra")
-    set_approval(db, 1, 7, "chatgpt", "rejected")
+    set_approval(db, 1, 7, "chatgpt", "rejected", "not allowed")
     assert _sync(db, _Fake([GPT]))["1"]["findings"] == "no asset for this connector"
     assert db.query(Vulnerability).count() == 0
     assert su.identity_connectors(db, 1) == [{"id": 1, "name": "entra prod", "provider": "entra", "asset_id": None,
@@ -113,7 +113,7 @@ def test_connector_asset_lookup_is_exact_and_never_guessed(db):
 def test_failed_fetch_keeps_findings_and_removed_connector_closes_them(db):
     idp = host(db, name="Entra tenant", host_name="bank.onmicrosoft.com", ip_address=None)
     _conn(db, asset=idp)
-    set_approval(db, 1, 7, "chatgpt", "rejected")
+    set_approval(db, 1, 7, "chatgpt", "rejected", "not allowed")
     _sync(db, _Fake([GPT]))
     vid = vuln_id(idp.id, IDENTITY_DEF, "chatgpt")
     _sync(db, _Fake(error="403"))                                      # unknown today: left open
@@ -127,8 +127,8 @@ def test_failed_fetch_keeps_findings_and_removed_connector_closes_them(db):
 def test_host_and_identity_findings_on_one_asset_never_close_each_other(db):
     a = host(db)
     _conn(db, asset=a)
-    set_approval(db, 1, 7, "chatgpt", "rejected")
-    set_approval(db, 1, 7, "ollama", "rejected")
+    set_approval(db, 1, 7, "chatgpt", "rejected", "not allowed")
+    set_approval(db, 1, 7, "ollama", "rejected", "not allowed")
     collect(db, a, [{"key": "ollama",
                      "listen": [{"bind": "127.0.0.1", "port": 11434}]}])
     _sync(db, _Fake([GPT]))

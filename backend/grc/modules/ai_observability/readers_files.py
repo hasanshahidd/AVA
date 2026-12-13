@@ -322,6 +322,16 @@ def _vs_reply(r: Dict[str, Any]) -> str:
     return "".join(out)
 
 
+def _vs_thinking(sk: str, ts: datetime, rid: str, mid: str, r: Dict[str, Any], rounds: List[Dict[str, Any]]) -> List[Rec]:
+    """The model's thinking as the chat shows it (response parts of kind "thinking", one per tool round, each timed
+    by its round). The rounds' own copy of it is not sent (it carries an encrypted twin)."""
+    parts = [p.get("value") for p in map(_d, _l(r.get("response"))) if p.get("kind") == "thinking"]
+    texts = [v if isinstance(v, str) else _text(v) for v in parts]
+    texts = [t for t in texts if t.strip()]
+    times = [_at(rd.get("timestamp")) or ts for rd in rounds] if len(rounds) == len(texts) else [ts] * len(texts)
+    return [x for i, t in enumerate(texts) for x in _say(sk, times[i], rid, f"th:{rid}:{i}", "thinking", t, mid)]
+
+
 def _vs_edits(sk: str, ts: datetime, rid: str, mid: str, r: Dict[str, Any]) -> List[Rec]:
     """Files an edit-mode answer changed (no tool call records them)."""
     out: List[Rec] = []
@@ -364,6 +374,7 @@ def _vs_request(sk: str, r: Dict[str, Any], cwd: Optional[str]) -> List[Rec]:
     out.append(chat)
     out += _say(sk, end, rid, f"r:{rid}", "reply", _vs_reply(r), mid)
     rounds = [x for x in _l(md.get("toolCallRounds")) if isinstance(x, dict)]
+    out += _vs_thinking(sk, ts, rid, mid, r, rounds)
     tools = _vs_rounds(sk, ts, rid, mid, r, rounds) if rounds else _vs_tools_from_response(sk, ts, rid, mid, r)
     out += tools or _vs_edits(sk, end, rid, mid, r)
     for s in _l(md.get("summaries")):
@@ -454,6 +465,7 @@ def _cp_event(sk: str, ts: datetime, o: Dict[str, Any], st: Dict[str, Any]) -> L
         mid = _sid(d.get("messageId") or o.get("id") or f"m:{o.get('timestamp')}")
         out = [_chat(sk, ts, key, mid, model=_s(d.get("model")) or st["model"], provider="github-copilot",
                      tokens_out=_int(d.get("outputTokens")), agent_name=tag)]
+        out += _say(sk, ts, key, f"th:{mid}", "thinking", d.get("reasoningText"), mid, by=sub)
         out += _say(sk, ts, key, f"a:{mid}", "reply", d.get("content"), mid, by=sub)
         for tr in _l(d.get("toolRequests")):
             if isinstance(tr, dict) and _s(tr.get("toolCallId")):
@@ -556,6 +568,18 @@ def _gm_calls(sk: str, ts: datetime, turn: Optional[str], sid: str, m: Dict[str,
     return out
 
 
+def _gm_thoughts(m: Dict[str, Any]) -> str:
+    """The model's thinking: its thoughts ({subject, description}) and any thought parts of the content."""
+    out = []
+    for t in map(_d, _l(m.get("thoughts"))):
+        head, body = _s(t.get("subject")), _s(t.get("description"))
+        out.append(f"**{head}**\n{body}" if head and body else head or body or "")
+    content = m.get("content")
+    out += [p["text"] for p in map(_d, [content] if isinstance(content, dict) else _l(content))
+            if p.get("thought") and isinstance(p.get("text"), str)]
+    return "\n\n".join(x for x in out if x.strip())
+
+
 def parse_gemini(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     msgs, name = _gm_messages(lines)
     sk, proj, p = _stem(path), _gm_project(path), _parts(path)
@@ -585,6 +609,7 @@ def parse_gemini(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             out.append(_chat(sk, ts, turn, sid, model=_s(m.get("model")), provider="google", agent_name=tag,
                              tokens_in=max(0, _int(t.get("input")) - cached) + _int(t.get("tool")), cache_read=cached,
                              tokens_out=_int(t.get("output")) + _int(t.get("thoughts"))))
+            out += _say(sk, ts, turn, f"th:{mid}", "thinking", _gm_thoughts(m), sid, by=by)
             out += _say(sk, ts, turn, f"a:{mid}", "reply", _text(m.get("content")), sid, by=by)
             out += _gm_calls(sk, ts, turn, sid, m, tag, by)
     return out + _title(sk, name)
@@ -642,6 +667,8 @@ def _qw_line(sk: str, ts: datetime, o: Dict[str, Any], st: Dict[str, Any]) -> Li
         out.append(_chat(sk, ts, key, sid, model=_s(o.get("model")), provider="qwen", agent_name=tag,
                          tokens_in=max(0, _int(u.get("promptTokenCount")) - cached), cache_read=cached,
                          tokens_out=_int(u.get("candidatesTokenCount")) + _int(u.get("thoughtsTokenCount"))))
+        out += _say(sk, ts, key, f"th:{uid}", "thinking", "\n\n".join(
+            p["text"] for p in map(_d, parts) if p.get("thought") and isinstance(p.get("text"), str)), sid, by=by)
         out += _say(sk, ts, key, f"a:{uid}", "reply", _text(parts), sid, by=by)
         for p in parts:
             fc = _d(_d(p).get("functionCall"))
@@ -680,6 +707,7 @@ def parse_qwen(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 # ─── 6. Jan ({appdata}/Jan/data/threads/<thread>/messages.jsonl + thread.json) ──────────────────────────────
 
 _THINK = re.compile(r"<(think|thought)>.*?(?:</\1>|$)\s*", re.S)       # older replies keep reasoning inline
+_THOUGHT = re.compile(r"<(think|thought)>(.*?)(?:</\1>|$)", re.S)        # that reasoning, shown as thinking
 
 
 def _jan_text(content: List[Any]) -> str:
@@ -741,6 +769,8 @@ def parse_jan(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             out.append(_chat(sk, end, turn, sid, start=ts, model=model, provider=provider,
                              tokens_in=_int(u.get("inputTokens")), tokens_out=_int(u.get("outputTokens")),
                              status="error" if m.get("status") == "error" else None))
+            said = _text([c for c in content if _d(c).get("type") == "text"])
+            out += _say(sk, ts, turn, f"t:{mid}", "thinking", "\n\n".join(x.strip() for _, x in _THOUGHT.findall(said)), sid)
             out += _say(sk, ts, turn, f"a:{mid}", "reply", _jan_text(content), sid)
             out += _jan_tools(sk, ts, end, turn, sid, m)
         elif role == "tool" and _s(m.get("tool_call_id")):          # a call's output as its own message
@@ -898,6 +928,8 @@ def _cline_sdk(name: str, doc: Dict[str, Any], path: str) -> List[Rec]:
             out.append(_chat(sk, ts, turn, sid, model=_s(mi.get("id")), provider=_s(mi.get("provider")),
                              tokens_in=_int(mt.get("inputTokens")), tokens_out=_int(mt.get("outputTokens")),
                              cache_read=_int(mt.get("cacheReadTokens")), cache_write=_int(mt.get("cacheWriteTokens"))))
+            out += _say(sk, ts, turn, f"th:{mid}", "thinking", "\n\n".join(
+                b["thinking"] for b in blocks if b.get("type") == "thinking" and isinstance(b.get("thinking"), str)), sid)
             out += _say(sk, ts, turn, f"a:{mid}", "reply", text, sid)
             for b in blocks:
                 if b.get("type") == "tool_use" and _s(b.get("id")):
@@ -995,8 +1027,11 @@ def _cline_msg(name: str, sk: str, m: Dict[str, Any], i: int, nxt: Optional[date
         return _cl_tool(sk, ts, m, sub, text, st)
     if sub in ("command_output", "mcp_server_response", "browser_action_result", "subtask_result"):
         return _cl_output(sk, ts, sub, text, st)
+    if sub == "reasoning":
+        return _say(sk, ts, st.get("turn"), f"th:{key}", "thinking", text, by=by)
     if sub in ("text", "completion_result"):
-        return _say(sk, ts, st.get("turn"), f"a:{key}", "reply", text, by=by)
+        return _say(sk, ts, st.get("turn"), f"th:{key}", "thinking", m.get("reasoning"), by=by) + \
+            _say(sk, ts, st.get("turn"), f"a:{key}", "reply", text, by=by)
     if sub in ("followup", "plan_mode_respond"):     # the AI's question to the person / its plan
         info = _cl_json(text)
         return _say(sk, ts, st.get("turn"), f"a:{key}", "reply", _s(info.get("question")) or _s(info.get("response"))
@@ -1124,9 +1159,10 @@ def _lm_assistant(sk: str, v: Dict[str, Any], turn: Optional[str], ts: datetime,
             first = False
             out.append(_chat(sk, end, turn, parent, start=ts, model=_s(gi.get("identifier")) or model, provider="lmstudio",
                              tokens_in=_int(stats.get("promptTokensCount")), tokens_out=_int(stats.get("predictedTokensCount"))))
-        if step.get("type") == "contentBlock" and _d(step.get("style")).get("type") != "thinking":
+        if step.get("type") == "contentBlock":
             text = _text([c for c in _l(step.get("content")) if _d(c).get("type") == "text"])
-            out += _say(sk, ts, turn, f"a:{step.get('stepIdentifier') or ts.isoformat()}", "reply", text, parent)
+            role = "thinking" if _d(step.get("style")).get("type") == "thinking" else "reply"
+            out += _say(sk, ts, turn, f"a:{step.get('stepIdentifier') or ts.isoformat()}", role, text, parent)
         for c in [_d(x) for x in _l(step.get("content"))]:
             if c.get("type") == "toolCallRequest" and c.get("callId") is not None:
                 out += _tool(sk, ts, turn, _sid(f"c{c['callId']}"), c.get("name"),
@@ -1432,13 +1468,13 @@ SOURCES: Dict[str, Dict[str, Any]] = {
     "gemini-cli": {
         "name": "Gemini CLI", "format": "gemini-cli", "kind": "jsonl",
         "globs": ["~/.gemini/tmp/*/chats/session-*.jsonl", "~/.gemini/tmp/*/chats/*/*.jsonl"],
-        "drop": ["thoughts", "$set.memoryScratchpad"],
+        "drop": ["$set.memoryScratchpad"],
         "caps": {"toolCalls.*.args": _TOOL_CAP, "toolCalls.*.result": _TOOL_CAP, "toolCalls.*.resultDisplay": _TOOL_CAP,
                  "$patch.toolCalls.*.result": _TOOL_CAP, "$patch.updates.*.toolCalls.*.result": _TOOL_CAP}},
     "gemini-cli-legacy": {
         "name": "Gemini CLI", "format": "gemini-cli", "kind": "json",
         "globs": ["~/.gemini/tmp/*/chats/session-*.json"],
-        "drop": ["messages.*.thoughts", "memoryScratchpad"],
+        "drop": ["memoryScratchpad"],
         "caps": {"messages.*.toolCalls.*.args": _TOOL_CAP, "messages.*.toolCalls.*.result": _TOOL_CAP,
                  "messages.*.toolCalls.*.resultDisplay": _TOOL_CAP}},
     "qwen-code": {
@@ -1473,7 +1509,7 @@ SOURCES: Dict[str, Dict[str, Any]] = {
              "globs": [f"{d}/User/globalStorage/{ext}/tasks/*/ui_messages.json" for d in _vs_user_dirs(_CLINE_EDITORS)]
              + (["~/.cline/data/tasks/*/ui_messages.json", "~/.cline/data/sessions/*/*.messages.json"] if key == "cline" else []),
              "siblings": ["task_metadata.json", "history_item.json"],
-             "drop": ["images", "files", "media", "reasoning"]}
+             "drop": ["images", "files", "media"]}
        for key, name, ext in (("cline", "Cline", _CLINE_EXT["cline"]), ("roo-code", "Roo Code", _CLINE_EXT["roo-code"]),
                               ("kilo-code-tasks", "Kilo Code", _CLINE_EXT["kilo-code-tasks"]))},
     "continue": {

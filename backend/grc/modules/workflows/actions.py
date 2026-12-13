@@ -510,7 +510,7 @@ AI_APPROVAL_STATUSES = ["approved", "approved_with_conditions", "rejected", "unr
         params=[P("catalogue_key", "AI tool (catalogue key, e.g. ollama)"),
                 P("ticket_id", "Or: 'Request an AI tool' ticket ID", "number"),
                 P("status", "Decision", "select", True, options=AI_APPROVAL_STATUSES, default="approved"),
-                P("conditions", "Conditions (for 'approved with conditions')", "text")],
+                P("conditions", "Conditions (for 'approved with conditions') or the reason (for 'rejected')", "text")],
         outputs=["ok", "catalogue_key", "status", "matched"])
 def ai_inventory_set_status(ctx: ActionContext, p: dict) -> dict:
     _require(p, "status")
@@ -520,6 +520,8 @@ def ai_inventory_set_status(ctx: ActionContext, p: dict) -> dict:
     conditions = str(p.get("conditions") or "").strip() or None
     if status == "approved_with_conditions" and not conditions:
         raise ActionError("Give the conditions for 'approved with conditions'")
+    if status == "rejected" and not conditions and p.get("ticket_id") in (None, ""):
+        raise ActionError("Give the reason for 'rejected' (in conditions)")
     key = str(p.get("catalogue_key") or "").strip().lower()
     if not key and p.get("ticket_id") in (None, ""):
         raise ActionError("Give the AI tool's catalogue key or the request ticket")
@@ -537,6 +539,8 @@ def ai_inventory_set_status(ctx: ActionContext, p: dict) -> dict:
             if not res.get("ok", True):
                 raise ActionError(res.get("error") or "Could not add the note")
             return {"ok": True, "catalogue_key": None, "status": status, "matched": False}
+    if status == "rejected" and not conditions:   # a request turned down on its ticket: the ticket is the reason
+        conditions = f"Turned down on Help Desk request #{p['ticket_id']}"
     from grc.modules.ai_inventory.approval import set_approval  # lazy: the AI module is optional at import time
     try:
         for k in keys:  # a request may name several tools: the decision covers each of them

@@ -27,7 +27,8 @@ def _recipients(db: Session, k: AiGatewayKey):
                  .filter(UserRole.tenant_id == k.tenant_id, Role.name == "Administrator", GRCUser.is_active.isnot(False))
                  .distinct().all())
     t = db.query(Tenant).first()
-    emails: List[str] = [e for e in ((t.primary_contact_email if t else None), k.owner) if e and "@" in e]
+    emails: List[str] = list(dict.fromkeys(e for e in ((t.primary_contact_email if t else None), k.owner, k.owner_email)
+                                         if e and "@" in e))
     return ids, emails
 
 

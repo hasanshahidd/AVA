@@ -1,5 +1,6 @@
 """AI approval model (F7): approved / approved with conditions / rejected / unreviewed per catalogue key,
-estate-wide or as a per-host override. Lookup: host override -> estate-wide -> unreviewed.
+estate-wide or as a per-host override. `conditions` holds the conditions of an approval or the reason of a rejection
+(both required). Lookup: host override -> estate-wide -> unreviewed.
 A change is applied retroactively to every host carrying that key (items, risk, findings) and audit-logged."""
 from __future__ import annotations
 
@@ -67,6 +68,8 @@ def set_approval(db: Session, tenant_id: int, user_id: Optional[int], catalogue_
     conditions = (conditions or "").strip()[:4000] or None
     if status == "approved_with_conditions" and not conditions:
         raise ValueError("approved_with_conditions needs the conditions")
+    if status == "rejected" and not conditions:
+        raise ValueError("rejected needs the reason")
     host_id = _host_id(db, tenant_id, asset_id)
     now = datetime.utcnow()
     row = (db.query(AiApproval).filter(AiApproval.tenant_id == tenant_id, AiApproval.catalogue_key == key,

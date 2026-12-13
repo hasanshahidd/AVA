@@ -1,18 +1,20 @@
 'use client';
 
-/** AI Governance > AI gateway (plan §8.23 / §8.24): the OpenAI-compatible gateway your own apps call. Overview,
- *  route health, the request log (with each call's prompt and reply for administrators), keys, routes and
- *  settings with the "Connect your app" panel. */
+/** AI Governance > AI gateway (plan §8.23 / §8.24): the OpenAI-compatible gateway your own apps call. Overview (with
+ *  "Health now" and a By PC view), the request log (with each call's PC, and its prompt and reply for
+ *  administrators), gateway keys, routes, settings, programs going around the gateway, and the "Connect your app"
+ *  help panel in the header. */
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Network } from 'lucide-react';
+import { Network, Plug } from 'lucide-react';
+import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { ConfirmHost } from '../../helpdesk/_confirm';
-import { QK, getRoutes, type Metric, type Range, type SplitBy } from './_api';
+import { type Metric, type Range, type SplitBy } from './_api';
 import { OverviewTab } from './_overview';
-import { HealthTab } from './_health';
+import { BypassTab } from './_bypass';
+import { Connect } from './_connect';
 import { RequestsTab } from './_requests';
 import { RequestDrawer } from './_detail';
 import { KeysTab } from './_keys';
@@ -20,8 +22,8 @@ import { RoutesTab } from './_routes';
 import { SettingsTab } from './_settings';
 
 const TABS = [
-  { key: 'overview', label: 'Overview' }, { key: 'health', label: 'Health' }, { key: 'requests', label: 'Request log' },
-  { key: 'keys', label: 'Keys' }, { key: 'routes', label: 'Routes' }, { key: 'settings', label: 'Settings' },
+  { key: 'overview', label: 'Overview' }, { key: 'requests', label: 'Request log' }, { key: 'keys', label: 'Keys & access' },
+  { key: 'routes', label: 'Routes' }, { key: 'settings', label: 'Settings' }, { key: 'bypass', label: 'Bypassing the gateway' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
@@ -33,8 +35,7 @@ export default function AiGatewayPage() {
   const [metric, setMetric] = useUrlState<Metric>('metric', 'requests', ['requests', 'tokens', 'cost'], 'replace');
   const [req, setReq] = useUrlState<string>('req', '');
   const [preset, setPreset] = useState<{ n: number; f: Record<string, string> }>({ n: 0, f: {} });
-  const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
-  const hasRoutes = routes.data ? routes.data.routes.length > 0 : null;
+  const [connect, setConnect] = useState(false);
 
   const openRequests = (f: Record<string, string>) => {
     setPreset((p) => ({ n: p.n + 1, f: { range, ...f } }));
@@ -53,6 +54,7 @@ export default function AiGatewayPage() {
             One OpenAI-compatible address for your own apps: every call is checked by the AI guardrails, kept within its key&apos;s budget and recorded here.
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
         <nav className="flex flex-wrap gap-1 rounded-lg p-1" style={{ background: T.track }} aria-label="AI gateway sections">
           {TABS.map((t) => (
             <button key={t.key} type="button" onClick={() => setTab(t.key)} aria-current={tab === t.key ? 'page' : undefined} data-gateway-tab={t.key}
@@ -62,18 +64,27 @@ export default function AiGatewayPage() {
             </button>
           ))}
         </nav>
+        <button type="button" onClick={() => setConnect(true)} aria-haspopup="dialog" data-connect-open
+          className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-semibold ${focusRing}`} style={{ borderColor: T.border, color: T.base, background: '#fff' }}>
+          <Plug size={14} aria-hidden /> Connect your app
+        </button>
+        </div>
       </div>
       <OneWindow className="pr-1">
         {tab === 'overview' && (
           <OverviewTab range={range} setRange={(v) => setRange(v)} by={by} setBy={(v) => setBy(v)} metric={metric} setMetric={(v) => setMetric(v)}
-            openRequests={openRequests} openRequest={(id) => setReq(String(id))} hasRoutes={hasRoutes} goRoutes={() => setTab('routes')} />
+            openRequests={openRequests} goRoutes={() => setTab('routes')} goKeys={() => setTab('keys')} />
         )}
-        {tab === 'health' && <HealthTab goRoutes={() => setTab('routes')} openRequests={openRequests} />}
         {tab === 'requests' && <RequestsTab key={preset.n} preset={preset.f} openRequest={(id) => setReq(String(id))} />}
         {tab === 'keys' && <KeysTab openRequests={openRequests} />}
         {tab === 'routes' && <RoutesTab />}
         {tab === 'settings' && <SettingsTab />}
+        {tab === 'bypass' && <BypassTab goRoutes={() => setTab('routes')} />}
       </OneWindow>
+      <RightSlidePanel isOpen={connect} onClose={() => setConnect(false)} width="w-full max-w-2xl"
+        title={<span className="inline-flex items-center gap-2"><Plug size={16} aria-hidden />Connect your app</span>}>
+        <Connect />
+      </RightSlidePanel>
       <RequestDrawer id={reqId} onClose={() => setReq(null)} />
       <ConfirmHost />
     </div>

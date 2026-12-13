@@ -8,14 +8,22 @@ export type { HealthRow, HealthStatus, HealthThresholds };
 export type Range = '24h' | '7d' | '30d';
 export type SplitBy = 'key' | 'model' | 'app' | 'user';
 export type Metric = 'requests' | 'tokens' | 'cost';
+export type GroupBy = SplitBy | 'host';
 
 import type { Breakdown, Point, Totals } from '@/components/ai/charts';
 
 export type { Breakdown, Point, Totals };
 export type Overview = {
   range: Range; bucket: 'hour' | 'day'; from: string; to: string; totals: Totals; previous: Totals; timeline: Point[];
-  breakdown: Record<SplitBy, Breakdown[]>; slowest: RequestRow[]; recent_errors: RequestRow[];
+  breakdown: Record<SplitBy, Breakdown[]>; by_host: HostRow[];
   split?: { by: SplitBy; metric: 'requests' | 'tokens' | 'cost_usd'; groups: string[]; timeline: Record<string, number | string>[] };
+};
+
+/** Traffic from one calling machine: an inventory asset (id), else "CAIVA server" (loopback) or "Unknown machine",
+ *  with its address. */
+export type HostRow = {
+  key: string; id: number | null; ip: string | null; label: string; requests: number; errors: number; error_rate: number;
+  users: number; keys: number; tokens_in: number; tokens_out: number; cost_usd: number; unpriced_requests: number; last_seen: string | null;
 };
 
 export type RequestRow = {
@@ -23,8 +31,13 @@ export type RequestRow = {
   key_name: string | null; app_tag: string | null; user: string | null; route: string | null; provider: string | null;
   model: string | null; upstream_model: string | null; stream: boolean; status_code: number; outcome: 'ok' | 'error' | 'blocked';
   error_class: string | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null;
+  /** whose price the cost used: the tenant's own, or the model's public list price; null = no price set */
+  cost_basis: 'list' | 'tenant' | null; provider_label: string | null;
   latency_ms: number | null; ttft_ms: number | null; guardrail_mode: 'enforced' | 'buffered' | 'observed' | null;
   guardrail_decision: string | null; guardrail_count: number; usage_estimated: boolean;
+  client_ip: string | null; host: { id: number; name: string | null } | null;
+  /** the asset's name, "CAIVA server", "Unknown machine", or null when no address was recorded */
+  machine: string | null;
 };
 export const STEPS = [
   ['input_guardrails', 'Input guardrails'], ['upstream_sent', 'Sent to the provider'], ['first_token', 'First token'],
@@ -37,30 +50,62 @@ export type RequestDetail = RequestRow & {
   content_deleted_by: string | null; content_deleted_at: string | null;
   content_status: 'available' | 'restricted' | 'deleted' | 'not_captured'; content: Content | null;
 };
-export type Facets = { keys: { id: number; name: string }[]; apps: string[]; routes: string[]; models: string[]; providers: string[]; error_classes: string[] };
+export type Facets = { keys: { id: number; name: string }[]; apps: string[]; routes: string[]; models: string[]; providers: string[]; error_classes: string[]; hosts: { id: number; name: string }[] };
 export type RequestPage = {
   items: RequestRow[]; total: number; page: number; page_size: number; facets: Facets | null; capture: boolean; can_read_content: boolean;
 };
 
 export type Budget = { pct_tokens: number | null; pct_cost: number | null; pct: number | null; exceeded: boolean };
+export type OwnerType = 'person' | 'team' | 'app';
 export type GatewayKey = {
-  id: number; name: string; owner: string | null; app_tag: string | null; prefix: string; last4: string;
+  id: number; name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_team: string | null; app_tag: string | null; prefix: string; last4: string;
   status: 'active' | 'revoked' | 'expired'; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null;
   max_concurrent: number | null; max_output_tokens: number | null;
   expires_at: string | null; revoked_at: string | null; last_used_at: string | null; created_at: string; capture: boolean;
-  month: { requests: number; tokens: number; cost_usd: number }; budget: Budget;
+  month: { requests: number; tokens: number; cost_usd: number; unpriced?: number }; budget: Budget;
+  /** refused calls with this key (revoked, expired, or from a blocked PC) over the last `days` days */
+  refused: { count: number; days: number; last_at: string | null; last_from: string | null } | null;
+};
+
+export type RefusalReason = 'invalid_key' | 'unknown_key' | 'key_revoked' | 'key_expired' | 'pc_blocked';
+/** Calls refused before a route, one row per PC, key prefix and reason per minute (never the key itself). */
+export type Refusal = {
+  id: number; first_at: string; last_at: string; count: number; reason: RefusalReason; reason_label: string;
+  key_prefix: string | null; key_id: number | null; key_name: string | null; endpoint: string | null; client_ip: string | null;
+  host: { id: number; name: string | null } | null; machine: string | null; blocked: boolean;
+};
+export type RefusalPage = {
+  items: Refusal[]; total: number; attempts: number; page: number; page_size: number; reasons: Record<RefusalReason, string>; can_edit: boolean;
+};
+export type BlockedPc = {
+  id: number; client_ip: string | null; host: { id: number; name: string | null } | null; machine: string | null; note: string | null;
+  blocked_by: string | null; blocked_at: string; refused_30d: number;
 };
 export type KeyBody = {
-  name: string; owner: string | null; app_tag: string | null; allowed_routes: string[] | null; budget_tokens: number | null;
+  name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_team: string | null; app_tag: string | null; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null; expires_at: string | null;
   max_concurrent: number | null; max_output_tokens: number | null; capture: boolean;
+};
+
+export type Owner = { name: string; email: string | null; team: string | null; owner_type: OwnerType };
+export type BulkBody = Omit<KeyBody, 'name' | 'owner' | 'owner_type' | 'owner_email' | 'owner_team'> & { owners: Owner[] };
+export type Issued = GatewayKey & { key: string };
+
+export type BypassRow = {
+  host_id: number; host_name: string | null; host_ip: string | null; service: string; service_name: string; user: string | null;
+  process: string | null; process_path: string | null; first_seen: string; last_seen: string; minutes: number; connections: number; origin: string;
+};
+export type Bypass = {
+  range: Range; from: string; to: string; services: { key: string; name: string }[]; network_watch: boolean; pcs: number;
+  programs: number; advice: string; rows: BypassRow[]; can_edit: boolean;
 };
 
 export type Connection = { id: number; name: string; provider: string; provider_label: string; models: string[] };
 export type Route = {
   id: number; name: string; connection_id: number; model: string; description: string | null; max_output_tokens: number | null;
   enabled: boolean; created_at: string; updated_at: string; connection: { id: number; name: string; provider: string; provider_label: string } | null;
+  price_basis: 'list' | 'tenant' | null;
   last_7d: { requests: number; errors: number; cost_usd: number };
 };
 export type RouteBody = {
@@ -88,7 +133,10 @@ export const QK = {
   routes: ['ai-gateway', 'routes'] as const,
   settings: ['ai-gateway', 'settings'] as const,
   health: ['ai-gateway', 'health'] as const,
+  bypass: (r: Range) => ['ai-gateway', 'bypass', r] as const,
   request: (id: number) => ['ai-gateway', 'request', id] as const,
+  refusals: (p: Record<string, unknown>) => ['ai-gateway', 'refusals', p] as const,
+  blocked: ['ai-gateway', 'blocked-pcs'] as const,
 };
 
 export const getOverview = async (range: Range, by: SplitBy, metric: Metric) =>
@@ -101,6 +149,21 @@ export const getRoutes = async () =>
   (await apiClient.get<{ routes: Route[]; connections: Connection[]; can_edit: boolean }>('/ai-gateway/routes')).data;
 export const getSettings = async () => (await apiClient.get<Settings>('/ai-gateway/settings')).data;
 export const getHealth = async () => (await apiClient.get<Health>('/ai-gateway/health')).data;
+export const getBypass = async (range: Range) => (await apiClient.get<Bypass>('/ai-gateway/bypass', { params: { range } })).data;
+export const raiseBypassFindings = async (range: Range) =>
+  (await apiClient.post<{ findings: number; pcs: number }>('/ai-gateway/bypass/findings', { range })).data;
+export const issueKeys = async (body: BulkBody) =>
+  (await apiClient.post<{ keys: Issued[]; count: number }>('/ai-gateway/keys/bulk', body)).data;
+
+export const getRefusals = async (params: Record<string, unknown>) =>
+  (await apiClient.get<RefusalPage>('/ai-gateway/refusals', { params })).data;
+export const getBlocked = async () => (await apiClient.get<{ items: BlockedPc[]; can_edit: boolean }>('/ai-gateway/blocked-pcs')).data;
+export const blockPc = async (body: { client_ip?: string | null; host_id?: number | null; note?: string | null }) =>
+  (await apiClient.post<{ id: number }>('/ai-gateway/blocked-pcs', body)).data;
+export const unblockPc = async (id: number) => (await apiClient.delete(`/ai-gateway/blocked-pcs/${id}`)).data;
+
+/** Where a tenant sets its own model prices (the "Model prices" box). */
+export const PRICES_HREF = '/admin/ai-models';
 
 export type DeleteLevel = 'content' | 'request';
 export const deleteRequest = async (id: number, level: DeleteLevel) =>
@@ -127,5 +190,6 @@ export const ERROR_LABEL: Record<string, string> = {
   upstream_network: 'Provider unreachable', upstream_refused: 'Address refused', upstream_upstream: 'Provider error',
   upstream_bad_response: 'Bad provider answer', upstream_unsupported: 'Not supported',
   concurrency_limited: 'Too many in flight', answer_too_large: 'Answer too large', internal_error: 'Gateway error',
+  pc_blocked: 'PC blocked',
 };
 export const errorLabel = (c?: string | null) => (c ? ERROR_LABEL[c] ?? c : '');

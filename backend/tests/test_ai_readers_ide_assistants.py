@@ -206,6 +206,7 @@ def test_auggie_cli_turn_tokens_tools_and_shell():
     assert {r.session for r in recs} == {"a1b2c3"}
     assert next(r for r in recs if r.kind == "session").data == {"cwd": "/w/demo"}
     assert _texts(recs, "prompt") == ["run the tests"] and _texts(recs, "reply") == ["Running."]
+    assert _texts(recs, "thinking") == ["plan"]                      # sent now (its signatures still are not)
     chat = _spans(recs, "chat")[0]
     assert (chat["model"], chat["tokens_in"], chat["tokens_out"], chat["cache_read"], chat["cache_write"]) == \
         ("claude-x", 100, 20, 50, 5)

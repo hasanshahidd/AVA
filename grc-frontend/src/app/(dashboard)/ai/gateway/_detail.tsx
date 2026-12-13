@@ -7,10 +7,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { ContentBlock, CopyJson, Hits, Section, Timeline } from '@/components/ai/requestDetail';
-import { T } from '@/lib/interactive/tokens';
+import { T, focusRing } from '@/lib/interactive/tokens';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, STEPS, deleteRequest, errText, errorLabel, getRequest, type DeleteLevel } from './_api';
-import { DecisionChip, Failed, Field, Loading, OutcomeChip, btn, compact, ms, usd, when } from '@/components/ai/ui';
+import { DecisionChip, Failed, Field, Loading, OutcomeChip, btn, compact, ms, when } from '@/components/ai/ui';
+import { BlockButton, Cost, Machine, useBlocking } from './_parts';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () => void }) {
@@ -24,6 +25,7 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
     },
   });
   const d = q.data;
+  const blocking = useBlocking();
   const admin = d != null && d.content_status !== 'restricted';
   const ask = async (level: DeleteLevel) => {
     if (!d) return;
@@ -71,7 +73,7 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
                 <div><Field k="Tokens in">{compact(d.tokens_in)}</Field></div>
                 <div><Field k="Tokens out">{compact(d.tokens_out)}</Field></div>
                 <div><Field k="Total tokens">{compact(d.tokens_total)}{d.usage_estimated && <span style={{ color: T.muted }} title="The provider sent no usage: estimated from the text length (characters / 4)"> (estimated)</span>}</Field></div>
-                <div><Field k="Cost">{d.cost_usd == null && d.tokens_in != null ? 'No price set' : usd(d.cost_usd)}</Field></div>
+                <div><Field k="Cost"><Cost cost={d.cost_usd} basis={d.cost_basis} tokens={d.tokens_in} canSet={admin} long /></Field></div>
                 <div><Field k="Latency">{ms(d.latency_ms)}</Field></div>
                 <div><Field k="Time to first token">{ms(d.ttft_ms)}</Field></div>
                 <div><Field k="Tokens / second">{d.tokens_per_s != null ? d.tokens_per_s.toLocaleString() : '—'}</Field></div>
@@ -94,9 +96,15 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
                   <Field k="Key">{d.key_name}</Field>
                   <Field k="App">{d.app_tag}</Field>
                   <Field k="User">{d.user}</Field>
+                  <Field k="PC / server">
+                    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span title={d.machine === 'Unknown machine' ? 'No inventory asset has this address' : undefined}><Machine machine={d.machine} ip={d.client_ip} host={d.host} inline /></span>
+                      <BlockButton b={blocking} ip={d.client_ip} hostId={d.host?.id ?? null} name={d.machine ?? d.client_ip ?? 'this PC'} small />
+                    </span>
+                  </Field>
                   <Field k="Endpoint">{d.endpoint}</Field>
                   <Field k="Model requested">{d.route}</Field>
-                  <Field k="Route's model">{d.model && <BrandLogo kind="model" id={d.model} name={d.model} size={14} decorative className="mr-1.5 align-[-3px]" />}{d.model}{d.provider ? ` · ${d.provider}` : ''}</Field>
+                  <Field k="Route's model">{d.model && <BrandLogo kind="model" id={d.model} name={d.model} size={14} decorative className="mr-1.5 align-[-3px]" />}{d.model}{d.provider ? ` · ${d.provider_label ?? d.provider}` : ''}</Field>
                   <Field k="Model that answered">{d.upstream_model}</Field>
                   <Field k="Guardrail mode">{d.guardrail_mode === 'observed' ? 'Observed (stream passed through, reply checked afterwards)'
                     : d.guardrail_mode === 'buffered' ? 'Enforced (stream buffered, checked, then sent)' : d.guardrail_mode === 'enforced' ? 'Enforced' : null}</Field>

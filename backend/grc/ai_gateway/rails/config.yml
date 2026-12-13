@@ -63,7 +63,11 @@ rails:
           supported_language: "en"
           supported_entity: "PK_CNIC"
           patterns:
-            - {name: "cnic", regex: "\\b\\d{5}-\\d{7}-\\d\\b", score: 0.9}
+            - {name: "cnic", regex: "(?<![\\w-])\\d{5}-\\d{7}-\\d(?![\\w-])", score: 1.0}
+            # 13 digits with no dashes; the first is the province code 1-7. Above the card rule's score so a CNIC is
+            # labelled a CNIC. Counted only with an identity-card word near it (detectors._bare_number_noise), so a
+            # millisecond time stamp is not one.
+            - {name: "cnic undashed", regex: "(?<![\\w.-])[1-7]\\d{12}(?![\\w-]|\\.\\d)", score: 0.85}
         # Phone numbers (Presidio's built-in PhoneRecognizer rejects numbers it cannot validate, e.g. +1 555 ...).
         # Each pattern needs a phone-only signal (a leading +, 03xx, a 0-prefixed area code or "(area)") and refuses
         # digits glued on either side, so CVE IDs, IPs, versions, dates, ports and long numeric IDs never match.

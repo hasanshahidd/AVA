@@ -1,7 +1,8 @@
 'use client';
 
-/** Connect & keys (plan §8.27 O1 / O7): ingest keys (shown once, then only a prefix; revoke at once), copy-paste
- *  environment variables per tool with a placeholder key, and the text capture and retention settings. */
+/** AI telemetry set-up (Administration > AI telemetry, plan §8.27 O1 / O7): the text capture and keep-time settings
+ *  (all kept AI usage), then, for apps that send their own usage data, ingest keys (shown once, then only a prefix;
+ *  revoke at once) and copy-paste environment variables per tool with a placeholder key. */
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, KeyRound, Plus } from 'lucide-react';
@@ -127,8 +128,11 @@ export function OnboardingTab() {
   const o = useQuery({ queryKey: QK.onboarding, queryFn: getOnboarding });
   return (
     <div className="flex flex-col gap-3" data-obs-onboarding>
+      <Box title="Text capture and keep-time" sub="Applies to all AI usage CAIVA keeps, what the CAIVA agent reads on PCs included. Deleting text or sessions is in each session's page (administrators)."><Capture /></Box>
+      <h2 className="mt-2 text-[14px] font-bold" style={{ color: T.text }}>Apps that send their own usage data (OpenTelemetry)
+        <span className="block text-[12px] font-normal" style={{ color: T.muted }}>Only for these apps. The CAIVA agent needs no key and no set-up.</span></h2>
       <Keys />
-      <Box title="Connect a tool" sub="OpenTelemetry over HTTP (protobuf or JSON). Replace the placeholder with an ingest key; set host.name so the source links to its asset.">
+      <Box title="Connect an app" sub="OpenTelemetry over HTTP (protobuf or JSON). Replace the placeholder with an ingest key; set host.name so the source links to its asset.">
         {o.isLoading ? <Loading what="the setup snippets" /> : o.isError || !o.data ? <Failed message="Could not load the setup snippets." onRetry={() => o.refetch()} /> : (
           <div className="flex flex-col gap-3 p-4">
             <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
@@ -141,7 +145,6 @@ export function OnboardingTab() {
           </div>
         )}
       </Box>
-      <Box title="Text capture and retention" sub="Deleting text or sessions is in each session's page (administrators)."><Capture /></Box>
     </div>
   );
 }
