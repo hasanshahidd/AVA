@@ -8,7 +8,7 @@
  * under the range says how complete the shown range is, and the numbers refresh every 5 s.
  * GET /ai-observability/local-usage.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
@@ -83,20 +83,23 @@ function SyncLine({ p }: { p: Program }) {
         aria-valuenow={Math.round(percent)} aria-label={`${p.name} history read: ${Math.round(percent)}%`}>
         <span className="block h-full rounded-full bg-[#005B96] transition-[width] duration-700" style={{ width: `${Math.max(3, percent)}%` }} />
       </span>
-      <span className={MUTED}>({gb(done)} of {gb(total)} in {files ?? 0} session file{files === 1 ? '' : 's'}) · the last 24 hours are read first</span>
+      <span className={MUTED}>({gb(done)} of {gb(total)} in {files ?? 0} session file{files === 1 ? '' : 's'}) ·{' '}
+        {p.sync.ahead == null ? 'the last 24 hours are read first'
+          : p.sync.ahead < 1e6 ? <b className="font-semibold text-[#047857]">last 24 h ✓ read</b>
+          : <b className="font-semibold text-[#005B96]">last 24 h: {gb(p.sync.ahead)} left</b>}</span>
     </p>
   );
 }
 
 /** Under the range: which days are shown and how much of each program's history has been read. */
-function Coverage({ d }: { d: LocalUsage }) {
-  const reading = d.programs.filter(readingNow);
+function Coverage({ d, progs }: { d: LocalUsage; progs: Program[] }) {
+  const reading = progs.filter(readingNow);
   const shown = `Showing ${day(d.range.since)} – ${day(d.range.until)}`;
   return (
     <p className="m-0 text-[11.5px] text-[#475569]" data-ai-usage-coverage={reading.length ? 'reading' : 'read'}>
       {reading.length
-        ? `${shown}. ${reading.map((p) => `${p.name} history read ${pctText(p.sync.percent ?? 0)}`).join(', ')}: the last 24 hours are read first; older days fill in over the next hours.`
-        : d.programs.some((p) => p.sync.total) ? `${shown} · all history read` : `${shown} · history not read yet`}
+        ? `${shown}. ${reading.map((p) => `${p.name}: ${p.sync.ahead != null && p.sync.ahead < 1e6 ? 'last 24 hours read, ' : ''}all history ${pctText(p.sync.percent ?? 0)}`).join(', ')}. The last 24 hours are read first; older days fill in over the next hours.`
+        : progs.some((p) => p.sync.total) ? `${shown} · all history read` : `${shown} · history not read yet`}
     </p>
   );
 }
@@ -125,7 +128,8 @@ function SessionsTable({ rows, showApp, range }: { rows: LocalUsageSession[]; sh
       <tbody>
         {rows.map((s) => {
           const href = `/ai/observability/sessions/${s.id}${range}`;
-          const name = lastPart(s.project) ?? 'Session';
+          const folder = lastPart(s.project);
+          const name = s.title || folder || 'Session';   // the chat's own name; the folder it worked in goes underneath
           return (
             <tr key={s.id} className="cursor-pointer border-b border-[#F1F3F7] align-top last:border-b-0 hover:bg-[#F8FAFC]" onClick={() => router.push(href)} data-ai-usage-session={s.id}>
               <td className="min-w-0 px-1.5">
@@ -135,7 +139,12 @@ function SessionsTable({ rows, showApp, range }: { rows: LocalUsageSession[]; sh
                   <Link href={href} onClick={(e) => e.stopPropagation()} className={`truncate font-semibold ${LINK}`}
                     title={[s.project, s.user && `user ${s.user}`, s.file_path].filter(Boolean).join('\n')}>{name}</Link>
                 </span>
-                {s.git_branch && (
+                {s.title && folder && (
+                  <span className="ml-3.5 flex min-w-0 items-center gap-0.5 text-[10.5px] text-[#64748B]" title={[s.project, s.git_branch && `Git branch ${s.git_branch}`].filter(Boolean).join('\n')}>
+                    <FolderOpen className="h-3 w-3 shrink-0" aria-hidden /><span className="truncate">{folder}</span>
+                  </span>
+                )}
+                {!s.title && s.git_branch && (
                   <span className="ml-3.5 flex min-w-0 items-center gap-0.5 font-mono text-[10.5px] text-[#64748B]" title={`Git branch ${s.git_branch}`}>
                     <GitBranch className="h-3 w-3 shrink-0" aria-hidden /><span className="truncate">{s.git_branch}</span>
                   </span>
@@ -178,20 +187,22 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
     },
   });
   const d = q.data;
-  // the drawer's app has no history read on this host (another app has): show all apps instead of an empty list
   // the drawer passes its AI item's catalogue key ("claude"); a program matches by its own key or its AI item's
   const isApp = (p: { key: string; catalogue?: string | null }) => !!app && (p.key === app || p.catalogue === app);
-  const missing = !!d && !!app && d.programs.length > 0 && !d.programs.some(isApp);
-  useEffect(() => { if (missing) setAppState(undefined); }, [missing]);
-  if (d && !d.programs.length) {                   // no program whose history CAIVA reads: only the network watch (if any)
+  // an app's drawer shows that app only: other programs on the host are on the host page and in AI Observability
+  const progs = (d?.programs ?? []).filter((p) => !aiKey || p.key === aiKey || p.catalogue === aiKey);
+  if (d && !progs.length) {                        // no history CAIVA reads for it here: only the network watch (if any)
     return <AiNetUsage hostId={hostId} since={range.since} until={range.until} header={
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="m-0 text-[10.5px] font-bold uppercase tracking-[.06em] text-[#64748B]">AI services used (network)</h3>
-        <RangeControl r={range} set={setRange} />
+      <div className="mb-2 flex flex-col gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m-0 text-[10.5px] font-bold uppercase tracking-[.06em] text-[#64748B]">AI services used (network)</h3>
+          <RangeControl r={range} set={setRange} />
+        </div>
+        {aiKey && <p className="m-0 text-[11.5px] text-[#64748B]" data-ai-usage-no-history>
+          This app keeps no chat history on this PC that CAIVA can read, so only what it sent over the network shows here.</p>}
       </div>} />;
   }
 
-  const progs = d?.programs ?? [];
   const shown = progs.find(isApp) ?? [...progs].sort((a, b) => (b.sync.at ?? '').localeCompare(a.sync.at ?? ''))[0];
   const t = d?.totals;
   const allCount = progs.reduce((n, p) => n + p.totals.sessions, 0);
@@ -224,13 +235,13 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
           <button type="button" onClick={() => q.refetch()} className={`cursor-pointer border-0 bg-transparent p-0 font-semibold ${LINK}`}>Try again</button></p>
       ) : (
         <div className={`flex flex-col gap-2 transition-opacity ${q.isPlaceholderData ? 'opacity-60' : ''}`} aria-busy={q.isFetching}>
-          <Coverage d={d} />
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="App">
+          <Coverage d={d} progs={progs} />
+          {progs.length > 1 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="App">
             <Chip on={!app} onClick={() => setApp(undefined)} title="All AI programs on this host">All apps {allCount.toLocaleString()}</Chip>
             {progs.map((p) => (
               <Chip key={p.key} on={isApp(p)} onClick={() => setApp(p.key)}><BrandLogo kind="ai" id={p.key} name={p.name} size={14} decorative />{p.name} <span className="tabular-nums opacity-80">{p.totals.sessions.toLocaleString()}</span></Chip>
             ))}
-          </div>
+          </div>}
           {d.users.length > 1 ? (
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="User">
               <span className="text-[11px] font-semibold text-[#64748B]">User</span>

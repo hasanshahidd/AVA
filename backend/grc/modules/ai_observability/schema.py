@@ -22,7 +22,7 @@ COLUMNS = {
                            ("texts_unscanned", "INTEGER NOT NULL DEFAULT 0"), ("unscanned_at", "TIMESTAMP"),
                            ("sync_done", "BIGINT"), ("sync_total", "BIGINT"), ("sync_files", "INTEGER"),
                            ("synced_at", "TIMESTAMP"), ("sync_origin", "VARCHAR(12)"), ("sync_state", "JSON"),
-                           ("want_since", "TIMESTAMP")],
+                           ("want_since", "TIMESTAMP"), ("sync_ahead", "BIGINT")],
     "grc_ai_obs_sessions": [("user_name", "VARCHAR(128)"), ("file_path", "VARCHAR(500)"), ("project", "VARCHAR(500)"),
                             ("app_version", "VARCHAR(64)"), ("origin", "VARCHAR(12)"), ("git_branch", "VARCHAR(200)"),
                             ("activity", "JSON"), ("title", "VARCHAR(300)")],

@@ -707,3 +707,15 @@ def test_agentless_reads_the_last_day_first_then_older_days_back_in_time(monkeyp
     older = got[100:]
     assert older[0] > older[-1]                                 # filled back in time: newest older days first
     assert A._progress(A.parse_listing(), store)["claude-code"]["done"] == len(data)
+
+
+def test_progress_keeps_the_unread_last_day_apart_from_older_history():
+    from datetime import datetime
+    from grc.modules.ai_observability import local_usage as LU
+    from grc.modules.ai_observability.models import AiObsSource
+    new, old = AiObsSource(), AiObsSource()
+    LU._progress({"claude-code": new, "codex": old},
+                 {"progress": {"claude-code": {"total": 100, "done": 10, "files": 3, "ahead": 0},
+                               "codex": {"total": 50, "done": 5, "files": 1}}}, "agent", datetime(2026, 12, 13))
+    assert (new.sync_done, new.sync_total, new.sync_ahead) == (10, 100, 0)   # last day read, 90 bytes of older history left
+    assert old.sync_ahead is None                                              # an agent before 1.4.4 does not say

@@ -88,7 +88,8 @@ def sync_view(s: AiObsSource) -> Dict[str, Any]:
     """How far the agent / agentless scan has read the program's history on its host (bytes; percent None = unknown)."""
     done, total = s.sync_done or 0, s.sync_total or 0
     return {"origin": s.sync_origin, "at": iso(s.synced_at), "files": s.sync_files, "done": done, "total": total,
-            "percent": round(100 * done / total, 1) if total else None}
+            "percent": round(100 * done / total, 1) if total else None,
+            "ahead": s.sync_ahead}   # bytes of new / last-24-hour history still unread (None: an older agent)
 
 
 def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:

@@ -508,6 +508,7 @@ func usageProgress(files []usageFile, off map[string]int64, gap map[string]usage
 		d["total"] += f.size
 		d["done"] += done
 		d["files"]++
+		d["ahead"] += max(0, f.size-off[f.path]) // not read yet outside the older part: new and last-day activity
 	}
 	return out
 }
@@ -859,9 +860,10 @@ func usageTailFirst(f *usageFile, st *usageState, recent time.Time) {
 	}
 	defer fh.Close()
 	start, ok := usageRecentStart(fh, off, f.size, f.src.RecentField, recent)
-	if !ok || start-off < usageRecentMin || start >= f.size {
+	if !ok || start-off < usageRecentMin {
 		return
 	}
+	start = min(start, f.size) // nothing from the recent window: the whole unread part is older history
 	st.Gap[f.path] = usageGap{From: off, Cs: start, At: start, To: start}
 	st.Off[f.path] = start
 }

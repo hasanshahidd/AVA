@@ -82,6 +82,7 @@ class AiObsSource(Base):
     synced_at = Column(DateTime, nullable=True)
     sync_origin = Column(String(12), nullable=True)          # agent | agentless
     sync_state = Column(JSON, nullable=True)                 # agentless read positions {path: bytes read}
+    sync_ahead = Column(BigInteger, nullable=True)           # bytes of new / last-24-hour history not read yet
     want_since = Column(DateTime, nullable=True)             # a user asked for history back to here: read it next
     unscanned_at = Column(DateTime, nullable=True)                  # the last time that happened
     first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)

@@ -338,3 +338,26 @@ func TestUsageWholeFilesComeBeforeSessionLogs(t *testing.T) {
 		t.Fatalf("order %v %v %v", files[0].path, files[1].path, files[2].path)
 	}
 }
+
+func TestUsageAFileWithNothingRecentIsAllOlderHistory(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "old.jsonl")
+	day0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	var b strings.Builder
+	for i := 0; i < 5000; i++ {
+		fmt.Fprintf(&b, `{"type":"user","timestamp":%q,"pad":%q}`+"\n", day0.Add(time.Duration(i)*time.Minute).Format(time.RFC3339Nano), strings.Repeat("x", 400))
+	}
+	if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(p)
+	f := &usageFile{src: &usageSource{Key: "claude-code", Kind: "jsonl", RecentField: "timestamp"}, path: p, size: fi.Size()}
+	st := usageState{Off: map[string]int64{}, Line: map[string]int64{}, Gap: map[string]usageGap{}}
+	usageTailFirst(f, &st, day0.Add(30*24*time.Hour))
+	if g, ok := st.Gap[p]; !ok || st.Off[p] != f.size || g.From != 0 || g.To != f.size {
+		t.Fatalf("off %d gap %+v size %d", st.Off[p], st.Gap[p], f.size)
+	}
+	pr := usageProgress([]usageFile{*f}, st.Off, st.Gap, map[string]bool{})["claude-code"]
+	if pr["ahead"] != 0 || pr["done"] != 0 || pr["total"] != f.size {
+		t.Fatalf("progress %v", pr)
+	}
+}

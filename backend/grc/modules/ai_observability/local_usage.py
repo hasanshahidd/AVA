@@ -805,6 +805,8 @@ def _progress(srcs: Dict[str, AiObsSource], payload: Dict[str, Any], origin: str
         if total:
             src.sync_total, src.sync_done = total, min(done, total)
         src.sync_files = _int(p.get("files")) or src.sync_files
+        # agents >= 1.4.4 / agentless: what of the new and last-24-hour part is still unread (None: not reported)
+        src.sync_ahead = _int(p.get("ahead")) if "ahead" in p else None
         src.synced_at, src.sync_origin = now, origin
 
 

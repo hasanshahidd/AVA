@@ -1601,15 +1601,16 @@ def test_sources_carry_their_read_progress(env):
     key = new_key(env)
     ok(post(env, "traces", trace(), key))
     src = env["client"].get("/ai-observability/sources").json()["sources"][0]
-    assert src["sync"] == {"origin": None, "at": None, "files": None, "done": 0, "total": 0, "percent": None}
+    assert src["sync"] == {"origin": None, "at": None, "files": None, "done": 0, "total": 0, "percent": None, "ahead": None}
 
     def reading(db):
         s = db.query(AiObsSource).one()
-        s.sync_done, s.sync_total, s.sync_files, s.sync_origin = 3 * 2**30, 12 * 2**30, 40, "agent"
+        s.sync_done, s.sync_total, s.sync_files, s.sync_origin, s.sync_ahead = 3 * 2**30, 12 * 2**30, 40, "agent", 0
         db.commit()
     q(env, reading)
     sync = env["client"].get("/ai-observability/sources").json()["sources"][0]["sync"]
     assert (sync["percent"], sync["done"], sync["files"], sync["origin"]) == (25.0, 3 * 2**30, 40, "agent")
+    assert sync["ahead"] == 0            # the last 24 hours are read: only older history is left
 
 
 def test_holds_history_tells_a_re_added_host_from_one_whose_history_is_here(env):

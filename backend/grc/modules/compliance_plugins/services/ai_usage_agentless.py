@@ -292,7 +292,8 @@ def _save_positions(db: Session, tenant_id: int, host, pos: Dict[str, Dict[str, 
 def _progress(files: List[Dict[str, Any]], pos: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
     out: Dict[str, Dict[str, int]] = {}
     for f in files:
-        d = out.setdefault(f["key"], {"total": 0, "done": 0, "files": 0})
+        d = out.setdefault(f["key"], {"total": 0, "done": 0, "files": 0, "ahead": 0})
+        d["ahead"] += max(0, f["size"] - int(pos.get(f["key"], {}).get(f["path"], 0) or 0))
         d["total"] += f["size"]
         g = pos.get(f["key"], {}).get("g|" + f["path"])
         d["done"] += max(0, min(int(pos.get(f["key"], {}).get(f["path"], 0) or 0), f["size"]) - (g[1] - g[0] if g else 0))
@@ -395,7 +396,7 @@ def _jump_to_recent(remote: "_Remote", files: List[Dict[str, Any]], by_key: Dict
                 break
             at += len(raw) + 1
         f = next(x for x in files if x["path"] == p)
-        if at - frm < RECENT_MIN or at >= f["size"]:
+        if at - frm < RECENT_MIN or at > f["size"]:   # at == size: nothing recent, all of it is older history
             continue
         pos[f["key"]][p] = at
         pos[f["key"]]["g|" + p] = [frm, at, None]

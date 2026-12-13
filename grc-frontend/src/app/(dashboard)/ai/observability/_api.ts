@@ -9,7 +9,9 @@ export const RANGE_KEYS: Range[] = ['15m', '1h', '24h', '7d', '30d'];
 /** The PC / Source / Stream / Sub-agent filters of the monitoring tabs (unset = all). host_id = the PC's asset id. */
 export type Filters = { host_id?: number; source_id?: number; stream?: string; agent?: string };
 /** How far a program's history on its PC has been read (bytes); percent null = size not known yet. */
-export type SyncProgress = { origin: 'agent' | 'agentless' | null; at: string | null; files: number | null; done: number; total: number; percent: number | null };
+export type SyncProgress = { origin: 'agent' | 'agentless' | null; at: string | null; files: number | null; done: number; total: number; percent: number | null;
+  /** bytes of new / last-24-hour history not read yet (null: an agent older than 1.4.4) */
+  ahead?: number | null };
 /** A source sent without a stream-name header is on this stream. */
 export const DEFAULT_STREAM = 'default';
 
@@ -76,7 +78,7 @@ export type LocalUsageTotals = { sessions: number; turns: number; tokens_in: num
   cost_usd: number | null; last_activity: string | null; live: number; rule_hits: number; errors: number; active_ms: number;
   median_turn_ms: number | null; median_first_token_ms: number | null };
 export type LocalUsageSession = { id: string; session_key: string; app: string; app_name: string; user: string | null; project: string | null;
-  file_path: string | null; app_version: string | null; origin: 'agent' | 'agentless' | null; git_branch: string | null; files_touched: number;
+  file_path: string | null; app_version: string | null; origin: 'agent' | 'agentless' | null; git_branch: string | null; title?: string | null; files_touched: number;
   commands_run: number; started_at: string | null; last_activity: string | null; live: boolean; turns: number; active_ms: number | null;
   tokens_in: number; tokens_out: number; cache_read: number; cost_usd: number | null; errors: number; rule_hits: number };
 export type LocalUsage = {
