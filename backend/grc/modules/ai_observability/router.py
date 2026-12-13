@@ -596,11 +596,14 @@ def delete_sessions(body: BulkDelete, request: Request, db: Session = Depends(ge
     return _deleted(request, db, user, tid, ids, body.level, n)
 
 
-@router.get("/graph", description="Agents, sub-agents, models and tools, with call counts")
+@router.get("/graph", description="Agents, sub-agents, models and tools, with call counts, sessions, people and rule hits")
 def agent_graph(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
                 stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
                 db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.graph(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent, host_id=host_id)
+    from . import agent_map
+    tid = _tenant(db)
+    g = stats.graph(db, tid, range, source_id, gateway, stream=stream, agent=agent, host_id=host_id)
+    return agent_map.enrich(db, tid, range, g, source_id, stream=stream, agent=agent, host_id=host_id)
 
 
 @router.get("/behaviour", description="Per agent: tool preferences, loops and failure patterns")

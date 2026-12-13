@@ -948,8 +948,14 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
                     ai_item_ref=s.ai_item_ref if s else None, host_asset_id=s.host_asset_id if s else None,
                     host_name=s.host_name if s else None)
         idx = {r.span_id: r for r in turn_spans}
+        started: set = set()
         for r in turn_spans:
             owner = _owner(r, idx, root, s.service_name if s else None)
+            if owner == root and r.agent_name and r.kind != "invoke_agent" and not (s and r.agent_name == s.service_name):
+                owner = f"agent:{r.agent_name}"     # a sub-agent's step without an invoke_agent span (session files)
+                if owner not in started:
+                    started.add(owner)
+                    edge(root, node(owner, "subagent", r.agent_name), False, 0)
             err = r.status == "error"
             if (r.kind == "invoke_agent" and r.agent_name and f"agent:{r.agent_name}" != owner
                     and not (owner == root and s and r.agent_name == s.service_name)):
