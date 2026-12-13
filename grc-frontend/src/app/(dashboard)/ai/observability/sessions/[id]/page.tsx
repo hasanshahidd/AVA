@@ -365,7 +365,7 @@ export default function SessionPage() {
 
   const hits = (d?.rule_hit_groups ?? []).reduce((n, g) => n + g.count, 0) || (d?.rule_hits.length ?? 0);
   return (
-    <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1" data-obs-session={sid}>
+    <div className="flex min-h-0 w-full max-w-[1240px] flex-col gap-3 overflow-y-auto pr-1" data-obs-session={sid}>
       <Link href="/ai/observability?tab=sessions" className={`inline-flex w-fit items-center gap-1 text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
         <ArrowLeft size={14} aria-hidden /> Sessions
       </Link>

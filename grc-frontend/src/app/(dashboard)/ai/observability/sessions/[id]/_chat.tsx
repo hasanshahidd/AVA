@@ -247,7 +247,7 @@ export function ChatView({ sid, f, shown, canSearch, target, onTargetShown, onJu
               ) : (
                 <DeleteContext.Provider value={w.canRead ? remove : null}>
                   <DetailContext.Provider value={setDetail}>
-                    <div className="w-full max-w-[1180px]" data-chat-column>
+                    <div className="w-full max-w-[980px]" data-chat-column>
                       {shownTurns.map((t) => <TurnChat key={t.id} t={t} agents={w.agents} showAll={shown.expand} canRead={w.canRead} />)}
                     </div>
                   </DetailContext.Provider>

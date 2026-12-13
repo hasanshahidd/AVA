@@ -165,7 +165,9 @@ export type RuleHit = {
  *  began and where its finish notice arrived. title is null for people who don't read the text. */
 export type BackgroundTask = { id: string; kind: 'command' | 'agent'; name: string; title: string | null; started_at: string | null;
   ended_at: string | null; duration_ms: number | null; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
-  started_turn_idx: number | null; finished_turn_idx: number | null; agent_id: string | null };
+  started_turn_idx: number | null; finished_turn_idx: number | null; agent_id: string | null;
+  /** what the finish notice said about the result (administrators) */
+  summary?: string | null };
 export type RuleHitGroup = { rule: RuleKey; severity: string; count: number; turns: number[]; findings: string[]; first_at: string | null; detail: string };
 export type SessionDetail = {
   session: SessionRow; source: Source | null; can_read_content: boolean; turns: Turn[]; rule_hits: RuleHit[]; rule_hit_groups?: RuleHitGroup[];

@@ -162,6 +162,7 @@ function Background({ tasks, loading, onJump }: { tasks?: BackgroundTask[]; load
               {b.ended_at && <span>· ended {shortWhen(b.ended_at)}</span>}
               {b.duration_ms != null && <span>· took {ms(b.duration_ms)}</span>}
             </p>
+            {b.summary && <p className="m-0 mt-1 [overflow-wrap:anywhere]" style={{ color: T.ink2 }}>Result: {b.summary}</p>}
             <p className="m-0 mt-1 flex flex-wrap gap-x-3">{go(b.started_turn_idx, 'Started in prompt')}{go(b.finished_turn_idx, 'Finished in prompt')}</p>
           </li>
         ))}
@@ -241,7 +242,7 @@ export function SessionCards({ d, sid, hits, onJump, onAllHits }: { d: SessionDe
   const p = open && panels[open];
   return (
     <>
-      <div className={`grid gap-2 ${shown.length > 6 ? 'grid-cols-2 sm:grid-cols-4 xl:grid-cols-8' : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-6'}`} data-obs-metrics>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-2" data-obs-metrics>
         {shown.map((x) => <Card key={x.k} label={x.label} value={x.value} sub={x.sub} bad={x.bad} onOpen={() => setOpen(x.k)} />)}
       </div>
       {p && <Shell title={p.title} sub={p.sub} onClose={() => setOpen(null)}>{p.body}</Shell>}
