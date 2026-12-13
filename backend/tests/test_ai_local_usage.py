@@ -633,3 +633,13 @@ def test_claude_code_reported_totals_and_pull_requests():
     recs = LU.parse_claude_code(lines, "/h/.claude/projects/p/s1.jsonl")
     assert [r.data for r in recs] == [{"reported": {"cost_usd": 1.25, "lines_added": 40, "lines_removed": 3, "api_ms": 90000}},
                                       {"pr": "https://github.com/o/r/pull/7"}]
+
+
+def test_claude_code_prompt_drops_the_apps_own_notes():
+    base = {"type": "user", "sessionId": "s1", "timestamp": "2026-12-12T10:00:00Z", "uuid": "u1", "promptId": "p1"}
+    note = {**base, "message": {"role": "user", "content": [
+        {"type": "image", "source": {}}, {"type": "text", "text": "<system-reminder>Linked sessions now</system-reminder>\nfix the logo"}]}}
+    only = {**base, "uuid": "u2", "promptId": "p2", "message": {"role": "user", "content": [
+        {"type": "image", "source": {}}, {"type": "text", "text": "<system-reminder>status only</system-reminder>"}]}}
+    texts = [r.data["text"] for r in LU.parse_claude_code([note, only], "/h/.claude/projects/p/s1.jsonl") if r.kind == "text"]
+    assert len(texts) == 1 and "system-reminder" not in texts[0] and texts[0].endswith("fix the logo")

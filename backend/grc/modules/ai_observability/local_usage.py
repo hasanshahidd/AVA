@@ -72,6 +72,7 @@ ORIGINS = ("agent", "agentless")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 # Claude Code lines that are not a person's prompt: tool output, slash-command echo, interruptions, injected notes
 _NOT_PROMPT = ("<local-command-", "[Request interrupted", "<system-reminder>", "Caveat: The messages below")
+_REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)\s*", re.S)   # notes the app adds, not the user's words
 
 
 # ─── normalised records ──────────────────────────────────────────────────────
@@ -297,8 +298,8 @@ def parse_claude_code(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
                     if not side:
                         out.append(Rec("text", sk, ts, o.get("promptId"), {"line": _sid(f"{line_id}:{tid}"), "role": "tool_output",
                                                                            "text": _blocks_text(b.get("content")), "span_id": _sid(tid)}))
-            text = _blocks_text(content) if not results else ""
-            if text and not side and not text.lstrip().startswith(_NOT_PROMPT):
+            text = _REMINDER.sub("", _blocks_text(content)).strip() if not results else ""
+            if text and text != "[image]" and not side and not text.lstrip().startswith(_NOT_PROMPT):
                 pid = str(o.get("promptId") or line_id)
                 out.append(Rec("turn", sk, ts, pid, {"name": "Claude Code"}))
                 out.append(Rec("text", sk, ts, pid, {"line": _sid(line_id), "role": "prompt", "text": text}))
