@@ -176,20 +176,22 @@ class ZoomAdapter(CollabAdapter):
                     break
                 rid = quote(str(room.get("id") or ""), safe="")
                 devs = check(self._request("GET", f"/rooms/{rid}/devices"), LABEL, "list room devices").json()
-                out.extend(_room_device(d) for d in devs.get("devices") or [] if isinstance(d, dict) and d.get("id"))
+                out.extend(_room_device(d, room) for d in devs.get("devices") or [] if isinstance(d, dict) and d.get("id"))
             if not body.get("next_page_token"):
                 break
             params = {"next_page_token": body["next_page_token"]}
         return out[:limit]
 
 
-def _room_device(d: Dict[str, Any]) -> EndpointDevice:
+def _room_device(d: Dict[str, Any], room: Optional[Dict[str, Any]] = None) -> EndpointDevice:
     macs = [m for m in d.get("device_mac_addresses") or [] if m]
     status = d.get("status")
+    # the List Zoom Rooms record rides along (room status, location, tags); its activation code is a setup secret
+    room = {k: v for k, v in (room or {}).items() if k != "activation_code"}
     return EndpointDevice(device_id=str(d["id"]), host_name=d.get("device_hostname") or None,
                           ip_address=d.get("ip_address") or None, mac_address=macs[0] if macs else None,
                           serial_number=d.get("serial_number") or None, os_name=d.get("device_system") or None,
-                          agent_status=str(status).lower() if status else None, raw=d)
+                          agent_status=str(status).lower() if status else None, raw={**d, "room": room} if room else d)
 
 
 def _recording_end(meeting: Dict[str, Any]) -> Optional[str]:

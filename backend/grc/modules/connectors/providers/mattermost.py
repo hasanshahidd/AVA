@@ -6,6 +6,12 @@ token that is a member of the target channels.
 
   * test_connection: GET  /api/v4/users/me
   * send_message:    POST /api/v4/posts  {channel_id, message}
+  * fetch_devices:   the server itself onto the inventory (self-hosted only; read-only):
+      GET /api/v4/system/ping?get_server_status=true&use_rest_semantics=true  (no permission;
+          root_status needs manage_system)
+      GET /api/v4/config/client?format=old    (build + security settings, no permission)
+      GET /api/v4/license/client?format=old   (licence, no permission)
+      GET /api/v4/cluster/status              (one asset per HA node; manage_system, else skipped)
 
 Mattermost has no meeting-scheduling or recording REST API (Calls is a plugin
 without one), so schedule_meeting raises a clear error and
@@ -17,12 +23,15 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
-from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, MeetingRequest
+from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, EndpointDevice, MeetingRequest
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, probe
 
 LABEL = "Mattermost"
+_CLOUD = (".cloud.mattermost.com",)  # Mattermost Cloud workspaces are Mattermost's hosts, not the bank's
+_LICENCE_PERSONAL = ("Name", "Email")  # the licence's customer contact (GetClientLicense)
 
 
 class MattermostAdapter(CollabAdapter):
@@ -59,6 +68,35 @@ class MattermostAdapter(CollabAdapter):
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
         return []  # no recordings API
 
+    def fetch_devices(self) -> List[EndpointDevice]:
+        """The self-hosted Mattermost server: one asset per cluster node (cluster/status, admin token),
+        else one for the server URL. Each carries the server health, build and security settings."""
+        host = (urlparse(base_url(self.console_url, LABEL)).hostname or "").lower()
+        if not host or host.endswith(_CLOUD):
+            return []
+        get = lambda path, what, **kw: check(self._request("GET", path, **kw), LABEL, what).json()  # noqa: E731
+        shared = {
+            "server": get("/system/ping", "system ping",
+                          params={"get_server_status": "true", "use_rest_semantics": "true"}),
+            "config": get("/config/client", "client config", params={"format": "old"}),
+            "license": {k: v for k, v in (get("/license/client", "client license", params={"format": "old"})
+                                          or {}).items() if k not in _LICENCE_PERSONAL},
+        }
+        try:
+            nodes = [n for n in get("/cluster/status", "cluster status") or [] if isinstance(n, dict)]
+        except RuntimeError:  # manage_system missing (a plain bot token): the server URL stands for the server
+            nodes = []
+        if not nodes:
+            return [_server(host, None, shared)]
+        return [_server(host, n, shared) for n in nodes]
+
+
+def _server(host: str, node: Optional[Dict[str, Any]], shared: Dict[str, Any]) -> EndpointDevice:
+    raw = {**({"node": node} if node else {}), **shared}
+    status = str(shared["server"].get("status") or "").lower() or None
+    return EndpointDevice(device_id=str((node or {}).get("id") or host), host_name=(node or {}).get("hostname") or host,
+                          ip_address=(node or {}).get("ipaddress") or None, agent_status=status, raw=raw)
+
 
 META = ProviderMeta(
     provider="mattermost",
@@ -69,7 +107,8 @@ META = ProviderMeta(
     fields=[
         ProviderField(key="console_url", label="Server URL", kind="url", required=True,
                       placeholder="https://mattermost.example.com", is_credential=False),
-        ProviderField(key="access_token", label="Bot / personal access token", kind="password", required=True),
+        ProviderField(key="access_token", label="Bot / personal access token", kind="password", required=True,
+                      help_text="A self-hosted server also lands on the inventory; a system-admin token adds each cluster node and the run-as-root check."),
         ProviderField(key="default_channel_id", label="Default channel id", kind="text", required=False,
                       is_credential=False, help_text="Channel used when an alert does not name one."),
     ],

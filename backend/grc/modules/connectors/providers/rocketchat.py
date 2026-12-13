@@ -6,6 +6,8 @@ on every call.
   * test_connection: GET  /api/v1/me
   * send_message:    POST /api/v1/chat.postMessage  {roomId | channel, text}
     (a target starting with '#' or '@' is sent as `channel`, otherwise as `roomId`)
+  * fetch_devices:   GET  /api/v1/statistics (read-only; `view-statistics` permission): the
+    self-hosted server onto the inventory with its host OS, Node / MongoDB versions and deployment
 
 Rocket.Chat has no meeting-scheduling or recording REST API, so
 schedule_meeting raises a clear error and list_recent_recordings returns [].
@@ -16,12 +18,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
-from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, MeetingRequest
+from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, EndpointDevice, MeetingRequest
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, probe
 
 LABEL = "Rocket.Chat"
+_CLOUD = (".rocket.chat",)  # Rocket.Chat Cloud workspaces run on Rocket.Chat's hosts, not the bank's
 
 
 class RocketChatAdapter(CollabAdapter):
@@ -61,6 +65,17 @@ class RocketChatAdapter(CollabAdapter):
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
         return []  # no recordings API
 
+    def fetch_devices(self) -> List[EndpointDevice]:
+        """The self-hosted server, from its statistics (the statistics carry no host name: the server URL names it)."""
+        host = (urlparse(base_url(self.console_url, LABEL)).hostname or "").lower()
+        if not host or host.endswith(_CLOUD):
+            return []
+        stats = check(self._request("GET", "/statistics"), LABEL, "statistics").json() or {}
+        stats.pop("statsToken", None)  # a cloud-registration token, not server data
+        os_ = stats.get("os") or {}
+        os_name = " ".join(str(x) for x in (os_.get("type"), os_.get("release")) if x) or None
+        return [EndpointDevice(device_id=str(stats.get("uniqueId") or host), host_name=host, os_name=os_name, raw=stats)]
+
 
 META = ProviderMeta(
     provider="rocketchat",
@@ -73,7 +88,8 @@ META = ProviderMeta(
                       placeholder="https://chat.example.com", is_credential=False),
         ProviderField(key="user_id", label="User id", kind="text", required=True,
                       help_text="User id shown when the personal access token was created."),
-        ProviderField(key="auth_token", label="Personal access token", kind="password", required=True),
+        ProviderField(key="auth_token", label="Personal access token", kind="password", required=True,
+                      help_text="With the view-statistics permission a self-hosted server also lands on the inventory."),
         ProviderField(key="default_channel", label="Default room", kind="text", required=False,
                       placeholder="#security-alerts", is_credential=False,
                       help_text="Room id, #channel or @user used when an alert does not name one."),
