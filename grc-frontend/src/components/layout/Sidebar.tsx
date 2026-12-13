@@ -120,8 +120,8 @@ const navigation: NavEntry[] = [
     name: 'IT Asset',
     icon: Server,
     items: [
-      { name: 'IT Asset Discovery',        href: '/asset-discovery',               icon: Radar,         requiredPermissions: ['assets:asset_inventory:*'] },
-      { name: 'Agents',                    href: '/agents',                        icon: Cpu,           requiredPermissions: ['assets:asset_inventory:*'] },
+      // the Agents page (/agents) is reached from Discovery -> Add connection -> Agent, so Discovery stays lit there
+      { name: 'IT Asset Discovery',        href: '/asset-discovery',               icon: Radar,         requiredPermissions: ['assets:asset_inventory:*'], alsoMatch: ['/agents'] },
       { name: 'IT Asset Inventory',        href: '/assets',                        icon: Server,        requiredPermissions: ['assets:asset_inventory:*'] },
       { name: 'DB & Device Health',        href: '/db-health',                     icon: Database,      requiredPermissions: ['assets:asset_inventory:*'] },
       { name: 'Licenses',                  href: '/licenses',                      icon: KeyRound,      requiredPermissions: ['assets:asset_inventory:*'] },
