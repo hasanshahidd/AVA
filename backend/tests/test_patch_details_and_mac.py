@@ -25,3 +25,12 @@ def test_microsoft_template_sentences_are_not_patch_notes():
     from grc.modules.sbp_inventory.kb_details import _BOILERPLATE
     assert _BOILERPLATE.search("The following summary outlines key issues addressed by this update. Also, included are new features.")
     assert not _BOILERPLATE.search("Addresses an issue with Canadian time zone settings where the wrong daylight saving rule applied.")
+
+
+def test_old_posture_gets_category_items_on_read_without_losing_fields():
+    from grc.routers.assets_router import _posture_with_items
+    old = {"has_antivirus": True, "categories": {"database": 1}}
+    got = _posture_with_items(old, [{"name": "PostgreSQL 18"}])
+    assert got["has_antivirus"] is True and "category_items" in got and "category_items" not in old
+    assert _posture_with_items(None, [{"name": "x"}]) is None
+    assert _posture_with_items(old, []) is old

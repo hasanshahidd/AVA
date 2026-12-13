@@ -97,6 +97,14 @@ def _load_security_compliance_controls() -> Dict[str, Any]:
         return json.load(f)
 
 
+def _posture_with_items(posture: Any, inventory: Any) -> Any:
+    """A posture stored before `category_items` existed gets them on read (no write), so category chips can filter."""
+    if not isinstance(posture, dict) or "category_items" in posture or not isinstance(inventory, list) or not inventory:
+        return posture
+    from ..modules.compliance_plugins.services.security_classifier import summarize_posture
+    return {**posture, "category_items": summarize_posture(inventory)["category_items"]}
+
+
 def _get_asset_for_user(asset_id: int, current_user: GRCUser, db: Session) -> ITAsset:
     user_tenants = get_user_tenants(current_user, db)
     asset = db.query(ITAsset).filter(
@@ -2789,7 +2797,7 @@ def get_asset_detail(
         fqdn=_g("fqdn"),
         primary_mac=_g("primary_mac"),
         detected_software_json=_g("detected_software_json"),
-        security_posture=_g("security_posture"),
+        security_posture=_posture_with_items(_g("security_posture"), _g("detected_software_json")),
         source_system=_g("source_system"),
         discovery_state=_g("discovery_state"),
         first_seen_at=_g("first_seen_at"),
@@ -4320,10 +4328,8 @@ def get_detected_software(
             posture = summarize_posture(inventory, asset.platform_properties)
         except Exception:
             posture = None
-    elif isinstance(posture, dict) and "category_items" not in posture and inventory:
-        # stored before the per-category names existed: add them on read (no write), so the chips can filter
-        from ..modules.compliance_plugins.services.security_classifier import summarize_posture
-        posture = {**posture, "category_items": summarize_posture(inventory)["category_items"]}
+    else:
+        posture = _posture_with_items(posture, inventory)
     return {
         "asset_id": asset.id,
         "inventory": inventory,
