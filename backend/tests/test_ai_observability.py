@@ -1818,3 +1818,66 @@ def test_codex_long_running_commands_and_background_flags_of_other_apps(env):
     a, b = tasks["call_A"], tasks["call_B"]
     assert (a["kind"], a["name"], a["status"], a["duration_ms"]) == ("command", "exec", "failed", 38000)   # exit code 2
     assert (b["status"], b["ended_at"]) == ("running", None)
+
+
+# ─── AI Overview summary ─────────────────────────────────────────────────────
+
+def test_summary_counts_apps_people_pcs_hits_and_open_findings(env):
+    from datetime import datetime, timedelta
+    now = datetime.utcnow()
+
+    def seed(db):
+        a = AiObsSource(tenant_id=1, fingerprint="f-a", service_name="Claude Code", catalogue_key="claude-code",
+                        host_asset_id=7, host_name="HP-PC")
+        b = AiObsSource(tenant_id=1, fingerprint="f-b", service_name="ChatGPT", catalogue_key="chatgpt",
+                        host_asset_id=8, host_name="ws02")
+        db.add_all([a, b])
+        db.flush()
+        s1 = AiObsSession(tenant_id=1, source_id=a.id, session_key="k1", started_at=now, last_at=now, user_name="ali")
+        s2 = AiObsSession(tenant_id=1, source_id=b.id, session_key="k2", started_at=now, last_at=now, user_name="ali")
+        s3 = AiObsSession(tenant_id=1, source_id=b.id, session_key="k3", started_at=now, last_at=now)
+        old = AiObsSession(tenant_id=1, source_id=a.id, session_key="k0", started_at=now - timedelta(days=10),
+                           last_at=now - timedelta(days=10), user_name="sara")
+        db.add_all([s1, s2, s3, old])
+        db.flush()
+
+        def turn(s, src, n, at, cost):
+            db.add(AiObsTurn(tenant_id=1, session_id=s.id, source_id=src.id, trace_id=f"t{s.id}-{n}", started_at=at,
+                             ended_at=at, tokens_in=10, tokens_out=90, cost_usd=cost, model="claude-opus-5-5"))
+        turn(s1, a, 1, now - timedelta(hours=1), 1.5)
+        turn(s1, a, 2, now - timedelta(hours=2), None)
+        turn(s2, b, 1, now - timedelta(hours=1), 0.5)
+        turn(s3, b, 1, now - timedelta(hours=1), 0.25)
+        turn(old, a, 1, now - timedelta(days=10), 4.0)          # previous 7 days, not this range
+        db.add_all([AiObsRuleHit(tenant_id=1, rule="data_leak", severity="high", source_id=a.id, session_id=s1.id,
+                                 host_asset_id=7, vuln_id="AGENT-AI-7-x", created_at=now),
+                    AiObsRuleHit(tenant_id=1, rule="data_leak", severity="high", source_id=a.id, session_id=s1.id,
+                                 host_asset_id=7, vuln_id="AGENT-AI-7-x", created_at=now),
+                    AiObsRuleHit(tenant_id=1, rule="risky_tool", severity="medium", source_id=b.id, session_id=s2.id,
+                                 vuln_id="AGENT-AI-8-y", created_at=now)])
+        db.add_all([Vulnerability(tenant_id=1, vuln_id="AGENT-AI-7-x", title="Personal data sent to AI", severity="high", status="open"),
+                    Vulnerability(tenant_id=1, vuln_id="AGENT-AI-8-y", title="Risky tool", severity="medium", status="resolved")])
+        db.commit()
+    q(env, seed)
+
+    r = env["client"].get("/ai-observability/summary?range=7d")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    t = d["totals"]
+    assert (t["sessions"], t["people"], t["pcs"], t["apps"], t["turns"]) == (3, 1, 2, 2, 4)
+    assert t["tokens"] == 400 and abs(t["cost_usd"] - 2.25) < 1e-9 and t["unpriced_turns"] == 1 and t["rule_hits"] == 3
+    assert d["sessions_without_person"] == 1 and d["people_total"] == 1
+    assert d["people"][0]["person"] == "ali" and d["people"][0]["apps"] == 2 and d["people"][0]["rule_hits"] == 3
+    apps = {x["key"]: x for x in d["apps"]}
+    assert apps["claude-code"]["name"] == "Claude Code" and apps["claude-code"]["rule_hits"] == 2
+    assert apps["chatgpt"]["sessions"] == 2 and apps["chatgpt"]["people"] == 1
+    assert {p["host_asset_id"]: p["host_name"] for p in d["pcs"]} == {7: "HP-PC", 8: "ws02"}
+    assert {(x["rule"], x["count"]) for x in d["rules"]} == {("data_leak", 2), ("risky_tool", 1)}
+    assert sum(x["turns"] for x in d["days"]) == 4 and sum(x["rule_hits"] for x in d["days"]) == 3
+    assert d["previous"]["turns"] == 1 and d["previous"]["people"] == 1 and d["previous"]["cost_usd"] == 4.0
+    assert d["open_findings"] == {"total": 1, "by_rule": {"data_leak": 1}}       # the resolved one is not open
+    assert d["models"] == [{"model": "claude-opus-5-5", "turns": 4, "tokens": 400, "cost_usd": 2.25, "unpriced_turns": 1}]
+
+    use(env, "beta", 1)                                                         # another tenant sees none of it
+    e = env["client"].get("/ai-observability/summary?range=7d").json()
+    assert e["totals"]["turns"] == 0 and e["open_findings"]["total"] == 0 and e["apps"] == []

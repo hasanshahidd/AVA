@@ -60,6 +60,22 @@ export type Insights = {
   sources: Source[]; gateway_included: boolean;
 };
 
+/** GET /summary (the AI Overview): usage from turns and the rule hits in the range; counts of distinct sessions,
+ *  people (the PC account, else the app's hashed user), PCs and apps. Gateway traffic is not in it. */
+export type UsageCounts = { sessions: number; people: number; pcs: number; apps: number; turns: number; tokens: number;
+  cost_usd: number; unpriced_turns: number; rule_hits: number; last_day: string | null };
+export type UsageSummary = {
+  range: Range; from: string; to: string; totals: UsageCounts; previous: UsageCounts;
+  apps: (UsageCounts & { key: string; name: string })[];
+  people: (UsageCounts & { person: string })[]; people_total: number; sessions_without_person: number;
+  pcs: (UsageCounts & { host_asset_id: number; host_name: string | null })[]; pcs_total: number;
+  rules: { rule: RuleKey; severity: string; count: number }[];
+  days: { day: string; turns: number; tokens: number; cost_usd: number; rule_hits: number;
+    by_app: Record<string, { turns: number; tokens: number; cost_usd: number }> }[];
+  models: { model: string | null; turns: number; tokens: number; cost_usd: number; unpriced_turns: number }[];
+  open_findings: { total: number; by_rule: Partial<Record<RuleKey, number>> };
+};
+
 export type SessionRow = {
   id: string; kind: 'telemetry' | 'gateway'; source_id: number | null; source: string | null; host_name: string | null;
   host_asset_id: number | null; ai_item_ref: string | null; user: string | null; session_key: string | null; turns: number;
@@ -260,6 +276,8 @@ export const QK = {
 
 const get = async <T>(path: string, params?: Record<string, unknown>) => (await apiClient.get<T>(`${B}${path}`, { params })).data;
 export const getInsights = (range: Range, f: Filters) => get<Insights>('/insights', { range, ...f });
+export const getSummary = (range: Range) => get<UsageSummary>('/summary', { range });
+export const summaryKey = (r: Range) => ['ai-obs', 'summary', r] as const;
 export const getSessions = (p: Record<string, unknown>) => get<SessionPage>('/sessions', p);
 export const getSession = (id: string) => get<SessionDetail>(`/sessions/${encodeURIComponent(id)}`);
 export const getContent = (turnId: number | string) => get<TurnContent>(`/turns/${turnId}/content`);
