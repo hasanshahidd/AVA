@@ -68,8 +68,6 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 def insights(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
-    from .local_usage import ask_range
-    ask_range(db, _tenant(db), stats.window(range)[0], host_id, source_id)   # older days: the PCs read them now
     return stats.insights(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent, host_id=host_id)
 
 
@@ -81,8 +79,6 @@ def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
-    from .local_usage import ask_range
-    ask_range(db, tid, stats.window(range)[0], host_id, source_id)          # older days: the PCs read them now
     text = check_permission(user, db, EDIT)
     out = stats.sessions_list(db, tid, rng=range, q=q, source_id=source_id, status=status, include_gateway=gateway,
                               page=page, page_size=page_size, sort=sort, with_text=text, stream=stream, agent=agent,
@@ -149,7 +145,7 @@ def turn_content(turn_id: int, request: Request, db: Session = Depends(get_db), 
     t = _turn(db, tid, turn_id)
     if not check_permission(user, db, EDIT):
         return {"status": "restricted", "items": []}
-    rows = db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id == t.id).order_by(AiObsPayload.id).all()
+    rows = db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.deleted_at.is_(None), AiObsPayload.turn_id == t.id).order_by(AiObsPayload.id).all()
     if not rows:
         s = db.get(AiObsSession, t.session_id)
         return {"status": "deleted" if s is not None and s.content_deleted_at else "not_captured", "items": [],
@@ -187,8 +183,6 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
             prompt_no[tid_] = n
     since, until = _naive(since), _naive(until)
     if since:
-        from .local_usage import ask_range
-        ask_range(db, tid, since, None, s.source_id)       # the chat's older days: its PC reads them now
         base = base.filter(T.started_at >= since)
     if until:
         base = base.filter(T.started_at <= until)
@@ -199,7 +193,7 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
     if q and q.strip() and can_read:      # text search needs the right to read the text
         like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
-        hit = db.query(AiObsPayload.turn_id).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(in_session),
+        hit = db.query(AiObsPayload.turn_id).filter(AiObsPayload.tenant_id == tid, AiObsPayload.deleted_at.is_(None), AiObsPayload.turn_id.in_(in_session),
                                                      AiObsPayload.text.ilike(like, escape="\\"))
         base = base.filter(T.id.in_(hit))
     total = base.count()
@@ -216,7 +210,7 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
         d[sp.tool_name or "tool"] = d.get(sp.tool_name or "tool", 0) + 1
     subs: Dict[str, list] = {}
     if can_read and ids:
-        for p in (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(ids))
+        for p in (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.deleted_at.is_(None), AiObsPayload.turn_id.in_(ids))
                   .order_by(AiObsPayload.id)):
             if p.agent and not p.agent.startswith("@"):
                 continue                              # a sub-agent's own line: shown under the step that started it
@@ -224,7 +218,7 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
         started = {p.agent[1:] for ps in texts.values() for p in ps if p.agent and p.agent.startswith("@")}
         if started:                                   # their lines may sit in a later turn (they ran on in the background)
             in_session = db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id)
-            for p in (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(in_session),
+            for p in (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.deleted_at.is_(None), AiObsPayload.turn_id.in_(in_session),
                                                     AiObsPayload.agent.in_(sorted(started))).order_by(AiObsPayload.id)):
                 subs.setdefault(p.agent, []).append(p)
         call_ids = {p.span_id for ps in list(texts.values()) + list(subs.values()) for p in ps
@@ -246,7 +240,7 @@ def session_conversation(sid: int, request: Request, offset: int = Query(0, ge=0
 
     def item(p):
         sp = tools.get(p.span_id) if p.role.startswith("tool") else None
-        return {"role": p.role, "text": p.text, "truncated": p.truncated, "secrets_masked": p.secrets_masked,
+        return {"id": p.id, "role": p.role, "text": p.text, "truncated": p.truncated, "secrets_masked": p.secrets_masked,
                 "pii_masked": p.pii_masked, "span_id": p.span_id, "tool": sp.tool_name if sp is not None else None,
                 "tool_status": sp.status if sp is not None else None, "tool_ms": sp.duration_ms if sp is not None else None,
                 "at": stats.iso(p.at), "agent": (p.agent or "").lstrip("@") or None}
@@ -282,10 +276,10 @@ def session_call(sid: int, call_id: str, request: Request, db: Session = Depends
                                      AiObsSpan.span_id == span_id).first())
     if sp is None:
         raise HTTPException(404, "This step was not read (it may be older than the days read so far).")
-    ps = (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(in_session),
+    ps = (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.deleted_at.is_(None), AiObsPayload.turn_id.in_(in_session),
                                         AiObsPayload.span_id == span_id).order_by(AiObsPayload.id).all())
     started = next((p.agent[1:] for p in ps if p.agent and p.agent.startswith("@")), None)
-    subs = (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.turn_id.in_(in_session),
+    subs = (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.deleted_at.is_(None), AiObsPayload.turn_id.in_(in_session),
                                           AiObsPayload.agent == started).order_by(AiObsPayload.id).all()) if started else []
     tools = {x.span_id: x for x in db.query(AiObsSpan).filter(
         AiObsSpan.tenant_id == tid, AiObsSpan.turn_id.in_(in_session), AiObsSpan.kind == "execute_tool",
@@ -298,7 +292,7 @@ def session_call(sid: int, call_id: str, request: Request, db: Session = Depends
 
     def item(p):
         x = tools.get(p.span_id) if p.role.startswith("tool") else None
-        return {"role": p.role, "text": p.text, "truncated": p.truncated, "secrets_masked": p.secrets_masked,
+        return {"id": p.id, "role": p.role, "text": p.text, "truncated": p.truncated, "secrets_masked": p.secrets_masked,
                 "pii_masked": p.pii_masked, "span_id": p.span_id, "tool": x.tool_name if x is not None else None,
                 "tool_status": x.status if x is not None else None, "tool_ms": x.duration_ms if x is not None else None,
                 "at": stats.iso(p.at), "agent": (p.agent or "").lstrip("@") or None}
@@ -336,6 +330,50 @@ def delete_session(sid: int, request: Request, level: Literal["content", "sessio
     if n == 0:
         raise HTTPException(409, "This session has no captured text.")
     return _deleted(request, db, user, tid, [s.id], level, n)
+
+
+@router.delete("/sessions/{sid}/items/{item_id}", description="Delete one message or tool step's captured text from "
+                                                             "a session's chat (it stays deleted when the PC is read "
+                                                             "again). Cannot be undone")
+def delete_session_item(sid: int, item_id: int, request: Request, db: Session = Depends(get_db),
+                        user=Depends(require_edit)):
+    tid = _tenant(db)
+    s = _session(db, tid, sid)
+    in_session = db.query(AiObsTurn.id).filter(AiObsTurn.tenant_id == tid, AiObsTurn.session_id == s.id)
+    p = (db.query(AiObsPayload).filter(AiObsPayload.tenant_id == tid, AiObsPayload.id == item_id,
+                                       AiObsPayload.turn_id.in_(in_session), AiObsPayload.deleted_at.is_(None)).first())
+    if p is None:
+        raise HTTPException(404, "That message is not in this session (or was already deleted).")
+    role = p.role
+    # the row stays as an empty marker: a later read of the same file finds it and does not bring the text back
+    p.text, p.truncated, p.deleted_at = "", False, datetime.utcnow()
+    _audit(request, db, user, tid, "delete", "ai_observability_session", s.id, s.session_key,
+           f"Deleted one {role.replace('_', ' ')} from the captured text of AI observability session {s.id}")
+    db.commit()
+    return {"deleted": item_id}
+
+
+class ReadOlder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    since: datetime
+    host_id: Optional[int] = None
+    source_id: Optional[int] = None
+
+
+@router.post("/read-older", description="After the user confirms: the PCs read their AI history back to since (agent: "
+                                        "at its next check-in; agentless: a read starts now). Per PC, what was asked")
+def read_older(body: ReadOlder, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    from .local_usage import ask_range
+    tid = _tenant(db)
+    since = _naive(body.since)
+    try:
+        pcs = ask_range(db, tid, since, body.host_id, body.source_id, _who(user))
+    except Exception:  # noqa: BLE001
+        raise HTTPException(500, "The request could not be saved. Try again.")
+    _audit(request, db, user, tid, "update", "ai_observability_sources", None, "older AI history",
+           f"Asked {len(pcs)} PC(s) to read their AI history back to {since:%Y-%m-%d %H:%M} UTC")
+    db.commit()
+    return {"since": stats.iso(since), "pcs": pcs}
 
 
 class BulkDelete(BaseModel):

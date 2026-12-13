@@ -977,6 +977,9 @@ def _store_ai_usage(db: Session, agent, body: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": True, "reset": True}
     out = {"ok": True, **store_push(db, agent.tenant_id, host, body, "agent")}
     out["want"] = wanted_since(db, agent.tenant_id, host.id)   # agents >= 1.4.2 read that history next
+    if out["want"]:
+        from grc.modules.ai_observability.local_usage import note_sent
+        note_sent(db, agent.tenant_id, host.id)                  # the request reached the PC (shown on the reading bar)
     if _version_tuple(getattr(agent, "agent_version", None)) >= (1, 4, 6):
         from grc.modules.ai_observability.local_usage import reread_keys
         keys = reread_keys(db, agent.tenant_id, host.id)

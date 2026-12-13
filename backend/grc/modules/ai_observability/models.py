@@ -82,10 +82,14 @@ class AiObsSource(Base):
     synced_at = Column(DateTime, nullable=True)
     sync_origin = Column(String(12), nullable=True)          # agent | agentless
     sync_state = Column(JSON, nullable=True)                 # agentless read positions {path: bytes read}
+    deleted_keys = Column(JSON, nullable=True)             # sessions an admin deleted: never recorded again
     read_rev = Column(Integer, nullable=True)                # the reading rules this source's history was read with
     sync_ahead = Column(BigInteger, nullable=True)           # bytes of new / last-24-hour history not read yet
     sync_range = Column(BigInteger, nullable=True)           # bytes of the days a user asked for (want_since on)
     sync_range_left = Column(BigInteger, nullable=True)      # ... of them not read yet (None: not reported yet)
+    want_at = Column(DateTime, nullable=True)                # when a user confirmed that request
+    want_by = Column(String(200), nullable=True)             # who confirmed it
+    want_sent_at = Column(DateTime, nullable=True)           # when the PC got it (agent reply / agentless read began)
     want_since = Column(DateTime, nullable=True)             # a user asked for history back to here: read it next
     unscanned_at = Column(DateTime, nullable=True)                  # the last time that happened
     first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -208,6 +212,7 @@ class AiObsPayload(Base):
     at = Column(DateTime, nullable=True)                     # when the line was written (chat order); None: stored before
     # a sub-agent's own lines: its id; the parent's tool output that started it: "@" + its id
     agent = Column(String(40), nullable=True)
+    deleted_at = Column(DateTime, nullable=True)   # one item deleted by an admin: kept empty so a re-read skips it
 
 
 class AiObsMetricPoint(Base):

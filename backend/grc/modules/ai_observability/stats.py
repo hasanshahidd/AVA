@@ -93,7 +93,9 @@ def sync_view(s: AiObsSource) -> Dict[str, Any]:
             "percent": round(100 * done / total, 1) if total else None,
             "ahead": s.sync_ahead,   # bytes of new / last-24-hour history still unread (None: an older agent)
             # the older days a user asked for: their size and what is left to read (None until measured)
-            "range": {"since": iso(s.want_since), "total": s.sync_range, "left": s.sync_range_left}
+            "range": {"since": iso(s.want_since), "total": s.sync_range, "left": s.sync_range_left,
+                      # the request: when and by whom it was confirmed, and when the PC got it (None: not yet)
+                      "asked_at": iso(s.want_at), "asked_by": s.want_by, "sent_at": iso(s.want_sent_at)}
             if s.want_since else None}
 
 
