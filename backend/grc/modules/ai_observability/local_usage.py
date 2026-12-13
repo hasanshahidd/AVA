@@ -66,7 +66,8 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
                        "payload.input": 8192, "payload.last_agent_message": 512}},
 }
 STRING_CAP_TEXT, STRING_CAP_NO_TEXT = 32768, 512        # other strings, with / without text capture
-TOOL_TEXT_CAP = 8192                                     # tool input / output text kept per step
+TOOL_TEXT_CAP = 8192
+MAX_MS = 2 ** 31 - 1          # durations are INTEGER columns (a step left open for weeks must not fail the push)                                     # tool input / output text kept per step
 MAX_FILES = 200                  # per push
 MAX_LINES = 40_000               # per push
 MAX_TURNS_PER_PUSH = 20_000      # a history chunk is never cut by the OTLP per-batch caps
@@ -502,7 +503,7 @@ def parse_codex(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 
 _SHELL_WRAPPERS = {"bash", "sh", "zsh", "-lc", "-c", "/c", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "-command",
                    "-noprofile", "sudo", "env", "time", "nohup"}
-_FILE_KEYS = ("file_path", "path", "notebook_path", "filePath")
+_FILE_KEYS = ("file_path", "path", "notebook_path", "filePath", "target_file")
 _ENV_SET = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", re.M)
 
@@ -534,7 +535,7 @@ def tool_target(name: Any, args: Any) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     if name.startswith("mcp__"):
         out["mcp"] = name.split("__")[1][:100] if name.count("__") >= 2 else name[5:105]
-    if name in ("Task", "Agent", "spawn_agent"):
+    if name in ("Task", "Agent", "spawn_agent", "subagent"):
         out["subagent"] = True
     if isinstance(args, dict):
         f = next((args[k] for k in _FILE_KEYS if isinstance(args.get(k), str) and args[k]), None)
@@ -710,7 +711,7 @@ class _Store:
         self.spans[(t.session_id, sid)] = sp
         self.b.__dict__.setdefault("usage_spans", {})[(t.session_id, sid)] = sp
         if end is not None:
-            sp.duration_ms = min(max(sp.duration_ms or 0, int((end - sp.started_at).total_seconds() * 1000)), 2 ** 31 - 1)
+            sp.duration_ms = min(max(sp.duration_ms or 0, int((end - sp.started_at).total_seconds() * 1000)), MAX_MS)
         for k in ("tokens_in", "tokens_out", "cache_read", "cache_write"):
             if d.get(k):
                 setattr(sp, k, max(getattr(sp, k) or 0, d[k]))
@@ -831,7 +832,7 @@ class _Store:
                         t, {"span_id": _sid(f"turn:{r.turn}"), "kind": "invoke_agent", "name": self.f["key"],
                             "start": t.started_at})
                     if r.data.get("duration_ms"):
-                        root.duration_ms = max(root.duration_ms or 0, r.data["duration_ms"])
+                        root.duration_ms = min(max(root.duration_ms or 0, int(r.data["duration_ms"])), MAX_MS)
                     if r.data.get("aborted"):
                         root.error_type = "stopped by the user"
                     if r.data.get("first_token_ms"):
@@ -865,7 +866,7 @@ class _Store:
         for t_id, last in self.last.items():          # the turn lasts until its latest line (answer time)
             root = self.db.query(AiObsSpan).filter(AiObsSpan.turn_id == t_id, AiObsSpan.kind == "invoke_agent").first()
             if root is not None and last > root.started_at:
-                root.duration_ms = max(root.duration_ms or 0, int((last - root.started_at).total_seconds() * 1000))
+                root.duration_ms = min(max(root.duration_ms or 0, int((last - root.started_at).total_seconds() * 1000)), MAX_MS)
         for sk, m in meta.items():
             s = self.b.sessions.get((self.src.id, sk[:128]))
             if s is None and (m.get("title") or m.get("reported") or m.get("prs")):
@@ -963,30 +964,51 @@ WHOLE_FILE_MAX = 32 << 20         # a "json" history file larger than this is no
 RECENT_FIRST = timedelta(days=1)
 
 
-def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int, host_id: int) -> None:
-    """A user looks further back than the collectors have read: they read that part next (agent: its next push reply;
-    agentless: a read of this host's AI history starts now, with the host's saved scan login)."""
-    if since >= now - RECENT_FIRST:
-        return
-    changed = False
+def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int, host_id: int,
+               who: str) -> Dict[str, Any]:
+    """A user confirmed reading further back than the collectors have read: they read that part next (agent: its next
+    push reply; agentless: a read of this host's AI history starts now, with the host's saved scan login)."""
+    asked, done = [], []
     for s in srcs:
-        if (s.sync_total or 0) > (s.sync_done or 0) and (s.want_since is None or since < s.want_since):
-            s.want_since, changed = since, True
+        if (s.sync_total or 0) <= (s.sync_done or 0):
+            done.append(s)                           # nothing older left on the PC: already all read
+        elif s.want_since is None or since < s.want_since:
+            s.want_since, s.want_at, s.want_by, s.want_sent_at = since, now, who[:200], None
             s.sync_range = s.sync_range_left = None  # unknown until the next read measures the new range
-    if changed:
-        db.commit()
-        if any(s.sync_origin == "agentless" for s in srcs):
-            from grc.modules.compliance_plugins.services.ai_usage_agentless import read_now
-            read_now(db, tenant_id, host_id)
+            asked.append(s)
+        else:
+            asked.append(s)                          # already asked for these days (or more): still being read
+    db.commit()
+    origin = next((s.sync_origin for s in srcs if s.sync_origin), None)
+    note = None
+    if origin == "agentless" and asked:
+        from grc.modules.compliance_plugins.services.ai_usage_agentless import read_now
+        if read_now(db, tenant_id, host_id):
+            for s in asked:
+                s.want_sent_at = s.want_sent_at or now
+            db.commit()
+        else:
+            note = "No saved login covers this PC, so the next scan reads these days."
+    elif asked:
+        note = "Its agent gets the request at its next check-in (about every minute)."
+    names = lambda xs: sorted({USAGE_SOURCES.get(k, {}).get("name", k) for k in (_key_of(s) for s in xs) if k})
+    return {"host_id": host_id, "host_name": srcs[0].host_name, "origin": origin, "apps": names(asked),
+            "all_read": names(done), "note": note}
+
+
+def _key_of(s: AiObsSource) -> Optional[str]:
+    return next((k for k in USAGE_SOURCES
+                 if hashlib.sha256(f"local|{s.host_asset_id}|{k}".encode()).hexdigest() == s.fingerprint), None)
 
 
 def ask_range(db: Session, tenant_id: int, since: datetime, host_id: Optional[int] = None,
-              source_id: Optional[int] = None) -> None:
-    """AI Observability shows days back to since: each PC whose AI history is read (agent / agentless) reads them next
-    (no-op for the last day, which is read anyway). Never raises: the page must still load."""
+              source_id: Optional[int] = None, who: str = "") -> List[Dict[str, Any]]:
+    """A user confirmed: each PC whose AI history is read (agent / agentless) reads its days back to since next (the
+    last day is read anyway). One entry per PC: which apps were asked, which are already all read."""
     now = datetime.utcnow()
     if since >= now - RECENT_FIRST:
-        return
+        return []
+    out: List[Dict[str, Any]] = []
     try:
         q = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.sync_origin.isnot(None),
                                          AiObsSource.host_asset_id.isnot(None))
@@ -998,10 +1020,12 @@ def ask_range(db: Session, tenant_id: int, since: datetime, host_id: Optional[in
         for s in q.all():
             by_host.setdefault(s.host_asset_id, []).append(s)
         for hid, srcs in by_host.items():
-            _note_wish(db, srcs, since, now, tenant_id, hid)
+            out.append(_note_wish(db, srcs, since, now, tenant_id, hid, who))
     except Exception:  # noqa: BLE001
         db.rollback()
-        logger.info("AI usage: older days not requested", exc_info=True)
+        logger.warning("AI usage: older days not requested", exc_info=True)
+        raise
+    return out
 
 
 # Raised when a program's reading rules change so that history already read holds less than a new read would
@@ -1039,6 +1063,15 @@ def wants_reading(db: Session, tenant_id: int, host_id: int) -> bool:
     return db.query(AiObsSource.id).filter(
         AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint.in_(fps), AiObsSource.want_since.isnot(None),
         (AiObsSource.sync_range_left.is_(None)) | (AiObsSource.sync_range_left > 0)).first() is not None
+
+
+def note_sent(db: Session, tenant_id: int, host_id: int) -> None:
+    """The agent's reply carried the older-days request: it has it now."""
+    fps = [hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest() for k in USAGE_SOURCES]
+    db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint.in_(fps),
+                                 AiObsSource.want_since.isnot(None), AiObsSource.want_sent_at.is_(None)) \
+        .update({"want_sent_at": datetime.utcnow()}, synchronize_session=False)
+    db.commit()
 
 
 def wanted_since(db: Session, tenant_id: int, host_id: int) -> Optional[str]:
@@ -1253,7 +1286,6 @@ def host_usage(db: Session, tenant_id: int, host_id: int, key: Optional[str] = N
         return base
     S, T = AiObsSession, AiObsTurn
     by_id = {src.id: fps[src.fingerprint] for src in srcs}
-    _note_wish(db, srcs, since, now, tenant_id, host_id)
 
     def scoped(q, model, ids):
         q = q.filter(model.tenant_id == tenant_id, model.source_id.in_(ids))
