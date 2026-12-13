@@ -13,6 +13,10 @@ token that is a member of the target channels.
       GET /api/v4/license/client?format=old   (licence, no permission)
       GET /api/v4/cluster/status              (one asset per HA node; manage_system, else skipped)
       GET /api/v4/analytics/old?name=standard|extra_counts  (server counts; get_analytics, else a note)
+      GET /api/v4/system/support_packet?basic_server_logs=false  (a ZIP; a system-console read permission
+          and an E10/E20 licence, else a note): each node's diagnostics.yaml (OS, kernel, memory, database
+          type/version, file store, LDAP / SAML / TLS certificate status, config flags). Read in memory; the
+          other files (logs, sanitized config, stats, jobs, plugins) are not read.
   * reports (sync history): GET /api/v4/audits?page&per_page (read_audits, else a note)
 
 Mattermost has no meeting-scheduling or recording REST API (Calls is a plugin
@@ -23,8 +27,14 @@ API reference: https://developers.mattermost.com/api-documentation/
 """
 from __future__ import annotations
 
+import io
+import json
+import posixpath
+import zipfile
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+
+import yaml
 from urllib.parse import urlparse
 
 from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, EndpointDevice, MeetingRequest
@@ -37,6 +47,8 @@ _CLOUD = (".cloud.mattermost.com",)  # Mattermost Cloud workspaces are Mattermos
 _LICENCE_PERSONAL = ("Name", "Email")  # the licence's customer contact (GetClientLicense)
 _CONFIG_SECRETS = ("GoogleDeveloperKey", "GiphySdkKey", "AsymmetricSigningPublicKey")  # API keys handed to clients
 _AUDIT_PAGE = 200
+_PACKET_MAX = 50 * 1024 * 1024    # an older server ignores basic_server_logs=false and zips its logs too
+_DIAGNOSTICS_MAX = 1024 * 1024     # diagnostics.yaml is a few KB; a bigger member is not unpacked
 
 
 class MattermostAdapter(CollabAdapter):
@@ -96,6 +108,7 @@ class MattermostAdapter(CollabAdapter):
             counts.update({r["name"]: r.get("value") for r in rows or [] if isinstance(r, dict) and r.get("name")})
         if counts:
             shared["analytics"] = counts
+        packet = optional(self.read_notes, "support packet", self._support_packet) or {}
         audits = optional(self.read_notes, "audits", self._audits)
         self.reports = {"audits": audits} if audits is not None else {}
         try:
@@ -103,8 +116,30 @@ class MattermostAdapter(CollabAdapter):
         except RuntimeError:  # manage_system missing (a plain bot token): the server URL stands for the server
             nodes = []
         if not nodes:
-            return [_server(host, None, shared)]
-        return [_server(host, n, shared) for n in nodes]
+            return [_server(host, None, shared, packet)]
+        return [_server(host, n, shared, packet) for n in nodes]
+
+    def _support_packet(self) -> Dict[str, Dict[str, Any]]:
+        """{node folder ("" standalone, the node's host name in a cluster): its diagnostics.yaml}."""
+        resp = check(self._request("GET", "/system/support_packet", params={"basic_server_logs": "false"},
+                                   stream=True), LABEL, "support packet")
+        try:
+            body = resp.raw.read(_PACKET_MAX + 1, decode_content=True)
+        finally:
+            resp.close()
+        if len(body) > _PACKET_MAX:
+            raise RuntimeError(f"packet larger than {_PACKET_MAX // (1024 * 1024)} MB")
+        out: Dict[str, Dict[str, Any]] = {}
+        with zipfile.ZipFile(io.BytesIO(body)) as zf:
+            for info in zf.infolist():
+                if posixpath.basename(info.filename) != "diagnostics.yaml" or info.file_size > _DIAGNOSTICS_MAX:
+                    continue
+                diag = yaml.safe_load(zf.read(info))
+                if isinstance(diag, dict):  # YAML timestamps -> ISO strings, so the record stores as JSON
+                    out[posixpath.dirname(info.filename)] = json.loads(json.dumps(diag, default=str))
+        if not out:
+            raise RuntimeError("no diagnostics.yaml in the packet (server older than 9.11)")
+        return out
 
 
     def _audits(self) -> List[Dict[str, Any]]:
@@ -118,11 +153,18 @@ class MattermostAdapter(CollabAdapter):
         return pages(page)
 
 
-def _server(host: str, node: Optional[Dict[str, Any]], shared: Dict[str, Any]) -> EndpointDevice:
-    raw = {**({"node": node} if node else {}), **shared}
+def _server(host: str, node: Optional[Dict[str, Any]], shared: Dict[str, Any],
+            packet: Dict[str, Dict[str, Any]]) -> EndpointDevice:
+    name = (node or {}).get("hostname") or host
+    diag = packet.get(name) or packet.get("") or (next(iter(packet.values())) if len(packet) == 1 else None)
+    raw = {**({"node": node} if node else {}), **shared, **({"support_packet": diag} if diag else {})}
     status = str(shared["server"].get("status") or "").lower() or None
-    return EndpointDevice(device_id=str((node or {}).get("id") or host), host_name=(node or {}).get("hostname") or host,
-                          ip_address=(node or {}).get("ipaddress") or None, agent_status=status, raw=raw)
+    srv = (diag or {}).get("server") or {}
+    os_name = ((srv.get("os_release") or {}).get("pretty_name")
+               or " ".join(str(x) for x in (srv.get("os"), srv.get("kernel_release")) if x) or None)
+    return EndpointDevice(device_id=str((node or {}).get("id") or host), host_name=name,
+                          ip_address=(node or {}).get("ipaddress") or None, os_name=os_name,
+                          agent_status=status, raw=raw)
 
 
 META = ProviderMeta(

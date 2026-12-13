@@ -39,6 +39,12 @@ from .msteams import MsTeamsAdapter, tenant_record
 logger = logging.getLogger(__name__)
 
 LABEL = "Office 365"
+_BATCH_SIZE = 20  # Graph JSON batching ceiling
+# Returned only by a single-device GET that $selects them (the list answers null / 0). Never asked for: notes
+# (admin free text that can name people), udid / iccid (personal), activationLockBypassCode and
+# remoteAssistanceSessionUrl (secrets).
+_SINGLE_GET_ONLY = ("ethernetMacAddress", "physicalMemoryInBytes")
+_SINGLE_GET_SELECT = ",".join(("id",) + _SINGLE_GET_ONLY)
 
 
 class Office365Adapter(CollabAdapter):
@@ -127,8 +133,46 @@ class Office365Adapter(CollabAdapter):
         return host, raw
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
-        return intune_managed_devices(lambda url, params=None: self._request("GET", url, params=params),
-                                      LABEL, limit=limit)
+        self.read_notes = getattr(self, "read_notes", None) or {}
+        devices = intune_managed_devices(lambda url, params=None: self._request("GET", url, params=params),
+                                         LABEL, limit=limit)
+        details = self._device_details([d.device_id for d in devices]) or {}
+        for d in devices:
+            extra = details.get(d.device_id) or {}
+            d.raw = {**(d.raw or {}), **extra}
+            d.mac_address = d.mac_address or extra.get("ethernetMacAddress")
+        return devices
+
+    def _device_details(self, ids: List[str]) -> Optional[Dict[str, Dict[str, Any]]]:
+        """Intune properties Graph returns only on a single-device GET that $selects them (the list answers
+        null / 0), one GET per device sent through JSON batching (20 per call). None, with a read note, when
+        not one could be read."""
+        what = "Intune device details"
+        urls = {i: f"/deviceManagement/managedDevices/{i}?$select={_SINGLE_GET_SELECT}" for i in ids if i}
+        out: Dict[str, Dict[str, Any]] = {}
+        failed: Dict[int, int] = {}
+        try:
+            items = list(urls.items())
+            for n in range(0, len(items), _BATCH_SIZE):
+                chunk = items[n:n + _BATCH_SIZE]
+                body = check(self._request("POST", "/$batch", json={"requests": [
+                    {"id": str(k), "method": "GET", "url": u} for k, (_, u) in enumerate(chunk)]}), LABEL, what).json()
+                for r in (body or {}).get("responses") or []:
+                    status = int(r.get("status") or 0)
+                    if status == 200 and isinstance(r.get("body"), dict):
+                        out[chunk[int(r["id"])][0]] = {k: v for k, v in r["body"].items()
+                                                       if k in _SINGLE_GET_ONLY and v not in (None, "", 0)}
+                    else:
+                        failed[status] = failed.get(status, 0) + 1
+        except Exception as exc:  # noqa: BLE001 - optional detail never fails the device sync
+            logger.warning("Office 365 %s not read: %s", what, exc)
+            self.read_notes[what] = f"not read: {str(exc)[:200]}"
+            return None
+        if urls and not out:
+            self.read_notes[what] = f"not read: every request answered {sorted(failed)}"
+            return None
+        self.read_notes[what] = f"{len(out)} of {len(urls)} read" + (f" (failed: {failed})" if failed else "")
+        return out
 
 
 def _utc_local(dt: datetime) -> str:

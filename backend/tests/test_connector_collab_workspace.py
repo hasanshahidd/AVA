@@ -96,6 +96,8 @@ def test_slack_workspace_lands_on_the_matching_asset_with_logs_in_history(fake, 
     db.refresh(known)
     data = known.platform_properties["connector_slack"]["data"]
     assert data["team_name"] == "Bank" and data["file_uploads"] == "allow_all" and data["edit_window_mins"] == 15
+    assert data["email_domain"] == "bank.example"                         # sign-up domain, not an address
+    assert res.details["workspace"]["team.email_domain"] == "bank.example"
     assert data["members"] == 2 and data["billable_members"] == 1 and data["bot_app_id"] == "A1"
     logs = res.details["reports"]["integration_logs"]
     assert logs["count"] == 2                                              # both pages followed

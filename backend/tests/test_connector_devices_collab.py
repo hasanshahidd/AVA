@@ -294,6 +294,12 @@ def _o365_mock(monkeypatch, *, devices_status=200):
             "userPrincipalName": "jane@bank.example", "emailAddress": "jane@bank.example", "userDisplayName": "Jane Doe"}]}
     m.route("GET", "/v1.0/deviceManagement/managedDevices", auth=bearer("tok"), query={"$skiptoken"},
             required={"$top"}, reply=devices)
+
+    def batch(r):  # POST /$batch: one GET /deviceManagement/managedDevices/{id}?$select=... per device
+        return {"responses": [{"id": q["id"], "status": 200, "body": {
+            "id": "md-1", "ethernetMacAddress": "AABBCCDDEEFF", "physicalMemoryInBytes": 17179869184}}
+            for q in r.json["requests"]]}
+    m.route("POST", "/v1.0/\\$batch", auth=bearer("tok"), json={"requests"}, reply=batch)
     m.start(monkeypatch)
     return m
 
@@ -317,6 +323,11 @@ def test_office365_intune_devices_land_on_assets_and_score(monkeypatch, db):
     by = _factors(a)
     assert by["office365__compliance"]["score"] == 1.0 and by["office365__encrypted"]["score"] == 1.0
     assert by["office365__jailbroken"]["score"] == 0.0
+    # per-device GET (batched): the fields the list leaves empty, and nothing personal asked for
+    assert sec["data"]["ethernet_mac"] == "AABBCCDDEEFF" and sec["data"]["memory"] == 17179869184
+    asked = [q["url"] for c in m.requests_to(r"/v1\.0/\$batch", "POST") for q in c.json["requests"]]
+    assert asked == ["/deviceManagement/managedDevices/md-1?$select=id,ethernetMacAddress,physicalMemoryInBytes"]
+    assert res.details["extra_reads"]["Intune device details"] == "1 of 1 read"
 
 
 def test_office365_intune_permission_missing_keeps_collab_sync_ok(monkeypatch, db):
@@ -376,6 +387,102 @@ MM_ANALYTICS = {"standard": [{"name": n, "value": v} for n, v in (
 MM_AUDITS = [{"id": "au1", "create_at": 1765600000000, "user_id": "U1", "action": "/api/v4/users/login",
               "extra_info": "success", "ip_address": "10.40.0.50", "session_id": "SESSION-SECRET"}]
 
+# GET /api/v4/system/support_packet: a ZIP; in a cluster each node's files sit in a folder named for its host.
+# diagnostics.yaml follows model.SupportPacketDiagnostics (server/public/model/support_packet.go).
+MM_DIAGNOSTICS = """version: "2.0"
+license:
+  company: Bank
+  users: 500
+  sku_short_name: enterprise
+  is_trial: false
+  expires_at: 2027-06-30T00:00:00Z
+server:
+  os: linux
+  architecture: amd64
+  os_release:
+    id: ubuntu
+    version_id: "22.04"
+    platform_id: ""
+    pretty_name: Ubuntu 22.04.5 LTS
+  kernel_release: 5.15.0-125-generic
+  running_in_container: false
+  hostname: {host}
+  installation_type: deb_package
+  cpu_cores: 8
+  total_memory_mb: 32096
+  available_memory_mb: 20480
+  swap_total_mb: 4096
+  load_average_1m: 0.42
+  started_at: 2026-12-01T08:00:00Z
+  host_started_at: 2026-11-20T06:00:00Z
+  open_file_descriptors: 812
+  max_file_descriptors: 65536
+  running_as_root: true
+  version: 10.5.2
+  build_hash: a1b2c3
+  go_version: go1.23.6
+config:
+  store_type: database
+  audit_logging_configured: false
+database:
+  type: postgres
+  version: "16.4"
+  schema_version: "136"
+  master_connections: 20
+  replicas_online: 1
+  deadlocks: 0
+file_store:
+  file_status: OK
+  file_driver: amazons3
+  filesystem_type: ext4
+  total_mb: 512000
+  available_mb: 401000
+cluster:
+  id: c1
+  number_of_nodes: 2
+  number_of_connected_nodes: 2
+  is_leader: {leader}
+notifications:
+  email:
+    status: OK
+    error: ""
+  push:
+    status: OK
+    error: ""
+ldap:
+  status: OK
+  server_name: Microsoft Active Directory
+  server_version: "10.0"
+saml:
+  provider_type: adfs
+  status: OK
+  idp_certificate:
+    common_name: adfs.bank.example
+    issuer: Bank Issuing CA
+    not_after: 2028-03-01T00:00:00Z
+tls:
+  certificate:
+    common_name: mm.bank.example
+    issuer: Bank Issuing CA
+    not_after: 2025-01-01T00:00:00Z
+elastic:
+  status: OK
+  backend: elasticsearch
+  server_version: 8.15.0
+"""
+
+
+def _mm_packet():
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for host, leader in (("mm-app-1", "true"), ("mm-app-2", "false")):
+            zf.writestr(f"{host}/diagnostics.yaml", MM_DIAGNOSTICS.format(host=host, leader=leader))
+            zf.writestr(f"{host}/mattermost.log", "jane@bank.example logged in\n")  # never unpacked
+        zf.writestr("stats.yaml", "registered_users: 412\n")
+    return buf.getvalue()
+
 
 def _mm_mock(monkeypatch, *, cluster_status=200, nodes=MM_NODES):
     m = VendorMock("mm.bank.example")
@@ -390,6 +497,9 @@ def _mm_mock(monkeypatch, *, cluster_status=200, nodes=MM_NODES):
             reply=lambda r: (cluster_status, MM_ANALYTICS[r.query["name"]] if cluster_status == 200 else {"id": "x"}))
     m.route("GET", "/api/v4/audits", auth=bearer("mm-tok"), required={"page", "per_page"},
             reply=lambda r: (cluster_status, (MM_AUDITS if r.query["page"] == "0" else []) if cluster_status == 200 else {}))
+    m.route("GET", "/api/v4/system/support_packet", auth=bearer("mm-tok"), required={"basic_server_logs"},
+            reply=lambda r: (200, _mm_packet(), {"Content-Type": "application/zip"}) if cluster_status == 200
+            else (403, {"id": "api.context.permissions.app_error"}))
     m.start(monkeypatch)
     return m
 
@@ -416,10 +526,21 @@ def test_mattermost_cluster_nodes_land_on_assets_and_score(monkeypatch, db):
     assert sec["data"]["users_monthly_active"] == 420 and sec["data"]["file_bytes"] == 123456789
     assert res.details["reports"]["audits"]["count"] == 1 and "SESSION-SECRET" not in str(res.details)
     assert res.details["extra_reads"]["audits"] == "1 rows"
+    # support packet: the node's own diagnostics.yaml, read in memory; logs never unpacked
+    sp = sec["data"]
+    assert a.os_version and "ubuntu" in a.os_version.lower()
+    assert (sp["os_id"], sp["kernel"], sp["db_type"], sp["db_version"]) == ("ubuntu", "5.15.0-125-generic", "postgres", "16.4")
+    assert sp["cluster_leader"] is True and sp["memory_mb"] == 32096 and sp["config_store"] == "database"
+    assert sp["ldap_server"] == "Microsoft Active Directory" and sp["tls_cert_expires"].startswith("2025-01-01")
+    assert sec["all_fields"]["support_packet.server.hostname"] == "mm-app-1"
+    assert db.query(ITAsset).filter(ITAsset.host_name == "mm-app-2").one().platform_properties[
+        "connector_mattermost"]["data"]["cluster_leader"] is False
+    assert res.details["extra_reads"]["support packet"] == "read"
     by = _factors(a)
     assert by["mattermost__server_status"]["score"] == 0.0 and by["mattermost__filestore_status"]["score"] == 1.0
     assert by["mattermost__runs_as_root"]["score"] == 1.0 and by["mattermost__enforce_mfa"]["score"] == 0.5
     assert by["mattermost__open_server"]["score"] == 0.5 and by["mattermost__public_links"]["score"] == 0.0
+    assert by["mattermost__audit_logging"]["score"] == 1.0 and by["mattermost__tls_cert_expires"]["score"] == 1.0
 
 
 def test_mattermost_plain_bot_token_lands_the_server_url(monkeypatch, db):
@@ -430,6 +551,7 @@ def test_mattermost_plain_bot_token_lands_the_server_url(monkeypatch, db):
         m.stop()
     assert res.success and not res.errors and "devices_error" not in res.details
     assert res.details["extra_reads"]["audits"].startswith("not read: ")      # no read_audits: a note, not a failure
+    assert res.details["extra_reads"]["support packet"].startswith("not read: ")  # no console permission / licence
     assert "reports" not in res.details
     a = db.query(ITAsset).one()
     assert a.host_name == "mm.bank.example" and a.platform_properties["connector_mattermost"]["record_id"] == "mm.bank.example"
@@ -477,7 +599,7 @@ RC_STATS = {"_id": "6a708537c8fc3c65b1808baf", "uniqueId": "2d3ad4fb-d515-4f09-8
             "totalUsers": 412, "createdAt": "2026-08-03T12:10:31.265Z", "_updatedAt": "2026-08-03T12:10:31.426Z",
             "statsToken": "STATS-SECRET", "success": True, "tag": "8.7.0", "branch": "master", "enterpriseReady": True,
             "deploymentFingerprintVerified": True, "activeUsers": 380, "nonActiveUsers": 32, "activeGuests": 4,
-            "appUsers": 2, "onlineUsers": 120, "totalUserTOTP": 210, "totalRooms": 90, "totalChannels": 50,
+            "appUsers": 2, "onlineUsers": 120, "totalUserTOTP": 210, "totalUserEmail2fa": 35, "totalRooms": 90, "totalChannels": 50,
             "totalPrivateGroups": 30, "totalMessages": 150000, "totalE2ERooms": 5, "uploadsTotal": 800,
             "uploadsTotalSize": 987654321, "fileStoreType": "GridFS", "lastLogin": "2026-12-13T08:00:00.000Z",
             "lastMessageSentAt": "2026-12-13T08:05:00.000Z",
@@ -515,7 +637,7 @@ def test_rocketchat_server_lands_on_an_asset(monkeypatch, db):
     sec = a.platform_properties["connector_rocketchat"]
     assert sec["data"]["mongo_version"] == "8.0.0" and sec["data"]["deploy_method"] == "docker"
     assert "STATS-SECRET" not in str(sec) and "Dev Person" not in str(sec)
-    assert sec["data"]["users_total"] == 412 and sec["data"]["commit_hash"] == "abc123"
+    assert sec["data"]["users_total"] == 412 and sec["data"]["users_email_2fa"] == 35 and sec["data"]["commit_hash"] == "abc123"
     assert sec["all_fields"]["instances.0.instanceRecord.extraInformation.host"] == "10.50.0.5"
 
 
@@ -602,7 +724,8 @@ def test_whole_collab_record_reaches_the_asset(monkeypatch):
         assert sorted(f.key for f in fields if f.key not in data) == [], provider   # every template path matches
         leaks = [k for k in flatten_record(raw) if any(w in k.lower() for w in ("email", "personid", "sipurl",
                                                                                 "activation_code", "token", "passcode",
-                                                                                "author", "session_id"))]
+                                                                                "author", "session_id"))
+                 and k.lower() != "totaluseremail2fa"]                           # a count, not an address
         assert leaks == [], provider
 
 
@@ -638,6 +761,8 @@ def test_collab_category_carries_only_scored_device_fields():
                                    "mattermost__server_status", "mattermost__database_status",
                                    "mattermost__filestore_status", "mattermost__runs_as_root",
                                    "mattermost__enforce_mfa", "mattermost__open_server", "mattermost__public_links",
+                                   "mattermost__audit_logging", "mattermost__saml_idp_cert_expires",
+                                   "mattermost__tls_cert_expires",
                                    "zulip__web_public",
                                    # vendor fields that clearly mean risk (the rest of each template is display only)
                                    "webex__workspace_health", "zoom__waiting_room", "zoom__meeting_passcode",
