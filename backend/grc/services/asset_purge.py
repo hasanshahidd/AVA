@@ -39,6 +39,8 @@ _PURGE: Tuple[Tuple[str, str, str], ...] = (
     ("findings", "grc_vulnerabilities", "tenant_id = :tid AND id = ANY(:vids)"),
     ("findings", "grc_reachability_snapshots", "tenant_id = :tid AND asset_id = :aid"),
     ("risk_history", "grc_asset_risk_snapshots", "tenant_id = :tid AND asset_id = :aid"),
+    # CIS results: kept detached they would still count in the fleet CIS scores (scoring.per_asset_latest)
+    ("cis_results", "grc_compliance_plugin_runs", "tenant_id = :tid AND asset_id = :aid"),
     ("pentest_results", "grc_pentest_exploit_results", "tenant_id = :tid AND asset_id = :aid"),
     ("pentest_results", "grc_pentest_run_findings", "tenant_id = :tid AND asset_id = :aid"),
     ("pentest_results", "grc_pentest_run_assets", "tenant_id = :tid AND asset_id = :aid"),
@@ -192,6 +194,7 @@ def purge_asset_data(db: Session, asset) -> Dict[str, int]:
         if (table, col) in cols:
             db.execute(text(f"UPDATE {table} SET {col} = NULL WHERE {where}"), p)
     out: Dict[str, int] = {}
+    db.info["basis_stale"] = True               # raw SQL skips the ORM hooks: the finding-basis cache clears on commit
     for key, table, where in _PURGE:
         if table not in _COUNT_ONLY and (table != "grc_vulnerabilities" or p["vids"]):
             out[key] = out.get(key, 0) + _delete(db, cols, table, where, p)

@@ -2727,6 +2727,7 @@ const DELETE_IMPACT_LABELS: Record<string, string> = {
   ai_items: 'AI inventory items',
   findings: 'vulnerability findings (only on this asset)',
   risk_history: 'risk history points',
+  cis_results: 'CIS benchmark results',
   pentest_results: 'pentest results',
   network_data: 'network / config records',
   software_inventory: 'software inventory records',

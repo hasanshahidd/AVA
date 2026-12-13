@@ -82,8 +82,14 @@ def test_delete_purges_every_module_and_detaches_shared_rows(monkeypatch):
         run = PentestRun(tenant_id=1)
         db.add(run)
         db.flush()
+        from grc.models import CompliancePlugin, CompliancePluginRun
+        plugin = CompliancePlugin(plugin_key="cis-x", benchmark="CIS X", rule_id="1.1", title="t", runner_type="ssh",
+                                  check_definition={})
+        db.add(plugin)
+        db.flush()
         for aid in (pc_id, other_id):
             db.add_all([PentestRunFinding(tenant_id=1, run_id=run.id, asset_id=aid),
+                        CompliancePluginRun(tenant_id=1, plugin_id=plugin.id, asset_id=aid, status="passed"),
                         NetAlarm(tenant_id=1, asset_id=aid, key=f"k{aid}", kind="down", source="snmp",
                                  severity="high", title="down"),
                         ComplianceAgent(tenant_id=1, agent_name=f"a{aid}", asset_id=aid)])
@@ -109,7 +115,7 @@ def test_delete_purges_every_module_and_detaches_shared_rows(monkeypatch):
         assert impact["ai_sessions"] == 1 and impact["ai_turns"] == 1 and impact["ai_sources"] == 1
         assert impact["ai_items"] == 1 and impact["ai_net_usage"] == 1 and impact["findings"] == 1
         assert impact["pentest_results"] == 1 and impact["network_data"] == 1 and impact["agents"] == 1
-        assert impact["tickets_cancelled"] == 1 and impact["tickets_noted"] == 2
+        assert impact["tickets_cancelled"] == 1 and impact["tickets_noted"] == 2 and impact["cis_results"] == 1
 
         monkeypatch.setattr(assets_router, "get_user_tenants", lambda user, db: [1])
         assets_router.delete_asset(pc_id, db=db, current_user=None)
@@ -119,8 +125,9 @@ def test_delete_purges_every_module_and_detaches_shared_rows(monkeypatch):
         mine = f"host_asset_id = {pc_id}"
         for table in ("grc_ai_obs_sources", "grc_ai_obs_net_usage", "grc_ai_criticality_items"):
             assert _count(db, table, mine) == 0, table
-        for table in ("grc_pentest_run_findings", "grc_net_alarms", "grc_compliance_agents"):
+        for table in ("grc_pentest_run_findings", "grc_net_alarms", "grc_compliance_agents", "grc_compliance_plugin_runs"):
             assert _count(db, table, f"asset_id = {pc_id}") == 0, table
+        assert _count(db, "grc_compliance_plugin_runs") == 1          # gone, not just detached (fleet CIS scores)
         # the PC's session tree went with its source; the other PC keeps exactly its own one
         for table in ("grc_ai_obs_sessions", "grc_ai_obs_turns", "grc_ai_obs_spans", "grc_ai_obs_payloads",
                       "grc_ai_obs_metric_points", "grc_ai_obs_rule_hits", "grc_ai_obs_eval_jobs",
