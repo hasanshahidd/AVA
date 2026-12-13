@@ -632,7 +632,9 @@ class _Store:
         s.user_name = s.user_name or f.get("user")
         if path and re.match(r"^[A-Za-z]:[\\/]", path):
             path = path.replace("/", "\\")       # one Windows path style, whatever the sender used
-        if path and "/subagents/" not in path.replace("\\", "/") and s.file_path != path:
+        # a sub-agent's or sub-task's file is filed in its parent's session: it never replaces the session's own path
+        own = not s.file_path or sk in path
+        if path and own and "/subagents/" not in path.replace("\\", "/") and s.file_path != path:
             s.file_path = path[:500]
         s.origin = self.origin
         return s

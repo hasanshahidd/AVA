@@ -23,7 +23,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from .ingest import provider_of
-from .local_usage import Rec, _int, _sid, register
+from .local_usage import TOOL_TEXT_CAP, Rec, _int, _sid, register
 from .readers_files import _at, _base, _chat, _d, _head, _l, _meta, _parts, _result, _s, _say, _stem, _title, _tool
 
 # ACP agents (registry id without "acp.registry.") whose own session store CAIVA already reads
@@ -41,39 +41,41 @@ class _Blocks:
     last wins): one reply text per step and chunk."""
 
     def __init__(self, sk: str, agent: Optional[str] = None):
-        self.sk, self.agent, self.out, self.md = sk, agent, [], {}     # md: step -> [ts, turn, line, text]
+        self.sk, self.agent, self.out, self.md = sk, agent, [], {}     # md: step -> [ts, turn, line, text, by]
 
-    def add(self, ts: datetime, turn: Optional[str], ev: Dict[str, Any], n: Any) -> None:
+    def add(self, ts: datetime, turn: Optional[str], ev: Dict[str, Any], n: Any, by: Optional[str] = None) -> None:
+        """One block event. by: the sub-agent whose step it is (its lines are shown inside the step that started it)."""
         sk, kind, step = self.sk, _short(ev.get("kind")), _s(ev.get("stepId")) or f"n{n}"
         sid, status = _sid(step), ev.get("status")
         err, done = status == "FAILED", status != "IN_PROGRESS"
         if kind == "MarkdownBlockUpdatedEvent":
-            cur = self.md.setdefault(step, [ts, turn, f"md:{step}:{n}", ""])
+            cur = self.md.setdefault(step, [ts, turn, f"md:{step}:{n}", "", by])
             cur[3] = cur[3] + ev["textChunk"] if isinstance(ev.get("textChunk"), str) else _s(ev.get("text")) or cur[3]
         elif kind == "TerminalBlockUpdatedEvent":
             self.out += _tool(sk, ts, turn, sid, "terminal", {"command": ev.get("command")}, agent=self.agent,
-                              status="error" if err else None)
+                              status="error" if err else None, by=by)
             if done and ev.get("output"):
-                self.out += _result(sk, ts, turn, sid, ev["output"], err)
+                self.out += _result(sk, ts, turn, sid, ev["output"], err, by=by)
         elif kind == "ViewFilesBlockUpdatedEvent":
             for k, f in enumerate(_l(ev.get("files"))):
                 path = _s(_d(f).get("path")) or _s(_d(f).get("relativePath"))
                 if path:
-                    self.out += _tool(sk, ts, turn, _sid(f"{step}:{k}"), "read", {"path": path}, agent=self.agent)
+                    self.out += _tool(sk, ts, turn, _sid(f"{step}:{k}"), "read", {"path": path}, agent=self.agent, by=by)
         elif kind == "FileChangesBlockUpdatedEvent":
             for k, c in enumerate(_l(ev.get("changes"))):
                 c = _d(c)
                 path = next((_s(c.get(x)) for x in ("afterPath", "afterRelativePath", "beforePath", "beforeRelativePath")
                              if _s(c.get(x))), None)
                 if path:
-                    self.out += _tool(sk, ts, turn, _sid(f"{step}:{k}"), "edit", {"path": path}, agent=self.agent)
+                    self.out += _tool(sk, ts, turn, _sid(f"{step}:{k}"), "edit", {"path": path}, agent=self.agent, by=by)
         elif kind == "ToolBlockUpdatedEvent" and ev.get("toolType") not in _UI_TOOLS:
-            self.out += _tool(sk, ts, turn, sid, _s(ev.get("toolType")) or "tool", {"title": ev.get("text")},
-                              agent=self.agent, status="error" if err else None)
+            args = {k: v for k, v in (("title", ev.get("text")), ("details", ev.get("details"))) if v not in (None, "")}
+            self.out += _tool(sk, ts, turn, sid, _s(ev.get("toolType")) or "tool", args,
+                              agent=self.agent, status="error" if err else None, by=by)
             if done and ev.get("output"):
-                self.out += _result(sk, ts, turn, sid, ev["output"], err)
+                self.out += _result(sk, ts, turn, sid, ev["output"], err, by=by)
         elif kind == "ResultBlockUpdatedEvent":
-            self.out += _say(sk, ts, turn, f"res:{step}", "reply", _s(ev.get("result")) or "")
+            self.out += _say(sk, ts, turn, f"res:{step}", "reply", _s(ev.get("result")) or "", by=by)
             if ev.get("cancelled") is True and turn:
                 self.out.append(Rec("end", sk, ts, turn, {"aborted": True}))
         elif kind == "LlmResponseMetadataEvent":
@@ -86,9 +88,18 @@ class _Blocks:
                                       cache_write=_int(u.get("cacheCreateTokens"))))
 
     def done(self) -> List[Rec]:
-        for ts, turn, line, text in self.md.values():
-            self.out += _say(self.sk, ts, turn, line, "reply", text)
+        for ts, turn, line, text, by in self.md.values():
+            self.out += _say(self.sk, ts, turn, line, "reply", text, by=by)
         return self.out
+
+
+def _sub_agent(ae: Dict[str, Any]) -> Optional[str]:
+    """The sub-agent an event comes from: Junie tags each event with its agent ({"kind": "MainAgent"} for the main one).
+    shortcut: a sub-agent is known by its id, name or kind (the only field seen so far is kind)."""
+    a = ae.get("agent")
+    if not isinstance(a, dict) or _short(a.get("kind")) in ("", "MainAgent"):
+        return None
+    return str(a.get("id") or a.get("name") or _short(a.get("kind")))[:36]
 
 
 # ─── Junie (~/.junie/sessions/<session id>/events.jsonl) ─────────────────────
@@ -122,7 +133,7 @@ def parse_junie(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             if _short(ae.get("kind")) == "CurrentDirectoryUpdatedEvent":
                 b.out += _meta(sk, ts, cwd=_s(ae.get("currentDirectory")))
             else:
-                b.add(ts, turn, ae, n)
+                b.add(ts, turn, ae, n, _sub_agent(ae))
     return b.done()
 
 
@@ -203,7 +214,7 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "globs": ["~/.junie/sessions/*/events.jsonl", "~/.junie/sessions/index.jsonl"],
         "drop": ["attachments", "customAttachments", f"{_JUNIE_EV}.patch", f"{_JUNIE_EV}.presentableOutput",
                  f"{_JUNIE_EV}.changes.*.beforeContent", f"{_JUNIE_EV}.changes.*.afterContent"],
-        "caps": {f"{_JUNIE_EV}.output": 2048, f"{_JUNIE_EV}.details": 2048}},
+        "caps": {f"{_JUNIE_EV}.output": TOOL_TEXT_CAP, f"{_JUNIE_EV}.details": TOOL_TEXT_CAP}},
     "jetbrains-ai-assistant": {
         "name": "JetBrains AI Assistant", "header": True, "format": "jetbrains-ai-assistant", "kind": "markdown",
         "globs": ["{appdata}/JetBrains/*/aia-task-history/*.events"]},

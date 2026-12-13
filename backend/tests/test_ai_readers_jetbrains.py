@@ -238,3 +238,23 @@ def test_junie_index_gives_session_names():
     assert all(r.kind == "session" and r.ts is None for r in recs)
     assert {r.session: r.data["title"] for r in recs} == {"session-1": "Fix the loop bound"}
     assert not [r for r in _junie(_junie_lines()) if "title" in r.data]          # events carry no name
+
+
+def test_junie_tool_output_kept_to_the_tool_cap_and_sub_agent_steps_marked():
+    sub = {"kind": "SubAgent", "id": "sub-7"}
+    lines = _junie_lines()[:2] + [
+        _ae("TerminalBlockUpdatedEvent", T0 + 2000, stepId="st-9", status="COMPLETED", command="make", output="o" * 20000),
+        dict(_ae("ToolBlockUpdatedEvent", T0 + 2500, stepId="st-10", status="COMPLETED", toolType="Search", text="find x",
+                 details="in src/", output="2 hits"), event={"agentEvent": {
+                     "kind": "ToolBlockUpdatedEvent", "agent": sub, "stepId": "st-10", "status": "COMPLETED",
+                     "toolType": "Search", "text": "find x", "details": "in src/", "output": "2 hits"}}),
+        dict(_ae("MarkdownBlockUpdatedEvent", T0 + 2600), event={"agentEvent": {
+            "kind": "MarkdownBlockUpdatedEvent", "agent": sub, "stepId": "st-11", "text": "searched"}}),
+    ]
+    recs = _junie(lines)
+    outs = {r.data["span_id"]: r.data for r in _k(recs, "text", role="tool_output")}
+    assert len(outs["st-9"]["text"]) == LU.TOOL_TEXT_CAP and "agent" not in outs["st-9"]
+    assert outs["st-10"]["agent"] == "sub-7" and json.loads(_k(recs, "text", role="tool_input")[-1].data["text"]) == \
+        {"title": "find x", "details": "in src/"}
+    assert [(r.data["text"], r.data.get("agent")) for r in _k(recs, "text", role="reply")] == [("searched", "sub-7")]
+    assert all(r.turn == "req-1" for r in recs if r.kind in ("span", "text"))

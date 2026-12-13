@@ -33,7 +33,7 @@ def _exec(path, sql, args=()):
 def _read(key, path, cursors=None):
     spec = LU._source_spec(key, RS.SOURCES[key])
     rows, nxt = LU.sqlite_rows(path, spec, cursors or {})
-    rows = json.loads(json.dumps(rows))                       # as sent over the wire
+    rows = json.loads(json.dumps([LU.slim(r, spec, LU.STRING_CAP_TEXT) for r in rows]))   # as sent over the wire
     return rows, nxt, RS.PARSERS[RS.SOURCES[key]["format"]](rows, path)
 
 
@@ -87,7 +87,7 @@ def test_ollama_turn_reply_thinking_time_and_tool(tmp_path):
          (2, "function", "web_fetch", '{"url": "https://example.com/a"}', '"page text"')),
     ])
     rows, cur, recs = _read("ollama", p)
-    assert len(rows) == 2
+    assert [r["row"] for r in rows] == ["msg", "msg", "call"]
     turns = [r for r in recs if r.kind == "turn"]
     assert len(turns) == 1 and turns[0].ts.isoformat() == "2026-12-10T10:00:00.123456"
     chat = next(iter(_spans(recs, "chat").values()))
@@ -108,7 +108,7 @@ def test_ollama_turn_reply_thinking_time_and_tool(tmp_path):
     _exec(p, MSG, ("c1", "assistant", "here, longer", "", "gpt-oss:20b", "2026-12-10 15:00:01+05:00",
                    "2026-12-10 15:00:20+05:00", "2026-12-10 15:00:02+05:00", None))
     rows2, _, recs2 = _read("ollama", p, cur)
-    assert [r["role"] for r in rows2] == ["assistant"]       # only the updated message
+    assert [r["role"] for r in rows2 if r["row"] == "msg"] == ["assistant"]       # only the updated message
     assert _ids(recs2)[1] <= _ids(recs)[1] and {r.turn for r in recs2 if r.kind != "session"} == {turns[0].turn}
 
 
@@ -143,7 +143,7 @@ def test_cursor_composer_bubbles_tools_and_replaced_rows(tmp_path):
                                    {"type": "ai", "id": "a", "text": "old a", "modelType": "gpt-4"}]}]}))),
     ])
     rows, cur, recs = _read("cursor", p)
-    assert not any(r["key"].startswith("agentKv") for r in rows)
+    assert not any(str(r.get("key")).startswith("agentKv") for r in rows)
     assert {r.data.get("cwd") for r in recs if r.kind == "session"} == {"C:\\w\\proj"}
     chat = _spans(recs, "chat")
     assert chat[LU._sid("cmp1:b2")]["model"] == "claude-4-sonnet" and chat[LU._sid("cmp1:b2")]["tokens_in"] == 120
@@ -157,7 +157,7 @@ def test_cursor_composer_bubbles_tools_and_replaced_rows(tmp_path):
     _exec(p, *_bubble("cmp1", "b2", type=2, text="running it, done", createdAt="2026-12-10T10:00:03Z",
                       modelInfo={"modelName": "claude-4-sonnet"}, tokenCount={"inputTokens": 150, "outputTokens": 60}))
     rows2, _, recs2 = _read("cursor", p, cur)
-    assert [r["key"] for r in rows2] == ["bubbleId:cmp1:b2"]
+    assert [r.get("key") for r in rows2] == ["bubbleId:cmp1:b2"]
     assert _spans(recs2, "chat")[LU._sid("cmp1:b2")]["tokens_out"] == 60
 
 
@@ -303,7 +303,7 @@ def test_goose_current_and_first_schema(tmp_path):
          ("20261210_1", "/w/proj", "anthropic", json.dumps({"model_name": "claude-sonnet-4-5", "toolshim": False})))]
         + _goose_msgs(True))
     rows, cur, recs = _read("goose", p)
-    assert len(rows) == 3 and {r["_q"] for r in rows} == {0}
+    assert len(rows) == 4 and {r["_q"] for r in rows} == {0}          # one row per content block
     chat = _spans(recs, "chat")[LU._sid("20261210_1:msg_2")]
     assert (chat["model"], chat["provider"], chat["tokens_in"], chat["tokens_out"], chat["cache_read"]) == \
         ("claude-sonnet-4-5", "anthropic", 900, 40, 500)
@@ -322,7 +322,7 @@ def test_goose_current_and_first_schema(tmp_path):
     old = _db(tmp_path / "old.db", GOOSE_OLD_DDL, [
         ("INSERT INTO sessions (id, working_dir) VALUES (?,?)", ("20261210_1", "/w/proj"))] + _goose_msgs(False))
     rows, _, recs = _read("goose", old)
-    assert len(rows) == 3 and {r["_q"] for r in rows} == {1}
+    assert len(rows) == 4 and {r["_q"] for r in rows} == {1}
     assert len(_spans(recs, "chat")) == 1 and _texts(recs, "prompt") == ["is the repo clean?"]
 
 
@@ -428,6 +428,7 @@ def test_open_webui_chat_blob_and_chat_message_rows_are_the_same_records(tmp_pat
                json.dumps({"input_tokens": 50, "output_tokens": 12}), S0 + 2, S0 + 2)),
     ])
     rows, cur, recs = _read("open-webui", p)
+    # queries 0 (chat JSON) and 1 (chat_message rows); 2 and 3 are their tool items
     by_q = {q: RS.parse_open_webui([r for r in rows if r["_q"] == q], p) for q in (0, 1)}
     assert _ids(by_q[0]) == _ids(by_q[1])                         # one chat, read once whichever form holds it
     chat = _spans(recs, "chat")[LU._sid("m2")]
@@ -442,7 +443,7 @@ def test_open_webui_chat_blob_and_chat_message_rows_are_the_same_records(tmp_pat
         {"type": "function_call_output", "id": "o1", "call_id": "f1", "output": [{"type": "input_text", "text": "r"}],
          "status": "completed"}]), S0 + 60))
     rows2, _, recs2 = _read("open-webui", p, cur)
-    assert [r["id"] for r in rows2] == ["c1-m2"]
+    assert {r["id"] for r in rows2} == {"c1-m2"} and {r["row"] for r in rows2} == {"msg", "out"}
     assert _spans(recs2, "execute_tool")[LU._sid("t:f1")]["target"] == {"web": "w.example"}
 
 
@@ -512,7 +513,7 @@ def test_amazon_q_conversations_and_kiro_v2(tmp_path):
     p = _db(tmp_path / "data.sqlite3", AQ_DDL, [
         ("INSERT OR REPLACE INTO conversations VALUES (?, ?)", ("/w/proj", _aq_state("conv-1", 1)))])
     rows, cur, recs = _read("amazon-q", p)
-    assert len(rows) == 1
+    assert [r["row"] for r in rows] == ["entry", "use"]
     turns = [r for r in recs if r.kind == "turn"]
     assert len(turns) == 1 and turns[0].ts.isoformat() == "2026-12-10T10:00:00.500000"
     chat = _spans(recs, "chat")[LU._sid("conv-1:am1")]
@@ -523,21 +524,23 @@ def test_amazon_q_conversations_and_kiro_v2(tmp_path):
     # the conversation saved again (INSERT OR REPLACE: new rowid) with one more exchange
     _exec(p, "INSERT OR REPLACE INTO conversations VALUES (?, ?)", ("/w/proj", _aq_state("conv-1", 2)))
     rows2, _, recs2 = _read("amazon-q", p, cur)
-    assert len(rows2) == 1 and _ids(recs)[0] <= _ids(recs2)[0] and _ids(recs)[1] < _ids(recs2)[1]
+    assert [r["row"] for r in rows2] == ["entry", "entry", "use", "result"]
+    assert _ids(recs)[0] <= _ids(recs2)[0] and _ids(recs)[1] < _ids(recs2)[1]
     assert _texts(recs2, "tool_output") == ["a.txt"]
 
     k = _db(tmp_path / "kiro.sqlite3", AQ_DDL, [
         ("INSERT INTO conversations_v2 VALUES (?,?,?,?,?)", ("/w/k", "conv-2", _aq_state("conv-2", 2), T0, T0 + 6000))])
     rows, _, recs = _read("kiro-cli", k)
-    assert {r["_q"] for r in rows} == {1} and len(_spans(recs, "chat")) == 2
+    assert {r["_q"] for r in rows} == {1, 3, 5} and len(_spans(recs, "chat")) == 2       # the v2 table's queries
 
 
-def test_tuple_history_of_old_amazon_q_versions():
-    state = json.loads(_aq_state("conv-3", 1))
-    e = state["history"][0]
-    state["history"] = [[e["user"], e["assistant"]]]
-    recs = RS.parse_amazon_q([{"key": "/w", "value": json.dumps(state), "_q": 0}], "x")
+def test_tuple_history_of_old_amazon_q_versions(tmp_path):
+    state = json.loads(_aq_state("conv-3", 2))
+    state["history"] = [[e["user"], e["assistant"]] for e in state["history"]]
+    p = _db(tmp_path / "data.sqlite3", AQ_DDL, [("INSERT INTO conversations VALUES (?, ?)", ("/w", json.dumps(state)))])
+    recs = _read("amazon-q", p)[2]
     assert _texts(recs, "prompt") == ["list files"] and len(_spans(recs, "execute_tool")) == 1
+    assert _texts(recs, "tool_output") == ["a.txt"] and _texts(recs, "reply") == ["listing", "one file"]
 
 
 # ─── chat names (titles) ─────────────────────────────────────────────────────
@@ -562,17 +565,15 @@ def test_ollama_chat_title_and_unnamed_chat(tmp_path):
 
 
 def test_cursor_composer_name_and_old_chat_tab_title(tmp_path):
-    big = {"composerId": "cmp1", "name": "Fix build", "createdAt": 1796896800000, "pad": "x" * 600}
+    big = {"composerId": "cmp1", "name": "Fix build", "createdAt": 1796896800000, "pad": "x" * 60000}
     p = _db(tmp_path / "state.vscdb", CURSOR_DDL, [
         (KV, ("composerData:cmp1", json.dumps(big))),
         (KV, ("composerData:cmp2", json.dumps({"composerId": "cmp2", "createdAt": 1796896800000}))),
         ("INSERT INTO ItemTable (key, value) VALUES (?, ?)", ("workbench.panel.aichat.view.aichat.chatdata", json.dumps(
             {"tabs": [{"tabId": "tab1", "chatTitle": "Old chat", "bubbles": []}]})))])
     rows, _, recs = _read("cursor", p)
+    # a composer far past the string cap: its name and time still arrive, each in its own column
     assert _titles(recs) == {"cmp1": "Fix build", "tab1": "Old chat"}
-    # the value cut at the string cap (no longer JSON): the name still arrives in its own column
-    cut = [dict(r, value=r["value"][:100]) if r["key"] == "composerData:cmp1" else r for r in rows]
-    assert _titles(RS.parse_cursor(cut, p)) == {"cmp1": "Fix build", "tab1": "Old chat"}
 
 
 def test_opencode_title_but_not_the_untitled_placeholder(tmp_path):
@@ -634,3 +635,187 @@ CREATE TABLE workspace_threads (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, n
     rows, cur, recs = _read("anythingllm", p)
     assert _titles(recs) == {"1:1": "Quarterly numbers"} and {r["_q"] for r in rows} == {2}
     assert _read("anythingllm", p, cur)[0] == []
+
+
+# ─── whole chats: nothing dropped, tool calls paired, sub-agents linked ──────
+
+BIG = "y" * 40000                      # past the collectors' string cap (32 KB)
+
+
+def _cut(text):
+    return len(text.encode()) <= RS.TOOL_CAP
+
+
+def _agents(recs, role):
+    return [(r.data["text"][:20], r.data.get("agent")) for r in recs if r.kind == "text" and r.data["role"] == role]
+
+
+def test_ollama_tool_result_messages_answer_their_calls_in_order(tmp_path):
+    call = "INSERT INTO tool_calls (message_id, type, function_name, function_arguments) VALUES (?,?,?,?)"
+    p = _db(tmp_path / "db.sqlite", OLLAMA_DDL, [
+        ("INSERT INTO chats (id, title) VALUES (?,?)", ("c1", "")),
+        (MSG, ("c1", "user", "search twice", "", "m", "2026-12-10 10:00:00", "2026-12-10 10:00:00", None, None)),
+        (MSG, ("c1", "assistant", "", "", "m", "2026-12-10 10:00:01", "2026-12-10 10:00:01", None, None)),
+        (call, (2, "function", "web_search", json.dumps({"query": "a"}))),
+        (call, (2, "function", "web_fetch", json.dumps({"url": "https://example.com/" + BIG}))),
+        (MSG, ("c1", "tool", "result a", "", "m", "2026-12-10 10:00:02", "2026-12-10 10:00:02", None, None)),
+        (MSG, ("c1", "tool", BIG, "", "m", "2026-12-10 10:00:03", "2026-12-10 10:00:03", None, None)),
+        (MSG, ("c1", "assistant", "both done", "", "m", "2026-12-10 10:00:04", "2026-12-10 10:00:04", None, None)),
+        (MSG, ("c1", "system", "context was trimmed", "", "m", "2026-12-10 10:00:05", "2026-12-10 10:00:05", None, None)),
+    ])
+    recs = _read("ollama", p)[2]
+    tools = _spans(recs, "execute_tool")
+    mid = RS._k("c1", "a", "2026-12-10 10:00:01")
+    assert [tools[RS._k(mid, "t", i)]["tool_name"] for i in (0, 1)] == ["web_search", "web_fetch"]
+    outs = {r.data["span_id"]: r.data["text"] for r in recs if r.kind == "text" and r.data["role"] == "tool_output"}
+    assert outs[RS._k(mid, "t", 0)] == "result a" and outs[RS._k(mid, "t", 1)].startswith("yyy")
+    assert all(_cut(r.data["text"]) for r in recs if r.kind == "text" and r.data["role"] == "tool_input")
+    assert _texts(recs, "reply") == ["both done"] and _texts(recs, "event") == ["context was trimmed"]
+    assert _texts(recs, "prompt") == ["search twice"]
+
+
+def test_cursor_bubble_far_past_the_string_cap_keeps_its_text_and_tool(tmp_path):
+    p = _db(tmp_path / "state.vscdb", CURSOR_DDL, [
+        _bubble("cmp1", "b1", type=1, text="read the log", createdAt="2026-12-10T10:00:00Z",
+                context={"fileSelections": [{"text": BIG}]}),
+        _bubble("cmp1", "b2", type=2, text="", createdAt="2026-12-10T10:00:02Z",
+                toolFormerData={"name": "read_file", "toolCallId": "c9", "status": "completed",
+                                "rawArgs": json.dumps({"target_file": "/w/app.log"}), "result": json.dumps({"contents": BIG})}),
+        (KV, ("composerData:cmp2", json.dumps({"composerId": "cmp2", "createdAt": 1796896800000, "pad": BIG, "conversation": [
+            {"bubbleId": "i1", "type": 1, "text": "inline question"},
+            {"bubbleId": "i2", "type": 2, "text": "inline answer", "codeBlocks": [{"content": BIG}]}]}))),
+    ])
+    recs = _read("cursor", p)[2]
+    assert sorted(_texts(recs, "prompt")) == ["inline question", "read the log"] and _texts(recs, "reply") == ["inline answer"]
+    assert _spans(recs, "execute_tool")[RS._k("cmp1", "t", "c9")]["tool_name"] == "read_file"
+    assert "/w/app.log" in _texts(recs, "tool_input")[0]
+    out = _texts(recs, "tool_output")
+    assert len(out) == 1 and "yyy" in out[0] and _cut(out[0])
+
+
+def _child_rows():
+    """ses_1 runs the task tool; it starts ses_c (a sub-agent), which reads a file."""
+    task = {"type": "tool", "callID": "call_t", "tool": "task", "state": {
+        "status": "completed", "input": {"description": "find tests", "prompt": "list the tests"}, "output": "3 tests",
+        "metadata": {"sessionId": "ses_c"}, "time": {"start": T0 + 3000, "end": T0 + 8000}}}
+    read = {"type": "tool", "callID": "call_r", "tool": "read", "state": {
+        "status": "completed", "input": {"filePath": "/w/proj/t.py"}, "output": BIG, "time": {"start": T0 + 4500, "end": T0 + 5000}}}
+    msg = "INSERT INTO message VALUES (?,?,?,?,?)"
+    part = "INSERT INTO part VALUES (?,?,?,?,?,?)"
+    return [
+        ("INSERT INTO session VALUES (?,?,?,?,?,?,?,?,?)", ("ses_c", "p", "ses_1", "c", "/w/proj", "Find tests", "1.19.6", T0, T0)),
+        (msg, ("msg_cu", "ses_c", T0 + 4000, T0 + 4000, json.dumps({"role": "user", "time": {"created": T0 + 4000}}))),
+        (msg, ("msg_ca", "ses_c", T0 + 4100, T0 + 6000, json.dumps(
+            {"role": "assistant", "parentID": "msg_cu", "modelID": "m", "providerID": "x", "time": {"created": T0 + 4100}}))),
+        (part, ("prt_cu", "msg_cu", "ses_c", T0 + 4000, T0 + 4000, json.dumps({"type": "text", "text": "list the tests"}))),
+        (part, ("prt_cr", "msg_ca", "ses_c", T0 + 4500, T0 + 5000, json.dumps(read))),
+        (part, ("prt_ca", "msg_ca", "ses_c", T0 + 5500, T0 + 5500, json.dumps({"type": "text", "text": "found 3"}))),
+        (part, ("prt_t", "msg_a1", "ses_1", T0 + 3000, T0 + 8000, json.dumps(task))),
+        (part, ("prt_s", "msg_u1", "ses_1", T0, T0, json.dumps(
+            {"type": "text", "text": "Called the Read tool", "synthetic": True}))),
+    ]
+
+
+def test_opencode_sub_agent_session_is_shown_in_the_session_that_started_it(tmp_path):
+    p = _db(tmp_path / "opencode.db", OC_V1_DDL, _v1_rows() + _child_rows())
+    recs = _read("opencode", p)[2]
+    assert {r.session for r in recs} == {"ses_1"}                     # the child's lines are filed in its parent
+    assert {r.turn for r in recs if r.kind == "turn"} == {LU._sid("ses_1:msg_u1")}   # no turn of its own
+    assert _titles(recs) == {"ses_1": "t"}                             # nor renames it
+    assert ("list the tests", "ses_c") in _agents(recs, "prompt")     # the task it was given, as the sub-agent's
+    assert ("found 3", "ses_c") in _agents(recs, "reply") and ("done", None) in _agents(recs, "reply")
+    outs = {r.data["span_id"]: r.data for r in recs if r.kind == "text" and r.data["role"] == "tool_output"}
+    assert outs[LU._sid("ses_1:t:call_t")]["agent"] == "@ses_c"       # the call that started it points at it
+    read = outs[LU._sid("ses_c:t:call_r")]
+    assert read["agent"] == "ses_c" and _cut(read["text"]) and read["text"].startswith("yyy")
+    assert _texts(recs, "event") == ["Called the Read tool"]           # text OpenCode added: not the person's
+    assert {r.turn for r in recs if r.kind == "text" and r.data.get("agent") == "ses_c"} == {None}
+
+
+def test_opencode_schema_without_parent_id_still_reads(tmp_path):
+    ddl = OC_V1_DDL.replace("parent_id TEXT, ", "")
+    rows = _v1_rows()
+    rows[0] = ("INSERT INTO session VALUES (?,?,?,?,?,?,?,?)", ("ses_1", "p", "s", "/w/proj", "t", "1.19.6", T0, T0))
+    rows, _, recs = _read("opencode", _db(tmp_path / "opencode.db", ddl, rows))
+    assert {r["_q"] for r in rows} == {5, 6}
+    _check_v1(recs)
+
+
+def test_opencode_v2_inline_content_past_the_string_cap(tmp_path):
+    asst = {"model": {"id": "gpt-5", "providerID": "openai"}, "time": {"created": T0 + 1000, "completed": T0 + 4000},
+            "content": [{"type": "text", "text": "looking"},
+                        {"type": "tool", "id": "call_b", "name": "bash", "state": {
+                            "status": "completed", "input": {"command": "cat big.log"}, "content": BIG}}]}
+    p = _db(tmp_path / "opencode.db", OC_V2_DDL, [
+        ("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?)", ("ses_2", "p", None, "s", "/w", None, "2.5.1", T0, T0)),
+        ("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)", ("m1", "ses_2", "user", 1, T0, T0, json.dumps({"text": "go"}))),
+        ("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)", ("m2", "ses_2", "assistant", 2, T0 + 1000, T0 + 4000,
+                                                                json.dumps(asst)))])
+    recs = _read("opencode", p)[2]
+    assert _texts(recs, "prompt") == ["go"] and _texts(recs, "reply") == ["looking"]
+    assert _spans(recs, "execute_tool")[LU._sid("ses_2:t:call_b")]["target"] == {"command": "cat"}
+    assert _cut(_texts(recs, "tool_output")[0])
+
+
+def test_goose_long_tool_output_and_messages_goose_wrote_for_the_user(tmp_path):
+    msgs = _goose_msgs(True)
+    resp = [{"type": "toolResponse", "id": "tr1", "toolResult": {"status": "success", "value": {
+        "content": [{"type": "text", "text": BIG}], "isError": False}}}]
+    msgs[2] = (msgs[2][0], ("msg_3", "20261210_1", "user", json.dumps(resp), S0 + 5, json.dumps({"userVisible": False})))
+    msgs.append((msgs[0][0], ("msg_4", "20261210_1", "user", json.dumps([{"type": "text", "text": "summary so far"}]),
+                              S0 + 6, json.dumps({"userVisible": False, "agentVisible": True}))))
+    p = _db(tmp_path / "sessions.db", GOOSE_DDL, [
+        ("INSERT INTO sessions (id, working_dir) VALUES (?,?)", ("20261210_1", "/w"))] + msgs)
+    recs = _read("goose", p)[2]
+    out = _texts(recs, "tool_output")
+    assert len(out) == 1 and out[0].startswith("yyy") and _cut(out[0])
+    assert _texts(recs, "prompt") == ["is the repo clean?"] and _texts(recs, "event") == ["summary so far"]
+    assert _texts(recs, "reply") == ["checking"] and len([r for r in recs if r.kind == "turn"]) == 1
+
+
+def test_open_webui_chat_far_past_the_string_cap_is_read_whole(tmp_path):
+    msgs = {"m1": OWUI_U}
+    for i in range(2, 8):                                            # six long replies, each its own row
+        msgs[f"m{i}"] = dict(OWUI_A, id=f"m{i}", content=f"reply {i} " + "z" * 9000, timestamp=S0 + i)
+    msgs["m8"] = dict(OWUI_A, id="m8", content="tools", timestamp=S0 + 9, output=[
+        {"type": "function_call", "call_id": "f2", "name": "web_search", "arguments": json.dumps({"q": "x"})},
+        {"type": "function_call_output", "call_id": "f2", "output": [{"type": "input_text", "text": BIG}]}])
+    p = _db(tmp_path / "webui.db", OWUI_DDL, [
+        ("INSERT INTO chat (id, user_id, title, chat, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+         ("c1", "u", "t", json.dumps({"history": {"messages": msgs}}), S0, S0 + 9))])
+    rows, cur, recs = _read("open-webui", p)
+    assert len(json.dumps({"history": {"messages": msgs}})) > LU.STRING_CAP_TEXT
+    assert sorted(t.split(" ")[1] for t in _texts(recs, "reply") if t.startswith("reply")) == [str(i) for i in range(2, 8)]
+    assert _spans(recs, "execute_tool")[LU._sid("t:f2")]["tool_name"] == "web_search"
+    assert _cut(_texts(recs, "tool_output")[0])
+    assert _read("open-webui", p, cur)[0] == []
+
+
+def test_anythingllm_reply_with_long_sources_is_kept(tmp_path):
+    chat = "INSERT INTO workspace_chats (workspaceId, prompt, response, createdAt, lastUpdatedAt) VALUES (?,?,?,?,?)"
+    p = _db(tmp_path / "anythingllm.db", ALLM_DDL, [
+        (chat, (1, "what does the doc say", json.dumps({"text": "it says x", "sources": [{"text": BIG}], "type": "chat",
+                                                        "metrics": {"completion_tokens": 9}}), T0, T0 + 1000))])
+    recs = _read("anythingllm", p)[2]
+    assert _texts(recs, "reply") == ["it says x"] and _spans(recs, "chat")[LU._sid("chat:1")]["tokens_out"] == 9
+
+
+def test_amazon_q_conversation_far_past_the_string_cap_is_read_whole(tmp_path):
+    state = json.loads(_aq_state("conv-9", 2))
+    first, second = state["history"]
+    state["history"] = []
+    for i in range(30):                                              # thirty exchanges with long tool results
+        u = json.loads(json.dumps(first))
+        u["user"]["timestamp"] = f"2026-12-10T10:{i:02d}:00Z"
+        u["request_metadata"]["message_id"] = f"am{i}"
+        u["assistant"]["ToolUse"]["tool_uses"][0]["id"] = f"tu{i}"
+        res = json.loads(json.dumps(second))
+        res["user"]["timestamp"] = f"2026-12-10T10:{i:02d}:30Z"
+        res["user"]["content"]["ToolUseResults"]["tool_use_results"][0].update(tool_use_id=f"tu{i}", content=[{"Text": "r" * 3000}])
+        res["request_metadata"]["message_id"] = f"ar{i}"
+        state["history"] += [u, res]
+    p = _db(tmp_path / "data.sqlite3", AQ_DDL, [("INSERT INTO conversations VALUES (?, ?)", ("/w", json.dumps(state)))])
+    recs = _read("amazon-q", p)[2]
+    assert len(json.dumps(state)) > LU.STRING_CAP_TEXT
+    assert len(_texts(recs, "prompt")) == 30 and len(_spans(recs, "execute_tool")) == 30
+    assert len(_texts(recs, "tool_output")) == 30 and len(_texts(recs, "reply")) == 60
