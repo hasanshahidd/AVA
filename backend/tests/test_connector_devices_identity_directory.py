@@ -76,7 +76,8 @@ def test_templates_have_unique_keys_and_keep_the_earlier_scores():
         ("entra", "threat_state"): 25, ("okta", "disk_encryption"): 30, ("okta", "secure_hardware"): 10,
         ("jumpcloud", "disk_encryption"): 30}.items() <= weights.items()
     assert ASSET_FIELDS["entra_directory"] == ASSET_FIELDS["entra"]
-    assert not any("activationLock" in f.path or "email" in f.path.lower() for p in ASSET_FIELDS for f in ASSET_FIELDS[p])
+    assert not any(("activationLock" in f.path or "email" in f.path.lower()) and f.type != "bool"  # a server's
+                   for p in ASSET_FIELDS for f in ASSET_FIELDS[p])  # "e-mail sign-in on" switch is not personal data
 
 
 # ─── Google Workspace: ChromeOS + mobile devices ──────────────────────
