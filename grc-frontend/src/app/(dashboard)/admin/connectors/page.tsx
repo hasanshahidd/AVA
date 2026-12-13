@@ -54,6 +54,8 @@ const CLOUD_PROVIDERS = [
 export default function ConnectorsAdminPage() {
   const [openSetupFor, setOpenSetupFor] = useState<ConnectorProviderMeta | null>(null);
   const [editingConnector, setEditingConnector] = useState<ConnectorRow | null>(null);
+  /** Category buttons above the catalogue: null = every category. */
+  const [catPick, setCatPick] = useState<string | null>(null);
 
   const { data: catalog, isLoading: catalogLoading } = useQuery({
     queryKey: ['connectors', 'providers'],
@@ -100,6 +102,11 @@ export default function ConnectorsAdminPage() {
   const catParts: Datum[] = Array.from(new Set(rows.map((r) => r.category))).sort().map((c, i) => ({ key: c, label: c[0].toUpperCase() + c.slice(1), n: under({ category: c }).length, c: CAT_COLORS[i % CAT_COLORS.length], filters: { category: c } }));
   const visibleProviders = catalog ? catalog.providers.filter((p) => show(p.provider, p.label, p.category)).length
     + (show('nessus', 'Tenable Nessus', 'scanner') ? 1 : 0) + CLOUD_PROVIDERS.filter((p) => show(p.provider, p.label, 'cloud')).length + (show('ldap', 'Active Directory / LDAP', 'directory') ? 1 : 0) : 0;
+  const catCount = (c: string) => !catalog ? 0 : c === 'cloud' ? CLOUD_PROVIDERS.filter((p) => show(p.provider, p.label, 'cloud')).length
+    : catalog.providers.filter((p) => p.category === c && show(p.provider, p.label, p.category)).length
+      + (c === 'pentest' && show('nessus', 'Tenable Nessus', 'scanner') ? 1 : 0) + (c === 'directory' && show('ldap', 'Active Directory / LDAP', 'directory') ? 1 : 0);
+  const catButtons = [...CATEGORY_ORDER.map((c) => ({ key: c as string, label: CATEGORY_META[c].label })), { key: 'cloud', label: 'Cloud' }]
+    .map((b) => ({ ...b, n: catCount(b.key) })).filter((b) => b.n > 0);
 
   return (
     <div className="space-y-3">
@@ -151,6 +158,20 @@ export default function ConnectorsAdminPage() {
       <SmartSearch entity="connectors" value={s} onChange={setS} chips={false} placeholder="Search providers and connections: name, provider, category, console URL…">
         <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={allQ.isLoading ? undefined : hits.length}><Drill entity="connectors" scope="none" filters={lf} count={hits.length} disabled={!!s.q} label="Connections in this list" variant="text" as="span">{hits.length}</Drill></b> connection{hits.length === 1 ? '' : 's'} · <b className="text-slate-900" data-provider-total={visibleProviders}><button type="button" title="Show the provider list below" className="cursor-pointer hover:text-[#005B96] hover:underline" onClick={() => document.querySelector('[data-provider-section]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{visibleProviders}</button></b> provider{visibleProviders === 1 ? '' : 's'}</span>
       </SmartSearch>
+      {catalog && catButtons.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Show connectors of one category" data-category-filter>
+          {[{ key: null as string | null, label: 'All', n: catButtons.reduce((a, b) => a + b.n, 0) }, ...catButtons].map((b) => {
+            const on = catPick === b.key;
+            return (
+              <button key={b.key ?? 'all'} type="button" onClick={() => setCatPick(b.key)} aria-pressed={on} data-category={b.key ?? 'all'}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${on ? 'border-[var(--color-base)] bg-[var(--color-base)] text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-[var(--color-base)] hover:text-[var(--color-base)]'}`}>
+                {b.label}<span className={`tabular-nums ${on ? 'text-white/80' : 'text-slate-400'}`}>{b.n}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {catalog && visibleProviders === 0 && (
         <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500" data-register-state="empty">
           No provider or connection matches. <button type="button" className="font-semibold text-primary-700 underline" onClick={() => { setS({ q: '', matchOn: [], filters: {} }); pf.clear(); }}>Clear filters</button>
@@ -164,7 +185,7 @@ export default function ConnectorsAdminPage() {
         </div>
       )}
 
-      {catalog && CATEGORY_ORDER.map((category) => {
+      {catalog && CATEGORY_ORDER.filter((c) => !catPick || c === catPick).map((category) => {
         const providers = catalog.providers.filter((p) => p.category === category && show(p.provider, p.label, p.category));
         const scanner = category === 'pentest' && show('nessus', 'Tenable Nessus', 'scanner');
         if (providers.length === 0 && !scanner) return null;
@@ -179,7 +200,7 @@ export default function ConnectorsAdminPage() {
               </h3>
               <span className="text-xs text-slate-400">— {meta.description}</span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-stretch gap-3">
               {/* On-prem AD / LDAP is its own one-per-tenant config (sso_router), listed first. */}
               {category === 'directory' && <LdapCard />}
               {providers.map((p) => (
@@ -200,14 +221,14 @@ export default function ConnectorsAdminPage() {
       })}
 
       {/* Cloud posture — each provider shows its own connectors inline. */}
-      {catalog && CLOUD_PROVIDERS.some((p) => show(p.provider, p.label, 'cloud')) && (
+      {catalog && (!catPick || catPick === 'cloud') && CLOUD_PROVIDERS.some((p) => show(p.provider, p.label, 'cloud')) && (
         <section className="space-y-1.5">
           <div className="flex items-center gap-2">
             <Cloud className="h-4 w-4 text-slate-500" />
             <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Cloud</h3>
             <span className="text-xs text-slate-400">— Pull vulnerability and posture findings from your cloud platforms and CNAPP tools.</span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-stretch gap-3">
             {CLOUD_PROVIDERS.filter((p) => show(p.provider, p.label, 'cloud')).map((p) => (
               <CloudProviderCard key={p.provider} provider={p.provider} label={p.label} icon={p.icon} description={p.description} />
             ))}
@@ -386,21 +407,21 @@ function ScannerCard() {
   const delM = useMutation({ mutationFn: (id: number) => integrationsApi.deleteConnection(id, true), onSuccess: () => { toast({ title: 'Connection removed' }); invalidate(); } });
 
   return (
-    <div className="group rounded-xl border border-slate-200 bg-white p-3 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
+    <div className="group flex h-full flex-col rounded-xl border border-slate-200 bg-white p-4 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
       <div className="flex items-start gap-2.5">
-        <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <NessusIcon size={20} />
+        <div className="grid h-[52px] w-[52px] shrink-0 place-items-center overflow-hidden rounded-lg border border-slate-200 bg-white">
+          <NessusIcon size={30} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900">Tenable Nessus</h4>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900">Tenable Nessus</h4>
             {conns.length > 0 && (
-              <Drill entity="connectors" scope="none" filters={{ kind: 'scanner' }} count={conns.length} label="Scanner connections" variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'scanner' }} count={conns.length} label="Scanner connections" variant="none" className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{conns.length} connected
               </Drill>
             )}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500">Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.</p>
+          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title="Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.">Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.</p>
         </div>
       </div>
 
@@ -415,9 +436,10 @@ function ScannerCard() {
         </div>
       )}
 
-      <button type="button" onClick={() => setAddOpen(true)}
-        className="mt-3 w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors">
-        <Plus className="h-3.5 w-3.5" /> Add Nessus connection
+      <div className="min-h-3 flex-1" />
+      <button type="button" onClick={() => setAddOpen(true)} aria-label="Add Nessus connection"
+        className="mt-auto w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors">
+        <Plus className="h-3.5 w-3.5" /> Add connection
       </button>
 
       {addOpen && <ScannerAddModal onClose={() => setAddOpen(false)} onSaved={() => { invalidate(); setAddOpen(false); }} />}
@@ -452,21 +474,21 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
   const delM = useMutation({ mutationFn: (id: number) => cloudConnectorsApi.delete(id), onSuccess: () => { toast({ title: 'Connector removed' }); invalidate(); } });
 
   return (
-    <div className="group rounded-xl border border-slate-200 bg-white p-3 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
+    <div className="group flex h-full flex-col rounded-xl border border-slate-200 bg-white p-4 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
       <div className="flex items-start gap-2.5">
-        <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <Icon size={20} />
+        <div className="grid h-[52px] w-[52px] shrink-0 place-items-center overflow-hidden rounded-lg border border-slate-200 bg-white">
+          <Icon size={30} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900" title={label}>{label}</h4>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900" title={label}>{label}</h4>
             {conns.length > 0 && (
-              <Drill entity="connectors" scope="none" filters={{ kind: 'cloud', provider }} count={conns.length} label={`${label} connections`} variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'cloud', provider }} count={conns.length} label={`${label} connections`} variant="none" className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{conns.length} connected
               </Drill>
             )}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500">{description}</p>
+          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title={description}>{description}</p>
         </div>
       </div>
 
@@ -481,9 +503,10 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
         </div>
       )}
 
-      <button type="button" onClick={() => setAddOpen(true)}
-        className="mt-3 w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors">
-        <Plus className="h-3.5 w-3.5" /> Add {label} connection
+      <div className="min-h-3 flex-1" />
+      <button type="button" onClick={() => setAddOpen(true)} aria-label={`Add ${label} connection`}
+        className="mt-auto w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors">
+        <Plus className="h-3.5 w-3.5" /> Add connection
       </button>
 
       {addOpen && <CloudAddModal provider={provider} label={label} onClose={() => setAddOpen(false)} onSaved={() => { invalidate(); setAddOpen(false); }} />}
@@ -714,29 +737,29 @@ function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: Provid
   });
 
   return (
-    <div className="group rounded-xl border border-slate-200 bg-white p-4 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
+    <div className="group flex h-full flex-col rounded-xl border border-slate-200 bg-white p-4 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
       <div className="flex items-start gap-3">
-        <ConnectorLogo provider={provider.provider} label={provider.label} />
+        <ConnectorLogo provider={provider.provider} label={provider.label} size={52} />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900" title={provider.label}>{provider.label}</h4>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900" title={provider.label}>{provider.label}</h4>
             {connections.length > 0 && (
-              <Drill entity="connectors" scope="none" filters={{ kind: 'connector', provider: provider.provider }} count={connections.length} label={`${provider.label} connections`} variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'connector', provider: provider.provider }} count={connections.length} label={`${provider.label} connections`} variant="none" className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{connections.length} connected
               </Drill>
             )}
             {provider.beta && (
-              <span className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase bg-amber-100 text-amber-700">
+              <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase bg-amber-100 text-amber-700">
                 Beta
               </span>
             )}
             {provider.auth_method === 'oauth2' && (
-              <span className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-[var(--color-base-soft)] text-[var(--color-base)]">
+              <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-[var(--color-base-soft)] text-[var(--color-base)]">
                 OAuth2
               </span>
             )}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500">{provider.description}</p>
+          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500" title={provider.description}>{provider.description}</p>
         </div>
         {provider.docs_url && (
           <a
@@ -795,13 +818,15 @@ function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: Provid
         </div>
       )}
 
+      <div className="min-h-3 flex-1" />
       <button
         type="button"
         onClick={onAdd}
-        className="mt-3 w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors"
+        aria-label={`Add ${provider.label} connection`}
+        className="mt-auto w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors"
       >
         <Plus className="h-3.5 w-3.5" />
-        Add {provider.label} connection
+        Add connection
       </button>
     </div>
   );
@@ -1045,21 +1070,21 @@ function LdapCard() {
   const configured = Boolean(cfg?.configured);
 
   return (
-    <div className="group rounded-xl border border-slate-200 bg-white p-4 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
+    <div className="group flex h-full flex-col rounded-xl border border-slate-200 bg-white p-4 transition-all hover:border-[var(--color-base)] hover:shadow-sm">
       <div className="flex items-start gap-3">
-        <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <Fingerprint className="h-4 w-4 text-slate-400" strokeWidth={1.75} />
+        <div className="grid h-[52px] w-[52px] shrink-0 place-items-center overflow-hidden rounded-lg border border-slate-200 bg-white">
+          <Fingerprint className="h-7 w-7 text-slate-500" strokeWidth={1.75} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900">Active Directory / LDAP</h4>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900">Active Directory / LDAP</h4>
             {configured && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />connected
               </span>
             )}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          <p className="mt-1 line-clamp-2 h-[2.4375rem] text-xs leading-relaxed text-slate-500">
             Import users from your on-prem Active Directory / LDAP into User Management.
           </p>
         </div>
@@ -1075,8 +1100,9 @@ function LdapCard() {
         </div>
       )}
 
+      <div className="min-h-3 flex-1" />
       <button type="button" onClick={() => setOpen(true)}
-        className="mt-3 w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors">
+        className="mt-auto w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-primary-400 hover:text-primary-600 transition-colors">
         <Plus className="h-3.5 w-3.5" /> {configured ? 'Configure directory' : 'Connect directory'}
       </button>
 

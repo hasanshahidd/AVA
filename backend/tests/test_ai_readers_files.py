@@ -525,3 +525,75 @@ def test_cursor_agent_transcript():
     sub = RF.parse_cursor_agent([head] + CUR, CUR_PATH.replace("aaaa1111-0000.jsonl", "subagents/bbbb.jsonl"))
     assert {r.session for r in sub} == {"aaaa1111-0000"} and not _k(sub, "turn") and not _k(sub, "text", role="reply")
     assert all(r.data.get("agent_name") == "sub-agent" for r in _k(sub, "span", kind="execute_tool"))
+
+
+# ─── chat names (titles) ─────────────────────────────────────────────────────
+
+def _titles(recs):
+    """Each session's name as the store would keep it (timeless records; the latest wins)."""
+    out = {}
+    for r in recs:
+        if r.kind == "session" and "title" in r.data:
+            assert r.ts is None
+            out[r.session] = r.data["title"]
+    return out
+
+
+def test_vscode_custom_title_from_whole_file_and_journal():
+    sid = VS_LEGACY["sessionId"]
+    assert _titles(RF.parse_vscode_chat(_slim("vscode-copilot-chat", [{**VS_LEGACY, "customTitle": "Fix tests"}]), "/x.json")) \
+        == {sid: "Fix tests"}
+    log = [{"kind": 0, "v": {**VS_LEGACY, "customTitle": "Draft"}}, {"kind": 1, "k": ["customTitle"], "v": "Renamed"}]
+    assert _titles(RF.parse_vscode_chat(_slim("vscode-copilot-chat", log), "/h/ws/a/chatSessions/x.jsonl")) == {sid: "Renamed"}
+    assert _titles(RF.parse_vscode_chat([VS_LEGACY], "/x.json")) == {}                  # unnamed: the prompt is used
+
+
+def test_gemini_summary_from_set_metadata_and_legacy():
+    sk = "session-2026-12-10T10-00-g1234567"
+    lines = [{**GM_META, "summary": "First"}, GM_USER, {"$set": {"summary": "Explain the parser"}}]
+    assert _titles(RF.parse_gemini(_slim("gemini-cli", lines), GM_PATH)) == {sk: "Explain the parser"}
+    legacy = {**GM_META, "summary": "Old name", "messages": [GM_USER]}
+    assert _titles(RF.parse_gemini(_slim("gemini-cli-legacy", [legacy]), GM_PATH.replace(".jsonl", ".json"))) == {sk: "Old name"}
+    assert _titles(RF.parse_gemini(_slim("gemini-cli", [GM_META, GM_USER]), GM_PATH)) == {}
+
+
+def test_qwen_custom_title_line_is_sent_without_the_rest_of_its_payload():
+    named = [_qw(uuid="t1", timestamp="2026-12-10T10:00:05Z", type="system", subtype="custom_title",
+                 systemPayload={"customTitle": "Auto name", "titleSource": "auto", "other": "x" * 50}),
+             _qw(uuid="t2", timestamp="2026-12-10T10:00:06Z", type="system", subtype="custom_title",
+                 systemPayload={"customTitle": "Renamed"})]
+    sent = _slim("qwen-code", QW + named)
+    assert sent[-2]["systemPayload"] == {"customTitle": "Auto name"}          # pick: nothing else of the payload
+    recs = RF.parse_qwen(sent, "/h/.qwen/projects/-w-q/chats/q1.jsonl")
+    assert _titles(recs) == {"q1": "Renamed"}
+    assert _sig([r for r in recs if "title" not in r.data]) == _sig(RF.parse_qwen(_slim("qwen-code", QW), "/q1.jsonl"))
+
+
+def test_jan_thread_title_but_not_the_new_thread_placeholder():
+    msg = {"id": "m1", "role": "user", "created_at": T0, "content": [{"type": "text", "text": {"value": "hello"}}]}
+    path = "/h/AppData/Roaming/Jan/data/threads/t1/messages.jsonl"
+    for title, want in (("Greeting", {"t1": "Greeting"}), ("New Thread", {}), (None, {})):
+        head = {"$file": {"siblings": {"thread.json": {"id": "t1", "title": title}}}}
+        assert _titles(RF.parse_jan([head, msg], path)) == want
+
+
+def test_kiro_session_and_cli_titles():
+    head = {"$file": {"siblings": {"session.json": {"sessionId": "sess_1", "title": "Fix login"}}}}
+    line = _kv("u1", 0, type="user", content="fix it")
+    assert _titles(RF.parse_kiro([head, line], "/h/.kiro/sessions/0123/sess_1/messages.jsonl")) == {"sess_1": "Fix login"}
+    assert _titles(RF.parse_kiro([head, line], "/h/.kiro/sessions/0123/sess_1/sub-executions/x.jsonl")) == {}
+    cli = {"$file": {"siblings": {"{stem}.json": {"session_id": "c1", "title": "Read docs", "created_at": "2026-12-10T10:00:00Z"}}}}
+    assert _titles(RF.parse_kiro([cli], "/h/.kiro/sessions/cli/c1.jsonl")) == {"c1": "Read docs"}
+
+
+def test_continue_title_but_not_new_session():
+    head = {"$file": {"mtime": "2026-12-10T10:00:00Z"}}
+    assert _titles(RF.parse_continue([head, {**CONT, "title": "Greeting"}], "/x/cs1.json")) == {"cs1": "Greeting"}
+    assert _titles(RF.parse_continue([head, {**CONT, "title": "New Session"}], "/x/cs1.json")) == {}
+
+
+def test_lmstudio_conversation_name():
+    path = f"/h/.lmstudio/conversations/{T0}.conversation.json"
+    assert _titles(RF.parse_lmstudio(_slim("lmstudio", [{**LMS, "name": "Weather"}]), path)) == {str(T0): "Weather"}
+    assert _titles(RF.parse_lmstudio(_slim("lmstudio", [{**LMS, "name": "New Chat"}]), path)) == {}
+

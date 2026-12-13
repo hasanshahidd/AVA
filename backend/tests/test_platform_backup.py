@@ -166,8 +166,8 @@ def test_only_the_operator_tenants_administrators_may_back_up(monkeypatch):
     assert not R._is_platform_admin(req("ava"), user, db(False))      # operator tenant, not an Administrator
     assert not R._is_platform_admin(req("jsbl"), user, db(True))      # a bank's own Administrator
     paths = {r.path for r in R.router.routes}
-    assert paths == {"/platform-backups/access", "/platform-backups", "/platform-backups/{backup_id}",
-                     "/platform-backups/{backup_id}/download"}
+    assert paths == {"/platform-backups/access", "/platform-backups", "/platform-backups/options",
+                     "/platform-backups/{backup_id}", "/platform-backups/{backup_id}/download"}
 
 
 def test_celery_registers_the_backup_tasks_and_the_daily_tick():
@@ -238,3 +238,48 @@ def test_a_late_run_does_not_free_a_newer_backups_slot(bdir):
         service.start_backup(trigger="manual", by="b")
     service.release_lock(st["id"])
     service.start_backup(trigger="manual", by="b")
+
+
+
+def _choose(tmp_path, only, files):
+    st = service.start_backup(trigger="manual", by="a", only=only, files=files)
+    return service.run_backup(st["id"], dump=_fake_dump, dbs=[("cyber_master", "postgresql://u:p@h/cyber_master"),
+                                                              ("cyber_jsbl", "postgresql://u:p@h/cyber_jsbl")],
+                              roots=_roots(tmp_path), sizes=lambda url: 10, refs=lambda dbs: {})
+
+
+def test_backing_up_only_the_chosen_bank_without_files(tmp_path, bdir):
+    st = _choose(tmp_path, ["cyber_jsbl"], False)
+    assert st["status"] == "done" and st["scope"] == "partial" and st["progress"] == 100
+    assert [d["name"] for d in st["databases"]] == ["cyber_jsbl"] and st["file_count"] == 0
+    assert "seconds" in st["databases"][0]
+    with tarfile.open(bdir / st["archive"]) as tar:
+        names = tar.getnames()
+    assert "db/cyber_jsbl.dump" in names and "db/cyber_master.dump" not in names
+    assert not any(n.startswith("files/") for n in names)
+
+
+def test_files_only_backup_and_nothing_chosen_is_refused(tmp_path, bdir):
+    st = _choose(tmp_path, [], True)
+    assert st["status"] == "done" and st["databases"] == [] and st["file_count"] == 2
+    with pytest.raises(service.BackupError):
+        service.start_backup(trigger="manual", by="a", only=[], files=False)
+
+
+def test_partial_backups_never_push_out_the_last_full_one(tmp_path, bdir, monkeypatch):
+    monkeypatch.setattr(service, "KEEP", 2)
+    full = _run(tmp_path)["id"]
+    for _ in range(3):
+        _choose(tmp_path, ["cyber_jsbl"], False)
+    kept = {s["id"]: s["scope"] for s in service.list_backups() if s["status"] == "done"}
+    assert full in kept and list(kept.values()).count("partial") == 2
+
+
+def test_the_api_refuses_a_database_that_does_not_exist(monkeypatch, bdir):
+    from fastapi import HTTPException
+    from grc.modules.platform_backup import router as R
+    monkeypatch.setattr(R.service, "databases", lambda: [("cyber_master", "x"), ("cyber_jsbl", "y")])
+    user = SimpleNamespace(email="a@b", username="a")
+    with pytest.raises(HTTPException) as e:
+        R.start_platform_backup(SimpleNamespace(), R.BackupChoice(databases=["cyber_other"]), user, None)
+    assert e.value.status_code == 400

@@ -11,18 +11,19 @@ grc_ai_obs_metric_points metric samples (e.g. claude_code.token.usage) as deltas
 grc_ai_obs_rule_hits     governance rule hits (metadata only): the evidence dataset and the findings' source.
 grc_ai_obs_eval_jobs     scheduled online evaluations of new turns with F17 scorers.
 grc_ai_obs_review_queues named human review queues: score configs to fill, a target dataset, an auto-feed filter.
+grc_ai_obs_net_usage     AI network watch: per host, UTC day, AI service, user and program, the minutes it was seen.
 """
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import (JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text,
+from sqlalchemy import (JSON, BigInteger, Boolean, Column, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text,
                         UniqueConstraint)
 
 from grc.models._00_base import Base
 
 __all__ = ["AiObsKey", "AiObsSource", "AiObsSession", "AiObsTurn", "AiObsSpan", "AiObsPayload", "AiObsMetricPoint",
-           "AiObsRuleHit", "AiObsEvalJob", "AiObsReviewQueue"]
+           "AiObsRuleHit", "AiObsEvalJob", "AiObsReviewQueue", "AiObsNetUsage"]
 
 
 class AiObsKey(Base):
@@ -115,6 +116,7 @@ class AiObsSession(Base):
     app_version = Column(String(64), nullable=True)
     origin = Column(String(12), nullable=True)
     git_branch = Column(String(200), nullable=True)
+    title = Column(String(300), nullable=True)               # the chat's name in the app (or its first prompt), masked
     activity = Column(JSON, nullable=True)      # {tools, mcp, files, commands, web, subagents: {name: count}} (local usage)               # agent | agentless (None = telemetry)
 
     __table_args__ = (UniqueConstraint("tenant_id", "source_id", "session_key", name="uq_ai_obs_session_key"),
@@ -279,3 +281,28 @@ class AiObsReviewQueue(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_ai_obs_queue_name"),)
+
+
+class AiObsNetUsage(Base):
+    """AI network watch (net_usage.py): one row per host, UTC day, AI service, user and program. No content."""
+    __tablename__ = "grc_ai_obs_net_usage"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    host_asset_id = Column(Integer, nullable=False)
+    day = Column(Date, nullable=False)                       # UTC
+    service = Column(String(40), nullable=False)             # net_usage.AI_SERVICES key
+    user_name = Column(String(128), nullable=False, default="")   # "" = not known (part of the unique key)
+    process = Column(String(200), nullable=False, default="")
+    process_path = Column(String(500), nullable=True)
+    match = Column(String(4), nullable=False, default="ip")  # dns (the PC's DNS cache names it) | ip (address only)
+    origin = Column(String(12), nullable=False)              # agent | agentless
+    first_seen = Column(DateTime, nullable=False)
+    last_seen = Column(DateTime, nullable=False)
+    minutes = Column(Integer, nullable=False, default=0)     # sample minutes it was seen in
+    connections = Column(Integer, nullable=False, default=0)  # connections open at those minutes, added up
+    last_minute = Column(BigInteger, nullable=False, default=0)   # unix minute last counted: a resent minute is skipped
+
+    __table_args__ = (UniqueConstraint("tenant_id", "host_asset_id", "day", "service", "user_name", "process",
+                                       name="uq_ai_obs_net_usage"),
+                      Index("ix_ai_obs_net_time", "tenant_id", "last_seen"))

@@ -115,6 +115,14 @@ def _meta(sk: str, ts: Optional[datetime], **kw: Any) -> List[Rec]:
     return [Rec("session", sk, ts, data=data)] if data and ts is not None else []
 
 
+def _title(sk: str, name: Any, *unnamed: str) -> List[Rec]:
+    """The chat's name as the program's list shows it; a placeholder (`unnamed`, "") is no name. Timeless: it is
+    kept for the session however the chunk finds it."""
+    if isinstance(name, str) and name.strip() and name.strip() not in unnamed:
+        return [Rec("session", sk, None, data={"title": name.strip()})]
+    return []
+
+
 def _tool(sk: str, ts: datetime, turn: Optional[str], sid: str, name: Any, args: Any, *, parent: Optional[str] = None,
           end: Optional[datetime] = None, agent: Optional[str] = None, status: Optional[str] = None,
           text: bool = True) -> List[Rec]:
@@ -296,7 +304,7 @@ def parse_vscode_chat(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     sk = _s(st.get("sessionId")) or (found[-1].lower() if found else _stem(path))
     ws = _sibling(head, "../workspace.json")
     cwd = _uri_path(ws.get("folder") or ws.get("workspace"))
-    out: List[Rec] = []
+    out = _title(sk, st.get("customTitle"))         # set by the chat (or the person); the list falls back to the prompt
     for r in _l(st.get("requests")):
         if isinstance(r, dict):
             out += _vs_request(sk, r, cwd)
@@ -389,12 +397,15 @@ def _gm_project(path: str) -> Optional[str]:
 
 def parse_gemini(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     msgs: Dict[str, Dict[str, Any]] = {}
+    name = None                                      # "summary": the session's name in /resume (metadata, $set)
     for o in lines:
         if isinstance(o.get("$rewindTo"), str) or isinstance(o.get("$patch"), dict):
             continue
         if isinstance(o.get("id"), str) and "type" in o:
             msgs[o["id"]] = o
-        elif isinstance(o.get("$set"), dict) or isinstance(o.get("messages"), list):
+            continue
+        name = _s(_d(o.get("$set")).get("summary")) or _s(o.get("summary")) or name
+        if isinstance(o.get("$set"), dict) or isinstance(o.get("messages"), list):
             for m in _l(_d(o.get("$set")).get("messages")) + _l(o.get("messages")):
                 if isinstance(m, dict) and isinstance(m.get("id"), str):
                     msgs[m["id"]] = m
@@ -433,7 +444,7 @@ def parse_gemini(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
                     if isinstance(x, dict) and x.get("functionResponse")]
                 if tc.get("status") in ("success", "error", "cancelled"):
                     out += _result(sk, tts, turn, tid, body, tc.get("status") == "error", not sub)
-    return out
+    return out + _title(sk, name)
 
 
 # ─── 5. Qwen Code (~/.qwen/projects/<cwd>/chats/<sessionId>.jsonl) ──────────────────────────────────────────
@@ -443,6 +454,10 @@ def parse_qwen(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     turn: Optional[str] = None
     for o in lines:
         sk, ts, typ = _s(o.get("sessionId")), _ts(o.get("timestamp")), o.get("type")
+        if typ == "system":                          # /rename or the automatic title; the latest one wins
+            if sk and o.get("subtype") == "custom_title":
+                out += _title(sk, _d(o.get("systemPayload")).get("customTitle"))
+            continue
         if not sk or ts is None:
             continue
         ver = o.get("version") if o.get("version") != "unknown" else None
@@ -486,10 +501,11 @@ def parse_jan(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     head, lines = _head(lines)
     p = _parts(path)
     sk = p[-2] if len(p) > 1 else _stem(path)
-    asst = next((a for a in _l(_sibling(head, "thread.json").get("assistants")) if isinstance(a, dict)), {})
+    thread = _sibling(head, "thread.json")
+    asst = next((a for a in _l(thread.get("assistants")) if isinstance(a, dict)), {})
     mdl = _d(asst.get("model"))
     model, provider = _s(mdl.get("id")), _s(mdl.get("engine")) or _s(mdl.get("provider"))
-    out: List[Rec] = []
+    out = _title(sk, thread.get("title"), "New Thread")
     turn: Optional[str] = None
     for m in lines:
         mid, ts = _s(m.get("id")), _at(m.get("created_at")) or _at(m.get("created"))
@@ -614,7 +630,7 @@ def parse_kiro(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             recs, turn, last = _kiro_cli(sk, o, turn, last)
             out += recs
         ts0 = _at(meta.get("created_at")) or last
-        return _meta(sk, ts0, cwd=meta.get("cwd")) + out + _kiro_cli_turns(sk, meta)
+        return _meta(sk, ts0, cwd=meta.get("cwd")) + out + _kiro_cli_turns(sk, meta) + _title(sk, meta.get("title"))
     sub = "sub-agent" if "sub-executions" in p else None
     i = p.index("sub-executions") - 1 if sub else len(p) - 2
     sk = p[i] if i >= 0 else _stem(path)
@@ -626,7 +642,7 @@ def parse_kiro(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             out += _meta(sk, _at(o.get("timestamp")), cwd=ws[0] if ws else None)
         recs, turn = _kiro_v3(sk, o, turn, model, sub)
         out += recs
-    return out
+    return out + ([] if sub else _title(sk, meta.get("title")))
 
 
 # ─── 8. Cline / Roo Code / Kilo Code (globalStorage/<ext>/tasks/<task>/ui_messages.json; ~/.cline/data/tasks;
@@ -736,7 +752,7 @@ def parse_continue(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     sk = _s(s.get("sessionId")) or _stem(path)
     if ts is None:
         return []
-    out = _meta(sk, ts, cwd=_uri_path(s.get("workspaceDirectory")))
+    out = _meta(sk, ts, cwd=_uri_path(s.get("workspaceDirectory"))) + _title(sk, s.get("title"), "New Session")
     turn: Optional[str] = None
     any_usage = False
     for idx, item in enumerate(s["history"]):
@@ -823,7 +839,7 @@ def parse_lmstudio(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     msgs = _l(c.get("messages"))
     sk, created = _stem(path), _at(c.get("createdAt"))
     model = _s(_d(c.get("lastUsedModel")).get("identifier"))
-    out: List[Rec] = []
+    out = _title(sk, c.get("name"), "New Chat", "Untitled", "Untitled Chat")
     turn: Optional[str] = None
     ts = created
     for idx, m in enumerate(msgs):
@@ -975,7 +991,18 @@ def parse_cursor_agent(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 
 # ─── sources ─────────────────────────────────────────────────────────────────
 
-_VSC = ("Code", "Code - Insiders", "VSCodium")
+_VSC = ("Code", "Code - Insiders", "Code - OSS", "VSCodium")      # Code - OSS: Linux distro builds (Arch, ...)
+# VS Code user folders outside the app data folder: the remote / WSL / SSH servers (.vscode-server,
+# .vscode-server-insiders, .cursor-server, .windsurf-server, .trae-server, .vscodium-server) and Linux Flatpak builds
+_VS_ELSEWHERE = ("~/.*-server*/data", "~/.var/app/com.visualstudio.code/config/Code",
+                 "~/.var/app/com.vscodium.codium/config/VSCodium")
+
+
+def _vs_user_dirs(editors) -> List[str]:
+    """Each editor's folder holding User/ (globalStorage, workspaceStorage), plus the server and Flatpak ones."""
+    return [f"{{appdata}}/{e}" for e in editors] + list(_VS_ELSEWHERE)
+
+
 _VS_DROP = [f"{pre}{x}" for pre in ("", "v.") for x in (
     "requests.*.variableData", "requests.*.agent", "requests.*.contentReferences", "requests.*.codeCitations",
     "requests.*.followups", "requests.*.response.*.edits", "requests.*.response.*.baseUri",
@@ -988,16 +1015,16 @@ _VS_DROP = [f"{pre}{x}" for pre in ("", "v.") for x in (
     "v.metadata.codeBlocks", "v.metadata.toolCallRounds.*.thinking", "v.variables"]
 _CLINE_EXT = {"cline": "saoudrizwan.claude-dev", "roo-code": "rooveterinaryinc.roo-cline",
               "kilo-code-tasks": "kilocode.kilo-code"}
-_CLINE_EDITORS = ("Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf")
+_CLINE_EDITORS = ("Code", "Code - Insiders", "Code - OSS", "VSCodium", "Cursor", "Windsurf", "Trae", "Kiro")
 _CC = USAGE_SOURCES["claude-code"]
 
 SOURCES: Dict[str, Dict[str, Any]] = {
     "vscode-copilot-chat": {
         "name": "GitHub Copilot Chat (VS Code)", "format": "vscode-copilot-chat", "kind": "json",
-        "globs": [g for e in _VSC for g in (f"{{appdata}}/{e}/User/workspaceStorage/*/chatSessions/*.json",
-                                             f"{{appdata}}/{e}/User/workspaceStorage/*/chatSessions/*.jsonl",
-                                             f"{{appdata}}/{e}/User/globalStorage/emptyWindowChatSessions/*.json",
-                                             f"{{appdata}}/{e}/User/globalStorage/emptyWindowChatSessions/*.jsonl")],
+        "globs": [g for d in _vs_user_dirs(_VSC) for g in (f"{d}/User/workspaceStorage/*/chatSessions/*.json",
+                                                             f"{d}/User/workspaceStorage/*/chatSessions/*.jsonl",
+                                                             f"{d}/User/globalStorage/emptyWindowChatSessions/*.json",
+                                                             f"{d}/User/globalStorage/emptyWindowChatSessions/*.jsonl")],
         "siblings": ["../workspace.json"], "drop": _VS_DROP,
         "caps": {"requests.*.response.*.toolSpecificData.terminalCommandOutput.text": 2048,
                  "requests.*.result.metadata.toolCallRounds.*.toolCalls.*.arguments": 2048,
@@ -1009,7 +1036,12 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         **{k: _CC[k] for k in ("keep", "pick", "drop", "caps")},
         "name": "Claude Cowork (Claude desktop)", "format": "claude-cowork", "kind": "jsonl",
         "globs": [f"{root}/local-agent-mode-sessions/**/.claude/projects/*/{tail}"
-                  for root in ("{appdata}/Claude", "{localappdata}/Claude-3p")
+                  # Microsoft Store (MSIX) Claude: its own Claude-Data/<package> folder, or Roaming / Local virtualised
+                  # inside its package (3P before Windows 11); ~/.config/Claude-3p: the Linux 3P build
+                  for root in ("{appdata}/Claude", "{localappdata}/Claude-3p", "~/.config/Claude-3p",
+                               "{localappdata}/Claude-Data/*",
+                               "~/AppData/Local/Packages/Claude_*/LocalCache/Roaming/Claude",
+                               "~/AppData/Local/Packages/Claude_*/LocalCache/Local/Claude-3p")
                   for tail in ("*.jsonl", "*/subagents/*.jsonl")]},
     "copilot-cli": {
         "name": "GitHub Copilot CLI", "format": "copilot-cli", "kind": "jsonl",
@@ -1031,13 +1063,18 @@ SOURCES: Dict[str, Dict[str, Any]] = {
     "qwen-code": {
         "name": "Qwen Code", "format": "qwen-code", "kind": "jsonl",
         "globs": ["~/.qwen/projects/*/chats/*.jsonl"],
-        "keep": {"type": ["user", "assistant", "tool_result"]},
-        "drop": ["systemPayload", "toolCallResult.responseParts"],
+        "keep": {"type": ["user", "assistant", "tool_result", "system"]},     # system: only its chat name is sent
+        "pick": ["sessionId", "timestamp", "type", "subtype", "uuid", "promptId", "version", "cwd", "gitBranch",
+                 "isSidechain", "agentId", "provenance", "model", "message", "usageMetadata", "toolCallResult",
+                 "systemPayload.customTitle"],
+        "drop": ["toolCallResult.responseParts"],
         "caps": {"message.parts.*.functionCall.args": 2048, "message.parts.*.functionResponse.response": 2048,
                  "toolCallResult.resultDisplay": 2048}},
     "jan": {
         "name": "Jan", "format": "jan", "kind": "jsonl",
-        "globs": ["{appdata}/Jan/data/threads/*/messages.jsonl", "{localappdata}/Jan/data/threads/*/messages.jsonl"],
+        # ~/jan: the data folder of Jan 0.4 (before the per-OS app data folder)
+        "globs": ["{appdata}/Jan/data/threads/*/messages.jsonl", "{localappdata}/Jan/data/threads/*/messages.jsonl",
+                  "~/jan/threads/*/messages.jsonl"],
         "siblings": ["thread.json"],
         "caps": {"content.*.input": 2048, "content.*.output": 2048}},
     "kiro": {
@@ -1049,7 +1086,7 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "caps": {"payload.args": 2048, "payload.content": 32768, "data.content.*.data.input": 2048,
                  "data.content.*.data.content": 2048}},
     **{key: {"name": name, "format": key, "kind": "json",
-             "globs": [f"{{appdata}}/{e}/User/globalStorage/{ext}/tasks/*/ui_messages.json" for e in _CLINE_EDITORS]
+             "globs": [f"{d}/User/globalStorage/{ext}/tasks/*/ui_messages.json" for d in _vs_user_dirs(_CLINE_EDITORS)]
              + (["~/.cline/data/tasks/*/ui_messages.json", "~/.cline/data/sessions/*/*.messages.json"] if key == "cline" else []),
              "siblings": ["task_metadata.json", "history_item.json"],
              "drop": ["images", "files", "media", "reasoning"]}

@@ -130,6 +130,8 @@ def purge(db: Session, tid: int, now: Optional[datetime] = None) -> Dict[str, in
     hits = db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == tid, AiObsRuleHit.created_at < cut).delete(
         synchronize_session=False)
     sources = _purge_sources(db, tid, cut)
+    from .net_usage import purge as purge_net
+    net = purge_net(db, tid, cut)
     db.commit()
     return {"payloads_deleted": texts, "sessions_deleted": sessions, "points_deleted": points, "hits_deleted": hits,
-            "sources_deleted": sources}
+            "sources_deleted": sources, "net_rows_deleted": net}

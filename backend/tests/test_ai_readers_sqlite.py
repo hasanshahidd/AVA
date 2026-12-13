@@ -109,7 +109,7 @@ def test_ollama_turn_reply_thinking_time_and_tool(tmp_path):
                    "2026-12-10 15:00:20+05:00", "2026-12-10 15:00:02+05:00", None))
     rows2, _, recs2 = _read("ollama", p, cur)
     assert [r["role"] for r in rows2] == ["assistant"]       # only the updated message
-    assert _ids(recs2)[1] <= _ids(recs)[1] and {r.turn for r in recs2} == {turns[0].turn}
+    assert _ids(recs2)[1] <= _ids(recs)[1] and {r.turn for r in recs2 if r.kind != "session"} == {turns[0].turn}
 
 
 # ─── Cursor ──────────────────────────────────────────────────────────────────
@@ -215,7 +215,7 @@ def _check_v1(recs):
     assert tool["target"] == {"file": "/w/proj/a_test.py"} and tool["parent_span_id"] == LU._sid("ses_1:msg_a1")
     assert _texts(recs, "prompt") == ["add a test"] and _texts(recs, "reply") == ["done"]
     assert {r.turn for r in recs if r.kind in ("turn", "span", "text")} == {turn}
-    assert {r.data.get("cwd") for r in recs if r.kind == "session"} == {"/w/proj"}
+    assert {r.data.get("cwd") for r in recs if r.kind == "session" and "title" not in r.data} == {"/w/proj"}
 
 
 def test_opencode_v1_and_kilo(tmp_path):
@@ -379,7 +379,8 @@ def test_zed_zstd_thread_and_legacy_json_thread(tmp_path):
     tool = _spans(recs, "execute_tool")[LU._sid("th-1:t:tu-1")]
     assert tool["target"] == {"file": "src/main.rs"}
     assert _texts(recs, "prompt") == ["read main.rs"] and _texts(recs, "tool_output") == ["fn main() {}"]
-    assert {(r.data.get("cwd"), r.data.get("branch")) for r in recs if r.kind == "session"} == {("/w/proj", "main")}
+    assert {(r.data.get("cwd"), r.data.get("branch")) for r in recs if r.kind == "session" and "title" not in r.data} \
+        == {("/w/proj", "main")}
     assert _read("zed", p, cur)[0] == []
     _exec(p, "UPDATE threads SET updated_at = ? WHERE id = 'th-1'", ("2026-12-10T10:09:00+00:00",))
     assert _ids(_read("zed", p, cur)[2]) == _ids(recs)          # the same thread again: nothing new
@@ -537,3 +538,99 @@ def test_tuple_history_of_old_amazon_q_versions():
     state["history"] = [[e["user"], e["assistant"]]]
     recs = RS.parse_amazon_q([{"key": "/w", "value": json.dumps(state), "_q": 0}], "x")
     assert _texts(recs, "prompt") == ["list files"] and len(_spans(recs, "execute_tool")) == 1
+
+
+# ─── chat names (titles) ─────────────────────────────────────────────────────
+
+def _titles(recs):
+    """Each session's name as the store would keep it (timeless records; the latest wins)."""
+    out = {}
+    for r in recs:
+        if r.kind == "session" and "title" in r.data:
+            assert r.ts is None
+            out[r.session] = r.data["title"]
+    return out
+
+
+def test_ollama_chat_title_and_unnamed_chat(tmp_path):
+    p = _db(tmp_path / "db.sqlite", OLLAMA_DDL, [
+        ("INSERT INTO chats (id, title) VALUES (?,?)", ("c1", "Trip plan")),
+        ("INSERT INTO chats (id, title) VALUES (?,?)", ("c2", "")),
+        (MSG, ("c1", "user", "q", "", "m", "2026-12-10 10:00:00", "2026-12-10 10:00:00", None, None)),
+        (MSG, ("c2", "user", "q", "", "m", "2026-12-10 10:00:01", "2026-12-10 10:00:01", None, None))])
+    assert _titles(_read("ollama", p)[2]) == {"c1": "Trip plan"}
+
+
+def test_cursor_composer_name_and_old_chat_tab_title(tmp_path):
+    big = {"composerId": "cmp1", "name": "Fix build", "createdAt": 1796896800000, "pad": "x" * 600}
+    p = _db(tmp_path / "state.vscdb", CURSOR_DDL, [
+        (KV, ("composerData:cmp1", json.dumps(big))),
+        (KV, ("composerData:cmp2", json.dumps({"composerId": "cmp2", "createdAt": 1796896800000}))),
+        ("INSERT INTO ItemTable (key, value) VALUES (?, ?)", ("workbench.panel.aichat.view.aichat.chatdata", json.dumps(
+            {"tabs": [{"tabId": "tab1", "chatTitle": "Old chat", "bubbles": []}]})))])
+    rows, _, recs = _read("cursor", p)
+    assert _titles(recs) == {"cmp1": "Fix build", "tab1": "Old chat"}
+    # the value cut at the string cap (no longer JSON): the name still arrives in its own column
+    cut = [dict(r, value=r["value"][:100]) if r["key"] == "composerData:cmp1" else r for r in rows]
+    assert _titles(RS.parse_cursor(cut, p)) == {"cmp1": "Fix build", "tab1": "Old chat"}
+
+
+def test_opencode_title_but_not_the_untitled_placeholder(tmp_path):
+    rows = _v1_rows()
+    rows[0] = ("INSERT INTO session VALUES (?,?,?,?,?,?,?,?,?)",
+               ("ses_1", "p", None, "s", "/w/proj", "Add tests", "1.19.6", T0, T0))
+    p = _db(tmp_path / "opencode.db", OC_V1_DDL, rows)
+    assert _titles(_read("opencode", p)[2]) == {"ses_1": "Add tests"}
+    _exec(p, "UPDATE session SET title = 'New session - 2026-12-10T10:00:00.000Z'")
+    _exec(p, "UPDATE message SET time_updated = time_updated + 99999")
+    assert _titles(_read("opencode", p)[2]) == {}
+    v2 = _db(tmp_path / "v2.db", OC_V2_DDL, [
+        ("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?)", ("ses_2", "p", None, "s", "/w", "Refactor", "2.5.1", T0, T0)),
+        ("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)", ("m1", "ses_2", "user", 1, T0, T0, json.dumps({"text": "go"})))])
+    assert _titles(_read("opencode", v2)[2]) == {"ses_2": "Refactor"}
+
+
+def test_goose_name_over_description_and_placeholders(tmp_path):
+    p = _db(tmp_path / "sessions.db", GOOSE_DDL, [
+        ("INSERT INTO sessions (id, name, description, working_dir) VALUES (?,?,?,?)", ("20261210_1", "Repo check", "old", "/w")),
+        ("INSERT INTO sessions (id, name, description, working_dir) VALUES (?,?,?,?)", ("20261210_2", "", "Described", "/w")),
+        ("INSERT INTO sessions (id, name, description, working_dir) VALUES (?,?,?,?)", ("20261210_3", "CLI Session", "", "/w"))]
+        + _goose_msgs(True) + [(sql, (f"x{i}", sid) + args[2:]) for i, (sql, args) in enumerate(_goose_msgs(True)[:1])
+                               for sid in ("20261210_2", "20261210_3")])
+    assert _titles(_read("goose", p)[2]) == {"20261210_1": "Repo check", "20261210_2": "Described"}
+    old = _db(tmp_path / "old.db", GOOSE_OLD_DDL, [
+        ("INSERT INTO sessions (id, description, working_dir) VALUES (?,?,?)", ("20261210_1", "First schema", "/w"))]
+        + _goose_msgs(False))
+    assert _titles(_read("goose", old)[2]) == {"20261210_1": "First schema"}
+
+
+def test_zed_thread_summary_is_its_name(tmp_path):
+    p = _db(tmp_path / "threads.db", ZED_OLD_DDL, [
+        ("INSERT INTO threads VALUES (?,?,?,?,?)", ("th-1", "Read main", "2026-12-01T09:00:00+00:00", "json",
+                                                    json.dumps(ZED_V2).encode())),
+        ("INSERT INTO threads VALUES (?,?,?,?,?)", ("th-2", "New Thread", "2026-12-01T09:00:01+00:00", "json",
+                                                    json.dumps(dict(ZED_V2, summary="")).encode()))])
+    assert _titles(_read("zed", p)[2]) == {"th-1": "Read main"}
+
+
+def test_open_webui_chat_title(tmp_path):
+    blob = {"id": "c1", "history": {"messages": {"m1": OWUI_U}}}
+    p = _db(tmp_path / "webui.db", OWUI_DDL, [
+        ("INSERT INTO chat (id, user_id, title, chat, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+         ("c1", "u", "Weather in Lahore", json.dumps(blob), S0, S0 + 2)),
+        ("INSERT INTO chat (id, user_id, title, chat, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+         ("c2", "u", "New Chat", json.dumps({"id": "c2"}), S0, S0 + 3))])
+    assert _titles(_read("open-webui", p)[2]) == {"c1": "Weather in Lahore"}
+
+
+def test_anythingllm_thread_name(tmp_path):
+    ddl = ALLM_DDL + """
+CREATE TABLE workspace_threads (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL,
+  workspace_id INTEGER NOT NULL, user_id INTEGER, createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  lastUpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+"""
+    th = "INSERT INTO workspace_threads (name, slug, workspace_id, createdAt, lastUpdatedAt) VALUES (?,?,?,?,?)"
+    p = _db(tmp_path / "anythingllm.db", ddl, [(th, ("Quarterly numbers", "a", 1, T0, T0)), (th, ("Thread", "b", 1, T0, T0 + 1))])
+    rows, cur, recs = _read("anythingllm", p)
+    assert _titles(recs) == {"1:1": "Quarterly numbers"} and {r["_q"] for r in rows} == {2}
+    assert _read("anythingllm", p, cur)[0] == []

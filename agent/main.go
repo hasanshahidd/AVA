@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.4.0"
+const agentVersion = "1.4.1"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -1151,6 +1151,7 @@ func runAgent(stop <-chan struct{}) {
 		return
 	}
 	usageStart(st.APIToken) // AI programs' session files: then every 5 minutes, in the background
+	netStart(st.APIToken)   // AI network watch: which program talks to which AI service, every minute, in the background
 	// Two cadences: a tight scan-pickup poll so a "Rescan" click starts within
 	// ~15s (agents are behind NAT — often a link-local IP — so the server can't
 	// push; the agent must pull), and a 5-min heartbeat for liveness + the hourly
@@ -1170,6 +1171,7 @@ func runAgent(stop <-chan struct{}) {
 		case <-hbTick.C:
 			heartbeat(st.APIToken)
 			usageStart(st.APIToken)
+			netStart(st.APIToken) // only refreshes the token (a re-enroll may have replaced it)
 			elapsed += 5
 			if elapsed >= 60 {
 				elapsed = 0

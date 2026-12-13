@@ -15,7 +15,7 @@ export type GenericIcon = 'gpu' | 'models' | 'extension' | 'library' | 'api';
 
 export const LOGO_DIR = '/logos/';
 
-/** AI catalogue key (2026.12.3) or model-connection provider key → file stem. */
+/** AI catalogue key (2026.12.3), model-connection provider key, AI usage source key or AI network service key (net-*) → file stem. */
 export const AI_LOGOS: Readonly<Record<string, string>> = {
   // runtimes, apps, coding tools
   ollama: 'ollama', lmstudio: 'lmstudio', vllm: 'vllm', 'open-webui': 'open-webui', comfyui: 'comfyui',
@@ -27,12 +27,14 @@ export const AI_LOGOS: Readonly<Record<string, string>> = {
   'azure_openai.deployment': 'azure-ai', 'azure_openai.assistant': 'azure-ai', 'aws.bedrock.model': 'bedrock',
   'aws.bedrock.agent': 'bedrock', 'aws.sagemaker.endpoint': 'aws', 'gcp.vertex.endpoint': 'vertex-ai', 'gcp.vertex.model': 'vertex-ai',
   'mcp-config': 'mcp',
+  localai: 'localai', 'llama-cpp': 'llama-cpp', anythingllm: 'anythingllm', gpt4all: 'gpt4all', jan: 'jan', continue: 'continue',
+  tabnine: 'tabnine', cody: 'cody',
   // SDKs and libraries: the brand of the project or of the service they call
   'py-openai': 'openai', 'py-anthropic': 'anthropic', 'py-transformers': 'huggingface', 'py-torch': 'pytorch',
   'py-tensorflow': 'tensorflow', 'py-langchain': 'langchain', 'py-langgraph': 'langchain', 'py-llama-index': 'llamaindex', 'py-ollama': 'ollama',
   'py-huggingface-hub': 'huggingface', 'py-diffusers': 'huggingface', 'py-google-generativeai': 'gemini',
   'py-google-genai': 'gemini', 'py-mistralai': 'mistral', 'py-cohere': 'cohere', 'py-crewai': 'crewai',
-  'py-pyautogen': 'microsoft', 'py-mcp': 'mcp',
+  'py-pyautogen': 'microsoft', 'py-mcp': 'mcp', 'py-llama-cpp-python': 'llama-cpp', 'py-sentence-transformers': 'huggingface',
   'js-openai': 'openai', 'js-anthropic-ai-sdk': 'anthropic', 'js-google-generative-ai': 'gemini', 'js-google-genai': 'gemini',
   'js-mistralai-mistralai': 'mistral', 'js-cohere-ai': 'cohere', 'js-langchain': 'langchain', 'js-llamaindex': 'llamaindex',
   'js-ai': 'vercel', 'js-huggingface-inference': 'huggingface', 'js-huggingface-transformers': 'huggingface',
@@ -47,6 +49,23 @@ export const AI_LOGOS: Readonly<Record<string, string>> = {
   anysphere: 'cursor', github: 'github-copilot', google: 'gemini', alphabet: 'gemini', amazon: 'aws', aws: 'aws',
   microsoft: 'microsoft', 'mistral ai': 'mistral', 'hugging face': 'huggingface', 'perplexity ai': 'perplexity',
   'vllm project': 'vllm', 'open webui': 'open-webui', 'comfy org': 'comfyui', 'element labs': 'lmstudio', 'roo code': 'roo-code',
+  'nomic ai': 'gpt4all', sourcegraph: 'cody', 'mintplex labs': 'anythingllm', 'jan (menlo research)': 'jan',
+  'ggml.ai': 'llama-cpp',
+  // AI usage sources: programs whose local chat history CAIVA reads (ai_observability local_usage.py + readers_*.py)
+  codex: 'openai', 'chatgpt-desktop': 'openai', 'claude-desktop-mcp': 'claude', 'claude-cowork': 'claude',
+  'vscode-copilot-chat': 'github-copilot', 'copilot-cli': 'github-copilot', 'gemini-cli': 'gemini', 'gemini-cli-legacy': 'gemini',
+  'qwen-code': 'qwen', kiro: 'kiro', 'kiro-cli': 'kiro', aider: 'aider', 'cursor-agent': 'cursor', 'kilo-code': 'kilo-code',
+  'kilo-code-tasks': 'kilo-code', 'vscode-ext-chats': 'vscode', trae: 'si/trae', 'trae-cli': 'si/trae', 'tabnine-cli': 'tabnine',
+  'tabnine-cli-legacy': 'tabnine', 'tabnine-agent': 'tabnine', 'auggie-cli': 'augment', junie: 'junie',
+  'jetbrains-ai-assistant': 'si/jetbrains', opencode: 'si/opencode', goose: 'goose', zed: 'si/zedindustries',
+  'windsurf-transcripts': 'windsurf', 'open-interpreter': 'open-interpreter', msty: 'msty', 'cherry-studio': 'cherry-studio',
+  warp: 'si/warp',
+  // AI network services (AI network watch): net-<service>
+  'net-openai': 'openai', 'net-anthropic': 'anthropic', 'net-copilot': 'copilot', 'net-github-copilot': 'github-copilot',
+  'net-gemini': 'gemini', 'net-perplexity': 'perplexity', 'net-mistral': 'mistral', 'net-deepseek': 'deepseek', 'net-xai': 'xai',
+  'net-grok': 'xai', 'net-huggingface': 'huggingface', 'net-cursor': 'cursor', 'net-windsurf': 'windsurf', 'net-codeium': 'windsurf',
+  'net-poe': 'si/poe', 'net-characterai': 'characterai', 'net-meta': 'meta', 'net-groq': 'groq', 'net-together': 'together',
+  'net-openrouter': 'si/openrouter',
 };
 
 /** AI catalogue keys with no brand of their own: a category glyph, never a made-up mark. */

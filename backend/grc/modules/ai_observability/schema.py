@@ -24,7 +24,7 @@ COLUMNS = {
                            ("synced_at", "TIMESTAMP"), ("sync_origin", "VARCHAR(12)"), ("sync_state", "JSON")],
     "grc_ai_obs_sessions": [("user_name", "VARCHAR(128)"), ("file_path", "VARCHAR(500)"), ("project", "VARCHAR(500)"),
                             ("app_version", "VARCHAR(64)"), ("origin", "VARCHAR(12)"), ("git_branch", "VARCHAR(200)"),
-                            ("activity", "JSON")],
+                            ("activity", "JSON"), ("title", "VARCHAR(300)")],
     "grc_ai_obs_rule_hits": [("host_unconfirmed", "BOOLEAN NOT NULL DEFAULT FALSE"), ("judged_host_id", "INTEGER"),
                              ("retired", "BOOLEAN NOT NULL DEFAULT FALSE")],
     "grc_ai_obs_eval_jobs": [("running_until", "TIMESTAMP")],

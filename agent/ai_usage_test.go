@@ -215,3 +215,19 @@ func TestUsageHeaderCarriesLineTimeAndSiblings(t *testing.T) {
 		t.Fatal("no header unless the source asks")
 	}
 }
+
+func TestAiPasswdHomesAndDomainFolders(t *testing.T) {
+	dir := t.TempDir()
+	pw := filepath.Join(dir, "passwd")
+	_ = os.WriteFile(pw, []byte("root:x:0:0::/root:/bin/sh\nsvc:x:998:998::/var/lib/svc:/bin/false\n"+
+		"alice:x:1000:1000::/srv/home/alice:/bin/bash\nnobody:x:65534:65534::/nonexistent:/bin/false\nbad line\n"), 0o600)
+	if got := aiPasswdHomes(pw); len(got) != 1 || got[0] != "/srv/home/alice" {
+		t.Fatalf("passwd homes: %v", got)
+	}
+	corp := filepath.Join(dir, "CORP")
+	_ = os.MkdirAll(filepath.Join(corp, "bob"), 0o700)
+	_ = os.MkdirAll(filepath.Join(dir, "carol", ".config"), 0o700)
+	if !aiOnlyFolders(corp) || aiOnlyFolders(filepath.Join(dir, "carol")) {
+		t.Fatal("a domain folder holds only folders; a home has dot files")
+	}
+}

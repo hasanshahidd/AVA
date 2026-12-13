@@ -105,7 +105,8 @@ def default_rules() -> Dict[str, Any]:
     return {"model_allowlist": {"enabled": False, "models": []},
             "risky_tools": {"enabled": True, "tools": list(RISKY_TOOLS_DEFAULT)},
             "data_leak": {"enabled": True},
-            "budget": {"enabled": False, "usd_per_month": None}}
+            "budget": {"enabled": False, "usd_per_month": None},
+            "ai_service": {"enabled": True, "approved": []}}      # network watch; an empty list = off
 
 
 def rules_of(raw: Any) -> Dict[str, Any]:
@@ -121,6 +122,10 @@ def rules_of(raw: Any) -> Dict[str, Any]:
     usd = b.get("usd_per_month")
     out["budget"] = {"enabled": b.get("enabled") is True,
                      "usd_per_month": float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) and usd > 0 else None}
+    a = raw.get("ai_service") or {}
+    from .net_usage import AI_SERVICES
+    out["ai_service"] = {"enabled": a.get("enabled") is not False,
+                         "approved": [s for s in dict.fromkeys(_strs(a.get("approved"))) if s in AI_SERVICES]}
     return out
 
 

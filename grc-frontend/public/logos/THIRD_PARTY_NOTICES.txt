@@ -9,7 +9,7 @@ https://github.com/simple-icons/simple-icons
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
-Lobe Icons (@lobehub/icons-static-svg) - 42 files - MIT License
+Lobe Icons (@lobehub/icons-static-svg) - 46 files - MIT License
 https://github.com/lobehub/lobe-icons
 Copyright (c) 2023 LobeHub
 --------------------------------------------------------------------------------
@@ -20,7 +20,19 @@ https://github.com/devicons/devicon
 Copyright (c) 2015 konpa
 --------------------------------------------------------------------------------
 
-MIT License (applies to the Lobe Icons and Devicon files above)
+--------------------------------------------------------------------------------
+Vendors' own repositories and sites - 15 files (manifest.json gives the exact source URL of each)
+MIT License: anythingllm.svg (Mintplex Labs, anything-llm), gpt4all.svg (Nomic AI, gpt4all), kilo-code.svg
+  (Kilo Code, kilocode), llama-cpp.svg (The ggml authors, llama.cpp), localai.svg (Ettore Di Giacinto, LocalAI),
+  tabnine.svg (Codota / Tabnine, tabnine-vscode)
+Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0): aider.svg (Aider-AI, aider), cody.svg
+  (Sourcegraph, cody), continue.svg (Continue Dev, continue), goose.svg (Block, goose),
+  open-interpreter.svg (Open Interpreter, open-interpreter)
+No licence stated; shown only to identify the product: jan.svg (Menlo Research, jan), augment.svg (augmentcode.com
+  site icon), characterai.svg (character.ai site icon), msty.svg (CloudStack LLC, msty-docs)
+--------------------------------------------------------------------------------
+
+MIT License (applies to the Lobe Icons and Devicon files, and the MIT files listed above)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the Software without restriction, including without limitation the

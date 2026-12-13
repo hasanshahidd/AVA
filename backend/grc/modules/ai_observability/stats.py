@@ -575,12 +575,13 @@ def session_row(s: AiObsSession, src: Optional[AiObsSource], m: Optional[Dict[st
     return {"id": str(s.id), "kind": "telemetry", "source_id": s.source_id, "source": source_label(src) if src else None,
             "host_name": src.host_name if src else None, "host_asset_id": src.host_asset_id if src else None,
             "ai_item_ref": src.ai_item_ref if src else None, "user": s.user_hash, "session_key": s.session_key,
+            "catalogue_key": src.catalogue_key if src else None,
             "turns": s.turns, "errors": s.errors, "duration_ms": s.duration_ms, "tokens_in": tin, "tokens_out": tout,
             "cost_usd": cost, "from_metrics": from_metrics, "status": "error" if s.errors else "ok",
             "rule_hits": s.rule_hits, "started_at": iso(s.started_at), "last_activity": iso(s.last_at),
             "first_message": None, "prompt_length": None, "content_deleted": bool(s.content_deleted_at),
             "host_user": s.user_name, "file_path": s.file_path, "project": s.project, "app_version": s.app_version,
-            "origin": s.origin, "git_branch": s.git_branch, "activity": s.activity}
+            "origin": s.origin, "git_branch": s.git_branch, "activity": s.activity, "title": s.title}
 
 
 def _gw_sessions(rows) -> List[Dict[str, Any]]:

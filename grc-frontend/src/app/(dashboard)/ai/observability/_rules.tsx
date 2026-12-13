@@ -31,7 +31,7 @@ function RulesForm() {
   const [tools, setTools] = useState('');
   useEffect(() => {
     if (!s.data) return;
-    setR(s.data.rules);
+    setR({ ...s.data.rules, ai_service: s.data.rules.ai_service ?? { enabled: true, approved: [] } });   // an older server has no such rule
     setModels(s.data.rules.model_allowlist.models.join('\n'));
     setTools(s.data.rules.risky_tools.tools.join('\n'));
   }, [s.data]);
@@ -73,6 +73,19 @@ function RulesForm() {
             value={r.budget.usd_per_month ?? ''} onChange={(e) => set('budget', { usd_per_month: e.target.value === '' ? null : Number(e.target.value) })} aria-label="Budget per month" /> per source per month
         </label>
         <p className="text-[11.5px]" style={{ color: T.muted }}>A source&apos;s own budget (below) wins. One medium finding per source per month.</p>
+      </fieldset>
+      <fieldset className="flex flex-col gap-2 rounded-lg border p-3 lg:col-span-2" style={{ borderColor: T.border }} data-obs-rule-ai-service>
+        <Toggle on={r.ai_service.enabled} set={(v) => set('ai_service', { enabled: v })} label="Only these AI services (network)" disabled={ro} />
+        <div className="grid gap-x-3 gap-y-1 sm:grid-cols-2 lg:grid-cols-4" role="group" aria-label="Approved AI services">
+          {(s.data.fixed.ai_services ?? []).map((svc) => (
+            <label key={svc.key} className="flex items-center gap-1.5 text-[12px]" style={{ color: T.text }}>
+              <input type="checkbox" className={focusRing} disabled={ro || !r.ai_service.enabled} checked={r.ai_service.approved.includes(svc.key)}
+                onChange={(e) => set('ai_service', { approved: e.target.checked ? [...r.ai_service.approved, svc.key] : r.ai_service.approved.filter((k) => k !== svc.key) })} />
+              {svc.name}
+            </label>
+          ))}
+        </div>
+        <p className="text-[11.5px]" style={{ color: T.muted }}>A PC that talks to an AI service not ticked here is a medium finding (one per host and service per day), seen from its network connections by the agent or the agentless scan. Nothing ticked: the rule is off.</p>
       </fieldset>
       {!ro && <div className="lg:col-span-2"><button type="submit" className={primary} style={{ background: T.base }} disabled={save.isPending}>{save.isSuccess ? 'Saved' : 'Save rules'}</button></div>}
     </form>

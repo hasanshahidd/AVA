@@ -17,6 +17,13 @@
    "licence": "MIT"
   },
   {
+   "file": "aider.svg",
+   "brand": "Aider",
+   "source": "Aider repository (Aider-AI/aider), site icon resized to 128 px PNG inside an SVG",
+   "source_url": "https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/website/assets/icons/apple-touch-icon.png",
+   "licence": "Apache-2.0 (repository); trademark of Aider-AI, used to identify the product"
+  },
+  {
    "file": "almalinux.svg",
    "brand": "AlmaLinux",
    "source": "Simple Icons (simple-icons@16.40.0)",
@@ -56,6 +63,13 @@
    "colour": "#EF443B"
   },
   {
+   "file": "anythingllm.svg",
+   "brand": "AnythingLLM",
+   "source": "AnythingLLM repository (Mintplex-Labs/anything-llm)",
+   "source_url": "https://github.com/Mintplex-Labs/anything-llm/blob/53ac2230e3c7d90cc66c7cb31a61bab70862bda9/frontend/src/media/illustrations/login-logo.svg",
+   "licence": "MIT (repository); trademark of Mintplex Labs, used to identify the product"
+  },
+  {
    "file": "apache.svg",
    "brand": "Apache",
    "source": "Simple Icons (simple-icons@16.40.0)",
@@ -78,6 +92,13 @@
    "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/archlinux.svg",
    "licence": "CC0-1.0",
    "colour": "#1793D1"
+  },
+  {
+   "file": "augment.svg",
+   "brand": "Augment Code",
+   "source": "augmentcode.com site icon (dark-mode style rule removed, fill set to black)",
+   "source_url": "https://www.augmentcode.com/favicon.svg",
+   "licence": "trademark of Augment Computing, used to identify the product"
   },
   {
    "file": "aws.svg",
@@ -132,6 +153,20 @@
    "colour": "#262577"
   },
   {
+   "file": "characterai.svg",
+   "brand": "Character.AI",
+   "source": "character.ai site icon, resized to 128 px PNG inside an SVG",
+   "source_url": "https://character.ai/favicon.ico",
+   "licence": "trademark of Character Technologies, used to identify the product"
+  },
+  {
+   "file": "cherry-studio.svg",
+   "brand": "Cherry Studio",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/cherrystudio-color.svg",
+   "licence": "MIT"
+  },
+  {
    "file": "chrome.svg",
    "brand": "Google Chrome",
    "source": "Simple Icons (simple-icons@16.40.0)",
@@ -169,6 +204,13 @@
    "licence": "MIT"
   },
   {
+   "file": "cody.svg",
+   "brand": "Sourcegraph Cody",
+   "source": "Cody repository (sourcegraph/cody-public-snapshot)",
+   "source_url": "https://github.com/sourcegraph/cody-public-snapshot/blob/8e20ac6c1460c08b0db581c0204658112a246eda/jetbrains/src/main/resources/icons/codyLogo.svg",
+   "licence": "Apache-2.0 (repository); trademark of Sourcegraph, used to identify the product"
+  },
+  {
    "file": "cohere.svg",
    "brand": "Cohere",
    "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
@@ -181,6 +223,13 @@
    "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
    "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/comfyui-color.svg",
    "licence": "MIT"
+  },
+  {
+   "file": "continue.svg",
+   "brand": "Continue",
+   "source": "Continue repository (continuedev/continue)",
+   "source_url": "https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/extensions/intellij/src/main/resources/META-INF/pluginIcon.svg",
+   "licence": "Apache-2.0 (repository); trademark of Continue Dev, used to identify the product"
   },
   {
    "file": "copilot.svg",
@@ -327,6 +376,20 @@
    "licence": "MIT"
   },
   {
+   "file": "goose.svg",
+   "brand": "goose",
+   "source": "goose repository (block/goose)",
+   "source_url": "https://github.com/block/goose/blob/b87aff279222ebf269f228651120043023c749bf/ui/desktop/src/images/icon.svg",
+   "licence": "Apache-2.0 (repository); trademark of Block, used to identify the product"
+  },
+  {
+   "file": "gpt4all.svg",
+   "brand": "GPT4All",
+   "source": "GPT4All repository (nomic-ai/gpt4all)",
+   "source_url": "https://github.com/nomic-ai/gpt4all/blob/b666d16db5aeab8b91aaf7963adcee9c643734d7/gpt4all-chat/icons/gpt4all.svg",
+   "licence": "MIT (repository); trademark of Nomic AI, used to identify the product"
+  },
+  {
    "file": "groq.svg",
    "brand": "Groq",
    "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
@@ -348,10 +411,24 @@
    "licence": "MIT"
   },
   {
+   "file": "jan.svg",
+   "brand": "Jan",
+   "source": "Jan repository (janhq/jan), app logo resized to 128 px PNG inside an SVG",
+   "source_url": "https://github.com/janhq/jan/blob/49a84bdeaebdfc0f36c00f252eb638f516a48432/web-app/public/images/jan-logo.png",
+   "licence": "trademark of Menlo Research, used to identify the product"
+  },
+  {
    "file": "java.svg",
    "brand": "Java",
    "source": "Devicon (devicon@2.18.0)",
    "source_url": "https://github.com/devicons/devicon/blob/v2.18.0/icons/java/java-original.svg",
+   "licence": "MIT"
+  },
+  {
+   "file": "junie.svg",
+   "brand": "Junie (JetBrains)",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/junie-color.svg",
    "licence": "MIT"
   },
   {
@@ -377,6 +454,20 @@
    "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/keepassxc.svg",
    "licence": "CC0-1.0",
    "colour": "#6CAC4D"
+  },
+  {
+   "file": "kilo-code.svg",
+   "brand": "Kilo Code",
+   "source": "Kilo Code repository (Kilo-Org/kilocode)",
+   "source_url": "https://github.com/Kilo-Org/kilocode/blob/a360e0ee2a86c9bfab2aa46565dfe7e2571c75a1/packages/kilo-jetbrains/src/main/resources/META-INF/pluginIcon.svg",
+   "licence": "MIT (repository); trademark of Kilo Code, used to identify the product"
+  },
+  {
+   "file": "kiro.svg",
+   "brand": "Kiro",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/kiro-color.svg",
+   "licence": "MIT"
   },
   {
    "file": "kubernetes.svg",
@@ -418,6 +509,13 @@
    "colour": "#86BE43"
   },
   {
+   "file": "llama-cpp.svg",
+   "brand": "llama.cpp",
+   "source": "llama.cpp repository (ggml-org/llama.cpp), web UI icon",
+   "source_url": "https://github.com/ggml-org/llama.cpp/blob/a96a04da020c5ca9bc881d9752d67d409436295a/ui/lib/ui/static/favicon.svg",
+   "licence": "MIT (repository); trademark of ggml.ai, used to identify the product"
+  },
+  {
    "file": "llamaindex.svg",
    "brand": "LlamaIndex",
    "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
@@ -430,6 +528,13 @@
    "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
    "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/lmstudio.svg",
    "licence": "MIT"
+  },
+  {
+   "file": "localai.svg",
+   "brand": "LocalAI",
+   "source": "LocalAI repository (mudler/LocalAI), logo resized to 128 px PNG inside an SVG",
+   "source_url": "https://github.com/mudler/LocalAI/blob/1ba943815f4c420d7e5dba12f289bcd1ad94a745/core/http/static/logo.png",
+   "licence": "MIT (repository); trademark of LocalAI, used to identify the product"
   },
   {
    "file": "mariadb.svg",
@@ -483,6 +588,13 @@
    "licence": "MIT"
   },
   {
+   "file": "msty.svg",
+   "brand": "Msty",
+   "source": "Msty documentation repository (cloudstack-llc/msty-docs)",
+   "source_url": "https://github.com/cloudstack-llc/msty-docs/blob/cd1c4f2e7e4b78e2db1e808ae37602ce33a82756/public/icon.svg",
+   "licence": "trademark of CloudStack LLC, used to identify the product"
+  },
+  {
    "file": "mysql.svg",
    "brand": "MySQL",
    "source": "Simple Icons (simple-icons@16.40.0)",
@@ -527,6 +639,13 @@
    "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/onnx.svg",
    "licence": "CC0-1.0",
    "colour": "#005CED"
+  },
+  {
+   "file": "open-interpreter.svg",
+   "brand": "Open Interpreter",
+   "source": "Open Interpreter repository (openinterpreter/open-interpreter v0.4.2), logo resized to 128 px PNG inside an SVG",
+   "source_url": "https://github.com/openinterpreter/open-interpreter/blob/13061d2ce0ac35344f04c5285e795415cccf259d/docs/assets/logo/circle.png",
+   "licence": "Apache-2.0 (repository); trademark of Open Interpreter, used to identify the product"
   },
   {
    "file": "open-webui.svg",
@@ -680,6 +799,13 @@
    "colour": "#0C322C"
   },
   {
+   "file": "tabnine.svg",
+   "brand": "Tabnine",
+   "source": "Tabnine VS Code extension repository (codota/tabnine-vscode), resized to 128 px PNG inside an SVG",
+   "source_url": "https://github.com/codota/tabnine-vscode/blob/d6b83fea2dc5e915579a5e9b452719c59fde08e1/small_logo.png",
+   "licence": "MIT (repository); trademark of Tabnine, used to identify the product"
+  },
+  {
    "file": "teamviewer.svg",
    "brand": "TeamViewer",
    "source": "Simple Icons (simple-icons@16.40.0)",
@@ -694,6 +820,13 @@
    "source_url": "https://github.com/simple-icons/simple-icons/blob/16.40.0/icons/tensorflow.svg",
    "licence": "CC0-1.0",
    "colour": "#FF6F00"
+  },
+  {
+   "file": "together.svg",
+   "brand": "Together AI",
+   "source": "Lobe Icons (@lobehub/icons-static-svg@1.107.0)",
+   "source_url": "https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/together-color.svg",
+   "licence": "MIT"
   },
   {
    "file": "tomcat.svg",

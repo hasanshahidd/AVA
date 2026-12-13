@@ -54,6 +54,10 @@ export type SessionRow = {
   errors: number; duration_ms: number | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null;
   from_metrics: boolean; status: 'ok' | 'error'; rule_hits: number; started_at: string | null; last_activity: string | null;
   first_message: string | null; content_deleted: boolean; app_tag?: string | null;
+  /** The chat's name as the app shows it (or its first prompt); only with text capture on. */
+  title?: string | null;
+  /** The program's key (its logo). */
+  catalogue_key?: string | null;
   /** Characters of the first prompt (sent even when prompt text is not). */
   prompt_length?: number | null;
   /** Read off an AI program's own session files on a host (agent / agentless). */
@@ -61,7 +65,8 @@ export type SessionRow = {
   origin?: 'agent' | 'agentless' | null; git_branch?: string | null; activity?: SessionActivity | null;
 };
 /** What the session's tool calls touched, with counts: tools, MCP servers, files, programs run, websites. */
-export type SessionActivity = Partial<Record<'tools' | 'mcp' | 'files' | 'commands' | 'web' | 'subagents', Record<string, number>>>;
+/** reported = the app's own totals (Claude Code: cost_usd, lines_added, lines_removed, api_ms); prs = pull requests it opened. */
+export type SessionActivity = Partial<Record<'tools' | 'mcp' | 'files' | 'commands' | 'web' | 'subagents' | 'reported' | 'prs', Record<string, number>>>;
 
 /** One host's AI programs read off their own session files, over a time range (GET /local-usage). */
 export type LocalUsageTotals = { sessions: number; turns: number; tokens_in: number; tokens_out: number; cache_read: number; cache_write: number;
@@ -115,7 +120,7 @@ export type Turn = {
   review: { label?: string | null; score?: number | null; scores?: Record<string, ScoreValue> | null; note?: string | null; by?: string; at?: string } | null;
   evaluation: Evaluation | null; steps?: Step[]; gateway_request_id?: number;
 };
-export type RuleKey = 'model_allowlist' | 'risky_tool' | 'data_leak' | 'budget' | 'unscanned';
+export type RuleKey = 'model_allowlist' | 'risky_tool' | 'data_leak' | 'budget' | 'unscanned' | 'ai_service';
 export type RuleHit = {
   id: number; rule: RuleKey; severity: string; source_id: number | null; session_id: number | null; turn_id: number | null;
   span_id: string | null; host_asset_id: number | null; ai_item_ref: string | null; subject: string; detail: string;
@@ -150,11 +155,13 @@ export type AgentBehaviour = {
 export type Rules = {
   model_allowlist: { enabled: boolean; models: string[] }; risky_tools: { enabled: boolean; tools: string[] };
   data_leak: { enabled: boolean }; budget: { enabled: boolean; usd_per_month: number | null };
+  ai_service: { enabled: boolean; approved: string[] };
 };
 export type SettingsBody = { capture_text: boolean; pii_mask: boolean; retention_days: number; payload_retention_days: number; rules: Rules };
 export type Settings = SettingsBody & { can_edit: boolean; fixed: {
   retention_min_days: number; retention_max_days: number; payload_retention_min_days: number; payload_retention_max_days: number;
-  text_cap_kb: number; secrets_always_masked: boolean; default_rpm: number; max_body_mb: number; risky_tools_default: string[] } };
+  text_cap_kb: number; secrets_always_masked: boolean; default_rpm: number; max_body_mb: number; risky_tools_default: string[];
+  ai_services: { key: string; name: string }[] } };
 
 export type IngestKey = { id: number; name: string; prefix: string; last4: string; rpm_limit: number; allowed_hosts: string[]; state: 'active' | 'revoked';
   revoked_at: string | null; last_used_at: string | null; created_at: string | null };
@@ -265,6 +272,7 @@ export const ticketFor = async (findingId: number) =>
 export const RULE_LABEL: Record<RuleKey, string> = {
   model_allowlist: 'Model outside the allow-list', risky_tool: 'Risky tool on a sensitive host',
   data_leak: 'Secret or personal data', budget: 'Over the monthly budget', unscanned: 'Content not scanned (budget)',
+  ai_service: 'AI service not approved (network)',
 };
 export const aiItemHref = (ref: string | null | undefined) => (ref ? `/assets?tab=ai&ai.pick=${encodeURIComponent(ref)}` : null);
 export const hostHref = (id: number | null | undefined) => (id ? `/assets/${id}` : null);

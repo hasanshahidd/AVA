@@ -261,9 +261,11 @@ func aiExpand(goos, p string, homes []aiHome) []aiPath {
 
 func aiNormPath(p string) string { return strings.TrimRight(strings.ToLower(filepath.ToSlash(p)), "/") }
 
-// aiHomes lists the user profiles (name = profile folder name).
+// aiHomes lists the user profiles (name = profile folder name): the Users folder plus every profile Windows knows
+// (ProfileList: other drives, moved profiles); on Linux / macOS /home/*, /Users/*, the passwd homes (uid 1000+) and
+// domain folders (/home/CORP/alice: a /home entry holding only folders). Mirror of the agentless list scripts.
 func aiHomes(goos string) []aiHome {
-	var root string
+	var dirs []string
 	var out []aiHome
 	switch goos {
 	case "windows":
@@ -271,22 +273,80 @@ func aiHomes(goos string) []aiHome {
 		if sd == "" {
 			sd = "C:"
 		}
-		root = sd + `\Users`
+		dirs = append(aiSubdirs(sd+`\Users`), aiWinProfiles()...)
 	case "darwin":
-		root, out = "/Users", []aiHome{{User: "root", Dir: "/var/root"}}
+		out = []aiHome{{User: "root", Dir: "/var/root"}}
+		dirs = aiSubdirs("/Users")
 	default:
-		root, out = "/home", []aiHome{{User: "root", Dir: "/root"}}
+		out = []aiHome{{User: "root", Dir: "/root"}}
+		for _, d := range aiSubdirs("/home") {
+			dirs = append(dirs, d)
+			if aiOnlyFolders(d) {
+				dirs = append(dirs, aiSubdirs(d)...)
+			}
+		}
+		dirs = append(dirs, aiPasswdHomes("/etc/passwd")...)
 	}
 	skip := map[string]bool{"public": true, "default": true, "default user": true, "all users": true,
 		"shared": true, "defaultapppool": true, "guest": true}
-	ents, _ := os.ReadDir(root)
-	for _, e := range ents {
-		full := filepath.Join(root, e.Name())
-		if skip[strings.ToLower(e.Name())] || strings.HasPrefix(e.Name(), ".") || len(out) >= 500 {
+	seen := map[string]bool{}
+	for _, h := range out {
+		seen[aiNormPath(h.Dir)] = true
+	}
+	for _, full := range dirs {
+		name := filepath.Base(full)
+		if seen[aiNormPath(full)] || skip[strings.ToLower(name)] || strings.HasPrefix(name, ".") || len(out) >= 500 {
 			continue
 		}
 		if st, err := os.Stat(full); err == nil && st.IsDir() { // follows a linked home (/home/x -> /data/x)
-			out = append(out, aiHome{User: e.Name(), Dir: full})
+			seen[aiNormPath(full)] = true
+			out = append(out, aiHome{User: name, Dir: full})
+		}
+	}
+	return out
+}
+
+func aiSubdirs(root string) []string {
+	ents, _ := os.ReadDir(root)
+	var out []string
+	for _, e := range ents {
+		out = append(out, filepath.Join(root, e.Name()))
+	}
+	return out
+}
+
+// aiOnlyFolders: a /home entry with no dot files is a domain folder (/home/CORP/alice), not a home.
+func aiOnlyFolders(dir string) bool {
+	ents, err := os.ReadDir(dir)
+	if err != nil || len(ents) == 0 {
+		return false
+	}
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".") || !e.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// aiPasswdHomes: the home folders of real accounts (uid 1000-65533) in a passwd file.
+func aiPasswdHomes(path string) []string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Split(line, ":")
+		if len(f) < 7 {
+			continue
+		}
+		uid, err := strconv.Atoi(f[2])
+		if err != nil || uid < 1000 || uid >= 65534 {
+			continue
+		}
+		if h := f[5]; strings.HasPrefix(h, "/") && h != "/" && h != "/nonexistent" && h != "/var/empty" {
+			out = append(out, h)
 		}
 	}
 	return out

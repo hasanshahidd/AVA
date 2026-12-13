@@ -16,6 +16,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { getLocalUsage, QK, type LocalUsage, type LocalUsageSession } from '../../ai/observability/_api';
 import { DateTimeRange, shortWhen } from '../../ai/observability/_ui';
 import { compact, Metric, ms, usd } from './AiActivity';
+import { AiNetUsage } from './AiNetUsage';
 import type { AiItem } from './aiApi';
 
 const MUTED = 'text-[#94A3B8]';
@@ -160,7 +161,13 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
   // the drawer's app has no history read on this host (another app has): show all apps instead of an empty list
   const missing = !!d && !!app && d.programs.length > 0 && !d.programs.some((p) => p.key === app);
   useEffect(() => { if (missing) setAppState(undefined); }, [missing]);
-  if (d && !d.programs.length) return null;       // no program on this host whose history CAIVA reads (yet)
+  if (d && !d.programs.length) {                   // no program whose history CAIVA reads: only the network watch (if any)
+    return <AiNetUsage hostId={hostId} since={range.since} until={range.until} header={
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="m-0 text-[10.5px] font-bold uppercase tracking-[.06em] text-[#64748B]">AI services used (network)</h3>
+        <RangeControl r={range} set={setRange} />
+      </div>} />;
+  }
 
   const progs = d?.programs ?? [];
   const shown = progs.find((p) => p.key === app) ?? [...progs].sort((a, b) => (b.sync.at ?? '').localeCompare(a.sync.at ?? ''))[0];
@@ -245,6 +252,8 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
           )}
         </div>
       )}
+      {/* web chats and desktop AI apps that keep no history: seen on the network, same time range */}
+      <AiNetUsage hostId={hostId} since={range.since} until={range.until} />
     </section>
   );
 }
