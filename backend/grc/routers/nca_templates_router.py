@@ -747,73 +747,8 @@ def ai_draft_from_template(
             "estimated_review_time": _estimate_review_minutes(word_count),
         }
 
-    # ── Legacy AI re-draft path (opt-in via ai_redraft=true) ─────────────
-    if not OPENAI_API_KEY:
-        raise HTTPException(status_code=503, detail="AI not configured. Set AI_INTEGRATIONS_OPENAI_API_KEY.")
-
-    reference = _extract_template_text(template_id) or ""
-    parent_excerpt = reference.strip()
-    if len(parent_excerpt) > 6000:
-        parent_excerpt = parent_excerpt[:6000] + "\n...[truncated]"
-    parent_blob = (
-        f"Reference template title: {item['title']}\n"
-        f"Reference template category: {item['category']}\n"
-        f"Reference excerpt (use the structure/numbering as a guide but "
-        f"substitute the tenant's actual values throughout):\n{parent_excerpt}"
-    )
-    if body.organization_context:
-        parent_blob += f"\n\nUser-supplied organisation context: {body.organization_context}"
-    if body.additional_requirements:
-        parent_blob += f"\n\nAdditional requirements: {body.additional_requirements}"
-
-    doc_type = body.doc_type or CATEGORY_TO_DOC_TYPE.get(item["category"], "policy")
-
-    # Resolve tenant slug for TenantTask.
-    from ..db import MasterSession
-    from ..models import Tenant as MasterTenant
-    master = MasterSession()
-    try:
-        row = master.query(MasterTenant.slug).filter(MasterTenant.id == tenant_id).first()
-        tenant_slug = row[0] if row else None
-    finally:
-        master.close()
-    if not tenant_slug:
-        raise HTTPException(status_code=500, detail="Could not resolve tenant slug")
-
-    from ..tasks.ai_drafting import create_job, dispatch_in_thread
-
-    job_id = create_job(
-        tenant_id=tenant_id,
-        request_summary={
-            "doc_type": doc_type,
-            "title": body.title,
-            "source_template": item["title"],
-        },
-    )
-    request_payload: Dict[str, Any] = {
-        "tenant_id": tenant_id,
-        "doc_type": doc_type,
-        "title": body.title,
-        "description": body.additional_requirements,
-        "framework_ids": [],
-        # Stuff the NCA reference into the parent context channel — the
-        # pipeline doesn't distinguish source.
-        "parent_document_text": parent_blob,
-        "source_template_id": template_id,
-        "source_template_title": item["title"],
-        "save_as_document": body.save_as_document,
-        "classification": body.classification or "internal",
-        "user_id": getattr(user, "id", None),
-        "user_name": getattr(user, "display_name", None) or getattr(user, "username", None),
-    }
-    dispatch_in_thread(tenant_slug, job_id, request_payload)
-
-    return {
-        "job_id": job_id,
-        "status": "queued",
-        "source_template": {"id": template_id, "title": item["title"], "category": item["category"]},
-        "poll_url": f"/governance/documents/ai-draft-jobs/{job_id}",
-    }
+    # The AI re-draft path ran on the governance drafting pipeline, which CAIVA no longer ships.
+    raise HTTPException(status_code=410, detail="AI re-draft of NCA templates is no longer available; the template text is returned as-is.")
 
 
 @router.post("/{template_id}/compare")

@@ -74,9 +74,6 @@ celery_app = Celery(
         "grc.tasks.netcfg",  # network config backup (grc/modules/netcfg)
         # Traffic analysis retention + business-service SLA checks (grc/modules/netflow, netsvc).
         "grc.tasks.netflow",
-        # Async AI document drafting — moves the multi-stage pipeline off the
-        # request thread so it can't time out at the HTTP layer.
-        "grc.tasks.ai_drafting",
         # Scheduled asset discovery — beat-driven campaign fan-out.
         "grc.tasks.discovery",
         # Help Desk CMDB ← inventory auto-sync (beat-driven, every 6h).
@@ -175,10 +172,6 @@ celery_app.conf.update(
         "connectors.*": {"queue": "parsing"},
         # Scheduled asset discovery fan-out + per-campaign runs.
         "grc.tasks.discovery.*": {"queue": "parsing"},
-        # Async AI drafting routes onto the same parsing queue (long-running
-        # AI work, same character as policy parse / gap analysis).
-        "grc.tasks.ai_drafting.*": {"queue": "parsing"},
-        "ai_drafting.*": {"queue": "parsing"},
         # Help Desk CMDB inventory auto-sync. Light per-tenant DB work; shares
         # `parsing` until a dedicated queue is justified.
         "grc.tasks.helpdesk_cmdb.*": {"queue": "parsing"},
@@ -457,8 +450,6 @@ def _init_worker_process(**_: Any) -> None:
     from . import models as _models  # noqa: F401  ← 7000-line ORM models
     # Task bodies — eagerly resolved so first dispatch isn't slow.
     try:
-        from .modules.governance.routers import policy_parser as _pp  # noqa: F401
-        from .modules.governance.routers import gap_analysis as _ga  # noqa: F401
         from .modules.framework_upload.routers import parser as _fp  # noqa: F401
     except Exception:
         # Don't crash the worker if a module fails to import; the per-task
