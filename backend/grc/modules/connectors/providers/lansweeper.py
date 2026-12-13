@@ -35,10 +35,12 @@ _FIELDS = [
 # The Data API takes at most 30 field paths per request (docs.lansweeper.com); these fill the rest with
 # documented paths. If a site rejects one, the base list above is read instead.
 _FULL_FIELDS = _FIELDS + [
-    "assetBasicInfo.subType", "assetBasicInfo.description", "assetBasicInfo.lastUpdated",
-    "assetBasicInfo.lastPatched", "assetBasicInfo.upTime", "assetBasicInfo.lsAgentVersion",
-    "assetCustom.modelNumber", "assetCustom.building", "assetCustom.firmwareVersion",
-    "operatingSystem.version", "operatingSystem.buildNumber", "operatingSystem.installDate",
+    # read by the field template (asset_fields.py); paths as in Atlassian's Lansweeper importer:
+    # https://support.atlassian.com/jira-service-management-cloud/docs/data-manager-lansweeper/
+    "assetBasicInfo.subType", "assetBasicInfo.scannerType", "assetBasicInfo.lastChanged", "assetBasicInfo.upTime",
+    "assetBasicInfo.cloudProvider", "assetBasicInfo.cloudResourceId", "assetBasicInfo.cloudEnvName",
+    "assetCustom.deviceVersion", "operatingSystem.version", "operatingSystem.buildNumber",
+    "assetBasicInfo.description", "assetBasicInfo.lastPatched",
 ]
 assert len(_FULL_FIELDS) <= 30
 

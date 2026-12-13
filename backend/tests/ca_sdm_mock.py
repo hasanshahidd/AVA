@@ -29,11 +29,15 @@ ATTRS = {
     "in": {"ref_num", "summary", "description", "priority", "customer", "status", "group", "category", "last_mod_dt"},
     "cnt": {"userid", "last_name", "first_name"},
     "nr": {"name", "system_name", "dns_name", "alarm_id", "mac_address", "serial_number", "manufacturer",
-           "model", "location", "class", "family", "status", "delete_flag", "is_ci", "resp_contact"},
+           "model", "location", "class", "family", "status", "delete_flag", "is_ci", "resp_contact",
+           # CMDB Tech Ref "Common Attributes" (dates are epoch seconds)
+           "asset_num", "description", "acquire_date", "install_date", "warranty_start", "warranty_end",
+           "expiration_date", "product_version", "service_type", "loc_room", "is_asset", "creation_date",
+           "creation_user", "last_mod_by"},
     "alg": {"call_req_id", "type", "description", "internal", "analyst", "time_stamp"},
 }
 SREL = {"priority", "customer", "status", "group", "category", "manufacturer", "model", "location",
-        "class", "family", "call_req_id", "type", "resp_contact"}
+        "class", "family", "call_req_id", "type", "resp_contact", "last_mod_by"}
 
 
 class State:

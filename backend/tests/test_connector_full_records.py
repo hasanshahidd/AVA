@@ -12,7 +12,7 @@ def test_lansweeper_falls_back_to_the_base_fields_when_a_site_rejects_a_new_path
 
     def gql(query, variables=None):
         asked.append(query)
-        if "lsAgentVersion" in query:
+        if "cloudEnvName" in query:
             raise RuntimeError("Lansweeper: GraphQL error: unknown field")
         return {"site": {"assetResources": {"items": [{"key": "a1", "assetBasicInfo": {"name": "h1"}}],
                                             "pagination": {"next": None}}}}
@@ -20,7 +20,7 @@ def test_lansweeper_falls_back_to_the_base_fields_when_a_site_rejects_a_new_path
     ad._gql = gql
     cis = ad.fetch_cis()
     assert [c.source_id for c in cis] == ["a1"]
-    assert len(asked) == 2 and "lsAgentVersion" not in asked[1]
+    assert len(asked) == 2 and "cloudEnvName" not in asked[1]
     assert len(lansweeper._FULL_FIELDS) <= 30
 
 

@@ -8,6 +8,8 @@ os.environ.setdefault("SESSION_SECRET", "test-contract")
 import pytest
 
 from grc.modules.connectors.providers.broadcom_cmdb import BroadcomCmdbAdapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests import ca_sdm_mock as mock
 
 
@@ -18,7 +20,10 @@ def sdm(monkeypatch):
     owner = state.add("cnt", {"userid": "jdoe", "last_name": "Doe", "first_name": "Jane"}, cn="Doe, Jane")
     state.add("nr", {"name": "DB-PROD-01", "serial_number": "SN-123", "system_name": "dbprod01",
                      "alarm_id": "10.0.0.5", "delete_flag": 0, "is_ci": 1, "class": {"@COMMON_NAME": "Server"},
-                     "status": {"@COMMON_NAME": "Active"}, "resp_contact": {"@COMMON_NAME": owner["@COMMON_NAME"]}})
+                     "status": {"@COMMON_NAME": "Active"}, "resp_contact": {"@COMMON_NAME": owner["@COMMON_NAME"]},
+                     "asset_num": "A-0042", "acquire_date": 1609459200, "warranty_end": 1735603200,
+                     "product_version": "Gen10", "loc_room": "DC1-R3", "is_asset": 1,
+                     "creation_user": "jdoe", "last_mod_by": {"@COMMON_NAME": owner["@COMMON_NAME"]}})
     for i in range(130):  # forces a second page (size=100)
         state.add("nr", {"name": f"vm-{i:03d}", "system_name": f"vm{i:03d}", "delete_flag": 0, "is_ci": 1})
     state.add("nr", {"name": "retired", "delete_flag": 1})
@@ -46,6 +51,11 @@ def test_paged_import_maps_fields_and_telemetry(sdm):
     db = next(c for c in cis if c.name == "DB-PROD-01")
     assert (db.serial_number, db.host_name, db.ip_address, db.ci_type) == ("SN-123", "dbprod01", "10.0.0.5", "Server")
     assert (db.status, db.owner, db.criticality, db.environment) == ("Active", "Doe, Jane", None, None)
+    data = pick_fields(ASSET_FIELDS["broadcom_cmdb"], db.raw)  # X-Obj-Attrs "*" brings every attribute
+    assert (data["asset_num"], data["acquired"], data["warranty_end"], data["product_version"], data["loc_room"]) == \
+        ("A-0042", 1609459200, 1735603200, "Gen10", "DC1-R3")
+    allf = flatten_record(db.raw)
+    assert allf["serial_number"] == "SN-123" and "Doe" not in str(allf) and "jdoe" not in str(allf)
 
 
 def test_rejected_request_is_clean(sdm):

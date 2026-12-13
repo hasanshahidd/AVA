@@ -10,6 +10,8 @@ os.environ.setdefault("SESSION_SECRET", "test-contract")
 import pytest
 
 from grc.modules.connectors.providers.itop import ItopAdapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests.vendor_mock import VendorMock
 
 USER, PASSWORD = "rest-caiva", "itop-pass-1"
@@ -22,7 +24,11 @@ def _srv(i):
     return {"name": f"srv{i:03d}.corp.local", "status": "obsolete" if i == 4 else "production",
             "org_name": "Retail Banking", "business_criticity": "high" if i % 3 == 0 else "medium",
             "serialnumber": f"IT-{i}", "brand_name": "Dell", "model_name": "PowerEdge R760", "location_name": "Lyon DC",
-            "osfamily_name": "Linux", "osversion_name": "RHEL 9", "managementip": f"10.9.0.{i}", "finalclass": "Server"}
+            "osfamily_name": "Linux", "osversion_name": "RHEL 9", "managementip": f"10.9.0.{i}", "finalclass": "Server",
+            # "*+" also brings the rest: rack placement, licences and the linked-set lists (contacts are people)
+            "rack_name": "LYN-R07", "nb_u": "2", "oslicence_name": "RHEL Premium",
+            "contacts_list": [{"contact_id": "7", "contact_id_friendlyname": "Paul Martin"}],
+            "physicalinterface_list": [{"name": "eth0", "ipaddress": f"10.9.0.{i}", "macaddress": "00:50:56:01:02:03"}]}
 
 
 @pytest.fixture()
@@ -84,6 +90,11 @@ def test_page_paged_import_with_telemetry(itop):
         ("production", "Retail Banking", "high", None, "Server")
     assert c.raw["fields"] == _srv(3)  # every attribute iTop holds for the CI
     assert {json.loads(q.form["json_data"])["output_fields"] for q in m.requests_to("/webservices/rest.php")} == {"*+"}
+    data = pick_fields(ASSET_FIELDS["itop"], c.raw)
+    assert (data["rack"], data["rack_units"], data["os_licence"], data["organization"]) == \
+        ("LYN-R07", "2", "RHEL Premium", "Retail Banking")
+    allf = flatten_record(c.raw)
+    assert allf["fields.physicalinterface_list.0.macaddress"] == "00:50:56:01:02:03" and "Paul" not in str(allf)
 
 
 def test_pre_3_0_server_ignoring_paging_is_read_once(itop, monkeypatch):

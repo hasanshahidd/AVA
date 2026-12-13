@@ -6,11 +6,14 @@ import os
 
 os.environ.setdefault("SESSION_SECRET", "test-contract")
 
+import json
 import re
 
 import pytest
 
 from grc.modules.connectors.providers.lansweeper import LansweeperAdapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests.vendor_mock import VendorMock, header
 
 PAT, SITE = "ls-pat-1", "site-123"
@@ -19,10 +22,26 @@ URL = "/api/v2/graphql"
 
 def _item(i):
     return {"key": f"asset-{i}", "assetBasicInfo": {"name": f"ws{i:04d}", "type": "Windows", "ipAddress": f"10.8.0.{i % 250}",
-                                                     "mac": "00:50:56:aa:bb:cc", "fqdn": f"ws{i:04d}.corp.local"},
+                                                     "mac": "00:50:56:aa:bb:cc", "fqdn": f"ws{i:04d}.corp.local",
+                                                     "subType": "Laptop", "scannerType": "LsAgent", "upTime": "86400",
+                                                     "lastChanged": "2026-11-30T10:00:00Z", "userName": "jdoe"},
             "assetCustom": {"serialNumber": f"LS-{i}", "manufacturer": "Lenovo", "model": "ThinkPad T14",
-                            "location": "HQ", "stateName": "Active"},
-            "operatingSystem": {"caption": "Microsoft Windows 11 Enterprise"}}
+                            "location": "HQ", "stateName": "Active", "deviceVersion": "Gen 4",
+                            "warrantyDate": "2027-05-01T00:00:00Z"},
+            "operatingSystem": {"caption": "Microsoft Windows 11 Enterprise", "version": "23H2", "buildNumber": "22631"}}
+
+
+def _select(item, fields):
+    """The Data API answers only the requested paths, nested by path."""
+    out = {}
+    for path in fields:
+        src, dst, parts = item, out, path.split(".")
+        for p in parts[:-1]:
+            src = src.get(p) if isinstance(src, dict) else None
+            dst = dst.setdefault(p, {})
+        if isinstance(src, dict) and parts[-1] in src:
+            dst[parts[-1]] = src[parts[-1]]
+    return out
 
 
 @pytest.fixture()
@@ -43,7 +62,8 @@ def ls(monkeypatch):
         if limit > 500 or (page == "NEXT") != bool(cur):
             return {"errors": [{"message": "Invalid assetPagination"}]}
         start = int(cur.group(1)) if cur else 0
-        chunk = items[start:start + limit]
+        fields = json.loads(re.search(r"fields: (\[.*?\])\)", q).group(1))
+        chunk = [_select(it, fields) for it in items[start:start + limit]]
         nxt = str(start + limit) if start + limit < len(items) else None
         return {"data": {"site": {"assetResources": {"total": len(items), "pagination": {"next": nxt},
                                                      "items": chunk}}}}
@@ -73,6 +93,11 @@ def test_cursor_paged_import_with_telemetry(ls):
     assert (c.source_id, c.host_name, c.fqdn, c.ip_address, c.serial_number, c.model, c.os_name) == \
         ("asset-1", "ws0001", "ws0001.corp.local", "10.8.0.1", "LS-1", "ThinkPad T14", "Microsoft Windows 11 Enterprise")
     assert (c.status, c.owner, c.criticality, c.environment) == ("Active", None, None, None)
+    data = pick_fields(ASSET_FIELDS["lansweeper"], c.raw)  # the widened field list comes back
+    assert (data["sub_type"], data["scanner_type"], data["device_version"], data["os_version"], data["os_build"]) == \
+        ("Laptop", "LsAgent", "Gen 4", "23H2", "22631")
+    allf = flatten_record(c.raw)
+    assert allf["assetCustom.warrantyDate"] == "2027-05-01T00:00:00Z" and "jdoe" not in str(allf)  # userName never asked
 
 
 def test_graphql_error_is_clean(ls):

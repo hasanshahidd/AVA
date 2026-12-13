@@ -125,9 +125,32 @@ def test_azure_resource_id_is_parsed():
 def test_lansweeper_and_itop_request_every_registered_field():
     from grc.modules.connectors.asset_fields import ASSET_FIELDS
     from grc.modules.connectors.providers.itop import _ALL_FIELDS
-    from grc.modules.connectors.providers.lansweeper import _FIELDS
-    assert {f.path for f in ASSET_FIELDS["lansweeper"]} <= set(_FIELDS)
+    from grc.modules.connectors.providers.lansweeper import _FULL_FIELDS
+    assert {f.path for f in ASSET_FIELDS["lansweeper"]} <= set(_FULL_FIELDS)
+    assert len(_FULL_FIELDS) == len(set(_FULL_FIELDS)) <= 30  # the Data API's per-request cap
     assert _ALL_FIELDS == "*+"  # iTop: every attribute of each CI, so every registered field comes back
+
+
+_CMDB = ("servicenow_cmdb", "bmc_helix_cmdb", "broadcom_cmdb", "device42", "freshservice_assets", "glpi",
+         "lansweeper", "snipeit", "itop")
+
+
+def test_cmdb_templates_are_rich_and_never_clash():
+    from grc.modules.connectors.asset_fields import ASSET_FIELDS
+    reserved = {"ci_type", "status", "owner", "criticality", "environment", "location"}  # written by _apply_ci
+    for p in _CMDB:
+        keys = [f.key for f in ASSET_FIELDS[p]]
+        assert len(keys) >= 13 and len(keys) == len(set(keys)) and not reserved & set(keys), p
+
+
+def test_cmdb_person_references_never_reach_all_fields():
+    from grc.services.connector_asset import flatten_record
+    rec = {"assigned_to": "Jo", "owned_by": "Jo", "managed_by": "Jo", "sys_created_by": "jo", "last_mod_by": "Jo",
+           "Submitter": "jo", "LastModifiedBy": "jo", "Last Modified By": "jo", "users_id_tech": "Jo",
+           "creation_user": "jo", "created_by": {"id": 1, "name": "Jo"},
+           "managed_by_group": "Ops", "assignment_group": "Ops", "managedBy": "Intune", "groups_id_tech": "IT"}
+    assert flatten_record(rec) == {"managed_by_group": "Ops", "assignment_group": "Ops", "managedBy": "Intune",
+                                   "groups_id_tech": "IT"}
 
 
 def test_itop_warranty_lands_and_scores():

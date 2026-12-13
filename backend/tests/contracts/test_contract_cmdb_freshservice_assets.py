@@ -8,6 +8,8 @@ os.environ.setdefault("SESSION_SECRET", "test-contract")
 import pytest
 
 from grc.modules.connectors.providers.freshservice_assets import FreshserviceAssetsAdapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests.vendor_mock import VendorMock, basic
 
 KEY = "fs-assets-key"
@@ -15,11 +17,15 @@ KEY = "fs-assets-key"
 
 def _asset(i):
     return {"id": 9000 + i, "display_id": i, "name": f"srv{i:03d}", "impact": "high" if i % 2 else "low",
-            "asset_type_id": 21000123, "usage_type": "permanent",
+            "asset_type_id": 21000123, "usage_type": "permanent", "user_id": None, "agent_id": 16216,
+            "created_at": "2023-09-12T18:25:11Z", "discovery_enabled": True, "sources": ["Discovery Probe"],
+            "last_updated_by_source": "Discovery Agent",
             "type_fields": {"hostname_21000123": f"srv{i:03d}", "domain_21000123": "corp.local",
                             "serial_number_21000123": f"FS-{i}", "computer_ip_address_21000123": f"10.6.0.{i}",
                             "mac_address_21000123": "3c:52:82:00:00:01", "os_21000123": "Ubuntu",
-                            "os_version_21000123": "24.04", "asset_state_21000123": "In Use"}}
+                            "os_version_21000123": "24.04", "asset_state_21000123": "In Use",
+                            "warranty_expiry_date_21000123": "2024-07-26T12:25:04+05:30", "cost_21000123": 5000,
+                            "last_login_by_21000123": "jdoe"}}
 
 
 @pytest.fixture()
@@ -61,6 +67,12 @@ def test_page_paged_import_with_telemetry(fs):
         ("1", "srv001", "srv001.corp.local", "10.6.0.1", "3c:52:82:00:00:01", "FS-1", "Ubuntu 24.04")
     assert (c.status, c.criticality, c.owner, c.environment) == ("In Use", "high", None, None)
     assert cis[1].criticality == "low"
+    assert c.raw["type_fields"]["serial_number"] == "FS-1" and c.raw["asset_type_id"] == 21000123  # whole record
+    data = pick_fields(ASSET_FIELDS["freshservice_assets"], c.raw)
+    assert (data["warranty_end"], data["cost"], data["discovery_enabled"], data["sources"]) == \
+        ("2024-07-26T12:25:04+05:30", 5000, True, ["Discovery Probe"])
+    allf = flatten_record(c.raw)
+    assert allf["type_fields.os_version"] == "24.04" and "type_fields.last_login_by" not in allf
 
 
 def test_server_error_is_clean(fs):

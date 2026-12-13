@@ -9,6 +9,8 @@ os.environ.setdefault("SESSION_SECRET", "test-contract")
 import pytest
 
 from grc.modules.connectors.providers.snipeit import SnipeItAdapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests.vendor_mock import VendorMock, bearer
 
 TOKEN = "snipe-pat-1"
@@ -20,7 +22,12 @@ def _hw(i):
             "model": {"id": 2, "name": "MacBook Pro 14"}, "manufacturer": {"id": 1, "name": "Apple"},
             "category": {"id": 3, "name": "Laptops"}, "status_label": {"id": 1, "name": "Deployed", "status_meta": "deployed"},
             "location": {"id": 4, "name": "AT&amp;T Tower"}, "assigned_to": {"id": 9, "name": "Jane Doe", "type": "user"},
-            "custom_fields": {"MAC Address": {"field": "_snipeit_mac_address_1", "value": "a4:83:e7:00:00:01"}}}
+            "custom_fields": {"MAC Address": {"field": "_snipeit_mac_address_1", "value": "a4:83:e7:00:00:01"}},
+            # rest of an AssetsTransformer row
+            "model_number": "A2442", "byod": False, "requestable": True, "order_number": "PO-77",
+            "rtd_location": {"id": 4, "name": "HQ Store"}, "depreciation": {"id": 1, "name": "Laptops 3y", "months": 36},
+            "last_audit_date": {"datetime": "2026-01-05 10:00:00", "formatted": "05/01/2026 10:00AM"},
+            "created_by": {"id": 1, "name": "Admin User"}, "book_value": "1,200.00"}
 
 
 @pytest.fixture()
@@ -56,6 +63,11 @@ def test_offset_paged_import_with_telemetry(snipe):
     assert (c.source_id, c.name, c.serial_number, c.model, c.manufacturer, c.ci_type, c.mac_address, c.location) == \
         ("1", "lt0001", "SNP-1", "MacBook Pro 14", "Apple", "Laptops", "a4:83:e7:00:00:01", "AT&T Tower")
     assert (c.status, c.owner, c.criticality, c.environment) == ("Deployed", "Jane Doe", None, None)
+    data = pick_fields(ASSET_FIELDS["snipeit"], c.raw)
+    assert (data["model_number"], data["default_location"], data["depreciation"], data["last_audit"], data["requestable"]) == \
+        ("A2442", "HQ Store", "Laptops 3y", "2026-01-05 10:00:00", True)
+    allf = flatten_record(c.raw)
+    assert allf["book_value"] == "1,200.00" and "Jane" not in str(allf) and "Admin User" not in str(allf)
 
 
 def test_error_payload_is_clean(snipe):

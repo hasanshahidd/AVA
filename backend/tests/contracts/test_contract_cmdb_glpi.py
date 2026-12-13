@@ -9,6 +9,8 @@ os.environ.setdefault("SESSION_SECRET", "test-contract")
 import pytest
 
 from grc.modules.connectors.providers.glpi import GlpiAdapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests.vendor_mock import VendorMock
 
 USER_TOKEN, APP_TOKEN = "glpi-user-token-1", "glpi-app-token-1"
@@ -18,7 +20,11 @@ API = "/apirest.php"
 def _pc(i):
     return {"id": i, "name": f"pc{i:03d}", "serial": f"GL-{i}", "computertypes_id": "Laptop",
             "manufacturers_id": "Dell Inc.", "computermodels_id": "Latitude 7440", "locations_id": "Paris > HQ",
-            "states_id": "In use", "users_id_tech": "Marie Martin", "groups_id_tech": "IT Paris"}
+            "states_id": "In use", "users_id_tech": "Marie Martin", "groups_id_tech": "IT Paris",
+            # rest of the documented Computer record (apirest.md, expand_dropdowns)
+            "otherserial": f"INV-{i}", "contact": "mmartin", "users_id": "Luc Bernard", "groups_id": "Finance",
+            "autoupdatesystems_id": "GLPI Native Inventory", "uuid": f"4201F465-{i:04d}", "ticket_tco": "120.5000",
+            "date_mod": "2026-11-02 09:00:00", "is_dynamic": 1}
 
 
 @pytest.fixture()
@@ -93,6 +99,12 @@ def test_range_paged_import_with_telemetry(glpi):
         ("10", "pc010", "GL-10", "Dell Inc.", "Latitude 7440", "Paris > HQ", "Laptop")
     assert (c.status, c.owner, c.criticality, c.environment) == ("In use", "Marie Martin", None, None)
     assert c.raw["serial"] == "GL-10" and c.raw["_networkports"]["NetworkPortEthernet"][0]["name"] == "eth0"
+    data = pick_fields(ASSET_FIELDS["glpi"], c.raw)
+    assert (data["inventory_source"], data["group"], data["tech_group"], data["uuid"], data["tco"]) == \
+        ("GLPI Native Inventory", "Finance", "IT Paris", "4201F465-0010", "120.5000")
+    allf = flatten_record(c.raw)
+    assert allf["_networkports.NetworkPortEthernet.0.mac"] == "00:50:56:00:00:0a"
+    assert "Marie" not in str(allf) and "Luc" not in str(allf) and "mmartin" not in str(allf)  # people dropped
 
 
 def test_server_error_is_clean(glpi):

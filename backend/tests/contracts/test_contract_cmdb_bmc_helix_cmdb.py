@@ -8,6 +8,8 @@ os.environ.setdefault("SESSION_SECRET", "test-contract")
 import pytest
 
 from grc.modules.connectors.providers.bmc_helix_cmdb import BmcHelixCmdbAdapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests.vendor_mock import VendorMock, no_auth
 
 USER, PASSWORD = "cmdb_ro", "ar-cmdb-pass"
@@ -18,7 +20,9 @@ def _cs(i):
     return {"InstanceId": f"OI-{i:06d}", "Name": f"app{i:03d}", "HostName": f"app{i:03d}", "Domain": "corp.local",
             "SerialNumber": f"BMC-{i}", "ManufacturerName": "HPE", "Model": "ProLiant DL380", "Site": "Frankfurt",
             "ClassId": "BMC_COMPUTERSYSTEM", "AssetLifecycleStatus": "Deployed", "OwnerName": "Payments IT",
-            "DatasetId": "BMC.ASSET"}
+            "DatasetId": "BMC.ASSET", "Category": "Hardware", "Type": "Processing Unit", "Item": "Server",
+            "Region": "EMEA", "SiteGroup": "Germany", "TotalPhysicalMemory": 268435456, "Impact": "2-Significant/Large",
+            "Submitter": "jdoe", "LastModifiedBy": "asmith", "OwnerContact": "jane@corp.example"}
 
 
 @pytest.fixture()
@@ -79,6 +83,12 @@ def test_offset_paged_import_relogin_and_telemetry(ar):
     assert (c.source_id, c.host_name, c.fqdn, c.serial_number, c.manufacturer, c.model, c.location) == \
         ("OI-000005", "app005", "app005.corp.local", "BMC-5", "HPE", "ProLiant DL380", "Frankfurt")
     assert (c.status, c.owner, c.criticality, c.environment) == ("Deployed", "Payments IT", None, None)
+    data = pick_fields(ASSET_FIELDS["bmc_helix_cmdb"], c.raw)  # every form field comes back (no `fields` param)
+    assert (data["type"], data["item"], data["region"], data["memory_kb"], data["dataset"]) == \
+        ("Processing Unit", "Server", "EMEA", 268435456, "BMC.ASSET")
+    allf = flatten_record(c.raw)
+    assert allf["SiteGroup"] == "Germany" and not {"Submitter", "LastModifiedBy", "OwnerContact", "OwnerName"} & set(allf)
+    assert all("fields" not in q.query for q in m.requests_to(FORM))
 
 
 def test_server_error_is_clean(ar):

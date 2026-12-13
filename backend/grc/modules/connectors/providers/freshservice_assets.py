@@ -68,7 +68,8 @@ def _to_ci(a: Dict[str, Any]) -> ConfigurationItem:
         source_id=str(a.get("display_id") or a.get("id") or name), name=name,
         host_name=host, fqdn=f"{host}.{g('domain')}" if host and g("domain") and "." not in host else None,
         ip_address=g("computer_ip_address") or g("ip_address"), mac_address=g("mac_address"),
-        # type_fields keyed without the asset-type suffix so registered paths read the same for every type
+        # Whole record (list + include=type_fields returns every attribute), type_fields keyed without the
+        # asset-type suffix so registered paths read the same for every type: https://api.freshservice.com/#view_all_assets
         serial_number=g("serial_number"), os_name=os_name, status=g("asset_state"), raw={**a, "type_fields": tf},
         criticality=(str(a.get("impact")).strip() or None) if a.get("impact") else None,  # low / medium / high
     )

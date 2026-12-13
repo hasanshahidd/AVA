@@ -8,6 +8,8 @@ os.environ.setdefault("SESSION_SECRET", "test-contract")
 import pytest
 
 from grc.modules.connectors.providers.device42 import Device42Adapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests.vendor_mock import VendorMock, basic
 
 USER, PASSWORD = "api_ro", "d42-pass-1"
@@ -19,7 +21,11 @@ def _dev(i):
             "manufacturer": "Cisco", "os": "VMware ESXi", "osver": "8.0", "type": "physical",
             "service_level": "Production" if i % 2 else "QA", "in_service": i != 3, "customer": "Treasury",
             "building": "DC North", "ip_addresses": [{"ip": f"10.4.{i // 250}.{i % 250}", "label": "mgmt"}],
-            "mac_addresses": [{"mac": "aa:bb:cc:dd:ee:01", "port_name": "vmnic0"}]}
+            "mac_addresses": [{"mac": "aa:bb:cc:dd:ee:01", "port_name": "vmnic0"}],
+            # rest of the documented devicesAll row (api.device42.com openapi.yaml)
+            "cpucore": 16, "cpuspeed": 2400, "hddcount": 2, "uuid": f"4c4c-{i}", "room": "R1", "rack": "A07",
+            "is_it_virtual_host": "yes", "is_it_switch": "no", "agent_version": "18.00.00",
+            "custom_fields": [{"key": "Patch window", "value": "Sun 02:00"}], "notes": ""}
 
 
 @pytest.fixture()
@@ -56,6 +62,9 @@ def test_offset_paged_import_with_telemetry(d42):
         ("3", "esx003.corp.local", "10.4.0.3", "aa:bb:cc:dd:ee:01", "D42-3", "VMware ESXi 8.0")
     assert (c.status, c.owner, c.environment, c.criticality) == ("out of service", "Treasury", "Production", None)
     assert (cis[1].status, cis[1].environment) == ("in service", "QA")
+    data = pick_fields(ASSET_FIELDS["device42"], c.raw)
+    assert (data["cpu_cores"], data["rack"], data["virtual_host_flag"], data["agent_version"]) == (16, "A07", "yes", "18.00.00")
+    assert flatten_record(c.raw)["custom_fields.0.value"] == "Sun 02:00"
 
 
 def test_server_error_is_clean(d42):

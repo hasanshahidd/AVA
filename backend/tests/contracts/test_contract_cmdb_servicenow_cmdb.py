@@ -9,6 +9,8 @@ import pytest
 
 from grc.modules.connectors.providers import servicenow_cmdb
 from grc.modules.connectors.providers.servicenow_cmdb import ServiceNowCmdbAdapter
+from grc.modules.connectors.asset_fields import ASSET_FIELDS
+from grc.services.connector_asset import flatten_record, pick_fields
 from tests.vendor_mock import VendorMock, basic
 
 USER, PASSWORD = "svc_cmdb", "sn-cmdb-pass"
@@ -22,7 +24,12 @@ def _row(i):
             "manufacturer": "Dell Inc.", "model_id": "PowerEdge R650", "os": "Linux Red Hat", "os_version": "9.4",
             "location": "London DC1", "operational_status": "Operational", "sys_class_name": "cmdb_ci_linux_server",
             "owned_by": "Jane Doe", "used_for": "Production", "cpu_count": "16", "ram": "65536",
-            "install_status": "Installed", "warranty_expiration": "2027-03-31"}
+            "install_status": "Installed", "warranty_expiration": "2027-03-31",
+            # the rest of a whole cmdb_ci_computer record, people included (they must not reach the asset)
+            "asset_tag": f"P{i:05d}", "cpu_core_count": "32", "discovery_source": "ServiceNow",
+            "first_discovered": "2024-01-02 10:00:00", "chassis_type": "Rack Mount Chassis", "u_rack_slot": "R12-U4",
+            "assigned_to": "John Smith", "managed_by": "Ann Lee", "managed_by_group": "Linux Ops",
+            "sys_created_by": "admin.jsmith", "sys_updated_on": "2026-11-30 08:15:00"}
 
 
 @pytest.fixture()
@@ -69,6 +76,12 @@ def test_offset_paged_import_with_telemetry(sn, monkeypatch):
                                                                "cmdb_ci_linux_server")
     assert (c.status, c.owner, c.environment, c.criticality) == ("Operational", "Jane Doe", "Production", None)
     assert c.raw == _row(7)  # the whole CI record, not a field selection
+    data = pick_fields(ASSET_FIELDS["servicenow_cmdb"], c.raw)
+    assert (data["asset_tag"], data["cpu_core_count"], data["discovery_source"], data["chassis_type"]) == \
+        ("P00007", "32", "ServiceNow", "Rack Mount Chassis")
+    allf = flatten_record(c.raw)
+    assert allf["u_rack_slot"] == "R12-U4" and allf["managed_by_group"] == "Linux Ops"  # custom + group fields kept
+    assert not {"assigned_to", "managed_by", "owned_by", "sys_created_by"} & set(allf)  # people dropped
     assert all("sysparm_fields" not in q.query for q in sn.requests_to("/api/now/table/cmdb_ci_computer"))
 
 
