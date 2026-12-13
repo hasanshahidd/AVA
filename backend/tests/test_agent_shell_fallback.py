@@ -40,6 +40,9 @@ class _Q:
     def all(self):
         return self.rows
 
+    def first(self):   # AI-usage lookups (holds_history / wants_reading): no AI sources in these tests
+        return None
+
 
 @pytest.mark.parametrize("version,shipped", [("1.3.2", False), ("1.3.3", True)])
 def test_agent_jobs_ship_shell_checks_only_to_agents_that_run_them(monkeypatch, version, shipped):
