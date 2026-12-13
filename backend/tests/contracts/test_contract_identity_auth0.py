@@ -1,7 +1,8 @@
 """Contract: Auth0 Management API v2 logs (auth0.com/docs/api/management/v2/logs/get-logs).
 Token: POST https://{domain}/oauth/token JSON {grant_type: client_credentials, client_id,
-client_secret, audience: https://{domain}/api/v2/}. GET /api/v2/logs?q=date:[iso TO *]&sort=date:-1
-&per_page(<=100)&page (0-based) returns a JSON array; a short page is the last one."""
+client_secret, audience: https://{domain}/api/v2/}. GET /api/v2/logs?q=date:[iso TO *]&sort=date:1
+&per_page(<=100)&page (0-based) returns a JSON array; after a full first page the rest follow by checkpoint
+GET /api/v2/logs?from=<log_id>&take(<=100), the events after that log id; an empty page is the end."""
 import os
 
 os.environ.setdefault("SESSION_SECRET", "test-contract")
@@ -46,13 +47,19 @@ def auth0(monkeypatch):
     def logs(r):
         if st["fail"]:
             return 500, {"statusCode": 500, "error": "Internal Server Error"}
+        if "from" in r.query:  # checkpoint paging: the events after that log id
+            ids = [x["log_id"] for x in LOGS]
+            if r.query["from"] not in ids or set(r.query) - {"from", "take"}:
+                return 400, {"statusCode": 400, "error": "Bad Request", "message": "bad checkpoint query"}
+            take, at = int(r.query.get("take", 50)), ids.index(r.query["from"]) + 1
+            return LOGS[at:at + take]
         per, page = int(r.query["per_page"]), int(r.query.get("page", 0))
         if per > 100:
             return 400, {"statusCode": 400, "error": "Bad Request", "message": "per_page must be <= 100"}
         return LOGS[page * per:(page + 1) * per]
 
     m.route("POST", "/oauth/token", json={"grant_type", "client_id", "client_secret", "audience"}, reply=token)
-    m.route("GET", "/api/v2/logs", auth=live, query={"q", "sort", "per_page", "page", "include_totals", "fields"},
+    m.route("GET", "/api/v2/logs", auth=live, query={"q", "sort", "per_page", "page", "include_totals", "fields", "from", "take"},
             reply=logs)
     m.start(monkeypatch)
     yield m, st
@@ -75,9 +82,10 @@ def test_fetch_pages_and_maps_mfa(auth0, monkeypatch):
     events = _a().fetch_events(since=datetime(2026, 11, 27, tzinfo=timezone.utc))
     assert [e.source_event_id for e in events] == ["l1", "l2", "l3"]
     reqs = m.requests_to("/api/v2/logs")
-    assert [r.query["page"] for r in reqs] == ["0", "1"]  # the short second page ends the walk
-    assert reqs[0].query == {"per_page": "2", "sort": "date:-1", "page": "0",
+    assert reqs[0].query == {"per_page": "2", "sort": "date:1", "page": "0",
                              "q": "date:[2026-11-27T00:00:00Z TO *]"}
+    # a full first page continues by checkpoint from its last log id until an empty page
+    assert [r.query for r in reqs[1:]] == [{"from": "l2", "take": "2"}, {"from": "l3", "take": "2"}]
     ok, failed, leak = events
     assert (ok.user, ok.affected_ip, ok.mfa, ok.affected_host) == ("ana@bank.example", "203.0.113.9", True, None)
     assert ok.timestamp == datetime(2026, 11, 27, 8, 15, tzinfo=timezone.utc)
