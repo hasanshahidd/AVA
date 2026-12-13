@@ -84,6 +84,14 @@ export function Note({ it }: { it: ChatItem }) {
   return n ? <p className="m-0 mt-0.5 text-[10.5px]" style={{ color: T.muted }}>{n}</p> : null;
 }
 
+/** What the person typed: a slash command as "/model opus" (apps store it as <command-name> / <command-args> tags). */
+const typed = (text: string): string => {
+  const name = /<command-name>([\s\S]*?)<\/command-name>/i.exec(text)?.[1]?.trim();
+  if (!name) return text;
+  const args = /<command-args>([\s\S]*?)<\/command-args>/i.exec(text)?.[1]?.trim();
+  return args ? `${name} ${args}` : name;
+};
+
 /** A person's prompt, right-aligned; `during`: sent while the AI was working (shown at that point). */
 export function PersonPrompt({ it, during }: { it: ChatItem; during?: boolean }) {
   return (
@@ -92,7 +100,7 @@ export function PersonPrompt({ it, during }: { it: ChatItem; during?: boolean })
       <Deletable ids={[it.id]} what="message" className="max-w-[85%]">
         <div className="min-w-0 max-w-full rounded-2xl px-3.5 py-2 text-[13.5px] leading-relaxed" style={{ background: '#EEF1F5', color: T.text }} data-chat="prompt">
           <span className="sr-only">User: </span>
-          <FoldText text={it.text} render={plain} />
+          <FoldText text={typed(it.text)} render={plain} />
           <Note it={it} />
         </div>
       </Deletable>
@@ -102,6 +110,10 @@ export function PersonPrompt({ it, during }: { it: ChatItem; during?: boolean })
 
 // ── messages no person typed ─────────────────────────────────────────────────────────────────────────────────────
 const RELAYED = /^\s*Another Claude session sent a message:\s*/i;
+/** A "prompt" no person typed: a background task's finish notice or another session's / a sub-agent's message
+ *  (some readers store these as prompts). */
+export const isNotice = (text?: string | null) => !!text
+  && /^\s*(<task-notification|<cross-session-message|<agent-message|<artifact-content|Another Claude session sent a message)/i.test(text);
 const SUMMARY_CHARS = 160;
 export type EventKind = 'Background task' | 'Message from another session' | 'Message from a sub-agent' | 'System';
 /** kind; from: the sender's name (never a pipe address); title: the task's name from its notice; summary: one line,
@@ -219,7 +231,7 @@ function entriesOf(items: ChatItem[], worked: boolean): Entry[] {
       if (k == null) { at.set(id, out.length); out.push({ kind: 'tool', call, first: it.id }); } else out[k] = { kind: 'tool', call, first: prev.first };
       return;
     }
-    if (it.role === 'prompt') { out.push({ kind: 'prompt', item: it, during: busy, first: it.id }); return; }
+    if (it.role === 'prompt' && !isNotice(it.text)) { out.push({ kind: 'prompt', item: it, during: busy, first: it.id }); return; }
     if (it.role === 'reply' || it.role === 'thinking') busy = true;
     out.push(it.role === 'reply' ? { kind: 'reply', item: it, first: it.id } : it.role === 'thinking' ? { kind: 'thinking', item: it, first: it.id } : { kind: 'event', item: it, first: it.id });
   });

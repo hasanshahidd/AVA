@@ -270,8 +270,22 @@ export const getLocalUsage = (hostId: number, p: LocalUsageParams) => get<LocalU
 export const CHAT_PAGE = 20;
 export const getChat = (sessionId: string, p: ChatParams) =>
   get<ChatPage>(`/sessions/${encodeURIComponent(sessionId)}/conversation`, { limit: CHAT_PAGE, ...p });
-export const getBackground = (sessionId: string) =>
-  get<{ tasks: BackgroundTask[] }>(`/sessions/${encodeURIComponent(sessionId)}/background`);
+/** A task title some readers stored as the launch call's raw input ('{"description": "Audit…", …}'): its description. */
+export const plainTitle = (title: string | null): string | null => {
+  if (!title?.trimStart().startsWith('{')) return title;
+  try {
+    const o = JSON.parse(title) as Record<string, unknown>;
+    const d = o.description ?? o.title ?? o.name;
+    return typeof d === 'string' && d.trim() ? d : null;
+  } catch {
+    // a cut-off JSON title: its description by pattern, else none (shown as "title hidden")
+    return /"description"\s*:\s*"([^"]+)"/.exec(title)?.[1] ?? null;
+  }
+};
+export const getBackground = async (sessionId: string) => {
+  const r = await get<{ tasks: BackgroundTask[] }>(`/sessions/${encodeURIComponent(sessionId)}/background`);
+  return { ...r, tasks: r.tasks.map((t) => ({ ...t, title: plainTitle(t.title) })) };
+};
 export const getCall = (sessionId: string, callId: string) =>
   get<ChatCall>(`/sessions/${encodeURIComponent(sessionId)}/calls/${encodeURIComponent(callId)}`);
 /** Deletes one chat line's captured text for good (a re-read never brings it back); 404: already gone. Administrators. */

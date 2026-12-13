@@ -107,7 +107,12 @@ export function plainStep(c: ToolCall): string {
   if (low.includes('javascript') || low.includes('evaluate')) return 'Ran page script';
   if (low === 'read_page' || low === 'get_page_text' || low === 'find') return 'Read the page';
   if (low.includes('plan') || low === 'todowrite') return 'Updated the plan';
-  if (c.tool === 'SendMessage') return `Sent a message${arg('to') ? ` to ${arg('to')}` : ''}`;
+  if (c.tool === 'SendMessage') {
+    // never a pipe / socket address or a bare agent id: who it went to, in words
+    const to = arg('to');
+    const who = !to ? '' : /^(uds:|bridge:|\\\\|\/)/i.test(to) || /pipe/i.test(to) ? 'another session' : /^a?[0-9a-f]{12,}$/i.test(to) ? 'a sub-agent' : to;
+    return `Sent a message${who ? ` to ${who}` : ''}`;
+  }
   if (SUB_TOOLS.includes(c.tool)) return arg('description') ?? cut(firstLine(arg('prompt')) ?? 'Sub-agent');
   const s = firstString();
   return s ? `${friendlyTool(c.tool)}: ${cut(oneLine(s), 120)}` : friendlyTool(c.tool);

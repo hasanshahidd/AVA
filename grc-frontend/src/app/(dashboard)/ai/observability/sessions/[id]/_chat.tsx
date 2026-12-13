@@ -18,15 +18,20 @@ import { Box, Empty, Failed, Loading, btn, compact, shortWhen, usd } from '../..
 import { ChatContext, DeleteContext, DetailContext, bgIndex, type ChatDetail } from './_detail_ctx';
 import { ChatDrawer } from './_drawer';
 import { useChatFeed, windowOf, withoutItems, type ChatFilter } from './_feed';
-import { PersonPrompt, Timeline } from './_timeline';
+import { PersonPrompt, Timeline, isNotice } from './_timeline';
 import type { Shown } from './_toolbar';
 import { dur, friendlyTool } from './_tool_step';
 
 export type { ChatFilter } from './_feed';
 
 /** No person began it: a background task's, another session's or the AI's own continuation. */
-export const isBackground = (t: ChatTurn) => t.by_person === false
-  || (t.by_person == null && t.items.length > 0 && !t.items.some((i) => i.role === 'prompt'));
+/** A turn no person began: so flagged, or (whatever the flag says; older readers set it wrong) it has lines but no
+ *  prompt, or its prompt is a notice or another session's message. */
+export const isBackground = (t: ChatTurn) => {
+  if (t.by_person === false) return true;
+  const prompt = t.items.find((i) => i.role === 'prompt');
+  return prompt ? isNotice(prompt.text) : t.items.length > 0;
+};
 
 /** One block of the chat: a person's turn (head) and the machine-begun turns after it, as one list of lines.
  *  anchors: chat line id -> the turn that starts there (a jump target inside the block). */
