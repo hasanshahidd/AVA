@@ -1,315 +1,24 @@
 'use client';
 
-/** A session read off an AI program's own files, shown as the conversation it was: the user's prompts on the right,
- *  the AI's answer on the left with its own usage (model, active time, first reply, tokens, cost, rule hits), the answer,
- *  then one line summing up its tool calls that opens to chips (each to its input and output). Messages no person typed
- *  (role 'event') are small centred lines; a turn started by one keeps the AI's work closed. Filtered by time, text (administrators), errors or rule
- *  hits, in pages of 20 prompts (GET /sessions/{id}/conversation); each page read is audited. Plus what the session
- *  touched (files, programs, websites, MCP servers). */
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+/** A session read off an AI program's own files, shown as the conversation it was, one turn at a time and each turn in
+ *  the order it happened: the person's prompt on the right; the AI's card on the left with its usage (model, active
+ *  time, first reply, tokens, cost, rule hits) and a timeline of its words, each tool call as one line (command, file,
+ *  URL, click; opens to input and output; a sub-agent's own steps nested), messages no person typed as dividers and
+ *  prompts sent while it worked at that point. Turns no person started (a background task, another session) are shown
+ *  in full under a grey rail. Filtered by time, text (administrators), errors or rule hits on the server (pages of 20
+ *  prompts, GET /sessions/{id}/conversation, each page read audited) and by who began the turn here. Plus what the
+ *  session touched (files, programs, websites, MCP servers). */
+import { useEffect, useState, type ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import ReactMarkdown, { type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { Bell, Bot, ChevronDown, ChevronLeft, ChevronRight, Search, User, Wrench } from 'lucide-react';
+import { Bot, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
-import { CHAT_PAGE, getChat, QK, type ChatItem, type ChatParams, type ChatTurn, type SessionActivity } from '../../_api';
+import { CHAT_PAGE, getChat, QK, type ChatItem, type ChatParams, type ChatTurn, type SessionActivity, type SubAgent } from '../../_api';
 import { Box, DateTimeRange, Empty, Failed, Loading, btn, compact, ms, shortWhen, usd } from '../../_ui';
+import { Timeline, eventInfo } from './_timeline';
+import { friendlyTool } from './_tool_step';
 
 /** The chat's filters and page, kept by the page so a rule hit can jump to its prompt. */
 export type ChatFilter = { since?: string; until?: string; only?: 'errors' | 'rule_hits'; q?: string; offset: number };
-
-type ToolCall = { id: string; tool: string; input?: ChatItem; output?: ChatItem };
-
-/** Tool input and output of the same call become one call, in the order the calls were made. */
-function toolCalls(items: ChatItem[]): ToolCall[] {
-  const out = new Map<string, ToolCall>();
-  items.forEach((it, i) => {
-    if (it.role !== 'tool_input' && it.role !== 'tool_output') return;
-    const id = it.span_id ?? `i${i}`;
-    const c = out.get(id) ?? { id, tool: it.tool ?? 'tool' };
-    out.set(id, { ...c, tool: it.tool ?? c.tool, ...(it.role === 'tool_input' ? { input: it } : { output: it }) });
-  });
-  return Array.from(out.values());
-}
-
-const masked = (it: ChatItem) => [it.secrets_masked ? `${it.secrets_masked} secret${it.secrets_masked > 1 ? 's' : ''} hidden` : '',
-  it.pii_masked ? 'personal data hidden' : '', it.truncated ? 'shortened' : ''].filter(Boolean).join(' · ');
-const isLong = (s: string) => s.length > 2200 || s.split('\n').length > 25;
-
-/** Answer Markdown at chat size: no page-size headings; code and tables scroll inside the bubble. */
-const head = (size: string) => function Heading({ children }: { children?: ReactNode }) {
-  return <p className={`mb-1 mt-3 font-semibold leading-snug first:mt-0 ${size}`} style={{ color: T.text }}>{children}</p>;
-};
-const MD: Components = {
-  h1: head('text-[15px]'), h2: head('text-[14.5px]'), h3: head('text-[14px]'), h4: head('text-[14px]'), h5: head('text-[13px]'), h6: head('text-[13px]'),
-  p: ({ children }) => <p className="my-1.5 first:mt-0 last:mb-0">{children}</p>,
-  ul: ({ children }) => <ul className="my-1.5 list-disc pl-5">{children}</ul>,
-  ol: ({ children }) => <ol className="my-1.5 list-decimal pl-5">{children}</ol>,
-  li: ({ children }) => <li className="my-0.5">{children}</li>,
-  a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="font-semibold hover:underline" style={{ color: T.base }}>{children}</a>,
-  blockquote: ({ children }) => <blockquote className="my-1.5 border-l-2 pl-3" style={{ borderColor: T.border, color: T.ink2 }}>{children}</blockquote>,
-  pre: ({ children }) => (
-    <pre className="my-2 max-w-full overflow-x-auto rounded-md border bg-[#F8FAFC] p-2.5 font-mono text-[12px] leading-snug [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-[#0F172A]"
-      style={{ borderColor: T.border }}>{children}</pre>
-  ),
-  code: ({ children }) => <code className="rounded bg-[#F1F5F9] px-1 py-[1px] font-mono text-[12px] text-[#014A81] [overflow-wrap:anywhere]">{children}</code>,
-  table: ({ children }) => <div className="my-2 max-w-full overflow-x-auto"><table className="border-collapse text-[12px]">{children}</table></div>,
-  th: ({ children }) => <th className="border !px-2 !py-1 text-left font-semibold" style={{ borderColor: T.border, background: T.subtle }}>{children}</th>,
-  td: ({ children }) => <td className="border !px-2 !py-1 align-top" style={{ borderColor: T.border }}>{children}</td>,
-  hr: () => <hr className="my-3" style={{ borderColor: T.line }} />,
-};
-
-/** Long text shows ~25 lines, then a button opens the rest. */
-function Folded({ long, fade, what, children }: { long: boolean; fade: string; what: string; children: ReactNode }) {
-  const [all, setAll] = useState(false);
-  if (!long) return <>{children}</>;
-  return (
-    <>
-      <div className={all ? '' : 'relative max-h-[400px] overflow-hidden'}>
-        {children}
-        {!all && <div className={`pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t ${fade} to-transparent`} aria-hidden />}
-      </div>
-      <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all}
-        className={`mt-1 cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
-        {all ? 'Show less' : `Show the whole ${what}`}
-      </button>
-    </>
-  );
-}
-
-function Note({ it }: { it: ChatItem }) {
-  const n = masked(it);
-  return n ? <p className="m-0 mt-1 text-[10.5px]" style={{ color: T.muted }}>{n}</p> : null;
-}
-
-function UserBubble({ it, first }: { it: ChatItem; first: boolean }) {
-  return (
-    <div className={`min-w-0 max-w-full rounded-2xl px-3.5 py-2 text-[13px] leading-relaxed ${first ? 'rounded-tr-sm' : ''}`}
-      style={{ background: '#E8F1F8', color: T.text }} data-chat="prompt">
-      <span className="sr-only">User: </span>
-      <Folded long={isLong(it.text)} fade="from-[#E8F1F8]" what="prompt"><div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{it.text}</div></Folded>
-      <Note it={it} />
-    </div>
-  );
-}
-
-/** The prompts typed in one turn as one right-aligned stack: the first started the turn, the rest were sent while the AI worked. */
-function PromptStack({ items }: { items: ChatItem[] }) {
-  const later = items.length - 1;
-  return (
-    <div className="flex flex-row-reverse gap-2" data-chat-prompts={items.length}>
-      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full" style={{ background: T.base, color: '#fff' }} aria-hidden><User size={13} /></span>
-      <div className="flex min-w-0 max-w-[75%] flex-col items-end gap-1">
-        {later > 0 && (
-          <p className="m-0 text-[10.5px]" style={{ color: T.muted }}>{items.length} messages · {later} sent while the AI was working</p>
-        )}
-        {items.map((it, i) => <UserBubble key={i} it={it} first={i === 0} />)}
-      </div>
-    </div>
-  );
-}
-
-const EVENT_CHARS = 120;
-
-/** One line for a message no person typed: its <summary> if it has one, else its first 120 characters without XML tags. */
-function eventSummary(text: string): string {
-  const src = /<summary>([\s\S]*?)<\/summary>/i.exec(text)?.[1] ?? text;
-  const one = src.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!one) return 'System message';
-  return one.length > EVENT_CHARS ? `${one.slice(0, EVENT_CHARS).trimEnd()}…` : one;
-}
-/** A background notice, another AI session's message or a system notice: a small centred grey line that opens to the full text. */
-/** What kind of message no person typed: the tag on its line. */
-const eventKind = (text: string) => {
-  const t = text.trimStart();
-  if (t.startsWith('<task-notification')) return 'Background task';
-  if (t.startsWith('<cross-session-message') || t.startsWith('<artifact-content')) return 'Message from another session';
-  return 'System';
-};
-
-function EventLine({ it, when }: { it: ChatItem; when?: string }) {
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  return (
-    <div className="flex flex-col items-center gap-1" data-chat="event">
-      <div className="flex w-full items-center gap-2">
-        <span className="h-px min-w-4 flex-1" style={{ background: T.border }} aria-hidden />
-        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={id}
-          className={`inline-flex min-w-0 max-w-[85%] items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[11.5px] hover:bg-[#F1F4F6] ${focusRing}`}
-          style={{ borderColor: T.border, background: T.subtle, color: T.muted }}>
-          <Bell size={11} className="shrink-0" aria-hidden />
-          <span className="sr-only">Not typed by a person: </span>
-          <span className="shrink-0 rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.soft, color: T.base }}>{eventKind(it.text)}</span>
-          <span className="min-w-0 truncate">{eventSummary(it.text)}</span>
-          {when && <span className="shrink-0 tabular-nums" style={{ color: T.faint }}>· {when}</span>}
-          {open ? <ChevronDown size={12} className="shrink-0" aria-hidden /> : <ChevronRight size={12} className="shrink-0" aria-hidden />}
-        </button>
-        <span className="h-px min-w-4 flex-1" style={{ background: T.border }} aria-hidden />
-      </div>
-      {open && (
-        <div id={id} className="w-full max-w-[85%]">
-          <pre className="m-0 max-h-[320px] overflow-auto whitespace-pre-wrap rounded-md border bg-[#F8FAFC] p-2.5 font-mono text-[11.5px] [overflow-wrap:anywhere]"
-            style={{ borderColor: T.border, color: T.text }}>{it.text}</pre>
-          <Note it={it} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CallDetail({ c }: { c: ToolCall }) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      {[c.input, c.output].filter((x): x is ChatItem => !!x).map((it) => (
-        <div key={it.role} className="min-w-0">
-          <p className="m-0 mb-0.5 text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>
-            {it.role === 'tool_input' ? 'Asked' : 'Result'}{masked(it) ? ` · ${masked(it)}` : ''}
-          </p>
-          <pre className="m-0 max-h-[260px] overflow-auto whitespace-pre-wrap rounded bg-[#F8FAFC] p-2 font-mono text-[11.5px] [overflow-wrap:anywhere]" style={{ color: T.text }}>{it.text}</pre>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const failedCall = (c: ToolCall) => (c.input?.tool_status ?? c.output?.tool_status) === 'error';
-const preview = (c: ToolCall) => (c.input?.text ?? '').replace(/\s+/g, ' ').slice(0, 120);
-
-/** "mcp__claude-in-chrome__computer" -> "computer (Chrome)", "mcp__ccd_turn__update_plan" -> "update_plan (ccd turn)". */
-function serverLabel(server: string): string {
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(server)) return 'connector';
-  const words = server.replace(/^plugin_[^_]+_/, '').replace(/[_-]+/g, ' ').trim();
-  const short = words.replace(/^claude in /i, '');
-  return short === words ? words : short.charAt(0).toUpperCase() + short.slice(1);
-}
-function friendlyTool(raw: string): string {
-  const m = /^mcp__(.+?)__(.+)$/.exec(raw);
-  return m ? `${m[2]} (${serverLabel(m[1])})` : raw;
-}
-
-/** A call in an opened group: one line, opens to its input and output. */
-function CallRow({ c }: { c: ToolCall }) {
-  const [open, setOpen] = useState(false);
-  const toolMs = c.input?.tool_ms ?? c.output?.tool_ms;
-  return (
-    <li className="min-w-0 border-b last:border-b-0" style={{ borderColor: T.line }}>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
-        className={`flex w-full min-w-0 items-center gap-1.5 px-1 py-1 text-left text-[11.5px] hover:bg-[#F8FAFC] ${focusRing}`}>
-        {open ? <ChevronDown size={12} className="shrink-0" aria-hidden /> : <ChevronRight size={12} className="shrink-0" aria-hidden />}
-        <span className="min-w-0 flex-1 truncate font-mono" style={{ color: T.ink2 }}>{preview(c) || c.tool}</span>
-        {toolMs ? <span className="shrink-0 tabular-nums" style={{ color: T.muted }}>{ms(toolMs)}</span> : null}
-        {failedCall(c) && <span className="shrink-0 font-semibold" style={{ color: T.danger }}>failed</span>}
-      </button>
-      {open && <div className="px-1 pb-2"><CallDetail c={c} /></div>}
-    </li>
-  );
-}
-
-type Tally = { tool: string; count: number; failed: number };
-const SUMMARY_TOOLS = 3;
-
-/** Calls per tool, most used first; from the readable calls, else from the turn's tool counts (no failures known). */
-function tallies(calls: ToolCall[], used: ChatTurn['tools_used']): Tally[] {
-  if (!calls.length) return used.map((u) => ({ tool: u.name, count: u.count, failed: 0 })).sort((a, b) => b.count - a.count);
-  const by = new Map<string, Tally>();
-  calls.forEach((c) => {
-    const r = by.get(c.tool) ?? { tool: c.tool, count: 0, failed: 0 };
-    by.set(c.tool, { ...r, count: r.count + 1, failed: r.failed + (failedCall(c) ? 1 : 0) });
-  });
-  return Array.from(by.values()).sort((a, b) => b.count - a.count);
-}
-
-const FailedCount = ({ n }: { n: number }) => (n > 0 ? <span className="font-semibold" style={{ color: T.danger }}> ({n} failed)</span> : null);
-
-/** "110 tool calls · Bash 43 (1 failed) · Edit 14 · Agent 12 · +9 more ▸" — one line that opens the chips. */
-function ToolSummary({ rows, open, onToggle, panelId }: { rows: Tally[]; open: boolean; onToggle: () => void; panelId: string }) {
-  const total = rows.reduce((s, r) => s + r.count, 0);
-  const rest = rows.slice(SUMMARY_TOOLS);
-  return (
-    <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={panelId}
-      className={`flex w-fit max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11.5px] hover:bg-[#F1F4F6] ${focusRing}`} style={{ color: T.muted }}>
-      <Wrench size={11} className="shrink-0" aria-hidden style={{ color: T.warning }} />
-      <span className="min-w-0 truncate">
-        <b className="font-semibold" style={{ color: T.ink2 }}>{total.toLocaleString()} tool call{total === 1 ? '' : 's'}</b>
-        {rows.slice(0, SUMMARY_TOOLS).map((r) => (
-          <span key={r.tool} title={r.tool}> · {friendlyTool(r.tool)} <span className="tabular-nums">{r.count}</span><FailedCount n={r.failed} /></span>
-        ))}
-        {rest.length > 0 && <span> · +{rest.length} more<FailedCount n={rest.reduce((s, r) => s + r.failed, 0)} /></span>}
-      </span>
-      {open ? <ChevronDown size={12} className="shrink-0" aria-hidden /> : <ChevronRight size={12} className="shrink-0" aria-hidden />}
-    </button>
-  );
-}
-
-/** The chip grid: one chip per call when there are 3 or fewer, else one per tool with its count; a chip opens below the row. */
-function ToolChips({ calls }: { calls: ToolCall[] }) {
-  const [open, setOpen] = useState<string | null>(null);
-  const groups = useMemo(() => {
-    if (calls.length <= 3) return calls.map((c) => ({ key: c.id, tool: c.tool, calls: [c] }));
-    const by = new Map<string, ToolCall[]>();
-    calls.forEach((c) => by.set(c.tool, [...(by.get(c.tool) ?? []), c]));
-    return Array.from(by).sort((a, b) => b[1].length - a[1].length).map(([tool, cs]) => ({ key: tool, tool, calls: cs }));
-  }, [calls]);
-  const g = groups.find((x) => x.key === open);
-  return (
-    <>
-      <div className="flex flex-wrap gap-1.5">
-        {groups.map((x) => {
-          const failed = x.calls.filter(failedCall).length;
-          const one = x.calls.length === 1 ? x.calls[0] : null;
-          const toolMs = one ? one.input?.tool_ms ?? one.output?.tool_ms : null;
-          return (
-            <button key={x.key} type="button" onClick={() => setOpen(open === x.key ? null : x.key)} aria-expanded={open === x.key}
-              title={one ? `${x.tool}${preview(one) ? `: ${preview(one)}` : ''}` : `${x.calls.length} calls of ${x.tool}`}
-              className={`flex max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-[2px] text-[11.5px] hover:bg-[#F1F4F6] ${focusRing}`}
-              style={{ borderColor: failed ? '#F3C5C5' : open === x.key ? T.base : T.border, color: T.ink2, background: failed ? '#FDF3F3' : T.subtle }}>
-              {open === x.key ? <ChevronDown size={12} className="shrink-0" aria-hidden /> : <ChevronRight size={12} className="shrink-0" aria-hidden />}
-              <span className="shrink-0 font-semibold">{friendlyTool(x.tool)}</span>
-              {one ? preview(one) && <span className="min-w-0 max-w-[260px] truncate font-mono text-[11px]" style={{ color: T.muted }}>{preview(one)}</span>
-                : <span className="shrink-0 tabular-nums" style={{ color: T.muted }}>×{x.calls.length}</span>}
-              {toolMs ? <span className="shrink-0 tabular-nums" style={{ color: T.muted }}>{ms(toolMs)}</span> : null}
-              {failed > 0 && <span className="shrink-0 font-semibold" style={{ color: T.danger }}>{one ? 'failed' : `${failed} failed`}</span>}
-            </button>
-          );
-        })}
-      </div>
-      {g && (
-        <div className="mt-1.5 rounded-lg border p-2" style={{ borderColor: T.border }}>
-          {g.calls.length === 1 ? <CallDetail c={g.calls[0]} /> : <ul className="m-0 list-none p-0">{g.calls.map((c) => <CallRow key={c.id} c={c} />)}</ul>}
-        </div>
-      )}
-    </>
-  );
-}
-
-/** The tools of a turn: one summary line, closed by default; opened, the chips (each opens to its calls' input and output). */
-function Tools({ calls, used }: { calls: ToolCall[]; used: ChatTurn['tools_used'] }) {
-  const [shown, setShown] = useState(false);
-  const panelId = useId();
-  const rows = useMemo(() => tallies(calls, used), [calls, used]);
-  if (!rows.length) return null;
-  return (
-    <div className="border-t px-2.5 py-1" style={{ borderColor: T.line }} data-chat="tools">
-      <ToolSummary rows={rows} open={shown} onToggle={() => setShown((v) => !v)} panelId={panelId} />
-      {shown && (
-        <div id={panelId} className="px-1 pb-1.5 pt-1">
-          {calls.length ? <ToolChips calls={calls} /> : (
-            <>
-              <div className="flex flex-wrap gap-1.5">
-                {rows.map((r) => (
-                  <span key={r.tool} title={r.tool} className="inline-flex items-center gap-1 rounded-full border px-2 py-[2px] text-[11.5px]" style={{ borderColor: T.border, background: T.subtle, color: T.ink2 }}>
-                    <span className="font-semibold">{friendlyTool(r.tool)}</span>{r.count > 1 && <span className="tabular-nums" style={{ color: T.muted }}>×{r.count}</span>}
-                  </span>
-                ))}
-              </div>
-              <p className="m-0 mt-1 text-[10.5px]" style={{ color: T.faint }}>What each tool was asked is shown to administrators only.</p>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
 
 const pill = 'inline-flex items-center rounded-full px-1.5 py-[1px] text-[10.5px] font-semibold';
 
@@ -339,93 +48,78 @@ function Flags({ t }: { t: ChatTurn }) {
   );
 }
 
-/** The AI's side of a turn: usage, then the answer, then the one-line tool summary (so the answer is read first). */
-function ReplyCard({ t, replies, calls }: { t: ChatTurn; replies: ChatItem[]; calls: ToolCall[] }) {
+const isWork = (i: ChatItem) => i.role === 'reply' || i.role === 'tool_input' || i.role === 'tool_output';
+const isTool = (i: ChatItem) => i.role === 'tool_input' || i.role === 'tool_output';
+/** No person began it: a background task's, another session's or the AI's own continuation. */
+const isBackground = (t: ChatTurn) => t.by_person === false
+  || (t.by_person == null && t.items.length > 0 && !t.items.some((i) => i.role === 'prompt'));
+
+/** The tools of a turn whose text is not readable here: names and counts only. */
+function ToolsUsed({ used, canRead }: { used: ChatTurn['tools_used']; canRead: boolean }) {
   return (
-    <div className="flex max-w-[88%] gap-2">
+    <div className="border-t px-3 py-2" style={{ borderColor: T.line }} data-chat="tools-used">
+      <div className="flex flex-wrap gap-1.5">
+        {[...used].sort((x, y) => y.count - x.count).map((r) => (
+          <span key={r.name} title={r.name} className="inline-flex items-center gap-1 rounded-full border px-2 py-[2px] text-[11.5px]" style={{ borderColor: T.border, background: T.subtle, color: T.ink2 }}>
+            <span className="font-semibold">{friendlyTool(r.name)}</span>{r.count > 1 && <span className="tabular-nums" style={{ color: T.muted }}>×{r.count}</span>}
+          </span>
+        ))}
+      </div>
+      <p className="m-0 mt-1 text-[10.5px]" style={{ color: T.faint }}>
+        {canRead ? 'Only the tool names and counts were kept.' : 'What each tool was asked is shown to administrators only.'}
+      </p>
+    </div>
+  );
+}
+
+/** The AI's side of a turn: usage on top, then everything it did in order. */
+function AiCard({ t, work, agents, showAll, canRead }: { t: ChatTurn; work: ChatItem[]; agents: Record<string, SubAgent>; showAll: boolean; canRead: boolean }) {
+  const used = t.tools_used ?? [];
+  return (
+    <div className="flex gap-2" data-chat="reply">
       <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full" style={{ background: T.soft, color: T.base }} aria-hidden><Bot size={13} /></span>
       <div className="min-w-0 flex-1 overflow-hidden rounded-2xl rounded-tl-sm border bg-white" style={{ borderColor: T.border }}>
         <span className="sr-only">AI: </span>
         <UsageStrip t={t} />
-        <div className="px-3.5 py-2 text-[13px] leading-relaxed" style={{ color: T.text }}>
-          {replies.length ? (
-            <Folded long={isLong(replies.map((r) => r.text).join('\n'))} fade="from-white" what="answer">
-              {replies.map((r, i) => (
-                <div key={i} className={`min-w-0 [overflow-wrap:anywhere] ${i ? 'mt-2 border-t pt-2' : ''}`} style={{ borderColor: T.line }}>
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{r.text}</ReactMarkdown>
-                  <Note it={r} />
-                </div>
-              ))}
-            </Folded>
-          ) : <p className="m-0 text-[12px]" style={{ color: T.faint }}>{t.items.length ? 'No written answer: the AI only used tools (below).' : 'No text was kept for this prompt.'}</p>}
+        <div className="px-2 py-2">
+          {work.length ? <Timeline items={work} agents={agents} showAll={showAll} />
+            : <p className="m-0 px-1.5 text-[12px]" style={{ color: T.faint }}>{t.items.length ? 'No written answer was kept for this prompt.' : 'No text was kept for this prompt.'}</p>}
         </div>
-        <Tools calls={calls} used={t.tools_used ?? []} />
+        {!t.items.some(isTool) && used.length > 0 && <ToolsUsed used={used} canRead={canRead} />}
       </div>
     </div>
   );
 }
 
-/** A turn no person started: the AI's work stays closed behind one line (open when it broke a rule, so a rule-hit jump lands on it). */
-function BackgroundReply({ t, replies, calls }: { t: ChatTurn; replies: ChatItem[]; calls: ToolCall[] }) {
-  const [open, setOpen] = useState(t.rule_hits > 0);
-  const id = useId();
-  const n = calls.length || t.tool_calls;
-  const facts = [t.duration_ms > 0 ? `worked ${ms(t.duration_ms)}` : '', n ? `${n.toLocaleString()} tool call${n > 1 ? 's' : ''}` : '',
-    replies.length ? 'wrote an answer' : ''].filter(Boolean).join(' · ');
-  return (
-    <div className="flex flex-col gap-1.5" data-chat="reply">
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={id}
-        className={`inline-flex w-fit max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[12px] hover:bg-[#F1F4F6] ${focusRing}`}>
-        {open ? <ChevronDown size={12} className="shrink-0" aria-hidden style={{ color: T.base }} /> : <ChevronRight size={12} className="shrink-0" aria-hidden style={{ color: T.base }} />}
-        <Bot size={13} className="shrink-0" aria-hidden style={{ color: T.base }} />
-        <span className="shrink-0 font-semibold" style={{ color: T.base }}>{open ? 'Hide what the AI did' : 'Show what the AI did'}</span>
-        {facts && <span className="min-w-0 truncate tabular-nums" style={{ color: T.muted }}>{facts}</span>}
-        <Flags t={t} />
-      </button>
-      {open && <div id={id}><ReplyCard t={t} replies={replies} calls={calls} /></div>}
-    </div>
-  );
+/** "Background · Background task · Build finished" — what began a turn no person started. */
+function backgroundLabel(t: ChatTurn): string {
+  const first = t.items.find((i) => i.role === 'event');
+  if (!first) return 'The AI continued on its own';
+  const e = eventInfo(first.text);
+  return e.from ? `${e.kind} · ${e.from}` : e.kind;
 }
 
-type Block = { kind: 'prompts'; items: ChatItem[] } | { kind: 'event'; item: ChatItem };
-
-/** Prompts and events in the order they came; prompts typed one after another (tool steps between them) form one stack. */
-function conversationBlocks(items: ChatItem[]): Block[] {
-  return items.reduce<Block[]>((acc, it) => {
-    if (it.role === 'event') return [...acc, { kind: 'event', item: it }];
-    if (it.role !== 'prompt') return acc;
-    const last = acc[acc.length - 1];
-    return last?.kind === 'prompts' ? [...acc.slice(0, -1), { kind: 'prompts', items: [...last.items, it] }] : [...acc, { kind: 'prompts', items: [it] }];
-  }, []);
-}
-
-function TurnChat({ t }: { t: ChatTurn }) {
-  const replies = useMemo(() => t.items.filter((i) => i.role === 'reply'), [t.items]);
-  const calls = useMemo(() => toolCalls(t.items), [t.items]);
-  const blocks = useMemo(() => conversationBlocks(t.items), [t.items]);
-  // no prompt a person typed: a background task's, another session's or the AI's own continuation
-  const background = t.by_person === false || !blocks.some((b) => b.kind === 'prompts');
+function TurnChat({ t, agents, showAll, canRead }: { t: ChatTurn; agents: Record<string, SubAgent>; showAll: boolean; canRead: boolean }) {
+  const cut = t.items.findIndex(isWork);
+  const lead = cut < 0 ? t.items : t.items.slice(0, cut);
+  const work = cut < 0 ? [] : t.items.slice(cut);
+  const background = isBackground(t);
   const when = shortWhen(t.started_at);
   return (
-    <section id={`prompt-${t.idx}`} tabIndex={-1} className="flex scroll-mt-2 flex-col gap-2 border-t px-4 py-3 outline-none" style={{ borderColor: T.line }}
-      data-chat-turn={t.idx} data-chat-background={background || undefined} aria-label={background ? `Background message ${t.idx}` : `Prompt ${t.idx}`}>
-      {!background && (
-        <p className="m-0 flex items-center justify-between gap-2 text-[11px]" style={{ color: T.muted }}>
-          <span className="font-semibold" style={{ color: T.ink2 }}>Prompt {t.prompt_no ?? t.idx}</span>
-          <span className="tabular-nums">{when}</span>
-        </p>
-      )}
-      {background && !blocks.length && (
-        <p className="m-0 flex items-center justify-center gap-2 text-[11.5px]" style={{ color: T.muted }} data-chat="event">
-          <span className="rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.soft, color: T.base }}>Background</span>
-          The AI went on without a new prompt (after a background task or another session&apos;s message) · {when}
-        </p>
-      )}
-      {blocks.map((b, i) => (b.kind === 'event'
-        ? <EventLine key={i} it={b.item} when={background && i === 0 ? when : undefined} />
-        : <PromptStack key={i} items={b.items} />))}
-      {background ? <BackgroundReply t={t} replies={replies} calls={calls} />
-        : <div data-chat="reply"><ReplyCard t={t} replies={replies} calls={calls} /></div>}
+    <section id={`prompt-${t.idx}`} tabIndex={-1} className="flex scroll-mt-2 flex-col gap-2 border-t px-4 py-3 outline-none"
+      style={background ? { borderTopColor: T.line, borderLeft: `3px solid ${T.border}`, background: '#FBFCFD' } : { borderColor: T.line }}
+      data-chat-turn={t.idx} data-chat-background={background || undefined} aria-label={background ? `Background turn ${t.idx}` : `Prompt ${t.prompt_no ?? t.idx}`}>
+      <p className="m-0 flex items-center justify-between gap-2 text-[11px]" style={{ color: T.muted }}>
+        {background ? (
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.track, color: T.ink2 }}>Background</span>
+            <span className="truncate">{backgroundLabel(t)}</span>
+          </span>
+        ) : <span className="font-semibold" style={{ color: T.ink2 }}>Prompt {t.prompt_no ?? t.idx}</span>}
+        <span className="shrink-0 tabular-nums">{when}</span>
+      </p>
+      {lead.length > 0 && <Timeline items={lead} agents={agents} showAll={showAll} />}
+      <AiCard t={t} work={work} agents={agents} showAll={showAll} canRead={canRead} />
     </section>
   );
 }
@@ -453,6 +147,30 @@ function Toggle({ on, onClick, children }: { on: boolean; onClick: () => void; c
   );
 }
 
+/** Who began the turns shown (this page only); 'tools' shows every turn with every step open. */
+type View = 'all' | 'person' | 'background' | 'tools';
+const VIEWS: { v: View; label: string; hint: string }[] = [
+  { v: 'all', label: 'All', hint: 'Every turn on this page' },
+  { v: 'person', label: 'Your prompts', hint: 'Only the turns a person began' },
+  { v: 'background', label: 'Background', hint: 'Only the turns a background task, another session or the AI itself began' },
+  { v: 'tools', label: 'Tools', hint: 'Every turn, with every tool step shown (long runs not folded)' },
+];
+const inView = (t: ChatTurn, v: View) => (v === 'person' ? !isBackground(t) : v === 'background' ? isBackground(t) : true);
+
+function ViewSwitch({ view, setView }: { view: View; setView: (v: View) => void }) {
+  return (
+    <div role="group" aria-label="Show turns" className="inline-flex h-[28px] overflow-hidden rounded-md border" style={{ borderColor: T.border }} data-chat-views>
+      {VIEWS.map((o, i) => (
+        <button key={o.v} type="button" aria-pressed={view === o.v} title={o.hint} onClick={() => setView(o.v)}
+          className={`px-2.5 text-[12px] font-semibold ${i ? 'border-l' : ''} ${focusRing}`}
+          style={view === o.v ? { borderColor: T.border, background: T.base, color: '#fff' } : { borderColor: T.border, background: '#fff', color: T.ink2 }}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** The conversation, one page at a time; `target` (a prompt's number) is scrolled to once its page is shown. */
 export function ChatView({ sid, f, setF, canSearch, target, onTargetShown }: {
   sid: string; f: ChatFilter; setF: (f: ChatFilter) => void; canSearch: boolean; target: number | null; onTargetShown: () => void;
@@ -460,21 +178,24 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown }: {
   const params: ChatParams = { offset: f.offset, since: f.since, until: f.until, only: f.only, q: canSearch && f.q ? f.q : undefined };
   const q = useQuery({ queryKey: QK.chat(sid, params), queryFn: () => getChat(sid, params), placeholderData: keepPreviousData });
   const [draft, setDraft] = useState(f.q ?? '');
+  const [view, setView] = useState<View>('all');
   useEffect(() => setDraft(f.q ?? ''), [f.q]);
   const ready = !!q.data && !q.isPlaceholderData;
   useEffect(() => {
     if (target == null || !ready) return;
     const el = document.getElementById(`prompt-${target}`);
+    if (!el && view !== 'all') { setView('all'); return; }    // the jump target is hidden by the view: show all, then jump
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       el.focus({ preventScroll: true });
       el.animate?.([{ background: '#FFF7D6' }, { background: 'transparent' }], { duration: 1800 });
     }
     onTargetShown();
-  }, [target, ready, onTargetShown]);
+  }, [target, ready, onTargetShown, view]);
 
   const set = (patch: Partial<ChatFilter>) => setF({ ...f, ...patch, offset: 0 });
   const p = q.data;
+  const shownTurns = p ? p.turns.filter((t) => inView(t, view)) : [];
   const filtered = !!(f.since || f.until || f.only || (canSearch && f.q));
   const count = !p ? '' : !p.total ? (filtered ? 'No prompts match' : 'No prompts')
     : `Showing prompts ${p.offset + 1}–${p.offset + p.turns.length} of ${p.total.toLocaleString()}${p.total !== p.turns_in_session ? ` matching (${p.turns_in_session.toLocaleString()} in the session)` : ''}`;
@@ -500,6 +221,7 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown }: {
         )}
         <Toggle on={f.only === 'errors'} onClick={() => set({ only: f.only === 'errors' ? undefined : 'errors' })}>Only with errors</Toggle>
         <Toggle on={f.only === 'rule_hits'} onClick={() => set({ only: f.only === 'rule_hits' ? undefined : 'rule_hits' })}>Only rule hits</Toggle>
+        <ViewSwitch view={view} setView={setView} />
       </div>
       {q.isLoading ? <Loading what="the conversation" /> : q.isError || !p ? <Failed message="Could not load the conversation." onRetry={() => q.refetch()} /> : (
         <div className={q.isPlaceholderData ? 'opacity-60 transition-opacity' : ''} aria-busy={q.isFetching}>
@@ -512,7 +234,15 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown }: {
             <Empty title={filtered ? 'No prompts match these filters' : 'No prompts in this session'}>
               {filtered ? 'Widen the time range, clear the search or turn off a filter.' : undefined}
             </Empty>
-          ) : <div className="mx-auto w-full max-w-[820px]" data-chat-column>{p.turns.map((t) => <TurnChat key={t.id} t={t} />)}</div>}
+          ) : !shownTurns.length ? (
+            <Empty title={view === 'background' ? 'No background turns on this page' : 'No turns a person began on this page'}>
+              Pick All to see every turn, or go to earlier or later prompts.
+            </Empty>
+          ) : (
+            <div className="mx-auto w-full max-w-[820px]" data-chat-column>
+              {shownTurns.map((t) => <TurnChat key={t.id} t={t} agents={p.agents ?? {}} showAll={view === 'tools'} canRead={p.can_read_content} />)}
+            </div>
+          )}
           {p.turns.length > 3 && p.total > CHAT_PAGE && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[12px] tabular-nums" style={{ borderColor: T.line, color: T.muted }}>
               <span>{count}</span>
