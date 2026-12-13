@@ -89,16 +89,30 @@ export function distinctFindings(linked: any[] | undefined | null): any[] {
 }
 
 /** Per name: how many findings the Vulnerabilities tab shows when that name is typed in its search (same fields, same test). */
+/** Labels of the security-posture software categories (security_classifier.py), the same on every tab. */
+const SW_CAT_LABELS: Record<string, string> = {
+  antivirus: 'Antivirus', edr: 'EDR / XDR', database: 'Databases', web_server: 'Web servers', backup: 'Backup',
+  remote_access: 'Remote access', vpn: 'VPN', container: 'Containers', monitoring: 'Monitoring', application: 'Other apps', ai: 'AI',
+};
+export const swCatLabel = (k: string) => SW_CAT_LABELS[k] ?? String(k).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+/** package name -> its category label, from security_posture.category_items (empty for a posture stored before it existed) */
+export function swCategoryOf(posture: any): Map<string, string> {
+  const m = new Map<string, string>();
+  Object.entries(posture?.category_items ?? {}).forEach(([c, names]) => (Array.isArray(names) ? names : []).forEach((n) => m.set(String(n), swCatLabel(c))));
+  return m;
+}
+
 export function mentionCounts(names: string[], findings: any[]): Map<string, number> {
   const out = new Map<string, number>();
   if (!findings.length) return out;
   const hay = findings.map((v) => [v.title, v.cve_id, v.vuln_id, v.affected_component, v.affected_port].map((x) => (x == null ? '' : String(x).toLowerCase())));
-  for (const name of names) {
-    const n = String(name ?? '').trim().toLowerCase();
-    if (n.length < 4 || out.has(name)) continue;   // shorter names ("at", "go") match half the titles by accident
-    let c = 0;
-    for (const h of hay) if (h.some((x) => x.includes(n))) c++;
-    if (c) out.set(name, c);
+  // shorter names ("at", "go") match half the titles by accident
+  const keyed = Array.from(new Set(names)).map((name) => ({ name, n: String(name ?? '').trim().toLowerCase() })).filter((k) => k.n.length >= 4);
+  for (const h of hay) {
+    const hit = keyed.filter((k) => h.some((x) => x.includes(k.n)));
+    // a finding counts once, for the most specific package it names: "PostgreSQL 18" inside
+    // "Bluefin 1.7.0 - PostgreSQL 18" is the same finding, credited to the Bluefin bundle only
+    for (const k of hit) if (!hit.some((o) => o.n !== k.n && o.n.includes(k.n))) out.set(k.name, (out.get(k.name) ?? 0) + 1);
   }
   return out;
 }

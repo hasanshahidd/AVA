@@ -18,16 +18,21 @@ from typing import Any, Dict, List, Optional
 
 from .local_usage import Rec, register
 from .readers_files import _base, _head, _stem, _uri_path
-from .readers_sqlite import _d, _j, _k, _l, _Recs, _s, _when
+from .readers_sqlite import TOOL_CAP, _d, _j, _k, _l, _Recs, _s, _valid, _when
 
 # ─── session list (globalStorage/state.vscdb ItemTable) ──────────────────────────────────────────────
 # VS Code writes ItemTable with INSERT OR REPLACE (new rowid), so rowid also catches an updated session list.
-# '/' sorts right after '.': the key ranges are prefix matches that use the key index.
+# '/' sorts right after '.': the key ranges are prefix matches that use the key index. The session list is split in
+# SQL, one row per session: a long list is never cut at the collectors' string cap.
 
-_WS_KEYS_Q = """
-SELECT rowid AS rid, key, CAST(value AS TEXT) AS value FROM ItemTable
-WHERE key IN ('windsurf.acp.metadataCache', 'devin.acp.metadataCache')
-   OR (key >= 'windsurf.acp.sessioninfo.session.' AND key < 'windsurf.acp.sessioninfo.session/')
+_WS_KEYS_Q = f"""
+SELECT printf('%020d.%012d', i.rid, coalesce(s.id, 0)) AS cur, i.key, s.value AS value
+FROM (SELECT rowid AS rid, key, {_valid('value')} AS v FROM ItemTable
+      WHERE key IN ('windsurf.acp.metadataCache', 'devin.acp.metadataCache')) i
+  LEFT JOIN json_each(i.v, '$.sessions') s
+UNION ALL
+SELECT printf('%020d', rowid) AS cur, key, CAST(value AS TEXT) AS value FROM ItemTable
+WHERE (key >= 'windsurf.acp.sessioninfo.session.' AND key < 'windsurf.acp.sessioninfo.session/')
    OR (key >= 'devin.acp.sessioninfo.session.' AND key < 'devin.acp.sessioninfo.session/')"""
 
 
@@ -50,10 +55,7 @@ def parse_windsurf(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     out: List[Rec] = []
     for o in lines:
         key, v = str(o.get("key") or ""), _j(o.get("value"))
-        if key.endswith(".acp.metadataCache"):
-            for s in _l(_d(v).get("sessions")):
-                _ws_session(out, s)
-        elif ".acp.sessioninfo.session." in key:
+        if key.endswith(".acp.metadataCache") or ".acp.sessioninfo.session." in key:   # one session per row
             _ws_session(out, v)
     return sorted(out, key=lambda r: r.ts or datetime.min)
 
@@ -64,6 +66,13 @@ def parse_windsurf(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
 # Lines carry no time, id or model: steps are keyed by line number ($file.line) and timed by the file.
 
 _NOT_TOOLS = {"user_input", "planner_response", "checkpoint", "ephemeral_message", "error_message"}
+_NOTES = {"ephemeral_message", "error_message"}          # Windsurf's own notes in the chat: shown, never a prompt
+_OUTPUTS = ("output", "stdout", "result")                # a step body's result fields (the rest is its input)
+_NOTE_KEYS = ("message", "text", "content", "error", "error_message")
+
+
+def _note(body: Dict[str, Any]) -> str:
+    return next((body[k] for k in _NOTE_KEYS if isinstance(body.get(k), str) and body[k].strip()), "")
 
 
 def parse_windsurf_transcript(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
@@ -83,10 +92,14 @@ def parse_windsurf_transcript(lines: List[Dict[str, Any]], path: str) -> List[Re
             mid = _k(sk, "m", n)
             r.chat(sk, ts, turn, mid, error=err)
             r.reply(sk, ts, turn, f"a:{n}", body.get("response") or body.get("modified_response"), mid)
+        elif typ in _NOTES:
+            r.say(sk, ts, turn, f"e:{n}", "event", _note(body))
         # shortcut: any other step with a body counts as a tool call (step types are not documented); add
         # non-tool types to _NOT_TOOLS when real transcripts show them
         elif typ and typ not in _NOT_TOOLS and body:
-            r.tool(sk, ts, turn, _k(sk, "t", n), typ, body, error=err)
+            out = next((body[k] for k in _OUTPUTS if body.get(k) not in (None, "")), None)
+            r.tool(sk, ts, turn, _k(sk, "t", n), typ, {k: v for k, v in body.items() if k not in _OUTPUTS},
+                   error=err, output=out)
     return r.out()
 
 
@@ -97,12 +110,13 @@ _APPS = ("Windsurf", "Windsurf - Next", "Devin", "Devin - Next")
 SOURCES: Dict[str, Dict[str, Any]] = {
     "windsurf": {"name": "Windsurf", "format": "windsurf", "kind": "sqlite",
                  "globs": [f"{{appdata}}/{a}/User/globalStorage/state.vscdb" for a in _APPS],
-                 "queries": [{"query": _WS_KEYS_Q, "cursor": "rid"}]},
+                 "queries": [{"query": _WS_KEYS_Q, "cursor": "cur"}]},
     "windsurf-transcripts": {"name": "Windsurf Cascade", "header": True, "format": "windsurf-transcripts",
                              "kind": "jsonl", "globs": ["~/.windsurf/transcripts/*.jsonl"],
                              # shortcut: only the documented big field is capped; other step bodies fall under
                              # the per-string cap until their field names are known
-                             "caps": {"code_action.new_content": 2048}},
+                             "caps": {"code_action.new_content": TOOL_CAP,
+                                      **{f"run_command.{k}": TOOL_CAP for k in _OUTPUTS}}},
 }
 
 PARSERS = {"windsurf": parse_windsurf, "windsurf-transcripts": parse_windsurf_transcript}

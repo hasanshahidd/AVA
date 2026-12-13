@@ -140,3 +140,11 @@ def test_scan_with_software_replaces_manual_posture():
     a.detected_software_json = [sw("CrowdStrike Falcon Sensor")]
     out = apply_posture(a)
     assert "source" not in out and out["has_edr"] is True
+
+
+def test_category_items_name_the_packages_behind_each_count():
+    from grc.modules.compliance_plugins.services.security_classifier import summarize_posture
+    p = summarize_posture([{"name": "PostgreSQL 18"}, {"name": "Notepad++"}])
+    assert sum(len(v) for v in p["category_items"].values()) == p["software_total"] == 2
+    for cat, names in p["category_items"].items():
+        assert p["categories"][cat] == len(names)

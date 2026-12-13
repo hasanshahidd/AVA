@@ -220,6 +220,11 @@ def _clean_hw(raw: dict) -> dict[str, Any]:
         v = str(raw.get(k) or "").strip()
         if v and v.lower() not in _HW_JUNK:
             out[k] = v[:255]
+    if "primary_mac" in out:   # one MAC format on every path (aa:bb:cc:dd:ee:ff), so the resolver and connectors match it
+        from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
+        mac = normalize_mac(out.pop("primary_mac"))
+        if mac:
+            out["primary_mac"] = mac
     return out
 
 

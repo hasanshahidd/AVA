@@ -523,8 +523,11 @@ def test_cursor_agent_transcript():
     assert _k(recs, "end")[0].data == {"aborted": True}
     assert RF.parse_cursor_agent(CUR, CUR_PATH) == []                     # no file time: nothing invented
     sub = RF.parse_cursor_agent([head] + CUR, CUR_PATH.replace("aaaa1111-0000.jsonl", "subagents/bbbb.jsonl"))
-    assert {r.session for r in sub} == {"aaaa1111-0000"} and not _k(sub, "turn") and not _k(sub, "text", role="reply")
+    assert {r.session for r in sub} == {"aaaa1111-0000"} and not _k(sub, "turn")
     assert all(r.data.get("agent_name") == "sub-agent" for r in _k(sub, "span", kind="execute_tool"))
+    # a sub-agent's own lines are kept, tagged with its id (never counted as the person's)
+    assert {r.data["role"]: r.data["agent"] for r in _k(sub, "text")} == {"prompt": "bbbb", "reply": "bbbb",
+                                                                          "tool_input": "bbbb"}
 
 
 # ─── chat names (titles) ─────────────────────────────────────────────────────
@@ -597,3 +600,243 @@ def test_lmstudio_conversation_name():
     assert _titles(RF.parse_lmstudio(_slim("lmstudio", [{**LMS, "name": "Weather"}]), path)) == {str(T0): "Weather"}
     assert _titles(RF.parse_lmstudio(_slim("lmstudio", [{**LMS, "name": "New Chat"}]), path)) == {}
 
+
+
+# ─── full chat timeline: every prompt, answer, tool call and sub-agent line ────────────────────────────────────
+
+def _texts(recs, **m):
+    return [(r.data["role"], r.data["text"], r.data.get("agent")) for r in _k(recs, "text", **m)]
+
+
+def test_tool_results_are_filed_with_their_call_and_tool_caps_match_claude_code():
+    recs = RF._result("s", RF._at(T0), None, "c1", "out")
+    assert all(r.data["result"] is True for r in recs)
+    for key, s in RF.SOURCES.items():
+        assert 2048 not in s.get("caps", {}).values(), key
+
+
+def test_vscode_round_calls_get_their_invocation_output():
+    r = _vs_request("request_r", T0, result={"metadata": {"toolCallRounds": [{"id": "r1", "timestamp": T0 + 1000, "toolCalls": [
+        {"id": "toolu_A__vscode-7", "name": "run_in_terminal", "arguments": '{"command":"npm test"}'}]}]}})
+    r["response"] = [{"value": "see "}, {"kind": "inlineReference", "inlineReference": {"path": "/w/src/a.ts", "scheme": "file"}},
+                     {"kind": "toolInvocationSerialized", "toolCallId": "toolu_A", "toolId": "run_in_terminal",
+                      "toolSpecificData": {"kind": "terminal", "terminalCommandState": {"timestamp": T0 + 1500, "duration": 500,
+                                                                                         "exitCode": 0},
+                                           "terminalCommandOutput": {"text": "3 passed"}}},
+                     {"kind": "toolInvocationSerialized", "toolCallId": "toolu_B", "toolId": "read_file",
+                      "resultDetails": {"input": '{"filePath":"/w/b.ts"}', "output": [{"isText": True, "value": "body"}]}}]
+    recs = RF.parse_vscode_chat(_slim("vscode-copilot-chat", [{"sessionId": "s", "requests": [r]}]), "/x.json")
+    assert _texts(recs, role="reply") == [("reply", "see `a.ts`", None)]
+    assert [(t.data["span_id"], t.data["tool_name"]) for t in _k(recs, "span", kind="execute_tool")] \
+        == [("toolu_A__vscode-7", "run_in_terminal"), ("toolu_B", "read_file")]       # the unnamed call is kept too
+    outs = {r.data["span_id"]: r.data["text"] for r in _k(recs, "text", role="tool_output")}
+    assert outs == {"toolu_A__vscode-7": "3 passed", "toolu_B": "body"}
+    assert _k(recs, "span", kind="execute_tool")[1].data["target"] == {"file": "/w/b.ts"}
+
+
+def test_vscode_system_initiated_request_is_no_prompt_and_edit_mode_files_are_steps():
+    r = _vs_request("request_s", T0, isSystemInitiated=True, systemInitiatedLabel="Continue", result={})
+    r["response"] = [{"value": "edited"}, {"kind": "textEditGroup", "uri": {"fsPath": "C:\\w\\a.py", "scheme": "file"},
+                                           "edits": [[{"text": "x"}]], "done": True}]
+    recs = RF.parse_vscode_chat([{"sessionId": "s", "requests": [r]}], "/x.json")
+    assert [x[0] for x in _texts(recs) if x[1] == "add a test"] == ["event"]
+    assert _k(recs, "span", kind="execute_tool")[0].data["target"] == {"file": "C:\\w\\a.py"}
+
+
+def test_cowork_gets_every_claude_code_upgrade():
+    sid, at = "cw-1", "2026-12-10T10:00:%02dZ"
+    lines = [{"type": "user", "sessionId": sid, "uuid": "u1", "promptId": "p1", "timestamp": at % 0,
+              "message": {"role": "user", "content": "check the folder"}},
+             {"type": "assistant", "sessionId": sid, "uuid": "a1", "timestamp": at % 1,
+              "message": {"id": "msg_1", "content": [{"type": "tool_use", "id": "tu_1", "name": "Task",
+                                                      "input": {"prompt": "look"}}]}},
+             {"type": "user", "sessionId": sid, "uuid": "s1", "timestamp": at % 2, "isSidechain": True, "agentId": "agent01",
+              "message": {"role": "user", "content": "look"}},
+             {"type": "attachment", "sessionId": sid, "uuid": "q1", "timestamp": at % 3,
+              "attachment": {"type": "queued_command", "prompt": "also the tests"}},
+             {"type": "user", "sessionId": sid, "uuid": "r1", "timestamp": at % 4, "toolUseResult": {"agentId": "agent01"},
+              "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": "done"}]}},
+             {"type": "user", "sessionId": sid, "uuid": "n1", "timestamp": at % 5, "isMeta": True,
+              "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": "<task-notification>x"}}]
+    recs = RF.parse_cowork(_slim("claude-cowork", lines), "/h/Claude/local-agent-mode-sessions/o/a/l/.claude/projects/p/cw-1.jsonl")
+    assert {t.data["name"] for t in _k(recs, "turn")} == {"Claude Cowork"}
+    assert ("prompt", "look", "agent01") in _texts(recs)
+    assert [r.data.get("queued") for r in _k(recs, "text") if r.data["text"] == "also the tests"] == [True]
+    assert [(r.data["agent"], r.data["result"]) for r in _k(recs, "text", role="tool_output")] == [("@agent01", True)]
+    assert ("event", "<task-notification>x", None) in _texts(recs)
+
+
+def test_copilot_cli_sub_agents_notices_and_mid_turn_messages():
+    ev = [_cp("user.message", 1, 1, content="fix it", interactionId="i1", source="user"),
+          _cp("user.message", 2, 2, content="also docs", interactionId="i1", source="user", delivery="steering"),
+          _cp("assistant.message", 3, 3, messageId="m1", content="", interactionId="i1",
+              toolRequests=[{"toolCallId": "task1", "name": "task", "arguments": {"prompt": "find"}}]),
+          {**_cp("subagent.started", 4, 4, toolCallId="task1", agentName="explore"), "agentId": "sa-1"},
+          {**_cp("assistant.message", 5, 5, messageId="m2", content="found it", interactionId="i1"), "agentId": "sa-1",
+           "occurredAt": "2026-12-10T10:00:04.500Z"},
+          _cp("tool.execution_complete", 6, 6, toolCallId="task1", success=True, result={"content": "summary"}),
+          _cp("tool.execution_complete", 7, 7, toolCallId="c9", success=False, error={"message": "denied"}),
+          _cp("user.message", 8, 8, content="loaded skill", interactionId="i2", source="skill-pdf"),
+          _cp("session.error", 9, 9, message="rate limited")]
+    recs = RF.parse_copilot_cli(_slim("copilot-cli", ev), "/h/.copilot/session-state/s1/events.jsonl")
+    t = _texts(recs)
+    assert ("prompt", "fix it", None) in t and ("event", "loaded skill", None) in t and ("event", "rate limited", None) in t
+    assert [(r.turn, r.data.get("queued")) for r in _k(recs, "text") if r.data["text"] == "also docs"] == [("i1", True)]
+    reply = _k(recs, "text", role="reply")[0]
+    assert reply.data["agent"] == "sa-1" and reply.ts == RF._at("2026-12-10T10:00:04.500Z")       # occurredAt
+    outs = {r.data["span_id"]: (r.data["text"], r.data.get("agent")) for r in _k(recs, "text", role="tool_output")}
+    assert outs == {"task1": ("summary", "@sa-1"), "c9": ("denied", None)}
+    assert [r.turn for r in _k(recs, "turn")] == ["i1", "i2"]
+
+
+def test_gemini_notices_late_tool_results_and_sub_agent_lines():
+    call = {"id": "tc2", "name": "run_shell_command", "args": {"command": "ls"}, "status": "success",
+            "timestamp": "2026-12-10T10:00:05Z"}
+    reply = {"id": "g2", "timestamp": "2026-12-10T10:00:05Z", "type": "gemini", "content": "", "toolCalls": [call]}
+    info = {"id": "i1", "timestamp": "2026-12-10T10:00:06Z", "type": "info", "content": "Request cancelled."}
+    patch = {"$patch": {"updates": [{"id": "g2", "toolCalls": [{"id": "tc2", "result": [
+        {"functionResponse": {"id": "tc2", "name": "run_shell_command", "response": {"output": "a.py"}}}]}]}]}}
+    user = {**GM_USER, "displayContent": [{"text": "explain"}], "content": [{"text": "explain\n--- a.py ---\nbig"}]}
+    recs = RF.parse_gemini(_slim("gemini-cli", [GM_META, user, reply, patch, info]), GM_PATH)
+    assert _texts(recs, role="prompt") == [("prompt", "explain", None)]               # as the person typed it
+    assert _texts(recs, role="event") == [("event", "Request cancelled.", None)]
+    assert '"output": "a.py"' in _k(recs, "text", role="tool_output")[0].data["text"]
+    sub = RF.parse_gemini([GM_META, GM_USER, GM_REPLY2], "/h/.gemini/tmp/proj/chats/parent-uuid/agent-7.jsonl")
+    assert {(r.data["role"], r.data.get("agent")) for r in _k(sub, "text")} == {
+        ("prompt", "agent-7"), ("reply", "agent-7"), ("tool_input", "agent-7"), ("tool_output", "agent-7")}
+    assert not _k(sub, "turn")
+
+
+def test_qwen_notices_mid_turn_messages_slash_commands_and_sub_agents():
+    lines = QW[:1] + [
+        _qw(uuid="m", timestamp="2026-12-10T10:00:01Z", type="user", subtype="mid_turn_user_message",
+            message={"role": "user", "parts": [{"text": "and lint"}]}, systemPayload={"displayText": "and lint"}),
+        _qw(uuid="n", promptId="p2", timestamp="2026-12-10T10:00:04Z", type="user", subtype="notification",
+            provenance="system", message={"role": "user", "parts": [{"text": "task done"}]}),
+        _qw(uuid="sl", timestamp="2026-12-10T10:00:05Z", type="system", subtype="slash_command",
+            systemPayload={"phase": "invocation", "rawCommand": "/compress"}),
+        _qw(uuid="sr", timestamp="2026-12-10T10:00:06Z", type="system", subtype="agent_session_ready", agentId="explore-1",
+            systemPayload={"callId": "ag1", "subagentSessionReady": True}),
+        _qw(uuid="sa", timestamp="2026-12-10T10:00:07Z", type="assistant", agentId="explore-1", isSidechain=True,
+            message={"role": "model", "parts": [{"text": "found"}]}),
+        _qw(uuid="tr", timestamp="2026-12-10T10:00:08Z", type="tool_result",
+            message={"role": "user", "parts": [{"functionResponse": {"id": "ag1", "response": {"output": "ok"}}}]},
+            toolCallResult={"callId": "ag1", "status": "success", "resultDisplay": "agent finished"})]
+    recs = RF.parse_qwen(_slim("qwen-code", lines), "/h/.qwen/projects/-w-q/chats/q1.jsonl")
+    t = _texts(recs)
+    assert ("prompt", "hi", None) in t and ("event", "task done", None) in t and ("event", "/compress", None) in t
+    assert [(r.turn, r.data.get("queued")) for r in _k(recs, "text") if r.data["text"] == "and lint"] == [("a", True)]
+    assert [r.turn for r in _k(recs, "turn")] == ["a", "p2"]
+    assert ("reply", "found", "explore-1") in t
+    assert _texts(recs, role="tool_output") == [("tool_output", "agent finished", "@explore-1")]
+
+
+def test_jan_older_tool_calls_errors_and_tool_messages():
+    lines = [{"id": "u", "role": "user", "created_at": T0, "content": [{"type": "text", "text": {"value": "q"}},
+                                                                       {"type": "image_url", "image_url": {"url": "x"}}]},
+             {"id": "a", "role": "assistant", "created_at": T0 + 1000, "status": "ready",
+              "content": [{"type": "text", "text": {"value": "<think>hmm</think>answer"}},
+                          {"type": "tool_call", "tool_call_id": "t1", "tool_name": "search", "input": {"q": "x"}}],
+              "metadata": {"toolErrors": {"t1": "denied"}, "tool_calls": [
+                  {"tool": {"id": "t0", "function": {"name": "fetch", "arguments": '{"url":"https://a.test"}'}},
+                   "response": {"content": [{"type": "text", "text": "page"}]}, "state": "ready"}]}},
+             {"id": "t", "role": "tool", "tool_call_id": "t2", "created_at": T0 + 2000,
+              "content": [{"type": "text", "text": {"value": "tool out"}}]}]
+    recs = RF.parse_jan(_slim("jan", lines), "/h/AppData/Roaming/Jan/data/threads/t1/messages.jsonl")
+    assert _texts(recs, role="prompt") == [("prompt", "q\n\n[image]", None)]
+    assert _texts(recs, role="reply") == [("reply", "answer", None)]
+    outs = {r.data["span_id"]: r.data["text"] for r in _k(recs, "text", role="tool_output")}
+    assert outs == {"t1": "denied", "t0": "page", "t2": "tool out"}
+    assert {t.data["tool_name"] for t in _k(recs, "span", kind="execute_tool")} == {"search", "fetch"}
+
+
+def test_kiro_sub_execution_keeps_its_lines_tagged():
+    lines = [_kv("u1", 0, type="user", content="sub task"), _kv("a1", 1, type="assistant", content="sub answer"),
+             _kv("c1", 2, type="tool_call", toolCallId="t9", toolName="fs_read", args={"path": "x"}),
+             _kv("r1", 3, type="tool_result", toolCallId="t9", content="data")]
+    recs = RF.parse_kiro(lines, "/h/.kiro/sessions/0123/sess_1/sub-executions/exec-7.jsonl")
+    assert {r.session for r in recs} == {"sess_1"} and not _k(recs, "turn")
+    assert {(r.data["role"], r.data["agent"]) for r in _k(recs, "text")} == {
+        ("prompt", "exec-7"), ("reply", "exec-7"), ("tool_input", "exec-7"), ("tool_output", "exec-7")}
+
+
+def test_cline_questions_mcp_browser_errors_and_whole_command_output():
+    lines = [_ui(0, "say", "task", "build it"),
+             _ui(100, "ask", "followup", json.dumps({"question": "Which folder?", "options": ["a", "b"]})),
+             _ui(200, "say", "user_feedback", "src"),
+             _ui(300, "ask", "use_mcp_server", json.dumps({"type": "use_mcp_tool", "serverName": "gh", "toolName": "search",
+                                                           "arguments": '{"q":"x"}'})),
+             _ui(400, "say", "mcp_server_response", "3 hits"),
+             _ui(500, "say", "browser_action_launch", "https://site.test/"),
+             _ui(600, "say", "browser_action_result", json.dumps({"screenshot": "data:image/png;base64,AAA", "logs": "ok",
+                                                                  "currentUrl": "https://site.test/"})),
+             _ui(700, "ask", "command", "make"),
+             _ui(800, "ask", "command_output", "line 1"),
+             _ui(900, "ask", "command_output", "line 2"),
+             _ui(1000, "say", "error", "Cline tried to use write_to_file without value for required parameter")]
+    recs = RF.PARSERS["cline"](lines, "/h/gs/saoudrizwan.claude-dev/tasks/1700/ui_messages.json")
+    t = _texts(recs)
+    assert ("reply", "Which folder?", None) in t and ("prompt", "src", None) in t
+    assert ("event", "Cline tried to use write_to_file without value for required parameter", None) in t
+    targets = [s.data["target"] for s in _k(recs, "span", kind="execute_tool")]
+    assert targets == [{"mcp": "gh"}, {"web": "site.test"}, {"command": "make"}]
+    outs = [x[1] for x in _texts(recs, role="tool_output")]
+    assert outs == ["3 hits", "https://site.test/\nok", "line 1\nline 2"]         # never the screenshot
+
+
+def test_roo_sub_task_is_shown_inside_its_root_task():
+    parent_head = {"$file": {"siblings": {"history_item.json": {"id": "p1", "childIds": ["c1"]}}}}
+    parent = [_ui(0, "say", "task", "big job"),
+              _ui(100, "ask", "tool", json.dumps({"tool": "newTask", "mode": "code", "content": "small job"})),
+              _ui(900, "say", "subtask_result", "small job done")]
+    recs = RF.PARSERS["roo-code"]([parent_head] + parent, "/h/gs/rooveterinaryinc.roo-cline/tasks/p1/ui_messages.json")
+    assert _texts(recs, role="tool_output") == [("tool_output", "small job done", "@c1")]
+    child_head = {"$file": {"siblings": {"history_item.json": {"id": "c1", "parentTaskId": "p1", "rootTaskId": "p1"}}}}
+    child = [_ui(200, "say", "text", "small job"), _ui(300, "say", "completion_result", "did it")]
+    sub = RF.PARSERS["roo-code"]([child_head] + child, "/h/gs/rooveterinaryinc.roo-cline/tasks/c1/ui_messages.json")
+    assert {r.session for r in sub} == {"p1"} and not _k(sub, "turn")
+    assert _texts(sub) == [("prompt", "small job", "c1"), ("reply", "did it", "c1")]
+
+
+def test_cline_sdk_text_beside_tool_results_is_no_prompt():
+    doc = {"sessionId": "s9", "messages": [
+        {"id": "m1", "role": "user", "ts": T0, "content": [{"type": "text", "text": "go"}]},
+        {"id": "m3", "role": "user", "ts": T0 + 3000, "content": [
+            {"type": "tool_result", "tool_use_id": "tu", "content": "x"},
+            {"type": "text", "text": "<environment_details>cwd</environment_details>"}]}]}
+    recs = RF.PARSERS["cline"]([doc], "/h/.cline/data/sessions/s9/s9.messages.json")
+    assert [t.turn for t in _k(recs, "turn")] == ["m1"] and _texts(recs, role="prompt") == [("prompt", "go", None)]
+
+
+def test_continue_tool_messages_and_calls_without_state():
+    s = {"sessionId": "cs2", "history": [
+        {"message": {"id": "u", "role": "user", "content": "read r.md"}},
+        {"message": {"id": "a", "role": "assistant", "content": "", "toolCalls": [
+            {"id": "tc", "type": "function", "function": {"name": "read_file", "arguments": '{"filepath":"r.md"}'}}]}},
+        {"message": {"id": "t", "role": "tool", "toolCallId": "tc", "content": "file body"}}]}
+    recs = RF.parse_continue([{"$file": {"mtime": T0}}] + _slim("continue", [s]), "/x/cs2.json")
+    assert [t.data["tool_name"] for t in _k(recs, "span", kind="execute_tool")] == ["read_file"]
+    assert _texts(recs, role="tool_output") == [("tool_output", "file body", None)]
+
+
+def test_aider_notes_inside_a_turn_are_kept_as_events():
+    md = ["# aider chat started at 2026-12-10 10:00:00", "> Aider v0.86.1", "#### fix it",
+          "> Add src/a.py to the chat? (Y)es/(N)o [Yes]: y", "Done.", "> Tokens: 1k sent, 10 received."]
+    recs = RF.parse_aider([{"$file": {"line": 0}}] + [{"text": x} for x in md], "/h/src/repo/.aider.chat.history.md")
+    assert _texts(recs) == [("prompt", "fix it", None), ("event", "Add src/a.py to the chat? (Y)es/(N)o [Yes]: y", None),
+                            ("reply", "Done.", None)]
+
+
+def test_cursor_prompt_times_and_app_notes():
+    q = "<timestamp>Thursday, Dec 10, 2026, 3:05 PM (UTC+5)</timestamp>\n<user_query>\nfix the bug\n</user_query>"
+    lines = [{"role": "assistant", "message": {"content": [{"type": "text", "text": "previous answer"}]}},
+             {"role": "user", "message": {"content": [{"type": "text", "text": q}]}},
+             {"role": "assistant", "message": {"content": [{"type": "text", "text": "on it"}]}},
+             {"role": "user", "message": {"content": [{"type": "text", "text": "<mcp_meta_tools>list</mcp_meta_tools>"}]}}]
+    recs = RF.parse_cursor_agent([{"$file": {"line": 0, "mtime": "2026-12-11T00:00:00Z"}}] + lines, CUR_PATH)
+    t = {r.data["text"]: (r.data["role"], r.ts) for r in _k(recs, "text")}
+    sent = RF._at("2026-12-10T10:05:00Z")                                      # 3:05 PM at UTC+5
+    assert t["fix the bug"] == ("prompt", sent) and t["on it"] == ("reply", sent)
+    assert t["previous answer"][1] < sent                                       # before the chunk's first prompt
+    assert t["<mcp_meta_tools>list</mcp_meta_tools>"][0] == "event"
+    assert [r.turn for r in _k(recs, "turn")] == ["aaaa1111:1"]

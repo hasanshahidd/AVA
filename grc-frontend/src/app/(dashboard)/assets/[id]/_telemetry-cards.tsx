@@ -19,7 +19,8 @@ import { Mark, matches } from '@/lib/interactive/mark';
 import { AiBadge } from '../_ai/AiAssetPanel';
 import { AnimatedModal } from '@/components/ui/AnimatedModal';
 import { windowsPatchRows, isFullPatchList, linuxPendingRows, catalogUrl } from './_patches-model';
-import { isObj, has, sec, dataOf, list, MEM_TYPE, nicStatus, nicName, isWanMiniport, isRunning, serviceRows, telemetryRows, distinctFindings, mentionCounts, jumpInAsset, LISTS, Hl, Spec, AssetQ, type SpecRef } from './_card-defs';
+import { PatchDetail } from './_patch-detail';
+import { isObj, has, sec, dataOf, list, MEM_TYPE, nicStatus, nicName, isWanMiniport, isRunning, serviceRows, telemetryRows, distinctFindings, mentionCounts, swCatLabel, swCategoryOf, jumpInAsset, LISTS, Hl, Spec, AssetQ, type SpecRef } from './_card-defs';
 
 export { isObj, sec, dataOf };
 
@@ -488,8 +489,10 @@ export function SoftwareCards({ A }: { A: any }) {
   // name. A text match, not a scanner link (the data has none) — labelled as such wherever it shows.
   const findings = useMemo(() => distinctFindings(asset?.linked_vulnerabilities), [asset?.linked_vulnerabilities]);
   const mentions = useMemo(() => mentionCounts(sw.map((p) => p.name), findings), [sw, findings]);
+  const catOf = useMemo(() => swCategoryOf(A.raw.posture), [A.raw.posture]);
   const pkgDef = useMemo(() => ({ ...LISTS.packages, facets: [...LISTS.packages.facets,
-    { key: 'mentioned', label: 'Mentioned by a finding on this asset (name match)', type: 'bool' as const, trueLabel: 'Packages a finding on this asset mentions (name match)', falseLabel: 'Packages no finding mentions (name match)', get: (p: any) => (mentions.get(p.name) ?? 0) > 0 }] }), [mentions]);
+    ...(catOf.size ? [{ key: 'category', label: 'Category', type: 'enum' as const, get: (p: any) => catOf.get(String(p.name ?? '')) }] : []),
+    { key: 'mentioned', label: 'Mentioned by a finding on this asset (name match)', type: 'bool' as const, trueLabel: 'Packages a finding on this asset mentions (name match)', falseLabel: 'Packages no finding mentions (name match)', get: (p: any) => (mentions.get(p.name) ?? 0) > 0 }] }), [mentions, catOf]);
   const pkgL = useListSearch(pkgDef, sw);
   const svcL = useListSearch(LISTS.services, svcs);
   const pkgRows = pkgL.rows;
@@ -659,7 +662,7 @@ function WhatRunsHere({ posture, className }: { posture: any; className?: string
     <Card title="What runs here" className={className} meta={cats.length ? 'from installed packages' : undefined}>
       {cats.length ? (
         <div className="flex flex-wrap gap-1.5">
-          {cats.map(([k, n]) => <a key={k} href="?a.ov=software" title="Open the installed software of this host" className="text-[11.5px] font-semibold rounded-md border border-[#9cc0dd] bg-[#EFF5FA] text-[#014A81] px-2 py-[2px] no-underline hover:border-[#005B96]">{words(k).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())} <span className={MONO + ' font-normal text-[#5f7a91]'}>{n as number}</span></a>)}
+          {cats.map(([k, n]) => <a key={k} href={posture?.category_items ? `?a.ov=software&a.card=packages&c.packages.category=${encodeURIComponent(swCatLabel(k))}` : '?a.ov=software'} title={`Open the ${swCatLabel(k)} packages of this host`} className="text-[11.5px] font-semibold rounded-md border border-[#9cc0dd] bg-[#EFF5FA] text-[#014A81] px-2 py-[2px] no-underline hover:border-[#005B96]">{swCatLabel(k)} <span className={MONO + ' font-normal text-[#5f7a91]'}>{n as number}</span></a>)}
         </div>
       ) : <Muted>No package categories yet</Muted>}
       {Array.isArray(posture?.security_tools) && posture.security_tools.length > 0 && <div className="text-[10.5px] text-[#8a95a1] mt-2">Security tools: {posture.security_tools.join(', ')}</div>}
@@ -792,6 +795,7 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
   const su = dataOf(pp, 'security_updates') || dataOf(pp, 'sec_updates');
   const [showAccounts, setShowAccounts] = useState(false);
   const [showPatches, setShowPatches] = useState(false);
+  const [openKb, setOpenKb] = useState<string | null>(null);
   const patchRows = useMemo(() => windowsPatchRows(wu, pp?.recon?.windows?.hotfixes), [wu, pp]);
   const aq = useContext(AssetQ);
   const userL = useListSearch(LISTS.users, Array.isArray(users) ? users : []);
@@ -911,11 +915,17 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
         </div>
       </div>
       {patchRows.length > 0 && (
-        <AnimatedModal isOpen={showPatches} onClose={() => setShowPatches(false)} size="2xl" title="Installed patches"
+        <AnimatedModal isOpen={showPatches} onClose={() => { setShowPatches(false); setOpenKb(null); }} size="2xl" title="Installed patches"
           subtitle={`${A.raw.asset?.name || 'This asset'} · ${wu?.hotfix_count ?? patchRows.length} installed${wu?.last_installed ? ` · last on ${String(wu.last_installed).replace(/^(\d\d)\/(\d\d)\/(\d{4}).*/, '$3-$1-$2')}` : ''}`}>
-          {!isFullPatchList(wu, patchRows) && <div className="text-[11px] text-[#9a6410] mb-1.5">This scan kept only the latest {patchRows.length} of {wu?.hotfix_count} patches; the next scan lists every one.</div>}
-          <GenericTable name="Installed patches" max="max-h-[60vh]" headers={['KB', 'Type', 'Installed', 'Microsoft catalog']}
-            rows={patchRows.map((r) => [r.id, r.type || '—', r.installed || '—', <a key={r.id} href={catalogUrl(r.id)} target="_blank" rel="noopener noreferrer" className="text-[#005B96] font-semibold">Open ↗</a>])} />
+          {openKb && A.raw.asset?.id ? <PatchDetail assetId={A.raw.asset.id} kb={openKb} onBack={() => setOpenKb(null)} /> : (
+            <>
+              {!isFullPatchList(wu, patchRows) && <div className="text-[11px] text-[#9a6410] mb-1.5">This device's last scan{A.raw.asset?.last_seen_at ? ` (${String(A.raw.asset.last_seen_at).slice(0, 10)})` : ''} kept only the latest {patchRows.length} of {wu?.hotfix_count} patches. The next credentialed scan stores the full list.</div>}
+              <div className="text-[11px] text-[#8a95a1] mb-1.5">Click a patch to see what it is, why Microsoft released it, what it fixed, and what it fixed on this device.</div>
+              <GenericTable name="Installed patches" max="max-h-[60vh]" headers={['KB', 'Type', 'Installed', 'Details']}
+                rows={patchRows.map((r) => [r.id, r.type || '—', r.installed || '—',
+                  <span key={r.id} className="flex gap-3 whitespace-nowrap"><button type="button" data-kb-open={r.id} onClick={() => setOpenKb(r.id)} className="text-[#005B96] font-semibold">What it fixed →</button><a href={catalogUrl(r.id)} target="_blank" rel="noopener noreferrer" className="text-[#6b7787]">Catalog ↗</a></span>])} />
+            </>
+          )}
         </AnimatedModal>
       )}
       {showAccounts && (

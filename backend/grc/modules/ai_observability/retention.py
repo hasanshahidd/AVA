@@ -38,6 +38,7 @@ def _delete(db: Session, tid: int, ids: List[int], level: str, who: str) -> int:
     had = {i for (i,) in db.query(T.session_id).join(P, P.turn_id == T.id).filter(T.session_id.in_(mine)).distinct()}
     db.query(P).filter(P.tenant_id == tid, P.turn_id.in_(turns)).delete(synchronize_session=False)
     if level == "session":
+        _remember_deleted(db, tid, mine)
         db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == tid, AiObsRuleHit.session_id.in_(mine)).update(
             {"session_id": None, "turn_id": None, "span_id": None}, synchronize_session=False)
         db.query(AiObsSpan).filter(AiObsSpan.turn_id.in_(turns)).delete(synchronize_session=False)
@@ -52,6 +53,21 @@ def _delete(db: Session, tid: int, ids: List[int], level: str, who: str) -> int:
         db.query(S).filter(S.tenant_id == tid, S.id.in_(touched)).update(
             {"content_deleted_by": who[:200], "content_deleted_at": datetime.utcnow()}, synchronize_session=False)
     return len(touched)
+
+
+MAX_DELETED_KEYS = 5000
+
+
+def _remember_deleted(db: Session, tid: int, ids: List[int]) -> None:
+    """Each deleted session's key, kept on its source, so reading the PC's history again (another range, a re-read)
+    does not record it again."""
+    by_src: Dict[int, List[str]] = {}
+    for src_id, key in db.query(AiObsSession.source_id, AiObsSession.session_key).filter(
+            AiObsSession.tenant_id == tid, AiObsSession.id.in_(ids)):
+        by_src.setdefault(src_id, []).append(key)
+    for src in db.query(AiObsSource).filter(AiObsSource.tenant_id == tid, AiObsSource.id.in_(list(by_src))):
+        keys = list(dict.fromkeys([*(src.deleted_keys or []), *by_src[src.id]]))
+        src.deleted_keys = keys[-MAX_DELETED_KEYS:]     # a new list: JSON columns track reassignment
 
 
 def _clear_derived(db: Session, tid: int, where) -> List[AiObsTurn]:

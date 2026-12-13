@@ -214,7 +214,7 @@ def test_auggie_cli_turn_tokens_tools_and_shell():
     assert tools["bash"]["target"]["command"] == "git"
     errs = [r.data for r in recs if r.kind == "span" and "kind" not in r.data and r.data.get("status") == "error"]
     assert len(errs) == 1
-    assert {r.turn for r in recs if r.kind != "session"} == {"e1"}
+    assert {r.turn for r in recs if r.kind != "session" and r.data.get("role") != "event"} == {"e1"}
     split = [_ids(RI.parse_auggie(part, AUG_PATH)) for part in (lines[:2], lines[2:])]   # read in two chunks
     assert _ids(recs) == tuple(a | b for a, b in zip(*split))
 
@@ -257,3 +257,28 @@ def test_auggie_session_name_latest_wins():
                    {"type": "session_info", "id": "n2", "timestamp": "2026-12-11T10:00:12.000Z", "name": "Fix tests"}]
     lines = [LU.slim(x, spec, 512) for x in named if LU.kept(x, spec)]
     assert _titles(RI.parse_auggie(lines, AUG_PATH)) == {"a1b2c3": "Fix tests"}
+
+
+# ─── whole chat: non-person notes, failed answers, tool text caps ────────────
+
+def test_auggie_hook_note_is_an_event_in_time_order_and_tool_text_keeps_8k():
+    spec = RI.SOURCES["auggie-cli"]
+    assert spec["caps"] == {"message.content.*.arguments": 8192, "message.output": 8192}
+    big = {"type": "message", "id": "e5", "timestamp": "2026-12-11T10:00:11.000Z",
+           "message": {"role": "bashExecution", "command": "cat log", "output": "z" * 9000, "exitCode": 0}}
+    note = {"type": "custom_message", "id": "c1", "timestamp": "2026-12-11T10:00:02.000Z", "customType": "hook",
+            "content": [{"type": "text", "text": "lint passed"}], "display": False, "details": {"raw": "x" * 100}}
+    lines = [LU.slim(x, spec, LU.STRING_CAP_TEXT) for x in AUG + [note, big] if LU.kept(x, spec)]
+    assert "details" not in lines[-2]
+    recs = RI.parse_auggie(lines, AUG_PATH)
+    ev = [r for r in recs if r.kind == "text" and r.data["role"] == "event"]
+    assert [r.data["text"] for r in ev] == ["x", "lint passed"] and ev[1].turn == "e1"   # x: before the first prompt
+    assert ev[1].ts == LU._ts("2026-12-11T10:00:02Z") and _texts(recs, "prompt") == ["run the tests"]
+    assert len(_texts(recs, "tool_output")[-1]) == 8192
+
+
+def test_cody_failed_answer_shows_its_error(tmp_path):
+    p = _db(tmp_path / "state.vscdb", [("sourcegraph.cody-ai", _cody([{
+        "humanMessage": {"text": "hi"}, "assistantMessage": {"text": "", "error": {"message": "rate limited"}}}]))])
+    _, _, recs = _read("vscode-ext-chats", p, cap=LU.STRING_CAP_TEXT)
+    assert _texts(recs, "reply") == ["rate limited"] and _spans(recs, "chat")[0]["status"] == "error"

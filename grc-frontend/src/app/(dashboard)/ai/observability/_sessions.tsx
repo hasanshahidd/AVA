@@ -2,13 +2,14 @@
 
 /** Sessions: every agent session (telemetry) and AI gateway session (one key, user and day), searchable, filtered
  *  and paged. Administrators also search the captured prompts and see each session's first message. */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { QK, getSessions, type Filters, type Range, type SessionRow } from './_api';
-import { StillReading, useReadingNote } from './_reading';
+import { OlderDays, rangeSince } from './_older';
+import { StillReading, hostOf, inScope, useReadingNote, useSources } from './_reading';
 import { Box, DENSE, Empty, Failed, ItemLinks, Loading, Segmented, SourceMark, StatusDot, TD, TH, btn, compact, ms, primary, usd, when } from './_ui';
 
 const SORTS = [
@@ -21,8 +22,8 @@ type Sort = (typeof SORTS)[number]['value'];
 const STATUS = [{ value: '', label: 'All' }, { value: 'ok', label: 'OK' }, { value: 'error', label: 'With errors' }] as const;
 type Status = (typeof STATUS)[number]['value'];
 
-function Row({ r }: { r: SessionRow }) {
-  const href = `/ai/observability/sessions/${encodeURIComponent(r.id)}`;
+function Row({ r, range }: { r: SessionRow; range: Range }) {
+  const href = `/ai/observability/sessions/${encodeURIComponent(r.id)}?range=${range}`;   // the chat opens on this range
   const sid = r.session_key ?? r.id;
   return (
     <tr className="border-t hover:bg-[#F8FAFC]" style={{ borderColor: T.line }} data-session={r.id}>
@@ -68,7 +69,12 @@ export function SessionsTab({ range, filters, goConnect }: { range: Range; filte
   const d = s.data;
   const note = useReadingNote(filters);
   const pages = d ? Math.max(1, Math.ceil(d.total / d.page_size)) : 1;
+  const since = useMemo(() => rangeSince(range), [range]);
+  const sources = useSources().data?.sources ?? [];
+  const targets = sources.filter((x) => x.sync && inScope(x, filters)).map((x) => ({ app: x.label, host: hostOf(x), sync: x.sync }));
   return (
+    <div className="flex flex-col gap-2">
+    <OlderDays since={since} targets={targets} hostId={filters.host_id} sourceId={filters.source_id} />
     <Box title="Sessions" sub={d ? `${d.total.toLocaleString()} in this range${d.can_read_content ? '' : ' · prompt search is for administrators'}` : undefined}
       right={
         <div className="flex flex-wrap items-center gap-2">
@@ -97,7 +103,7 @@ export function SessionsTab({ range, filters, goConnect }: { range: Range; filte
                 <th className={TH}>Status</th><th className={`${TH} text-right`}>Duration</th><th className={`${TH} text-right`}>Tokens</th>
                 <th className={`${TH} text-right`}>Cost</th><th className={TH}>Last activity</th>
               </tr></thead>
-              <tbody>{d.rows.map((r) => <Row key={r.id} r={r} />)}</tbody>
+              <tbody>{d.rows.map((r) => <Row key={r.id} r={r} range={range} />)}</tbody>
             </table>
           </div>
           <div className="flex items-center justify-between gap-2 border-t px-4 py-2 text-[12px]" style={{ borderColor: T.line, color: T.muted }}>
@@ -111,5 +117,6 @@ export function SessionsTab({ range, filters, goConnect }: { range: Range; filte
         </>
       )}
     </Box>
+    </div>
   );
 }

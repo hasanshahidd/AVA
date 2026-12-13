@@ -325,6 +325,8 @@ class Batch:
             s = (self.db.query(AiObsSession).filter(AiObsSession.tenant_id == self.tid, AiObsSession.source_id == src.id,
                                                    AiObsSession.session_key == key).first())
             if s is None:
+                if key in (src.deleted_keys or []):
+                    return None                     # an administrator deleted this session: a re-read never records it
                 if self.new_sessions >= self.max_new_sessions:
                     return None
                 self.new_sessions += 1

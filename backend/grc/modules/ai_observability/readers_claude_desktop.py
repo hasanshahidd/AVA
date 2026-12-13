@@ -14,11 +14,14 @@ What Claude desktop keeps on the PC, and what is read:
     Remote connectors added on claude.ai run on Anthropic's side and are not in these logs.
 
 One session per server per day (the logs hold no chat id); every id comes from the line itself (server, time, call),
-so a rotated copy (mcp1.log) or the same message in both mcp.log and mcp-server-<server>.log changes nothing stored."""
+so a rotated copy (mcp1.log) or the same message in both mcp.log and mcp-server-<server>.log changes nothing stored.
+A line cut at the string cap (a large file read) still gives what it holds, and a result whose call came in an earlier
+chunk still shows its output, as a step of its own."""
 from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from .local_usage import Rec, _json_text, _sid, _ts, register, tool_target
@@ -73,6 +76,40 @@ def _output(result: Any) -> str:
     return _json_text(result.get("structuredContent") or parts or "")
 
 
+def _cut_part(raw: str, key: str) -> str:
+    """What a line cut at the string cap still holds after `"key":` (a long file read or write): a cut string
+    decoded up to the cut, anything else as the raw JSON text."""
+    m = re.search(rf'"{key}"\s*:\s*', raw)
+    if not m:
+        return ""
+    frag = raw[m.end():]
+    if key == "result":                              # most results are {"content":[{"type":"text","text":"..."}]}
+        t = re.search(r'"text"\s*:\s*"', frag)
+        frag = frag[t.end() - 1:] if t else frag
+    if frag.startswith('"'):
+        for end in range(len(frag), max(len(frag) - 7, 0), -1):   # a cut inside an escape: drop its first bytes
+            try:
+                return json.JSONDecoder().raw_decode(frag[:end] + '"')[0]
+            except ValueError:
+                continue
+    return frag
+
+
+def _reply_text(msg: Optional[Dict[str, Any]], raw: str) -> str:
+    if msg is None:
+        return _cut_part(raw, "result") or _cut_part(raw, "error")
+    if isinstance(msg.get("error"), dict):
+        return _json_text(msg["error"].get("message"))
+    return _output(msg.get("result"))
+
+
+def _is_tool_result(msg: Optional[Dict[str, Any]], raw: str) -> bool:
+    """A reply that answers a tools/call (its "content" list), not tools/list, initialize, ..."""
+    if msg is None:
+        return bool(re.search(r'"result"\s*:\s*\{\s*"content"', raw))
+    return isinstance(msg.get("result"), dict) and isinstance(msg["result"].get("content"), list)
+
+
 def parse_mcp_log(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     out: List[Rec] = []
     open_calls: Dict[Tuple[str, str], Tuple[str, str]] = {}     # (server, rpc id) -> (span id, session key)
@@ -101,30 +138,54 @@ def parse_mcp_log(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
                 name = nm.group(1) if nm else None      # tool names are plain identifiers: no unescaping
             if not name:
                 continue
-            sk = f"mcp:{server}:{ts.date().isoformat()}"
+            sk = _day(server, ts)
             sid = _sid(f"mcp|{server}|{m.group('ts')}|{rid or name}")
-            tool = f"mcp__{server}__{name}"[:200]
-            args = params.get("arguments")
-            out.append(Rec("turn", sk, ts, sk, {"name": f"Claude desktop MCP: {server}"}))
-            out.append(Rec("span", sk, ts, sk, {"span_id": sid, "kind": "execute_tool", "name": tool, "tool_name": tool,
-                                                "start": ts, "end": ts, "target": tool_target(tool, args)}))
-            if args not in (None, "", {}):
-                out.append(Rec("text", sk, ts, sk, {"line": sid, "role": "tool_input", "text": _json_text(args),
-                                                    "span_id": sid}))
+            args = params.get("arguments") if msg is not None else _cut_part(raw, "arguments")
+            out += _call(sk, ts, sid, f"mcp__{server}__{name}"[:200], server, args)
             if rid is not None:
                 open_calls[(server, rid)] = (sid, sk)
         elif rid is not None and (server, rid) in open_calls:
-            # shortcut: a reply is paired with its call only within one chunk (the id alone repeats after a server
-            # restart); a reply read in the next chunk leaves the call without its end time and status
+            # a reply is paired with its call only within one chunk (the id alone repeats after a server restart)
             sid, sk = open_calls.pop((server, rid))
             err = msg is not None and (isinstance(msg.get("error"), dict)
                                        or (isinstance(msg.get("result"), dict) and msg["result"].get("isError") is True))
             out.append(Rec("span", sk, ts, sk, {"span_id": sid, "end": ts, "status": "error" if err else None}))
-            if msg is not None:
-                body = _json_text(msg["error"].get("message")) if isinstance(msg.get("error"), dict) else _output(msg.get("result"))
-                if body:
-                    out.append(Rec("text", sk, ts, sk, {"line": sid, "role": "tool_output", "text": body, "span_id": sid}))
+            out += _said(sk, ts, sid, "tool_output", _reply_text(msg, raw))
+        elif rid is not None and _is_tool_result(msg, raw):
+            out += _orphan(_day(server, ts), ts, server, m.group("ts"), rid, msg, raw)
     return out
+
+
+def _day(server: str, ts: datetime) -> str:
+    return f"mcp:{server}:{ts.date().isoformat()}"
+
+
+def _said(sk: str, ts: datetime, sid: str, role: str, body: Any) -> List[Rec]:
+    text = body if isinstance(body, str) else _json_text(body)
+    return [Rec("text", sk, ts, sk, {"line": sid, "role": role, "text": text, "span_id": sid})] if text.strip() else []
+
+
+def _call(sk: str, ts: datetime, sid: str, tool: str, server: str, args: Any) -> List[Rec]:
+    """A tools/call: the day's turn, the step (which MCP server and tool, what it touched) and what it was asked."""
+    return [Rec("turn", sk, ts, sk, {"name": f"Claude desktop MCP: {server}"}),
+            Rec("span", sk, ts, sk, {"span_id": sid, "kind": "execute_tool", "name": tool, "tool_name": tool,
+                                     "start": ts, "end": ts, "target": tool_target(tool, args)}),
+            *(_said(sk, ts, sid, "tool_input", args) if args not in (None, "", {}) else [])]
+
+
+def _orphan(sk: str, ts: datetime, server: str, raw_ts: str, rid: str, msg: Optional[Dict[str, Any]],
+            raw: str) -> List[Rec]:
+    """A tool result whose call was read in an earlier chunk: its output still shows, as a step of its own (never
+    joined to a call by its id alone, which repeats after a server restart). No tool name: the call already counted."""
+    body = _reply_text(msg, raw)
+    if not body.strip():
+        return []
+    sid = _sid(f"mcp|{server}|{raw_ts}|{rid}|result")
+    err = msg is not None and msg["result"].get("isError") is True
+    return [Rec("turn", sk, ts, sk, {"name": f"Claude desktop MCP: {server}"}),
+            Rec("span", sk, ts, sk, {"span_id": sid, "kind": "execute_tool", "name": f"mcp__{server}__result",
+                                     "start": ts, "end": ts, "status": "error" if err else None}),
+            *_said(sk, ts, sid, "tool_output", body)]
 
 
 _LOGS = ["{appdata}/Claude/logs",                    # Windows (classic install), Linux

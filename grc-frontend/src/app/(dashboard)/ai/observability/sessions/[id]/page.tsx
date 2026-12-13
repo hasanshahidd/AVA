@@ -1,6 +1,6 @@
 'use client';
 
-/** One session (plan §8.27): a compact header saying where the session comes from, six key numbers, the rule hits
+/** One session (plan §8.27): a compact header (app, title, PC, user, model, when, five key numbers), the rule hits
  *  grouped per rule (each prompt number jumps to it in the chat), then three views: the conversation (local sessions),
  *  each turn's steps (agent > model calls and tools), and the tools, costly / slow turns and files it touched.
  *  Administrators read the captured (masked) text, every read audited, and delete it. */
@@ -15,11 +15,11 @@ import {
   CHAT_PAGE, QK, RULE_LABEL, deleteSession, errText, getContent, getSession, reviewTurn, ticketFor, type RuleHitGroup, type SessionDetail, type Step, type Turn,
 } from '../../_api';
 import {
-  Box, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Loading, Segmented, SourceMark, StatusDot, TD, TH, btn,
-  compact, ms, pct, shortWhen, usd, when,
+  Box, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, Loading, Segmented, SourceMark, StatusDot, TD, TH, btn,
+  compact, dayTime, ms, pct, shortWhen, usd, when,
 } from '../../_ui';
 import { SessionActions } from '../../_session_actions';
-import { ActivityBox, ChatView, type ChatFilter } from './_chat';
+import { ActivityBox, ChatView, chatFilterFromUrl, chatRange, type ChatFilter } from './_chat';
 
 type View = 'chat' | 'steps' | 'tools';
 const VIEWS_LOCAL = [{ value: 'chat', label: 'Chat' }, { value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
@@ -321,16 +321,25 @@ function StepsView({ d, sid, page, setPage, open, setOpen, onPick }: {
   );
 }
 
-function Def({ k, children, title }: { k: string; children: ReactNode; title?: string }) {
+/** One key number in the header: a small label over a bold value (`hint` on hover). */
+function Stat({ label, value, hint, bad }: { label: string; value: string; hint?: string; bad?: boolean }) {
   return (
-    <div className="flex min-w-0 flex-col">
-      <dt className="text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{k}</dt>
-      <dd className="m-0 min-w-0 truncate text-[12.5px]" style={{ color: T.text }} title={title}>{children ?? <span style={{ color: T.faint }}>—</span>}</dd>
+    <div className="flex min-w-0 flex-col" title={hint}>
+      <dt className="text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{label}</dt>
+      <dd className="m-0 text-[15px] font-bold tabular-nums leading-tight" style={{ color: bad ? T.danger : T.text }}>{value}</dd>
     </div>
   );
 }
 
-function Header({ d, sid }: { d: SessionDetail; sid: string }) {
+/** The model most of the session's turns used. */
+const mainModel = (d: SessionDetail) => {
+  const n = new Map<string, number>();
+  d.turns.forEach((t) => { if (t.model) n.set(t.model, (n.get(t.model) ?? 0) + 1); });
+  return Array.from(n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? d.source?.models[0] ?? null;
+};
+
+/** The session at a glance: app and title, where and who, model, when (in words), then five key numbers. */
+function Header({ d, sid, hits, durations }: { d: SessionDetail; sid: string; hits: number; durations: number[] }) {
   const router = useRouter();
   const qc = useQueryClient();
   const s = d.session;
@@ -349,22 +358,31 @@ function Header({ d, sid }: { d: SessionDetail; sid: string }) {
   const live = !!last && Date.now() - last.getTime() < LIVE_MS;
   const app = s.source ?? 'The AI program';
   const user = s.host_user ?? s.user;
+  const model = mainModel(d);
+  const project = s.project?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  const readBy = s.origin ? [`Read by the ${READ_BY[s.origin]} (${READS[s.origin]})`, s.file_path && `from ${s.file_path}`,
+    d.source?.last_seen && `last read ${when(d.source.last_seen)}`].filter(Boolean).join(', ') : undefined;
+  const c = d.cards;
   return (
-    <section className="flex flex-col gap-2.5 rounded-xl border bg-white px-4 py-3" style={{ borderColor: T.border }} data-obs-session-head>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <SourceMark catalogueKey={d.source?.catalogue_key} name={s.source ?? 'AI'} size={32} />
+    <section className="flex flex-col gap-2 rounded-xl border bg-white px-4 py-2.5" style={{ borderColor: T.border }} data-obs-session-head>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <SourceMark catalogueKey={d.source?.catalogue_key} name={s.source ?? 'AI'} size={28} />
           <div className="min-w-0">
-            <h1 className="m-0 flex items-center gap-2 font-bold leading-tight" style={{ color: T.text, fontSize: 17 }}>
-              <span className="truncate" title={s.title ? `${s.title} (${s.source ?? 'AI'})` : undefined}>{s.title || s.source || 'Session'}</span>
-              {s.title && <span className="shrink-0 text-[12px] font-semibold" style={{ color: T.ink2 }}>{s.source}</span>}
-              {s.app_version && <span className="shrink-0 text-[12px] font-normal" style={{ color: T.muted }} title={`The ${app} version that wrote this session`}>v{s.app_version}</span>}
+            <h1 className="m-0 flex min-w-0 items-center gap-2 font-bold leading-tight" style={{ color: T.text, fontSize: 16 }}>
+              <span className="truncate" title={s.title ?? undefined}>{s.title || s.source || 'Session'}</span>
               {live && <span className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-[1px] text-[11px] font-semibold" style={{ background: '#ECFDF5', color: T.success }}
                 title="Active in the last 10 minutes"><span className="h-1.5 w-1.5 rounded-full" style={{ background: T.success }} aria-hidden />Live</span>}
             </h1>
-            <p className="m-0 mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] tabular-nums" style={{ color: T.muted }}>
-              <span>{shortWhen(s.started_at)} – {shortWhen(s.last_activity)}</span>
+            <p className="m-0 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]" style={{ color: T.muted }} data-obs-session-meta>
+              <span className="font-semibold" style={{ color: T.ink2 }}>{s.source ?? 'AI'}{s.app_version ? ` ${s.app_version}` : ''}</span>
               <ItemLinks aiItemRef={s.ai_item_ref} hostId={s.host_asset_id} hostName={d.source?.host_asset_name ?? s.host_name} />
+              {user && <span title={s.host_user ? 'The account on the PC whose files hold this session' : 'Salted hash of the user'}>· {user}</span>}
+              {model && <span className="font-mono text-[11.5px]">· {model}</span>}
+              {project && <span title={s.project ?? undefined}>· project <span className="font-mono">{project}</span>{s.git_branch ? <> on <span className="font-mono">{s.git_branch}</span></> : null}</span>}
+              <span className="tabular-nums">· started {dayTime(s.started_at)}, last active {dayTime(s.last_activity)}</span>
+              {s.origin ? <span title={readBy}>· read by the {READ_BY[s.origin]}</span>
+                : <span>· sent {s.kind === 'gateway' ? 'through the CAIVA AI gateway' : 'over OpenTelemetry'}</span>}
             </p>
           </div>
         </div>
@@ -376,29 +394,13 @@ function Header({ d, sid }: { d: SessionDetail; sid: string }) {
           </div>
         )}
       </div>
-      <dl className="m-0 grid gap-x-5 gap-y-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
-        <Def k="User" title={s.host_user ? 'The account on the host whose files hold this session' : s.user ? 'Salted hash of the user' : undefined}>{user}</Def>
-        {s.origin ? (
-          <>
-            <Def k="Project" title={s.project ?? undefined}>{s.project && <span className="font-mono text-[12px]">{s.project.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}</span>}</Def>
-            <Def k="Branch" title={s.git_branch ?? undefined}>{s.git_branch && <span className="font-mono text-[12px]">{s.git_branch}</span>}</Def>
-            <Def k="Read from" title={s.file_path ?? undefined}>{s.file_path && <span className="font-mono text-[12px]">{s.file_path}</span>}</Def>
-            <Def k="Read by" title={[READ_BY[s.origin], s.app_version && `${app} ${s.app_version}`, d.source?.last_seen && `last read ${when(d.source.last_seen)}`].filter(Boolean).join(' · ')}>
-              {READ_BY[s.origin]}{d.source?.last_seen ? ` · ${shortWhen(d.source.last_seen)}` : ''}
-            </Def>
-          </>
-        ) : (
-          <>
-            <Def k="Sent by" title="Sent to CAIVA over OpenTelemetry or through the CAIVA AI gateway">{s.kind === 'gateway' ? 'CAIVA AI gateway' : 'OpenTelemetry'}</Def>
-            <Def k="Session" title={s.session_key ?? undefined}>{s.session_key && <span className="font-mono text-[12px]">{s.session_key}</span>}</Def>
-          </>
-        )}
+      <dl className="m-0 flex flex-wrap gap-x-7 gap-y-1.5 border-t pt-2" style={{ borderColor: T.line }} data-obs-metrics>
+        <Stat label="Prompts" value={compact(c.turns)} hint={`${c.errors} with errors (${pct(c.error_rate, 0)}): messages a person typed`} />
+        <Stat label="Active time" value={ms(c.duration_total_ms)} hint={`Time the AI was busy answering (pauses over 15 minutes not counted). Median answer ${ms(median(durations))}, slowest ${ms(c.duration_max_ms)}`} />
+        <Stat label="Tokens" value={`${compact(c.tokens_out)} out`} hint={`${compact(c.tokens_in)} new prompt tokens in, ${compact(c.cache_read)} read from the prompt cache`} />
+        <Stat label="Cost" value={usd(c.cost_usd)} hint={s.from_metrics ? 'From the app\'s metrics' : "At the vendor's list price (a subscription may cost the company less)"} />
+        <Stat label="Rule hits" value={compact(hits)} bad={hits > 0} hint={RULE_HITS_HELP} />
       </dl>
-      {s.origin && (
-        <p className="m-0 text-[12px]" style={{ color: T.ink2 }}>
-          <b className="font-semibold">Where this comes from:</b> {app} writes every prompt, answer and tool step to this file on the PC; {READS[s.origin]}.
-        </p>
-      )}
     </section>
   );
 }
@@ -410,6 +412,9 @@ const median = (xs: number[]) => {
   return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2);
 };
 
+/** The first turn to load so that turn `idx` (1-based, whole session) is in view: the start of its page of 20. */
+const chatStart = (idx: number) => Math.floor((idx - 1) / CHAT_PAGE) * CHAT_PAGE;
+
 export default function SessionPage() {
   const { id } = useParams<{ id: string }>();
   const sid = decodeURIComponent(id);
@@ -419,8 +424,11 @@ export default function SessionPage() {
   const local = !!d?.session.origin;
   const [view, setView] = useState<View | null>(null);
   const shownView: View = view ?? (local ? 'chat' : 'steps');
-  const [chat, setChat] = useState<ChatFilter>(() => ({ since: search.get('from') ?? undefined, until: search.get('to') ?? undefined, offset: 0 }));
-  const [target, setTarget] = useState<number | null>(null);
+  // ?turn=N opens the chat at that turn; else ?range= (the sessions list) or ?from=&to= (an app's sessions) pick the range
+  const turnParam = Number(search.get('turn')) || null;
+  const [chat, setChat] = useState<ChatFilter>(() => (turnParam ? { ...chatRange('all'), start: chatStart(turnParam) }
+    : chatFilterFromUrl(search.get('range'), search.get('from'), search.get('to'))));
+  const [target, setTarget] = useState<number | null>(turnParam);
   const [stepsPage, setStepsPage] = useState(0);
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [stepTarget, setStepTarget] = useState<number | null>(null);
@@ -439,15 +447,15 @@ export default function SessionPage() {
     document.getElementById(`turn-${stepTarget}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     setStepTarget(null);
   }, [stepTarget, stepsPage, shownView]);
-  // a prompt's number: the whole conversation unfiltered, on the page that holds it
+  // a turn's number: scrolled to if the chat has it loaded, else the whole chat loaded from the part that holds it
   const jump = (idx: number) => {
     if (!local) { pickStep(idx); return; }
     setView('chat');
-    setChat({ offset: Math.floor((idx - 1) / CHAT_PAGE) * CHAT_PAGE });
+    if (!document.getElementById(`prompt-${idx}`)) setChat({ ...chatRange('all'), start: chatStart(idx) });
     setTarget(idx);
     document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-  const allHits = local ? () => { setView('chat'); setChat({ only: 'rule_hits', offset: 0 }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } : null;
+  const allHits = local ? () => { setView('chat'); setChat({ ...chatRange('all'), only: 'rule_hits' }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } : null;
 
   const hits = (d?.rule_hit_groups ?? []).reduce((n, g) => n + g.count, 0) || (d?.rule_hits.length ?? 0);
   const durations = useMemo(() => (d?.ribbon ?? []).map((r) => r.duration_ms), [d?.ribbon]);
@@ -458,30 +466,19 @@ export default function SessionPage() {
       </Link>
       {q.isLoading ? <Loading what="the session" /> : q.isError || !d ? <Failed message="Could not load this session. It may have been deleted." onRetry={() => q.refetch()} /> : (
         <>
-          <Header d={d} sid={sid} />
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6" data-obs-metrics>
-            {[
-              { label: 'Prompts', value: compact(d.cards.turns), sub: `${d.cards.errors} with errors (${pct(d.cards.error_rate, 0)})`, hint: 'Messages the user typed' },
-              { label: 'Active time', value: ms(d.cards.duration_total_ms), sub: 'busy answering; pauses over 15 min not counted', hint: 'Time the AI was busy answering; pauses over 15 minutes are not counted' },
-              { label: 'Median answer', value: ms(median(durations)), sub: `slowest ${ms(d.cards.duration_max_ms)}`, hint: 'Half of the prompts were answered faster than this' },
-              { label: 'Tokens out', value: compact(d.cards.tokens_out), sub: `${compact(d.cards.tokens_in)} in · ${compact(d.cards.cache_read)} cached`,
-                hint: `Tokens the AI wrote. In: new prompt tokens; cached: read from the prompt cache (cheaper)${d.cards.cache_share != null ? `, ${pct(d.cards.cache_share, 0)} of the prompt` : ''}` },
-              { label: 'Cost', value: usd(d.cards.cost_usd), sub: d.session.from_metrics ? 'from metrics' : 'at list price', hint: "At the vendor's list price (a subscription may cost the company less)" },
-              { label: 'Rule hits', value: compact(hits), bad: hits > 0, sub: hits ? `${(d.rule_hit_groups ?? []).length || '—'} rule${(d.rule_hit_groups ?? []).length === 1 ? '' : 's'} broken` : 'none', hint: RULE_HITS_HELP },
-            ].map((k) => <KpiTile key={k.label} k={k} />)}
-          </div>
+          <Header d={d} sid={sid} hits={hits} durations={durations} />
           <RuleGroups d={d} onJump={jump} onAllHits={allHits} />
           <div className="flex scroll-mt-2 flex-wrap items-center gap-3" data-obs-views>
             <Segmented label="View" value={shownView} options={local ? VIEWS_LOCAL : VIEWS_OTHER} onChange={(v) => setView(v)} />
-            <span className="text-[12px]" style={{ color: T.muted }}>
-              {shownView === 'chat' ? 'The prompts and answers as they happened; open a tool to see what it asked and got back.'
-                : shownView === 'steps' ? 'Each turn broken into its steps, with their timing, tokens and cost.' : 'Which tools the AI used, its costliest and slowest prompts, and what it touched.'}
-            </span>
+            {shownView !== 'chat' && <span className="text-[12px]" style={{ color: T.muted }}>
+              {shownView === 'steps' ? 'Each turn broken into its steps, with their timing, tokens and cost.' : 'Which tools the AI used, its costliest and slowest prompts, and what it touched.'}
+            </span>}
           </div>
           {shownView === 'chat' && local ? (
-            <Box title="Conversation" sub="Your prompts on the right, the AI's answers on the left, each with its own time, tokens and cost">
-              <ChatView sid={sid} f={chat} setF={setChat} canSearch={d.can_read_content} target={target} onTargetShown={clearTarget} />
-            </Box>
+            <section className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-white" style={{ borderColor: T.border }} aria-label="Conversation" data-tile data-tile-title="Conversation">
+              <ChatView sid={sid} f={chat} setF={setChat} canSearch={d.can_read_content} target={target} onTargetShown={clearTarget} onJump={jump}
+                sourceId={d.session.source_id} app={d.session.source} />
+            </section>
           ) : shownView === 'tools' ? <ToolsView d={d} onPick={jump} /> : (
             <StepsView d={d} sid={sid} page={stepsPage} setPage={setStepsPage} open={open} setOpen={setOpen} onPick={pickStep} />
           )}
