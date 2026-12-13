@@ -79,8 +79,11 @@ def run_inline_sync(conn: IntegrationConnection, db: Session, actor_user_id: Opt
             config=conn.provider_config or {},
             oauth_tokens=tokens,
         )
+        adapter.cursors = last_cursors(db, conn.id, history.id)
 
         result = _dispatch_sync(adapter, conn, db, actor_user_id)
+        # where this sync's per-item reads stopped: the next sync continues from there (providers/_device_reports.Rotation)
+        result.details["cursors"] = dict(adapter.cursors or {})
 
         # Adapter may have refreshed OAuth tokens during the sync — persist.
         if adapter.oauth_tokens and adapter.oauth_tokens != tokens:
@@ -125,6 +128,16 @@ def run_inline_sync(conn: IntegrationConnection, db: Session, actor_user_id: Opt
         history.error_details = {"errors": [str(exc)]}
         db.commit()
         return {"success": False, "errors": [str(exc)]}
+
+
+def last_cursors(db: Session, connection_id: int, skip_id: Optional[int] = None) -> Dict[str, Any]:
+    """Where the connection's last sync stopped its per-item reads (details["cursors"] on its newest history row
+    that has them), so this sync continues there; {} when none."""
+    q = db.query(SyncHistory.sync_metadata["cursors"]).filter(SyncHistory.connection_id == connection_id)
+    if skip_id is not None:
+        q = q.filter(SyncHistory.id != skip_id)
+    # only the cursors element is fetched; a failed sync's row has none, so look a few rows back
+    return next((dict(c) for (c,) in q.order_by(SyncHistory.id.desc()).limit(20) if isinstance(c, dict)), {})
 
 
 def _escalate_scoped(db, conn, cfg, candidate_asset_ids) -> Dict[str, int]:
@@ -464,7 +477,7 @@ def _write_tool_assets(items, conn: IntegrationConnection, db: Session, meta, re
                     columns={"host_name": ci.host_name, "ip_address": ci.ip_address, "fqdn": ci.fqdn,
                              "primary_mac": ci.mac_address, "serial_number": ci.serial_number,
                              "manufacturer": ci.manufacturer, "model": ci.model, "os_version": ci.os_name},
-                    raw=ci.raw or {})
+                    raw=ci.raw or {}, partial=getattr(ci, "partial", False))
             if asset is not None:
                 created += 1 if is_new else 0
                 updated += 0 if is_new else 1
@@ -510,6 +523,16 @@ def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnectio
             per_asset.setdefault(a.id, []).extend(rows)
         else:
             missed.update((t.kind, t.ticket_id) for t in rows)
+    still_open = getattr(adapter, "open_ticket_ids", None)
+    if still_open is not None:  # this sync viewed only part of the open tickets: the rest keep their listing
+        fresh = {(t.kind, t.ticket_id) for t in tickets}
+        for aid, old in before.items():
+            # shortcut: only the _TICKETS_LISTED tickets an asset lists carry over, so its counts can run low until every ticket is viewed again
+            kept = [_listed_ticket(x) for x in old.get("tickets") or [] if isinstance(x, dict)
+                    and str(x.get("number")) in still_open and (x.get("kind") or "incident", str(x.get("number"))) not in fresh]
+            if kept:
+                assets[aid] = assets.get(aid) or db.get(ITAsset, aid)
+                per_asset.setdefault(aid, []).extend(kept)
     for aid in before:
         if aid not in per_asset:
             assets[aid], per_asset[aid] = db.get(ITAsset, aid), []
@@ -523,6 +546,15 @@ def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnectio
     result.details["asset_tickets"] = {"tickets": len(tickets), "matched": sum(1 for r in per_asset.values() if r)}
     if missed:
         result.details.setdefault("unmatched", {})["tickets"] = len(missed)
+
+
+def _listed_ticket(x: Dict[str, Any]):
+    """A ticket the asset's summary lists, back as an AssetTicket (its kept fields as the record)."""
+    from .base import AssetTicket
+    from ...services.connector_asset import _utc_naive as _naive
+    return AssetTicket(ticket_id=str(x.get("number")), kind=x.get("kind") or "incident", priority=x.get("priority"),
+                       state=x.get("state"), category=x.get("category"), title=x.get("title"),
+                       opened_at=_naive(x.get("opened_at")), overdue=x.get("overdue"), raw=x.get("fields") or {})
 
 
 def _ticket_severity(adapter, raw) -> Optional[str]:
@@ -971,7 +1003,8 @@ def _apply_ci(asset, ci, integration_type: str, source: str, connection_id=None)
             data = {k: v for k, v in data.items() if v not in (None, "")}
             data.update(pick_fields(meta.asset_fields, ci.raw or {}))
             write_section(asset, provider=integration_type, label=meta.label, category=meta.category,
-                          connection_id=connection_id, record_id=ci.source_id, data=data, raw=ci.raw)
+                          connection_id=connection_id, record_id=ci.source_id, data=data, raw=ci.raw,
+                          partial=getattr(ci, "partial", False))
 
 
 # ─── EDR / SIEM / identity device inventory → assets ─────────────────
@@ -998,7 +1031,7 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
                     columns={"host_name": d.host_name, "ip_address": d.ip_address, "primary_mac": d.mac_address,
                              "serial_number": d.serial_number, "os_version": d.os_name},
                     raw=d.raw or {}, last_seen=d.last_seen,
-                    extra={"agent_status": d.agent_status, "isolated": d.isolated})
+                    extra={"agent_status": d.agent_status, "isolated": d.isolated}, partial=getattr(d, "partial", False))
                 if asset is not None:
                     # a directory twin shares its identity connector's device read, so both are one writer
                     land_host_reads(asset, d.host_reads, conn.integration_type.removesuffix("_directory"))

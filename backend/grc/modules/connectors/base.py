@@ -347,6 +347,9 @@ class EndpointDevice:
     vulnerabilities: Optional[List[Dict[str, Any]]] = None  # open CVEs [{cve, software, version, severity, cvss, ...}]
     vulnerabilities_complete: bool = True                    # False when the read stopped at its limit: never close any
     host_reads: Optional[Dict[str, Dict[str, Any]]] = None  # agent-shape blocks (platform_properties.<key>), e.g. "defender"
+    # True when this sync read only part of the device's reports (its per-device reads wait for a later sync):
+    # the asset keeps every earlier field this record lacks.
+    partial: bool = False
 
 
 @dataclass
@@ -686,6 +689,7 @@ class ConfigurationItem:
     # CVEs the CMDB reports on the CI [{cve, ...}] -> the vulnerability register (as EndpointDevice); None = not read.
     vulnerabilities: Optional[List[Dict[str, Any]]] = None
     vulnerabilities_complete: bool = True
+    partial: bool = False   # as EndpointDevice.partial: the asset keeps every earlier field this record lacks
 
 
 class CmdbAdapter(BaseConnectorAdapter):
