@@ -62,7 +62,8 @@ def test_offset_paged_import_with_telemetry(snipe):
     c = cis[0]
     assert (c.source_id, c.name, c.serial_number, c.model, c.manufacturer, c.ci_type, c.mac_address, c.location) == \
         ("1", "lt0001", "SNP-1", "MacBook Pro 14", "Apple", "Laptops", "a4:83:e7:00:00:01", "AT&T Tower")
-    assert (c.status, c.owner, c.criticality, c.environment) == ("Deployed", "Jane Doe", None, None)
+    # checked out to a user = a person: never put on the asset (owner rule)
+    assert (c.status, c.owner, c.criticality, c.environment) == ("Deployed", None, None, None)
     data = pick_fields(ASSET_FIELDS["snipeit"], c.raw)
     assert (data["model_number"], data["default_location"], data["depreciation"], data["last_audit"], data["requestable"]) == \
         ("A2442", "HQ Store", "Laptops 3y", "2026-01-05 10:00:00", True)

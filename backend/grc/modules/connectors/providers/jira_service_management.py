@@ -34,10 +34,19 @@ _FIELDS = ["status", "resolution", "resolutiondate", "updated"]
 _PRIORITY = {"critical": "Highest", "high": "High", "medium": "Medium", "low": "Low"}
 _ASSETS_API = "https://api.atlassian.com/jsm/assets/workspace/{}/v1"
 _AQL_PAGE = 100
-_OBJECT_READS = 1000  # shortcut: Assets objects read per sync for the issue summary; raise when a client needs more
+# Every issue field (custom fields, the JSM SLA fields) except free text and its people-heavy lists, which are not
+# kept on assets anyway (owner rule: no personal data); "-field" excludes one (search/jql `fields`).
+_ALL_FIELDS = ["*all", "-comment", "-worklog", "-description", "-attachment", "-watches", "-votes"]
 # Assets attribute names (the object schema's own, compared lower-case) that identify the machine.
 _ID_ATTRS = {"hostname": "host_name", "host name": "host_name", "fqdn": "host_name", "dns name": "host_name",
              "ip address": "ip_address", "serial number": "serial_number", "mac address": "mac_address"}
+
+
+def _sla_breached(fields: Dict[str, Any]) -> Optional[bool]:
+    """True when any JSM SLA field (SlaInformation: id, name, ongoingCycle {breached, breachTime...}) is breached
+    in its running cycle; None when the issue carries no SLA field (not measured)."""
+    cycles = [v["ongoingCycle"] for v in fields.values() if isinstance(v, dict) and isinstance(v.get("ongoingCycle"), dict)]
+    return any(bool(c.get("breached")) for c in cycles) if cycles else None
 
 
 def _object_ci(obj: Dict[str, Any]) -> ConfigurationItem:
@@ -161,13 +170,18 @@ class JiraServiceManagementAdapter(TicketingAdapter):
         return out
 
     def _search(self, jql: str, fields: List[str] = _FIELDS, action: str = "fetch_statuses",
-                limit: int = 10 ** 9) -> List[Dict[str, Any]]:
-        """Enhanced JQL search; pages may hold fewer than maxResults, so follow nextPageToken."""
+                limit: int = 10 ** 9, names: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+        """Enhanced JQL search; pages may hold fewer than maxResults, so follow nextPageToken. `names`, when
+        given, is filled with each field's display name (expand=names)."""
         issues: List[Dict[str, Any]] = []
         body: Dict[str, Any] = {"jql": jql, "fields": fields, "maxResults": _BATCH}
+        if names is not None:
+            body["expand"] = "names"
         while True:
             page = self._call("POST", "/rest/api/3/search/jql", action, json=body).json()
             issues.extend(page.get("issues") or [])
+            if names is not None:
+                names.update(page.get("names") or {})
             token = page.get("nextPageToken")
             if not token or page.get("isLast") or len(issues) >= limit:
                 return issues[:limit]
@@ -201,21 +215,22 @@ class JiraServiceManagementAdapter(TicketingAdapter):
         return out[:limit]
 
     def fetch_asset_tickets(self, *, limit: int = 5000) -> Optional[List[AssetTicket]]:
-        """Unresolved issues whose Assets objects field (config `assets_field`, customfield_NNNNN) is set.
-        The field holds object ids only, so each object is read once (GET /object/{id}, capped)."""
+        """Unresolved issues whose Assets objects field (config `assets_field`, customfield_NNNNN) is set, every
+        field read (custom fields named by their display name, the JSM SLA fields' ongoingCycle.breached = past
+        its SLA). The field holds object ids only, so each object is read once (GET /object/{id})."""
         field = (self.config.get("assets_field") or "").strip()
         if not re.fullmatch(r"customfield_\d+", field):
             return None
+        names: Dict[str, str] = {}
         issues = self._search(f"cf[{field.split('_', 1)[1]}] is not EMPTY AND statusCategory != Done",
-                              fields=[field, "priority", "status", "issuetype", "summary", "created"],
-                              action="list open issues with assets", limit=limit)
+                              fields=_ALL_FIELDS, action="list open issues with assets", limit=limit, names=names)
         objects: Dict[str, Optional[ConfigurationItem]] = {}
         out: List[AssetTicket] = []
         for issue in issues:
             f = issue.get("fields") or {}
             for ref in f.get(field) or []:
                 oid = str((ref or {}).get("objectId") or "")
-                if oid and oid not in objects and len(objects) < _OBJECT_READS:
+                if oid and oid not in objects:
                     resp = self._assets_call("GET", f"/object/{quote(oid, safe='')}", "read Assets object")
                     objects[oid] = _object_ci(resp.json()) if resp.status_code == 200 else None
                 ci = objects.get(oid)
@@ -225,7 +240,10 @@ class JiraServiceManagementAdapter(TicketingAdapter):
                         state=(f.get("status") or {}).get("name"), category=(f.get("issuetype") or {}).get("name"),
                         title=f.get("summary") or None, opened_at=parse_dt(f.get("created")), ci_id=oid, name=ci.name or None,
                         host_name=ci.host_name, ip_address=ci.ip_address, serial_number=ci.serial_number,
-                        mac_address=ci.mac_address))
+                        mac_address=ci.mac_address, overdue=_sla_breached(f),
+                        raw={"key": issue.get("key"), "id": issue.get("id"),
+                             **{(f"{names[k]} ({k})" if k.startswith("customfield_") and names.get(k) else k): v
+                                for k, v in f.items()}}))
         return out[:limit]
 
     # ── two-way sync ──

@@ -29,7 +29,9 @@ _STATUS_NAME = {_OPEN: "Open", _PENDING: "Pending", _RESOLVED: "Resolved", _CLOS
 # Freshservice priority: 1 Low, 2 Medium, 3 High, 4 Urgent.
 _PRIORITY = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 _FILTER_PAGE = 30     # the filter endpoint answers 30 tickets a page
-_TICKET_READS = 500   # shortcut: open tickets read for their assets per sync; raise when a client needs more
+# View a Ticket embeds (api.freshservice.com "View a Ticket"): its assets, timestamps (stats), tags and the
+# services it impacts; each costs one API credit. A plan that rejects one falls back to assets only.
+_INCLUDE = "assets,stats,tags,impacted_services"
 
 
 class FreshserviceAdapter(TicketingAdapter):
@@ -98,11 +100,14 @@ class FreshserviceAdapter(TicketingAdapter):
         return f"{(self.console_url or '').rstrip('/')}/a/tickets/{external_id}"
 
     def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
-        """Open and pending incidents (GET /api/v2/tickets/filter), each read with include=assets: the
-        list has no asset link, so one view per ticket (capped)."""
+        """Open and pending incidents (GET /api/v2/tickets/filter), each viewed whole with its assets, stats,
+        tags and impacted services: the list has no asset link, so one view per ticket. The viewed ticket
+        (custom_fields, due_by / fr_due_by / is_escalated SLA fields included) is kept as raw."""
+        self.read_notes: Dict[str, str] = {}
+        include = _INCLUDE
         found: List[Dict[str, Any]] = []
         page = 1
-        while len(found) < _TICKET_READS:
+        while len(found) < limit:
             rows = self._call("GET", "/api/v2/tickets/filter", "list open tickets",
                               params={"query": f'"status:{_OPEN} OR status:{_PENDING}"', "page": page}).json().get("tickets") or []
             found.extend(t for t in rows if t.get("id") and (t.get("type") or "Incident") == "Incident")
@@ -110,15 +115,23 @@ class FreshserviceAdapter(TicketingAdapter):
                 break
             page += 1
         out: List[AssetTicket] = []
-        for t in found[:_TICKET_READS]:
-            resp = self._call("GET", f"/api/v2/tickets/{t['id']}", "read ticket assets", ok=(200, 404),
-                              params={"include": "assets"})
+        for t in found[:limit]:
+            resp = self._call("GET", f"/api/v2/tickets/{t['id']}", "read ticket assets", ok=(200, 400, 404),
+                              params={"include": include})
+            if resp.status_code == 400 and include != "assets":
+                self.read_notes["ticket stats, tags, impacted services"] = "not read: the account or plan rejected these embeds (400)"
+                include = "assets"
+                resp = self._call("GET", f"/api/v2/tickets/{t['id']}", "read ticket assets", ok=(200, 404),
+                                  params={"include": include})
+            elif resp.status_code == 400:
+                check(resp, LABEL, "read ticket assets")
             tk = (resp.json().get("ticket") or {}) if resp.status_code == 200 else {}
             out.extend(AssetTicket(
                 ticket_id=str(tk.get("id")), priority=str(tk["priority"]) if tk.get("priority") is not None else None,
                 state=_STATUS_NAME.get(tk.get("status"), str(tk.get("status") or "")) or None,
                 category=tk.get("category") or None, title=tk.get("subject") or None, opened_at=parse_dt(tk.get("created_at")),
-                due_at=parse_dt(tk.get("due_by")), ci_id=str(a.get("display_id") or "") or None, name=a.get("name") or None)
+                due_at=parse_dt(tk.get("due_by")), ci_id=str(a.get("display_id") or "") or None, name=a.get("name") or None,
+                raw=tk)
                 for a in tk.get("assets") or [])
         return out[:limit]
 

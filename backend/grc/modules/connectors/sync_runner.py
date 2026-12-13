@@ -411,6 +411,13 @@ _TICKETS_LISTED = 20       # open tickets listed per asset, newest first
 _SUMMARY_KEYS = ("open_incidents", "open_changes", "highest_priority", "oldest_open_days", "last_ticket", "tickets",
                  "open_critical", "open_high", "overdue_tickets")
 _SEVERITIES = ("critical", "high", "medium", "low")
+# A ticket's whole record is kept per listed ticket, minus free text and the people on it (owner rule: no
+# personal data on assets): a key path segment containing one of these, or equal to one of _TICKET_TEXT_KEYS.
+_TICKET_PEOPLE_TEXT = ("description", "comment", "work_note", "worknote", "close_note", "worklog", "attachment",
+                       "creator", "watch", "vote", "caller", "requester", "requested_for", "reportedby", "responder",
+                       "assignee", "assigned", "technician", "operator", "user", "person", "resolution_note", "email", "phone",
+                       "displayname", "accountid", "avatar", "customer", "agent", "login", "contact")
+_TICKET_TEXT_KEYS = {"request", "action", "details", "text", "body", "notes", "environment", "html", "resolution"}
 
 
 def _write_ticket_assets(adapter, conn: IntegrationConnection, db: Session, result: SyncResult) -> None:
@@ -427,6 +434,8 @@ def _write_ticket_assets(adapter, conn: IntegrationConnection, db: Session, resu
     except Exception as exc:  # noqa: BLE001
         logger.warning("%s: open tickets per asset not read", conn.integration_type, exc_info=True)
         result.errors.append(f"asset tickets: {exc}")
+    if getattr(adapter, "read_notes", None):  # which optional reports were read, cut short or refused
+        result.details["extra_reads"] = adapter.read_notes
     before = _summarised_assets(db, conn, meta) if tickets is not None else {}  # read before the asset module rewrites them
     steps = [("assets", lambda: _write_tool_assets(_noted(result, "assets", adapter.fetch_assets(limit=SYNC_LIMITS["assets"])), conn, db, meta, result))]
     if tickets is not None:
@@ -491,6 +500,7 @@ def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnectio
             groups.setdefault(key, []).append(t)
     assets: Dict[int, Any] = {}
     per_asset: Dict[int, list] = {}
+    missed = set()  # open tickets naming a CI that matches no asset: counted, never dropped silently
     for (serial, mac, host, ip, name), rows in groups.items():
         a = _match_ci_asset(db, conn.tenant_id, SimpleNamespace(
             serial_number=serial, mac_address=mac, fqdn=host if host and "." in host else None,
@@ -498,6 +508,8 @@ def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnectio
         if a is not None:
             assets[a.id] = a
             per_asset.setdefault(a.id, []).extend(rows)
+        else:
+            missed.update((t.kind, t.ticket_id) for t in rows)
     for aid in before:
         if aid not in per_asset:
             assets[aid], per_asset[aid] = db.get(ITAsset, aid), []
@@ -509,6 +521,8 @@ def _write_ticket_summaries(adapter, tickets, before, conn: IntegrationConnectio
             result.errors.append(f"ticket summary for asset {aid}: {exc}")
     db.commit()
     result.details["asset_tickets"] = {"tickets": len(tickets), "matched": sum(1 for r in per_asset.values() if r)}
+    if missed:
+        result.details.setdefault("unmatched", {})["tickets"] = len(missed)
 
 
 def _ticket_severity(adapter, raw) -> Optional[str]:
@@ -526,8 +540,20 @@ def _utc_naive(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
 
 
+def _ticket_fields(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Every field of the tool's ticket record (custom fields, SLA, linked CIs) as {dotted.path: value},
+    without personal keys (flatten_record) and without free text or people (_TICKET_PEOPLE_TEXT)."""
+    from ...services.connector_asset import flatten_record
+
+    def keep(path: str) -> bool:
+        segs = path.lower().split(".")
+        return not any(s in _TICKET_TEXT_KEYS or any(w in s for w in _TICKET_PEOPLE_TEXT) for s in segs)
+    return {k: v for k, v in flatten_record(raw or {}).items() if keep(k)}
+
+
 def _ticket_summary(adapter, rows, old: Dict[str, Any]) -> Dict[str, Any]:
-    """The per-asset record: counts, highest incident priority, ages and the open tickets themselves."""
+    """The per-asset record: counts, highest incident priority, ages and the open tickets themselves
+    (each with `fields`, the tool's whole ticket record as _ticket_fields keeps it)."""
     from ...services.connector_asset import _iso
     rows = list({(t.kind, t.ticket_id): t for t in rows}.values())  # a ticket naming two CIs of one asset counts once
     rows.sort(key=lambda t: _utc_naive(t.opened_at) if t.opened_at else datetime.min, reverse=True)
@@ -547,8 +573,9 @@ def _ticket_summary(adapter, rows, old: Dict[str, Any]) -> Dict[str, Any]:
         "last_ticket": _iso(max(opened)) if opened else old.get("last_ticket"),
         "tickets": [{k: v for k, v in {"number": t.ticket_id, "kind": t.kind, "priority": t.priority, "state": t.state,
                                        "category": t.category, "opened_at": _iso(t.opened_at), "title": t.title,
-                                       "overdue": sla.get((t.kind, t.ticket_id)) or None}.items()
-                     if v not in (None, "")} for t in rows[:_TICKETS_LISTED]],
+                                       "overdue": sla.get((t.kind, t.ticket_id)) or None,
+                                       "fields": _ticket_fields(t.raw) if t.raw else None}.items()
+                     if v not in (None, "", {})} for t in rows[:_TICKETS_LISTED]],
     }
     if "change" in adapter.asset_ticket_kinds:
         out["open_changes"] = len(rows) - len(incidents)
@@ -559,7 +586,9 @@ def _apply_ticket_summary(asset, adapter, conn: IntegrationConnection, meta, row
     """Write the summary into the tool's section: beside its asset-module fields when the asset has them."""
     from ...services.connector_asset import flatten_record, pick_fields, section_key, write_section
     summary = _ticket_summary(adapter, rows, old)
-    data = pick_fields(meta.asset_fields, summary)
+    # the card shows the ticket lines; their whole records go to all_fields only (the card cuts dicts to 20 keys)
+    data = pick_fields(meta.asset_fields, {**summary, "tickets": [{k: v for k, v in t.items() if k != "fields"}
+                                                                  for t in summary.get("tickets") or []]})
     sec = (asset.platform_properties or {}).get(section_key(meta.provider))
     if not isinstance(sec, dict):
         write_section(asset, provider=meta.provider, label=meta.label, category=meta.category, connection_id=conn.id,
@@ -746,7 +775,9 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
         recompute_for_asset = None
 
     source = f"cmdb:{conn.integration_type}"
-    created = updated = 0
+    created = updated = programs = 0
+    vuln_batches = []
+    from ...services.connector_asset import land_software
     for ci in cis:
         try:
             with db.begin_nested():
@@ -758,6 +789,11 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
                     db.add(asset)
                 _apply_ci(asset, ci, conn.integration_type, source, connection_id=conn.id)
                 db.flush()
+                # the CMDB's installed-software report, only where no agent / other source holds the list
+                programs += 1 if land_software(db, asset, getattr(ci, "software", None)) else 0
+                if getattr(ci, "vulnerabilities", None) is not None:
+                    vuln_batches.append((asset, ci.host_name or ci.ip_address or ci.name, ci.vulnerabilities,
+                                         ci.vulnerabilities_complete))
                 if is_new:
                     from ...services.connector_asset import _journal_created
                     _journal_created(db, asset, getattr(get_provider_meta(conn.integration_type), "label", conn.integration_type))
@@ -774,7 +810,24 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
 
     result.items_pulled = created
     result.items_updated = updated
-    result.details["cmdb"] = {"fetched": len(cis), "created": created, "updated": updated}
+    result.details["cmdb"] = {"fetched": len(cis), "created": created, "updated": updated,
+                              **({"software_lists": programs} if programs else {})}
+    if getattr(adapter, "read_notes", None):  # which optional reports were read, cut short or refused
+        result.details["extra_reads"] = adapter.read_notes
+    if getattr(adapter, "unmatched", None):   # report rows naming no CI of this import: counted, never dropped silently
+        result.details["unmatched"] = adapter.unmatched
+    if vuln_batches:  # after the commit: the register writer commits per host
+        meta = get_provider_meta(conn.integration_type)
+        try:
+            from ...services.connector_asset import write_connector_vulns
+            result.details["cmdb"]["vulnerabilities"] = write_connector_vulns(
+                db, tenant_id=conn.tenant_id, provider=conn.integration_type,
+                label=getattr(meta, "label", conn.integration_type), batches=[b[:3] for b in vuln_batches],
+                complete=all(b[3] for b in vuln_batches))
+        except Exception as exc:  # noqa: BLE001 - the CIs above stand
+            db.rollback()
+            logger.exception("%s: CVEs not written to the register", conn.integration_type)
+            result.errors.append(f"vulnerabilities: {exc}")
 
     if _cfg_truthy((conn.provider_config or {}).get("push_assets")):
         try:

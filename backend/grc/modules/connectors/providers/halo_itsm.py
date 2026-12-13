@@ -49,7 +49,6 @@ logger = logging.getLogger(__name__)
 _HTTP_TIMEOUT = 30
 _TOKEN_SKEW_SECONDS = 60  # refresh a little before real expiry
 _PAGE = 100               # Halo's page_size maximum
-_TICKET_LOOKUPS = 500     # shortcut: assets whose open tickets are read per sync; raise when a client needs more
 _HALO_NULL_DATE = "1900-01-01"
 
 # Our severity → Halo priority id (Halo defaults: 1 = Critical … 4 = Low).
@@ -362,8 +361,10 @@ class HaloAdapter(TicketingAdapter):
             rows: List[Dict[str, Any]] = []
             page = 1
             while len(rows) < limit:
+                # includeassetfields: the asset type's own fields (Halo API, GET /api/Asset)
                 resp = self._ok(self._request("GET", "/api/Asset", params={
-                    "pageinate": "true", "page_size": _PAGE, "page_no": page}), "list assets")
+                    "pageinate": "true", "page_size": _PAGE, "page_no": page, "includeassetfields": "true"}),
+                    "list assets")
                 body = resp.json() or {}
                 batch = body.get("assets") or []
                 rows.extend({k: v for k, v in a.items() if not str(v).startswith(_HALO_NULL_DATE)} for a in batch)
@@ -380,20 +381,40 @@ class HaloAdapter(TicketingAdapter):
                 for a in self._assets(limit) if a.get("id") is not None]
 
     def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
-        """Open tickets per asset (GET /api/Tickets?asset_id=&open_only=true), for the assets whose
-        open_ticket_count is not zero (capped)."""
+        """Open tickets per asset (GET /api/Tickets?asset_id=&open_only=true, every page, with the SLA action
+        date and timer), for the assets whose open_ticket_count is not zero. Each ticket is then read whole once
+        (GET /api/Tickets/{id}?includedetails=true: custom fields, fixbydate / respondbydate / slastate, its
+        linked assets) and kept as raw; a ticket whose full read fails keeps its list row (noted)."""
+        self.read_notes: Dict[str, str] = {}
+        full: Dict[str, Dict[str, Any]] = {}
+        failed = 0
         out: List[AssetTicket] = []
         busy = [a for a in self._assets(limit) if a.get("id") is not None and a.get("open_ticket_count") != 0]
-        for a in busy[:_TICKET_LOOKUPS]:
-            resp = self._ok(self._request("GET", "/api/Tickets", params={
-                "asset_id": a["id"], "open_only": "true", "pageinate": "true", "page_size": _PAGE, "page_no": 1}),
-                "list asset tickets")
-            out.extend(AssetTicket(
-                ticket_id=str(t.get("id")), priority=str(t["priority_id"]) if t.get("priority_id") is not None else None,
-                state=t.get("status_name") or None, category=t.get("category_1") or t.get("tickettype_name") or None,
-                title=t.get("summary") or None, opened_at=_parse_halo_dt(t.get("dateoccurred")),
-                ci_id=str(a["id"]), name=_asset_name(a) or None)
-                for t in (resp.json() or {}).get("tickets") or [])
+        for a in busy:
+            page = 1
+            while len(out) < limit:
+                body = self._ok(self._request("GET", "/api/Tickets", params={
+                    "asset_id": a["id"], "open_only": "true", "includeslaactiondate": "true", "includeslatimer": "true",
+                    "pageinate": "true", "page_size": _PAGE, "page_no": page}), "list asset tickets").json() or {}
+                rows = body.get("tickets") or []
+                for row in rows:
+                    tid = str(row.get("id"))
+                    if tid not in full:
+                        resp = self._request("GET", f"/api/Tickets/{tid}", params={"includedetails": "true"})
+                        failed += resp.status_code != 200
+                        full[tid] = {**row, **((resp.json() or {}) if resp.status_code == 200 else {})}
+                    t = full[tid]
+                    out.append(AssetTicket(
+                        ticket_id=tid, priority=str(t["priority_id"]) if t.get("priority_id") is not None else None,
+                        state=t.get("status_name") or None, category=t.get("category_1") or t.get("tickettype_name") or None,
+                        title=t.get("summary") or None, opened_at=_parse_halo_dt(t.get("dateoccurred")),
+                        due_at=_parse_halo_dt(t.get("fixbydate")) if not str(t.get("fixbydate") or "").startswith(_HALO_NULL_DATE) else None,
+                        ci_id=str(a["id"]), name=_asset_name(a) or None, raw=t))
+                if len(rows) < _PAGE or page * _PAGE >= int(body.get("record_count") or 10 ** 9):
+                    break
+                page += 1
+        self.read_notes["full tickets"] = (f"not read for {failed} tickets: their list rows are kept" if failed
+                                           else f"{len(full)} tickets")
         return out[:limit]
 
 

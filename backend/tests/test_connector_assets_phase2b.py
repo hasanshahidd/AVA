@@ -126,9 +126,13 @@ def test_azure_resource_id_is_parsed():
 def test_lansweeper_and_itop_request_every_registered_field():
     from grc.modules.connectors.asset_fields import ASSET_FIELDS
     from grc.modules.connectors.providers.itop import _ALL_FIELDS
-    from grc.modules.connectors.providers.lansweeper import _FULL_FIELDS
-    assert {f.path for f in ASSET_FIELDS["lansweeper"]} <= set(_FULL_FIELDS)
-    assert len(_FULL_FIELDS) == len(set(_FULL_FIELDS)) <= 30  # the Data API's per-request cap
+    from grc.modules.connectors.providers.lansweeper import _FIELDS, _FULL_FIELDS, _chunks
+    derived = {"warranty_end", "softwares_count", "vulnerabilities_count", "quickFixEngineerings_count"}
+    for f in ASSET_FIELDS["lansweeper"]:  # asked directly, or as the leaves of a list path (index dropped)
+        q = f.path.replace(".0.", ".")
+        assert f.path in derived or any(p == q or p.startswith(q + ".") for p in _FULL_FIELDS), f.path
+    assert len(_FULL_FIELDS) == len(set(_FULL_FIELDS))
+    assert len(_FIELDS) <= 30 and all(len(c) <= 30 for c in _chunks())  # the Data API's per-request cap
     assert _ALL_FIELDS == "*+"  # iTop: every attribute of each CI, so every registered field comes back
 
 

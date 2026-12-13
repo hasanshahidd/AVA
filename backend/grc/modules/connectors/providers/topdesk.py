@@ -109,7 +109,8 @@ class TopdeskAdapter(TicketingAdapter):
 
     def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
         """Open incidents (FIQL completed==false;closed==false) with an `object`: the asset / configuration
-        item the incident is about, read by its name."""
+        item the incident is about, read by its name. No `fields` parameter: TOPdesk then returns every field
+        (optionalFields1/2, sla, targetDate, responseDate, onHold, asset...), kept as raw."""
         out: List[AssetTicket] = []
         start = 0
         while len(out) < limit:
@@ -124,7 +125,7 @@ class TopdeskAdapter(TicketingAdapter):
                         state=(inc.get("processingStatus") or {}).get("name"), category=(inc.get("category") or {}).get("name"),
                         title=inc.get("briefDescription") or None, opened_at=parse_dt(inc.get("callDate")),
                         due_at=parse_dt(inc.get("targetDate")),
-                        ci_id=obj.get("id") or None, name=obj["name"]))
+                        ci_id=obj.get("id") or None, name=obj["name"], raw=inc))
             if resp.status_code != 206 or not rows:
                 break
             start += len(rows)

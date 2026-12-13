@@ -6,7 +6,7 @@ os.environ.setdefault("SESSION_SECRET", "test-connector-full-records")
 from grc.modules.connectors.providers import lansweeper, trend_vision_one
 
 
-def test_lansweeper_falls_back_to_the_base_fields_when_a_site_rejects_a_new_path():
+def test_lansweeper_keeps_the_base_fields_and_the_other_requests_when_a_site_rejects_a_new_path():
     ad = lansweeper.LansweeperAdapter(console_url=None, credentials={"api_token": "t"}, config={"site_id": "s"})
     asked = []
 
@@ -20,8 +20,9 @@ def test_lansweeper_falls_back_to_the_base_fields_when_a_site_rejects_a_new_path
     ad._gql = gql
     cis = ad.fetch_cis()
     assert [c.source_id for c in cis] == ["a1"]
-    assert len(asked) == 2 and "cloudEnvName" not in asked[1]
-    assert len(lansweeper._FULL_FIELDS) <= 30
+    assert len(asked) == 1 + len(lansweeper._chunks())          # the base paths, then every further request
+    refused = [k for k, v in ad.read_notes.items() if v.startswith("not read")]
+    assert len(refused) == 1 and all(len(c) <= 30 for c in lansweeper._chunks())
 
 
 class _Resp:
