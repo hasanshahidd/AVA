@@ -17,19 +17,19 @@ export const LINK = `text-[#005B96] hover:underline ${focusRing}`;
 const AXIS = { fontSize: 10.5, fill: '#64748B' };
 const TIP = { fontSize: 12, borderRadius: 8 };
 
-/** A KPI: a link (or an in-page button) so the number opens exactly the list behind it. */
+/** A KPI: a link (or an in-page button) so the number opens exactly the list behind it. Labels and subtitles wrap
+ *  (never clipped or cut with an ellipsis); the group's grid stretches every tile in a row to the same height. */
 export function Kpi({ n, label, sub, tip, icon: I, tone, href, onClick }: {
   n: ReactNode; label: string; sub?: ReactNode; tip: string; icon: LucideIcon; tone?: string; href?: string; onClick?: () => void;
 }) {
-  const cls = `flex h-full min-w-0 flex-col items-start rounded-[11px] border border-[#E2E5EC] bg-white px-2.5 py-1.5 text-left no-underline transition-colors hover:border-[#9cc0dd] hover:bg-[#FAFCFE] ${focusRing}`;
+  const cls = `flex h-full min-h-[92px] min-w-0 flex-col items-start gap-0.5 rounded-[11px] border border-[#E2E5EC] bg-white px-3 py-2 text-left no-underline transition-colors hover:border-[#9cc0dd] hover:bg-[#FAFCFE] ${focusRing}`;
   const body = (
     <>
-      {/* labels and subtitles wrap to two lines (never an ellipsis); the grid keeps every tile the same height */}
-      <span className="flex w-full items-start gap-1.5 text-[10.5px] font-semibold uppercase leading-[1.3] tracking-[.04em] text-[#64748B]">
-        <I className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden /><span className="line-clamp-2 break-words">{label}</span>
+      <span className="flex w-full items-start gap-1.5 text-[10.5px] font-semibold uppercase leading-[1.35] tracking-[.04em] text-[#64748B]">
+        <I className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden /><span className="min-w-0 break-words">{label}</span>
       </span>
-      <b className="mt-auto whitespace-nowrap pt-0.5 text-[19px] font-semibold leading-tight tabular-nums" style={{ color: tone ?? T.text }}>{n}</b>
-      {sub && <span className="line-clamp-2 w-full break-words text-[10.5px] leading-[1.3] text-[#8A95A1]">{sub}</span>}
+      <b className="mt-auto whitespace-nowrap text-[21px] font-semibold leading-tight tabular-nums" style={{ color: tone ?? T.text }}>{n}</b>
+      {sub && <span className="w-full break-words text-[11px] leading-[1.35] text-[#64748B]">{sub}</span>}
     </>
   );
   const title = `${tip} Click to open the list.`;
@@ -38,17 +38,43 @@ export function Kpi({ n, label, sub, tip, icon: I, tone, href, onClick }: {
     : <button type="button" onClick={onClick} className={`${cls} cursor-pointer`} title={title} data-ai-kpi={label}>{body}</button>;
 }
 
-export function Panel({ title, sub, right, children, id, className = '' }: { title: string; sub?: string; right?: ReactNode; children: ReactNode; id?: string; className?: string }) {
+/** A titled group of KPI tiles (Inventory / Usage and controls): full rows only, equal tile heights. */
+export function KpiGroup({ id, title, sub, cols, children }: { id: string; title: string; sub: string; cols: string; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-1.5" data-ai-kpi-group={title}>
+      <header className="flex flex-wrap items-baseline gap-x-2 px-0.5">
+        <h2 id={id} className="m-0 text-[12px] font-bold uppercase tracking-[.05em] text-[#334155]">{title}</h2>
+        <p className="m-0 text-[11px] text-[#64748B]">{sub}</p>
+      </header>
+      <div className={`grid flex-1 gap-2 ${cols}`} style={{ gridAutoRows: '1fr' }} data-ai-kpis>{children}</div>
+    </section>
+  );
+}
+
+/** The "View all" link in a panel's header. */
+export const ViewAll = ({ href, onClick, label }: { href?: string; onClick?: () => void; label: string }) => {
+  const cls = `shrink-0 whitespace-nowrap text-[11.5px] font-semibold ${LINK}`;
+  return href ? <Link href={href} className={cls} aria-label={label}>View all</Link>
+    : <button type="button" onClick={onClick} className={`cursor-pointer border-0 bg-transparent p-0 ${cls}`} aria-label={label}>View all</button>;
+};
+
+/** A titled card. bodyHeight fixes the body's height and scrolls it inside (keyboard-focusable), so a row of cards lines up. */
+export function Panel({ title, sub, right, children, id, className = '', bodyHeight }: {
+  title: string; sub?: string; right?: ReactNode; children: ReactNode; id?: string; className?: string; bodyHeight?: number;
+}) {
   return (
     <section id={id} className={`flex min-w-0 flex-col overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white ${className}`} data-tile data-tile-title={title} aria-label={title}>
-      <header className="flex flex-wrap items-start justify-between gap-2 px-3 pb-1 pt-2">
+      <header className="flex items-start justify-between gap-2 px-3 pb-1 pt-2">
         <div className="min-w-0">
           <h2 className="m-0 text-[13px] font-bold text-[#0F172A]">{title}</h2>
           {sub && <p className="m-0 text-[11px] text-[#64748B]">{sub}</p>}
         </div>
         {right}
       </header>
-      <div className="min-w-0 flex-1 px-3 pb-2.5">{children}</div>
+      {bodyHeight ? (
+        // tabIndex: a scrolling region must be reachable by keyboard
+        <div className={`scrollbar-thin min-w-0 overflow-y-auto px-3 pb-2.5 ${focusRing}`} style={{ height: bodyHeight }} tabIndex={0} role="region" aria-label={`${title}, scrollable`}>{children}</div>
+      ) : <div className="min-w-0 flex-1 px-3 pb-2.5">{children}</div>}
     </section>
   );
 }
@@ -87,9 +113,16 @@ export function Bars({ rows, onPick, active, color = '#005B96', label, mark }: {
 
 const weekTick = (v: string) => utc(v)?.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) ?? '';
 
+const MIN_WEEKS = 4;
+/** The weeks since AI was first recorded (at least MIN_WEEKS): leading empty weeks only squash the chart into a spike. */
+export function trendSince(trend: AiOverview['trend']): AiOverview['trend'] {
+  const first = trend.findIndex((w) => w.found || w.present || w.removed);
+  return first < 0 ? [] : trend.slice(Math.max(0, Math.min(first, trend.length - MIN_WEEKS)));
+}
+
 /** AI items found per week and present at each week's end (from first seen / no longer seen). */
 export function TrendChart({ trend }: { trend: AiOverview['trend'] }) {
-  if (!trend.some((w) => w.found || w.present || w.removed)) return <PanelEmpty>No discovery dates recorded yet.</PanelEmpty>;
+  if (!trend.length) return <PanelEmpty>No discovery dates recorded yet.</PanelEmpty>;
   return (
     <div className="h-[150px] min-w-0" data-chart="ai-trend" role="img"
       aria-label={`AI items per week over ${trend.length} weeks: ${trend[trend.length - 1]?.present ?? 0} present now, ${trend.reduce((n, w) => n + w.found, 0)} found and ${trend.reduce((n, w) => n + w.removed, 0)} no longer seen in that time`}>
@@ -253,7 +286,7 @@ export function GatewayPanel({ g, routeItem, onOpen }: { g: NonNullable<AiOvervi
 }
 
 const EVENT_LABEL: Record<string, string> = {
-  'ai.tool_detected': 'New AI tool', 'ai.runtime_exposed': 'Exposed to the network', 'ai.model_added': 'New model',
+  'ai.tool_detected': 'New AI item', 'ai.runtime_exposed': 'Exposed to the network', 'ai.model_added': 'New model',
   'ai.evaluation_failed': 'Evaluation failed',
 };
 const EVENT_TONE: Record<string, string> = {
@@ -263,7 +296,7 @@ const EVENT_TONE: Record<string, string> = {
 
 export function EventsList({ events, onOpen, known }: { events: AiOverview['events']; onOpen: (id: string) => void; known: (id: string) => boolean }) {
   if (events == null) return <PanelEmpty>Recent AI events could not be read.</PanelEmpty>;
-  if (!events.length) return <PanelEmpty>No AI event recorded yet. New tools, exposures, models and failed evaluations appear here.</PanelEmpty>;
+  if (!events.length) return <PanelEmpty>No AI event recorded yet. New AI items, exposures, models and failed evaluations appear here.</PanelEmpty>;
   return (
     <ul className="m-0 flex list-none flex-col p-0" data-ai-events>
       {events.map((e) => {
