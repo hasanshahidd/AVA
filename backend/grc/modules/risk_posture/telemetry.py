@@ -69,7 +69,7 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "exposure":         {"label": "AI runtime exposed on the network", "weight": 23, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.exposure",
                              "points": "non-loopback bind on an AI API port = full, loopback only = 0"},
         "approval":         {"label": "AI tool not approved", "weight": 18, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.approval",
-                             "points": "rejected = full · unreviewed 60% · approved with conditions 30% · approved = 0"},
+                             "points": "rejected = full · unreviewed 60% · approved (with or without conditions) = 0"},
         "mcp_capability":   {"label": "AI agent tools (MCP) on the host", "weight": 13, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.mcp_capability",
                              "points": "shell / file-system MCP server = full, other MCP servers = half"},
         "model_source":     {"label": "Locally stored models of unvetted origin", "weight": 9, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.model_source",
@@ -485,7 +485,8 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
         if not isinstance(s, (int, float)) or isinstance(s, bool):
             return None
         who = blk.get("riskiest_key") or blk.get("key") or "AI"
-        return float(s), f"{who}: {'none' if s <= 0 else 'full' if s >= 1 else f'{s:.0%}'}", _when(blk.get("scored_at")), ["AI discovery"]
+        note = (blk.get("factor_notes") or {}).get(fkey)   # e.g. "AI tool rejected: Cursor — reason: ..."
+        return float(s), note or f"{who}: {'none' if s <= 0 else 'full' if s >= 1 else f'{s:.0%}'}", _when(blk.get("scored_at")), ["AI discovery"]
     return None
 
 

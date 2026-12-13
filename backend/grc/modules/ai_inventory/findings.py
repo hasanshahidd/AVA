@@ -23,6 +23,7 @@ LLM evaluations (F17, source eval:ai), one finding per item:
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -52,6 +53,12 @@ def approval_status(item: Dict[str, Any]) -> str:
     a = item.get("approval")
     s = a.get("status") if isinstance(a, dict) else a
     return s if s in ("approved", "approved_with_conditions", "rejected", "unreviewed") else "unreviewed"
+
+
+def rejection_reason(item: Dict[str, Any]) -> Optional[str]:
+    """Why the item's tool was rejected (the decision's text), None when it is not rejected or no reason was kept."""
+    a = item.get("approval")
+    return (a.get("conditions") or None) if isinstance(a, dict) and a.get("status") == "rejected" else None
 
 
 def finding_label(item: Dict[str, Any], host_pp: Dict[str, Any]) -> Optional[str]:
@@ -107,11 +114,15 @@ def finding_rows(host_id: int, host_label: str, item: Dict[str, Any], label: str
         sev = "medium" if approval == "rejected" else "low"
         state = "rejected" if approval == "rejected" else "not reviewed"
         cat = CATEGORIES.get(item.get("category"), "AI tool").lower()
+        reason = rejection_reason(item)
         rows.append(_row(host_id, host_label, item, label, "UNAPPROVED", sev,
                          f"{'Rejected' if approval == 'rejected' else 'Unapproved'} AI tool: {name}",
-                         f"{name} ({cat}) is in use on {host_label}{who}; its approval is {state}.",
-                         "Review the tool in AI inventory: approve it (with conditions if needed) or remove it "
-                         "from the host.", None))
+                         f"{name} ({cat}) is in use on {host_label}{who}; its approval is {state}"
+                         f"{f' — reason: {reason}' if reason else ''}.",
+                         f"Remove {name} from {host_label}: it is rejected. To allow it, change its decision in "
+                         f"AI Observability > AI tools." if approval == "rejected" else
+                         "Review the tool in AI Observability > AI tools: approve it (with conditions if needed) or "
+                         "reject it and remove it from the host.", None))
     shell = [m for m in item.get("mcp_servers") or [] if mcp_is_shell(m)]
     if shell and not saas_only:
         names = ", ".join(sorted({m.get("name") or m.get("command") or "?" for m in shell}))[:500]
@@ -194,14 +205,16 @@ def eval_finding_rows(host_id: int, host_label: str, item: Dict[str, Any]) -> Li
     return [row]   # family "AI Discovery" like the item's other findings, so the AI item drawer counts it
 
 
-def identity_row(asset_id: int, asset_label: str, key: str, name: str, directory: str, org_wide: bool) -> Dict[str, Any]:
+def identity_row(asset_id: int, asset_label: str, key: str, name: str, directory: str, org_wide: bool,
+                 reason: Optional[str] = None) -> Dict[str, Any]:
     """The finding for a rejected AI app that people were granted in an identity directory, filed on the
     directory connector's asset. Its own definition, so it never shares a vuln_id with a host finding."""
     item = {"key": key, "name": name}
     who = "An administrator consented for every user." if org_wide else "People signed in to it with company accounts."
     return _row(asset_id, asset_label, item, "identity", IDENTITY_DEF, "medium",
                 f"Rejected AI app granted in {directory}: {name}",
-                f"{name} has access to accounts in {directory}. {who} Its approval in AI inventory is rejected.",
+                f"{name} has access to accounts in {directory}. {who} Its approval in AI inventory is rejected"
+                f"{f' — reason: {reason}' if reason else ''}.",
                 f"Revoke the app's access in {directory} (remove its consent grants / user assignments), or change "
                 f"its approval in AI inventory.", None)
 
@@ -259,4 +272,10 @@ def sync_findings(db, tenant_id: int, host, items: List[Dict[str, Any]], tracked
         written += _pt._write_rows(db, tenant_id, target, rows)
     close_stale_ai_findings(db, tenant_id, host.id, keep, HOST_FINDING_SOURCES + (REPO_SOURCE,),
                             patterns=[f"AGENT-AI-{int(host.id)}-%", sdk_vid_pattern(host.id)])
+    try:   # a rejected tool still on the PC -> its Help Desk ticket; never fails the findings above
+        from .tickets import sync_rejected_tickets
+        sync_rejected_tickets(db, host, items, keep)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logging.getLogger(__name__).warning("AI rejected-tool tickets not synced for asset %s", host.id, exc_info=True)
     return written

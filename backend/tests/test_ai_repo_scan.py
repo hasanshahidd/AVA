@@ -238,7 +238,7 @@ def test_ingest_sdk_findings_follow_approval_and_stale_close(db, repo):
     assert sdk["Unapproved AI SDK in code: OpenAI SDK"].severity == "low"
     assert not any("Model files" in t or "MCP agent" in t for t in sdk)          # facts, not SDKs
     assert all(x.source == "repo:ai" and x.status == "open" for x in v.values())
-    set_approval(db, 1, 9, "py-openai", "rejected")
+    set_approval(db, 1, 9, "py-openai", "rejected", "not allowed")
     sdk_id = next(k for k, x in _vulns(db, a).items() if x.title.endswith("OpenAI SDK"))
     assert _vulns(db, a)[sdk_id].severity == "medium" and "Rejected" in _vulns(db, a)[sdk_id].title
     set_approval(db, 1, 9, "py-openai", "approved")

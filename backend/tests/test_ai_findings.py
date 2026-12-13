@@ -149,7 +149,7 @@ def test_last_finding_closes_after_approval(db):
     assert v.status == "auto_closed_fixed" and v.closed_by == "AI_DISCOVERY"
     assert v.closure_evidence["basis"] == "ai_condition_no_longer_true"
     # rejecting it later reopens the same finding (same vuln_id), never a duplicate
-    set_approval(db, 1, 7, "ollama", "rejected")
+    set_approval(db, 1, 7, "ollama", "rejected", "not allowed")
     v = _open(db, a.id)["Rejected AI tool: Ollama"]
     assert v.status == "open" and v.severity == "medium" and db.query(Vulnerability).count() == 1
 
