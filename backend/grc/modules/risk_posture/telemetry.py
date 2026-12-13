@@ -41,6 +41,10 @@ CATALOG: Dict[str, Dict[str, Any]] = {
                          "points": "missing / stale / offline = full, healthy = 0"},
         "isolation":    {"label": "Host isolated by EDR", "weight": 15, "kind": "flag:isolated", "source": "devices[].isolated",
                          "points": "isolated = full, not isolated = 0"},
+        # Off by default: an internal host no connected EDR reports (and no EDR running on it per the host agent).
+        "no_edr":       {"label": "No EDR reports this host", "weight": 60, "kind": "attr", "enabled": False,
+                         "source": "asset.platform_properties.connector_<edr> / security_products.edr_xdr",
+                         "points": "active internal host, an EDR connector is connected, none covers it = full · covered = 0"},
     }},
     "siem": {"label": "SIEM", "weight": 20, "fresh_days": 7, "factors": {
         "alerts": {"label": "Alerts on the host", "weight": 100, "kind": "severity", "source": "events[].severity",
@@ -182,8 +186,8 @@ def default_config(cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str,
         "enabled": True, "weight": DEFAULT_DIMENSION_WEIGHT,
         "categories": {
             ck: {"enabled": bool(c.get("enabled", True)), "weight": float(c["weight"]), "fresh_days": int(c["fresh_days"]),
-                 "factors": {fk: {"enabled": True, "weight": float(f["weight"])} for fk, f in c["factors"].items()},
-                 "custom_factors": {}}
+                 "factors": {fk: {"enabled": bool(f.get("enabled", True)), "weight": float(f["weight"])} for fk, f in c["factors"].items()},
+                 "custom_factors": {}, "connectors": {}}
             for ck, c in cat.items()
         },
     }
@@ -220,6 +224,8 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None) -
                         tgt["fresh_days"] = int(_num(av, 1, MAX_LOOKBACK_DAYS, f"{ck}.fresh_days"))
                     elif ak == "custom_factors":
                         tgt["custom_factors"] = validate_custom(ck, av)
+                    elif ak == "connectors":
+                        tgt["connectors"] = _validate_connectors(ck, av)
                     elif ak == "factors":
                         if not isinstance(av, dict):
                             raise ValueError(f"{ck}.factors must be an object")
@@ -242,6 +248,25 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None) -
     if sum(len(c["custom_factors"]) for c in cfg["categories"].values()) > MAX_CUSTOM_FACTORS:
         raise ValueError(f"at most {MAX_CUSTOM_FACTORS} connector fields can be ticked")
     return cfg
+
+
+def _validate_connectors(ck: str, raw: Any) -> Dict[str, Dict[str, float]]:
+    """One category's per-connector weights: {<registered provider>: {"weight": 0-100}} (missing = 100)."""
+    from grc.modules.connectors.registry import get_provider_meta
+    if not isinstance(raw, dict):
+        raise ValueError(f"{ck}.connectors must be an object")
+    out: Dict[str, Dict[str, float]] = {}
+    for p, v in raw.items():
+        meta = get_provider_meta(str(p))
+        if meta is None or meta.internal:
+            raise ValueError(f"unknown connector '{ck}.connectors.{p}'")
+        if not isinstance(v, dict):
+            raise ValueError(f"'{ck}.connectors.{p}' must be an object")
+        for xk in v:
+            if xk != "weight":
+                raise ValueError(f"unknown key '{ck}.connectors.{p}.{xk}'")
+        out[str(p)] = {"weight": _num(v.get("weight", 100.0), 0, 100, f"{ck}.connectors.{p}.weight")}
+    return out
 
 
 def resolve_config(db, tenant_id: int) -> Dict[str, Any]:
@@ -420,11 +445,13 @@ def factor_records(kind: str, recs: Iterable[Dict[str, Any]]) -> List[Dict[str, 
     return list(recs) if kind == "any" else []
 
 
-def _score_records(kind: str, recs: List[Dict[str, Any]]) -> Tuple[float, str]:
-    """(score 0-1, plain-words value) for a factor's records."""
+def _score_records(kind: str, recs: List[Dict[str, Any]], conn_weights: Optional[Dict[str, float]] = None) -> Tuple[float, str]:
+    """(score 0-1, plain-words value) for a factor's records. Severity points are scaled by each record's
+    connector weight (missing = 100); the other kinds are scaled by the caller through the factor's strength."""
     n = len(recs)
     if kind == "severity":
-        pts = sum(SEV_POINTS[r["severity"]] for r in recs)
+        cw = conn_weights or {}
+        pts = sum(SEV_POINTS[r["severity"]] * (cw.get(r.get("provider"), 100.0) / 100.0) for r in recs)
         counts = [(s, sum(1 for r in recs if r["severity"] == s)) for s in SEV_POINTS]
         return min(1.0, pts / POINTS_CAP), (", ".join(f"{c} {s}" for s, c in counts if c) or "none")
     if kind == "any":
@@ -477,6 +504,8 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
         return (1.0 if live and not https else 0.0), ("live without HTTPS" if live and not https else "HTTPS" if https else "not responding"), at, ["external probe"]
     if cat_key == "endpoint":
         return _endpoint_factor(fkey, pp, asset)
+    if cat_key == "edr" and fkey == "no_edr":
+        return _no_edr_factor(asset, pp, index, is_external)
     if cat_key == "ai":
         blk = pp.get("ai") if isinstance(pp.get("ai"), dict) else pp.get("ai_rollup")
         if not isinstance(blk, dict) or blk.get("status") == "removed":
@@ -493,15 +522,51 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
 # "not onboarded", not "an EDR that died", so it never counts as a stopped agent.
 _BUILTIN_EDR_SERVICES = {"sense"}
 _SIG_OK_DAYS, _SIG_BAD_DAYS = 1, 14
+# platform_kind / fingerprint device_type / asset_type values that are not an EDR-able host
+_NOT_HOST_KINDS = {"database", "network", "cloud", "identity", "cluster", "network_device", "router", "switch", "firewall",
+                   "wlc", "access_point", "load_balancer", "printer", "camera", "voip", "ups", "appliance", "iot", "storage"}
+_NOT_HOST_TYPES = {"application", "data", "cloud", "third_party", "software", "web", "website", "url", "webapp", "domain"}
 _SIG_UNKNOWN_DAYS = 65535  # Defender's "never updated / unknown" value
+
+
+def _host_data(pp: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
+    """A host-agent read block's data, only when the read succeeded."""
+    blk = pp.get(key)
+    return blk.get("data") if isinstance(blk, dict) and blk.get("status") == "discovered" and isinstance(blk.get("data"), dict) else None
+
+
+def _is_internal_host(asset, pp: Dict[str, Any], is_external: bool) -> bool:
+    """An active internal workstation / server: not external / EASM, not tracked software, cloud, data or network gear."""
+    if is_external or str(getattr(asset, "status", None) or "active").lower() != "active":
+        return False
+    if getattr(asset, "parent_asset_id", None) or str(getattr(asset, "asset_role", None) or "").lower() == "application":
+        return False
+    if str(getattr(asset, "asset_type", None) or "").lower() in _NOT_HOST_TYPES:
+        return False
+    kinds = {str(getattr(asset, "platform_kind", None) or "").lower(),
+             str(((pp.get("fingerprint") or {}) if isinstance(pp.get("fingerprint"), dict) else {}).get("device_type") or "").lower()}
+    return not (kinds & _NOT_HOST_KINDS)
+
+
+def _no_edr_factor(asset, pp: Dict[str, Any], index: Dict[str, Any], is_external: bool) -> Optional[Tuple[float, str, Optional[datetime], List[str]]]:
+    """1.0 = an active internal host that no EDR covers, while the tenant has an EDR connector connected.
+    Covered = a connected EDR reports it as onboarded and fresh (edr_protection) or the host agent sees an EDR running."""
+    from datetime import timezone
+    from grc.services.connector_asset import edr_protection
+    edrs = sorted({c["provider"] for c in index.get("connections") or []
+                   if c.get("category") == "edr" and c.get("is_active") and c.get("status") == "connected"})
+    if not edrs or not _is_internal_host(asset, pp, is_external):
+        return None
+    covered = edr_protection(asset, index["now"].replace(tzinfo=timezone.utc))
+    covered += [e.get("product") or e.get("service") for e in (_host_data(pp, "security_products") or {}).get("edr_xdr") or []
+                if isinstance(e, dict) and e.get("running")]
+    at = getattr(asset, "last_seen_at", None)
+    return (0.0, f"covered: {', '.join(str(x) for x in covered)}", at, edrs) if covered else (1.0, "no EDR reports this host", at, edrs)
 
 
 def _endpoint_factor(fkey: str, pp: Dict[str, Any], asset) -> Optional[Tuple[float, str, Optional[datetime], List[str]]]:
     """The host's own antivirus / EDR read -> (score, value, observed_at, providers), None = not read."""
-    def data(key):
-        blk = pp.get(key)
-        return blk.get("data") if isinstance(blk, dict) and blk.get("status") == "discovered" and isinstance(blk.get("data"), dict) else None
-    d, sp = data("defender"), data("security_products")
+    d, sp = _host_data(pp, "defender"), _host_data(pp, "security_products")
     if d is not None and str(d.get("engine_version") or "") in ("", "0.0.0.0")             and (d.get("signature_age_days") or 0) >= _SIG_UNKNOWN_DAYS:
         d = None  # Get-MpComputerStatus answered with its blank placeholder: the read failed, not "Defender off"
     at, src = getattr(asset, "last_seen_at", None), ["host agent"]
@@ -558,6 +623,8 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
     # providers whose connection is connected now; an index without connection info (tests, callers) filters nothing
     connected = ({c["provider"] for c in index["connections"] if c.get("is_active") and c.get("status") == "connected"}
                  if "connections" in index else None)
+    # a factor's strength multiplier from its connector weight (severity factors carry it in their points instead)
+    mult: Dict[str, float] = {}
     for ck, c in cat.items():
         ccfg = cfg["categories"].get(ck) or {"enabled": True, "weight": c["weight"], "fresh_days": c["fresh_days"], "factors": {}}
         cutoff = now - timedelta(days=int(ccfg["fresh_days"]))
@@ -569,20 +636,22 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
         cat_state = "not_measured"
         pp = getattr(asset, "platform_properties", None)
         pp = pp if isinstance(pp, dict) else {}
+        cw = {p: float(v["weight"]) for p, v in (ccfg.get("connectors") or {}).items()}
         for fk, f in {**c["factors"], **custom_factor_defs(ccfg)}.items():
             if f["kind"] == "field" and (f"connector_{f['provider']}" not in pp or (connected is not None and f["provider"] not in connected)):
                 continue   # a connector's fields count only on the assets it reports, and only while it is connected
             own = (ccfg.get("custom_factors") or {}).get(fk[len(CUSTOM_PREFIX):]) if fk.startswith(CUSTOM_PREFIX) else (ccfg["factors"] or {}).get(fk)
-            fcfg = own or {"enabled": True, "weight": f["weight"]}
+            fcfg = own or {"enabled": bool(f.get("enabled", True)), "weight": f["weight"]}
             on = bool(ccfg["enabled"]) and bool(fcfg["enabled"])
             row = {"category": ck, "category_label": c["label"], "factor": fk, "key": f"{ck}.{fk}", "label": f["label"],
                    "source": f["source"], "rule": f["points"], "fresh_days": int(ccfg["fresh_days"]), "enabled": on,
                    "weight": round(float(ccfg["weight"]) * float(fcfg["weight"]) / 100.0, 2),
-                   "category_weight": float(ccfg["weight"]), "factor_weight": float(fcfg["weight"]),
+                   "category_weight": float(ccfg["weight"]), "factor_weight": float(fcfg["weight"]), "connector_weight": 100.0,
                    "state": "not_measured", "score": None, "value": None, "count": None, "providers": [], "connections": [],
                    "last_seen": None, "telemetry_points": 0.0, "points": 0.0}
             kind = f["kind"]
             if kind == "field":
+                row["connector_weight"] = cw.get(f["provider"], 100.0)
                 got = _field_factor(f, asset, now)
                 if got:
                     score, value, at = got
@@ -594,7 +663,8 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                 if got:
                     score, value, at, provs = got
                     state = "measured" if (at is None or at >= cutoff) else "stale"
-                    row.update(state=state, score=round(score, 4), value=value, providers=provs, last_seen=at.isoformat() if at else None)
+                    row.update(state=state, score=round(score, 4), value=value, providers=provs, last_seen=at.isoformat() if at else None,
+                               connector_weight=max((cw[p] for p in provs if p in cw), default=100.0))
             else:
                 use, state = factor_records(kind, fresh), "measured"
                 if not use and kind == "severity" and covered:
@@ -603,11 +673,13 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                 elif not use:
                     use, state = factor_records(kind, old), "stale"
                 if use:
-                    score, value = _score_records(kind, use)
+                    score, value = _score_records(kind, use, cw)
                     seen = max((r["observed_at"] for r in use if r.get("observed_at")), default=None)
+                    provs = sorted({r["provider"] for r in use})
                     row.update(state=state, score=round(score, 4), value=value, count=len(use),
-                               providers=sorted({r["provider"] for r in use}), connections=sorted({r["connection"] for r in use}),
-                               last_seen=seen.isoformat() if seen else None)
+                               providers=provs, connections=sorted({r["connection"] for r in use}),
+                               last_seen=seen.isoformat() if seen else None, connector_weight=max(cw.get(p, 100.0) for p in provs))
+            mult[row["key"]] = 1.0 if kind == "severity" else row["connector_weight"] / 100.0
             # a switched-off factor is still listed, but it does not make the asset "measured" or "stale"
             if on and (row["state"] == "measured" or (row["state"] == "stale" and cat_state == "not_measured")):
                 cat_state = row["state"]
@@ -617,24 +689,25 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
 
     # Weights are INDEPENDENT STRENGTHS (0-100 = how much of the remaining headroom a source can take), not
     # shares of a total. Combined as "at least one of them" (noisy-OR), inside a category and across categories:
-    #     category score  = 1 - prod(1 - factor_weight/100 x factor score)      over its measured factors
+    #     category score  = 1 - prod(1 - factor_weight/100 x connector_weight/100 x factor score)  over its measured factors
+    # (a severity factor carries its records' connector weights in its points; every connector defaults to 100)
     #     telemetry score = 1 - prod(1 - category_weight/100 x category score)  over the measured categories
     # Bounded at 1 and monotonic in every weight and every factor score, so raising one source's weight, or one
     # more adverse record, never lowers the score, and never changes an asset that source does not measure.
-    live = [f for f in factors if f["enabled"] and f["state"] == "measured" and f["weight"] > 0]
+    live = [f for f in factors if f["enabled"] and f["state"] == "measured" and f["weight"] > 0 and mult[f["key"]] > 0]
     miss = 1.0
     for ck in cat:
         mine = [f for f in live if f["category"] == ck]
         if mine:
             c_miss = 1.0
             for f in mine:
-                c_miss *= 1.0 - f["factor_weight"] / 100.0 * f["score"]
+                c_miss *= 1.0 - f["factor_weight"] * mult[f["key"]] / 100.0 * f["score"]
             miss *= 1.0 - mine[0]["category_weight"] / 100.0 * (1.0 - c_miss)
     score = 1.0 - miss
     # each factor's part of the telemetry score, in proportion to its own strength x score (parts sum to the score)
-    solo = sum(f["weight"] * f["score"] for f in live)
+    solo = sum(f["weight"] * mult[f["key"]] * f["score"] for f in live)
     for f in live:
-        f["telemetry_points"] = round(score * 100 * f["weight"] * f["score"] / solo, 2) if solo else 0.0
+        f["telemetry_points"] = round(score * 100 * f["weight"] * mult[f["key"]] * f["score"] / solo, 2) if solo else 0.0
     states = set(by_category.values())
     return {
         "score": round(score, 4), "known": bool(live),
@@ -738,7 +811,7 @@ def tenant_summary(db, tenant_id: int, owner_id: Optional[int] = None, cfg: Opti
             "is_external": ext, "state": t["state"], "known": t["known"],
             "score": round(t["score"] * 100, 1) if t["known"] else None, "by_category": t["by_category"],
             "last_seen": max((f["last_seen"] for f in t["factors"] if f["last_seen"]), default=None),
-            "factors": [{k: f[k] for k in ("key", "category", "factor", "label", "state", "enabled", "score", "value", "count", "telemetry_points", "providers", "provider_labels", "last_seen")}
+            "factors": [{k: f[k] for k in ("key", "category", "factor", "label", "state", "enabled", "score", "value", "count", "telemetry_points", "providers", "provider_labels", "last_seen", "connector_weight")}
                         for f in t["factors"] if f["state"] != "not_measured"],
         })
     ids = {r["id"] for r in rows}

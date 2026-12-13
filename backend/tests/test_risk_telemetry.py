@@ -150,7 +150,7 @@ def test_a_null_field_is_not_measured_never_safe_or_bad():
                                                       "events": [{"id": "S", "host": "srv", "severity": None, "mfa": None, "privileged": None}]}, NOW)
     t = tel.asset_telemetry(ASSET, _idx({1: recs + [dict(r, category="identity") for r in recs]}), CFG, cat=CAT)
     assert {f["key"]: f["state"] for f in t["factors"] if f["category"] in ("edr", "identity")} == {
-        "edr.detections": "not_measured", "edr.agent_health": "not_measured", "edr.isolation": "not_measured",
+        "edr.detections": "not_measured", "edr.agent_health": "not_measured", "edr.isolation": "not_measured", "edr.no_edr": "not_measured",
         "identity.risky_signins": "not_measured", "identity.privileged_logons": "not_measured", "identity.mfa_gap": "not_measured"}
     assert (t["known"], t["score"]) == (False, 0.0)
     idx = _idx(cmdb_synced_at=NOW, cmdb_providers=["x"])
@@ -452,3 +452,163 @@ def test_put_config_is_admin_only_validated_and_audited():
     rows = s.query(AuditLog).all()
     assert len(rows) == 1 and rows[0].user_id == 1 and "risk_telemetry_weights" in str({c.name: getattr(rows[0], c.name) for c in AuditLog.__table__.columns})
     s.close()
+
+
+# ── per-connector weights ────────────────────────────────────────────────────────────
+
+FULL = tel.catalog()                 # with the registry's connector-field factors
+FULL_CFG = tel.default_config(FULL)
+DEF_SEC = lambda **data: {"status": "discovered", "provider": "defender", "label": "Microsoft Defender for Endpoint",  # noqa: E731
+                          "category": "edr", "last_seen": NOW.isoformat(), "data": data}
+DEF_ON = [{"id": 1, "provider": "defender", "category": "edr", "is_active": True, "status": "connected"}]
+
+
+@pytest.mark.parametrize("bad", [
+    {"categories": {"edr": {"connectors": []}}}, {"categories": {"edr": {"connectors": {"nope": {"weight": 50}}}}},
+    {"categories": {"edr": {"connectors": {"defender": {"weight": 101}}}}}, {"categories": {"edr": {"connectors": {"defender": {"weight": -1}}}}},
+    {"categories": {"edr": {"connectors": {"defender": {"weight": "50"}}}}}, {"categories": {"edr": {"connectors": {"defender": {"boost": 1}}}}},
+    {"categories": {"edr": {"connectors": {"defender": 50}}}},
+])
+def test_config_rejects_bad_connector_weights(bad):
+    with pytest.raises(ValueError):
+        tel.validate_config(bad, CAT)
+
+
+def test_connector_weights_default_empty_and_merge():
+    assert all(c["connectors"] == {} for c in CFG["categories"].values())
+    cfg = tel.validate_config({"categories": {"edr": {"connectors": {"defender": {"weight": 40}}}}}, CAT)
+    assert cfg["categories"]["edr"]["connectors"] == {"defender": {"weight": 40.0}} and cfg["categories"]["siem"]["connectors"] == {}
+
+
+def _old_formula(t):
+    """The scoring as it was before connector weights, re-derived from the factor rows."""
+    miss = 1.0
+    live = [f for f in t["factors"] if f["enabled"] and f["state"] == "measured" and f["weight"] > 0]
+    for ck in {f["category"] for f in live}:
+        mine = [f for f in live if f["category"] == ck]
+        c_miss = 1.0
+        for f in mine:
+            c_miss *= 1.0 - f["factor_weight"] / 100.0 * f["score"]
+        miss *= 1.0 - mine[0]["category_weight"] / 100.0 * (1.0 - c_miss)
+    return round(1.0 - miss, 4)
+
+
+def test_every_connector_at_100_scores_exactly_as_before():
+    import random
+    rng = random.Random(20261213)
+    provs = {"edr": ["crowdstrike", "defender"], "siem": ["splunk"], "identity": ["okta"], "pentest": ["crowdstrike"]}
+    all100 = tel.validate_config({"categories": {"edr": {"connectors": {"crowdstrike": {"weight": 100}, "defender": {"weight": 100}}},
+                                                 "siem": {"connectors": {"splunk": {"weight": 100}}},
+                                                 "identity": {"connectors": {"okta": {"weight": 100}}}}}, FULL)
+    for case in range(120):
+        recs = [{**r, "provider": rng.choice(provs[r["category"]])} for r in _random_recs(rng, rng.randint(0, 8))]
+        a = SimpleNamespace(**{**vars(ASSET), "platform_properties": rng.choice([None, {"connector_defender": DEF_SEC(
+            risk_score=rng.choice(["High", "Low", "Medium"]), av_status=rng.choice(["Disabled", "Updated"]))}])})
+        t = tel.asset_telemetry(a, _idx({1: recs}, connections=DEF_ON), FULL_CFG, cat=FULL)
+        assert t == tel.asset_telemetry(a, _idx({1: recs}, connections=DEF_ON), all100, cat=FULL), case
+        assert t["score"] == _old_formula(t), case
+        assert all(f["connector_weight"] == 100.0 for f in t["factors"])
+
+
+def test_a_connector_weight_scales_only_that_connectors_contribution():
+    recs = [_rec("edr", id="d1", provider="crowdstrike", severity="high"), _rec("edr", id="d2", provider="defender", severity="high"),
+            _rec("edr", id="k", kind="devices", provider="crowdstrike", agent_status="offline"),
+            _rec("siem", id="s", provider="splunk", severity="critical")]
+    a = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"connector_defender": DEF_SEC(risk_score="High")}})
+    run = lambda raw: tel.asset_telemetry(a, _idx({1: recs}, connections=DEF_ON), tel.validate_config(raw, FULL), cat=FULL)  # noqa: E731
+    before = run(None)
+    half_cs = run({"categories": {"edr": {"connectors": {"crowdstrike": {"weight": 50}}}}})
+    # severity: crowdstrike's 5 points count 2.5, defender's 5 stay 5 -> 7.5 / 20
+    assert (_factor(before, "edr.detections")["score"], _factor(half_cs, "edr.detections")["score"]) == (0.5, 0.375)
+    assert _factor(half_cs, "edr.detections")["connector_weight"] == 100.0       # max of the providers that hit
+    # flag: the reading stays 1.0, the factor's strength halves
+    ah = _factor(half_cs, "edr.agent_health")
+    assert (ah["score"], ah["connector_weight"]) == (1.0, 50.0)
+    # defender's field factor and the SIEM factor are untouched
+    for key in ("edr.defender__risk_score", "siem.alerts"):
+        assert {k: v for k, v in _factor(half_cs, key).items() if k not in ("telemetry_points", "points")} == \
+            {k: v for k, v in _factor(before, key).items() if k not in ("telemetry_points", "points")}
+    assert half_cs["score"] < before["score"]
+    # a field factor's strength scales with its connector
+    half_def = run({"categories": {"edr": {"connectors": {"defender": {"weight": 50}}}}})
+    rs = _factor(half_def, "edr.defender__risk_score")
+    assert (rs["score"], rs["connector_weight"], rs["factor_weight"]) == (1.0, 50.0, _factor(before, "edr.defender__risk_score")["factor_weight"])
+    assert half_def["score"] < before["score"]
+    assert run({"categories": {"edr": {"connectors": {"defender": {"weight": 0}, "crowdstrike": {"weight": 0}}}}})["score"] == \
+        run({"categories": {"edr": {"enabled": False}}})["score"]
+
+
+# ── "No EDR reports this host" ───────────────────────────────────────────────────────
+
+EDR_ON = DEF_ON
+NO_EDR_ON = tel.validate_config({"categories": {"edr": {"factors": {"no_edr": {"enabled": True}}}}}, CAT)
+
+
+def _no_edr(asset, conns=EDR_ON, cfg=NO_EDR_ON, ext=False):
+    t = tel.asset_telemetry(asset, _idx(connections=conns), cfg, is_external=ext, cat=CAT)
+    return t, _factor(t, "edr.no_edr")
+
+
+def test_no_edr_is_off_by_default_and_changes_nothing():
+    assert CAT["edr"]["factors"]["no_edr"]["enabled"] is False and CFG["categories"]["edr"]["factors"]["no_edr"] == {"enabled": False, "weight": 60.0}
+    t, f = _no_edr(ASSET, cfg=CFG)
+    assert (f["enabled"], f["state"], f["score"]) == (False, "measured", 1.0)
+    assert (t["score"], t["known"], t["state"], t["by_category"]["edr"]) == (0.0, False, "not_measured", "not_measured")
+
+
+def test_no_edr_scores_an_uncovered_internal_host_and_not_a_covered_one():
+    t, f = _no_edr(ASSET)
+    assert (f["state"], f["score"], f["providers"]) == ("measured", 1.0, ["defender"])
+    assert t["score"] == round(0.30 * 0.60, 4)
+    onboarded = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"connector_defender": DEF_SEC(onboarding="Onboarded")}})
+    assert _no_edr(onboarded)[1]["score"] == 0.0
+    discovered_only = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"connector_defender": DEF_SEC(onboarding="CanBeOnboarded")}})
+    assert _no_edr(discovered_only)[1]["score"] == 1.0
+    agent = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"security_products": {"status": "discovered", "data": {
+        "edr_xdr": [{"product": "SentinelOne", "service": "SentinelAgent", "running": True}]}}}})
+    assert _no_edr(agent)[1]["score"] == 0.0
+
+
+@pytest.mark.parametrize("why", ["external", "no_connection", "disconnected", "inactive", "software", "network", "cloud", "retired"])
+def test_no_edr_is_not_measured_where_it_does_not_apply(why):
+    a, conns, ext = ASSET, EDR_ON, False
+    if why == "external":
+        ext = True
+    elif why == "no_connection":
+        conns = [{**EDR_ON[0], "category": "siem"}]
+    elif why == "disconnected":
+        conns = [{**EDR_ON[0], "status": "error"}]
+    elif why == "inactive":
+        conns = [{**EDR_ON[0], "is_active": False}]
+    elif why == "software":
+        a = SimpleNamespace(**{**vars(ASSET), "asset_type": "application", "parent_asset_id": 9})
+    elif why == "network":
+        a = SimpleNamespace(**{**vars(ASSET), "platform_kind": "network"})
+    elif why == "cloud":
+        a = SimpleNamespace(**{**vars(ASSET), "asset_type": "cloud"})
+    else:
+        a = SimpleNamespace(**{**vars(ASSET), "status": "decommissioned"})
+    t, f = _no_edr(a, conns=conns, ext=ext)
+    assert (f["state"], f["score"], t["score"]) == ("not_measured", None, 0.0)
+
+
+# ── GET /telemetry/fields coverage counts ────────────────────────────────────────────
+
+def test_fields_endpoint_counts_reporting_assets_and_filled_fields(db, monkeypatch):
+    from grc.modules.risk_posture import telemetry_router as tr
+    monkeypatch.setattr(tr, "get_user_primary_tenant", lambda u, d: 1)
+    monkeypatch.setattr(tr, "_owner_scope", lambda d, u, t: None)
+    db.add_all([IntegrationConnection(tenant_id=1, integration_type="defender", category="edr", connection_name="mde",
+                                      console_url="https://fixture.invalid", is_active=True, status="connected"),
+                IntegrationConnection(tenant_id=2, integration_type="crowdstrike", category="edr", connection_name="cs",
+                                      console_url="https://fixture.invalid", is_active=True, status="connected")])
+    db.get(ITAsset, 1).platform_properties = {"connector_defender": DEF_SEC(risk_score="High", av_status="")}
+    db.get(ITAsset, 2).platform_properties = {"connector_defender": DEF_SEC(risk_score="Low", tags=[])}
+    db.get(ITAsset, 4).platform_properties = {"connector_defender": DEF_SEC(risk_score="High")}   # tenant 2: not counted
+    db.commit()
+    out = tr.get_fields(db, SimpleNamespace(id=1))["providers"]
+    assert [p["provider"] for p in out] == ["defender"]
+    p = out[0]
+    assert (p["assets_reported"], p["category_label"], p["connected"]) == (2, "Endpoint / EDR", True)
+    by = {f["key"]: f["assets_with_value"] for f in p["fields"]}
+    assert (by["risk_score"], by["av_status"], by["tags"], by["exposure_level"]) == (2, 0, 0, 0)
