@@ -3,9 +3,9 @@
 /** "Still reading this PC's AI history": the CAIVA agent (or the agentless scan) reads each AI program's history on a
  *  PC in parts, the last 24 hours first. While any part is unread, every tab shows how far it is instead of looking
  *  empty. Private. */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2 } from 'lucide-react';
+import { Loader2, X } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { DEFAULT_STREAM, QK, getSources, type Filters, type Source, type SyncProgress } from './_api';
 import { Empty, SourceMark } from './_ui';
@@ -95,15 +95,38 @@ export function Bar({ percent, label, width = 120 }: { percent: number; label: s
   );
 }
 
+const HIDDEN_KEY = 'ai-obs-reading-hidden';
+/** What is being read: each program with work left, and the older days asked of it (a new range = a new part). */
+const readingParts = (rows: Source[]) => rows.map((s) => `${s.id}${s.sync?.range ? `@${s.sync.range.since}` : ''}`);
+
+/** The parts the user closed the banner on (this tab only); it stays closed while nothing new starts reading. */
+function useHiddenParts(): [string[], (parts: string[]) => void] {
+  const [hidden, setHidden] = useState<string[]>([]);
+  useEffect(() => {
+    try { setHidden(JSON.parse(sessionStorage.getItem(HIDDEN_KEY) ?? '[]') as string[]); } catch { /* storage blocked or bad value: the banner shows */ }
+  }, []);
+  const hide = (parts: string[]) => {
+    try { sessionStorage.setItem(HIDDEN_KEY, JSON.stringify(parts)); } catch { /* storage blocked: hidden until reload */ }
+    setHidden(parts);
+  };
+  return [hidden, hide];
+}
+
 /** The banner above every tab: one row per PC and program still being read (one summary line past MAX_ROWS). */
 export function ReadingBanner({ rows }: { rows: Source[] }) {
   const [open, setOpen] = useState(false);
-  if (!rows.length) return null;
+  const [hidden, hide] = useHiddenParts();
+  const parts = readingParts(rows);
+  if (!rows.length || parts.every((x) => hidden.includes(x))) return null;
   const all = overall(rows);
   const pcs = new Set(rows.map(hostOf)).size;
   const many = rows.length > MAX_ROWS;
   return (
-    <section role="status" aria-live="polite" className="mb-3 rounded-xl border px-3 py-2" style={{ borderColor: T.border, background: T.soft }} data-obs-reading={rows.length}>
+    <section role="status" aria-live="polite" className="relative mb-3 rounded-xl border py-2 pl-3 pr-9" style={{ borderColor: T.border, background: T.soft }} data-obs-reading={rows.length}>
+      <button type="button" onClick={() => hide(parts)} aria-label="Hide reading progress" title="Hide until something new starts reading"
+        className={`absolute right-2 top-1.5 flex h-6 w-6 items-center justify-center rounded-md hover:bg-white ${focusRing}`} style={{ color: T.muted }} data-obs-reading-close>
+        <X size={14} aria-hidden />
+      </button>
       <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]" style={{ color: T.ink2 }}>
         <Loader2 size={14} className="animate-spin" style={{ color: T.base }} aria-hidden />
         {many ? (
