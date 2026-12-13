@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .custom_fields import CUSTOM_PREFIX, MAX_CUSTOM_FACTORS, _flag, _num, custom_factor_defs, rule_score, validate_custom
+from .custom_fields import CUSTOM_PREFIX, MAX_CUSTOM_FACTORS, _flag, _num, custom_factor_defs, rule_score, template_field, validate_custom
 
 SEV_POINTS = {"critical": 10.0, "high": 5.0, "medium": 2.0, "low": 1.0, "info": 0.0}
 POINTS_CAP = 20.0          # severity points at which a factor is at its maximum (e.g. 2 critical, or 4 high)
@@ -285,10 +285,35 @@ def resolve_config(db, tenant_id: int) -> Dict[str, Any]:
         except Exception:  # noqa: BLE001 - older schema: defaults
             raw = None
         try:
-            cache[ck] = validate_config(raw)
+            cache[ck] = validate_config(_known_only(raw))
         except ValueError:
             cache[ck] = default_config()
     return cache[ck]
+
+
+def _known_only(raw: Any) -> Any:
+    """A stored config without the categories, factors and connectors the catalog no longer has (a connector
+    or template field removed since the admin saved), so one stale key drops itself instead of resetting
+    every weight the admin set. Saving through the API stays strict (validate_config)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("categories"), dict):
+        return raw
+    from grc.modules.connectors.registry import get_provider_meta
+    cat = catalog()
+    cats = {}
+    for ck, cv in raw["categories"].items():
+        if ck not in cat:
+            continue
+        if isinstance(cv, dict):
+            cv = dict(cv)
+            if isinstance(cv.get("factors"), dict):
+                cv["factors"] = {fk: fv for fk, fv in cv["factors"].items() if fk in cat[ck]["factors"]}
+            if isinstance(cv.get("connectors"), dict):
+                cv["connectors"] = {p: v for p, v in cv["connectors"].items() if get_provider_meta(p)}
+            if isinstance(cv.get("custom_factors"), dict):
+                cv["custom_factors"] = {fk: fv for fk, fv in cv["custom_factors"].items()
+                                        if (hit := template_field(str(fk))) and hit[0].category == ck}
+        cats[ck] = cv
+    return {**raw, "categories": cats}
 
 
 # ─── Stored sync data -> normalised records ────────────────────────────────────

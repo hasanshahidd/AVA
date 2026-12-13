@@ -612,3 +612,18 @@ def test_fields_endpoint_counts_reporting_assets_and_filled_fields(db, monkeypat
     assert (p["assets_reported"], p["category_label"], p["connected"]) == (2, "Endpoint / EDR", True)
     by = {f["key"]: f["assets_with_value"] for f in p["fields"]}
     assert (by["risk_score"], by["av_status"], by["tags"], by["exposure_level"]) == (2, 0, 0, 0)
+
+
+def test_a_stale_saved_key_drops_itself_and_keeps_every_other_weight():
+    """A connector or template field removed after the admin saved must not reset all their weights."""
+    raw = {"weight": 55, "categories": {
+        "edr": {"weight": 42,
+                "factors": {"gone_provider__gone_field": {"enabled": True, "weight": 9}},
+                "connectors": {"defender": {"weight": 70}, "gone_provider": {"weight": 10}},
+                "custom_factors": {"gone_provider__x": {"weight": 5}}},
+        "gone_category": {"weight": 1}}}
+    with pytest.raises(ValueError):
+        tel.validate_config(raw)                       # the API still rejects it on save
+    cfg = tel.validate_config(tel._known_only(raw))   # a stored copy keeps everything else
+    assert cfg["weight"] == 55 and cfg["categories"]["edr"]["weight"] == 42
+    assert cfg["categories"]["edr"]["connectors"] == {"defender": {"weight": 70.0}}
