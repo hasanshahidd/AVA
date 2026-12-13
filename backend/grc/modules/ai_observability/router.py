@@ -102,6 +102,13 @@ def local_usage_for_host(host_id: int, key: Optional[str] = Query(None, max_leng
     return host_usage(db, _tenant(db), host_id, key, _naive(since), _naive(until), host_user, offset, limit)
 
 
+@router.get("/summary", description="AI usage for the AI Overview: apps, people and PCs, per day, rule hits and the "
+            "open findings they raised (read-only)")
+def summary_view(range: Range = "30d", db: Session = Depends(get_db), user=Depends(require_view)):
+    from .summary import summary
+    return summary(db, _tenant(db), range)
+
+
 @router.get("/net-usage", description="AI services used (network watch): one host's, or every host's without host_id")
 def net_usage_view(host_id: Optional[int] = None, since: Optional[datetime] = None, until: Optional[datetime] = None,
                    db: Session = Depends(get_db), user=Depends(require_view)):

@@ -1,11 +1,11 @@
 'use client';
 
-/** Pieces of the AI Overview: KPI tiles, panels, clickable breakdown bars, the discovery trend, the hosts
- *  list, the evaluation and gateway panels and the recent AI events. Data: GET /ai-inventory/overview (aiApi.ts). */
+/** Pieces of the AI Overview: KPI tiles, panels, clickable breakdown bars and the discovery trend (What is installed),
+ *  the hosts list, the evaluation and gateway panels and the recent AI events. Data: GET /ai-inventory/overview (aiApi.ts); the usage parts are in _usage.tsx. */
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { Bar, CartesianGrid, ComposedChart, LabelList, Line, ResponsiveContainer, Tooltip, XAxis, YAxis, Area, AreaChart } from 'recharts';
-import type { LucideIcon } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, type LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { T, focusRing, utc } from '@/lib/interactive/tokens';
 import { RiskChip } from '../../assets/_ai/AiAssetPanel';
@@ -17,38 +17,60 @@ export const LINK = `text-[#005B96] hover:underline ${focusRing}`;
 const AXIS = { fontSize: 10.5, fill: '#64748B' };
 const TIP = { fontSize: 12, borderRadius: 8 };
 
+/** Change against the previous period of the same length: up / down with the percentage ("new" from zero). bad: the
+ *  direction that is bad news (more rule hits, more spend) gets the warning ink; the other direction stays neutral. */
+export function Delta({ now, prev, bad }: { now: number; prev: number; bad?: 'up' }) {
+  if (!now && !prev) return null;
+  const up = now >= prev;
+  // past +999% a percentage stops reading: say how many times as much instead
+  const txt = !prev ? 'new' : now / prev >= 10 ? `${Math.round(now / prev)}×` : `${Math.abs(Math.round(((now - prev) / prev) * 100))}%`;
+  if (now === prev) return <span className="text-[10.5px] text-[#64748B]">same as before</span>;
+  const I = up ? ArrowUpRight : ArrowDownRight;
+  return (
+    <span className="inline-flex items-center gap-px text-[10.5px] font-semibold" style={{ color: bad === 'up' && up ? '#B23A3A' : '#475569' }}
+      title={`Previous period: ${prev.toLocaleString()}`}>
+      <I className="h-3 w-3" aria-hidden /><span className="sr-only">{up ? 'up' : 'down'} </span>{txt}
+    </span>
+  );
+}
+
+/** A small trend line under a KPI (no axes: the panel charts carry those). */
+export function Spark({ values, color = '#257de0' }: { values: number[]; color?: string }) {
+  const max = Math.max(...values, 0);
+  if (values.length < 2 || !max) return null;
+  const w = 100, h = 22;
+  const pts = values.map((v, i) => `${((i / (values.length - 1)) * w).toFixed(2)},${(h - 1 - (v / max) * (h - 3)).toFixed(2)}`);
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="mt-0.5 block h-[22px] w-full" aria-hidden>
+      <polygon points={`0,${h} ${pts.join(' ')} ${w},${h}`} fill={color} fillOpacity={0.12} />
+      <polyline points={pts.join(' ')} fill="none" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 /** A KPI: a link (or an in-page button) so the number opens exactly the list behind it. Labels and subtitles wrap
- *  (never clipped or cut with an ellipsis); the group's grid stretches every tile in a row to the same height. */
-export function Kpi({ n, label, sub, tip, icon: I, tone, href, onClick }: {
+ *  (never clipped or cut with an ellipsis); the grid stretches every tile in a row to the same height. */
+export function Kpi({ n, label, sub, tip, icon: I, tone, href, onClick, delta, spark }: {
   n: ReactNode; label: string; sub?: ReactNode; tip: string; icon: LucideIcon; tone?: string; href?: string; onClick?: () => void;
+  delta?: ReactNode; spark?: ReactNode;
 }) {
-  const cls = `flex h-full min-h-[92px] min-w-0 flex-col items-start gap-0.5 rounded-[11px] border border-[#E2E5EC] bg-white px-3 py-2 text-left no-underline transition-colors hover:border-[#9cc0dd] hover:bg-[#FAFCFE] ${focusRing}`;
+  const cls = `flex h-full min-h-[96px] min-w-0 flex-col items-start gap-0.5 rounded-[11px] border border-[#E2E5EC] bg-white px-3 py-2 text-left no-underline transition-colors hover:border-[#9cc0dd] hover:bg-[#FAFCFE] ${focusRing}`;
   const body = (
     <>
       <span className="flex w-full items-start gap-1.5 text-[10.5px] font-semibold uppercase leading-[1.35] tracking-[.04em] text-[#64748B]">
         <I className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden /><span className="min-w-0 break-words">{label}</span>
       </span>
-      <b className="mt-auto whitespace-nowrap text-[21px] font-semibold leading-tight tabular-nums" style={{ color: tone ?? T.text }}>{n}</b>
-      {sub && <span className="w-full break-words text-[11px] leading-[1.35] text-[#64748B]">{sub}</span>}
+      <span className="mt-1 flex w-full flex-wrap items-baseline gap-x-1.5">
+        <b className="whitespace-nowrap text-[22px] font-semibold leading-tight tabular-nums" style={{ color: tone ?? T.text }}>{n}</b>{delta}
+      </span>
+      {spark}
+      {sub && <span className="mt-auto w-full break-words pt-0.5 text-[11px] leading-[1.35] text-[#64748B]">{sub}</span>}
     </>
   );
   const title = `${tip} Click to open the list.`;
   return href
     ? <Link href={href} className={cls} title={title} data-ai-kpi={label}>{body}</Link>
     : <button type="button" onClick={onClick} className={`${cls} cursor-pointer`} title={title} data-ai-kpi={label}>{body}</button>;
-}
-
-/** A titled group of KPI tiles (Inventory / Usage and controls): full rows only, equal tile heights. */
-export function KpiGroup({ id, title, sub, cols, children }: { id: string; title: string; sub: string; cols: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-1.5" data-ai-kpi-group={title}>
-      <header className="flex flex-wrap items-baseline gap-x-2 px-0.5">
-        <h2 id={id} className="m-0 text-[12px] font-bold uppercase tracking-[.05em] text-[#334155]">{title}</h2>
-        <p className="m-0 text-[11px] text-[#64748B]">{sub}</p>
-      </header>
-      <div className={`grid flex-1 gap-2 ${cols}`} style={{ gridAutoRows: '1fr' }} data-ai-kpis>{children}</div>
-    </section>
-  );
 }
 
 /** The "View all" link in a panel's header. */
