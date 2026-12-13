@@ -39,7 +39,6 @@ logger = logging.getLogger(__name__)
 VENDOR = "Duo"
 _HOST_RE = re.compile(r"^api-[a-z0-9]+\.duosecurity\.com$")
 _LOG_DELAY_MS = 2 * 60 * 1000
-_MAX_PAGES = 50
 # Duo `factor` values where access was allowed without a second factor being performed.
 _NO_FACTOR = {"bypass_code", "not_available", "trusted_network", "remembered_device"}  # Duo requires maxtime to be at least two minutes in the past
 
@@ -79,12 +78,13 @@ class DuoAdapter(SiemAdapter):
         mintime = min(int(since.timestamp() * 1000), maxtime - 1)
         params: Dict[str, Any] = {"mintime": mintime, "maxtime": maxtime, "limit": max(1, min(limit, 1000))}
         rows: List[Dict[str, Any]] = []
-        for _ in range(_MAX_PAGES):
+        while len(rows) < limit:
             body = ((ok(VENDOR, self._get("/admin/v2/logs/authentication", params),
                         "authentication log read").json() or {}).get("response") or {})
-            rows.extend(r for r in body.get("authlogs") or [] if isinstance(r, dict))
+            page = [r for r in body.get("authlogs") or [] if isinstance(r, dict)]
+            rows.extend(page)
             nxt = (body.get("metadata") or {}).get("next_offset")
-            if not nxt or len(rows) >= limit:
+            if not nxt or not page:
                 break
             # next_offset comes back as [timestamp_ms, txid]; it is sent back comma-joined.
             params = {**params, "next_offset": ",".join(str(x) for x in nxt) if isinstance(nxt, list) else str(nxt)}
@@ -103,19 +103,19 @@ class DuoAdapter(SiemAdapter):
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         rows: List[Dict[str, Any]] = []
         offset = 0
-        for _ in range(_MAX_DEVICE_PAGES):
+        while len(rows) < limit:
             body = ok(VENDOR, self._get("/admin/v1/endpoints", {"limit": _ENDPOINT_PAGE, "offset": offset}),
                       "endpoint list (Grant resource - Read)").json() or {}
-            rows.extend(r for r in body.get("response") or [] if isinstance(r, dict))
+            page = [r for r in body.get("response") or [] if isinstance(r, dict)]
+            rows.extend(page)
             nxt = (body.get("metadata") or {}).get("next_offset")
-            if nxt in (None, "") or len(rows) >= limit:
+            if nxt in (None, "") or not page:
                 break
             offset = int(nxt)
         return [_endpoint(r) for r in rows[:limit]]
 
 
 _ENDPOINT_PAGE = 500  # the endpoints page ceiling
-_MAX_DEVICE_PAGES = 100
 
 
 def _endpoint(r: Dict[str, Any]) -> EndpointDevice:

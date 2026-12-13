@@ -89,22 +89,97 @@ def _ipa_device():
     return a.fetch_devices()[0]
 
 
+# GET /api/v2/systeminsights/<table> rows (components.schemas.system-insights-*, JumpCloud API v2): a Windows PC
+# (sys-w) and a Mac (sys-m), so the Windows-only and macOS-only tables both have a row
+def _si(**tables):
+    return {t: {sid: [{"system_id": sid, "collection_time": "2026-12-12T10:00:00Z", **r} for r in rows]
+                for sid, rows in by.items()} for t, by in tables.items()}
+
+
+JC_TABLES = _si(
+    system_info={"sys-w": [{"hardware_vendor": "HP", "hardware_model": "ProDesk 600", "hardware_version": "G6",
+                            "hardware_serial": "CZC7", "cpu_brand": "Intel(R) Core(TM) i7", "cpu_physical_cores": 8,
+                            "cpu_logical_cores": 16, "physical_memory": "17179869184", "uuid": "4C4C4544",
+                            "computer_name": "FIN-PC-07", "hostname": "FIN-PC-07"}]},
+    os_version={"sys-w": [{"name": "Microsoft Windows 11 Pro", "version": "10.0.22631", "build": "22631",
+                           "platform": "windows", "codename": "", "install_date": "1700000000"}],
+                "sys-m": [{"name": "macOS", "version": "14.6.1", "build": "23G93", "platform": "darwin",
+                           "codename": "Sonoma"}]},
+    uptime={"sys-w": [{"days": 3, "hours": 2, "minutes": 1, "seconds": 0, "total_seconds": 266460}]},
+    secureboot={"sys-w": [{"secure_boot": 1, "setup_mode": 0}]},
+    tpm_info={"sys-w": [{"activated": 1, "enabled": 1, "owned": 1, "manufacturer_name": "IFX", "spec_version": "2.0"}]},
+    windows_security_center={"sys-w": [{"firewall": "Good", "antivirus": "Good", "autoupdate": "Poor",
+                                        "antispyware": "Good", "internet_settings": "Good",
+                                        "user_account_control": "Good", "windows_security_center_service": "Good"}]},
+    windows_security_products={"sys-w": [{"type": "Antivirus", "name": "Windows Defender", "state": "On",
+                                          "signatures_up_to_date": 1, "remediation_path": ""}]},
+    chassis_info={"sys-w": [{"chassis_types": "Desktop", "lock": "False", "security_breach": "None",
+                             "manufacturer": "HP", "serial": "CZC7"}]},
+    bitlocker_info={"sys-w": [{"drive_letter": "C:", "protection_status": 1, "conversion_status": 1,
+                               "percentage_encrypted": 100, "encryption_method": "XTS_AES_128"}]},
+    patches={"sys-w": [{"hotfix_id": "KB5048685", "description": "Security Update", "installed_on": "11/12/2024",
+                        "installed_by": "NT AUTHORITY\\SYSTEM", "csname": "FIN-PC-07"}]},
+    alf={"sys-m": [{"global_state": 1, "stealth_enabled": 0, "logging_enabled": 1, "firewall_unload": 0}]},
+    sip_config={"sys-m": [{"config_flag": "sip", "enabled": 1, "enabled_nvram": 1}]},
+    disk_encryption={"sys-m": [{"name": "/dev/disk1s1", "encrypted": 1, "type": "APFS", "encryption_status": "encrypted",
+                                "uid": "501", "user_uuid": "x"}]},
+    services={"sys-w": [{"name": "WinDefend", "display_name": "Microsoft Defender Antivirus Service", "status": "RUNNING",
+                         "start_type": "AUTO_START", "user_account": "LocalSystem", "pid": 3100}]},
+    scheduled_tasks={"sys-w": [{"name": "GoogleUpdateTaskMachineCore", "enabled": 1, "state": "ready", "hidden": 0}]},
+    startup_items={"sys-w": [{"name": "SecurityHealth", "path": "C:\\Windows\\System32\\SecurityHealthSystray.exe",
+                              "source": "HKEY_LOCAL_MACHINE", "status": "enabled", "type": "Startup Item"}]},
+    usb_devices={"sys-w": [{"vendor": "Logitech", "model": "USB Receiver", "removable": 0, "class": "3"}]},
+    logical_drives={"sys-w": [{"device_id": "C:", "file_system": "NTFS", "free_space": "50000000000",
+                               "size": "250000000000", "boot_partition": 1, "type": "Local Disk"}]},
+    certificates={"sys-w": [{"common_name": "Old Root CA", "not_valid_after": "1500000000", "self_signed": 1, "ca": 1,
+                             "store_location": "LocalMachine", "store": "Root"}]},
+    python_packages={"sys-w": [{"name": "pip", "version": "24.0", "directory": "C:\\Python312\\Lib\\site-packages"}]},
+    appcompat_shims={"sys-w": [{"executable": "setup.exe", "description": "compat", "type": "sdb"}]},
+    shared_resources={"sys-w": [{"name": "ADMIN$", "type": "2147483648", "path": "C:\\Windows"}]},
+    etc_hosts={"sys-w": [{"address": "127.0.0.1", "hostnames": "localhost"}]},
+    azure_instance_metadata={"sys-w": [{"vm_id": "1a2b", "vm_size": "Standard_D2s_v5", "location": "westeurope"}]},
+    kernel_info={"sys-w": [{"version": "10.0.22631.4602", "path": "C:\\Windows\\System32\\ntoskrnl.exe"}]},
+    connectivity={"sys-w": [{"ipv4_internet": 1, "disconnected": 0}]},
+    launchd={"sys-m": [{"label": "com.apple.backupd", "program": "/System/Library/backupd", "run_at_load": "1"}]},
+    mounts={"sys-m": [{"device": "/dev/disk1s1", "path": "/", "type": "apfs"}]},
+    crashes={"sys-m": [{"identifier": "com.apple.Safari", "type": "application", "datetime": "2026-12-01",
+                        "path": "/Applications/Safari.app"}]},
+    chrome_extensions={"sys-m": [{"name": "Google Docs Offline", "identifier": "ghbm", "version": "1.81"}]},
+    shared_folders={"sys-m": [{"name": "Public", "path": "/Users/Shared/Public"}]},
+    alf_exceptions={"sys-m": [{"path": "/Applications/Zoom.app", "state": 1}]},
+    managed_policies={"sys-m": [{"domain": "com.apple.screensaver", "name": "askForPassword", "value": "1"}]},
+    sharing_preferences={"sys-m": [{"remote_login": 1, "screen_sharing": 0, "file_sharing": 0, "remote_management": 0,
+                                    "internet_sharing": 0}]},
+    wifi_status={"sys-m": [{"security_type": "WPA2 Personal", "interface": "en0", "channel": 36}]},
+    battery={"sys-m": [{"health": "Good", "condition": "Normal", "cycle_count": 212}]},
+)
+JC_SOFTWARE = _si(programs={"sys-w": [{"name": "7-Zip", "version": "23.01", "publisher": "Igor Pavlov"}]},
+                  apps={"sys-m": [{"display_name": "Safari", "bundle_short_version": "18.1", "name": "Safari.app"}]},
+                  linux_packages={})
+
+
+def _jc_devices():
+    return [jumpcloud._system_to_device({**JC_SYSTEM, "_id": sid}, JC_TABLES, JC_SOFTWARE) for sid in ("sys-w", "sys-m")]
+
+
 CASES = {
     "okta": lambda: okta._device(OKTA_DEVICE),
     "okta_directory": lambda: okta._device(OKTA_DEVICE),
-    "jumpcloud": lambda: jumpcloud._system_to_device(JC_SYSTEM),
-    "jumpcloud_directory": lambda: jumpcloud._system_to_device(JC_SYSTEM),
+    "jumpcloud": _jc_devices,
+    "jumpcloud_directory": _jc_devices,
     "freeipa_directory": _ipa_device,
 }
 
 
 @pytest.mark.parametrize("provider", sorted(CASES))
 def test_whole_record_reaches_the_asset(provider):
-    raw = CASES[provider]().raw
+    devices = CASES[provider]()
     fields = PROVIDER_REGISTRY[provider].asset_fields
-    data = pick_fields(fields, raw)
+    data, leaks = {}, []
+    for d in devices if isinstance(devices, list) else [devices]:
+        data.update(pick_fields(fields, d.raw))
+        leaks += [k for k in flatten_record(d.raw) if any(w in k.lower() for w in PERSONAL)]
     assert sorted(f.key for f in fields if f.key not in data) == []          # every template path matches the shape
-    leaks = [k for k in flatten_record(raw) if any(w in k.lower() for w in PERSONAL)]
     assert leaks == []
 
 

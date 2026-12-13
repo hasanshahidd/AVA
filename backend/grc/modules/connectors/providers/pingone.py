@@ -28,7 +28,6 @@ from ._adapter_kit import (FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, first_page_
 logger = logging.getLogger(__name__)
 
 VENDOR = "PingOne"
-_MAX_PAGES = 50
 _REGIONS = {"com": "North America", "eu": "Europe", "ca": "Canada", "asia": "Asia-Pacific"}
 
 
@@ -92,11 +91,12 @@ class PingOneAdapter(SiemAdapter):
         params: Optional[Dict[str, Any]] = {"filter": f'recordedat gt "{iso_z(since)}"',
                                             "limit": max(1, min(limit, 1000))}
         events: List[SecurityEvent] = []
-        for _ in range(_MAX_PAGES):
+        while url and len(events) < limit:
             body = ok(VENDOR, self._get(url, params), "audit activity read").json()
-            events.extend(_activity_to_event(r) for r in first_page_items(body, "_embedded", "activities"))
+            page = [_activity_to_event(r) for r in first_page_items(body, "_embedded", "activities")]
+            events.extend(page)
             url, params = ((body.get("_links") or {}).get("next") or {}).get("href"), None  # href carries the query
-            if not url or len(events) >= limit or not same_origin(url, base):
+            if not page or (url and not same_origin(url, base)):
                 break
         return events[:limit]
 

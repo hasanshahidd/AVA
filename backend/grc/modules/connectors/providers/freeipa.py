@@ -131,8 +131,10 @@ class FreeIpaDirectoryAdapter(DirectoryAdapter):
         return out
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        self.read_notes: Dict[str, str] = {}
         found = self._rpc("host_find", [], {"all": True, "sizelimit": 0})
         if found.get("truncated"):
+            self.read_notes["hosts"] = "truncated by the server search size limit (ipasearchrecordslimit)"
             logger.warning("FreeIPA host_find was truncated by the server search size limit "
                            "(ipasearchrecordslimit); only the first %s hosts are read", found.get("count"))
         hosts = [e for e in (found.get("result") or [])[:limit] if isinstance(e, dict) and _first(e, "fqdn")]
@@ -140,28 +142,33 @@ class FreeIpaDirectoryAdapter(DirectoryAdapter):
         out: List[EndpointDevice] = []
         for e in hosts:
             # one-value LDAP lists flattened, so the asset fields read plain values
-            raw = {k: v[0] if isinstance(v, list) and len(v) == 1 else v for k, v in e.items()}
-            raw.update(enrolment.get(_first(e, "fqdn")) or {})
+            raw = {k: v[0] if isinstance(v, list) and len(v) == 1 else v
+                   for k, v in {**e, **(enrolment.get(_first(e, "fqdn")) or {})}.items()}
             out.append(EndpointDevice(device_id=_first(e, "ipauniqueid") or _first(e, "fqdn"),
                                       host_name=_first(e, "fqdn"), mac_address=_first(e, "macaddress"),
                                       os_name=_first(e, "nsosversion"), raw=raw))
         return out
 
     def _host_enrolment(self, fqdns: List[Optional[str]]) -> Dict[str, Dict[str, Any]]:
-        """{fqdn: {has_keytab, has_password}} from host_show (only it computes them). Best effort."""
+        """{fqdn: the whole host_show (all=True) entry}: everything host_find gives plus what only host_show computes
+        (has_keytab / has_password enrolment, the decoded certificate, managing hosts). Best effort: a failed batch
+        leaves those hosts with their host_find record, noted in read_notes."""
         out: Dict[str, Dict[str, Any]] = {}
         names = [f for f in fqdns if f]
+        failed = 0
         for i in range(0, len(names), _BATCH):
-            calls = [{"method": "host_show", "params": [[f], {}]} for f in names[i:i + _BATCH]]
+            calls = [{"method": "host_show", "params": [[f], {"all": True}]} for f in names[i:i + _BATCH]]
             try:
                 results = self._rpc("batch", calls, {}).get("results") or []
             except Exception:  # noqa: BLE001 - the registry itself still lands; enrolment stays unmeasured
                 logger.warning("FreeIPA host_show batch failed; host enrolment not read", exc_info=True)
+                failed += len(calls)
                 continue
             for item in results:
                 entry = (item or {}).get("result") if isinstance(item, dict) else None
                 if isinstance(entry, dict) and _first(entry, "fqdn"):
-                    out[_first(entry, "fqdn")] = {k: entry[k] for k in ("has_keytab", "has_password") if k in entry}
+                    out[_first(entry, "fqdn")] = entry
+        self.read_notes["host_show"] = f"{len(out)} of {len(names)} read" + (f", {failed} failed" if failed else "")
         return out
 
 

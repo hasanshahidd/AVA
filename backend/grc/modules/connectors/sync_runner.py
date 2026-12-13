@@ -244,8 +244,9 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
     if cat in ("siem", "edr", "identity"):  # all SiemAdapter event feeds
         result = adapter.run_sync(since=conn.last_sync_at)
         _write_devices(getattr(adapter, "devices", None) or [], conn, db, result)
-        if getattr(adapter, "read_notes", None):  # which optional reports were read, cut short or refused
-            result.details["extra_reads"] = adapter.read_notes
+        _note_extra_reads(adapter, result)
+        if cat == "identity":
+            _count_unmatched_event_hosts(db, conn, result)
         return result
     if cat == "pentest":
         result = adapter.run_sync(since=conn.last_sync_at)
@@ -879,7 +880,7 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
     if not meta:
         return
     from ...services.connector_asset import land_host_reads, land_software, upsert_reported_asset, write_connector_vulns
-    created = updated = programs = 0
+    created = updated = programs = unidentified = 0
     vuln_batches = []
     for d in devices:
         try:
@@ -893,8 +894,10 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
                     raw=d.raw or {}, last_seen=d.last_seen,
                     extra={"agent_status": d.agent_status, "isolated": d.isolated})
                 if asset is not None:
-                    land_host_reads(asset, d.host_reads)
+                    # a directory twin shares its identity connector's device read, so both are one writer
+                    land_host_reads(asset, d.host_reads, conn.integration_type.removesuffix("_directory"))
                     programs += 1 if land_software(db, asset, d.software) else 0
+            unidentified += 1 if asset is None else 0
             if asset is not None:
                 created += 1 if is_new else 0
                 updated += 0 if is_new else 1
@@ -906,6 +909,8 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
     db.commit()
     result.details["assets"] = {"devices": len(devices), "created": created, "updated": updated,
                                 **({"software_lists": programs} if programs else {})}
+    if unidentified:  # no serial, MAC, host name or IP to match or name an asset by: counted, never dropped silently
+        result.details.setdefault("unmatched", {})["devices without an identity"] = unidentified
     if vuln_batches:  # after the commit: the register writer commits per host
         try:
             result.details["assets"]["vulnerabilities"] = write_connector_vulns(
@@ -1138,4 +1143,32 @@ def _sync_directory(adapter, conn: IntegrationConnection, db: Session,
                 result.errors.append(f"devices: {exc}")
         else:
             _write_devices(devices, conn, db, result)
+            _note_extra_reads(adapter, result)
     return result
+
+
+def _count_unmatched_event_hosts(db: Session, conn: IntegrationConnection, result: SyncResult) -> None:
+    """Sign-in events that name a device link to its asset through Risk Posture's matcher (telemetry.match_asset,
+    by host name); count the ones whose host is in no asset, after this sync's devices were written."""
+    try:
+        from ..risk_posture.telemetry import match_asset
+        hosts: Dict[str, int] = {}
+        for e in result.details.get("events") or []:
+            h = str((e or {}).get("host") or "").strip()
+            if h:
+                hosts[h] = hosts.get(h, 0) + 1
+        missing = sum(n for h, n in hosts.items() if match_asset(db, conn.tenant_id, {"host": h}) is None)
+    except Exception:  # noqa: BLE001 - a count on the history row never fails the sync
+        logger.exception("sign-in host linkage count failed")
+        return
+    if missing:
+        result.details.setdefault("unmatched", {})["sign-in events naming a host not in inventory"] = missing
+
+
+def _note_extra_reads(adapter, result: SyncResult) -> None:
+    """Which optional reports were read, cut short or refused (read_notes), and how many report rows named a
+    device the device list did not return (unmatched), on the sync history row so the gap is visible."""
+    if getattr(adapter, "read_notes", None):
+        result.details["extra_reads"] = adapter.read_notes
+    if getattr(adapter, "unmatched", None):
+        result.details.setdefault("unmatched", {}).update(adapter.unmatched)
