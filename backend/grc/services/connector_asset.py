@@ -17,6 +17,7 @@ overwritten.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -141,6 +142,38 @@ def write_section(asset, *, provider: str, label: str, category: str, connection
     asset.platform_properties = props
 
 
+_GLUED = re.compile(r"(?<=[a-z])(?=[A-Z0-9])")
+
+
+def same_shape(columns: Dict[str, Any]) -> Dict[str, Any]:
+    """Connector column values in the form the agent / agentless paths store them (owner rule: the same
+    result whichever path read the host): MAC as aa:bb:cc:dd:ee:ff, 'Windows11' as 'Windows 11'."""
+    from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
+    out = dict(columns)
+    if isinstance(out.get("primary_mac"), str):
+        out["primary_mac"] = normalize_mac(out["primary_mac"]) or out["primary_mac"]
+    os_v = out.get("os_version")
+    if isinstance(os_v, str) and os_v.lower().startswith("windows"):
+        out["os_version"] = _GLUED.sub(" ", os_v)          # Defender: 'Windows11', 'WindowsServer2022'
+    return out
+
+
+def _fill_os(asset, data: Dict[str, Any]) -> None:
+    """OS family / normalized key / build / edition from the connector's OS text, through the same parser the
+    agentless collect uses, so CIS matching and the OS screens read a connector host like a scanned one.
+    An OS an agent or scan already detected is never touched."""
+    if getattr(asset, "os_family", None):
+        return
+    text = " ".join(str(v) for v in (getattr(asset, "os_version", None), data.get("os_release")) if v)
+    try:
+        from grc.modules.compliance_plugins.services.os_detector import normalize_os_string
+        fam, norm, build, edition = normalize_os_string(text)
+    except Exception:  # noqa: BLE001 - OS parsing must never break the sync
+        logger.warning("connector OS normalise failed for %r", text, exc_info=True)
+        return
+    fill_empty(asset, {"os_family": fam, "os_normalized": norm, "os_build": build, "os_edition": edition})
+
+
 def fill_empty(asset, columns: Dict[str, Any]) -> None:
     """Set a column only when the asset has no value yet and the connector gives one."""
     for col, val in columns.items():
@@ -224,10 +257,17 @@ def upsert_reported_asset(db, *, tenant_id: int, meta, connection_id: Optional[i
                         asset_type="infrastructure", origin_source="connector")
         db.add(asset)
     registered = {f.column: _dig(raw, f.path) for f in meta.asset_fields if f.column}
-    fill_empty(asset, {**{k: v for k, v in registered.items() if isinstance(v, (str, int, float))}, **columns})
+    shaped = same_shape({**{k: v for k, v in registered.items() if isinstance(v, (str, int, float))}, **columns})
+    for col in ("primary_mac", "os_version"):   # this connector's own earlier value, stored before it was shaped
+        cur = getattr(asset, col, None)
+        if cur and cur != shaped.get(col) and same_shape({col: cur})[col] == shaped.get(col):
+            setattr(asset, col, shaped[col])
+    fill_empty(asset, shaped)
+    data = pick_fields(meta.asset_fields, raw)
+    _fill_os(asset, data)
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
                   connection_id=connection_id, record_id=record_id,
-                  data=pick_fields(meta.asset_fields, raw), last_seen=last_seen, extra=extra, raw=raw)
+                  data=data, last_seen=last_seen, extra=extra, raw=raw)
     # Last seen = when the vendor last heard from the device (an off PC must not look seen at every sync);
     # a fresher agent / scan time is kept, but this connector corrects its own earlier value. No vendor time: sync time.
     source = f"{meta.category}:{meta.provider}"

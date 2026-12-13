@@ -163,7 +163,7 @@ def test_google_devices_land_on_assets_and_score(monkeypatch, db):
     assert (sec["data"]["cpu"], sec["data"]["tpm_firmware"], sec["data"]["lan_ip"]) == (
         "Intel(R) Core(TM) i5-1235U", "2.3.3", "10.20.4.17")
     assert "bank.com" not in str(sec["data"])                       # owner e-mails never kept as fields
-    assert known.os_version == "ChromeOS (agent)" and known.primary_mac == "a0b1c2d3e4f5"
+    assert known.os_version == "ChromeOS (agent)" and known.primary_mac == "a0:b1:c2:d3:e4:f5"
     by = _factors(known)
     assert by["google_workspace__auto_update_end"]["score"] == 0.8 and by["google_workspace__boot_mode"]["score"] == 0.0
     assert by["google_workspace__os_compliance"]["score"] == 0.6
