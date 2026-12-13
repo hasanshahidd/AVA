@@ -150,6 +150,32 @@ def reported_by(asset) -> List[Dict[str, Any]]:
             for k, s in pp.items() if k.startswith(PREFIX) and isinstance(s, dict)]
 
 
+EDR_FRESH_DAYS = 7  # Risk Posture's EDR freshness window (risk_posture/telemetry.py)
+
+
+def edr_protection(asset, now: Optional[datetime] = None) -> List[str]:
+    """Labels of EDR connectors that protect this asset: sensor installed (Defender also lists devices it
+    only discovered, onboarding "CanBeOnboarded") and reported within EDR_FRESH_DAYS.
+    The asset page's Security snapshot applies the same rule (assets/[id]/_overview-map.ts)."""
+    now = now or datetime.now(timezone.utc)
+    pp = getattr(asset, "platform_properties", None)
+    out = []
+    for k, s in (pp.items() if isinstance(pp, dict) else ()):
+        if not (k.startswith(PREFIX) and isinstance(s, dict) and s.get("category") == "edr"):
+            continue
+        if str((s.get("data") or {}).get("onboarding", "onboarded")).lower() != "onboarded":
+            continue
+        try:
+            seen = datetime.fromisoformat(str(s.get("last_seen") or s.get("synced_at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=timezone.utc)
+        if (now - seen).total_seconds() <= EDR_FRESH_DAYS * 86400:
+            out.append(s.get("label") or s.get("provider") or k[len(PREFIX):])
+    return out
+
+
 def _journal_created(db, asset, label: str) -> None:
     """New rows are not dirty, so the change journal never sees them: record the creation here."""
     try:

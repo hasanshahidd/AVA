@@ -216,3 +216,23 @@ def test_percentage_risk_score_is_scored():
     from grc.services.connector_asset import score_value
     f = next(f for f in PROVIDER_REGISTRY["bitdefender_gravityzone"].asset_fields if f.key == "risk_score")
     assert score_value(f, "81%") == pytest.approx(0.81) and score_value(f, 40) == pytest.approx(0.4)
+
+
+def test_edr_protection_counts_only_installed_recent_sensors():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from grc.services.connector_asset import edr_protection
+    now = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)
+    sec = lambda **kw: {"category": "edr", "label": "Defender", **kw}
+    asset = lambda pp: SimpleNamespace(platform_properties=pp)
+    recent = (now - timedelta(days=1)).isoformat()
+    old = (now - timedelta(days=30)).isoformat()
+    assert edr_protection(asset({"connector_defender": sec(last_seen=recent, data={"onboarding": "Onboarded"})}), now) == ["Defender"]
+    # discovered by Defender but never onboarded: not protected
+    assert edr_protection(asset({"connector_defender": sec(last_seen=recent, data={"onboarding": "CanBeOnboarded"})}), now) == []
+    # sensor stopped reporting a month ago: not protected
+    assert edr_protection(asset({"connector_defender": sec(last_seen=old, data={})}), now) == []
+    # vendors without an onboarding field count when recent; non-EDR sections never count
+    assert edr_protection(asset({"connector_crowdstrike": sec(label="CrowdStrike", last_seen=recent[:19], data={}),
+                                 "connector_servicenow_cmdb": {"category": "cmdb", "last_seen": recent}}), now) == ["CrowdStrike"]
+    assert edr_protection(asset(None), now) == []

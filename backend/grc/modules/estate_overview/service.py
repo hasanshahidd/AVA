@@ -32,7 +32,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from grc.modules.sbp_inventory import service as sbp
 from grc.modules.asset_discovery.services.external_probe import fresh_tls
 from grc.modules.sbp_inventory.vendor_feeds import db_label
-from grc.services.connector_asset import reported_by
+from grc.services.connector_asset import edr_protection, reported_by
 
 EXTERNAL = ("Web application", "API", "Remote / admin service", "Domain / subdomain", "Unidentified")
 INTERNAL = ("Server", "Workstation / endpoint", "Database", "Network device",
@@ -656,7 +656,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
             rep = reported_by(a)
             for r in rep:
                 conn_c[r.get("label") or r.get("provider")] += 1
-            edr_conn = any(r.get("category") == "edr" for r in rep)
+            edr_conn = bool(edr_protection(a))
             sec["edr_connector"] += edr_conn
             sec["edr_any"] += edr_conn or bool(isinstance(sp, dict) and sp.get("has_edr"))
             if isinstance(sp, dict) and sp:

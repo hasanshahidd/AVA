@@ -727,16 +727,28 @@ export interface OverviewOpts {
 
 export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
   const pp = asset?.platform_properties || {};
-  // An EDR connector (Defender, CrowdStrike, …) that reports this host protects it, as on the estate overview
-  // (estate_overview/service.py edr_conn); the host agent's own scan alone missed it.
-  const edrConnectors: string[] = Object.entries(pp as Record<string, any>)
+  // An EDR connector (Defender, CrowdStrike, …) protects this host only when its sensor is installed (Defender
+  // also lists devices it merely discovered: onboarding "CanBeOnboarded") and reported within 7 days, Risk
+  // Posture's EDR freshness window. Same rule as edr_protection() in services/connector_asset.py.
+  const edrRecords = Object.entries(pp as Record<string, any>)
     .filter(([k, v]) => k.startsWith('connector_') && v && typeof v === 'object' && v.category === 'edr')
-    .map(([k, v]) => v.label || v.provider || k.slice('connector_'.length));
+    .map(([k, v]) => {
+      const seen = Date.parse(v.last_seen || v.synced_at || '');
+      return {
+        label: String(v.label || v.provider || k.slice('connector_'.length)),
+        installed: String(v.data?.onboarding ?? 'onboarded').toLowerCase() === 'onboarded',
+        days: Number.isNaN(seen) ? Infinity : (Date.now() - seen) / 86_400_000,
+      };
+    });
+  const edrConnectors = edrRecords.filter((r) => r.installed && r.days <= 7).map((r) => r.label);
+  const edrNotCounted = edrRecords.filter((r) => !(r.installed && r.days <= 7)).map((r) =>
+    !r.installed ? `${r.label} (not installed)` : r.days === Infinity ? `${r.label} (no recent data)` : `${r.label} (last seen ${Math.round(r.days)} days ago)`);
   const kind = (asset?.platform_kind && asset.platform_kind !== 'server') ? asset.platform_kind
     : (asset?.os_family || asset?.platform_kind === 'server' ? 'server' : (asset?.platform_kind || 'server'));
   const software = o.software || asset?.detected_software_json || [];
   const posture = o.posture || asset?.security_posture || {};
   const hasEdr = !!posture?.has_edr || edrConnectors.length > 0;
+  const isProtected = !!posture?.endpoint_protected || edrConnectors.length > 0;
   const dash = (v: any) => (isEmpty(v) ? '—' : v);
   const date = (s: any) => (s ? String(s).slice(0, 10) : '—');
   const K = o.kpis || {};
@@ -1058,8 +1070,11 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       // false alarm (it reads as a finding). Show the honest state in a neutral tone.
       signals: outside ? extSignals : [
         { label: 'Antivirus', value: posture?.has_antivirus ? (posture.antivirus_products?.join(', ') || 'Present') : 'None detected', tone: posture?.has_antivirus ? 'ok' : 'bad' },
-        { label: 'EDR', value: hasEdr ? [...(posture?.has_edr ? (posture.edr_products?.length ? posture.edr_products : ['Present']) : []), ...edrConnectors].join(', ') : (posture?.edr_stopped?.length ? `${posture.edr_stopped.join(', ')} (stopped)` : 'None detected'), tone: hasEdr ? 'ok' : 'bad' },
-        { label: 'Endpoint Protected', value: posture?.endpoint_protected || edrConnectors.length ? 'Yes' : 'No', tone: posture?.endpoint_protected || edrConnectors.length ? 'ok' : 'bad' },
+        { label: 'EDR', value: hasEdr ? [...(posture?.has_edr ? (posture.edr_products?.length ? posture.edr_products : ['Present']) : []), ...edrConnectors].join(', ')
+            : edrNotCounted.length ? edrNotCounted.join(', ')
+            : (posture?.edr_stopped?.length ? `${posture.edr_stopped.join(', ')} (stopped)` : 'None detected'),
+          tone: hasEdr ? 'ok' : edrNotCounted.length ? 'warn' : 'bad' },
+        { label: 'Endpoint Protected', value: isProtected ? 'Yes' : 'No', tone: isProtected ? 'ok' : 'bad' },
         { label: 'Packages Found', href: '?a.ov=software', value: String(posture?.software_total ?? software.length), tone: 'muted' },
       ],
       softwareHeaders: ['Name', 'Version', 'Tracked as asset'],
