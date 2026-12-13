@@ -19,7 +19,7 @@ import {
   compact, ms, pct, shortWhen, usd, when,
 } from '../../_ui';
 import { SessionActions } from '../../_session_actions';
-import { ActivityBox, ChatView, type ChatFilter } from './_chat';
+import { ActivityBox, ChatView, chatFilterFromUrl, chatRange, type ChatFilter } from './_chat';
 
 type View = 'chat' | 'steps' | 'tools';
 const VIEWS_LOCAL = [{ value: 'chat', label: 'Chat' }, { value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
@@ -410,6 +410,9 @@ const median = (xs: number[]) => {
   return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2);
 };
 
+/** The first turn to load so that turn `idx` (1-based, whole session) is in view: the start of its page of 20. */
+const chatStart = (idx: number) => Math.floor((idx - 1) / CHAT_PAGE) * CHAT_PAGE;
+
 export default function SessionPage() {
   const { id } = useParams<{ id: string }>();
   const sid = decodeURIComponent(id);
@@ -419,8 +422,11 @@ export default function SessionPage() {
   const local = !!d?.session.origin;
   const [view, setView] = useState<View | null>(null);
   const shownView: View = view ?? (local ? 'chat' : 'steps');
-  const [chat, setChat] = useState<ChatFilter>(() => ({ since: search.get('from') ?? undefined, until: search.get('to') ?? undefined, offset: 0 }));
-  const [target, setTarget] = useState<number | null>(null);
+  // ?turn=N opens the chat at that turn; else ?range= (the sessions list) or ?from=&to= (an app's sessions) pick the range
+  const turnParam = Number(search.get('turn')) || null;
+  const [chat, setChat] = useState<ChatFilter>(() => (turnParam ? { ...chatRange('all'), start: chatStart(turnParam) }
+    : chatFilterFromUrl(search.get('range'), search.get('from'), search.get('to'))));
+  const [target, setTarget] = useState<number | null>(turnParam);
   const [stepsPage, setStepsPage] = useState(0);
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [stepTarget, setStepTarget] = useState<number | null>(null);
@@ -439,15 +445,15 @@ export default function SessionPage() {
     document.getElementById(`turn-${stepTarget}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     setStepTarget(null);
   }, [stepTarget, stepsPage, shownView]);
-  // a prompt's number: the whole conversation unfiltered, on the page that holds it
+  // a turn's number: scrolled to if the chat has it loaded, else the whole chat loaded from the part that holds it
   const jump = (idx: number) => {
     if (!local) { pickStep(idx); return; }
     setView('chat');
-    setChat({ offset: Math.floor((idx - 1) / CHAT_PAGE) * CHAT_PAGE });
+    if (!document.getElementById(`prompt-${idx}`)) setChat({ ...chatRange('all'), start: chatStart(idx) });
     setTarget(idx);
     document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-  const allHits = local ? () => { setView('chat'); setChat({ only: 'rule_hits', offset: 0 }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } : null;
+  const allHits = local ? () => { setView('chat'); setChat({ ...chatRange('all'), only: 'rule_hits' }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } : null;
 
   const hits = (d?.rule_hit_groups ?? []).reduce((n, g) => n + g.count, 0) || (d?.rule_hits.length ?? 0);
   const durations = useMemo(() => (d?.ribbon ?? []).map((r) => r.duration_ms), [d?.ribbon]);
@@ -479,8 +485,8 @@ export default function SessionPage() {
             </span>
           </div>
           {shownView === 'chat' && local ? (
-            <Box title="Conversation" sub="Your prompts on the right, the AI's answers on the left, each with its own time, tokens and cost">
-              <ChatView sid={sid} f={chat} setF={setChat} canSearch={d.can_read_content} target={target} onTargetShown={clearTarget} />
+            <Box title="Conversation" sub="Like a chat: newest at the bottom, older turns load on top. Prompts on the right; the AI's steps and answer on the left, in the order they happened">
+              <ChatView sid={sid} f={chat} setF={setChat} canSearch={d.can_read_content} target={target} onTargetShown={clearTarget} onJump={jump} />
             </Box>
           ) : shownView === 'tools' ? <ToolsView d={d} onPick={jump} /> : (
             <StepsView d={d} sid={sid} page={stepsPage} setPage={setStepsPage} open={open} setOpen={setOpen} onPick={pickStep} />

@@ -2,9 +2,9 @@
 
 /** One tool call of a chat as one line: icon, tool, what it was asked in a few words (the command, the file, the URL,
  *  the click), how long it took and whether it failed; opened, the full input and output. Private to the chat. */
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useState } from 'react';
 import {
-  Bot, ChevronDown, ChevronRight, FilePen, FileText, Globe, ListChecks, MousePointerClick, Plug, Search, Send, Terminal, Wrench, type LucideIcon,
+  Bot, ChevronDown, ChevronRight, FilePen, FileText, Globe, ListChecks, MousePointerClick, PanelRightOpen, Plug, Search, Send, Terminal, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { ChatItem } from '../../_api';
@@ -141,27 +141,39 @@ function DetailText({ d }: { d: Detail }) {
   );
 }
 
-/** One call, one line; opened: `nested` (a sub-agent's own timeline), then what it was asked and the result. */
-export function ToolStep({ c, nested, note }: { c: ToolCall; nested?: ReactNode; note?: string }) {
-  const [open, setOpen] = useState(false);
-  const id = useId();
+/** The line's content: icon, tool, what it was asked, how long, failed. */
+export function StepSummary({ c, note }: { c: ToolCall; note?: string }) {
   const failed = failedCall(c);
   const toolMs = c.input?.tool_ms ?? c.output?.tool_ms;
   const Icon = iconOf(c.tool);
   return (
+    <>
+      <Icon size={13} className="shrink-0" aria-hidden style={{ color: failed ? T.danger : T.warning }} />
+      <span className="max-w-[45%] shrink-0 truncate font-semibold" style={{ color: T.ink2 }} title={c.tool}>{friendlyTool(c.tool)}</span>
+      <DetailText d={detailOf(c)} />
+      {note && <span className="shrink-0 text-[11px]" style={{ color: T.base }}>{note}</span>}
+      {toolMs ? <span className="shrink-0 text-[11px] tabular-nums" style={{ color: T.muted }}>{ms(toolMs)}</span> : null}
+      {failed && <span className="shrink-0 rounded-full px-1.5 text-[10.5px] font-semibold" style={{ color: T.danger, background: '#FEE2E2' }}>failed</span>}
+    </>
+  );
+}
+
+/** One call, one line; opened: what it was asked and the result. With `onOpen` (a sub-agent's step) a click opens the side window instead. */
+export function ToolStep({ c, note, onOpen }: { c: ToolCall; note?: string; onOpen?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const failed = failedCall(c);
+  const chevron = { size: 12, className: 'shrink-0', 'aria-hidden': true, style: { color: T.faint } } as const;
+  return (
     <li className="min-w-0" data-chat="tool" data-chat-failed={failed || undefined}>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={id}
+      <button type="button" onClick={onOpen ?? (() => setOpen((v) => !v))}
+        {...(onOpen ? { 'aria-haspopup': 'dialog' as const } : { 'aria-expanded': open, 'aria-controls': id })}
         className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-[3px] text-left text-[12px] ${failed ? 'hover:bg-[#FBE7E7]' : 'hover:bg-[#F1F4F6]'} ${focusRing}`}
         style={failed ? { background: '#FDF3F3' } : undefined}>
-        {open ? <ChevronDown size={12} className="shrink-0" aria-hidden style={{ color: T.faint }} /> : <ChevronRight size={12} className="shrink-0" aria-hidden style={{ color: T.faint }} />}
-        <Icon size={13} className="shrink-0" aria-hidden style={{ color: failed ? T.danger : T.warning }} />
-        <span className="max-w-[45%] shrink-0 truncate font-semibold" style={{ color: T.ink2 }} title={c.tool}>{friendlyTool(c.tool)}</span>
-        <DetailText d={detailOf(c)} />
-        {note && <span className="shrink-0 text-[11px]" style={{ color: T.base }}>{note}</span>}
-        {toolMs ? <span className="shrink-0 text-[11px] tabular-nums" style={{ color: T.muted }}>{ms(toolMs)}</span> : null}
-        {failed && <span className="shrink-0 rounded-full px-1.5 text-[10.5px] font-semibold" style={{ color: T.danger, background: '#FEE2E2' }}>failed</span>}
+        {onOpen ? <PanelRightOpen {...chevron} /> : open ? <ChevronDown {...chevron} /> : <ChevronRight {...chevron} />}
+        <StepSummary c={c} note={note} />
       </button>
-      {open && <div id={id} className="mb-1.5 ml-5 mt-1 flex min-w-0 flex-col gap-2">{nested}<CallDetail c={c} /></div>}
+      {open && <div id={id} className="mb-1.5 ml-5 mt-1 min-w-0"><CallDetail c={c} /></div>}
     </li>
   );
 }
