@@ -196,7 +196,10 @@ def linux_ssh_runner(check_definition: Dict[str, Any], credentials: Dict[str, An
             connect_kwargs["password"] = password
         client.connect(**connect_kwargs)
 
-        stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+        # Non-root: let the check's errors reach stderr (stdout + exit code are unchanged) so a
+        # permission failure is seen as such instead of an empty "not configured".
+        run_cmd = command if user == "root" else _SWALLOWS_ERRORS.sub("", command)
+        stdin, stdout, stderr = client.exec_command(run_cmd, timeout=timeout)
         out = stdout.read().decode("utf-8", errors="replace")
         err = stderr.read().decode("utf-8", errors="replace")
         rc = stdout.channel.recv_exit_status()
@@ -212,11 +215,18 @@ def linux_ssh_runner(check_definition: Dict[str, Any], credentials: Dict[str, An
         except Exception:
             pass
 
-    return evaluate_ssh_result(check_definition, out, rc, err, command=command)
+    return evaluate_ssh_result(check_definition, out, rc, err, command=command, login_is_root=(user == "root"))
+
+
+# Same as the agent results endpoint (agents_router._UNEVALUABLE_EXIT): no evidence either way.
+_UNEVALUABLE_EXIT = {-1: "the check timed out or could not start", 127: "the check command was not found"}
+_SWALLOWS_ERRORS = re.compile(r"2>\s*/dev/null")
+_NO_RIGHTS = re.compile(r"permission denied|operation not permitted|must be root|are you root|\(13:", re.I)
 
 
 def evaluate_ssh_result(check_definition: Dict[str, Any], out: str, rc: int,
-                        err: str = "", command: Optional[str] = None) -> RunnerResult:
+                        err: str = "", command: Optional[str] = None,
+                        login_is_root: bool = True) -> RunnerResult:
     """Score a linux_ssh/netdev_ssh check from its RAW output + exit status.
 
     This is the SAME scoring the live SSH runner applies, factored out so an agent
@@ -233,6 +243,21 @@ def evaluate_ssh_result(check_definition: Dict[str, Any], out: str, rc: int,
     # compliant. This runner serves Linux, Cisco/netdev and the SQL benchmarks,
     # so the same false-pass class applies to all of them.
     no_evidence = (rc != 0) and not (out or "").strip()
+    raw = {"command": command, "exit_status": rc, "stdout": (out or "")[:8192],
+           "stderr": (err or "")[:2048], "expectation_detail": detail}
+    if rc in _UNEVALUABLE_EXIT:
+        return RunnerResult(status="error", summary=f"Could not evaluate: {_UNEVALUABLE_EXIT[rc]}.",
+                            error_message=(err or "")[:500] or _UNEVALUABLE_EXIT[rc], raw_output=raw)
+    # A non-root login that was refused: no evidence, not a fail (live: `nginx -T` as a sudo-less
+    # user returned nothing -> 7 false fails vs the root agent).
+    if not ok and no_evidence and not login_is_root and _NO_RIGHTS.search(err or ""):
+        return RunnerResult(
+            status="error",
+            summary=("Indeterminate — this login is not root and the check was refused "
+                     "(permission denied). Scan with a root login or the CAIVA agent. This is NOT a fail."),
+            error_message=(err or "")[:500],
+            raw_output={**raw, "suppressed_verdict": "failed"},
+        )
     if ok and no_evidence:
         return RunnerResult(
             status="error",
