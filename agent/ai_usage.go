@@ -459,6 +459,9 @@ type usageState struct {
 // errUsageReset ends a run whose positions the server told it to drop; the next run reads the history again.
 var errUsageReset = errors.New("AI usage: the server has none of this host's history, reading it again")
 
+// errUsageReread ends a run whose server asked for some programs to be read again (their reading rules changed).
+var errUsageReread = errors.New("AI usage: the server asked for some programs to be read again (new reading rules); next run reads them")
+
 func usageLoadStateEmpty() usageState {
 	return usageState{Off: map[string]int64{}, Line: map[string]int64{}, Mark: map[string]string{},
 		Cur: map[string]json.RawMessage{}, Gap: map[string]usageGap{}}
@@ -739,7 +742,7 @@ func usageRun(apiToken string, deadline time.Time) (bool, error) {
 		}
 		if len(reply.ResetKeys) > 0 {
 			usageSaveState(usageDropKeys(next, files, reply.ResetKeys))
-			return errUsageReset
+			return errUsageReread
 		}
 		st, pending, pendingBytes, pushed = cloneState(next), nil, 0, true
 		usageSaveState(st)
