@@ -9,6 +9,10 @@ and timestamp formats drift across releases. Parsing is therefore defensive
 and version-tolerant — every field is read through candidate-name fallbacks,
 a malformed entry is skipped rather than failing the whole pull, and an
 empty/unparseable response degrades to [].
+
+Every page is read (a server that ignores paging is caught by the no-new-record check, not a page cap).
+Fortra publishes no endpoint reference outside a licensed install (the Swagger at https://<impact>:8080/docs),
+so each record is kept whole as sent and no vendor field is templated.
 """
 from __future__ import annotations
 
@@ -27,7 +31,6 @@ _API_PREFIX = "/api/v1"
 _TEST_TIMEOUT = 20
 _FETCH_TIMEOUT = 60
 _PAGE_SIZE = 200
-_MAX_PAGES = 50  # hard cap so a server that ignores paging params can't loop forever
 _TOKEN_CACHE_KEY = "core_impact_token"
 
 # Candidate field names across Core Impact versions. First present wins.
@@ -208,7 +211,7 @@ class CoreImpactAdapter(PenTestAdapter):
         seen_ids: set = set()
         offset = 0
 
-        for _page in range(_MAX_PAGES):
+        while True:
             params: Dict[str, Any] = {
                 "success": "true",
                 "limit": min(_PAGE_SIZE, limit - len(confirmations)),

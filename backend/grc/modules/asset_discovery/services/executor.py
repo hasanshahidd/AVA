@@ -805,6 +805,7 @@ def load_easm_source_creds(db: Session, tenant_id: int) -> Dict[str, Dict[str, s
 
 def _run_external_job(
     db: Session, run: DiscoveryRun, job: DiscoveryJob, scope: DiscoveryScope,
+    easm_notes: Optional[Dict[str, List[str]]] = None,
 ) -> int:
     """EASM counterpart to _run_job: enumerate one domain's external attack
     surface (outside-in, no credentials) and write an observation per name found.
@@ -829,7 +830,7 @@ def _run_external_job(
     # does collect_domain raise, and the per-job except in execute_run then marks
     # the job failed (an honest failure, not a silent empty result). Add retry/
     # backoff here if flakiness bites in production.
-    observations = collect_domain(scope.value, sources=sources)
+    observations = collect_domain(scope.value, sources=sources, notes=easm_notes)
 
     # The connector each source's asset card came from (raw['connectors'], written by the resolver).
     if any((d.get("raw") or {}).get("connectors") for d in observations):
@@ -945,6 +946,8 @@ def execute_run(
     total_hosts = 0
     total_obs = 0
     errors: List[str] = []
+    easm_notes: Dict[str, List[str]] = {}  # per EASM source: what it could not read (its sync history)
+    ran_external = False
 
     for scope in include_scopes:
         if cancel_ev.is_set():
@@ -954,6 +957,7 @@ def execute_run(
         # the network sweep (which would expand a domain to zero IPs).
         if scope.kind == "domain":
             kind = "external_collect"
+            ran_external = True
         elif scope.kind == "ad_ou":
             kind = "ad_enum"
         else:
@@ -982,7 +986,7 @@ def execute_run(
             # whole-session rollback wiped every earlier job in the run.
             with db.begin_nested():
                 if kind == "external_collect":
-                    seen = _run_external_job(db, run, job, scope)
+                    seen = _run_external_job(db, run, job, scope, easm_notes)
                 else:
                     seen = _run_job(db, run, job, scope, exclusions,
                                     probe=probe, timeout_s=timeout_s, max_workers=max_workers,
@@ -1047,6 +1051,19 @@ def execute_run(
             db.rollback()
         except Exception:
             logger.exception("discovery: rollback after auto-resolve failure failed for run %s", run.id)
+
+    # Each EASM source's CVEs -> the vulnerability register (linked to the asset each name resolved to) and
+    # a sync-history row on its connector: what it read, what it could not, how many names did not match.
+    if ran_external:
+        try:
+            from .easm_sync import record_easm_run
+            record_easm_run(db, run.id, run.tenant_id, easm_notes)
+        except Exception:
+            logger.exception("discovery: EASM source follow-up failed for run %s", run.id)
+            try:
+                db.rollback()
+            except Exception:
+                logger.exception("discovery: rollback after EASM follow-up failed for run %s", run.id)
 
     # Domain hierarchy: link each subdomain asset this run resolved (ftp/www/
     # mail…) to its apex (liztek.ca) with a `subdomain_of` edge. Purely additive

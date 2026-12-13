@@ -251,6 +251,8 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
     if cat == "pentest":
         result = adapter.run_sync(since=conn.last_sync_at)
         _write_exploits(getattr(adapter, "exploits", None) or [], conn, db, result)
+        if getattr(adapter, "read_notes", None):  # which optional reads were refused or cut short
+            result.details["extra_reads"] = adapter.read_notes
         return result
     if cat == "collab":
         result = adapter.run_sync()
@@ -973,33 +975,86 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
             result.errors.append(f"vulnerabilities: {exc}")
 
 
-_EXPLOIT_IDS_KEEP = 500  # ids remembered per asset so an overlapping re-sync never counts a confirmation twice
+# ids remembered per asset so an overlapping re-sync never counts a confirmation twice (the read limit itself)
+_EXPLOIT_IDS_KEEP = SYNC_LIMITS["exploits"]
 
 
 def _write_exploits(confirms, conn: IntegrationConnection, db: Session, result: SyncResult) -> None:
     """Confirmed exploits land on the asset they hit (matched only: a pentest target outside the
     inventory is not created). Each sync pulls only new confirmations, so they add to what the asset
-    already carries. Display only: Risk Posture scores them from the sync history, never twice."""
+    already carries. Display only: Risk Posture scores them from the sync history, never twice.
+    Each new confirmation is also a finding in the vulnerability register (source connector:<provider>,
+    linked to that asset). Targets / findings that match no asset are counted in details["unmatched"]."""
     meta = get_provider_meta(conn.integration_type)
     if not confirms or not meta:
         return
     groups: Dict[tuple, list] = {}
+    no_target = 0
     for c in confirms:
         if c.target_host or c.target_ip:
             groups.setdefault(((c.target_host or "").lower() or None, c.target_ip or None), []).append(c)
+        else:
+            no_target += 1
     matched = 0
+    unmatched = {"targets": 0, "findings": no_target, "no_target": no_target}
+    batches: list = []
     for (host, ip), rows in groups.items():
         try:
             with db.begin_nested():
-                matched += _apply_exploits(db, conn, meta, host, ip, rows)
+                hit = _apply_exploits(db, conn, meta, host, ip, rows, batches)
+            matched += hit
+            if not hit:
+                unmatched["targets"] += 1
+                unmatched["findings"] += len(rows)
         except Exception as exc:  # noqa: BLE001 - one target must not lose the rest
             result.errors.append(f"exploit target {host or ip}: {exc}")
     db.commit()
     result.details["assets"] = {"targets": len(groups), "matched": matched}
+    if unmatched["findings"]:
+        result.details["unmatched"] = {"exploits": unmatched}
+    if batches:  # after the commit: the register writer commits per host
+        try:
+            result.details["assets"]["vulnerabilities"] = _write_pentest_findings(db, conn, meta, batches)
+        except Exception as exc:  # noqa: BLE001 - the asset sections above stand
+            db.rollback()
+            logger.exception("%s: findings not written to the register", conn.integration_type)
+            result.errors.append(f"vulnerabilities: {exc}")
 
 
-def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, rows) -> int:
-    """Merge one target's new confirmations into its asset's section; 1 when the target is an asset."""
+def _write_pentest_findings(db: Session, conn: IntegrationConnection, meta, batches) -> int:
+    """The pentest findings -> the register. Never `complete`: a sync reads only new confirmations, so a
+    finding missing from it is not fixed."""
+    from ...services.connector_asset import write_connector_vulns
+    return write_connector_vulns(db, tenant_id=conn.tenant_id, provider=meta.provider, label=meta.label,
+                                 batches=batches, complete=False)
+
+
+def _finding_rows(meta, confirms) -> List[Dict[str, Any]]:
+    """Each confirmation as register rows (write_connector_vulns shape): one per CVE it names, else one keyed by
+    the vendor's own finding id; title / description / remediation / CWE / CVSS / evidence from its `finding`.
+    The vendor's own severity stands (its CVSS is kept as a column, not re-rated)."""
+    out: List[Dict[str, Any]] = []
+    for c in confirms:
+        f = getattr(c, "finding", None) or {}
+        cols = {"description": f.get("description"), "recommendation": f.get("recommendation"),
+                "cwe_id": str(f["cwe"]).upper()[:50] if f.get("cwe") else None,
+                "cvss_score": f.get("cvss"), "cvss_vector": str(f["cvss_vector"])[:255] if f.get("cvss_vector") else None,
+                "affected_url": str(f["url"])[:500] if f.get("url") else None,
+                "reproduction_steps": f.get("reproduction"), "kev_flag": True if f.get("kev") else None,
+                "epss_score": f.get("epss")}
+        title = f.get("title") or c.exploit_name or f"{meta.label} finding {c.source_id}"
+        proof = f.get("evidence") or c.payload or ""
+        evidence = f"{meta.label} confirmed finding {c.source_id}" + (f": {proof}" if proof else "")
+        for cve in (c.cve_ids or [None]):
+            out.append({"cve": cve or f"{meta.provider}:{c.source_id}", "title": str(title)[:500],
+                        "severity": c.severity or "info", "evidence": evidence[:4000], "fields": cols,
+                        "family": f"{meta.label} (pentest)"})
+    return out
+
+
+def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, rows, batches=None) -> int:
+    """Merge one target's new confirmations into its asset's section; 1 when the target is an asset.
+    `batches` collects (asset, host, register rows) of the new confirmations for the register writer."""
     from types import SimpleNamespace
     from ...services.connector_asset import section_key, write_section
     asset = _match_ci_asset(db, conn.tenant_id, SimpleNamespace(
@@ -1024,6 +1079,8 @@ def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, ro
             _mark_proven(db, conn, meta, asset, new)
     except Exception:  # noqa: BLE001
         logger.warning("%s: marking proven findings failed", meta.provider, exc_info=True)
+    if batches is not None:
+        batches.append((asset, host or ip or "", _finding_rows(meta, new)))
     return 1
 
 
@@ -1041,9 +1098,9 @@ def _exploit_summary(meta, kept: Optional[Dict[str, Any]], new) -> Dict[str, Any
     data.update({
         "exploit_count": int(data.get("exploit_count") or 0) + len(new),
         "last_exploited": latest,
-        "cves": sorted({*(data.get("cves") or []), *(v for c in new for v in c.cve_ids or [])})[:100],
+        "cves": sorted({*(data.get("cves") or []), *(v for c in new for v in c.cve_ids or [])}),
         "exploits": list(dict.fromkeys([*(c.exploit_name for c in new if c.exploit_name),
-                                        *(data.get("exploits") or [])]))[:20],
+                                        *(data.get("exploits") or [])])),
     })
     rated = [c.severity for c in new if getattr(c, "severity", None) in _SEVERITIES_HIGH_FIRST]
     if rated or any(f"{s}_count" in data for s in _SEVERITIES_HIGH_FIRST):  # no vendor severity: not measured

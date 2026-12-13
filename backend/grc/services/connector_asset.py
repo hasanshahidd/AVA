@@ -471,13 +471,17 @@ def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batc
             comp = f"{c.get('software')}@{c.get('version')}" if c.get("software") else cve
             auth = severity_from_cvss(c.get("cvss")) if c.get("cvss") is not None else None
             fix = f"; fix: {c['fix']}" if c.get("fix") else ""
-            r = _rrow(asset.id, host or "", provider, f"{cve} in {sw} {c.get('version') or ''}".strip(),
+            # optional: a finding's own title / evidence / register columns (pentest findings, EASM CVEs)
+            r = _rrow(asset.id, host or "", provider,
+                      c.get("title") or f"{cve} in {sw} {c.get('version') or ''}".strip(),
                       auth or c.get("severity") or "info", component=comp[:120],
                       cve=cve if cve.upper().startswith("CVE-") else None, key=f"{cve}:{comp}",
-                      evidence=f"{label} reports {cve} on {sw} {c.get('version') or ''} "
+                      evidence=c.get("evidence") or f"{label} reports {cve} on {sw} {c.get('version') or ''} "
                                f"(exploitability: {c.get('exploitability') or 'unknown'}{fix})",
                       cvss=c.get("cvss"), severity_authoritative=bool(auth))
-            r["fields"].update(source=src, plugin_family=f"{label} (vulnerability management)")
+            r["fields"].update({k: v for k, v in (c.get("fields") or {}).items()
+                                if v not in (None, "", []) and k not in ("source", "status", "severity")})
+            r["fields"].update(source=src, plugin_family=c.get("family") or f"{label} (vulnerability management)")
             rows.append(r)
         digest = hashlib.sha1("|".join(sorted(f"{r['vid']}:{r['fields']['severity']}" for r in rows))
                               .encode()).hexdigest()
