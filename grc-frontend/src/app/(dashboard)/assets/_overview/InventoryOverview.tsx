@@ -467,7 +467,7 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
     </section>
   );
 }
-const Dot = ({ c }: { c: string }) => <i aria-hidden className="ml-2.5 mr-1 inline-block h-[7px] w-[7px] rounded-full align-middle first:ml-0" style={{ background: c }} />;
+const Dot = ({ c }: { c: string }) => <i aria-hidden className="ml-2.5 mr-1 inline-block h-[7px] w-[7px] rounded-full align-middle" style={{ background: c }} />;
 
 /* ---------- 1b) Fleet compliance score — the per-asset CIS score, rolled up estate-wide ----------
    The inventory's own complaint fix: every asset carries a CIS score (shown inside its detail),
