@@ -49,27 +49,31 @@ class WebexTranscriptsAdapter(TranscribeAdapter):
 
     def fetch_transcripts(self, *, since: Optional[datetime] = None, limit: int = 50) -> List[MeetingTranscript]:
         now = datetime.now(timezone.utc)
-        # Webex refuses a from..to interval longer than 30 days
-        # shortcut: a sync gap longer than that skips the older transcripts
-        floor = now - timedelta(days=_FIRST_SYNC_DAYS)
-        start = max(parse_dt(iso(since)), floor) if since else floor
-        params = {"from": iso(start), "to": iso(now), "max": min(limit, 100)}
-        url: Optional[str] = "/meetingTranscripts"
+        start = parse_dt(iso(since)) if since else now - timedelta(days=_FIRST_SYNC_DAYS)
         out: List[MeetingTranscript] = []
+        # Webex refuses a from..to interval longer than 30 days: a longer sync gap is read window by window
+        while start < now and len(out) < limit:
+            end = min(start + timedelta(days=_FIRST_SYNC_DAYS), now)
+            self._window(start, end, limit, out)
+            start = end
+        return out
+
+    def _window(self, start: datetime, end: datetime, limit: int, out: List[MeetingTranscript]) -> None:
+        params = {"from": iso(start), "to": iso(end), "max": min(limit, 100)}
+        url: Optional[str] = "/meetingTranscripts"
         while url and len(out) < limit:
             resp = self._get(url, "list transcripts", params=params)
             for item in resp.json().get("items") or []:
                 if len(out) >= limit:
                     break
-                if item.get("status") not in (None, "available"):
-                    continue
+                if item.get("status") not in (None, "available") or any(t.source_id == str(item.get("id")) for t in out):
+                    continue  # a meeting on a window edge is listed twice
                 try:
                     out.append(self._transcript(item))
                 except Exception:  # noqa: BLE001 — one bad transcript must not kill the pull
                     logger.exception("%s: transcript %s failed", LABEL, item.get("id"))
             nxt = _NEXT.search(resp.headers.get("Link") or resp.headers.get("link") or "")
             url, params = (nxt.group(1), None) if nxt else (None, None)
-        return out
 
     def _transcript(self, item: dict) -> MeetingTranscript:
         vtt = self._get(f"/meetingTranscripts/{item['id']}/download", "download transcript",
@@ -84,7 +88,11 @@ class WebexTranscriptsAdapter(TranscribeAdapter):
             duration_minutes=round((ended - started).total_seconds() / 60) if started and ended else None,
             attendees=speakers(pairs),
             transcript_markdown=speaker_markdown(pairs),
-            raw={"meeting_id": item.get("meetingId"), "site_url": item.get("siteUrl")},
+            # the transcript record minus the host's e-mail and the download links
+            raw={"meeting_id": item.get("meetingId"), "site_url": item.get("siteUrl"),
+                 **{k: v for k, v in item.items() if k not in ("hostEmail", "vttDownloadLink", "txtDownloadLink",
+                                                               "meetingId", "siteUrl")},
+                 "speaker_count": len(speakers(pairs))},
         )
 
 

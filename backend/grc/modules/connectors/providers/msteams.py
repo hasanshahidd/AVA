@@ -24,13 +24,21 @@ App registration prerequisites (Azure AD app):
   * `OnlineMeetings.ReadWrite` (delegated) or `OnlineMeetings.ReadWrite.All`
   * `OnlineMeetingRecording.Read.All` (app)
   * `Organization.Read.All` (app) for the connection test (`GET /organization`)
+  * optional, read-only, each a note in read_notes when refused:
+      - `Teamwork.Read.All` (app): GET /teamwork (Teams enabled, data region)
+      - `TeamworkDevice.Read.All` (app): Teams Rooms / phones / panels from GET beta /teamwork/devices and each
+        device's GET beta /teamwork/devices/{id}/health (Microsoft lists these beta APIs as deprecated; when
+        Graph no longer answers, the sync notes it)
+    teamsAppSettings has no application permission (delegated only): not read.
+    The tenant (GET /organization, + GET /teamwork) is the workspace record: it lands only on an asset that
+    already carries the tenant's default verified domain, and is always kept on the sync history.
 """
 from __future__ import annotations
 
 import logging
 from html import escape
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from .. import guarded_http as requests
@@ -39,14 +47,22 @@ from ..base import (
     CollabAdapter,
     CollabMessage,
     ConnectionTestResult,
+    EndpointDevice,
     MeetingRequest,
 )
 from ..registry import ProviderField, ProviderMeta
+from ._collab_reads import optional, pages, without
 from ._saas_http import base_url, check, http, iso
 
 logger = logging.getLogger(__name__)
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
+GRAPH_BETA = "https://graph.microsoft.com/beta"
+_DEVICE_PAGE = 50  # teamwork/devices $top maximum
+# people and their contact details on the organization record; a device's user / editors / free-text notes
+ORG_PERSONAL = ("businessPhones", "marketingNotificationEmails", "securityComplianceNotificationMails",
+                "securityComplianceNotificationPhones", "technicalNotificationMails", "privacyProfile")
+_DEVICE_PERSONAL = ("currentUser", "createdBy", "lastModifiedBy", "notes")
 
 
 class MsTeamsAdapter(CollabAdapter):
@@ -210,7 +226,7 @@ class MsTeamsAdapter(CollabAdapter):
         url = (f"/users/{organiser}/onlineMeetings/getAllRecordings("
                f"meetingOrganizerUserId='{organiser}',startDateTime={start})")
         out: List[Dict[str, Any]] = []
-        for _ in range(_MAX_PAGES):
+        while url:  # every page (@odata.nextLink, Graph only)
             body = check(self._request("GET", url), "Microsoft Teams", "getAllRecordings").json()
             for r in body.get("value") or []:
                 out.append({
@@ -220,14 +236,70 @@ class MsTeamsAdapter(CollabAdapter):
                     "started_at": r.get("createdDateTime"),
                     "ended_at": r.get("endDateTime"),
                     "download_url": r.get("recordingContentUrl"),
+                    "raw": without(r, ("meetingOrganizer", "content")),  # callId, contentCorrelationId, ...
                 })
-            url = body.get("@odata.nextLink")
-            if not url:
-                break
+            url = _graph_next(body)
+        return out
+
+    # ─── Tenant and Teams devices (read-only) ───────────────────────
+
+    def fetch_workspace(self) -> Tuple[Optional[str], Dict[str, Any]]:
+        """(the tenant's default verified domain, {organization, teamwork})."""
+        self.read_notes = getattr(self, "read_notes", None) or {}
+        return tenant_record(self, self.read_notes, teamwork=True)
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        """Teams Rooms, phones, panels and displays (beta teamworkDevice) with each one's health."""
+        self.read_notes = getattr(self, "read_notes", None) or {}
+
+        def page(cursor):
+            body = check(self._request("GET", cursor or f"{GRAPH_BETA}/teamwork/devices",
+                                       params=None if cursor else {"$top": _DEVICE_PAGE}),
+                         "Microsoft Teams", "teamwork devices").json()
+            return body.get("value") or [], _graph_next(body)
+        rows = pages(page, limit=limit)
+        out = []
+        for d in rows:
+            did = quote(str(d.get("id") or ""), safe="")
+            health = optional(self.read_notes, "device health", lambda: check(
+                self._request("GET", f"{GRAPH_BETA}/teamwork/devices/{did}/health"), "Microsoft Teams", "device health").json())
+            out.append(_teams_device({**without(d, _DEVICE_PERSONAL),
+                                      **({"health": without(health, _DEVICE_PERSONAL + ("@odata.context",))}
+                                         if isinstance(health, dict) else {})}))
         return out
 
 
-_MAX_PAGES = 20  # shortcut: caps a recording sweep at 20 Graph pages; raise if organisers record more
+def tenant_record(adapter, notes: Dict[str, str], *, teamwork: bool) -> Tuple[Optional[str], Dict[str, Any]]:
+    """GET /organization (Organization.Read.All), without people's contact details, and optionally
+    GET /teamwork. Shared by the Teams and Office 365 connectors."""
+    body = check(adapter._request("GET", "/organization"), "Microsoft Graph", "organization").json()
+    org = without((body.get("value") or [{}])[0], ORG_PERSONAL)
+    raw: Dict[str, Any] = {"organization": org}
+    if teamwork:
+        tw = optional(notes, "teamwork", lambda: check(adapter._request("GET", "/teamwork"), "Microsoft Graph",
+                                                       "teamwork").json())
+        if isinstance(tw, dict):
+            raw["teamwork"] = without(tw, ("@odata.context",))
+        notes.setdefault("teamsAppSettings", "not read: Graph offers no application permission for it (delegated only)")
+    domains = org.get("verifiedDomains") or []
+    default = next((d.get("name") for d in domains if isinstance(d, dict) and d.get("isDefault")), None)
+    return (str(default).lower() if default else None), raw
+
+
+def _teams_device(d: Dict[str, Any]) -> EndpointDevice:
+    hw = d.get("hardwareDetail") or {}
+    macs = [m for m in hw.get("macAddresses") or [] if m]
+    status = d.get("healthStatus")
+    os_ = (((d.get("health") or {}).get("softwareUpdateHealth") or {}).get("operatingSystemSoftwareUpdateStatus") or {})
+    return EndpointDevice(device_id=str(d.get("id")), mac_address=macs[0] if macs else None,
+                          serial_number=hw.get("serialNumber") or None, os_name=os_.get("currentVersion") or None,
+                          agent_status=str(status).lower() if status else None, raw=d)
+
+
+def _graph_next(body: Dict[str, Any]) -> Optional[str]:
+    """@odata.nextLink, followed only on Graph itself (the bearer token never leaves it)."""
+    url = body.get("@odata.nextLink")
+    return url if isinstance(url, str) and url.startswith("https://graph.microsoft.com/") else None
 
 
 def _aad_error(resp) -> str:

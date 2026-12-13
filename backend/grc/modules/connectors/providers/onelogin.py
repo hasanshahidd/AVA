@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 VENDOR = "OneLogin"
 _SUBDOMAIN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _PAGE = 50  # OneLogin's events page-size ceiling
-_MAX_PAGES = 100
 
 
 class OneLoginAdapter(SiemAdapter):
@@ -75,11 +74,12 @@ class OneLoginAdapter(SiemAdapter):
         since = since or datetime.now(timezone.utc) - timedelta(days=1)
         params: Dict[str, Any] = {"since": iso_z(since), "limit": max(1, min(limit, _PAGE))}
         events: List[SecurityEvent] = []
-        for _ in range(_MAX_PAGES):
+        while len(events) < limit:
             body = ok(VENDOR, self._get("/api/1/events", params), "event read").json() or {}
-            events.extend(_to_event(r) for r in body.get("data") or [] if isinstance(r, dict))
+            page = [_to_event(r) for r in body.get("data") or [] if isinstance(r, dict)]
+            events.extend(page)
             cursor = (body.get("pagination") or {}).get("after_cursor")
-            if not cursor or len(events) >= limit:
+            if not cursor or not page:
                 break
             params = {**params, "after_cursor": cursor}
         return events[:limit]

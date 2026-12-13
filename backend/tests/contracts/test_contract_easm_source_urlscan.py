@@ -55,3 +55,27 @@ def test_server_error_is_clean(urlscan):
     _, state = urlscan
     state["fail"] = True
     assert_server_error("urlscan", {"api_key": KEY}, KEY)
+
+
+def test_newest_result_keeps_a_request_summary_without_cookies(urlscan, monkeypatch):
+    m, _ = urlscan
+    m.route("GET", r"/api/v1/result/id0/", auth=header("api-key", KEY), reply={
+        "task": {"uuid": "id0"}, "page": {"domain": "h0.bank.com"}, "verdicts": {"overall": {"score": 0}},
+        "data": {"cookies": [{"name": "session", "value": "s3cr3t"}],
+                 "requests": [{"request": {"type": "Document", "request": {"url": "https://h0.bank.com/?token=abc",
+                                                                           "method": "GET", "headers": {"Cookie": "s3cr3t"}}},
+                               "response": {"dataLength": 1200, "encodedDataLength": 600, "type": "Document",
+                                            "asn": {"asn": "64500", "name": "BANK-AS"}, "geoip": {"country": "PK"},
+                                            "response": {"url": "https://h0.bank.com/", "status": 200,
+                                                         "mimeType": "text/html", "remoteIPAddress": "198.51.100.0",
+                                                         "remotePort": 443, "protocol": "h2"}}},
+                              {"request": {"type": "Script", "request": {"url": "https://cdn.example/x.js"}},
+                               "response": {"response": {"status": 404}}}]}})
+    card = collect(monkeypatch, "urlscan", {"api_key": KEY})["h0.bank.com"]["raw"]["connectors"]["urlscan"]
+    assert (card["data"]["request_count"], card["data"]["failed_request_count"]) == (2, 1)
+    assert card["data"]["request_types"] == ["Document", "Script"]
+    first = card["raw"]["requests"][0]
+    assert first == {"url": "https://h0.bank.com/", "method": "GET", "type": "Document", "status": 200,
+                     "mime_type": "text/html", "protocol": "h2", "ip": "198.51.100.0", "port": 443, "size": 1200,
+                     "transfer_size": 600, "asn": "64500", "asn_name": "BANK-AS", "country": "PK"}
+    assert "s3cr3t" not in str(card) and "token=abc" not in str(card)

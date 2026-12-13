@@ -107,7 +107,7 @@ def test_defender_devices_land_on_assets_with_vendor_fields(mde, db):
     assert (sec["agent_status"], sec["isolated"]) == ("online", False)
     assert "ipAddresses" not in sec["data"]                          # only registered fields, never the whole record
     assert known.os_version == "Windows 11 23H2 (agent)"            # agent value wins
-    assert known.primary_mac == "00155D010203"                     # empty column filled
+    assert known.primary_mac == "00:15:5d:01:02:03"                # empty column filled, in the agent's MAC form
     assert reported_by(known)[0]["provider"] == "defender"
 
     new = db.query(ITAsset).filter(ITAsset.host_name == "ws2.bank.local").one()
@@ -143,13 +143,13 @@ def test_defender_fields_become_risk_posture_factors(mde, db):
     by2 = {f["factor"]: f for f in tel.asset_telemetry(ws2, idx, cfg, cat=cat)["factors"]}
     assert by2["defender__risk_score"]["state"] == "not_measured"   # an unknown vendor value never scores
 
-    # the tenant re-weights / switches off a connector field like any other factor
-    off = tel.validate_config({"categories": {"edr": {"factors": {"defender__risk_score": {"enabled": False},
-                                                                  "defender__av_status": {"weight": 80}}}}}, cat)
+    # the tenant gives a connector field its share / switches one off like any built-in check
+    off = tel.validate_config({"version": 2, "categories": {"edr": {"sources": {"defender": {"items": {
+        "defender__risk_score": {"enabled": False, "share": 30}, "defender__av_status": {"share": 80}, "detections": {"share": 20}}}}}}}, cat)
     by3 = {f["factor"]: f for f in tel.asset_telemetry(ws1, idx, off, cat=cat)["factors"]}
-    assert by3["defender__risk_score"]["enabled"] is False and by3["defender__av_status"]["factor_weight"] == 80
-    with pytest.raises(ValueError, match="unknown factor"):
-        tel.validate_config({"categories": {"edr": {"factors": {"defender__nope": {"weight": 1}}}}}, cat)
+    assert by3["defender__risk_score"]["enabled"] is False and by3["defender__av_status"]["share"] == 80
+    with pytest.raises(ValueError, match="unknown"):
+        tel.validate_config({"version": 2, "categories": {"edr": {"sources": {"defender": {"items": {"defender__nope": {"share": 1}}}}}}}, cat)
 
 
 def test_stale_connector_section_is_shown_not_counted(db):
@@ -262,6 +262,10 @@ def test_every_registered_field_is_well_formed():
             assert 0 <= f.weight <= 100, (p.provider, f.key)
             if f.score and f.type == "number":
                 assert {"lo", "hi"} <= set(f.score), (p.provider, f.key)
+            elif f.score and f.type == "date":  # {"past": r}, {"past": r, "days": n} or {"older_than_days": n}
+                assert set(f.score) <= {"past", "days"} or set(f.score) == {"older_than_days"}, (p.provider, f.key)
+                assert 0 <= f.score.get("past", 0) <= 1 and f.score.get("days", 0) >= 0, (p.provider, f.key)
+                assert int(f.score.get("older_than_days", 1)) > 0, (p.provider, f.key)
             elif f.score:
                 assert all(0 <= v <= 1 for v in f.score.values()), (p.provider, f.key)
                 assert all(k == k.lower() for k in f.score), (p.provider, f.key)
@@ -362,3 +366,32 @@ def test_last_seen_is_the_devices_own_contact_time_not_the_sync_time(db):
     b = sync(None, host_name="pc-2")
     assert b.last_seen_at > datetime.utcnow() - timedelta(minutes=1)
     assert sync(datetime.now(timezone.utc) + timedelta(days=3), host_name="pc-2").last_seen_at <= datetime.utcnow()
+
+
+def test_connector_host_lands_in_the_same_shape_as_an_agent_host(db):
+    """Owner rule: agent, agentless and connector may read differently, the asset must look the same."""
+    from grc.modules.connectors.registry import get_provider_meta
+    from grc.services.connector_asset import upsert_reported_asset
+    meta = get_provider_meta("defender")
+    raw = {"computerDnsName": "pc-a", "osPlatform": "Windows11", "version": "26H2", "osBuild": 26300}
+
+    def sync(**ident):
+        return upsert_reported_asset(db, tenant_id=1, meta=meta, connection_id=7, record_id="d1",
+                                     identity={"host_name": "pc-a", **ident},
+                                     columns={"os_version": "Windows11", "primary_mac": "90CCDF1CC690"}, raw=raw)[0]
+
+    a = sync()
+    assert (a.os_version, a.os_family, a.os_normalized, a.os_build) == ("Windows 11", "windows", "windows-11-26H2", "26H2")
+    assert a.primary_mac == "90:cc:df:1c:c6:90"
+    # values this connector stored before it shaped them are corrected in place
+    a.os_version, a.primary_mac = "Windows11", "90CCDF1CC690"
+    a = sync()
+    assert (a.os_version, a.primary_mac) == ("Windows 11", "90:cc:df:1c:c6:90")
+    # an OS the agent detected is never replaced
+    b = ITAsset(tenant_id=1, name="pc-b", asset_type="workstation", host_name="pc-b",
+                os_version="Microsoft Windows 11 Pro", os_family="windows", os_normalized="windows-11-24H2")
+    db.add(b)
+    db.commit()
+    upsert_reported_asset(db, tenant_id=1, meta=meta, connection_id=7, record_id="d2", identity={"host_name": "pc-b"},
+                          columns={"os_version": "Windows11"}, raw=raw)
+    assert (b.os_version, b.os_normalized) == ("Microsoft Windows 11 Pro", "windows-11-24H2")

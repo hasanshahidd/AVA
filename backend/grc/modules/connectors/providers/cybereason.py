@@ -11,6 +11,8 @@ Sensors (device inventory): POST {server}/rest/sensors/query
 {"limit", "offset", "filters", "sortingFieldName", "sortDirection"} -> {"sensors": [...],
 "totalResults"}; each sensor has status (Online / Offline / Stale / Archived) and isolated.
 
+The sensor record is the whole documented sensorDetails object (91 fields). Cybereason's API has no installed
+software, vulnerability or patch list per machine (noted on each sync).
 The account needs the "REST API" role. A failed login is answered with the
 login page itself (HTTP 200), so login success is proven by the inbox call
 returning JSON rather than HTML.
@@ -26,6 +28,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import epoch, find_cves, http_error, parse_ts, require, sev_word, since_or_default
 
 logger = logging.getLogger(__name__)
@@ -103,6 +106,8 @@ class CybereasonAdapter(SiemAdapter):
             offset += len(rows)
             if len(rows) < _SENSOR_PAGE or offset >= int(body.get("totalResults") or 0):
                 break
+        rep.start(self)
+        self.read_notes["installed software / CVEs"] = "not offered by the Cybereason API"
         return out[:limit]
 
 
@@ -114,6 +119,7 @@ def _sensor_to_device(x: Dict[str, Any]) -> EndpointDevice:
         device_id=str(x.get("sensorId") or x.get("pylumId")),
         host_name=x.get("machineName") or x.get("fqdn"),
         ip_address=x.get("internalIpAddress") or x.get("externalIpAddress") or None,
+        serial_number=x.get("serialNumber") or None,
         os_name=x.get("osVersionType") or x.get("osType"),
         agent_status=_SENSOR_STATUS.get(status, status or None),
         isolated=bool(x["isolated"]) if x.get("isolated") is not None else None,

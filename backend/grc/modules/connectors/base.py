@@ -22,6 +22,26 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# Per-sync read limits, high on purpose: a connector must never silently drop data (owner rule). A sync that
+# reaches one is flagged on its history row (details["truncated"]) and logged, so the gap is seen, not lost.
+# shortcut: a sync holds its records in memory; stream them page by page if a tenant outgrows these.
+SYNC_LIMITS = {"devices": 50_000, "events": 20_000, "exploits": 20_000, "transcripts": 1_000,
+               "assets": 50_000, "cis": 50_000, "tickets": 50_000, "users": 200_000,
+               "software": 300_000, "vulns": 300_000}  # rows of a fleet-wide software / CVE export
+
+
+# The sync history row (Risk Posture alerts, RCA, the asset alerts tab read it) keeps at most this many events.
+# shortcut: the rest are counted, not stored; move events to their own table if a tenant needs every one kept.
+EVENTS_KEPT = 2_000
+_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+
+
+def note_truncated(result: "SyncResult", kind: str, got: int) -> None:
+    """Flag a read that stopped at its limit, so the sync history shows that records were left unread."""
+    if got >= SYNC_LIMITS[kind]:
+        result.details.setdefault("truncated", []).append(kind)
+        logger.warning("connector sync read hit the %s limit (%d); the rest was not read", kind, got)
+
 
 # ─── Shared dataclasses ─────────────────────────────────────────────
 
@@ -159,6 +179,11 @@ class AssetTicket:
     ip_address: Optional[str] = None
     serial_number: Optional[str] = None
     mac_address: Optional[str] = None
+    # SLA, where the tool reports it: its own breach flag, else the resolve-by time it set (past = overdue)
+    overdue: Optional[bool] = None
+    due_at: Optional[datetime] = None
+    # The tool's whole ticket record (custom fields, SLA, linked CIs...); kept minus personal keys and free text.
+    raw: Dict[str, Any] = field(default_factory=dict)
 
 
 _WEBHOOK_ID_KEYS = ("ticket_id", "request_id", "incident_number", "number", "key", "id")
@@ -317,6 +342,17 @@ class EndpointDevice:
     last_seen: Optional[datetime] = None
     # The vendor's own record; only the provider's registered asset_fields are kept from it (never stored whole).
     raw: Dict[str, Any] = field(default_factory=dict)
+    # Optional extra reads, in the shapes the host agent stores them. None = not read (the asset keeps what it has).
+    software: Optional[List[Dict[str, Any]]] = None         # installed programs [{name, version, vendor, source}]
+    vulnerabilities: Optional[List[Dict[str, Any]]] = None  # open CVEs [{cve, software, version, severity, cvss, ...}]
+    vulnerabilities_complete: bool = True                    # False when the read stopped at its limit: never close any
+    host_reads: Optional[Dict[str, Dict[str, Any]]] = None  # agent-shape blocks (platform_properties.<key>), e.g. "defender"
+    # True when this sync read only part of the device's reports (its per-device reads wait for a later sync):
+    # the asset keeps every earlier field this record lacks.
+    partial: bool = False
+    # With `software`: the names of the programs this sync read, when a per-application read goes round over
+    # syncs; the asset's other programs from this connector stay (connector_asset.land_software). None = whole list.
+    software_scope: Optional[set] = None
 
 
 @dataclass
@@ -383,8 +419,13 @@ class SiemAdapter(BaseConnectorAdapter):
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
-            events = self.fetch_events(since=since)
+            events = self.fetch_events(since=since, limit=SYNC_LIMITS["events"])
             result.items_pulled = len(events)
+            note_truncated(result, "events", len(events))
+            if len(events) > EVENTS_KEPT:  # every event was read; the history row keeps the worst / newest
+                result.details["events_total"] = len(events)
+                events = sorted(events, key=lambda e: (_SEV_RANK.get(str(e.severity or "").lower(), 0),
+                                                       _iso_utc(e.timestamp) or ""), reverse=True)[:EVENTS_KEPT]
             result.details["events"] = [
                 {
                     "id": e.source_event_id,
@@ -406,7 +447,8 @@ class SiemAdapter(BaseConnectorAdapter):
             result.errors.append(str(exc))
         self.devices: List[EndpointDevice] = []   # the sync runner writes each one onto its asset
         try:
-            devices = self.devices = self.fetch_devices()
+            devices = self.devices = self.fetch_devices(limit=SYNC_LIMITS["devices"])
+            note_truncated(result, "devices", len(devices))
         except Exception as exc:  # noqa: BLE001 — inventory failing must not hide the detections
             if self.devices_optional:
                 logger.warning("%s device list skipped: %s", self.provider, exc)
@@ -439,6 +481,11 @@ class ExploitConfirmation:
     exploit_name: Optional[str] = None
     payload: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
+    # the vendor's own severity of the finding as critical | high | medium | low | info; None = not given
+    severity: Optional[str] = None
+    # the finding as the vulnerability register keeps it (sync_runner._finding_rows): title, description,
+    # recommendation, cwe, cvss, cvss_vector, url, evidence, kev; only what the vendor documents and sent
+    finding: Dict[str, Any] = field(default_factory=dict)
 
 
 class PenTestAdapter(BaseConnectorAdapter):
@@ -457,8 +504,9 @@ class PenTestAdapter(BaseConnectorAdapter):
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
-            confirms = self.exploits = self.fetch_exploits(since=since)
+            confirms = self.exploits = self.fetch_exploits(since=since, limit=SYNC_LIMITS["exploits"])
             result.items_pulled = len(confirms)
+            note_truncated(result, "exploits", len(confirms))
             result.details["exploits"] = [
                 {
                     "id": c.source_id,
@@ -567,8 +615,9 @@ class TranscribeAdapter(BaseConnectorAdapter):
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
-            transcripts = self.fetch_transcripts(since=since)
+            transcripts = self.fetch_transcripts(since=since, limit=SYNC_LIMITS["transcripts"])
             result.items_pulled = len(transcripts)
+            note_truncated(result, "transcripts", len(transcripts))
             result.details["transcripts"] = [
                 {
                     "id": t.source_id,
@@ -638,6 +687,13 @@ class ConfigurationItem:
     owner: Optional[str] = None
     criticality: Optional[str] = None
     environment: Optional[str] = None
+    # Installed programs in the agent's shape [{name, version, vendor, source}]; None = not read (the asset keeps its list).
+    software: Optional[List[Dict[str, Any]]] = None
+    # CVEs the CMDB reports on the CI [{cve, ...}] -> the vulnerability register (as EndpointDevice); None = not read.
+    vulnerabilities: Optional[List[Dict[str, Any]]] = None
+    vulnerabilities_complete: bool = True
+    partial: bool = False   # as EndpointDevice.partial: the asset keeps every earlier field this record lacks
+    software_scope: Optional[set] = None   # as EndpointDevice.software_scope
 
 
 class CmdbAdapter(BaseConnectorAdapter):

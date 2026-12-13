@@ -88,7 +88,9 @@ def test_page_paged_import_with_telemetry(itop):
         ("srv003.corp.local", "srv003.corp.local", "10.9.0.3", "IT-3", "Dell", "PowerEdge R760", "Linux RHEL 9", "Lyon DC")
     assert (c.status, c.owner, c.criticality, c.environment, c.ci_type) == \
         ("production", "Retail Banking", "high", None, "Server")
-    assert c.raw["fields"] == _srv(3)  # every attribute iTop holds for the CI
+    # every attribute iTop holds for the CI, but contacts_list: it names people (owner rule)
+    assert c.raw["fields"] == {k: v for k, v in _srv(3).items() if k != "contacts_list"}
+    assert "Paul Martin" not in str(flatten_record(c.raw))
     assert {json.loads(q.form["json_data"])["output_fields"] for q in m.requests_to("/webservices/rest.php")} == {"*+"}
     data = pick_fields(ASSET_FIELDS["itop"], c.raw)
     assert (data["rack"], data["rack_units"], data["os_licence"], data["organization"]) == \

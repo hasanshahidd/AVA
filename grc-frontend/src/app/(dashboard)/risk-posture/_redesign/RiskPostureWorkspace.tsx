@@ -25,10 +25,8 @@ import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, SlidersHorizontal, Activity, ShieldAlert, Target, Layers } from 'lucide-react';
 import { riskPostureApi } from '@/lib/api';
-import WeightsPanel from '../_weights-panel';
 import TelemetryCard from '../_telemetry/TelemetryCard';
 import { NotApplied } from '@/components/interactive/NotApplied';
-import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
   T, FONT, CARD_SHADOW, Card, Eyebrow, Pill, Empty, Loading,
@@ -104,14 +102,17 @@ function N({ f, v, label }: { f: Filters; v: number; label: string }) {
 export default function RiskPostureWorkspace() {
   const router = useRouter();
   const qc = useQueryClient();
-  const { hasPermission } = usePermissions();
   const toast = useToast();
   // Page cross-filter (?pf.*, Ctrl+click on any mark) and the ranked list's own filters (?f.*, "Open in register").
   const pf = usePageFilters();
   const [search, setSearch] = useUrlSmartSearch('f');
-  // ?weights=1 (a weight shown elsewhere, e.g. an asset's telemetry row) opens the weights panel
-  const [weightsOpen, setWeightsOpen] = useState(false);
-  useEffect(() => { if (new URLSearchParams(window.location.search).get('weights') === '1') setWeightsOpen(true); }, []);
+  // ?weights=1[&addField=p:k] (old links to the Tune weights popup) open Administration > Risk scoring
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get('weights') !== '1') return;
+    const add = sp.get('addField');
+    router.replace(`/admin/risk-scoring${add ? `?addField=${encodeURIComponent(add)}` : ''}`);
+  }, [router]);
   // Auto-refresh cadence in minutes (0 = Off). Default 5; remembered per viewer.
   // Loaded in an effect (not the initializer) to avoid an SSR hydration mismatch.
   const [refreshMin, setRefreshMin] = useState<number>(5);
@@ -214,23 +215,18 @@ export default function RiskPostureWorkspace() {
     qc.invalidateQueries({ queryKey: ['risk-posture.dashboard'] });
     toast.toast({ title: 'Recalculating', message: `Re-scoring ${total} assets from live signals.`, type: 'info' });
   };
-  const tuneWeights = () => {
-    if (!hasPermission('compliance:scan:execute')) {
-      toast.toast({ title: 'Permission required', message: 'Only an administrator or scan operator can change risk weights.', type: 'warning' });
-      return;
-    }
-    setWeightsOpen(true);
-  };
+  // everyone can open it; only administrators and scan operators can change anything there
+  const tuneWeights = () => router.push('/admin/risk-scoring');
 
   if (q.isLoading) return (
-    <Shell weightsOpen={weightsOpen} setWeightsOpen={setWeightsOpen}>
+    <Shell>
       <section className={`rounded-[14px] border border-[#E2E5EC] bg-white p-6 ${CARD_SHADOW}`}>
         <Loading rows={5} note="Scoring every asset live from scan, hardening and business-impact signals — this takes a few seconds." />
       </section>
     </Shell>
   );
   if (q.isError || !q.data || !summary) return (
-    <Shell weightsOpen={weightsOpen} setWeightsOpen={setWeightsOpen}>
+    <Shell>
       <section className={`rounded-[14px] border border-[#E2E5EC] bg-white p-4 ${CARD_SHADOW}`}>
         <Empty icon={<ShieldAlert size={16} />} title="Risk posture didn't load" body="The scoring service didn't respond. Try again in a moment." />
       </section>
@@ -254,7 +250,7 @@ export default function RiskPostureWorkspace() {
   // Risk concentration = the page's register: the ranked host list under the page filters AND its own ?f.* filters.
   const concentration = applyRiskFilters(allAssets, merge(pf.filters, search.filters), search.q || undefined, search.matchOn) as AssetRow[];   // empty box: the page search (?pf.q) applies
   return (
-    <Shell weightsOpen={weightsOpen} setWeightsOpen={setWeightsOpen}>
+    <Shell>
       {/* ── Hero strip — the only full-width element ── */}
       <section className={`flex flex-wrap items-center gap-x-6 gap-y-3 rounded-[14px] border border-[#E2E5EC] bg-white px-4 py-3 ${CARD_SHADOW}`} style={{ borderLeft: `3px solid ${T.base}` }}>
         <div className="min-w-0 flex-1 basis-[320px]">
@@ -464,7 +460,7 @@ export default function RiskPostureWorkspace() {
           <div className="flex flex-1 flex-col">
             <Insight>Scores blend five dimensions on your tenant's policy. Any dimension with no evidence drops out, so every asset is judged only on what's actually measured.</Insight>
             {weightRows.length ? (
-              /* every weight row opens the weight settings (the same drawer as Tune weights) */
+              /* every weight row opens the weight settings (Administration > Risk scoring, same as Tune weights) */
               <div className="idr flex-1 rounded-[8px]" data-variant="row" role="button" tabIndex={0} title="Open the weight settings for these dimensions"
                 onClick={tuneWeights} onKeyDown={(e) => { if (e.key === 'Enter') tuneWeights(); }}><BarList rows={weightRows} max={100} labelWidth={150} color={T.base} fill /></div>
             ) : <Empty compact title="Using default weights" />}
@@ -550,12 +546,11 @@ export default function RiskPostureWorkspace() {
 }
 
 /* ---- shell + small presentational helpers ---- */
-function Shell({ weightsOpen, setWeightsOpen, children }: { weightsOpen: boolean; setWeightsOpen: (v: boolean) => void; children: ReactNode }) {
+function Shell({ children }: { children: ReactNode }) {
   return (
     <div data-risk-dash className="mx-auto flex w-full max-w-[1880px] flex-col gap-3 pb-6 text-[#0F172A]" style={{ fontFamily: FONT, zoom: 0.8 }}>
       <style>{'main:has([data-risk-dash]){background:#EDF0F5}'}</style>
       <h1 className="sr-only">Assets Risk Posture — executive view</h1>
-      <WeightsPanel open={weightsOpen} onClose={() => setWeightsOpen(false)} />
       {children}
     </div>
   );

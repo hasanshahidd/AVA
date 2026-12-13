@@ -1,9 +1,9 @@
 """Admin-ticked connector fields as Risk Posture factors (the telemetry config's `custom_factors`).
 
 A connector field with no built-in rule (asset_fields.py `score`) can still count: the tenant admin ticks
-it and gives it a rule and a weight. Stored per category, keyed by the field's factor key:
+it and gives it a rule and a share. Stored with the connector's other items (telemetry.py, config version 2):
 
-    categories.<cat>.custom_factors = {"<provider>__<field>": {"enabled", "weight", "rule", "provider", "field"}}
+    categories.<type>.sources.<provider>.items = {"<provider>__<field>": {"enabled", "share", "rule"}}
 
 Rules by field type (each gives risk 0 or 1; no rule yet = "set a rule", never counted):
     bool          {"when": true|false}
@@ -16,13 +16,12 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
 MAX_CUSTOM_FACTORS = 500   # per tenant, across categories (the registry has ~1,100 template fields in all)
 MAX_VALUES = 50
 MAX_VALUE_LEN = 200
 MAX_DAYS = 3650
-CUSTOM_PREFIX = "custom:"
 RULES = {"bool": {"when"}, "enum": {"values", "empty"}, "text": {"values", "empty"},
          "number": {"above", "below"}, "date": {"older_than_days", "past"}, "list": {"empty"}}
 EMPTY = (None, "", [], {})
@@ -40,19 +39,6 @@ def _flag(v: Any, what: str) -> bool:
     if not isinstance(v, bool):
         raise ValueError(f"{what} must be true or false")
     return v
-
-
-def template_field(fk: str) -> Optional[Tuple[Any, Any]]:
-    """(provider meta, AssetField) for a "<provider>__<field>" key, or None when not in the registry."""
-    from grc.modules.connectors.registry import list_providers
-    for p in list_providers():
-        if p.internal or not fk.startswith(p.provider + "__"):
-            continue
-        key = fk[len(p.provider) + 2:]
-        f = next((x for x in p.asset_fields if x.key == key), None)
-        if f is not None:
-            return p, f
-    return None
 
 
 def field_def(provider: str, key: str):
@@ -89,38 +75,6 @@ def validate_rule(ftype: str, rule: Any, what: str) -> Dict[str, Any]:
     if k == "older_than_days":
         return {k: int(_num(v, 1, MAX_DAYS, f"{what}.{k}"))}
     return {k: _num(v, -1e15, 1e15, f"{what}.{k}")}   # above / below
-
-
-def validate_custom(ck: str, raw: Any) -> Dict[str, Dict[str, Any]]:
-    """One category's custom_factors, checked against the connector field registry (admin input)."""
-    if not isinstance(raw, dict):
-        raise ValueError(f"{ck}.custom_factors must be an object")
-    out: Dict[str, Dict[str, Any]] = {}
-    for fk, v in raw.items():
-        what = f"{ck}.custom_factors.{fk}"
-        hit = template_field(str(fk))
-        if not hit:
-            raise ValueError(f"unknown connector field '{what}'")
-        meta, f = hit
-        if meta.category != ck:
-            raise ValueError(f"'{fk}' belongs to the '{meta.category}' category, not '{ck}'")
-        if not isinstance(v, dict):
-            raise ValueError(f"'{what}' must be an object")
-        entry = {"provider": meta.provider, "field": f.key, "enabled": True, "weight": 20.0, "rule": None}
-        for xk, xv in v.items():
-            if xk == "enabled":
-                entry["enabled"] = _flag(xv, f"{what}.enabled")
-            elif xk == "weight":
-                entry["weight"] = _num(xv, 0, 100, f"{what}.weight")
-            elif xk == "rule":
-                entry["rule"] = None if xv is None else validate_rule(f.type, xv, f"{what}.rule")
-            elif xk in ("provider", "field"):
-                if xv != entry[xk]:
-                    raise ValueError(f"{what}.{xk} does not match the key")
-            else:
-                raise ValueError(f"unknown key '{what}.{xk}'")
-        out[str(fk)] = entry
-    return out
 
 
 def _date(value: Any) -> Optional[datetime]:
@@ -179,16 +133,13 @@ def rule_words(rule: Optional[Dict[str, Any]]) -> str:
     return f"risky when older than {rule['older_than_days']} days"
 
 
-def custom_factor_defs(ccfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """A category's custom factors as catalog-shaped field factors (kind "field" + the admin's `rule`)."""
-    out: Dict[str, Dict[str, Any]] = {}
-    for fk, e in (ccfg.get("custom_factors") or {}).items():
-        meta, f = field_def(e["provider"], e["field"])
-        if f is None:
-            continue
-        words = rule_words(e["rule"])
-        out[CUSTOM_PREFIX + fk] = {
-            "label": f"{meta.label}: {f.label} — {words}", "weight": float(e["weight"]), "kind": "field",
-            "provider": meta.provider, "field": f, "rule_def": e["rule"], "points": words,
+def field_rule_def(provider: str, key: str, rule: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A ticked field scored by the admin's `rule` as a catalog-shaped field factor (kind "field"), or None
+    when the field is no longer in the registry."""
+    meta, f = field_def(provider, key)
+    if f is None:
+        return None
+    words = rule_words(rule)
+    return {"label": f"{meta.label}: {f.label} — {words}", "weight": 0.0, "kind": "field",
+            "provider": meta.provider, "field": f, "rule_def": rule, "points": words,
             "source": f"asset.platform_properties.connector_{meta.provider}.data.{f.key}"}
-    return out

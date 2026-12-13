@@ -13,7 +13,9 @@ HTTP status msfrpcd chose (401 auth, 500 otherwise).
 
 CVEs come from each exploit module's own references (`module.info` →
 references [["CVE", "2017-0143"], ...]), falling back to a cve_YYYY_NNNN
-module name.
+module name. Each session also keeps that module's info (name, rank, disclosure date, description,
+references) and the target's host record from the Metasploit database (`db.hosts` addresses=<ip>: OS,
+MAC, name, purpose). Loot and credentials are not read: they hold captured secrets.
 
 Encoding: MessagePack via `ormsgpack` (a pinned backend dependency). Ruby
 msgpack sends binary-encoded strings and integer session ids as map keys, so
@@ -32,6 +34,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._adapter_kit import finding_of, note_read
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,8 @@ class MetasploitAdapter(PenTestAdapter):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._cve_cache: Dict[str, List[str]] = {}
+        self._module_info: Dict[str, Dict[str, Any]] = {}
+        self._hosts: Dict[str, Any] = {}
 
     # ─── Helpers ────────────────────────────────────────────────────
 
@@ -113,6 +118,10 @@ class MetasploitAdapter(PenTestAdapter):
         if kind and name:
             try:
                 info = self._rpc("module.info", kind, name)
+                if isinstance(info, dict):
+                    self._module_info[module] = {k: info.get(k) for k in (
+                        "type", "name", "fullname", "rank", "disclosuredate", "description", "references",
+                        "platform", "arch", "check", "privileged", "license", "notes") if info.get(k) not in (None, "")}
                 for ref in (info or {}).get("references") or []:
                     if isinstance(ref, (list, tuple)) and len(ref) == 2 and str(ref[0]).upper() == "CVE":
                         cves.append(f"CVE-{ref[1]}")
@@ -170,6 +179,12 @@ class MetasploitAdapter(PenTestAdapter):
             peer = str(info.get("tunnel_peer") or "")  # "10.0.0.5:49160" -> the target address
             ip = peer.rsplit(":", 1)[0] if ":" in peer else (peer or info.get("ip"))
             cve_ids = self._module_cves(exploit) if exploit else []
+            raw = dict(info)
+            if self._module_info.get(exploit):
+                raw["module"] = self._module_info[exploit]
+            host_rec = self._host(ip) if ip else None
+            if host_rec:
+                raw["host"] = host_rec
 
             confirmations.append(ExploitConfirmation(
                 source_id=str(sess_id),
@@ -179,11 +194,40 @@ class MetasploitAdapter(PenTestAdapter):
                 target_ip=ip,
                 exploit_name=exploit,
                 payload=info.get("via_payload"),
-                raw=info,
+                raw=raw,
+                finding=_finding(raw, exploit, ip),
             ))
             if len(confirmations) >= limit:
                 break
         return confirmations
+
+
+    def _host(self, ip: str) -> Optional[Dict[str, Any]]:
+        """The target's row in the Metasploit database (db.hosts), once per address; noted if no database."""
+        if ip in self._hosts:
+            return self._hosts[ip]
+        rec = None
+        if not getattr(self, "_no_db", False):
+            try:
+                reply = self._rpc("db.hosts", {"addresses": ip, "limit": 1})
+                rows = (reply or {}).get("hosts") if isinstance(reply, dict) else None
+                rec = next((h for h in rows or [] if isinstance(h, dict)), None)
+            except RuntimeError as exc:  # no database connected to msfrpcd
+                self._no_db = True
+                note_read(self, "db.hosts", f"not read: {str(exc)[:200]}")
+        self._hosts[ip] = rec
+        return rec
+
+
+def _finding(raw: Dict[str, Any], exploit: str, ip: Optional[str]) -> Dict[str, Any]:
+    """A session + its module info -> the register's columns."""
+    mod = raw.get("module") or {}
+    refs = [f"{r[0]}-{r[1]}" for r in mod.get("references") or [] if isinstance(r, (list, tuple)) and len(r) == 2]
+    return finding_of(title=mod.get("name") or exploit, description=str(mod.get("description") or "")[:4000] or None,
+                      recommendation=("References: " + ", ".join(refs))[:4000] if refs else None,
+                      evidence=f"{raw.get('type') or 'session'} session via {exploit}"
+                               f"{' with ' + str(raw['via_payload']) if raw.get('via_payload') else ''}"
+                               f"{' to ' + str(raw.get('tunnel_peer') or ip) if (raw.get('tunnel_peer') or ip) else ''}")
 
 
 def _cves_from_exploit_name(name: str) -> List[str]:

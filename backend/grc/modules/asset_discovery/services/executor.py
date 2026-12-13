@@ -803,8 +803,58 @@ def load_easm_source_creds(db: Session, tenant_id: int) -> Dict[str, Dict[str, s
     return out
 
 
+def load_easm_cursors(db: Session, tenant_id: int) -> Dict[str, Dict[str, Any]]:
+    """Where each active EASM source's per-name reads stopped (its newest sync-history row), by provider, so
+    this run continues there. Never fatal: {} starts every source from its first name."""
+    from grc.modules.connectors.sync_runner import last_cursors
+    try:
+        rows = db.query(IntegrationConnection.integration_type, IntegrationConnection.id).filter(
+            IntegrationConnection.tenant_id == tenant_id, IntegrationConnection.category == "easm_source",
+            IntegrationConnection.is_active.is_(True)).all()
+        return {provider: last_cursors(db, cid) for provider, cid in rows}
+    except Exception:  # noqa: BLE001
+        logger.warning("external_collect: EASM read cursors not loaded for tenant %s", tenant_id, exc_info=True)
+        return {}
+
+
+def _collect_external(
+    db: Session, run: DiscoveryRun, job: DiscoveryJob, scope: DiscoveryScope,
+    easm_notes: Optional[Dict[str, List[str]]] = None,
+    easm_cursors: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """The network half of an EASM job: marks the job running, reads the source creds, COMMITS, then runs
+    collect_domain with no transaction open. The vendor reads can take hours; an open transaction would sit
+    idle holding its locks that long (a queued ALTER TABLE behind it once froze the inventory)."""
+    from .external_collect import _norm_domain, collect_domain
+    domain = scope.value
+    seen = _seen_names(db, run.tenant_id, _norm_domain(domain))  # first: a failed read rolls back, job untouched
+    job.status = "running"
+    job.started_at = datetime.utcnow()
+    job.attempts = (job.attempts or 0) + 1
+    sources = load_easm_source_creds(db, run.tenant_id)
+    db.commit()  # nothing below touches the session until the observations are written
+    return collect_domain(domain, sources=sources, notes=easm_notes, cursors=easm_cursors, seen=seen)
+
+
+def _seen_names(db: Session, tenant_id: int, domain: str) -> Optional[Set[str]]:
+    """Names of this domain earlier EASM runs wrote, so a domain over its per-run name limit reads new names
+    first. None (never fatal) when they cannot be read: every name then rotates."""
+    from sqlalchemy import or_
+    try:
+        rows = db.query(DiscoveryObservation.fqdn).filter(
+            DiscoveryObservation.tenant_id == tenant_id, DiscoveryObservation.source == "external",
+            or_(DiscoveryObservation.fqdn == domain, DiscoveryObservation.fqdn.like(f"%.{domain}"))).distinct()
+        return {f for (f,) in rows}
+    except Exception:  # noqa: BLE001
+        logger.warning("external_collect: earlier EASM names not read for tenant %s", tenant_id, exc_info=True)
+        db.rollback()
+        return None
+
+
 def _run_external_job(
     db: Session, run: DiscoveryRun, job: DiscoveryJob, scope: DiscoveryScope,
+    easm_notes: Optional[Dict[str, List[str]]] = None,
+    observations: Optional[List[Dict[str, Any]]] = None,
 ) -> int:
     """EASM counterpart to _run_job: enumerate one domain's external attack
     surface (outside-in, no credentials) and write an observation per name found.
@@ -814,22 +864,26 @@ def _run_external_job(
     differences from the network sweep: source is 'external', fqdn IS populated
     (the sweep leaves it NULL), and ip_address may be None for a name that no
     longer resolves — still recorded, because a name in a public cert is itself
-    evidence of the surface."""
-    job.status = "running"
-    job.started_at = datetime.utcnow()
-    job.attempts = (job.attempts or 0) + 1
-    db.flush()
+    evidence of the surface.
 
-    from .external_collect import collect_domain
-    # Keyed passive sources (Shodan/Censys/SecurityTrails) are pulled from this
-    # tenant's active easm_source connectors; empty → crt.sh-only, unchanged.
-    sources = load_easm_source_creds(db, run.tenant_id)
-    # ponytail: one call per source, no retry. A single source failing is isolated
-    # inside collect_domain and just drops that source; only if EVERY source fails
-    # does collect_domain raise, and the per-job except in execute_run then marks
-    # the job failed (an honest failure, not a silent empty result). Add retry/
-    # backoff here if flakiness bites in production.
-    observations = collect_domain(scope.value, sources=sources)
+    `observations` = what _collect_external already read (execute_run's path, outside any transaction);
+    None collects here (lifecycle + collect_domain in the caller's transaction)."""
+    if observations is None:
+        job.status = "running"
+        job.started_at = datetime.utcnow()
+        job.attempts = (job.attempts or 0) + 1
+        db.flush()
+
+        from .external_collect import collect_domain
+        # Keyed passive sources (Shodan/Censys/SecurityTrails) are pulled from this
+        # tenant's active easm_source connectors; empty → crt.sh-only, unchanged.
+        sources = load_easm_source_creds(db, run.tenant_id)
+        # ponytail: one call per source, no retry. A single source failing is isolated
+        # inside collect_domain and just drops that source; only if EVERY source fails
+        # does collect_domain raise, and the per-job except in execute_run then marks
+        # the job failed (an honest failure, not a silent empty result). Add retry/
+        # backoff here if flakiness bites in production.
+        observations = collect_domain(scope.value, sources=sources, notes=easm_notes)
 
     # The connector each source's asset card came from (raw['connectors'], written by the resolver).
     if any((d.get("raw") or {}).get("connectors") for d in observations):
@@ -945,6 +999,10 @@ def execute_run(
     total_hosts = 0
     total_obs = 0
     errors: List[str] = []
+    easm_notes: Dict[str, List[str]] = {}  # per EASM source: what it could not read (its sync history)
+    # per EASM source: where its per-name reads stopped last run; updated by this run, stored on its sync history
+    easm_cursors = load_easm_cursors(db, run.tenant_id) if any(s.kind == "domain" for s in include_scopes) else {}
+    ran_external = False
 
     for scope in include_scopes:
         if cancel_ev.is_set():
@@ -954,6 +1012,7 @@ def execute_run(
         # the network sweep (which would expand a domain to zero IPs).
         if scope.kind == "domain":
             kind = "external_collect"
+            ran_external = True
         elif scope.kind == "ad_ou":
             kind = "ad_enum"
         else:
@@ -980,9 +1039,12 @@ def execute_run(
             # Savepoint per job: a failure here rolls back ONLY this job's
             # half-written observations, never a sibling job's. Before this the
             # whole-session rollback wiped every earlier job in the run.
+            # EASM: the vendor reads run first, outside any transaction; only the writes go in the savepoint.
+            pre = _collect_external(db, run, job, scope, easm_notes, easm_cursors) \
+                if kind == "external_collect" else None
             with db.begin_nested():
                 if kind == "external_collect":
-                    seen = _run_external_job(db, run, job, scope)
+                    seen = _run_external_job(db, run, job, scope, easm_notes, observations=pre)
                 else:
                     seen = _run_job(db, run, job, scope, exclusions,
                                     probe=probe, timeout_s=timeout_s, max_workers=max_workers,
@@ -1047,6 +1109,19 @@ def execute_run(
             db.rollback()
         except Exception:
             logger.exception("discovery: rollback after auto-resolve failure failed for run %s", run.id)
+
+    # Each EASM source's CVEs -> the vulnerability register (linked to the asset each name resolved to) and
+    # a sync-history row on its connector: what it read, what it could not, how many names did not match.
+    if ran_external:
+        try:
+            from .easm_sync import record_easm_run
+            record_easm_run(db, run.id, run.tenant_id, easm_notes, easm_cursors)
+        except Exception:
+            logger.exception("discovery: EASM source follow-up failed for run %s", run.id)
+            try:
+                db.rollback()
+            except Exception:
+                logger.exception("discovery: rollback after EASM follow-up failed for run %s", run.id)
 
     # Domain hierarchy: link each subdomain asset this run resolved (ftp/www/
     # mail…) to its apex (liztek.ca) with a `subdomain_of` edge. Purely additive

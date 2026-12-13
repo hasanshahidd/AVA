@@ -45,26 +45,63 @@ def get_summary(db: Session = Depends(get_db), current_user: GRCUser = Depends(r
     return tel.tenant_summary(db, tenant_id, owner_id=_owner_scope(db, current_user, tenant_id))
 
 
+EASM_NOTE = "External assets already score TLS and transport in the outside-in model: a share here counts them a second time."
+
+
+def _present(db: Session, tenant_id: int, cat: Dict[str, Any]):
+    """What the admin page shows: {type: {provider: connected}} for the connectors this tenant ADDED (any status),
+    and the types whose built-in CAIVA source has data on at least one of the tenant's assets."""
+    from sqlalchemy import or_
+    from grc.models import IntegrationConnection
+    from grc.modules.connectors.registry import get_provider_meta
+    added: Dict[str, Dict[str, bool]] = {}
+    for p, active, status in db.query(IntegrationConnection.integration_type, IntegrationConnection.is_active, IntegrationConnection.status) \
+            .filter(IntegrationConnection.tenant_id == tenant_id).all():
+        meta = get_provider_meta(p)
+        if meta is None or meta.internal or meta.category not in cat:
+            continue
+        mine = added.setdefault(meta.category, {})
+        mine[p] = mine.get(p, False) or bool(active and status == "connected")
+    builtin = set()
+    for ck, b in tel.BUILTIN.items():
+        if ck in cat and tel.inventory_query(db, tenant_id).with_entities(ITAsset.id).filter(
+                or_(*[ITAsset.platform_properties[k].as_string().isnot(None) for k in b["data_keys"]])).first():
+            builtin.add(ck)
+    return added, builtin
+
+
+def _visible(added: Dict[str, Any], builtin: set, cat: Dict[str, Any]) -> List[str]:
+    return [ck for ck in cat if ck in added or ck in builtin]
+
+
 @router.get("/config")
 def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """The settings and what the admin page shows: one type per connector type the tenant added a connector of (or
+    whose built-in CAIVA source has data), each with its boxes (`sources`) and every box's built-in checks. A tenant
+    that never saved, or saved the old shape, gets its visible types' shares rescaled to add up to 100."""
     tenant_id = get_user_primary_tenant(current_user, db)
     cat = tel.catalog()
-    providers = tel._providers_by_category()
-    # Connector-field factors are offered only for connectors this tenant has connected.
-    from grc.models import IntegrationConnection
-    mine = {p for (p,) in db.query(IntegrationConnection.integration_type)
-            .filter(IntegrationConnection.tenant_id == tenant_id).distinct()}
-    cat = {ck: {**c, "factors": {fk: f for fk, f in c["factors"].items() if f.get("kind") != "field" or f["provider"] in mine}}
-           for ck, c in cat.items()}
-    return {
-        "config": tel.resolve_config(db, tenant_id),
-        "defaults": tel.default_config(cat),
-        "is_custom": _stored(db, tenant_id) is not None,
-        "can_edit": _is_admin(db, current_user),
-        "catalog": {ck: {"label": c["label"], "providers": providers.get(ck, []),
-                         "factors": {fk: {k: f[k] for k in ("label", "source", "points")} for fk, f in c["factors"].items()}}
-                    for ck, c in cat.items()},
-    }
+    added, builtin = _present(db, tenant_id, cat)
+    visible = _visible(added, builtin, cat)
+    stored = _stored(db, tenant_id)
+    migrated = isinstance(stored, dict) and "version" not in stored
+    defaults = tel.with_type_shares_100(tel.default_config(cat), visible)
+    cfg = defaults if stored is None else tel.with_type_shares_100(tel.resolve_config(db, tenant_id), visible) if migrated \
+        else tel.resolve_config(db, tenant_id)
+
+    def box(ck: str, src: str, connected: Optional[bool]) -> Dict[str, Any]:
+        return {"key": src, "label": tel.source_label(src), "builtin": connected is None, "connected": connected,
+                "checks": [{"key": fk, "label": f["label"], "points": f["points"], "source": f["source"],
+                            "default_enabled": bool(f.get("enabled", True))}
+                           for fk, f in tel.source_items(ck, cat[ck], src).items() if f["kind"] != "field"]}
+    types = []
+    for ck in visible:
+        boxes = ([box(ck, tel.BUILTIN[ck]["key"], None)] if ck in builtin else []) + \
+                [box(ck, p, on) for p, on in sorted(added.get(ck, {}).items(), key=lambda kv: tel.source_label(kv[0]).lower())]
+        types.append({"key": ck, "label": cat[ck]["label"], "builtin": ck in tel.BUILTIN, "fresh_days": int(cat[ck]["fresh_days"]),
+                      "note": EASM_NOTE if ck == "easm_source" else None, "sources": boxes})
+    return {"config": cfg, "defaults": defaults, "is_custom": stored is not None, "migrated": migrated,
+            "can_edit": _is_admin(db, current_user), "types": types}
 
 
 def _seen_values(db: Session, tenant_id: int, meta, owner_id: Optional[int]) -> Dict[str, List[str]]:
@@ -103,21 +140,44 @@ def get_fields(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     conns = db.query(IntegrationConnection.integration_type, IntegrationConnection.is_active, IntegrationConnection.status) \
         .filter(IntegrationConnection.tenant_id == tenant_id).all()
     connected = {p for p, active, status in conns if active and status == "connected"}
+    metas = [m for m in (get_provider_meta(p) for p in sorted({c[0] for c in conns}))
+             if m and not m.internal and m.asset_fields and m.category in cat]
+    from grc.models import ITAsset
+    rows = tel.inventory_query(db, tenant_id, owner_id).with_entities(ITAsset.platform_properties).yield_per(500)
+    reported, with_value = _coverage(rows, [m.provider for m in metas])
     out = []
-    for p in sorted({c[0] for c in conns}):
-        meta = get_provider_meta(p)
-        if not meta or meta.internal or not meta.asset_fields or meta.category not in cat:
-            continue
+    for meta in metas:
         seen = _seen_values(db, tenant_id, meta, owner_id)
         out.append({
-            "provider": meta.provider, "label": meta.label, "category": meta.category, "connected": p in connected,
+            "provider": meta.provider, "label": meta.label, "category": meta.category, "connected": meta.provider in connected,
+            "category_label": cat[meta.category]["label"], "assets_reported": reported[meta.provider],
             "fields": [{"key": f.key, "label": f.label, "type": f.type, "builtin_rule": bool(f.score),
                         "factor": tel.field_factor_key(meta.provider, f.key),
                         "rule_words": tel._rule_words(f) if f.score else None, "weight": float(f.weight),
-                        "seen_values": seen.get(f.key, [])}
+                        "seen_values": seen.get(f.key, []), "assets_with_value": with_value[meta.provider].get(f.key, 0)}
                        for f in sorted(meta.asset_fields, key=lambda x: x.label.lower())],
         })
     return {"providers": out}
+
+
+def _coverage(assets, providers: List[str]):
+    """One pass over the inventory: per provider, the assets carrying its section, and per field key the
+    assets whose section data holds a non-empty value."""
+    from grc.services.connector_asset import section_key
+    reported = {p: 0 for p in providers}
+    with_value: Dict[str, Dict[str, int]] = {p: {} for p in providers}
+    for a in assets:
+        pp = a.platform_properties if isinstance(a.platform_properties, dict) else {}  # a row or an asset
+        for p in providers:
+            sec = pp.get(section_key(p))
+            if not isinstance(sec, dict):
+                continue
+            reported[p] += 1
+            data = sec.get("data") if isinstance(sec.get("data"), dict) else {}
+            for k, v in data.items():
+                if v not in (None, "", [], {}):
+                    with_value[p][k] = with_value[p].get(k, 0) + 1
+    return reported, with_value
 
 
 class ConfigBody(BaseModel):
@@ -126,12 +186,14 @@ class ConfigBody(BaseModel):
 
 @router.put("/config")
 def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
-    """Save this tenant's telemetry weights. Administrator only; unknown keys and out-of-range values are rejected; audited."""
+    """Save this tenant's connector-data settings. Administrator only; unknown keys, out-of-range values and shares
+    that do not add up to 100 (each connector, and the types this tenant sees) are rejected; audited."""
     tenant_id = get_user_primary_tenant(current_user, db)
     if not _is_admin(db, current_user):
         raise HTTPException(403, "Only Tenant Administrators can change risk weights.")
+    cat = tel.catalog()
     try:
-        cfg = tel.validate_config(body.config)
+        cfg = tel.validate_config(body.config, cat, visible=_visible(*_present(db, tenant_id, cat), cat))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
@@ -147,8 +209,8 @@ def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db)
     # and its audit record are saved together
     write_rich_audit_log(
         db=db, tenant_id=tenant_id, user_id=current_user.id, action="update", resource_type="risk_telemetry_weights",
-        resource_name="Connector telemetry weights", resource_url="/risk-posture",
-        summary="Changed the connector-telemetry risk weights", before=before, after=cfg,
+        resource_name="Connector data shares", resource_url="/admin/risk-scoring",
+        summary="Changed the connector-data risk shares", before=before, after=cfg,
         ip_address=request.client.host if request.client else None,
     )
     db.commit()
@@ -166,7 +228,7 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
     from . import service
     tenant_id = get_user_primary_tenant(current_user, db)
     try:
-        proposed = tel.validate_config(body.config)
+        proposed = tel.validate_config(body.config, check_sums=False)   # a preview while the totals are still being balanced
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     saved = tel.resolve_config(db, tenant_id)
@@ -185,8 +247,8 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
         new = tel.with_telemetry(db, tenant_id, a, base, proposed)
         pts = lambda r: (r.get("contributions") or {}).get("telemetry", 0.0) if r["telemetry"]["counted"] else None  # noqa: E731
         # the proposed score's counted factors, for the per-connector breakdown
-        counted = [{k: f[k] for k in ("key", "label", "category_label", "provider_labels", "value", "score", "factor_weight", "points")}
-                   for f in new["telemetry"]["factors"] if f["enabled"] and f["state"] == "measured"]
+        counted = [{k: f[k] for k in ("key", "label", "category_label", "connector_label", "provider_labels", "value", "score", "share", "type_share", "points")}
+                   for f in new["telemetry"]["factors"] if f["enabled"] and f["state"] == "measured" and not f["outscored_by"]]
         rows.append({
             "id": a.id, "name": a.name, "base_score": base.get("score"), "telemetry_state": cur["telemetry"]["state"],
             "current": {"score": cur.get("score"), "band": (cur.get("band") or {}).get("label"), "telemetry_points": pts(cur)},

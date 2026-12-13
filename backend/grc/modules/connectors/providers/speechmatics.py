@@ -92,8 +92,20 @@ class SpeechmaticsAdapter(TranscribeAdapter):
             duration_minutes=round(seconds / 60) if isinstance(seconds, (int, float)) else None,
             attendees=speakers(pairs),
             transcript_markdown=speaker_markdown(pairs),
-            raw={"job_id": job.get("id"), "data_name": job.get("data_name")},
+            raw={"job_id": job.get("id"), **_job_metadata(job, body), "speaker_count": len(speakers(pairs))},
         )
+
+
+def _job_metadata(job: dict, body: dict) -> dict:
+    """JobDetails and the json-v2 `metadata` block (language pack, language identification, orchestrator,
+    feature errors), without the fetch / notification URLs and their auth headers."""
+    config = dict(job.get("config") or {})
+    for k in ("fetch_data", "fetch_text", "notification_config"):
+        config.pop(k, None)
+    meta = {k: v for k, v in (body.get("metadata") or {}).items() if k != "transcription_config"}
+    return {**{k: v for k, v in job.items() if k not in ("config", "id")}, "config": config,
+            **({"transcript_metadata": meta} if meta else {}),
+            **({"tracking": (body.get("job") or {}).get("tracking")} if (body.get("job") or {}).get("tracking") else {})}
 
 
 META = ProviderMeta(

@@ -9,6 +9,9 @@ Auth: Entra ID app registration, client-credentials flow (same as
   * Calendars.ReadWrite  → POST /users/{organiser}/events (Teams online meeting)
   * DeviceManagementManagedDevices.Read.All (optional) → GET /deviceManagement/managedDevices
     (Intune devices onto the inventory; the collab sync just notes it when missing)
+  * Organization.Read.All (optional) → GET /organization: the tenant record (plans, domains, directory
+    sync, tenant type; people's contact details left out) plus the organiser calendar's settings. It lands
+    only on an asset that already carries the tenant's default verified domain; always on the sync history.
 Recordings are not exposed on the calendar/mail surface: use the Microsoft
 Teams connector for recording pickup.
 """
@@ -17,7 +20,7 @@ from __future__ import annotations
 import logging
 from html import escape
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from ..base import (
@@ -28,13 +31,20 @@ from ..base import (
     MeetingRequest,
 )
 from ..registry import ProviderField, ProviderMeta
+from ._collab_reads import optional, without
 from ._saas_http import check, probe
 from .entra import intune_managed_devices
-from .msteams import MsTeamsAdapter
+from .msteams import MsTeamsAdapter, tenant_record
 
 logger = logging.getLogger(__name__)
 
 LABEL = "Office 365"
+_BATCH_SIZE = 20  # Graph JSON batching ceiling
+# Returned only by a single-device GET that $selects them (the list answers null / 0). Never asked for: notes
+# (admin free text that can name people), udid / iccid (personal), activationLockBypassCode and
+# remoteAssistanceSessionUrl (secrets).
+_SINGLE_GET_ONLY = ("ethernetMacAddress", "physicalMemoryInBytes")
+_SINGLE_GET_SELECT = ",".join(("id",) + _SINGLE_GET_ONLY)
 
 
 class Office365Adapter(CollabAdapter):
@@ -113,9 +123,56 @@ class Office365Adapter(CollabAdapter):
         # pickup instead.
         return []
 
+    def fetch_workspace(self) -> Tuple[Optional[str], Dict[str, Any]]:
+        self.read_notes = getattr(self, "read_notes", None) or {}
+        host, raw = tenant_record(self, self.read_notes, teamwork=False)
+        cal = optional(self.read_notes, "organiser calendar", lambda: check(
+            self._request("GET", f"/users/{self._organiser()}/calendar"), LABEL, "calendar").json())
+        if isinstance(cal, dict):  # the mailbox owner's name / address are not kept
+            raw["organiser_calendar"] = without(cal, ("owner", "@odata.context"))
+        return host, raw
+
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
-        return intune_managed_devices(lambda url, params=None: self._request("GET", url, params=params),
-                                      LABEL, limit=limit)
+        self.read_notes = getattr(self, "read_notes", None) or {}
+        devices = intune_managed_devices(lambda url, params=None: self._request("GET", url, params=params),
+                                         LABEL, limit=limit)
+        details = self._device_details([d.device_id for d in devices]) or {}
+        for d in devices:
+            extra = details.get(d.device_id) or {}
+            d.raw = {**(d.raw or {}), **extra}
+            d.mac_address = d.mac_address or extra.get("ethernetMacAddress")
+        return devices
+
+    def _device_details(self, ids: List[str]) -> Optional[Dict[str, Dict[str, Any]]]:
+        """Intune properties Graph returns only on a single-device GET that $selects them (the list answers
+        null / 0), one GET per device sent through JSON batching (20 per call). None, with a read note, when
+        not one could be read."""
+        what = "Intune device details"
+        urls = {i: f"/deviceManagement/managedDevices/{i}?$select={_SINGLE_GET_SELECT}" for i in ids if i}
+        out: Dict[str, Dict[str, Any]] = {}
+        failed: Dict[int, int] = {}
+        try:
+            items = list(urls.items())
+            for n in range(0, len(items), _BATCH_SIZE):
+                chunk = items[n:n + _BATCH_SIZE]
+                body = check(self._request("POST", "/$batch", json={"requests": [
+                    {"id": str(k), "method": "GET", "url": u} for k, (_, u) in enumerate(chunk)]}), LABEL, what).json()
+                for r in (body or {}).get("responses") or []:
+                    status = int(r.get("status") or 0)
+                    if status == 200 and isinstance(r.get("body"), dict):
+                        out[chunk[int(r["id"])][0]] = {k: v for k, v in r["body"].items()
+                                                       if k in _SINGLE_GET_ONLY and v not in (None, "", 0)}
+                    else:
+                        failed[status] = failed.get(status, 0) + 1
+        except Exception as exc:  # noqa: BLE001 - optional detail never fails the device sync
+            logger.warning("Office 365 %s not read: %s", what, exc)
+            self.read_notes[what] = f"not read: {str(exc)[:200]}"
+            return None
+        if urls and not out:
+            self.read_notes[what] = f"not read: every request answered {sorted(failed)}"
+            return None
+        self.read_notes[what] = f"{len(out)} of {len(urls)} read" + (f" (failed: {failed})" if failed else "")
+        return out
 
 
 def _utc_local(dt: datetime) -> str:

@@ -106,6 +106,24 @@ def cves_in(*texts: Any) -> List[str]:
     return found
 
 
+_FINDING_SEVERITIES = {"critical": "critical", "high": "high", "medium": "medium", "low": "low",
+                       "info": "info", "informational": "info", "information": "info", "none": "info",
+                       "bestpractice": "info"}
+
+
+def finding_severity(value: Any, scale: Optional[Dict[Any, str]] = None) -> Optional[str]:
+    """A vendor's finding severity -> critical | high | medium | low | info, through the vendor's own
+    documented `scale` for numeric levels (Acunetix 0-4, Bugcrowd P1-P5); None when not one of them."""
+    if value is None or isinstance(value, bool):
+        return None
+    if scale is not None:
+        try:
+            return scale.get(int(value))
+        except (TypeError, ValueError):
+            return None
+    return _FINDING_SEVERITIES.get(str(value).strip().lower())
+
+
 def host_of(target: Any) -> Optional[str]:
     """Bare host from a URL / host:port / plain host string."""
     s = str(target or "").strip()
@@ -142,3 +160,48 @@ def first_page_items(body: Any, *keys: str) -> List[Dict[str, Any]]:
     for k in keys:
         cur = cur.get(k) if isinstance(cur, dict) else None
     return [x for x in cur if isinstance(x, dict)] if isinstance(cur, list) else []
+
+
+# ─── Pen-test findings: extra reads + the register's columns ────────────────────────────────────
+
+_CWE_RE = re.compile(r"CWE[-_ ]?(\d{1,5})", re.IGNORECASE)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def note_read(adapter: Any, what: str, text: str) -> None:
+    """Record on the adapter which optional read was refused / cut short (sync history extra_reads)."""
+    notes = adapter.__dict__.setdefault("read_notes", {})
+    notes[what] = str(text)[:300]
+
+
+def extra_read(adapter: Any, what: str, fn: Callable[[], Any], default: Any = None) -> Any:
+    """An optional per-finding read (details, evidence, target): its failure never loses the finding."""
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 - noted, never fatal
+        note_read(adapter, what, f"not read: {exc}")
+        return default
+
+
+def cwe_in(*texts: Any) -> Optional[str]:
+    """The first CWE id named in the given strings / lists, as CWE-<n>."""
+    for t in texts:
+        for s in (t if isinstance(t, (list, tuple)) else [t]):
+            m = _CWE_RE.search(str(s or ""))
+            if m:
+                return f"CWE-{m.group(1)}"
+    return None
+
+
+def plain_text(html: Any, limit: int = 4000) -> Optional[str]:
+    """Vendor HTML (description_html, remediation_html...) as plain text for the register."""
+    if not html:
+        return None
+    import html as _html
+    text = _html.unescape(_TAG_RE.sub(" ", str(html)))
+    return re.sub(r"\s+", " ", text).strip()[:limit] or None
+
+
+def finding_of(**cols: Any) -> Dict[str, Any]:
+    """ExploitConfirmation.finding: the register's columns the vendor sent (empty values left out)."""
+    return {k: v for k, v in cols.items() if v not in (None, "", [], {})}

@@ -7,7 +7,10 @@ ExploitConfirmation, the same signal the other pen-test adapters feed.
 Auth: HTTP basic with an organisation API token (identifier : token), created in
 Organization Settings → API Tokens with access to the program.
 Reports: GET https://api.hackerone.com/v1/reports?filter[program][]=<handle>
-  &filter[state][]=triaged&…&page[size]=100, JSON:API paging via links.next.
+  &filter[state][]=triaged&…&page[size]=100, JSON:API paging via links.next, every page; then
+GET /v1/reports/{id} per report for what only the single report carries (attachments, summaries, automated
+and custom remediation guidance). People are left off: reporter, collaborators, assignee and the activity
+feed (a conversation between named people) are not kept.
 Docs: https://api.hackerone.com/customer-resources/#reports-get-all-reports
 """
 from __future__ import annotations
@@ -20,13 +23,15 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import FETCH_TIMEOUT, cves_in, host_of, iso_z, ok, parse_ts, probe, same_origin
+from ._adapter_kit import (FETCH_TIMEOUT, cves_in, cwe_in, extra_read, finding_of, finding_severity, host_of, iso_z,
+                           note_read, ok, parse_ts, probe, same_origin)
 
 logger = logging.getLogger(__name__)
 
 VENDOR = "HackerOne"
 API = "https://api.hackerone.com/v1"
 VALIDATED_STATES = ("triaged", "retesting", "resolved")
+_PEOPLE = ("reporter", "collaborators", "assignee", "activities")  # relationships naming people: never kept
 
 
 class HackerOneAdapter(PenTestAdapter):
@@ -53,20 +58,33 @@ class HackerOneAdapter(PenTestAdapter):
             params.append(("filter[last_activity_at__gt]", iso_z(since)))
         out: List[ExploitConfirmation] = []
         url: Optional[str] = f"{API}/reports"
-        for _ in range(100):
+        while True:
             body = ok(VENDOR, self._get(url, params), "report list").json() or {}
             for r in body.get("data") or []:
-                out.append(_to_confirmation(r))
+                out.append(_to_confirmation(self._full(r)))
                 if len(out) >= limit:
                     return out
             url, params = (body.get("links") or {}).get("next"), None
+            if url and not same_origin(url, API):
+                note_read(self, "reports", "cut short: the next-page link left the HackerOne API host")
             if not url or not same_origin(url, API):
                 break
         return out
 
+    def _full(self, r: Dict[str, Any]) -> Dict[str, Any]:
+        """The list report with the single report's extra relationships; people's relationships dropped."""
+        detail = extra_read(self, "report detail", lambda: ok(VENDOR, self._get(f"{API}/reports/{r.get('id')}"),
+                                                              "report read").json().get("data"))
+        rel = {**((detail or {}).get("relationships") or {}), **(r.get("relationships") or {})} \
+            if isinstance(detail, dict) else dict(r.get("relationships") or {})
+        return {**r, "relationships": {k: v for k, v in rel.items() if k not in _PEOPLE}}
+
 
 def _rel_attrs(report: Dict[str, Any], name: str) -> Dict[str, Any]:
-    return (((report.get("relationships") or {}).get(name) or {}).get("data") or {}).get("attributes") or {}
+    data = ((report.get("relationships") or {}).get(name) or {}).get("data") or {}
+    if isinstance(data, list):  # to-many relationships (e.g. remediation guidance): the first one
+        data = next((d for d in data if isinstance(d, dict)), {})
+    return data.get("attributes") or {}
 
 
 def _to_confirmation(r: Dict[str, Any]) -> ExploitConfirmation:
@@ -79,8 +97,24 @@ def _to_confirmation(r: Dict[str, Any]) -> ExploitConfirmation:
         target_host=host_of(asset),
         exploit_name=a.get("title"),
         payload=_rel_attrs(r, "weakness").get("name"),
-        raw=r,  # the whole report, relationships included
+        raw=r,  # the whole report, relationships included (people's left out)
+        severity=finding_severity(_rel_attrs(r, "severity").get("rating")),
+        finding=_finding(r),
     )
+
+
+def _finding(r: Dict[str, Any]) -> Dict[str, Any]:
+    """Report + severity / weakness / scope / remediation guidance -> the register's columns."""
+    a = r.get("attributes") or {}
+    sev, weak = _rel_attrs(r, "severity"), _rel_attrs(r, "weakness")
+    guide = [_rel_attrs(r, "custom_remediation_guidance").get("message"),
+             _rel_attrs(r, "automated_remediation_guidance").get("reference")]
+    return finding_of(title=a.get("title"), description=str(a.get("vulnerability_information") or "")[:4000] or None,
+                      cwe=cwe_in(weak.get("external_id")), cvss=sev.get("score"),
+                      cvss_vector=sev.get("cvss_vector_string"),
+                      url=_rel_attrs(r, "structured_scope").get("asset_identifier"),
+                      recommendation="\n".join(str(g) for g in guide if g) or None,
+                      evidence=f"Weakness: {weak.get('name')}" if weak.get("name") else None)
 
 
 META = ProviderMeta(

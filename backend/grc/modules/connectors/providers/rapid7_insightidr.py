@@ -20,6 +20,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import find_cves, http_error, iso_z, parse_ts, sev_word
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,9 @@ class InsightIdrAdapter(SiemAdapter):
             if index + 1 >= int((body.get("metadata") or {}).get("total_pages") or 1):
                 break
             index += 1
+        rep.start(self)
+        self.read_notes["host details"] = ("not offered: the InsightIDR asset search returns rrn and name only "
+                                           "(OS / IP / MAC / software live in InsightVM, a separate product)")
         return [EndpointDevice(device_id=str(a.get("rrn") or a["name"]), host_name=a["name"], raw=a)
                 for a in assets[:limit]]
 

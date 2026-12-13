@@ -5,6 +5,10 @@ Auth is HTTP Basic with a bot's email address and API key (Settings → Bots).
 
   * test_connection: GET  /api/v1/users/me
   * send_message:    POST /api/v1/messages  (form: type=stream, to=<channel>, topic, content)
+  * fetch_devices:   GET  /api/v1/server_settings (read-only): a self-hosted server onto the
+    inventory with its version and sign-in settings (Zulip Cloud is skipped: Zulip's hosts), plus the
+    organisation's settings from POST /api/v1/register (fetch_event_types=["realm"]: realm_* keys only;
+    this opens a short-lived event queue the server expires itself)
 
 Zulip answers `{"result": "error", "msg": ..., "code": ...}` on failures (401
 for a bad key, 400 for an unknown channel), so `result` is checked on every
@@ -18,12 +22,15 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
-from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, MeetingRequest
+from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, EndpointDevice, MeetingRequest
 from ..registry import ProviderField, ProviderMeta
+from ._collab_reads import optional
 from ._saas_http import base_url, check, http, probe
 
 LABEL = "Zulip"
+_CLOUD = (".zulipchat.com",)  # Zulip Cloud organisations run on Zulip's hosts, not the bank's
 DEFAULT_TOPIC = "CAIVA alerts"
 _TOPIC_MAX = 60        # Zulip's topic length limit (max_topic_length)
 _CONTENT_MAX = 10000   # Zulip's message length limit in bytes (max_message_length)
@@ -70,6 +77,21 @@ class ZulipAdapter(CollabAdapter):
 
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
         return []  # no recordings API
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        """The self-hosted Zulip server (server_settings has no host name: the server URL names it)."""
+        host = (urlparse(base_url(self.console_url, LABEL)).hostname or "").lower()
+        if not host or host.endswith(_CLOUD):
+            return []
+        settings = {k: v for k, v in self._call("GET", "/server_settings", "server settings").items()
+                    if k not in ("result", "msg")}
+        self.read_notes: Dict[str, str] = {}
+        realm = optional(self.read_notes, "realm settings", lambda: self._call(
+            "POST", "/register", "register", data={"fetch_event_types": '["realm"]', "event_types": '["realm"]',
+                                                   "apply_markdown": "false"}))
+        if isinstance(realm, dict):  # the organisation's settings only (no queue id, no users)
+            settings["realm"] = {k: v for k, v in realm.items() if k.startswith("realm_")}
+        return [EndpointDevice(device_id=host, host_name=host, raw=settings)]
 
 
 def _error_code(resp) -> str:

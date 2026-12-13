@@ -48,6 +48,27 @@ CROWDSTRIKE = {  # POST /devices/entities/devices/v2
                         "firewall": {"policy_id": "fw1", "applied": False},
                         "device_control": {"policy_id": "dc1", "applied": True}},
     "last_login_user": "bob", "last_login_user_sid": "S-1-5-21", "last_login_uid": "501",
+    "criticality": "High", "rtr_state": "enabled", "host_hidden_status": "visible",
+    "detection_suppression_status": "none", "build_number": "17706", "config_id_build": "17706",
+    "release_group": "ga", "product_type": "1", "chassis_type": "9", "pointer_size": "8",
+    "connection_mac_address": "00-50-56-00-00-02", "service_provider": "AWS_EC2_V2",
+    "service_provider_account_id": "1234", "instance_id": "i-2", "k8s_cluster_id": "k1", "pod_name": "pod-1",
+    "agent_load_flags": "0", "agent_local_time": T, "first_login_timestamp": T, "last_login_timestamp": T,
+    "migration_completed_time": T, "managed_apps": {"aws_verified_access": {"version": "1"}},
+    "policies": [{"policy_type": "prevention", "policy_id": "p1", "applied": True}], "serial_number": "SN2",
+}
+CS_STATE = {"id": "d1", "cid": "c1", "state": "online", "last_seen": T}  # GET /devices/entities/online-state/v1
+CS_VULN = {  # GET /spotlight/combined/vulnerabilities/v1 (facet cve, remediation)
+    "id": "v1", "aid": "d1", "cid": "c1", "status": "open", "created_timestamp": T,
+    "apps": [{"product_name_version": "Chrome 120", "vendor_normalized": "Google", "product_name_normalized": "Chrome"}],
+    "cve": {"id": "CVE-2026-0001", "base_score": 9.8, "severity": "CRITICAL", "exprt_rating": "CRITICAL",
+            "cisa_info": {"is_cisa_kev": True, "due_date": T}},
+    "remediation": {"entities": [{"id": "r1", "action": "Update Google Chrome to 121"}]},
+}
+CS_APP = {  # GET /discover/combined/applications/v1
+    "id": "app1", "name": "Chrome", "vendor": "Google", "version": "120", "category": "Browser",
+    "installation_timestamp": T, "last_used_timestamp": T, "is_suspicious": False, "is_malicious": False,
+    "host": {"aid": "d1"}, "last_used_user_name": "bob",
 }
 SENTINELONE = {  # GET /web/api/v2.1/agents
     "id": "a1", "uuid": "u1", "computerName": "ws3", "infected": False, "activeThreats": 0,
@@ -64,8 +85,24 @@ SENTINELONE = {  # GET /web/api/v2.1/agents
     "lastActiveDate": T, "isActive": True,
     "lastLoggedInUserName": "bob", "osUsername": "bob",
     "activeDirectory": {"computerDistinguishedName": "CN=ws3", "lastUserDistinguishedName": "CN=Bob",
-                        "userPrincipalName": "bob@bank"},
+                        "userPrincipalName": "bob@bank", "computerMemberOf": ["Workstations"], "lastUserMemberOf": ["Traders"],
+                        "mail": "bob@bank"},
+    "detectionState": "full_mode", "operationalStateExpiration": T, "firstFullModeTime": T,
+    "isUninstalled": False, "isPendingUninstall": False, "scanStartedAt": T, "scanFinishedAt": T,
+    "scanAbortedAt": T, "fullDiskScanLastUpdatedAt": T, "networkQuarantineEnabled": False, "locationEnabled": True,
+    "locationType": "fallback", "consoleMigrationStatus": "N/A", "inRemoteShellSession": False,
+    "remoteProfilingState": "disabled", "rangerVersion": "23.4", "activeProtection": ["self"], "osStartTime": T,
+    "storageType": "S3", "storageName": "bucket", "serialNumber": "SN3", "machineSid": "S-1-5-21-1",
+    "externalId": "ext-3", "groupIp": "10.0.0.x", "accountName": "Bank", "cloudProviders": {"aws": {}},
+    "hasContainerizedWorkload": False, "updatedAt": T, "policyUpdatedAt": T, "licenseKey": "secret-license",
+    "tags": {"sentinelone": [{"key": "pci", "value": "yes", "assignedBy": "bob", "assignedById": "u9"}]},
 }
+S1_APP = {"id": "ia1", "type": "app", "name": "7-Zip", "version": "23.01", "publisher": "Igor Pavlov",
+          "installedAt": T, "riskLevel": "high", "agentId": "a1"}            # GET /installed-applications
+S1_KB = {"id": "ia2", "type": "kb", "name": "KB5034441", "installedAt": T, "agentId": "a1"}
+S1_RISK = {"id": "r1", "cveId": "CVE-2026-0002", "severity": "CRITICAL", "baseScore": "9.1",   # application risks
+           "applicationName": "7-Zip", "applicationVendor": "Igor Pavlov", "applicationVersion": "23.01",
+           "endpointId": "a1", "endpointName": "ws3", "detectionDate": T, "mitigationStatus": "not mitigated"}
 CARBON_BLACK = {  # POST /appservices/v6/orgs/{org}/devices/_search
     "id": 11, "name": "ws4", "os": "WINDOWS", "os_version": "Windows 11 x64", "sensor_version": "4.0",
     "status": "REGISTERED", "sensor_states": ["ACTIVE"], "sensor_pending_update": False, "quarantined": False,
@@ -81,7 +118,19 @@ CARBON_BLACK = {  # POST /appservices/v6/orgs/{org}/devices/_search
     "login_user_name": "bob", "email": "bob@bank", "first_name": "Bob", "middle_name": "J", "last_name": "B",
     "device_owner_id": 5, "uninstall_code": "ASKD324A", "activation_code": "ACT-1",
     "activation_code_expiry_time": T, "organization_name": "bank",
+    "ad_group_id": 4, "av_ave_version": "8.3", "av_master": False, "av_product_version": "4.15",
+    "av_update_servers": ["http://updates.cdc.carbonblack.io/update2"], "av_vdf_version": "8.18",
+    "host_based_firewall_reasons": ["POLICY_DISABLED"], "sensor_kit_type": "WINDOWS", "policy_id": 6,
+    "current_sensor_policy_name": "Standard", "deregistered_time": T, "golden_device": False,
+    "vdi_provider": "NONE", "esx_host_name": "esx1", "vcenter_name": "vc1", "vm_uuid": "uuid-4",
+    "cloud_provider_account_id": "acc", "cloud_provider_tags": ["env=prod"], "infrastructure_provider": "VMW",
+    "device_meta_data_item_list": [{"key_name": "OS_MAJOR_VERSION", "key_value": "Windows 11"}],
 }
+CB_SUMMARY = {"device_id": 11, "vuln_count": 1, "severity": "CRITICAL", "highest_risk_score": 9.4,   # summary/_search
+              "last_sync_ts": T, "sync_status": "COMPLETED", "sync_type": "SCHEDULED"}
+CB_PRODUCT = {"os_product_id": "1", "product_info": {"vendor": "Microsoft", "product": "Edge", "version": "120"},
+              "vuln_info": {"cve_id": "CVE-2026-0003", "cvss_v3_score": 9.6, "severity": "CRITICAL",
+                            "fixed_by": "121", "easily_exploitable": True, "created_at": T}}
 CYBEREASON = {  # POST /rest/sensors/query
     "sensorId": "s1", "pylumId": "p1", "guid": "g", "fqdn": "ws5.bank.local", "machineName": "ws5",
     "internalIpAddress": "10.0.0.5", "externalIpAddress": "203.0.113.5", "siteName": "HQ", "groupName": "Desks",
@@ -95,7 +144,14 @@ CYBEREASON = {  # POST /rest/sensors/query
     "compliance": False, "organization": "bank", "serverName": "det-1", "lastUpgradeResult": "None",
     "exitReason": "STOP_REQUEST_FROM_PYLUM", "firstSeenTime": 1764583200000,
     "lastPylumUpdateTimestampMs": 1764583200000, "avDbLastUpdateTime": 1764583200000,
-    "upTime": 303179, "pendingActions": [],
+    "upTime": 303179, "pendingActions": ["UPGRADE"],
+    "avDbVersion": "1.2", "quickScanStatus": "UNKNOWN", "lastFullScheduleScanSuccessTime": 1764583200000,
+    "lastQuickScheduleScanSuccessTime": 1764583200000, "preventionError": "NONE", "documentProtectionMode": "DM_SILENT",
+    "amModeOrigin": "AM_POLICY", "collectionComponents": ["DPI"], "organizationalUnit": "Desks", "siteId": 2,
+    "serverIp": "10.9.9.9", "consoleVersion": "23.1", "proxyAddress": "proxy.bank.local:8080", "sensorLastUpdate": 1764583200000,
+    "disconnectionTime": 0, "cpuUsage": 1.5, "memoryUsage": 1024, "criticalAsset": False, "deviceType": "laptop",
+    "location": "HQ", "customTags": "pci", "actionsInProgress": 0, "policyId": "pol1", "groupId": "grp1",
+    "archiveTimeMs": 0,
 }
 CORTEX = {  # POST /public_api/v1/endpoints/get_endpoint
     "endpoint_id": "e1", "endpoint_name": "ws6", "endpoint_type": "AGENT_TYPE_WORKSTATION",
@@ -109,6 +165,7 @@ CORTEX = {  # POST /public_api/v1/endpoints/get_endpoint
     "scan_status": "SCAN_STATUS_SUCCESS", "assigned_prevention_policy": "Default",
     "assigned_extensions_policy": "Default", "cloud_provider": "AWS", "cloud_region": "eu-west-1",
     "cloud_instance_id": "i-6", "users": ["bank\\bob"],
+    "endpointTags": ["pci"], "content_release_timestamp": 1764583200000, "active_directory": ["OU=Desks"],
 }
 CORTEX["isolated_date"] = 1764583200000
 SOPHOS = {  # GET /endpoint/v1/endpoints?view=full
@@ -126,6 +183,9 @@ SOPHOS = {  # GET /endpoint/v1/endpoints?view=full
     "isolation": {"status": "notIsolated", "adminIsolated": False, "selfIsolated": False},
     "cloud": {"provider": "aws", "instanceId": "i-7"}, "tags": ["pci"],
     "associatedPerson": {"id": "ap1", "name": "BANK\\bob", "viaLogin": "BANK\\bob"},
+    "groupHierarchy": ["Servers", "Desks"], "maintenanceMode": {"actualState": "off", "expiresAt": T},
+    "packages": {"protection": {"name": "Recommended", "status": "assigned"}, "ztna": {"status": "notAssigned"},
+                 "encryption": {"status": "assigned"}},
 }
 TREND_LIST = {  # GET /v3.0/endpointSecurity/endpoints
     "agentGuid": "g8", "endpointName": "ws8", "displayName": "Trader 8", "type": "desktop",
@@ -138,13 +198,21 @@ TREND_LIST = {  # GET /v3.0/endpointSecurity/endpoints
     "eppAgent": {"status": "on", "version": "14.0", "policyName": "Server", "componentUpdateStatus": "onLatest",
                  "componentVersion": "latest", "endpointGroup": "Desks", "lastConnectedDateTime": T,
                  "lastScannedDateTime": T, "protectionManager": "Standard Endpoint Protection Manager",
-                 "productNames": ["Standard Endpoint Protection"]},
+                 "productNames": ["Standard Endpoint Protection"], "componentUpdatePolicy": "n",
+                 "kernelSupportPackageVersion": "1.0", "installedComponentIds": ["c1"], "patterns": [{"id": "p"}],
+                 "engines": [{"id": "e"}], "features": [{"id": "f"}], "tags": ["pci"],
+                 "domainHierarchy": "Desks/Floor1", "dsaComponentUpdateStatus": "onLatest",
+                 "dsaAgentUpdateStatus": "onLatest", "dockerEngineVersion": "24",
+                 "virtualMachineDetails": {"cloudProvider": "aws", "cloudInstanceId": "i-8"}},
     "edrSensor": {"status": "enabled", "connectivity": "connected", "version": "1.2", "lastConnectedDateTime": T,
-                  "componentUpdateStatus": "onLatest", "advancedRiskTelemetryStatus": "enabled"},
+                  "componentUpdateStatus": "onLatest", "advancedRiskTelemetryStatus": "enabled",
+                  "endpointGroup": "Desks", "productNames": ["XDR"], "componentUpdatePolicy": "n",
+                  "kernelSupportPackageVersion": "1.0",
+                  "edrSettings": {"monitoringLevel": "extended", "deepfakeDetector": {"status": "enabled"}}},
 }
 TREND_DETAIL = {  # GET /v3.0/endpointSecurity/endpoints/{agentGuid}
     "agentGuid": "g8", "description": "Dealing room", "recommendedActions": ["sensorUpdateRequired"],
-    "os": {"name": "Windows", "version": "10.0.22631", "kernelVersion": "10.0"},
+    "os": {"name": "Windows", "version": "10.0.22631", "kernelVersion": "10.0", "linuxDistribution": "n/a"},
     "interfaces": [{"macAddress": "00:50:56:00:00:08", "ipAddresses": ["10.0.0.8"]}],
 }
 GZ_ITEM = {  # getNetworkInventoryItems item
@@ -161,25 +229,74 @@ GZ_DETAIL = {  # getManagedEndpointDetails, options.includeScanLogs
               "signatureOutdated": False, "signatureUpdateDisabled": False, "type": 3},
     "group": {"id": "g1", "name": "Desks"}, "malwareStatus": {"detection": False, "infected": False},
     "policy": {"id": "p1", "name": "Bank baseline", "applied": True},
-    "modules": {"antimalware": True, "firewall": True, "advancedThreatControl": True, "edrSensor": True,
-                "encryption": False, "patchManagement": True},
     "label": "dealing", "managedWithBest": True, "securityServer": False,
     "riskScore": {"value": "81%", "impact": "High", "misconfigurations": "40%", "appVulnerabilities": "30%",
                   "humanRisks": "11%"},
     "lastSuccessfulScan": {"name": "Quick Scan", "date": T},
     "lastLoggedUsers": ["BANK\\bob"],
+    "moveState": 0, "isContainerHost": False, "managedExchangeServer": False, "managedRelay": False,
+    "modules": {"antimalware": True, "firewall": True, "advancedThreatControl": True, "edrSensor": True,
+                "encryption": False, "patchManagement": True, "contentControl": True, "deviceControl": True,
+                "powerUser": False, "hyperDetect": True, "relay": False, "sandboxAnalyzer": True, "exchange": False,
+                "advancedAntiExploit": True, "containerProtection": False, "networkAttackDefense": True,
+                "integrityMonitoring": False},
+}
+TREND_CVE = {"id": "CVE-2026-0004", "cvssScore": 8.8, "eventRiskLevel": "high", "globalExploitActivityLevel": "high",
+             "mitigationStatus": "notMitigated", "exploitAttemptCount": 2, "affectedComponents": ["openssl"],
+             "publishedDateTime": T,                                        # asrm/vulnerableDevices cveRecords[]
+             "mitigationOption": {"windowsRemediations": {"minimalKbs": [{"kbId": "KB5034441"}]}}}
+TREND_APP = {"id": "ws8", "installedDateTime": T, "installedFilePath": "C:/Program Files/7-Zip",
+             "_app": {"id": "la1", "name": "7-Zip", "version": "23.01", "vendor": "Igor Pavlov"}}
+GZ_INSTALLED = {"endpointId": "ep9", "name": "2024-01 Cumulative Update", "kbNumber": "KB5034441", "operatingSystem": 1}
+GZ_MISSING = {"endpointId": "ep9", "name": "2024-02 Cumulative Update", "kbNumber": "KB5034763", "type": 0,
+              "cves": ["CVE-2026-0005"], "vendorNames": ["Microsoft"], "releaseDate": T, "_severity": "critical"}
+
+DEFENDER_EXTRA = {  # the extra per-device exports (JSON examples spell fields camelCase)
+    "hardware and firmware": {"m1": [
+        {"deviceId": "m1", "componentType": "Hardware", "manufacturer": "Dell Inc.", "componentName": "Latitude 7440"},
+        {"deviceId": "m1", "componentType": "Bios", "manufacturer": "Dell Inc.", "componentVersion": "1.2.3"}]},
+    "browser extensions": {"m1": [{"deviceId": "m1", "extensionName": "Grammarly", "extensionRisk": "High"}]},
+    "secure configuration": {"m1": [
+        {"deviceId": "m1", "configurationName": "Enable Firewall", "isApplicable": True, "isCompliant": False,
+         "configurationImpact": 9.0}]},
+    "certificates": {"m1": [{"deviceId": "m1", "expirationDate": "2020-01-01T00:00:00Z"}]},
 }
 
+
+def _with(device, attach, *args):
+    attach(device, *args)
+    return device
+
+
 CASES = {
-    "defender": lambda: defender._machine_to_device(DEFENDER, False),
-    "crowdstrike": lambda: crowdstrike._host_to_device(CROWDSTRIKE),
-    "sentinelone": lambda: sentinelone._agent_to_device(SENTINELONE),
-    "carbon_black": lambda: carbon_black._device(CARBON_BLACK),
+    "defender": lambda: defender._machine_to_device(  # with the antivirus-health and vulnerability exports
+        DEFENDER, False, {"m1": [{"machineId": "m1", "avMode": "0", **{k: "x" for k in (
+            "avIsSignatureUpToDate", "avIsEngineUpToDate", "avIsPlatformUpToDate", "avSignatureVersion",
+            "avEngineVersion", "avPlatformVersion", "quickScanResult", "fullScanResult")},
+            "avSignaturePublishTime": T, "quickScanTime": T, "fullScanTime": T}]},
+        {"m1": [{"softwareName": "chrome", "endOfSupportStatus": "EOS Version"}]},
+        {"m1": [{"cveId": "CVE-2026-1", "vulnerabilitySeverityLevel": "Critical"}]}, True, DEFENDER_EXTRA),
+    "crowdstrike": lambda: _with(crowdstrike._host_to_device(CROWDSTRIKE), crowdstrike._attach,
+                                 CS_STATE, [crowdstrike._spotlight_row(CS_VULN)],  # pages are converted as read
+                                 [crowdstrike._discover_row(CS_APP)], True),
+    "sentinelone": lambda: _with(sentinelone._agent_to_device(SENTINELONE), sentinelone._attach,
+                                 [S1_APP, S1_KB], [S1_RISK], True),
+    "carbon_black": lambda: _with(carbon_black._device(CARBON_BLACK), carbon_black._attach_va,
+                                  CB_SUMMARY, [CB_PRODUCT], True),
     "cybereason": lambda: cybereason._sensor_to_device(CYBEREASON),
-    "cortex_xdr": lambda: cortex_xdr._endpoint_to_device(CORTEX),
+    "cortex_xdr": lambda: _with(cortex_xdr._endpoint_to_device(CORTEX), cortex_xdr._attach,  # Host Insights (XQL)
+                                {"agent_id": "e1", "_time": 1764583200000,
+                                 "applications": [{"application_name": "7-Zip", "vendor": "Igor Pavlov",
+                                                   "version": "23.01"}]},
+                                [{"endpoint_id": "e1", "cves": ["CVE-2026-0008"], "severity": "HIGH",
+                                  "severity_score": 8.1}],
+                                {"CVE-2026-0008": {"cve_id": "CVE-2026-0008", "severity": "HIGH",
+                                                   "severity_score": 8.1, "affected_products": ["7-Zip"]}}),
     "sophos_central": lambda: sophos_central._endpoint_to_device(SOPHOS),
-    "trend_vision_one": lambda: trend_vision_one._endpoint_to_device(trend_vision_one._merge(TREND_DETAIL, TREND_LIST)),
-    "bitdefender_gravityzone": lambda: bitdefender_gravityzone._device(GZ_ITEM, GZ_DETAIL),
+    "trend_vision_one": lambda: _with(trend_vision_one._endpoint_to_device(trend_vision_one._merge(TREND_DETAIL, TREND_LIST)),
+                                      trend_vision_one._attach, [TREND_CVE], {"riskScore": 72}, [TREND_APP]),
+    "bitdefender_gravityzone": lambda: _with(bitdefender_gravityzone._device(GZ_ITEM, GZ_DETAIL),
+                                             bitdefender_gravityzone._attach_patches, [GZ_INSTALLED], [GZ_MISSING], True),
 }
 # a vendor field the template does not name: it must still reach all_fields
 EXTRA = {"defender": "ipAddresses.0.operationalStatus", "crowdstrike": "cid", "sentinelone": "uuid",
@@ -188,7 +305,7 @@ EXTRA = {"defender": "ipAddresses.0.operationalStatus", "crowdstrike": "cid", "s
          "bitdefender_gravityzone": "agent.fallbackEngine"}
 PERSONAL_OR_SECRET = ("username", "loggedon", "loggeduser", "login_user", "login_uid", "userprincipal",
                       "userdistinguished", "users", "person", "email", "first_name", "middle_name", "last_name",
-                      "owner", "uninstall", "activation_code")
+                      "owner", "uninstall_code", "activation_code")
 
 
 @pytest.mark.parametrize("provider", sorted(CASES))

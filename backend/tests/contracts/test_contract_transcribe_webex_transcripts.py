@@ -65,11 +65,13 @@ def test_test_connection_and_bad_token(webex):
 def test_fetch_follows_link_skips_unavailable_and_maps(webex):
     m, _ = webex
     out = _a().fetch_transcripts(since=datetime.now(timezone.utc) - timedelta(days=90))
-    assert [t.source_id for t in out] == ["wt1", "wt3"]  # 90-day ask clamped to Webex's 30-day window
+    assert [t.source_id for t in out] == ["wt1", "wt3"]  # a 90-day gap is read in 30-day windows, never cut
     t = out[0]
     assert t.title == "Risk committee 1" and t.duration_minutes == 65 and t.attendees == ["Ana Lee"]
     assert t.transcript_markdown == "**Ana Lee:**\nOpening the risk committee."
-    assert len(m.requests_to("/v1/meetingTranscripts")) == 2
+    windows = {(r.query["from"], r.query["to"]) for r in m.requests_to("/v1/meetingTranscripts") if "cursor" not in r.query}
+    assert len(windows) in (3, 4) and all((_dt(b) - _dt(a)).days <= 30 for a, b in windows)
+    assert t.raw["speaker_count"] == 1 and t.raw["meetingTopic"] == "Risk committee 1" and "vttDownloadLink" not in t.raw
 
 
 def test_server_error_is_clean(webex):

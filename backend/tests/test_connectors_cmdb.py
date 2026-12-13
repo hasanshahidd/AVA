@@ -81,15 +81,15 @@ def test_servicenow_cmdb_fetch_two_pages(fake, monkeypatch):
            "manufacturer": "Dell Inc.", "model_id": "PowerEdge R650", "os": "Linux Red Hat",
            "os_version": "9.2", "location": "London DC1", "operational_status": "Operational",
            "sys_class_name": "Linux Server"}
-    fake.add("GET", "/api/now/table/", _pages([[row], [], []], "result"))
-    cis = _adapter(servicenow_cmdb, SN_CREDS).fetch_cis()
+    fake.add("GET", "/api/now/table/cmdb_ci_computer", _pages([[row], [], []], "result"))
+    cis = _adapter(servicenow_cmdb, SN_CREDS).fetch_cis()  # the install / relationship reports 404 here: noted
     assert len(cis) == 1
     ci = cis[0]
     assert (ci.source_id, ci.name, ci.fqdn, ci.ip_address, ci.mac_address, ci.serial_number) == \
         ("abc", "web01", "web01.corp.local", "10.0.0.10", "00:11:22:33:44:55", "SN1")
     assert (ci.manufacturer, ci.model, ci.os_name, ci.location, ci.status, ci.ci_type) == \
         ("Dell Inc.", "PowerEdge R650", "Linux Red Hat 9.2", "London DC1", "Operational", "Linux Server")
-    _, kw = fake.last("GET")
+    _, kw = fake.last("GET", "cmdb_ci_computer")
     p = kw["params"]
     assert p["sysparm_query"] == "operational_status=1" and p["sysparm_offset"] == "1"
     assert p["sysparm_display_value"] == "true"
@@ -130,14 +130,16 @@ def test_bmc_helix_cmdb_fetch_two_pages(fake, monkeypatch):
     vals = {"InstanceId": "OI-1", "Name": "dbprod01", "HostName": "dbprod01", "Domain": "corp.local",
             "SerialNumber": "SN-9", "ManufacturerName": "HPE", "Model": "ProLiant DL380",
             "ClassId": "BMC_COMPUTERSYSTEM", "AssetLifecycleStatus": "Deployed", "Site": "Frankfurt"}
-    fake.add("GET", "/api/arsys/v1/entry/", _pages([{"entries": [{"values": vals}]}, {"entries": []}]))
+    fake.add("GET", "/api/arsys/v1/entry/BMC.CORE:BMC_ComputerSystem",
+             _pages([{"entries": [{"values": vals}]}, {"entries": []}]))
+    fake.add("GET", "/api/arsys/v1/entry/", json={"entries": []})  # no relationships
     cis = _adapter(bmc_helix_cmdb, BMC_CREDS).fetch_cis()
     assert len(cis) == 1
     ci = cis[0]
     assert (ci.source_id, ci.host_name, ci.fqdn, ci.serial_number, ci.manufacturer, ci.model) == \
         ("OI-1", "dbprod01", "dbprod01.corp.local", "SN-9", "HPE", "ProLiant DL380")
     assert (ci.status, ci.location, ci.ci_type) == ("Deployed", "Frankfurt", "BMC_COMPUTERSYSTEM")
-    assert fake.last("GET")[1]["params"]["offset"] == "1"
+    assert fake.last("GET", "BMC_ComputerSystem")[1]["params"]["offset"] == "1"
 
 
 def test_bmc_helix_cmdb_login_rejected(fake):
@@ -220,7 +222,9 @@ def test_lansweeper_fetch_cursor_pages(fake):
         {"total": 2, "pagination": {"next": "CUR2"}, "items": [item]},
         {"total": 2, "pagination": {"next": None}, "items": [{"key": "k-2", "assetBasicInfo": {"name": "srv9"}}]},
     ])
-    fake.add("POST", "/graphql", lambda m, u, kw: FakeResp(json={"data": {"site": {"assetResources": next(pages)}}}))
+    base = '"assetBasicInfo.name"'  # only the base request asks it; the further requests come back empty here
+    fake.add("POST", "/graphql", lambda m, u, kw: FakeResp(json={"data": {"site": {"assetResources": next(pages)
+             if base in kw["json"]["query"] else {"items": []}}}}))
     cis = _adapter(lansweeper, LS_CREDS, LS_CFG, url="").fetch_cis()
     assert [c.source_id for c in cis] == ["k-1", "k-2"]
     ci = cis[0]
@@ -228,7 +232,7 @@ def test_lansweeper_fetch_cursor_pages(fake):
         ("LAPTOP-7", "10.2.0.7", "00:AA:BB:CC:DD:EE", "laptop-7.corp.local", "5CG123", "HP", "EliteBook 840")
     assert (ci.os_name, ci.location, ci.status, ci.ci_type) == \
         ("Microsoft Windows 11 Enterprise", "Floor 2", "Active", "Windows")
-    first, second = [c[2]["json"]["query"] for c in fake.calls]
+    first, second = [c[2]["json"]["query"] for c in fake.calls if base in c[2]["json"]["query"]]
     assert "page: FIRST" in first and 'page: NEXT, cursor: "CUR2"' in second and 'site(id: "site-1")' in first
 
 
@@ -357,7 +361,7 @@ def test_freshservice_fetch_until_empty_page(fake):
     assert (ci.host_name, ci.fqdn, ci.serial_number, ci.ip_address, ci.mac_address, ci.os_name, ci.status) == \
         ("fs-laptop-14", "fs-laptop-14.corp.local", "SN-FS", "10.3.3.3", "11:22:33:44:55:66", "Windows 11", "In Use")
     assert ci.manufacturer is None  # numeric vendor reference is not guessed
-    pages = [kw["params"]["page"] for m, u, kw in fake.calls]
+    pages = [kw["params"]["page"] for m, u, kw in fake.calls if u.endswith("/api/v2/assets")]
     assert pages == [1, 2, 3] and fake.calls[0][2]["params"]["include"] == "type_fields"
 
 
@@ -399,3 +403,22 @@ def test_device42_import_through_sync_runner(fake, db):
     assert existing.platform_properties["cmdb"]["device42"]["ci_id"] == "17"
     new = db.query(ITAsset).filter(ITAsset.host_name == "app02").one()
     assert new.ip_address == "10.1.1.9" and new.last_seen_source == "cmdb:device42"
+
+
+def test_cmdb_fills_gaps_but_never_overwrites_what_the_agent_read(fake, db):
+    """Owner rule: the same host reads the same whichever path filled it. The CMDB only fills empty columns on a
+    host it did not create, writes MAC in the agent's form, and does not mark an old record 'seen now'."""
+    from datetime import datetime
+    seen = datetime(2026, 1, 2, 3, 4, 5)
+    agent = ITAsset(tenant_id=1, name="esx01", asset_type="server", serial_number="SN-D42", ip_address="10.9.9.9",
+                    origin_source="agent", last_seen_at=seen, last_seen_source="agent")
+    db.add(agent)
+    db.commit()
+    fake.add("GET", "/api/1.0/devices/all/", _d42_route([D42_DEVICE], 500))
+    conn = SimpleNamespace(id=1, tenant_id=1, category="cmdb", integration_type="device42",
+                           provider_config={}, last_sync_at=None)
+    assert sync_runner._dispatch_sync(_adapter(device42, D42_CREDS), conn, db).success
+    db.refresh(agent)
+    assert agent.ip_address == "10.9.9.9"                                   # the agent's value stays
+    assert (agent.manufacturer, agent.primary_mac) == ("Cisco", "aa:bb:cc:dd:ee:01")  # gaps filled, agent form
+    assert (agent.last_seen_at, agent.last_seen_source) == (seen, "agent")

@@ -6,7 +6,9 @@ ExploitConfirmation, the same signal metasploit.py / core_impact.py feed.
 
 Auth: POST {api}/v1/auth {"key": <API key>} -> {"token"} (a short-lived JWT),
 then GraphQL at POST {api}/v1/graphql with `Authorization: Bearer <token>`.
-Queries used: pentests_page (completed ops) and weaknesses_page (per op).
+Queries used: pentests_page (every page; completed ops) and weaknesses_page (per op, every page), each
+weakness with every documented scalar, its MITRE mappings, its Vuln (description, impact, mitigations,
+references, KEV / ransomware / exploit flags) and its proofs; a NodeZero that rejects a selection steps down.
 Docs: https://docs.horizon3.ai/api/ (GraphQL schema in the H3 API explorer).
 """
 from __future__ import annotations
@@ -19,14 +21,14 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, cves_in, ok, parse_ts, probe
+from ._adapter_kit import (aware, FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, cves_in, finding_of, finding_severity,
+                           note_read, ok, parse_ts, probe)
 
 logger = logging.getLogger(__name__)
 
 VENDOR = "NodeZero"
 _REGIONS = {"us": "https://api.gateway.horizon3ai.com", "eu": "https://api.gateway.horizon3ai.eu"}
-_PAGE = 100
-_MAX_OPS = 20  # newest completed pentests scanned per sync
+_PAGE = 100  # PageInput.page_size maximum
 
 PENTESTS_Q = """query Pentests($page: PageInput) {
   pentests_page(page_input: $page) { pentests { op_id name state completed_at } }
@@ -45,6 +47,18 @@ WEAKNESSES_FULL_Q = WEAKNESSES_Q.replace(
     "base_severity context_score context_severity context_score_description time_to_finding_hms "
     "time_to_finding_s affected_asset_display_name affected_asset_short_name downstream_impact_types "
     "attack_paths_count affected_credentials_count portal_url weakness_ref }")
+# Weakness.vuln (description / remediation live there), mitre_mappings and proofs (docs.horizon3.ai/api/graphql)
+WEAKNESSES_VULN_Q = WEAKNESSES_FULL_Q.replace(
+    "portal_url weakness_ref }",
+    "portal_url weakness_ref context_score_description_md diff_status "
+    "mitre_mappings { mitre_tactic_id mitre_technique_id mitre_subtechnique_id } "
+    "vuln { id name short_name aliases category description impact base_score base_severity cisa_kev "
+    "known_ransomware_campaign_use has_exploit one_click_verify impact_categories "
+    "mitigations { description } references { name url } } }")
+WEAKNESSES_PROOF_Q = WEAKNESSES_VULN_Q.replace(
+    "references { name url } } }", "references { name url } } "
+    "proofs { uuid created_at proof_type collected_at annotation proven_entity_labels } }")
+_WEAKNESS_QUERIES = (WEAKNESSES_PROOF_Q, WEAKNESSES_VULN_Q, WEAKNESSES_FULL_Q, WEAKNESSES_Q)
 
 
 class NodeZeroAdapter(PenTestAdapter):
@@ -81,18 +95,30 @@ class NodeZeroAdapter(PenTestAdapter):
         return body.get("data") or {}
 
     def _weaknesses(self, variables: Dict[str, Any]) -> Dict[str, Any]:
-        if not getattr(self, "_base_weaknesses", False):
+        tier = getattr(self, "_weakness_tier", 0)
+        while tier < len(_WEAKNESS_QUERIES) - 1:
             try:
-                return self._gql(WEAKNESSES_FULL_Q, variables)
+                return self._gql(_WEAKNESS_QUERIES[tier], variables)
             except RuntimeError as exc:
                 if "GraphQL error" not in str(exc):
                     raise
-                self._base_weaknesses = True  # an older NodeZero: the base selection from now on
-        return self._gql(WEAKNESSES_Q, variables)
+                tier = self._weakness_tier = tier + 1  # an older NodeZero: a smaller selection from now on
+                note_read(self, "weakness fields", f"not read: {('proofs', 'vuln / MITRE mappings', 'newer scalars')[tier - 1]}"
+                                                   f" (this NodeZero rejects them: {str(exc)[:150]})")
+        return self._gql(_WEAKNESS_QUERIES[-1], variables)
 
-    def _pentests(self, size: int) -> List[Dict[str, Any]]:
-        data = self._gql(PENTESTS_Q, {"page": {"page_num": 1, "page_size": size}})
+    def _pentests(self, size: int, page: int = 1) -> List[Dict[str, Any]]:
+        data = self._gql(PENTESTS_Q, {"page": {"page_num": page, "page_size": size}})
         return (data.get("pentests_page") or {}).get("pentests") or []
+
+    def _all_pentests(self):
+        page = 1
+        while True:
+            ops = self._pentests(_PAGE, page)
+            yield from ops
+            if len(ops) < _PAGE:
+                return
+            page += 1
 
     def test_connection(self) -> ConnectionTestResult:
         return probe(VENDOR, lambda: {"pentests_visible": len(self._pentests(1))})
@@ -100,10 +126,12 @@ class NodeZeroAdapter(PenTestAdapter):
     def fetch_exploits(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[ExploitConfirmation]:
         since = aware(since)
         out: List[ExploitConfirmation] = []
-        for op in self._pentests(_MAX_OPS):
+        for op in self._all_pentests():
             if not op.get("completed_at") or (since and parse_ts(op["completed_at"]) < since):
                 continue  # running, or already pulled in an earlier sync
-            for page in range(1, 51):
+            page = 0
+            while True:
+                page += 1
                 data = self._weaknesses({"op": {"op_id": op["op_id"]},
                                          "page": {"page_num": page, "page_size": _PAGE}})
                 rows = (data.get("weaknesses_page") or {}).get("weaknesses") or []
@@ -121,12 +149,29 @@ def _to_confirmation(w: Dict[str, Any], op: Dict[str, Any]) -> ExploitConfirmati
     return ExploitConfirmation(
         source_id=str(w.get("uuid")),
         timestamp=parse_ts(w.get("created_at") or op.get("completed_at")),
-        cve_ids=cves_in(w.get("vuln_id")),
+        cve_ids=cves_in(w.get("vuln_id"), w.get("vuln_aliases") or []),
         target_ip=w.get("ip"),
         exploit_name=w.get("vuln_name") or w.get("vuln_id"),
         payload=f"NodeZero pentest {op.get('name') or op.get('op_id')}",
         raw={"weakness": w, "op_id": op.get("op_id")},
+        severity=finding_severity(w.get("severity")),  # INFO .. CRITICAL
+        finding=_finding(w),
     )
+
+
+def _finding(w: Dict[str, Any]) -> Dict[str, Any]:
+    """A weakness + its Vuln and proofs -> the register's columns (NodeZero publishes no CVSS vector / CWE)."""
+    v = w.get("vuln") or {}
+    desc = "\n\n".join(str(x) for x in (v.get("description"), f"Impact: {v['impact']}" if v.get("impact") else None,
+                                         w.get("context_score_description")) if x)
+    fixes = [m.get("description") for m in v.get("mitigations") or [] if isinstance(m, dict) and m.get("description")]
+    refs = [r.get("url") for r in v.get("references") or [] if isinstance(r, dict) and r.get("url")]
+    proofs = [f"{p.get('proof_type')}: {p.get('annotation') or ''}".strip(": ") for p in w.get("proofs") or []
+              if isinstance(p, dict)]
+    return finding_of(title=w.get("vuln_name") or v.get("name"), description=desc[:4000] or None,
+                      recommendation="\n".join([*fixes, *(f"Reference: {r}" for r in refs)])[:4000] or None,
+                      kev=bool(w.get("vuln_cisa_kev") or v.get("cisa_kev")),
+                      evidence="\n".join(proofs)[:4000] or (f"Proven on {w.get('ip')}" if w.get("has_proof") else None))
 
 
 META = ProviderMeta(

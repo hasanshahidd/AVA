@@ -29,7 +29,6 @@ _STATUS = {"open": "new", "in progress": "in_progress", "onhold": "on_hold", "on
 # SDP's default priority names.
 _PRIORITY = {"critical": "High", "high": "High", "medium": "Medium", "low": "Low"}
 _PAGE = 100           # v3 list maximum
-_REQUEST_READS = 500  # shortcut: open requests read for their assets per sync; raise when a client needs more
 
 
 class ManageEngineSdpAdapter(TicketingAdapter):
@@ -147,11 +146,11 @@ class ManageEngineSdpAdapter(TicketingAdapter):
         return f"{(self.console_url or '').rstrip('/')}/WorkOrder.do?woMode=viewWO&woID={external_id}"
 
     def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
-        """Open requests (status.in_progress), each read for its linked `assets`: the list does not
-        carry them, so one GET per request (capped)."""
+        """Open requests (status.in_progress), each read whole for its linked `assets`: the list does not
+        carry them, so one GET per request. The request (udf_fields, sla, due_by_time / is_overdue) is kept as raw."""
         ids: List[str] = []
         start = 1
-        while len(ids) < _REQUEST_READS:
+        while len(ids) < limit:
             body = self._call("GET", "/api/v3/requests", "list open requests", {"list_info": {
                 "row_count": _PAGE, "start_index": start,
                 "search_criteria": [{"field": "status.in_progress", "condition": "is", "values": [True]}]}}).json()
@@ -161,13 +160,15 @@ class ManageEngineSdpAdapter(TicketingAdapter):
                 break
             start += len(rows)
         out: List[AssetTicket] = []
-        for rid in ids[:_REQUEST_READS]:
+        for rid in ids[:limit]:
             resp = self._call("GET", f"/api/v3/requests/{rid}", "read request assets", ok=(200, 404))
             r = (resp.json().get("request") or {}) if resp.status_code == 200 else {}
             out.extend(AssetTicket(
                 ticket_id=rid, priority=(r.get("priority") or {}).get("name"), state=(r.get("status") or {}).get("name"),
                 category=(r.get("category") or {}).get("name"), title=r.get("subject") or None,
-                opened_at=parse_dt(_ms(r.get("created_time"))), ci_id=str(a.get("id") or "") or None, name=a.get("name") or None)
+                opened_at=parse_dt(_ms(r.get("created_time"))), ci_id=str(a.get("id") or "") or None, name=a.get("name") or None,
+                overdue=r["is_overdue"] if isinstance(r.get("is_overdue"), bool) else None,
+                due_at=parse_dt(_ms(r.get("due_by_time"))), raw=r)
                 for a in r.get("assets") or [])
         return out[:limit]
 

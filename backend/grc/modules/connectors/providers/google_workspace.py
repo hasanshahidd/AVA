@@ -38,7 +38,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import (AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
+from ..base import (SYNC_LIMITS, AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
                     agent_status_from_last_seen)
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, iso_z, ok, parse_ts, probe
@@ -53,6 +53,7 @@ DIRECTORY_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.readonly
 TOKENS_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.security"   # optional: AI Discovery only
 CHROMEOS_SCOPE = "https://www.googleapis.com/auth/admin.directory.device.chromeos.readonly"  # optional: devices
 MOBILE_SCOPE = "https://www.googleapis.com/auth/admin.directory.device.mobile.readonly"      # optional: devices
+ENDPOINT_SCOPE = "https://www.googleapis.com/auth/cloud-identity.devices.readonly"             # optional: devices
 
 _HIGH = {"suspicious_login", "suspicious_login_less_secure_app", "suspicious_programmatic_login",
          "gov_attack_warning", "account_disabled_password_leak", "account_disabled_hijacked"}
@@ -62,7 +63,6 @@ _LOW = {"login_failure", "login_challenge"}
 _SECOND_FACTORS = {"backup_code", "google_authenticator", "google_prompt", "idv_any_phone",
                    "idv_preregistered_phone", "internal_two_factor", "offline_otp", "security_key",
                    "security_key_otp", "sms", "totp"}
-_MAX_PAGES = 50
 _MAX_USER_PAGES = 200   # 500 users a page: 100 000 users
 
 
@@ -118,7 +118,7 @@ class GoogleWorkspaceAdapter(SiemAdapter):
         if since:
             params["startTime"] = iso_z(since)
         events: List[SecurityEvent] = []
-        for _ in range(_MAX_PAGES):
+        while True:
             body = ok(VENDOR, self._get(f"{ADMIN_BASE}/reports/v1/activity/users/all/applications/login",
                                         params), "login audit read").json()
             for item in body.get("items") or []:
@@ -162,39 +162,57 @@ class GoogleWorkspaceAdapter(SiemAdapter):
     devices_optional = True
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
-        """Both lists, each with its own scope: one that is not delegated is skipped (logged); raises only
-        when neither can be read."""
+        """Every list, each with its own scope: ChromeOS and mobile devices (Directory API, projection=FULL, the
+        mobile ones with their installed apps) and the desktop endpoints Endpoint Verification reports (Cloud Identity
+        devices). One that is not delegated is skipped and noted; raises only when none can be read."""
+        self.read_notes: Dict[str, str] = {}
         out: List[EndpointDevice] = []
         errors: List[Exception] = []
-        for kind, (scope, items, page, convert) in _DEVICE_LISTS.items():
+        for kind, (scope, url, items, page, extra, convert) in _DEVICE_LISTS.items():
             try:
-                out.extend(convert(r) for r in self._device_rows(kind, scope, items, page, limit - len(out)))
-            except Exception as exc:  # noqa: BLE001 - the other list may still be readable
+                rows = self._device_rows(kind, scope, url, items, {**extra, _PAGE_PARAM[kind]: page}, limit - len(out))
+                if kind == "endpoint":
+                    rows = self._with_asset_tags(rows, scope, url, items, page)
+                out.extend(convert(r) for r in rows)
+                self.read_notes[f"{kind} devices"] = f"{len(rows)} rows"
+            except Exception as exc:  # noqa: BLE001 - the other lists may still be readable
                 errors.append(exc)
+                self.read_notes[f"{kind} devices"] = f"not read: {str(exc)[:200]}"
         if errors and not out:
             raise errors[0]
         for exc in errors:
             logger.warning("Google Workspace device list partly skipped: %s", exc)
         return out[:limit]
 
-    def _device_rows(self, kind: str, scope: str, items: str, page: int, limit: int) -> List[Dict[str, Any]]:
+    def _device_rows(self, kind: str, scope: str, url: str, items: str, params: Dict[str, Any],
+                     limit: int) -> List[Dict[str, Any]]:
         tokens = CachedToken(lambda: self._fetch_token(scope))
-        url = f"{ADMIN_BASE}/directory/v1/customer/my_customer/devices/{kind}"
-        params: Dict[str, Any] = {"maxResults": page, "projection": "FULL"}
         rows: List[Dict[str, Any]] = []
-        for _ in range(_MAX_DEVICE_PAGES):
-            if len(rows) >= limit:
-                break
+        while len(rows) < limit:
             body = ok(VENDOR, self._get(url, params, tokens), f"{kind} device list ({scope.rsplit('/', 1)[-1]})").json()
-            rows.extend(r for r in body.get(items) or [] if isinstance(r, dict))
+            page = [r for r in body.get(items) or [] if isinstance(r, dict)]
+            rows.extend(page)
             token = body.get("nextPageToken")
-            if not token:
+            if not token or not page:
                 break
             params = {**params, "pageToken": token}
         return rows[:max(0, limit)]
 
-
-_MAX_DEVICE_PAGES = 200
+    def _with_asset_tags(self, rows: List[Dict[str, Any]], scope: str, url: str, items: str,
+                         page: int) -> List[Dict[str, Any]]:
+        """Desktop endpoints of the USER_ASSIGNED_DEVICES view, plus the asset tag only the COMPANY_INVENTORY view
+        carries (best effort: without it the endpoints still land)."""
+        rows = [r for r in rows if r.get("deviceType") in _DESKTOP_TYPES]
+        try:
+            inv = self._device_rows("endpoint", scope, url, items, {"customer": "customers/my_customer",
+                                                                   "view": "COMPANY_INVENTORY", "pageSize": page},
+                                    SYNC_LIMITS["devices"])
+        except Exception as exc:  # noqa: BLE001
+            self.read_notes["endpoint asset tags"] = f"not read: {str(exc)[:200]}"
+            return rows
+        tags = {r.get("name"): r.get("assetTag") for r in inv if r.get("assetTag")}
+        self.read_notes["endpoint asset tags"] = f"{len(tags)} tags"
+        return [{**r, "assetTag": tags[r.get("name")]} if r.get("name") in tags else r for r in rows]
 
 
 def _chromeos_device(r: Dict[str, Any]) -> EndpointDevice:
@@ -208,21 +226,65 @@ def _chromeos_device(r: Dict[str, Any]) -> EndpointDevice:
         serial_number=r.get("serialNumber") or None,
         os_name=f"ChromeOS {r['osVersion']}" if r.get("osVersion") else "ChromeOS",
         agent_status=agent_status_from_last_seen(seen), last_seen=seen,
-        raw={**r, "autoUpdateThrough": eol} if eol else r)
+        raw={**{k: v for k, v in r.items() if k not in _CHROME_PERSONAL}, **({"autoUpdateThrough": eol} if eol else {})})
+
+
+# ChromeOS keys that name people: the admin-noted user and the recent users' e-mails
+_CHROME_PERSONAL = ("annotatedUser", "recentUsers")
 
 
 def _mobile_device(r: Dict[str, Any]) -> EndpointDevice:
     seen = parse_ts(r["lastSync"]) if r.get("lastSync") else None
-    return EndpointDevice(
+    apps = [a for a in r.get("applications") or [] if isinstance(a, dict)]
+    raw = {k: v for k, v in r.items() if k not in _MOBILE_PERSONAL and k != "applications"}
+    raw["applicationCount"] = len(apps)
+    dev = EndpointDevice(
         device_id=str(r.get("resourceId") or r.get("deviceId")), host_name=r.get("serialNumber") or None,
         mac_address=r.get("wifiMacAddress") or None, serial_number=r.get("serialNumber") or None,
-        os_name=r.get("os") or None, agent_status=agent_status_from_last_seen(seen), last_seen=seen, raw=r)
+        os_name=r.get("os") or None, agent_status=agent_status_from_last_seen(seen), last_seen=seen, raw=raw)
+    # the installed apps the device reports (Android work profile / managed device): its program list
+    dev.software = [{"name": a.get("displayName") or a.get("packageName") or "", "version": a.get("versionName") or None,
+                     "vendor": None, "source": "google"} for a in apps] or None
+    return dev
 
 
-# kind -> (scope, response list key, page size ceiling, converter)
+def _endpoint_device(r: Dict[str, Any]) -> EndpointDevice:
+    """A Cloud Identity device (Endpoint Verification desktop: Windows, macOS, Linux)."""
+    seen = parse_ts(r["lastSyncTime"]) if r.get("lastSyncTime") else None
+    macs = [m for m in r.get("wifiMacAddresses") or [] if m]
+    raw = {k: v for k, v in r.items() if k not in ("otherAccounts",)}  # e-mail addresses signed in on the device
+    signals = (r.get("endpointVerificationSpecificAttributes") or {}).get("additionalSignals") or {}
+    dev = EndpointDevice(
+        device_id=str(r.get("name") or r.get("deviceId")), host_name=r.get("hostname") or r.get("serialNumber") or None,
+        mac_address=macs[0] if macs else None, serial_number=r.get("serialNumber") or None,
+        os_name=r.get("osVersion") or None, agent_status=agent_status_from_last_seen(seen), last_seen=seen, raw=raw)
+    hotfixes = signals.get("hotfixes")
+    if isinstance(hotfixes, str):
+        hotfixes = [h.strip() for h in hotfixes.split(",")]
+    if isinstance(hotfixes, list) and hotfixes:  # Endpoint Verification's hotfix list: the agent's windows_update shape
+        hf = [{"id": str(h), "type": "", "installed": ""} for h in hotfixes if h]
+        dev.host_reads = {"windows_update": {"hotfix_count": len(hf), "last_hotfix": "", "last_installed": "",
+                                             "days_since_last_patch": None, "recent_hotfixes": hf[:8],
+                                             "installed_hotfixes": hf}}
+    return dev
+
+
+# Directory API mobile keys that name people: owner names / e-mails, other accounts signed in on the device.
+_MOBILE_PERSONAL = ("name", "email", "otherAccountsInfo")
+# Cloud Identity device types the Directory API lists do not already cover (those are ChromeOS / Android / iOS)
+_DESKTOP_TYPES = {"WINDOWS", "MAC_OS", "LINUX"}
+CLOUD_IDENTITY_DEVICES = "https://cloudidentity.googleapis.com/v1/devices"
+_PAGE_PARAM = {"chromeos": "maxResults", "mobile": "maxResults", "endpoint": "pageSize"}
+_DIRECTORY_DEVICES = f"{ADMIN_BASE}/directory/v1/customer/my_customer/devices"
+
+# kind -> (scope, URL, response list key, page size ceiling, extra params, converter)
 _DEVICE_LISTS = {
-    "chromeos": (CHROMEOS_SCOPE, "chromeosdevices", 300, _chromeos_device),
-    "mobile": (MOBILE_SCOPE, "mobiledevices", 100, _mobile_device),
+    "chromeos": (CHROMEOS_SCOPE, f"{_DIRECTORY_DEVICES}/chromeos", "chromeosdevices", 300, {"projection": "FULL"},
+                 _chromeos_device),
+    "mobile": (MOBILE_SCOPE, f"{_DIRECTORY_DEVICES}/mobile", "mobiledevices", 100, {"projection": "FULL"},
+               _mobile_device),
+    "endpoint": (ENDPOINT_SCOPE, CLOUD_IDENTITY_DEVICES, "devices", 100,
+                 {"customer": "customers/my_customer", "view": "USER_ASSIGNED_DEVICES"}, _endpoint_device),
 }
 
 

@@ -5,7 +5,7 @@
  *  telemetryAssets   one row per scored host, with its telemetry state.
  *    state            measured | stale | not_measured (of `source` when given, else of the asset overall)
  *    source           a connector category (edr, siem, identity, pentest, cmdb, easm_source)
- *    factor           "<category>.<factor>": hosts where that factor adds telemetry points
+ *    factor           "<category>.<connector>.<factor>": hosts where that check / field adds telemetry points
  *    + every riskAssets facet (band, criticality, side, ...), so the Risk Posture page cross-filter applies.
  *  telemetryRecords  one row per stored connector record (a detection, alert, sign-in, confirmed exploit).
  *    asset · source · factor · fresh · matched · scored (on a host Risk Posture scores) · severity

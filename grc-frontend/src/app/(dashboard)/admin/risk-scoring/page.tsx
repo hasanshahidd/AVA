@@ -1,0 +1,120 @@
+'use client';
+
+/**
+ * Administration > Risk scoring: how every asset's risk score is built. The main dimension weights
+ * (PUT /risk-posture/weights) and the connector data settings (PUT /risk-posture/telemetry/config, audited,
+ * Administrator only on the server) are edited together and saved by one Save. Everyone else sees it read-only.
+ * Replaces the Risk Posture "Tune risk weights" popup; /risk-posture?weights=1 redirects here.
+ */
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { SlidersHorizontal } from 'lucide-react';
+import { riskPostureApi } from '@/lib/api';
+import { useToast } from '@/components/ui/ToastProvider';
+import { usePermissions } from '@/hooks/usePermissions';
+import { bustTelemetry, telemetryApi, type TelConfig } from '@/lib/interactive/telemetry';
+import { T } from '@/lib/interactive/tokens';
+import MainScore, { mainBody, mainFrom, mainValid, type Main, type WeightsResponse } from './_components/MainScore';
+import ConnectorData from './_components/ConnectorData';
+import Preview from './_components/Preview';
+import { countDiff, errText, telProblems } from './_components/edit';
+
+export default function RiskScoringPage() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { hasPermission, isLoading: permsLoading } = usePermissions();
+  const canEdit = hasPermission('compliance:scan:execute');
+
+  const wq = useQuery<{ data: WeightsResponse }>({ queryKey: ['risk-weights'], queryFn: () => riskPostureApi.getWeights() });
+  const cq = useQuery({ queryKey: ['risk-telemetry.config'], queryFn: telemetryApi.config });
+  const [main, setMain] = useState<Main | null>(null);
+  const [cfg, setCfg] = useState<TelConfig | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { if (wq.data?.data) setMain(mainFrom(wq.data.data)); }, [wq.data?.data]);
+  useEffect(() => { if (cq.data) setCfg(cq.data.config); }, [cq.data]);
+
+  const savedMain = useMemo(() => (wq.data?.data ? mainFrom(wq.data.data) : null), [wq.data?.data]);
+  const mainChanges = main && savedMain ? countDiff(main, savedMain) : 0;
+  const telChanges = cfg && cq.data ? countDiff(cfg, cq.data.config) : 0;
+  const changes = mainChanges + telChanges;
+  const editable = canEdit && !!cq.data?.can_edit;
+  const mainOk = !main || mainValid(main);
+  // connector data: the visible types and every connector's ticked shares must add up to 100
+  const telIssues = cfg && cq.data ? telProblems(cfg, cq.data.types) : [];
+
+  const discard = () => {
+    if (savedMain) setMain(savedMain);
+    if (cq.data) setCfg(cq.data.config);
+  };
+  const save = async () => {
+    setSaving(true);
+    const errors: string[] = [];
+    if (main && mainChanges) {
+      try {
+        await riskPostureApi.updateWeights(mainBody(main));
+        qc.invalidateQueries({ queryKey: ['risk-weights'] });
+      } catch (e) { errors.push(`Main score: ${errText(e, 'the server rejected the weights.')}`); }
+    }
+    if (cfg && telChanges) {
+      try {
+        await telemetryApi.save(cfg);
+        bustTelemetry();
+        for (const key of ['risk-telemetry.config', 'risk-posture.telemetry', 'risk-posture.asset']) qc.invalidateQueries({ queryKey: [key] });
+      } catch (e) { errors.push(`Connector data: ${errText(e, 'the server rejected the connector settings.')}`); }
+    }
+    qc.invalidateQueries({ queryKey: ['risk-posture.dashboard'] });
+    setSaving(false);
+    if (errors.length) toast.toast({ title: 'Save failed', message: errors.join(' '), type: 'error' });
+    else toast.toast({ title: 'Risk scoring saved', message: 'Scores recompute with the new settings. The change is in the audit log.', type: 'success' });
+  };
+
+  const loadError = wq.isError || cq.isError;
+  const ready = !permsLoading && main && cfg && wq.data?.data && cq.data;
+  const btn = 'rounded-md border px-3 py-1.5 text-[12.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-50';
+
+  return (
+    <div className="flex min-h-0 flex-col gap-3 pb-6" data-risk-scoring-admin>
+      <header className="sticky top-0 z-20 -mx-1 flex flex-wrap items-end justify-between gap-3 border-b bg-white/95 px-1 pb-3 pt-1 backdrop-blur" style={{ borderColor: T.border }}>
+        <div className="min-w-0">
+          <nav aria-label="Breadcrumb" className="text-[11.5px]" style={{ color: T.muted }}>
+            <Link href="/admin" className="hover:underline">Administration</Link> <span aria-hidden>›</span> Risk scoring
+          </nav>
+          <h1 className="flex items-center gap-2 text-[20px] font-bold leading-tight" style={{ color: T.text }}>
+            <SlidersHorizontal size={19} style={{ color: T.base }} aria-hidden /> Risk scoring
+          </h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {changes > 0 ? (
+            <span role="status" data-unsaved={changes} className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11.5px] font-semibold text-amber-800">
+              {changes} unsaved change{changes === 1 ? '' : 's'}
+            </span>
+          ) : null}
+          {!mainOk ? <span className="text-[11.5px] font-semibold" style={{ color: T.danger }}>Main score totals must equal 100%</span> : null}
+          {telChanges > 0 && telIssues.length ? <span data-tel-issue className="text-[11.5px] font-semibold" style={{ color: T.danger }} title={telIssues.join('\n')}>{telIssues[0]}{telIssues.length > 1 ? ` (+${telIssues.length - 1} more)` : ''}</span> : null}
+          <button type="button" onClick={discard} disabled={!changes || saving} data-action="discard" className={btn} style={{ borderColor: T.border, color: T.ink2 }}>Discard</button>
+          <button type="button" onClick={save} disabled={!canEdit || !changes || !mainOk || saving || (telChanges > 0 && (!editable || telIssues.length > 0))} data-action="save"
+            className={`${btn} border-transparent text-white`} style={{ background: T.base }}>
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </header>
+
+      {!permsLoading && !canEdit ? (
+        <p className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-700">
+          Read-only view: you need the <code>compliance:scan:execute</code> permission to change risk scoring.
+        </p>
+      ) : null}
+
+      {loadError ? <p className="p-4 text-[13px]" style={{ color: T.danger }}>Risk scoring settings did not load. Try again in a moment.</p>
+        : !ready ? <p className="p-4 text-[13px]" style={{ color: T.muted }}>Loading risk scoring…</p>
+          : (
+            <>
+              <MainScore main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} />
+              <ConnectorData cfg={cfg} setCfg={setCfg} defaults={cq.data!.defaults} types={cq.data!.types} editable={editable} />
+              <Preview cfg={cfg} dirty={telChanges > 0} />
+            </>
+          )}
+    </div>
+  );
+}

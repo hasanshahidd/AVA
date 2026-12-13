@@ -11,7 +11,11 @@ Alerts come from the SIEM integration API
 That API only serves the last 24 hours, so the cursor is clamped to it.
 Devices: GET {dataRegion}/endpoint/v1/endpoints?view=full (pageSize<=500, key paging
 via pages.nextKey -> pageFromKey) gives online, health.overall, lastSeenAt and
-isolation.status ("isolated" / "notIsolated").
+isolation.status ("isolated" / "notIsolated"). view=full is the whole documented endpoint record
+(developer.sophos.com/assets/specs/endpoint-v1.yaml). The Endpoint API offers no per-endpoint installed software,
+patch or vulnerability list (only Live Discover osquery), and GET /endpoints/{id}/tamper-protection returns the
+tamper passwords, so it is never called. Rate limits (developer.sophos.com/concepts/rate-limits): 100 calls a
+minute enforced; a 429 is retried after Retry-After.
 The API credential must be created at TENANT level (not partner/organisation).
 """
 from __future__ import annotations
@@ -22,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
 from ..registry import ProviderField, ProviderMeta
+from . import _device_reports as rep
 from ._common import (BearerTokenMixin, client_credentials_token, epoch, find_cves, first, http_error,
                       parse_ts, require, sev_word)
 
@@ -88,8 +93,8 @@ class SophosCentralAdapter(BearerTokenMixin, SiemAdapter):
         params: Dict[str, Any] = {"pageSize": _DEVICE_PAGE, "view": "full"}
         devices: List[EndpointDevice] = []
         while len(devices) < limit:
-            resp = self._authed("get", f"{region}/endpoint/v1/endpoints", params=params,
-                                headers={"X-Tenant-ID": tenant})
+            resp = rep.with_retry(lambda: self._authed("get", f"{region}/endpoint/v1/endpoints", params=params,
+                                                       headers={"X-Tenant-ID": tenant}))
             if resp.status_code != 200:
                 raise http_error("Sophos Central endpoints", resp)
             body = resp.json() or {}
@@ -98,6 +103,8 @@ class SophosCentralAdapter(BearerTokenMixin, SiemAdapter):
             if not nxt:
                 break
             params = {"pageSize": _DEVICE_PAGE, "view": "full", "pageFromKey": nxt}
+        rep.start(self)
+        self.read_notes["installed software / CVEs"] = "not offered by the Sophos Central API (Live Discover only)"
         return devices[:limit]
 
 
@@ -112,6 +119,11 @@ def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
     else:
         status = agent_status_from_last_seen(seen)
     iso = str((e.get("isolation") or {}).get("status") or "")
+    products = {str(p.get("code")): str(p.get("status") or "").lower()
+                for p in e.get("assignedProducts") or [] if isinstance(p, dict)}
+    services = str(((e.get("health") or {}).get("services") or {}).get("status") or "").lower()
+    av_on = (None if not products else
+             any(products.get(c) == "installed" for c in _AV_PRODUCTS) and services != "bad")
     return EndpointDevice(
         device_id=str(e.get("id")),
         host_name=e.get("hostname"),
@@ -123,7 +135,11 @@ def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
         isolated=(iso == "isolated") if iso else None,
         last_seen=seen,
         raw=e,
+        host_reads=rep.antivirus("Sophos Intercept X", av_on),  # the agent's security_products.antivirus entry
     )
+
+
+_AV_PRODUCTS = ("endpointProtection", "interceptX")
 
 
 def _alert_to_event(a: Dict[str, Any]) -> SecurityEvent:

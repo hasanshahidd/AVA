@@ -306,7 +306,10 @@ def test_teams_recordings_use_get_all_recordings(fake):
     recs = _teams(organiser_user_id="11111111-2222").list_recent_recordings(since=datetime(2026, 11, 19))
     assert recs == [{"recording_id": "R1", "subject": None, "meeting_id": "MT1",
                      "started_at": "2026-11-20T09:00:00Z", "ended_at": "2026-11-20T10:00:00Z",
-                     "download_url": "https://graph.microsoft.com/v1.0/x/content"}]
+                     "download_url": "https://graph.microsoft.com/v1.0/x/content",
+                     "raw": {"id": "R1", "meetingId": "MT1", "createdDateTime": "2026-11-20T09:00:00Z",
+                             "endDateTime": "2026-11-20T10:00:00Z",
+                             "recordingContentUrl": "https://graph.microsoft.com/v1.0/x/content"}}]
     url, _ = fake.last("GET", "getAllRecordings")
     assert "/users/11111111-2222/onlineMeetings/getAllRecordings(meetingOrganizerUserId='11111111-2222'," in url
     assert "startDateTime=2026-11-19T00:00:00Z" in url

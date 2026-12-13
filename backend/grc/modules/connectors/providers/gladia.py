@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from ..base import MeetingTranscript, TranscribeAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, committee_field, http, iso, parse_dt, probe
+from ._collab_reads import without
 from ._vtt import speaker_markdown, speakers
 
 logger = logging.getLogger(__name__)
@@ -25,7 +26,12 @@ logger = logging.getLogger(__name__)
 LABEL = "Gladia"
 DEFAULT_BASE = "https://api.gladia.io"
 _PAGE = 50
-_MAX_PAGES = 40  # shortcut: one pull reads at most 40 pages of 50 jobs; the next sync continues from its own `since`
+# Result blocks holding spoken text (in the minutes already) and the media / callback URLs; the job's other
+# documented fields (status, version, kind, timings, file metadata, request switches, languages ...) are kept.
+_RESULT_TEXT = ("transcription", "translation", "summarization", "named_entity_recognition", "name_consistency",
+                "sentiment_analysis", "audio_to_llm", "sentences", "display_mode", "diarization", "chapterization")
+_REQUEST_PRIVATE = ("audio_url", "callback_url", "callback_config", "custom_vocabulary_config", "custom_spelling_config",
+                    "audio_to_llm_config", "custom_vocabulary", "custom_spelling")
 
 
 class GladiaAdapter(TranscribeAdapter):
@@ -58,9 +64,9 @@ class GladiaAdapter(TranscribeAdapter):
             params["after_date"] = floor.strftime("%Y-%m-%d")  # day granularity; the exact cut is applied below
         url: Optional[str] = "/v2/pre-recorded"
         out: List[MeetingTranscript] = []
-        for _ in range(_MAX_PAGES):
-            if not url or len(out) >= limit:
-                break
+        seen = set()
+        while url and len(out) < limit and url not in seen:  # every `next` page, up to the sync's limit
+            seen.add(url)
             body = self._get(url, "list jobs", params=params)
             for job in body.get("items") or []:
                 created = parse_dt(job.get("created_at"))
@@ -91,8 +97,21 @@ class GladiaAdapter(TranscribeAdapter):
             attendees=speakers(pairs),
             transcript_markdown=speaker_markdown(pairs) or (transcription.get("full_transcript") or ""),
             summary=summary if isinstance(summary, str) and summary.strip() else None,
-            raw={"job_id": job.get("id"), "custom_metadata": job.get("custom_metadata")},
+            raw=_job_metadata(job, transcription, len(speakers(pairs))),
         )
+
+
+def _job_metadata(job: Dict[str, Any], transcription: Dict[str, Any], speaker_count: int) -> Dict[str, Any]:
+    result = job.get("result") or {}
+    return {**without(job, ("result", "request_params", "file")), "job_id": job.get("id"),
+            "file": without(job.get("file"), ("source", "filename")),  # the media link; the title carries the name
+            "request_params": without(job.get("request_params"), _REQUEST_PRIVATE),
+            "result": {**without(result, _RESULT_TEXT),
+                       "transcription": {"languages": transcription.get("languages")},
+                       # each feature's outcome, never its output text
+                       **{k: without(v, ("results",)) for k, v in result.items()
+                          if k in _RESULT_TEXT and k != "transcription" and isinstance(v, dict)}},
+            "speaker_count": speaker_count}
 
 
 META = ProviderMeta(

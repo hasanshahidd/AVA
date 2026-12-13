@@ -64,6 +64,7 @@ export interface LinkedVulnerabilityRow {
   status?: string | null;
   link_source?: string | null;
   auto_linked?: boolean | null;
+  source_label?: string | null; // the connector that reported the finding, e.g. "Microsoft Defender for Endpoint"
   dedup_key?: string | null;
   // Register-parity analyst fields (backend now sends these on each linked finding).
   cve_id?: string | null;
@@ -575,7 +576,11 @@ export default function VulnerabilitiesPanel({
                             </td>
                             <td className={TD + ' whitespace-nowrap'}><OwnerCell name={vuln.assignee_name} size="sm" /></td>
                             <td className={TD + ' whitespace-nowrap'}>
-                              {vuln.auto_linked ? (
+                              {vuln.source_label ? (
+                                <span title="Reported by this connector" className="text-[11px] font-semibold text-[#014A81]">
+                                  {vuln.source_label}
+                                </span>
+                              ) : vuln.auto_linked ? (
                                 <span
                                   title="Linked automatically by scanner / sync / matcher — review for accuracy"
                                   className="text-[10px] font-semibold uppercase tracking-[0.04em] text-[#1F7A54]"

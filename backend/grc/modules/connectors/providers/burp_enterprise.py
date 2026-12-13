@@ -6,7 +6,9 @@ medium severity from recently completed scans, and maps each to an
 ExploitConfirmation, the same signal the other pen-test adapters feed.
 
 Auth: an API user's key in the `Authorization` header of POST {url}/graphql/v1.
-Queries used: scans (succeeded, newest first) and scan(id){issues}.
+Queries used: scans (succeeded, newest first, every page by offset) and scan(id){issues} (every page), each
+issue with every documented Issue / IssueType field and its evidence (request / response segments, HTTP
+interactions, descriptive evidence) and tickets; an older Burp that rejects a field steps down a selection.
 Docs: https://portswigger.net/burp/documentation/enterprise/api-documentation/graphql-api
 """
 from __future__ import annotations
@@ -19,18 +21,18 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, FETCH_TIMEOUT, cves_in, host_of, ok, parse_ts, probe, require_http_url
+from ._adapter_kit import (aware, FETCH_TIMEOUT, cves_in, cwe_in, finding_of, finding_severity, host_of, note_read,
+                           ok, parse_ts, plain_text, probe, require_http_url)
 
 logger = logging.getLogger(__name__)
 
 VENDOR = "Burp Suite Enterprise"
-_MAX_SCANS = 25
+_SCAN_PAGE = 100
 _ISSUE_PAGE = 500
-_MAX_ISSUES = 20000  # per scan
 CONFIRMED_SEVERITIES = {"high", "medium"}
 
-SCANS_Q = """query Scans($limit: Int!) {
-  scans(offset: 0, limit: $limit, scan_status: [succeeded], sort_column: end, sort_order: desc) {
+SCANS_Q = """query Scans($limit: Int!, $offset: Int) {
+  scans(offset: $offset, limit: $limit, scan_status: [succeeded], sort_column: end, sort_order: desc) {
     id site_name end status
   }
 }"""
@@ -51,6 +53,18 @@ ISSUES_FULL_Q = ISSUES_Q.replace(
     "      accepted_risk description_html remediation_html fingerprint\n"
     "      issue_type { name type_index description_html remediation_html references_html "
     "vulnerability_classifications_html }")
+# Evidence union + segment union (portswigger.net/burp/extensibility/dast/graphql-api/issue.html), tickets and the
+# extension / BCheck that raised it.
+_SEG = "{ ... on DataSegment { data_html } ... on HighlightSegment { highlight_html } ... on SnipSegment { snip_length } }"
+ISSUES_EVIDENCE_Q = ISSUES_FULL_Q.replace(
+    "accepted_risk description_html remediation_html fingerprint\n",
+    "accepted_risk description_html remediation_html fingerprint\n"
+    "      evidence { ... on Request { request_index request_count request_segments " + _SEG + " }"
+    " ... on Response { response_index response_count response_segments " + _SEG + " }"
+    " ... on HttpInteraction { title description_html request " + _SEG + " response " + _SEG + " }"
+    " ... on DescriptiveEvidence { title description_html } }\n"
+    "      tickets { link_id link_url date_added } generated_by_extension { name } generated_by_bcheck { name }\n")
+_ISSUE_QUERIES = (ISSUES_EVIDENCE_Q, ISSUES_FULL_Q, ISSUES_Q)  # richest first; an older Burp steps down
 
 
 class BurpEnterpriseAdapter(PenTestAdapter):
@@ -69,14 +83,17 @@ class BurpEnterpriseAdapter(PenTestAdapter):
         return body.get("data") or {}
 
     def _issues(self, variables: Dict[str, Any]) -> Dict[str, Any]:
-        if not getattr(self, "_base_issues", False):
+        tier = getattr(self, "_issue_tier", 0)
+        while tier < len(_ISSUE_QUERIES) - 1:
             try:
-                return self._gql(ISSUES_FULL_Q, variables)
+                return self._gql(_ISSUE_QUERIES[tier], variables)
             except RuntimeError as exc:
                 if "GraphQL error" not in str(exc):
                     raise
-                self._base_issues = True  # this Burp lacks a newer field: the base selection from now on
-        return self._gql(ISSUES_Q, variables)
+                tier = self._issue_tier = tier + 1  # this Burp lacks a newer field: a smaller selection from now on
+                note_read(self, "issue fields", f"not read: {'evidence / tickets' if tier == 1 else 'newer Issue fields'}"
+                                                f" (this Burp's schema rejects them: {str(exc)[:150]})")
+        return self._gql(_ISSUE_QUERIES[-1], variables)
 
     def test_connection(self) -> ConnectionTestResult:
         return probe(VENDOR, lambda: {"scans_visible": len(self._gql(SCANS_Q, {"limit": 1}).get("scans") or [])})
@@ -84,21 +101,28 @@ class BurpEnterpriseAdapter(PenTestAdapter):
     def fetch_exploits(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[ExploitConfirmation]:
         since = aware(since)
         out: List[ExploitConfirmation] = []
-        for scan in self._gql(SCANS_Q, {"limit": _MAX_SCANS}).get("scans") or []:
-            ended = parse_ts(scan.get("end"))
-            if since and ended < since:
-                break  # newest first — the rest were pulled by an earlier sync
-            for start in range(0, _MAX_ISSUES, _ISSUE_PAGE):  # issues(start, count) paging
-                issues = (self._issues({"id": scan["id"], "start": start, "count": _ISSUE_PAGE})
-                          .get("scan") or {}).get("issues") or []
-                for i in issues:
-                    if i.get("confidence") == "certain" and i.get("severity") in CONFIRMED_SEVERITIES:
-                        out.append(_to_confirmation(i, scan, ended))
-                        if len(out) >= limit:
-                            return out
-                if len(issues) < _ISSUE_PAGE:
-                    break
-        return out
+        offset = 0
+        while True:
+            scans = self._gql(SCANS_Q, {"limit": _SCAN_PAGE, "offset": offset}).get("scans") or []
+            for scan in scans:
+                ended = parse_ts(scan.get("end"))
+                if since and ended < since:
+                    return out  # newest first — the rest were pulled by an earlier sync
+                start = 0
+                while True:  # issues(start, count) paging, every page
+                    issues = (self._issues({"id": scan["id"], "start": start, "count": _ISSUE_PAGE})
+                              .get("scan") or {}).get("issues") or []
+                    for i in issues:
+                        if i.get("confidence") == "certain" and i.get("severity") in CONFIRMED_SEVERITIES:
+                            out.append(_to_confirmation(i, scan, ended))
+                            if len(out) >= limit:
+                                return out
+                    if len(issues) < _ISSUE_PAGE:
+                        break
+                    start += _ISSUE_PAGE
+            if len(scans) < _SCAN_PAGE:
+                return out
+            offset += _SCAN_PAGE
 
 
 def _to_confirmation(i: Dict[str, Any], scan: Dict[str, Any], ended: datetime) -> ExploitConfirmation:
@@ -111,7 +135,37 @@ def _to_confirmation(i: Dict[str, Any], scan: Dict[str, Any], ended: datetime) -
         exploit_name=name,
         payload=f"{i.get('origin') or ''}{i.get('path') or ''}" or None,
         raw={"issue": i, "scan_id": scan.get("id"), "site": scan.get("site_name")},
+        severity=finding_severity(i.get("severity")),  # info | low | medium | high
+        finding=_finding(i),
     )
+
+
+def _evidence_text(evidence: Any) -> str:
+    """The issue's evidence items as text: titles, descriptions, then request / response segment data."""
+    def segs(items):
+        return "".join(plain_text(x.get("data_html") or x.get("highlight_html"), 2000) or ""
+                       for x in items or [] if isinstance(x, dict))
+    parts = []
+    for e in evidence or []:
+        if not isinstance(e, dict):
+            continue
+        parts += [x for x in (e.get("title"), plain_text(e.get("description_html"), 1000)) if x]
+        for k in ("request_segments", "request", "response_segments", "response"):
+            if e.get(k):
+                parts.append(f"{k.split('_')[0].title()}: {segs(e[k])}")
+    return "\n".join(parts)[:4000]
+
+
+def _finding(i: Dict[str, Any]) -> Dict[str, Any]:
+    """Issue + IssueType -> the register's columns (CWE from vulnerability_classifications_html)."""
+    t = i.get("issue_type") or {}
+    refs = plain_text(t.get("references_html"), 1500)
+    fix = plain_text(i.get("remediation_html") or t.get("remediation_html"))
+    return finding_of(title=t.get("name"), description=plain_text(i.get("description_html") or t.get("description_html")),
+                      recommendation="\n".join(x for x in (fix, f"References: {refs}" if refs else None) if x) or None,
+                      cwe=cwe_in(t.get("vulnerability_classifications_html")),
+                      url=f"{i.get('origin') or ''}{i.get('path') or ''}" or None,
+                      evidence=_evidence_text(i.get("evidence")) or None)
 
 
 META = ProviderMeta(

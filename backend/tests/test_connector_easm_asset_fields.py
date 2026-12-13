@@ -254,28 +254,53 @@ def test_otx_general_failure_keeps_the_names(db, mock):
     assert _card(_assets(db, "otx", {"api_key": KEY})["mail.bank.com"], "otx")["address"] == "198.51.100.3"
 
 
-# ─── FOFA: GET /api/v1/search/all rows [host, ip, port, protocol, country_name, as_number, ...] ─
+# ─── FOFA: GET /api/v1/search/all rows (every field the plan opens) + GET /api/v1/host/{name} ─
 
 def test_fofa_rows_fold_into_one_card_per_host(db, mock):
     start, mp = mock
     m = start("fofa.info")
+    rows = [{"host": "https://portal.bank.com:8443", "ip": "203.0.113.20", "port": "8443", "protocol": "https",
+             "country_name": "Pakistan", "asn": "64500", "org": "BANK-AS", "server": "nginx", "title": "Portal",
+             "product": "nginx", "cert.not_after": "2026-01-01 00:00:00", "cert.issuer.org": "DigiCert",
+             "lastupdatetime": "2026-12-01 10:00:00"},
+            {"host": "portal.bank.com", "ip": "203.0.113.20", "port": "80", "protocol": "http",
+             "country_name": "Pakistan", "asn": "64500", "org": "BANK-AS", "server": "nginx", "title": ""}]
+    asked = []
 
     def search(r):
         assert base64.b64decode(r.query["qbase64"]).decode() == 'domain="bank.com"'
-        assert r.query["fields"] == "host,ip,port,protocol,country_name,as_number,as_organization,server,title"
-        return {"error": False, "size": 2, "page": 1, "mode": "extended", "query": 'domain="bank.com"', "results": [
-            ["https://portal.bank.com:8443", "203.0.113.20", "8443", "https", "Pakistan", "64500", "BANK-AS",
-             "nginx", "Portal"],
-            ["portal.bank.com", "203.0.113.20", "80", "http", "Pakistan", "64500", "BANK-AS", "nginx", ""]]}
+        fields = r.query["fields"].split(",")
+        asked.append(fields)
+        if "structinfo" in fields:  # an account below Enterprise: FOFA refuses the plan's fields
+            return {"error": True, "errmsg": "[820001] no permission for field structinfo"}
+        assert r.query["size"] == "500"  # `body` asked: FOFA's documented 500-row cap
+        return {"error": False, "size": 2, "page": 1, "mode": "extended", "query": 'domain="bank.com"',
+                "results": [[row.get(f, "") for f in fields] for row in rows]}
     m.route("GET", "/api/v1/search/all", auth=query_key("key", KEY), required={"key", "qbase64"},
             query={"fields", "page", "size", "full", "email"}, reply=search)
+    m.route("GET", "/api/v1/host/portal.bank.com", auth=query_key("key", KEY), query={"key", "detail"},
+            reply={"error": False, "host": "portal.bank.com", "update_time": "2026-12-01 10:00:00",
+                   "ports": [{"port": 443, "protocol": "https", "products": [
+                       {"product": "Microsoft-IIS", "category": "Web Servers", "level": 3}]}]})
     m.start(mp)
 
-    data = _card(_assets(db, "fofa", {"api_key": KEY})["portal.bank.com"], "fofa")
+    notes = {}
+    obs = ec.collect_domain("bank.com", resolve=False, sources={"fofa": {"api_key": KEY}}, notes=notes)
+    assert asked[0][:4] == ["host", "ip", "port", "protocol"] and "structinfo" in asked[0]
+    assert "structinfo" not in asked[1] and "body" in asked[1]           # one tier down, the rest still read
+    assert any("not read: FOFA fields icon, fidv2, structinfo" in n for n in notes["fofa"]), notes
+    asset = resolver._create_from(db, 1, DiscoveryObservation(
+        tenant_id=1, run_id=1, job_id=1, source="external", fqdn="portal.bank.com", resolution="pending",
+        raw=next(o for o in obs if o["fqdn"] == "portal.bank.com")["raw"]))
+    data = _card(asset, "fofa")
     assert data["ports"] == [8443, 80] and data["protocols"] == ["https", "http"]
     assert (data["ip"], data["country"], data["as_number"], data["as_organization"], data["server"], data["title"]) == (
         "203.0.113.20", "Pakistan", "64500", "BANK-AS", "nginx", "Portal")
-    assert len(SENT["fofa"]["portal.bank.com"]["results"]) == 2 and SENT["fofa"]["portal.bank.com"]["fields"][0] == "host"  # every row, as sent
+    assert (data["cert_not_after"], data["cert_issuer_org"], data["last_update"]) == (
+        "2026-01-01 00:00:00", "DigiCert", "2026-12-01 10:00:00")
+    assert data["products"] == ["nginx", "Microsoft-IIS"], notes and data["product_categories"] == ["Web Servers"]
+    sent = SENT["fofa"]["portal.bank.com"]
+    assert len(sent["results"]) == 2 and sent["fields"][0] == "host" and sent["host"]["ports"][0]["port"] == 443
 
 
 # ─── Netlas: GET /api/domains/ -> items[].data ──────────────────────────────────────────────
@@ -329,21 +354,70 @@ def test_urlscan_newest_scan_lands(db, mock):
     assert SENT["urlscan"]["promo.bank.com"]["_id"] == "u-new"  # ...but the full newest result is handed over
 
 
-# ─── Name-only sources: no card ─────────────────────────────────────────────────────────────
+# ─── SecurityTrails + FullHunt: their own cards ─────────────────────────────────────────────
 
-def test_securitytrails_and_fullhunt_names_write_no_card(db, mock):
+def test_securitytrails_card_from_domain_details_and_certificates(db, mock):
     start, mp = mock
-    m = start("api.securitytrails.com", "fullhunt.io")
-    m.route("GET", "/v1/domain/bank.com/subdomains", auth=header("APIKEY", KEY),
+    m = start("api.securitytrails.com")
+    auth = header("APIKEY", KEY)
+    m.route("GET", "/v1/domain/bank.com/subdomains", auth=auth, query={"children_only", "include_inactive"},
             reply={"endpoint": "/v1/domain/bank.com/subdomains", "subdomain_count": 1, "subdomains": ["sso"],
-                   "meta": {"limit_reached": False}})
-    m.route("GET", "/api/v1/domain/bank.com/subdomains", auth=header("X-API-KEY", KEY),
-            reply={"domain": "bank.com", "hosts": ["sso.bank.com"], "message": "", "metadata": {}, "status": 200})
+                   "meta": {"limit_reached": True}})
+    m.route("GET", "/v1/domain/bank.com/tags", auth=auth, reply={"tags": ["bank"]})
+    m.route("GET", "/v1/domain/bank.com/ssl", auth=auth, query={"include_subdomains", "status", "page"},
+            reply={"meta": {"total_pages": 1}, "records": [
+                {"dns_names": ["sso.bank.com"], "not_after": "2025-06-01T00:00:00Z", "not_before": "2024-06-01T00:00:00Z",
+                 "serial_number": "0a", "issuer": {"organization": ["DigiCert"]}, "subject": {"common_name": "sso.bank.com"}}]})
+    for name in ("bank.com", "sso.bank.com"):
+        m.route("GET", f"/v1/domain/{name}", auth=auth, reply={"hostname": name, "alexa_rank": 9000, "current_dns": {
+            "a": {"first_seen": "2020-01-01", "values": [{"ip": "203.0.113.50", "ip_count": 1}]},
+            "mx": {"values": [{"priority": 10, "host": "mx.bank.com", "host_count": 1}]},
+            "ns": {"values": [{"nameserver": "ns1.bank.com", "nameserver_count": 1}]},
+            "soa": {"values": [{"ttl": 3600, "email": "hostmaster@bank.com", "email_count": 1}]},
+            "txt": {"values": [{"value": "v=spf1 -all"}]}}})
     m.start(mp)
-    for provider in ("securitytrails", "fullhunt"):
-        asset = _assets(db, provider, {"api_key": KEY})["sso.bank.com"]
-        assert not any(k.startswith("connector_") for k in asset.platform_properties or {})
-        assert not get_provider_meta(provider).asset_fields
+
+    notes = {}
+    obs = {o["fqdn"]: o for o in ec.collect_domain("bank.com", resolve=False,
+                                                    sources={"securitytrails": {"api_key": KEY}}, notes=notes)}
+    assert any("limit_reached" in n or "plan" in n for n in notes["securitytrails"])  # the vendor's cap is visible
+    asset = resolver._create_from(db, 1, DiscoveryObservation(
+        tenant_id=1, run_id=1, job_id=1, source="external", fqdn="sso.bank.com", resolution="pending",
+        raw=obs["sso.bank.com"]["raw"]))
+    data = _card(asset, "securitytrails")
+    assert data["a"] == ["203.0.113.50"] and data["mx"] == ["mx.bank.com"] and data["ns"] == ["ns1.bank.com"]
+    assert (data["cert_not_after"], data["cert_serial"]) == ("2025-06-01T00:00:00Z", "0a")
+    assert "hostmaster@bank.com" not in str(asset.platform_properties)          # the SOA e-mail is personal data
+    f = next(x for x in get_provider_meta("securitytrails").asset_fields if x.key == "cert_not_after")
+    assert score_value(f, data["cert_not_after"]) == 1.0                         # an expired certificate scores
+
+
+def test_fullhunt_card_from_domain_details(db, mock):
+    start, mp = mock
+    m = start("fullhunt.io")
+    m.route("GET", "/api/v1/domain/bank.com/details", auth=header("X-API-KEY", KEY),
+            reply={"domain": "bank.com", "metadata": {"all_results_count": 5, "available_results_for_user": 1},
+                   "hosts": [{"host": "sso.bank.com", "domain": "bank.com", "ip_address": "203.0.113.60",
+                              "network_ports": [443], "products": ["nginx"], "is_live": True, "is_cdn": False,
+                              "cloud": {"provider": "AWS", "region": "me-south-1"}, "http_status_code": 200,
+                              "http_title": "SSO", "dns": {"a": ["203.0.113.60"], "cname": []},
+                              "ip_metadata": {"asn": 64500, "organization": "BANK-AS", "country_code": "PK"},
+                              "cert_object": {"not_after": "2026-01-01", "issuer_organization": "DigiCert",
+                                              "email_addresses": ["admin@bank.com"]},
+                              "tags": ["sso"], "last_seen": "2026-12-01"}]})
+    m.start(mp)
+
+    notes = {}
+    obs = {o["fqdn"]: o for o in ec.collect_domain("bank.com", resolve=False,
+                                                    sources={"fullhunt": {"api_key": KEY}}, notes=notes)}
+    assert any("4" in n for n in notes["fullhunt"])                    # 4 of 5 hosts beyond the plan: noted
+    asset = resolver._create_from(db, 1, DiscoveryObservation(
+        tenant_id=1, run_id=1, job_id=1, source="external", fqdn="sso.bank.com", resolution="pending",
+        raw=obs["sso.bank.com"]["raw"]))
+    data = _card(asset, "fullhunt")
+    assert (data["ip"], data["ports"], data["cloud_provider"], data["http_title"]) == (
+        "203.0.113.60", [443], "AWS", "SSO")
+    assert "admin@bank.com" not in str(asset.platform_properties)
 
 
 # ─── Merge path + crt.sh-only shape ─────────────────────────────────────────────────────────

@@ -63,11 +63,11 @@ _STATUS_BATCH = 100
 
 
 _SYNC_FIELDS = "sys_id,number,state,priority,assigned_to.email,assignment_group.name,close_notes,sys_updated_on"
-# Open tickets per CI: the CI's identity is only readable by dot-walking, which needs sysparm_fields.
+# The identity fields of the CIs open tickets name, read from cmdb_ci by sys_id: matching keys only (the CI's
+# whole record is the ServiceNow CMDB connector's read).
 _CI_FIELDS = ("name", "serial_number", "ip_address", "mac_address", "fqdn")
-_ASSET_TICKET_FIELDS = ",".join(["number", "priority", "state", "category", "short_description", "opened_at", "cmdb_ci"]
-                                + [f"cmdb_ci.{f}" for f in _CI_FIELDS])
 _PAGE = 500
+_TICKET_KEYS = ("number", "priority", "state", "category", "short_description", "opened_at")
 _TWO_WAY = frozenset({"status", "priority", "assignee", "group", "resolution"})
 
 
@@ -301,31 +301,125 @@ class ServiceNowAdapter(TicketingAdapter):
 
     asset_ticket_kinds = frozenset({"incident", "change"})
 
+    def _table_rows(self, table: str, query: str, fields: Optional[str] = None,
+                    display: str = "all", limit: Optional[int] = None, convert=None) -> List[Any]:
+        """Every row of a Table API read (at most `limit`), paged by offset. No sysparm_fields unless asked: the whole
+        record (custom u_ fields included); sysparm_display_value=all gives each field as {value, display_value}.
+        `convert` turns each row into what the caller keeps as its page arrives (raw pages are not held)."""
+        rows: List[Any] = []
+        while limit is None or len(rows) < limit:
+            size = _PAGE if limit is None else min(_PAGE, limit - len(rows))
+            params = {"sysparm_query": query, "sysparm_display_value": display, "sysparm_exclude_reference_link": "true",
+                      "sysparm_limit": str(size), "sysparm_offset": str(len(rows))}
+            if fields:
+                params["sysparm_fields"] = fields
+            resp = self._request("GET", f"/api/now/table/{table}", params=params)
+            if resp.status_code != 200:
+                raise RuntimeError(f"ServiceNow {table} read failed ({resp.status_code})")
+            page = resp.json().get("result") or []
+            rows.extend(map(convert, page) if convert else page)
+            if len(page) < size:
+                return rows
+        return rows
+
     def fetch_asset_tickets(self, *, limit: int = 5000) -> List[AssetTicket]:
-        """Active incidents and change requests with a configuration item (task.cmdb_ci), the CI's
-        name / serial / IP / MAC / FQDN dot-walked in the same Table API read."""
+        """Active incidents and change requests that name a CI, whole records (at most `limit`), each listed once
+        per CI it names: its configuration item (task.cmdb_ci) and its affected CIs (task_ci); a ticket naming no CI
+        is no asset's ticket. The CIs' name / serial / IP / MAC / FQDN come from one batched cmdb_ci read; the
+        task's SLAs (task_sla) ride along in raw["task_sla"]."""
+        self.read_notes: Dict[str, str] = {}
+        tables = (("incident", "incident"), ("change_request", "change"))
+        tasks: List[tuple] = []  # (kind, sys_id, cmdb_ci, {_TICKET_KEYS: stored value}, flattened record)
+        for table, kind in tables:
+            if len(tasks) < limit:
+                tasks += self._table_rows(table, "active=true^cmdb_ciISNOTEMPTY", limit=limit - len(tasks),
+                                          convert=_small(kind))
+        affected = self._optional("affected CIs (task_ci)", limit, lambda: self._table_rows(
+            "task_ci", "task.active=true", fields="task,ci_item", display="false", limit=limit))
+        extra: Dict[str, List[str]] = {}
+        for link in affected or []:
+            if link.get("task") and link.get("ci_item"):
+                extra.setdefault(str(link["task"]), []).append(str(link["ci_item"]))
+        # tickets whose only CIs are affected CIs (no task.cmdb_ci): read by sys_id, within the limit
+        only_affected = sorted(set(extra) - {t[1] for t in tasks})
+        for i in range(0, len(only_affected), _STATUS_BATCH):
+            for table, kind in tables:
+                if len(tasks) < limit:
+                    tasks += self._table_rows(table, "active=true^sys_idIN" + ",".join(only_affected[i:i + _STATUS_BATCH]),
+                                              limit=limit - len(tasks), convert=_small(kind))
+        if len(tasks) >= limit:
+            self.read_notes["open tickets"] = f"truncated at {limit} tickets"
+        slas = self._optional("task SLAs (task_sla)", limit, lambda: self._table_rows(
+            "task_sla", "task.active=true^active=true", limit=limit, convert=lambda s: (_value(s.get("task")), _flat(s))))
+        per_task: Dict[str, List[Dict[str, Any]]] = {}
+        for task, sla in slas or []:
+            per_task.setdefault(task, []).append(sla)
+        links = {}
+        for _, sid, primary, _, _ in tasks:
+            links[sid] = list(dict.fromkeys(([primary] if primary else []) + extra.get(sid, [])))
+        cis = self._cis({c for ids in links.values() for c in ids})
         out: List[AssetTicket] = []
-        for table, kind in (("incident", "incident"), ("change_request", "change")):
-            offset = 0
-            while len(out) < limit:
-                resp = self._request("GET", f"/api/now/table/{table}", params={
-                    "sysparm_query": "active=true^cmdb_ciISNOTEMPTY", "sysparm_fields": _ASSET_TICKET_FIELDS,
-                    "sysparm_exclude_reference_link": "true", "sysparm_limit": str(_PAGE), "sysparm_offset": str(offset)})
-                if resp.status_code != 200:
-                    raise RuntimeError(f"ServiceNow {table} read failed ({resp.status_code})")
-                rows = resp.json().get("result") or []
-                out.extend(AssetTicket(
-                    ticket_id=r.get("number") or "", kind=kind, priority=str(r.get("priority") or "") or None,
-                    state=str(r.get("state") or "") or None, category=r.get("category") or None,
-                    title=r.get("short_description") or None, opened_at=_parse_sn_dt(r.get("opened_at")),
-                    ci_id=r.get("cmdb_ci") or None, name=r.get("cmdb_ci.name") or None,
-                    host_name=r.get("cmdb_ci.fqdn") or None, ip_address=r.get("cmdb_ci.ip_address") or None,
-                    serial_number=r.get("cmdb_ci.serial_number") or None, mac_address=r.get("cmdb_ci.mac_address") or None)
-                    for r in rows)
-                if len(rows) < _PAGE:
-                    break
-                offset += len(rows)
+        for kind, sid, _, r, raw in tasks:
+            if slas is not None:
+                raw["task_sla"] = per_task.get(sid, [])
+            raw["affected_cis"] = [(cis.get(c) or {}).get("name") or c for c in links[sid]]
+            # task_sla.has_breached: the Task SLA engine's flag (task.made_sla is legacy and no longer kept up)
+            overdue = None if slas is None else any(str(_value(x.get("has_breached"))).lower() == "true"
+                                                    for x in per_task.get(sid, []))
+            for ci_id in links[sid]:
+                ci = cis.get(ci_id) or {}
+                out.append(AssetTicket(
+                    ticket_id=r["number"], kind=kind, priority=r["priority"] or None,
+                    state=r["state"] or None, category=r["category"] or None,
+                    title=r["short_description"] or None, opened_at=_parse_sn_dt(r["opened_at"]),
+                    ci_id=ci_id, name=ci.get("name") or None, host_name=ci.get("fqdn") or None,
+                    ip_address=ci.get("ip_address") or None, serial_number=ci.get("serial_number") or None,
+                    mac_address=ci.get("mac_address") or None, raw=raw, overdue=overdue))
         return out[:limit]
+
+    def _optional(self, what: str, limit: int, read):
+        """An extra table the account may lack the role / ACL for: None and a note, never a failed sync."""
+        try:
+            rows = read()
+        except Exception as exc:  # noqa: BLE001
+            logger.info("ServiceNow %s not read: %s", what, exc)
+            self.read_notes[what] = f"not read: {str(exc)[:200]}"
+            return None
+        self.read_notes[what] = f"truncated at {limit} rows" if len(rows) >= limit else f"{len(rows)} rows"
+        return rows
+
+    def _cis(self, ids: set) -> Dict[str, Dict[str, Any]]:
+        """sys_id -> the identity fields of each CI the tickets name (cmdb_ci by sys_id, 100 per read)."""
+        out: Dict[str, Dict[str, Any]] = {}
+        ordered = sorted(ids)
+        for i in range(0, len(ordered), _STATUS_BATCH):
+            for row in self._table_rows("cmdb_ci", "sys_idIN" + ",".join(ordered[i:i + _STATUS_BATCH]),
+                                        fields="sys_id," + ",".join(_CI_FIELDS), display="false"):
+                out[str(row.get("sys_id"))] = row
+        return out
+
+
+def _value(v: Any) -> str:
+    """The stored value of a sysparm_display_value=all field ({value, display_value}) or of a plain one."""
+    v = v.get("value") if isinstance(v, dict) else v
+    return str(v).strip() if v not in (None, "") else ""
+
+
+def _small(kind: str):
+    """A task row as the small tuple fetch_asset_tickets keeps, made as its page arrives."""
+    return lambda r: (kind, _value(r.get("sys_id")), _value(r.get("cmdb_ci")),
+                      {k: _value(r.get(k)) for k in _TICKET_KEYS}, _flat(r))
+
+
+def _flat(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A display_value=all record as {field: what ServiceNow shows}, the stored value when nothing is shown."""
+    out = {}
+    for k, v in row.items():
+        if isinstance(v, dict) and ("display_value" in v or "value" in v):
+            v = v.get("display_value") if v.get("display_value") not in (None, "") else v.get("value")
+        if v not in (None, ""):
+            out[k] = v
+    return out
 
 
 def _parse_sn_dt(value: Optional[str]) -> Optional[datetime]:

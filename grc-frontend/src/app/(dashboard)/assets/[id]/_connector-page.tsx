@@ -5,7 +5,7 @@
  * Built from the connector's field template: every template field (reported or not) grouped and A-Z,
  * what counts in Risk Posture, the alerts it reported for this asset, and everything the vendor sent.
  * The backend returns a page only while the connector is connected. For a tenant admin every template field
- * also links to Risk Posture's weights panel with that field ticked ("Use in Risk Posture").
+ * also links to Administration > Risk scoring with this connector open and that field ticked ("Use in Risk Posture").
  */
 
 import React, { useState } from 'react';
@@ -65,14 +65,14 @@ function SyncButton({ page }: { page: ConnectorAssetPage }) {
   );
 }
 
-/** The field's label, plus (admins only) a link that opens Tune risk weights with this field ticked. */
+/** The field's label, plus (admins only) a link that opens Administration > Risk scoring with this field ticked. */
 function FieldLabel({ page, f, canTune, children }: { page: ConnectorAssetPage; f: ConnectorPageField; canTune: boolean; children?: React.ReactNode }) {
   return (
     <span className="group">
       {f.label}{children}
       {canTune && f.template !== false ? (
-        <Link href={`/risk-posture?weights=1&addField=${encodeURIComponent(`${page.provider}:${f.key}`)}`} data-use-in-risk={f.key}
-          title={`Count ${page.label}: ${f.label} in the Risk Posture score (opens Tune risk weights)`}
+        <Link href={`/admin/risk-scoring?addField=${encodeURIComponent(`${page.provider}:${f.key}`)}`} data-use-in-risk={f.key}
+          title={`Count ${page.label}: ${f.label} in the Risk Posture score (opens Risk scoring)`}
           className="ml-1.5 text-[10px] font-semibold text-[#005B96] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:underline">
           Use in Risk Posture
         </Link>
@@ -98,6 +98,9 @@ export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
   // can_edit = Administrator, the same rule PUT /risk-posture/telemetry/config enforces
   const tune = useQuery({ queryKey: ['risk-telemetry.config'], queryFn: telemetryApi.config, retry: false, staleTime: 60_000 });
   const canTune = !!tune.data?.can_edit;
+  // a field's share of this connector's score, from the saved Risk scoring settings (null = not counted)
+  const items = tune.data?.config.categories[page.category]?.sources?.[page.provider]?.items;
+  const shareOf = (key: string) => { const e = items?.[`${page.provider}__${key}`]; return e?.enabled ? e.share : null; };
   const risk = page.groups.find((g) => g.title === 'Risk and protection');
   const rest = page.groups.filter((g) => g !== risk);
   const notReported = `not reported by ${page.label}`;
@@ -135,7 +138,7 @@ export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
           <Card title="Risk and protection" meta="counts in Risk Posture" span={2}>
             <div className="grid sm:grid-cols-2 gap-x-6">
               {risk.fields.map((f) => (
-                <Row key={f.key} label={<FieldLabel page={page} f={f} canTune={canTune}><span className="ml-1.5 text-[10px] text-[#aeb8c2]">weight {f.weight}</span></FieldLabel>}
+                <Row key={f.key} label={<FieldLabel page={page} f={f} canTune={canTune}><span className="ml-1.5 text-[10px] text-[#aeb8c2]">{shareOf(f.key) != null ? `share ${shareOf(f.key)}%` : 'not counted'}</span></FieldLabel>}
                   value={fmt(f.value)} tone={riskTone(f)} emptyText={notReported}
                   title={f.risk == null ? (f.reported ? 'shown, not scored: a value the score does not name' : undefined) : `risk ${Math.round(f.risk * 100)}%`} />
               ))}
