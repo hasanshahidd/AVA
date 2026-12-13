@@ -448,14 +448,7 @@ def _init_worker_process(**_: Any) -> None:
     started = _time.monotonic()
     from . import db as _db  # noqa: F401
     from . import models as _models  # noqa: F401  ← 7000-line ORM models
-    # Task bodies — eagerly resolved so first dispatch isn't slow.
-    try:
-        from .modules.framework_upload.routers import parser as _fp  # noqa: F401
-    except Exception:
-        # Don't crash the worker if a module fails to import; the per-task
-        # `from x import y` will surface the error at dispatch time.
-        logger.exception("Worker preload failed for one or more task modules")
-    logger.info("Celery worker process initialised in %.2fs; engine cache + task bodies ready", _time.monotonic() - started)
+    logger.info("Celery worker process initialised in %.2fs; db + models preloaded", _time.monotonic() - started)
 
 
 # ─── Lifecycle hooks ──────────────────────────────────────────────────────────
