@@ -113,7 +113,7 @@ const RELAYED = /^\s*Another Claude session sent a message:\s*/i;
 /** A "prompt" no person typed: a background task's finish notice or another session's / a sub-agent's message
  *  (some readers store these as prompts). */
 export const isNotice = (text?: string | null) => !!text
-  && /^\s*(<task-notification|<cross-session-message|<agent-message|<artifact-content|Another Claude session sent a message)/i.test(text);
+  && /^\s*(<task-notification|<cross-session-message|<agent-message|<artifact-content|<side-sessions-event|<system-reminder|<ci-monitor-event|\[SYSTEM NOTIFICATION|Another Claude session sent a message)/i.test(text);
 const SUMMARY_CHARS = 160;
 export type EventKind = 'Background task' | 'Message from another session' | 'Message from a sub-agent' | 'System';
 /** kind; from: the sender's name (never a pipe address); title: the task's name from its notice; summary: one line,

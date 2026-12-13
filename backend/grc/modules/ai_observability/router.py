@@ -318,9 +318,15 @@ def session_call(sid: int, call_id: str, request: Request, db: Session = Depends
                 "pii_masked": p.pii_masked, "span_id": p.span_id, "tool": x.tool_name if x is not None else None,
                 "tool_status": x.status if x is not None else None, "tool_ms": x.duration_ms if x is not None else None,
                 "at": stats.iso(p.at), "agent": (p.agent or "").lstrip("@") or None}
+    run = next((_run(t) for t in background_tasks(db, tid, s, False) if t["started_span_id"] == span_id), None)
     return {"call_id": span_id, "tool": sp.tool_name, "status": sp.status, "duration_ms": sp.duration_ms,
             "started_at": stats.iso(sp.started_at), "turn_idx": idx, "items": [item(p) for p in in_order(ps)],
-            "agent": {"id": started, "items": [item(p) for p in in_order(subs)]} if started else None}
+            "run": run,      # a background task or sub-agent: how it went (its call's own duration is only its launch)
+            "agent": {"id": started, "items": [item(p) for p in in_order(subs)], "run": run} if started else None}
+
+
+def _run(task: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: task[k] for k in ("status", "started_at", "ended_at", "duration_ms", "finished_turn_idx")}
 
 
 _BG_STATUS = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}
@@ -388,7 +394,7 @@ def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> 
     (kept with text capture off too: the background flag on the call's name, the notice as a "task <status>" step);
     what each was asked and its summary come from the stored text. Sources read before the steps kept these
     (read_rev < READ_REV) are also searched in the text."""
-    from grc.modules.ai_observability.local_usage import BG_SUFFIX, READ_REV, _key_of, _sid, task_notice
+    from grc.modules.ai_observability.local_usage import ASYNC_LAUNCH, BG_SUFFIX, READ_REV, _key_of, _sid, task_notice
     T, P, S = AiObsTurn, AiObsPayload, AiObsSpan
     order = [r[0] for r in db.query(T.id).filter(T.tenant_id == tid, T.session_id == s.id).order_by(T.started_at, T.id)]
     if not order:
@@ -447,6 +453,8 @@ def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> 
         sid_ = _sid(n["tool-use-id"]) if n.get("tool-use-id") else task_of.get(n.get("task-id") or "")
         if sid_ in spans:
             done[sid_] = (p.at, p.turn_id, p.id, n)
+    # sub-agents launched in the background (stored before the call's step kept that): they end with their notice
+    launched = {k for k, (_i, t) in outs.items() if (t or "").lstrip().startswith(ASYNC_LAUNCH)}
     now, out = datetime.utcnow(), []
     for sid_, sp in spans.items():
         agent = agents.get(sid_)
@@ -455,7 +463,7 @@ def background_tasks(db: Session, tid: int, s: AiObsSession, can_read: bool) -> 
             ended, turn_id, item, n = done[sid_]
             status = _BG_STATUS.get((n.get("status") or "").lower(), "unknown")
             fin, summary = numbered.get(turn_id), n.get("summary")
-        elif sid_ not in bg and (sid_ in outs or sp.duration_ms):
+        elif sid_ not in bg and sid_ not in launched and (sid_ in outs or sp.duration_ms):
             # a sub-agent run in the foreground: it ended with its call's result (that item, when text is kept)
             ended = sp.started_at + timedelta(milliseconds=sp.duration_ms or 0)
             status, fin = ("failed" if sp.status == "error" else "done"), numbered.get(sp.turn_id)
@@ -633,23 +641,22 @@ class SourceIn(BaseModel):
     budget_usd: Optional[float] = Field(None, ge=0, le=10**7)       # 0 = no budget of its own
 
 
-@router.put("/sources/{source_id}", description="Approve / reject an unregistered source, or set its monthly budget")
+@router.put("/sources/{source_id}", description="Set a source's monthly budget (approve / reject its app under "
+                                                "AI Observability > AI tools: approval here is gone, 410)")
 def update_source(source_id: int, body: SourceIn, request: Request, db: Session = Depends(get_db),
                   user=Depends(require_edit)):
     tid = _tenant(db)
     s = db.query(AiObsSource).filter(AiObsSource.tenant_id == tid, AiObsSource.id == source_id).first()
     if s is None:
         raise HTTPException(404, "Source not found")
-    before = {"approval": s.approval, "budget_usd": s.budget_usd}
-    if body.approval is not None:
-        if s.ai_item_ref and not s.ai_item_ref.startswith("otel:"):
-            raise HTTPException(409, "This source is a registered AI item: approve it in AI inventory.")
-        s.approval, s.approval_by, s.approval_at = body.approval, _who(user), datetime.utcnow()
+    if body.approval is not None:      # one approval store: the AI inventory decision for the app
+        raise HTTPException(410, "Approvals moved: approve or reject this app under AI Observability > AI tools.")
+    before = {"budget_usd": s.budget_usd}
     if body.budget_usd is not None:
         s.budget_usd = body.budget_usd or None
     _audit(request, db, user, tid, "update", "ai_observability_source", s.id, s.service_name,
            f"Changed the AI observability source {s.service_name}", before,
-           {"approval": s.approval, "budget_usd": s.budget_usd})
+           {"budget_usd": s.budget_usd})
     db.commit()
     return stats.source_view(s)
 

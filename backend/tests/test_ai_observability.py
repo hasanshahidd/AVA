@@ -521,9 +521,21 @@ def test_unregistered_source_is_an_ai_item_with_an_approval(env):
         assert len(rows) == 1 and rows[0]["needs_approval"] and rows[0]["approval"]["status"] == "unreviewed"
         return src.id
     sid = q(env, check)
+    # one approval store: the source's own setter is gone, and its old column is not read
     r = env["client"].put(f"/ai-observability/sources/{sid}", json={"approval": "approved"})
-    assert r.status_code == 200, r.text
-    assert q(env, lambda db: link.inventory_rows(db, 1)[0]["approval"]["status"]) == "approved"
+    assert r.status_code == 410 and "AI tools" in r.text
+
+    def decide(db):
+        from grc.modules.ai_inventory.models import AiApproval
+        db.query(AiObsSource).one().approval = "approved"              # a value stored before: ignored now
+        db.add(AiApproval(tenant_id=1, catalogue_key="otel:acme-support-bot", asset_id=None, status="rejected"))
+        db.commit()
+    q(env, decide)
+    assert q(env, lambda db: link.inventory_rows(db, 1)[0]["approval"]["status"]) == "rejected"
+    src, = env["client"].get("/ai-observability/sources").json()["sources"]
+    assert src["approval"] == "rejected"
+    r = env["client"].put(f"/ai-observability/sources/{sid}", json={"budget_usd": 50})
+    assert r.status_code == 200 and r.json()["budget_usd"] == 50 and r.json()["approval"] == "rejected"
 
 
 # ─── governance rules → findings ─────────────────────────────────────────────
@@ -2053,15 +2065,21 @@ def _parity_lines(t0):
             "content": [{"type": "tool_use", "id": "toolu_B", "name": "Bash",
                          "input": {"command": "npm test", "description": "run tests", "run_in_background": True}},
                         {"type": "tool_use", "id": "toolu_X", "name": "Bash", "input": {"command": "false"}},
-                        {"type": "tool_use", "id": "toolu_F", "name": "Agent", "input": {"description": "look", "prompt": "look"}}]}},
+                        {"type": "tool_use", "id": "toolu_F", "name": "Agent", "input": {"description": "look", "prompt": "look"}},
+                        {"type": "tool_use", "id": "toolu_G", "name": "Agent", "input": {"description": "dig", "prompt": "dig"}}]}},
         result("r1", "toolu_B", 3, "Command running in background with ID: b1."),
         result("r2", "toolu_X", 4, "Exit code 1", err=True),
+        {**result("r5", "toolu_G", 7, "Async agent launched successfully.\nagentId: ag1"),
+         "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "ag1"}},
         result("r3", "toolu_F", 20, "found nothing"),
         user("u2", "p2", 30, f"again: {key}", origin={"kind": "human"}),
         {"sessionId": chat, "type": "assistant", "uuid": "m2", "timestamp": at(31), "cwd": "/w", "isApiErrorMessage": True,
          "message": {"id": "msg_2", "model": "claude-opus-4-8", "content": [{"type": "text", "text": "API Error: 529 overloaded"}]}},
         user("n1", "p3", 60, "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>toolu_B</tool-use-id>\n"
                              "<status>failed</status>\n<summary>2 tests failed</summary>\n</task-notification>",
+             origin={"kind": "task-notification"}),
+        user("n2", "p4", 90, "<task-notification>\n<task-id>ag1</task-id>\n<tool-use-id>toolu_G</tool-use-id>\n"
+                             "<status>completed</status>\n<summary>Agent \"dig\" finished</summary>\n</task-notification>",
              origin={"kind": "task-notification"}),
         {"type": "ai-title", "sessionId": chat, "aiTitle": "Deploy the app"},
     ]
@@ -2151,6 +2169,7 @@ def test_agent_and_agentless_reads_of_one_history_give_the_same_result(env, monk
     assert (turns, errors, failed, status, user, title) == (2, 1, 2, "error", "u", "Deploy the app")
     assert [h[:2] for h in a["hits"]] == [("data_leak", "secret")] and "API key" in a["hits"][0][2]
     assert ("toolu_B", "command", "failed", "run tests", "2 tests failed", 58000) in bg
+    assert ("toolu_G", "agent", "done", "dig", 'Agent "dig" finished', 88000) in bg     # ends with its notice, not its launch
     assert any(t[4:7] == (10, 1000, 100) and t[7] > 0 for t in a["turns"])       # cache split kept; opus-4-8 priced
 
 
@@ -2262,6 +2281,41 @@ def test_an_app_job_stored_before_whose_file_is_gone_is_hidden_at_start(env):
         assert [db.get(AiObsSession, i).merged_into for i in ids] == [0, None]     # only the app's job
     finally:
         db.close()
+
+
+def test_a_background_sub_agent_runs_until_its_notice_not_its_launch(env):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    sk = "77777777-0000-0000-0000-000000000001"
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=5)
+    at = lambda sec: (t0 + timedelta(seconds=sec)).isoformat() + "Z"          # noqa: E731
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=97, host_name="pc97", name="pc97", ip_address="10.0.0.97", tenant_id=1)
+    path = f"C:/Users/u/.claude/projects/p/{sk}.jsonl"
+    launch = [{"sessionId": sk, "type": "user", "uuid": "u1", "promptId": "p1", "timestamp": at(0), "origin": {"kind": "human"},
+               "message": {"role": "user", "content": "research it"}},
+              {"sessionId": sk, "type": "assistant", "uuid": "a1", "timestamp": at(2), "message": {
+                  "id": "m1", "model": "claude-x", "content": [
+                      {"type": "tool_use", "id": "toolu_S", "name": "Agent", "input": {"description": "dig", "prompt": "dig"}}]}},
+              {"sessionId": sk, "type": "user", "uuid": "r1", "promptId": "p1", "timestamp": at(7),
+               "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "ag9"},
+               "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_S",
+                                                        "content": "Async agent launched successfully.\nagentId: ag9"}]}}]
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": path, "lines": launch}])
+    c = env["client"]
+    sid = c.get("/ai-observability/sessions?range=24h&gateway=false").json()["rows"][0]["id"]
+    task, = c.get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]
+    assert (task["status"], task["ended_at"]) == ("running", None)                 # not "done" 5 s after launch
+    assert c.get(f"/ai-observability/sessions/{sid}/calls/toolu_S").json()["run"]["status"] == "running"
+    notice = {"sessionId": sk, "type": "user", "uuid": "n1", "promptId": "p2", "timestamp": at(200),
+              "origin": {"kind": "task-notification"}, "message": {"role": "user", "content":
+              "<task-notification>\n<task-id>ag9</task-id>\n<tool-use-id>toolu_S</tool-use-id>\n<status>completed</status>\n"
+              "<summary>done digging</summary>\n</task-notification>"}}
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": path, "lines": [notice]}])
+    task, = c.get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]
+    assert (task["status"], task["duration_ms"], task["summary"]) == ("done", 198000, "done digging")
+    run = c.get(f"/ai-observability/sessions/{sid}/calls/toolu_S").json()["run"]
+    assert (run["status"], run["duration_ms"]) == ("done", 198000)
 
 
 def test_summary_counts_apps_people_pcs_hits_and_open_findings(env):

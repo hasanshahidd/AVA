@@ -86,7 +86,8 @@ def _hits(db: Session, tid: int, since, until, roots: Dict[int, Dict[str, Any]],
         return
     H = AiObsRuleHit
     rows = (db.query(H.source_id, H.rule, H.subject, func.count(H.id))
-            .filter(H.tenant_id == tid, H.created_at >= since, H.created_at < until, H.source_id.in_(list(roots)))
+            .filter(H.tenant_id == tid, H.created_at >= since, H.created_at < until, H.source_id.in_(list(roots)),
+                    H.superseded.is_(False))   # hits the stricter leak rules replaced don't count
             .group_by(H.source_id, H.rule, H.subject).all())
     for n in roots.values():
         n["hits_by_rule"] = {}

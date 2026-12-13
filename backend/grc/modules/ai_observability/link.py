@@ -16,7 +16,7 @@ minutes, so a host taken off the key's allowed_hosts (or an asset name that beca
 leaves that host's AI item (the item goes when telemetry was its only collector); findings already raised stay.
 
 Anything else (no host match, or a custom app) is an "unregistered AI" row served at read time (id
-"otel:<source id>", approval on the source row), announced once by the workflow event ai.otel_unregistered.
+"otel:<source id>", approval: the AI inventory decision for its app), announced once by the workflow event ai.otel_unregistered.
 These rows are AI items only: never counted in asset totals.
 """
 from __future__ import annotations
@@ -217,7 +217,9 @@ def _iso(dt) -> Optional[str]:
 def inventory_rows(db: Session, tenant_id: int, *, limit: int = INVENTORY_PAGE, offset: int = 0,
                    source_id: Optional[int] = None) -> List[Dict[str, Any]]:
     """One AI inventory row per unregistered telemetry source (at most `limit`, most recently seen first), in the
-    shape of ai_inventory.router._row. No risk score or tracking; approval is the source row's own."""
+    shape of ai_inventory.router._row. No risk score or tracking; approval: the AI inventory decision for its app."""
+    from grc.modules.ai_inventory.approval import approval_map
+    from .stats import source_approval
     from grc.models import ITAsset
     q = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.ai_item_ref.like("otel:%"))
     if source_id is not None:
@@ -226,8 +228,9 @@ def inventory_rows(db: Session, tenant_id: int, *, limit: int = INVENTORY_PAGE, 
     hosts = {h.id: h for h in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id,
                                                         ITAsset.id.in_([r.host_asset_id for r in rows if r.host_asset_id] or [-1]))}
     out = []
+    amap = approval_map(db, tenant_id)
     for s in rows:
-        h = hosts.get(s.host_asset_id)
+        h, d = hosts.get(s.host_asset_id), source_approval(s, amap)
         seen = {"first_seen": _iso(s.first_seen), "last_seen": _iso(s.last_seen)}
         out.append({
             "id": f"otel:{s.id}", "host_asset_id": h.id if h else None, "host_name": (h.host_name or h.name) if h else s.host_name,
@@ -236,7 +239,7 @@ def inventory_rows(db: Session, tenant_id: int, *, limit: int = INVENTORY_PAGE, 
             "name": s.agent_name or s.service_name, "version": s.service_version, "users": [], "running": True,
             "exposed": False, "listen": [], "models": [{"name": m} for m in s.models_seen or []],
             "model_count": len(s.models_seen or []), "mcp_servers": [],
-            "approval": {"status": s.approval or "unreviewed", "conditions": None}, "needs_approval": True,
+            "approval": {k: d[k] for k in ("status", "conditions")}, "needs_approval": True,
             "sources": ["otel"], "source_detail": {"otel": seen}, "status": "present", "removed_at": None, **seen,
             "factor_scores": {}, "risk": 0.0, "scored_at": None, "provider": None, "deployment": "telemetry",
             "data_flow": None, "model_connection": False, "read_only": True,
