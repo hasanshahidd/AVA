@@ -325,7 +325,33 @@ class ServiceNowAdapter(TicketingAdapter):
                 if len(rows) < _PAGE:
                     break
                 offset += len(rows)
+        try:
+            breached = self._breached_tasks()
+        except Exception:  # noqa: BLE001 - the open tickets above still land; the SLA is left unmeasured
+            logger.warning("ServiceNow task_sla read failed", exc_info=True)
+            breached = None
+        if breached is not None:
+            for t in out:
+                t.overdue = t.ticket_id in breached
         return out[:limit]
+
+    def _breached_tasks(self) -> Optional[set]:
+        """Numbers of active tasks with a breached SLA (task_sla.has_breached: the Task SLA engine's flag;
+        task.made_sla is legacy and no longer kept up). None when task_sla cannot be read (ACL)."""
+        found: set = set()
+        offset = 0
+        while True:
+            resp = self._request("GET", "/api/now/table/task_sla", params={
+                "sysparm_query": "active=true^has_breached=true^task.active=true", "sysparm_fields": "task.number",
+                "sysparm_exclude_reference_link": "true", "sysparm_limit": str(_PAGE), "sysparm_offset": str(offset)})
+            if resp.status_code != 200:
+                logger.info("ServiceNow task_sla not readable (%s): SLA breach not measured", resp.status_code)
+                return None
+            rows = resp.json().get("result") or []
+            found.update(r["task.number"] for r in rows if r.get("task.number"))
+            if len(rows) < _PAGE:
+                return found
+            offset += len(rows)
 
 
 def _parse_sn_dt(value: Optional[str]) -> Optional[datetime]:

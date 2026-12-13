@@ -71,10 +71,10 @@ def test_templates_have_unique_keys_and_keep_the_earlier_scores():
         keys = [f.key for f in ASSET_FIELDS[p]]
         assert len(keys) == len(set(keys)), p
     weights = {(p, f.key): f.weight for p in ("entra", "okta", "jumpcloud") for f in ASSET_FIELDS[p] if f.score}
-    assert {k: v for k, v in weights.items() if k != ("okta", "jailbroken")} == {
+    assert {
         ("entra", "compliance"): 40, ("entra", "encrypted"): 30, ("entra", "jailbroken"): 30,
         ("entra", "threat_state"): 25, ("okta", "disk_encryption"): 30, ("okta", "secure_hardware"): 10,
-        ("jumpcloud", "disk_encryption"): 30}
+        ("jumpcloud", "disk_encryption"): 30}.items() <= weights.items()
     assert ASSET_FIELDS["entra_directory"] == ASSET_FIELDS["entra"]
     assert not any("activationLock" in f.path or "email" in f.path.lower() for p in ASSET_FIELDS for f in ASSET_FIELDS[p])
 
@@ -335,12 +335,14 @@ HOSTS = [  # host_find all=True: every LDAP attribute a list, flags plain
      "fqdn": ["db01.ipa.bank.local"], "ipauniqueid": ["h-1"], "nsosversion": ["RHEL 9.4"],
      "nshardwareplatform": ["x86_64"], "nshostlocation": ["DC-1 rack 4"], "l": ["Karachi"],
      "macaddress": ["00:15:5D:01:02:03"], "description": ["Core banking DB"], "userclass": ["db", "pci"],
-     "has_keytab": True, "has_password": False, "managedby_host": ["db01.ipa.bank.local"],
+     "managedby_host": ["db01.ipa.bank.local"], "ipakrbokasdelegate": True, "ipakrboktoauthasdelegate": False,
+     "ipakrbrequirespreauth": True, "memberof_hostgroup": ["db-servers"],
      "krbprincipalname": ["host/db01.ipa.bank.local@IPA.BANK.LOCAL"], "objectclass": ["ipahost", "top"]},
     {"dn": "fqdn=new01.ipa.bank.local,cn=computers,cn=accounts,dc=ipa,dc=bank,dc=local",
-     "fqdn": ["new01.ipa.bank.local"], "ipauniqueid": ["h-2"], "has_keytab": False, "has_password": True,
-     "managedby_host": ["new01.ipa.bank.local"]},
+     "fqdn": ["new01.ipa.bank.local"], "ipauniqueid": ["h-2"], "managedby_host": ["new01.ipa.bank.local"]},
 ]
+# host_find never computes enrolment; host_show does (ipaserver/plugins/host.py)
+ENROLMENT = {"db01.ipa.bank.local": (True, False), "new01.ipa.bank.local": (False, True)}
 
 
 def _ipa_mock(monkeypatch):
@@ -352,6 +354,10 @@ def _ipa_mock(monkeypatch):
         method, (args, opts) = r.json["method"], r.json["params"]
         if method == "user_find":
             return {"error": None, "result": {"result": [{"uid": ["ana"]}], "count": 1, "truncated": False}}
+        if method == "batch" and args and args[0]["method"] == "host_show":
+            return {"error": None, "result": {"count": len(args), "results": [
+                {"result": {"fqdn": c["params"][0], "has_keytab": ENROLMENT[c["params"][0][0]][0],
+                            "has_password": ENROLMENT[c["params"][0][0]][1]}, "error": None} for c in args]}}
         if method == "batch":
             return {"error": None, "result": {"count": 1, "results": [
                 {"result": {"uid": ["ana"], "cn": ["Ana Diaz"], "mail": ["ana@bank.com"], "ipauniqueid": ["u-1"],
@@ -386,9 +392,14 @@ def test_freeipa_directory_imports_people_then_hosts(monkeypatch, db):
     assert data == {"os": "RHEL 9.4", "platform": "x86_64", "location": "DC-1 rack 4", "locality": "Karachi",
                     "host_class": ["db", "pci"], "enrolled": True, "otp_pending": False,
                     "managed_by": "db01.ipa.bank.local", "description": "Core banking DB",
-                    "principal": "host/db01.ipa.bank.local@IPA.BANK.LOCAL", "mac_addresses": "00:15:5D:01:02:03"}
+                    "principal": "host/db01.ipa.bank.local@IPA.BANK.LOCAL", "mac_addresses": "00:15:5D:01:02:03",
+                    "host_name": "db01.ipa.bank.local", "host_id": "h-1", "unconstrained_delegation": True,
+                    "protocol_transition": False, "preauth_required": True, "host_groups": "db-servers"}
+    assert _factors(known)["freeipa_directory__unconstrained_delegation"]["score"] == 1.0
     assert known.os_version == "RHEL 9.4" and known.host_name == "db01.ipa.bank.local"
     new = db.query(ITAsset).filter(ITAsset.host_name == "new01.ipa.bank.local").one()
     assert new.last_seen_source == "directory:freeipa_directory"
     assert new.platform_properties["connector_freeipa_directory"]["data"] == {
-        "enrolled": False, "otp_pending": True, "managed_by": "new01.ipa.bank.local"}
+        "enrolled": False, "otp_pending": True, "managed_by": "new01.ipa.bank.local",
+        "host_name": "new01.ipa.bank.local", "host_id": "h-2"}
+    assert _factors(new)["freeipa_directory__enrolled"]["score"] == 1.0

@@ -117,6 +117,12 @@ def sn(monkeypatch):
 
     params = {"sysparm_query", "sysparm_fields", "sysparm_exclude_reference_link", "sysparm_limit", "sysparm_offset"}
     m.route("GET", r"/api/now/table/(incident|change_request)", auth=basic("svc", "pw"), required=params, reply=table)
+
+    def sla(r):  # Task SLA engine: active SLAs already breached on still-open tasks
+        assert r.query["sysparm_query"] == "active=true^has_breached=true^task.active=true"
+        assert r.query["sysparm_fields"] == "task.number"
+        return {"result": [{"task.number": "INC1"}]}
+    m.route("GET", "/api/now/table/task_sla", auth=basic("svc", "pw"), required=params, reply=sla)
     m.start(monkeypatch)
     m.state = state
     yield m
@@ -140,18 +146,23 @@ def test_servicenow_ticket_summary_lands_on_the_matched_assets_only(sn, db):
     assert d["last_ticket"].startswith("2026-12-01") and d["oldest_open_days"] >= 30
     assert [t["number"] for t in d["tickets"]] == ["INC2", "INC1", "CHG1"]   # newest first
     assert d["tickets"][1] == {"number": "INC1", "kind": "incident", "priority": "1", "state": "2", "category": "hardware",
-                               "opened_at": "2026-11-01T08:00:00+00:00", "title": "Disk failing"}
+                               "opened_at": "2026-11-01T08:00:00+00:00", "title": "Disk failing", "overdue": True}
+    assert (d["open_critical"], d["open_high"], d["overdue_tickets"]) == (1, 0, 1)
     assert sec["all_fields"]["open_incidents"] == 2 and sec["all_fields"]["tickets.0.number"] == "INC2"
     assert "free text" not in json.dumps(sec) and "u-1" not in json.dumps(sec)   # no ticket text, no requester
 
     web = _sec(db, 2, "servicenow")["data"]
     assert (web["open_incidents"], web["open_changes"], web["highest_priority"]) == (1, 0, "high")
+    assert (web["open_critical"], web["open_high"], web["overdue_tickets"]) == (0, 1, 0)
     assert not (db.get(ITAsset, 3).platform_properties or {})   # other tenant untouched
 
     # Risk Posture: an open P1 is a factor in the ticketing category, a lone "high" is shown, not scored
     assert _factor(db, 1, "servicenow__highest_priority")["score"] == 1.0
     assert _factor(db, 2, "servicenow__highest_priority")["state"] == "not_measured"
     assert _factor(db, 1, "servicenow__open_incidents")["score"] == 0.0   # 2 open: not "many"
+    assert _factor(db, 1, "servicenow__open_critical")["score"] == 0.5 and _factor(db, 2, "servicenow__open_high")["score"] == 0.2
+    assert _factor(db, 1, "servicenow__overdue_tickets")["score"] == pytest.approx(1 / 3, abs=1e-3)
+    assert _factor(db, 2, "servicenow__overdue_tickets")["score"] == 0.0
 
 
 def test_servicenow_summary_goes_to_zero_when_nothing_is_open(sn, db):
@@ -217,11 +228,11 @@ def sdm(monkeypatch):
             reply=lambda r: (201, {"rest_access": {"@id": "1", "access_key": 1534147117}}))
 
     def coll(r):
-        assert r.headers.get("x-obj-attrs") == "ref_num,status,priority,category,summary,open_date,affected_resource"
+        assert r.headers.get("x-obj-attrs") == "ref_num,status,priority,category,summary,open_date,affected_resource,sla_violation"
         assert r.query["WC"] == "active=1 AND affected_resource IS NOT NULL"
         rows = [{"@id": "400001", "@COMMON_NAME": "1001", "ref_num": "1001", "status": {"@COMMON_NAME": "Open"},
                  "priority": {"@COMMON_NAME": "1"}, "category": {"@COMMON_NAME": "Hardware.Server"},
-                 "summary": "CPU alarm", "open_date": "1764576000",
+                 "summary": "CPU alarm", "open_date": "1764576000", "sla_violation": 1,
                  "affected_resource": {"@id": "nr:AB12", "@REL_ATTR": "U'AB12'", "@COMMON_NAME": "web"}}]
         return {"collection_in": {"@COUNT": 1, "@START": 1, "@TOTAL_COUNT": 1, "in": rows[0]}}   # one row = an object
 
@@ -238,6 +249,7 @@ def test_broadcom_service_desk_affected_resource_summary(sdm, db):
     sec = _sec(db, 2, "broadcom_service_desk")
     assert (sec["record_id"], sec["data"]["highest_priority"], sec["data"]["last_ticket"]) == (
         "nr:AB12", "critical", "2025-12-01T08:00:00+00:00")
+    assert (sec["data"]["overdue_tickets"], sec["data"]["open_critical"]) == (1, 1)
     assert not _sec(db, 1, "broadcom_service_desk")
 
 
@@ -402,6 +414,7 @@ def fs(monkeypatch):
     m.route("GET", "/api/v2/tickets/11", auth=auth, required={"include"}, reply=lambda r: {"ticket": {
         "id": 11, "subject": "Laptop overheating", "type": "Incident", "status": 2, "priority": 4,
         "category": "Hardware", "created_at": "2026-11-29T10:00:00Z", "requester_id": 5, "description_text": "secret",
+        "due_by": "2026-11-30T10:00:00Z", "fr_due_by": "2026-11-29T12:00:00Z",
         "assets": [{"display_id": 31, "name": "web", "asset_tag": "ASSET-31"}]}})
     m.start(monkeypatch)
     yield m
@@ -414,6 +427,7 @@ def test_freshservice_incident_assets_summary(fs, db):
     assert res.success, res.errors
     d = _sec(db, 2, "freshservice")["data"]
     assert (d["open_incidents"], d["highest_priority"], d["tickets"][0]["state"]) == (1, "critical", "Open")
+    assert d["overdue_tickets"] == 1 and d["tickets"][0]["overdue"] is True   # due_by has passed
     assert not fs.requests_to("/api/v2/tickets/12")                   # service requests are not incidents
     assert "secret" not in json.dumps(_sec(db, 2, "freshservice"))
 
@@ -437,6 +451,7 @@ def sdp(monkeypatch):
         "request": {"id": "101", "subject": "Printer jam", "status": {"id": "2", "name": "Open", "in_progress": True},
                     "priority": {"id": "4", "name": "High"}, "category": {"name": "Hardware"},
                     "created_time": {"value": "1764576000000", "display_value": "Dec 1, 2025"},
+                    "due_by_time": {"value": "1764662400000", "display_value": "Dec 2, 2025"}, "is_overdue": False,
                     "requester": {"email_id": "ann@bank.example"},
                     "assets": [{"id": "7", "name": "SRV01"}]}})
     m.start(monkeypatch)
@@ -450,6 +465,7 @@ def test_manageengine_request_assets_summary(sdp, db):
     assert res.success, res.errors
     d = _sec(db, 1, "manageengine_sdp")["data"]
     assert (d["open_incidents"], d["highest_priority"], d["last_ticket"]) == (1, "critical", "2025-12-01T08:00:00+00:00")
+    assert d["overdue_tickets"] == 0   # SDP's own is_overdue wins over a passed due_by_time (on hold, paused SLA)
     assert "ann@" not in json.dumps(_sec(db, 1, "manageengine_sdp"))
 
 
@@ -463,7 +479,8 @@ def td(monkeypatch):
         assert r.query["query"] == "completed==false;closed==false"
         return [{"id": "u1", "number": "I 2611 001", "briefDescription": "Screen flicker", "callDate": "2026-11-25T08:00:00.000+0000",
                  "priority": {"id": "p1", "name": "P1"}, "processingStatus": {"name": "In progress"},
-                 "category": {"name": "Hardware"}, "object": {"id": "o1", "name": "SRV01"}, "caller": {"dynamicName": "Ann"}},
+                 "category": {"name": "Hardware"}, "object": {"id": "o1", "name": "SRV01"}, "caller": {"dynamicName": "Ann"},
+                 "targetDate": "2099-01-01T08:00:00.000+0000"},
                 {"id": "u2", "number": "I 2611 002", "priority": {"name": "P3"}, "object": None}]
 
     m.route("GET", "/tas/api/incidents", auth=basic("op", "app-pw"), required={"query", "pageStart", "pageSize"},
@@ -479,6 +496,7 @@ def test_topdesk_incident_object_summary(td, db):
     assert res.success, res.errors
     sec = _sec(db, 1, "topdesk")
     assert (sec["record_id"], sec["data"]["open_incidents"], sec["data"]["highest_priority"]) == ("o1", 1, "critical")
+    assert sec["data"]["overdue_tickets"] == 0   # targetDate still ahead
     assert "Ann" not in json.dumps(sec)
 
 

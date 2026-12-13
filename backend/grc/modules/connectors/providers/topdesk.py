@@ -123,6 +123,7 @@ class TopdeskAdapter(TicketingAdapter):
                         ticket_id=str(inc.get("number") or inc.get("id") or ""), priority=(inc.get("priority") or {}).get("name"),
                         state=(inc.get("processingStatus") or {}).get("name"), category=(inc.get("category") or {}).get("name"),
                         title=inc.get("briefDescription") or None, opened_at=parse_dt(inc.get("callDate")),
+                        due_at=parse_dt(inc.get("targetDate")),
                         ci_id=obj.get("id") or None, name=obj["name"]))
             if resp.status_code != 206 or not rows:
                 break

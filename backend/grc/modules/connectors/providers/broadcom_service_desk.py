@@ -205,7 +205,7 @@ class BroadcomServiceDeskAdapter(CaSdmRestMixin, TicketingAdapter):
         """Active tickets with an affected CI: affected_resource, an SREL to nr read by its name
         (@COMMON_NAME; CA SDM REST does not dot-walk). X-Obj-Attrs is needed: reads return ids only."""
         obj, ref_f, st_f = self._object(), self._ref_field(), self._status_field()
-        attrs = [ref_f, st_f, "priority", "category", "summary", "open_date", "affected_resource"]
+        attrs = [ref_f, st_f, "priority", "category", "summary", "open_date", "affected_resource", "sla_violation"]
         out: List[AssetTicket] = []
         start = 1
         while len(out) < limit:
@@ -213,12 +213,13 @@ class BroadcomServiceDeskAdapter(CaSdmRestMixin, TicketingAdapter):
                                            start=start, size=_PAGE)
             for r in rows:
                 ci = r.get("affected_resource") if isinstance(r.get("affected_resource"), dict) else {}
-                opened = str(r.get("open_date") or "")
+                opened, viol = str(r.get("open_date") or ""), str(r.get("sla_violation") or "").strip()
                 out.append(AssetTicket(
                     ticket_id=str(r.get(ref_f) or r.get("@COMMON_NAME") or ""), priority=sym(r.get("priority")) or None,
                     state=sym(r.get(st_f)) or None, category=sym(r.get("category")) or None, title=sym(r.get("summary")) or None,
                     opened_at=parse_dt(int(opened) if opened.isdigit() else opened or None),
-                    ci_id=str(ci.get("@id") or "") or None, name=sym(ci) or None))
+                    ci_id=str(ci.get("@id") or "") or None, name=sym(ci) or None,
+                    overdue=int(viol) > 0 if viol.isdigit() else None))  # sla_violation: SLAs violated
             start += len(rows)
             if not rows or (total is not None and start > total) or (total is None and len(rows) < _PAGE):
                 break
