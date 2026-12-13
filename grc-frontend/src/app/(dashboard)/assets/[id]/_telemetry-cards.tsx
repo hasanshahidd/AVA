@@ -18,7 +18,7 @@ import { useUrlSmartSearch } from '@/components/interactive/SmartSearch';
 import { Mark, matches } from '@/lib/interactive/mark';
 import { AiBadge } from '../_ai/AiAssetPanel';
 import { AnimatedModal } from '@/components/ui/AnimatedModal';
-import { windowsPatchRows, updateHistoryRows, isFullPatchList, linuxPendingRows, catalogUrl } from './_patches-model';
+import { windowsPatchRows, updateHistoryRows, isFullPatchList, linuxPendingRows } from './_patches-model';
 import { PatchDetail, PatchName } from './_patch-detail';
 import { isObj, has, sec, dataOf, list, MEM_TYPE, nicStatus, nicName, isWanMiniport, isRunning, serviceRows, telemetryRows, distinctFindings, mentionCounts, swCatLabel, swCategoryOf, jumpInAsset, LISTS, Hl, Spec, AssetQ, type SpecRef } from './_card-defs';
 
@@ -952,7 +952,7 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
                   <div className="text-[11px] text-[#8a95a1] mb-1.5">KB = the number Microsoft gives each update. The name comes from this PC's own Windows Update history. Click a patch to see what it is, why Microsoft released it, what it fixed, and what it fixed on this device.</div>
                   <GenericTable name="Installed patches" max="max-h-[60vh]" headers={['KB', 'Name', 'Kind', 'Installed', 'Details']}
                     rows={patchRows.map((r) => [r.id, <span key={r.id + 'n'}>{A.raw.asset?.id ? <PatchName assetId={A.raw.asset.id} kb={r.id} windowsName={r.name} /> : (r.name || '—')}{r.failed ? <span className="text-[#9a6410]"> · {r.failed} failed attempt{r.failed === 1 ? '' : 's'} before it installed</span> : null}</span>, r.kind || r.type || '—', r.installed || '—',
-                      <span key={r.id} className="flex gap-3 whitespace-nowrap"><button type="button" data-kb-open={r.id} onClick={() => setOpenKb(r.id)} className="text-[#005B96] font-semibold">What it fixed →</button><a href={catalogUrl(r.id)} target="_blank" rel="noopener noreferrer" className="text-[#6b7787]">Catalog ↗</a></span>])} />
+                      <span key={r.id} className="flex gap-3 whitespace-nowrap"><button type="button" data-kb-open={r.id} onClick={() => setOpenKb(r.id)} className="text-[#005B96] font-semibold">What it fixed →</button></span>])} />
                 </>
               )}
             </div>

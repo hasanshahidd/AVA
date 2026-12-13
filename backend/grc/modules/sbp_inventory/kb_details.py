@@ -115,6 +115,15 @@ def parse_support_html(body: str, num: str) -> dict:
     return {"title": title, "changes": changes, "notes": notes, "from_kb": from_kb}
 
 
+# one Update Catalog search result row: <tr id="<update guid>_R<n>">
+_CATALOG_ROW = re.compile(r'<tr\b[^>]*\bid="([0-9a-fA-F-]{36})_R\d+"')
+
+
+def catalog_hits(body: str) -> int:
+    """How many downloadable updates a Microsoft Update Catalog search page lists (0 = 'no results')."""
+    return len(set(_CATALOG_ROW.findall(body or "")))
+
+
 def _support_page(num: str) -> dict:
     return parse_support_html(_fetch_html(f"https://support.microsoft.com/en-us/help/{num}"), num)
 
@@ -145,6 +154,7 @@ def kb_details(kb: str) -> dict:
         base = _support_page(kb_number(page["from_kb"]))
         if base.get("changes"):
             inherited = {"kb": page["from_kb"], "title": base.get("title") or "", "changes": base["changes"]}
+    catalog_url = f"https://www.catalog.update.microsoft.com/Search.aspx?q=KB{num}"
     return {
         "kb": f"KB{num}",
         "found": bool(cves or page),
@@ -158,7 +168,8 @@ def kb_details(kb: str) -> dict:
         "cves": cves,
         "by_severity": Counter(v["severity"] for v in cves if v["severity"]).most_common(),
         "by_impact": Counter(v["impact"] for v in cves if v["impact"]).most_common(),
-        "support_url": f"https://support.microsoft.com/help/{num}",
-        "catalog_url": f"https://www.catalog.update.microsoft.com/Search.aspx?q=KB{num}",
+        # links only where Microsoft has a page: '' when the article 404s or the catalog lists nothing
+        "support_url": f"https://support.microsoft.com/help/{num}" if page.get("title") else "",
+        "catalog_url": catalog_url if catalog_hits(_fetch_html(catalog_url)) else "",
     }
 

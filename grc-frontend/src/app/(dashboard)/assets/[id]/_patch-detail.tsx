@@ -9,7 +9,6 @@ import Link from 'next/link';
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import apiClient from '@/lib/api';
-import { catalogUrl } from './_patches-model';
 
 type Cve = { cve: string; severity: string; impact: string; title: string };
 type OnDevice = { id: number; cve: string; title: string; status: string; severity: string; fixed: boolean };
@@ -18,7 +17,7 @@ type KbDetails = {
   kb: string; found: boolean; title: string; notes: string[]; changes: Change[]; inherited: { kb: string; title: string; changes: Change[] } | null;
   security: boolean; released: string;
   products: string[]; products_total: number; cves: Cve[]; by_severity: [string, number][]; by_impact: [string, number][];
-  support_url: string; on_device: OnDevice[];
+  support_url: string; catalog_url: string; on_device: OnDevice[];
 };
 
 const SEV: Record<string, string> = {
@@ -174,7 +173,7 @@ export function PatchDetail({ assetId, kb, installed, kind, windowsName, failed,
       )}
       <div className="flex gap-3 mt-3 text-[11.5px]">
         {d?.support_url && <a href={d.support_url} target="_blank" rel="noopener noreferrer" className="text-[#005B96] font-semibold">Microsoft article ↗</a>}
-        <a href={catalogUrl(kb)} target="_blank" rel="noopener noreferrer" className="text-[#005B96] font-semibold">Microsoft catalog ↗</a>
+        {d?.catalog_url && <a href={d.catalog_url} target="_blank" rel="noopener noreferrer" className="text-[#005B96] font-semibold">Download in the Microsoft Update Catalog ↗</a>}
       </div>
     </div>
   );

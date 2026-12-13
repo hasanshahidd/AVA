@@ -64,3 +64,14 @@ def test_update_history_is_one_section_of_the_shared_probe_and_fits_winrm():
     got = _parse_deep_windows('{"update_history": {"data": {"packages": {"KB5143579": "RollupFix"}, '
                               '"history": [{"kb": "KB5135000", "title": "2026-11 Critical Update (KB5135000)", "result": 2}]}, "error": null}}')
     assert got["update_history"]["data"]["history"][0]["title"].startswith("2026-11 Critical Update")
+
+
+def test_catalog_hits_counts_result_rows_not_cells():
+    """The catalog link is shown only when the Update Catalog actually lists the KB (it says 'no results' otherwise)."""
+    from grc.modules.sbp_inventory.kb_details import catalog_hits
+    g1, g2 = "21f05e97-4133-4f14-bfd3-38ba3aeb9759", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    page = (f'<tr id="{g1}_R0"><td id="{g1}_C0_R0"></td><td id="{g1}_C1_R0"></td></tr>'
+            f'<tr id="{g2}_R1"><td id="{g2}_C0_R1"></td></tr>')
+    assert catalog_hits(page) == 2
+    assert catalog_hits("<span>We did not find any results for KB5135565</span>") == 0
+    assert catalog_hits("") == 0
