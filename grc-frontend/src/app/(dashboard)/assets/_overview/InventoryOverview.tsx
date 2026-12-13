@@ -46,7 +46,6 @@ import {
 import { BarList, StackBar, type BarRow, type Part } from '../../dashboard/_components/charts';
 import { Drill, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, TileMenu, merge, usePageFilters, type Datum, type Filters } from '@/components/interactive';
 import { ASSET_FACETS, applyAssetFilters, loadAssets } from '@/lib/interactive/assetBasis';
-import { getEntity } from '@/lib/interactive/entities';
 import { usePageEntity } from '@/lib/interactive/pageFilters';
 import { softwareRegister, softwareRegisterKey } from '@/lib/interactive/softwareApi';
 
@@ -361,7 +360,17 @@ const RAN_TONE: Tone = { label: 'Run', c: T.success, ink: T.success, bg: '#E7F5E
 const NOT_RAN_TONE: Tone = { label: 'Not run yet', c: GREY, ink: '#475569', bg: '#F1F5F9' };
 function ScanCoverageCard({ estate, inv, className }: { estate: Q<Estate>; inv: Q<InvOverview>; className: string }) {
   // the engagements run per lane: a category that ran opens its runs; one that never ran offers Launch
-  const lanes = useQuery({ queryKey: ['idash', 'scan-menu-lanes'], queryFn: () => getEntity('pentestRuns')!.groups!({}, 'lane'), staleTime: 60_000 });
+  // Only the run list (same newest-50 basis as the pentest entity): counting runs per lane needs no findings or
+  // exploits, and loading those for every run made this overview take seconds.
+  const lanes = useQuery({
+    queryKey: ['idash', 'scan-menu-lanes'], staleTime: 60_000,
+    queryFn: async () => {
+      const runs = ((await apiClient.get('/pentest/runs', { params: { limit: 50 } })).data ?? []) as { lane?: string | null }[];
+      const by = new Map<string, number>();
+      runs.forEach((r) => { const k = (r.lane ?? '').toLowerCase(); if (k) by.set(k, (by.get(k) ?? 0) + 1); });
+      return Array.from(by, ([key, count]) => ({ key, count }));
+    },
+  });
   const runsOf = (c: ScanCat) => (c.lanes ?? []).reduce((n, l) => n + (lanes.data?.find((g) => g.key.toLowerCase() === l)?.count ?? 0), 0);
   const loading = estate.isLoading || inv.isLoading;
   return (

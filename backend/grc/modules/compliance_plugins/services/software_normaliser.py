@@ -378,6 +378,9 @@ def all_os_key_tokens(db: Session) -> set[str]:
     version walk) took ~60s. Only a few dozen products actually have a CIS
     benchmark, so this lets the caller skip the lookup for the rest."""
     from grc.models import CompliancePlugin
+    cached = db.info.get("_os_key_tokens")   # once per request/session: callers loop over assets
+    if cached is not None:
+        return set(cached)
     toks: set[str] = set()
     rows = (
         db.query(CompliancePlugin.os_keys)
@@ -389,6 +392,7 @@ def all_os_key_tokens(db: Session) -> set[str]:
             for t in ok:
                 if isinstance(t, str):
                     toks.add(t)
+    db.info["_os_key_tokens"] = frozenset(toks)
     return toks
 
 
