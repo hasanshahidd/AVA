@@ -41,7 +41,7 @@ export default function Preview({ cfg, dirty }: { cfg: TelConfig; dirty: boolean
                   <tr key={`${a.id}:${g.label}`} data-preview-connector={g.label}>
                     <td colSpan={4} className="pl-3 text-[10.5px] text-slate-500">
                       <b className="font-semibold text-slate-700">{g.label}</b> +{g.points} pts ·{' '}
-                      {g.factors.map((f) => `${f.short} ${f.value ?? ''} (risk ${Math.round((f.score ?? 0) * 100)}%, weight ${f.factor_weight}${f.connector_weight != null && f.connector_weight !== 100 ? `, connector ${f.connector_weight}%` : ''})`).join(' · ')}
+                      {g.factors.map((f) => `${f.short} ${f.value ?? ''} (risk ${Math.round((f.score ?? 0) * 100)}%, share ${f.share}%)`).join(' · ')}
                     </td>
                   </tr>
                 )),

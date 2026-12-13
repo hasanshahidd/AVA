@@ -1,7 +1,8 @@
 """Connector telemetry -> risk factors (grc/modules/risk_posture/telemetry.py).
 
-Covers: matching a record to an asset, each factor's points, weights and on/off, freshness / stale,
-"no telemetry = score unchanged", tenant isolation, config validation, and the "why this score" rows."""
+Covers: matching a record to an asset, each factor's points, shares and on/off, freshness / stale,
+"no telemetry = score unchanged", tenant isolation, config validation (shares add up to 100), converting a config
+saved in the old shape, the formula (max per type, no dilution), and the "why this score" rows."""
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -33,7 +34,12 @@ ASSET = SimpleNamespace(id=1, name="srv", host_name="srv", ip_address="10.0.0.5"
 
 
 def _factor(t, key):
-    return next(f for f in t["factors"] if f["key"] == key)
+    """A row by its full key "<type>.<source>.<item>", or the first row of "<type>.<item>"."""
+    return next(f for f in t["factors"] if key in (f["key"], f"{f['category']}.{f['factor']}"))
+
+
+def v2(**kw):
+    return {"version": 2, **kw}
 
 
 # ── records: the adapters' own run_sync payload is what gets normalised ──────────────
@@ -97,13 +103,13 @@ def test_edr_agent_isolation_identity_and_pentest_factors():
 
 
 def test_cmdb_unregistered_needs_a_synced_cmdb_and_a_hardware_identity():
-    assert _factor(tel.asset_telemetry(ASSET, _idx(), CFG, cat=CAT), "cmdb.unregistered")["state"] == "not_measured"
+    assert not any(f["category"] == "cmdb" for f in tel.asset_telemetry(ASSET, _idx(), CFG, cat=CAT)["factors"])   # no CMDB: no rows at all
     idx = _idx(cmdb_synced_at=NOW, cmdb_providers=["broadcom_cmdb"])
     assert _factor(tel.asset_telemetry(ASSET, idx, CFG, cat=CAT), "cmdb.unregistered")["score"] == 1.0
     reg = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"cmdb": {"broadcom_cmdb": {"ci_id": "CI-9", "status": "Retired"}}}})
     t = tel.asset_telemetry(reg, idx, CFG, cat=CAT)
     assert _factor(t, "cmdb.unregistered")["score"] == 0.0 and _factor(t, "cmdb.lifecycle")["score"] == 1.0
-    assert _factor(tel.asset_telemetry(ASSET, idx, CFG, is_external=True, cat=CAT), "cmdb.unregistered")["state"] == "not_measured"
+    assert not any(f["factor"] == "unregistered" for f in tel.asset_telemetry(ASSET, idx, CFG, is_external=True, cat=CAT)["factors"])
 
 
 # ── missing = not measured, old = stale, off = off ───────────────────────────────────
@@ -123,25 +129,26 @@ def test_old_telemetry_is_stale_shown_and_not_counted():
     assert _factor(tel.asset_telemetry(ASSET, _idx({1: [_rec("siem", days_old=8, severity="critical")]}), wider, cat=CAT), "siem.alerts")["state"] == "measured"
 
 
-def test_weights_and_on_off():
+def test_type_shares_and_on_off():
     recs = [_rec("siem", id="a", severity="critical"), _rec("pentest", id="x", kind="exploits")]   # siem 0.5, pentest 1.0
     score = lambda cfg: tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT)["score"]          # noqa: E731
-    # independent strengths: 1 - (1 - siem 0.20 x 0.5) x (1 - pentest 0.25 x 1.0)
-    assert score(CFG) == round(1 - (1 - 0.10) * (1 - 0.25), 4)
-    assert score(tel.validate_config({"categories": {"siem": {"weight": 75}}}, CAT)) == round(1 - (1 - 0.375) * (1 - 0.25), 4)
-    off = tel.validate_config({"categories": {"pentest": {"enabled": False}}}, CAT)
-    assert score(off) == 0.1
+    # both types measure: siem 20 x 0.5 + pentest 25 x 1.0, over 20 + 25
+    assert score(CFG) == round((20 * 0.5 + 25 * 1.0) / 45, 4)
+    assert score(tel.validate_config(v2(categories={"siem": {"share": 75}}), CAT)) == round((75 * 0.5 + 25) / 100, 4)
+    off = tel.validate_config(v2(categories={"pentest": {"share": 0}}), CAT)
+    assert score(off) == 0.5                      # share 0 = off; SIEM alone is not watered down by it
     assert _factor(tel.asset_telemetry(ASSET, _idx({1: recs}), off, cat=CAT), "pentest.confirmed_exploits")["enabled"] is False
-    assert score(tel.validate_config({"categories": {"siem": {"factors": {"alerts": {"enabled": False}}}}}, CAT)) == 0.25
 
 
 def test_easm_is_off_by_default_so_the_outside_in_model_is_not_double_counted():
     ext = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"external_probe": {"probed_at": NOW.isoformat(), "tls_expired": True, "live": True}}})
     t = tel.asset_telemetry(ext, _idx(), CFG, is_external=True, cat=CAT)
-    assert _factor(t, "easm_source.tls_expired")["score"] == 1.0 and t["known"] is False and t["score"] == 0.0
+    f = _factor(t, "easm_source.tls_expired")
+    assert f["score"] == 1.0 and f["connector"] == "caiva_easm" and f["provider_labels"] == ["CAIVA external probe"]
+    assert t["known"] is False and t["score"] == 0.0 and CFG["categories"]["easm_source"]["share"] == 0.0
     assert (t["state"], t["by_category"]["easm_source"]) == ("not_measured", "not_measured")   # an off source is not coverage
-    on = tel.validate_config({"categories": {"easm_source": {"enabled": True}}}, CAT)
-    assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == round(0.10 * (1 - (1 - 0.6) * (1 - 0.4)), 4)
+    on = tel.validate_config(v2(categories={"easm_source": {"share": 10}}), CAT)
+    assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == 1.0    # TLS 60 + no HTTPS 40, both full
 
 
 def test_a_null_field_is_not_measured_never_safe_or_bad():
@@ -149,7 +156,7 @@ def test_a_null_field_is_not_measured_never_safe_or_bad():
     recs = tel.normalise_records("edr", "p", 1, "c", {"devices": [{"hostname": "srv", "agent_status": None, "isolated": None}],
                                                       "events": [{"id": "S", "host": "srv", "severity": None, "mfa": None, "privileged": None}]}, NOW)
     t = tel.asset_telemetry(ASSET, _idx({1: recs + [dict(r, category="identity") for r in recs]}), CFG, cat=CAT)
-    assert {f["key"]: f["state"] for f in t["factors"] if f["category"] in ("edr", "identity")} == {
+    assert {f"{f['category']}.{f['factor']}": f["state"] for f in t["factors"] if f["category"] in ("edr", "identity")} == {
         "edr.detections": "not_measured", "edr.agent_health": "not_measured", "edr.isolation": "not_measured", "edr.no_edr": "not_measured",
         "identity.risky_signins": "not_measured", "identity.privileged_logons": "not_measured", "identity.mfa_gap": "not_measured"}
     assert (t["known"], t["score"]) == (False, 0.0)
@@ -159,11 +166,14 @@ def test_a_null_field_is_not_measured_never_safe_or_bad():
 
 
 @pytest.mark.parametrize("bad", [
-    {"nope": 1}, {"weight": 101}, {"weight": -1}, {"weight": "15"}, {"enabled": "yes"},
-    {"categories": {"quantum": {}}}, {"categories": {"siem": {"weight": 500}}}, {"categories": {"siem": {"fresh_days": 0}}},
-    {"categories": {"siem": {"fresh_days": 400}}}, {"categories": {"siem": {"colour": "red"}}},
-    {"categories": {"siem": {"factors": {"ghost": {}}}}}, {"categories": {"siem": {"factors": {"alerts": {"weight": 101}}}}},
-    {"categories": {"siem": {"factors": {"alerts": {"boost": 2}}}}}, [],
+    v2(nope=1), v2(weight=101), v2(weight=-1), v2(weight="15"), v2(enabled="yes"), {"version": 3},
+    v2(categories={"quantum": {}}), v2(categories={"siem": {"share": 500}}), v2(categories={"siem": {"fresh_days": 0}}),
+    v2(categories={"siem": {"fresh_days": 400}}), v2(categories={"siem": {"colour": "red"}}), v2(categories={"siem": {"weight": 20}}),
+    v2(categories={"endpoint": {"sources": {"ghost": {}}}}), v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"ghost": {}}}}}}),
+    v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"share": 101}}}}}}),
+    v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"boost": 2}}}}}}),
+    v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"share": 100, "rule": {"empty": True}}}}}}}),
+    v2(categories={"endpoint": {"sources": {"caiva_agent": {"extra": {}}}}}), [],
 ])
 def test_config_rejects_unknown_keys_and_out_of_range(bad):
     with pytest.raises(ValueError):
@@ -171,18 +181,53 @@ def test_config_rejects_unknown_keys_and_out_of_range(bad):
 
 
 def test_config_merges_a_partial_over_the_defaults():
-    cfg = tel.validate_config({"weight": 40, "categories": {"edr": {"factors": {"isolation": {"weight": 5}}}}}, CAT)
-    assert cfg["weight"] == 40 and cfg["categories"]["edr"]["factors"]["isolation"] == {"enabled": True, "weight": 5.0}
+    cfg = tel.validate_config(v2(weight=40, categories={"endpoint": {"share": 50, "sources": {"caiva_agent": {"items": {"av_off": {"share": 100}}}}}}), CAT)
+    assert cfg["weight"] == 40 and cfg["categories"]["endpoint"]["share"] == 50
+    # a source given replaces its default items: what it does not list is off
+    assert cfg["categories"]["endpoint"]["sources"]["caiva_agent"]["items"] == {"av_off": {"enabled": True, "share": 100.0}}
     assert cfg["categories"]["siem"] == CFG["categories"]["siem"] and tel.validate_config(None, CAT) == CFG
+
+
+def test_default_shares_add_up_to_100_inside_every_source():
+    full = tel.default_config(FULL)
+    for ck, c in full["categories"].items():
+        for src, sv in c["sources"].items():
+            on = [e["share"] for e in sv["items"].values() if e["enabled"]]
+            assert sum(on) in (0, 100), (ck, src)
+    agent = full["categories"]["endpoint"]["sources"]["caiva_agent"]["items"]
+    assert {k: e["share"] for k, e in agent.items()} == {"av_off": 33.0, "realtime_off": 25.0, "signatures_old": 13.0, "tamper_off": 8.0, "edr_stopped": 21.0}
+    assert full["categories"]["edr"]["sources"]["defender"]["items"]["no_edr"] == {"enabled": False, "share": 0.0}   # optional, off
+
+
+@pytest.mark.parametrize("raw,visible", [
+    (v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"share": 60}}}}}}), None),          # a connector at 60%
+    (v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"share": 60}, "tamper_off": {"share": 41}}}}}}), None),
+    (v2(categories={"siem": {"share": 30}, "edr": {"share": 30}}), ["siem", "edr"]),                                   # types at 60%
+    (v2(categories={"siem": {"share": 60}, "edr": {"share": 30}}), ["siem", "edr", "identity"]),                      # 90 + identity's 15
+])
+def test_shares_must_add_up_to_100(raw, visible):
+    with pytest.raises(ValueError, match="add up to"):
+        tel.validate_config(raw, CAT, visible=visible)
+    tel.validate_config(raw, CAT, visible=visible, check_sums=False)    # a stored copy / a preview still loads
+
+
+def test_shares_that_add_up_to_100_or_count_nothing_are_accepted():
+    ok = v2(categories={"siem": {"share": 60}, "edr": {"share": 40}, "endpoint": {"sources": {"caiva_agent": {"items": {
+        "av_off": {"share": 70}, "tamper_off": {"share": 30}, "realtime_off": {"enabled": False, "share": 90}}}}}})
+    cfg = tel.validate_config(ok, CAT, visible=["siem", "edr"])
+    assert cfg["categories"]["siem"]["share"] == 60
+    nothing = v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"enabled": False, "share": 100}}}}}})
+    tel.validate_config(nothing, CAT)                                    # nothing ticked = nothing counted, allowed
 
 
 def test_a_category_added_to_the_registry_later_is_picked_up(monkeypatch):
     from grc.modules.connectors import registry
     monkeypatch.setitem(registry.PROVIDER_REGISTRY, "newndr", registry.ProviderMeta(provider="newndr", label="New NDR", category="ndr", description="", auth_method="api_key"))
     cat = tel.catalog()
-    assert "alerts" in cat["ndr"]["factors"] and "vuln_scanner" not in cat
+    assert "alerts" in cat["ndr"]["factors"] and "vuln_scanner" not in cat and "newndr" in cat["ndr"]["providers"]
     assert "alerts" not in cat["ticketing"]["factors"]   # ticketing scores only the fields it writes on the asset
-    assert tel.validate_config({"categories": {"ndr": {"weight": 12}}}, cat)["categories"]["ndr"]["weight"] == 12
+    cfg = tel.validate_config(v2(categories={"ndr": {"share": 12}}), cat)
+    assert cfg["categories"]["ndr"]["share"] == 12 and cfg["categories"]["ndr"]["sources"]["newndr"]["items"] == {"alerts": {"enabled": True, "share": 100.0}}
 
 
 # ── database: matching, tenant isolation, the score hook, the tenant roll-up ─────────
@@ -278,19 +323,19 @@ def test_telemetry_adds_an_uplift_and_explains_it(db):
     tel.load_index(db, 1, NOW)
     asset = db.get(ITAsset, 1)
     out = tel.with_telemetry(db, 1, asset, BASE)
-    # telemetry score 20 x 1.0 / 100 = 0.2; uplift = (100 - 50) x 0.2 x 0.30 = 3.0
-    assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"], out["telemetry"]["base_score"]) == (53.0, "elevated", 3.0, 50.0)
-    assert out["contributions"] == {**BASE["contributions"], "telemetry": 3.0}
+    # only SIEM measures it: connector score = Splunk's alerts (share 100) x 1.0 = 1.0; uplift = (100 - 50) x 1.0 x 20% = 10
+    assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"], out["telemetry"]["base_score"]) == (60.0, "elevated", 10.0, 50.0)
+    assert out["contributions"] == {**BASE["contributions"], "telemetry": 10.0}
     assert abs(sum(out["contributions"].values()) - out["score"]) < 0.05                       # the rows add up to the total
     for k in ("components", "weights", "known_dimensions", "data_quality"):                     # the base model is untouched
         assert out[k] == BASE[k]
     f = _factor(out["telemetry"], "siem.alerts")
-    assert (f["providers"], f["connections"], f["value"], f["count"], f["points"], f["weight"], f["last_seen"]) == \
-        (["splunk"], ["splunk-1-0"], "2 critical", 2, 3.0, 20.0, NOW.isoformat())
+    assert (f["key"], f["providers"], f["provider_labels"], f["connections"], f["value"], f["count"], f["points"], f["share"], f["last_seen"]) == \
+        ("siem.splunk.alerts", ["splunk"], ["Splunk"], ["splunk-1-0"], "2 critical", 2, 10.0, 100.0, NOW.isoformat())
     assert BASE["score"] == 50.0 and "telemetry" not in BASE["contributions"]                  # the base result is not mutated
-    for cfg in (tel.validate_config({"weight": 0}), tel.validate_config({"enabled": False})):  # weight 0 / off: unchanged
+    for cfg in (tel.validate_config(v2(weight=0)), tel.validate_config(v2(enabled=False))):  # X = 0 / off: unchanged
         assert {k: v for k, v in tel.with_telemetry(db, 1, asset, BASE, cfg).items() if k != "telemetry"} == BASE
-    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config({"weight": 60}))["score"] == 56.0
+    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config(v2(weight=60)))["score"] == 80.0
 
 
 def test_factor_points_sum_to_the_uplift(db):
@@ -300,10 +345,15 @@ def test_factor_points_sum_to_the_uplift(db):
     tel.load_index(db, 1, NOW)
     out = tel.with_telemetry(db, 1, db.get(ITAsset, 1), BASE)
     pts = {f["key"]: f["points"] for f in out["telemetry"]["factors"] if f["points"]}
-    assert set(pts) == {"siem.alerts", "pentest.confirmed_exploits", "edr.detections"}
+    assert set(pts) == {"siem.splunk.alerts", "pentest.metasploit.confirmed_exploits", "edr.crowdstrike.detections"}
     assert round(sum(pts.values()), 1) == out["telemetry"]["uplift"] == out["contributions"]["telemetry"]
     assert round(out["score"] - BASE["score"], 1) == out["telemetry"]["uplift"]
-    assert pts["pentest.confirmed_exploits"] > pts["siem.alerts"] > pts["edr.detections"]
+    assert pts["pentest.metasploit.confirmed_exploits"] > pts["siem.splunk.alerts"] > pts["edr.crowdstrike.detections"]
+    # connector score = (edr 30 x detections' share x 0.1 + siem 20 x alerts' share x 0.5 + pentest 25 x exploits' share x 1.0) / 75,
+    # each check's share being its default share in that connector (built-in-rule fields take the rest); uplift = 50 x that x 20%
+    sh = {f["key"]: f["share"] / 100 for f in out["telemetry"]["factors"]}
+    tel_score = (30 * sh["edr.crowdstrike.detections"] * 0.1 + 20 * sh["siem.splunk.alerts"] * 0.5 + 25 * sh["pentest.metasploit.confirmed_exploits"]) / 75
+    assert out["telemetry"]["score"] == round(tel_score, 4) and out["telemetry"]["uplift"] == round(50 * tel_score * 0.20, 1)
 
 
 def test_outside_in_result_gets_the_uplift_too(db):
@@ -313,8 +363,10 @@ def test_outside_in_result_gets_the_uplift_too(db):
             "components": {"hygiene": {"score": 0.2, "weight": 1.0, "known": True, "weight_pct": 100}},
             "weights": {"hygiene": 1.0}, "known_dimensions": ["hygiene"], "contributions": {"hygiene": 20.0}}
     out = tel.with_telemetry(db, 1, db.get(ITAsset, 2), easm)
-    assert out["score"] == 26.0 and out["band"]["label"] == "watch"            # 20 + 80 x 0.25 x 0.30
-    assert out["components"] == easm["components"] and out["contributions"] == {"hygiene": 20.0, "telemetry": 6.0}
+    share = _factor(out["telemetry"], "pentest.metasploit.confirmed_exploits")["share"] / 100
+    uplift = round(80 * share * 0.20, 1)                                  # only pentest measures it: 80 x the exploit check's share x 20%
+    assert out["score"] == 20 + uplift and out["band"]["label"] == "watch"
+    assert out["components"] == easm["components"] and out["contributions"] == {"hygiene": 20.0, "telemetry": uplift}
 
 
 def _random_recs(rng, n):
@@ -331,8 +383,9 @@ def _random_recs(rng, n):
 
 
 def test_adverse_telemetry_never_lowers_the_score_and_never_passes_100():
-    """Property, 400 random assets: the score with telemetry is never below the score without it and never
-    above 100, and adding one more adverse record never lowers it."""
+    """Property, 400 random assets: the score with connector data is never below the score without it and never
+    above 100, and one more adverse record from a connector that already measures the asset never lowers it.
+    (A record from a type that did not measure the asset can: that type now takes its share, as in the main score.)"""
     import random
     rng = random.Random(20261129)
     adverse = [
@@ -346,26 +399,42 @@ def test_adverse_telemetry_never_lowers_the_score_and_never_passes_100():
     raised = 0
     for case in range(400):
         base = {**BASE, "score": rng.choice([None, 0.0, 100.0, round(rng.uniform(0, 100), 1)])}
-        cfg = tel.validate_config({"weight": rng.choice([1, 15, 30, 60, 100]),
-                                   "categories": {c: {"weight": rng.randint(0, 100), "enabled": rng.random() > 0.15} for c in ("edr", "siem", "identity", "pentest")}}, CAT)
+        cfg = tel.validate_config(v2(weight=rng.choice([1, 15, 30, 60, 100]),
+                                     categories={c: {"share": rng.choice([0, 10, 25, 50])} for c in ("edr", "siem", "identity", "pentest")}), CAT)
         recs = _random_recs(rng, rng.randint(0, 8))
         score = lambda rs: tel.apply_uplift(base, tel.asset_telemetry(ASSET, _idx({1: rs}), cfg, cat=CAT), cfg)["score"]  # noqa: E731
-        before, after = score(recs), score(recs + [{**rng.choice(adverse)(), "id": "new"}])
+        before_t = tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT)
+        new = {**rng.choice(adverse)(), "id": "new"}
+        before, after = score(recs), score(recs + [new])
         floor = base["score"]
         if before is None:                      # unscored and nothing adverse counted: stays unscored
             assert floor is None and (after is None or 0.0 <= after <= 100.0), case
             continue
         assert (floor or 0.0) <= before <= 100.0, (case, floor, before)
-        assert after is not None and before <= after <= 100.0, (case, before, after)
-        raised += after > before
-    assert raised > 50                           # the property is not vacuous
+        assert after is not None and (floor or 0.0) <= after <= 100.0, (case, before, after)
+        if any(f["category"] == new["category"] and f["state"] == "measured" and f["enabled"] for f in before_t["factors"]):
+            assert after >= before, (case, before, after)
+            raised += after > before
+    assert raised > 30                           # the property is not vacuous
 
 
 def test_full_telemetry_at_full_weight_reaches_exactly_100():
     recs = [_rec("siem", id=str(i), severity="critical") for i in range(3)]
-    cfg = tel.validate_config({"weight": 100, "categories": {"siem": {"weight": 100}}}, CAT)
+    cfg = tel.validate_config(v2(weight=100), CAT)
     out = tel.apply_uplift(BASE, tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT), cfg)
     assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"]) == (100.0, "severe", 50.0)
+
+
+@pytest.mark.parametrize("base,conn,x,want", [(50.0, 1.0, 20, 60.0), (50.0, 0.5, 20, 55.0), (80.0, 0.5, 40, 84.0), (0.0, 0.25, 100, 25.0), (100.0, 1.0, 100, 100.0)])
+def test_the_uplift_is_the_gap_times_the_connector_score_times_x(base, conn, x, want):
+    """final = main + (100 - main) x connector score x X%."""
+    recs = [_rec("siem", id="a", severity="critical")] * int(conn * 2)   # each critical = 0.5 of the SIEM alerts check
+    if conn == 0.25:
+        recs = [_rec("siem", id="a", severity="high")]
+    cfg = tel.validate_config(v2(weight=x), CAT)
+    t = tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT)
+    assert t["score"] == conn
+    assert tel.apply_uplift({**BASE, "score": base}, t, cfg)["score"] == want
 
 
 def test_tenant_summary_numbers_equal_their_rows(db, monkeypatch):
@@ -382,176 +451,186 @@ def test_tenant_summary_numbers_equal_their_rows(db, monkeypatch):
     edr = next(c for c in s["categories"] if c["key"] == "edr")
     assert (edr["measured"], edr["records"], edr["records_matched"], [x["provider"] for x in edr["connections"]]) == (1, 1, 1, ["crowdstrike"])
     assert next(c for c in s["categories"] if c["key"] == "siem")["records_matched"] == 0      # the unmatched record is reported, not hidden
-    assert [(d["key"], d["assets"]) for d in s["drivers"]] == [("edr.detections", 1)]
+    assert [(d["key"], d["assets"]) for d in s["drivers"]] == [("edr.crowdstrike.detections", 1)]
     recs = {r["title"]: r for r in s["records"]}
-    assert recs["Mimikatz"]["factors"] == ["edr.detections"] and recs["Mimikatz"]["fresh"] and recs["Mimikatz"]["asset_id"] == 1
+    assert recs["Mimikatz"]["factors"] == ["edr.crowdstrike.detections"] and recs["Mimikatz"]["fresh"] and recs["Mimikatz"]["asset_id"] == 1
     assert recs["Mimikatz"]["scored"] and edr["records_matched"] == sum(1 for r in s["records"] if r["category"] == "edr" and r["scored"])
     assert not next(r for r in s["records"] if r["category"] == "identity")["fresh"]
     # the factor's count on an asset row == the records its drill lists
-    f = next(x for x in rows[0]["factors"] if x["key"] == "edr.detections") if rows[0]["id"] == 1 else None
-    assert f and f["count"] == sum(1 for r in s["records"] if r["asset_id"] == 1 and "edr.detections" in r["factors"] and r["fresh"])
+    f = next(x for x in rows[0]["factors"] if x["key"] == "edr.crowdstrike.detections") if rows[0]["id"] == 1 else None
+    assert f and f["count"] == sum(1 for r in s["records"] if r["asset_id"] == 1 and "edr.crowdstrike.detections" in r["factors"] and r["fresh"])
 
 
-def test_raising_any_one_weight_never_lowers_any_score():
-    """Property, 400 random assets: raise ONE weight (the uplift, a category or a factor) and no score falls."""
-    import random
-    rng = random.Random(77)
-    keys = [("top", None, None)] + [("cat", c, None) for c in ("edr", "siem", "identity", "pentest")] + \
-        [("fac", c, f) for c in ("edr", "siem", "identity", "pentest") for f in CAT[c]["factors"]]
-    moved = 0
-    for case in range(400):
-        raw = {"weight": rng.randint(0, 100), "categories": {c: {"weight": rng.randint(0, 100), "factors": {f: {"weight": rng.randint(0, 100)} for f in CAT[c]["factors"]}}
-                                                            for c in ("edr", "siem", "identity", "pentest")}}
-        kind, c, f = rng.choice(keys)
-        up = {"weight": raw["weight"], "categories": {k: {"weight": v["weight"], "factors": {x: dict(y) for x, y in v["factors"].items()}} for k, v in raw["categories"].items()}}
-        tgt = up if kind == "top" else up["categories"][c] if kind == "cat" else up["categories"][c]["factors"][f]
-        tgt["weight"] = rng.randint(tgt["weight"], 100)
-        base = {**BASE, "score": round(rng.uniform(0, 100), 1)}
-        recs = _random_recs(rng, rng.randint(0, 8))
-        score = lambda r: (lambda cfg: tel.apply_uplift(base, tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT), cfg)["score"])(tel.validate_config(r, CAT))  # noqa: E731
-        before, after = score(raw), score(up)
-        assert after >= before, (case, kind, c, f, before, after)
-        moved += after > before
-    assert moved > 30
-
-
-def test_a_source_weight_only_moves_assets_that_source_measures():
+def test_an_asset_measured_by_one_type_is_not_diluted_by_the_others():
+    """Only the types that measure the asset count, their shares rescaled to 100: an exploit-only host scores the
+    pentest connector's full reading whatever the EDR / SIEM / identity shares are."""
     exploit_only = _idx({1: [_rec("pentest", id="x", kind="exploits")]})
     score = lambda raw: tel.asset_telemetry(ASSET, exploit_only, tel.validate_config(raw, CAT), cat=CAT)["score"]  # noqa: E731
-    assert score(None) == 0.25
-    for w in (0, 20, 80, 100):                                        # SIEM, EDR, identity weights: no SIEM / EDR / identity telemetry here
-        assert score({"categories": {"siem": {"weight": w}, "edr": {"weight": w}, "identity": {"weight": w}}}) == 0.25
-    assert score({"categories": {"siem": {"enabled": False}}}) == 0.25
-    assert score({"categories": {"pentest": {"weight": 60}}}) == 0.6  # its own source does move it
+    assert score(None) == 1.0
+    for w in (0, 20, 80, 100):
+        assert score(v2(categories={"siem": {"share": w}, "edr": {"share": w}, "identity": {"share": w}})) == 1.0
+    assert score(v2(categories={"pentest": {"share": 60}})) == 1.0
+    # a second type that measures the host does take its share: EDR covers it and saw nothing (a measured 0)
+    both = _idx({1: [_rec("pentest", id="x", kind="exploits"), _rec("edr", id="d", kind="devices", agent_status="online", isolated=False)]})
+    t = tel.asset_telemetry(ASSET, both, CFG, cat=CAT)
+    assert t["score"] == round(25 / (25 + 30), 4)
+
+
+def test_a_type_scores_the_highest_of_its_connectors():
+    recs = [_rec("edr", id="c", provider="crowdstrike", severity="critical"), _rec("edr", id="c2", provider="crowdstrike", severity="critical"),
+            _rec("edr", id="d", provider="defender", severity="medium"), _rec("siem", id="s", provider="splunk", severity="critical")]
+    t = tel.asset_telemetry(ASSET, _idx({1: recs}), CFG, cat=CAT)
+    cs, de = _factor(t, "edr.crowdstrike.detections"), _factor(t, "edr.defender.detections")
+    assert (cs["score"], de["score"]) == (1.0, 0.1)
+    # EDR = max(CrowdStrike 0.6 x 1.0, Defender 0.6 x 0.1) = 0.6; SIEM = 0.5; (30 x 0.6 + 20 x 0.5) / 50
+    assert t["score"] == round((30 * 0.6 + 20 * 0.5) / 50, 4)
+    assert cs["telemetry_points"] > 0 and de["telemetry_points"] == 0 and de["outscored_by"] == tel.source_label("crowdstrike") and cs["outscored_by"] is None
+    assert round(sum(f["telemetry_points"] for f in t["factors"]), 1) == round(t["score"] * 100, 1)
+    # the lower connector getting worse changes nothing until it overtakes
+    worse = recs + [_rec("edr", id="d2", provider="defender", severity="high")]
+    assert tel.asset_telemetry(ASSET, _idx({1: worse}), CFG, cat=CAT)["score"] == t["score"]
 
 
 # ── the save endpoint: Administrator only, validated, audited ────────────────────────
 
-def test_put_config_is_admin_only_validated_and_audited():
-    from fastapi import HTTPException
+def _admin_db():
     from grc.models import GRCUser, Role, UserRole
-    from grc.modules.risk_posture import telemetry_router as tr
     eng = create_engine("sqlite://")
-    ITAsset.__table__.metadata.create_all(eng, tables=[t.__table__ for t in (Tenant, GRCUser, Role, UserRole, AuditLog)])
+    ITAsset.__table__.metadata.create_all(eng, tables=[t.__table__ for t in (Tenant, GRCUser, Role, UserRole, AuditLog, IntegrationConnection, ITAsset)])
     s = sessionmaker(bind=eng, autoflush=False, future=True)()
     s.add(Tenant(id=1, name="A", slug="a"))
     s.add_all([GRCUser(id=1, username="admin", email="a@x.test", is_active=True), GRCUser(id=2, username="viewer", email="v@x.test", is_active=True)])
     s.add_all([Role(id=1, name="Administrator"), Role(id=2, name="Viewer"), UserRole(user_id=1, role_id=1, tenant_id=1), UserRole(user_id=2, role_id=2, tenant_id=1)])
     s.commit()
+    return s
+
+
+def test_put_config_is_admin_only_validated_and_audited(monkeypatch):
+    from fastapi import HTTPException
+    from grc.models import GRCUser
+    from grc.modules.risk_posture import telemetry_router as tr
+    monkeypatch.setattr(tr, "get_user_primary_tenant", lambda u, d: 1)
+    s = _admin_db()
     req = SimpleNamespace(state=SimpleNamespace(), client=None)
-    body = tr.ConfigBody(config={"categories": {"siem": {"weight": 80}}})
+    body = tr.ConfigBody(config=v2(categories={"siem": {"share": 80}}))
     with pytest.raises(HTTPException) as denied:
         tr.put_config(body, req, s, s.get(GRCUser, 2))
     assert denied.value.status_code == 403 and "risk_telemetry" not in (s.get(Tenant, 1).settings or {})
     with pytest.raises(HTTPException) as invalid:
-        tr.put_config(tr.ConfigBody(config={"weight": 101}), req, s, s.get(GRCUser, 1))
+        tr.put_config(tr.ConfigBody(config=v2(weight=101)), req, s, s.get(GRCUser, 1))
     assert invalid.value.status_code == 422 and "risk_telemetry" not in (s.get(Tenant, 1).settings or {})
-    out = tr.put_config(body, req, s, s.get(GRCUser, 1))
-    assert out["config"]["categories"]["siem"]["weight"] == 80
-    assert s.get(Tenant, 1).settings["risk_telemetry"]["categories"]["siem"]["weight"] == 80
+    # the tenant adds Splunk and CrowdStrike: SIEM and EDR are on the page, so their shares must add up to 100
+    s.add_all([IntegrationConnection(tenant_id=1, integration_type="splunk", category="siem", connection_name="spl", console_url="https://fixture.invalid"),
+               IntegrationConnection(tenant_id=1, integration_type="crowdstrike", category="edr", connection_name="cs", console_url="https://fixture.invalid")])
+    s.commit()
+    with pytest.raises(HTTPException) as off100:
+        tr.put_config(body, req, s, s.get(GRCUser, 1))   # SIEM 80 + EDR's default 30
+    assert off100.value.status_code == 422 and "110%" in off100.value.detail
+    out = tr.put_config(tr.ConfigBody(config=v2(categories={"siem": {"share": 80}, "edr": {"share": 20}})), req, s, s.get(GRCUser, 1))
+    assert out["config"]["categories"]["siem"]["share"] == 80
+    assert s.get(Tenant, 1).settings["risk_telemetry"]["categories"]["siem"]["share"] == 80
     rows = s.query(AuditLog).all()
     assert len(rows) == 1 and rows[0].user_id == 1 and "risk_telemetry_weights" in str({c.name: getattr(rows[0], c.name) for c in AuditLog.__table__.columns})
     s.close()
 
 
-# ── per-connector weights ────────────────────────────────────────────────────────────
+def test_get_config_shows_only_added_connectors_and_built_in_sources_with_data(monkeypatch):
+    from grc.models import GRCUser
+    from grc.modules.risk_posture import telemetry_router as tr
+    monkeypatch.setattr(tr, "get_user_primary_tenant", lambda u, d: 1)
+    s = _admin_db()
+    out = tr.get_config(s, s.get(GRCUser, 1))
+    assert out["types"] == [] and out["is_custom"] is False and out["config"] == out["defaults"]   # nothing added: no section at all
+    s.add_all([IntegrationConnection(tenant_id=1, integration_type="defender", category="edr", connection_name="mde", console_url="https://fixture.invalid",
+                                     is_active=True, status="connected"),
+               IntegrationConnection(tenant_id=1, integration_type="crowdstrike", category="edr", connection_name="cs", console_url="https://fixture.invalid",
+                                     is_active=False, status="error"),
+               ITAsset(id=1, tenant_id=1, name="pc", asset_type="workstation", platform_properties={"defender": {"status": "discovered", "data": {}}})])
+    s.commit()
+    out = tr.get_config(s, s.get(GRCUser, 1))
+    assert [t["key"] for t in out["types"]] == ["edr", "endpoint"]          # no SIEM / identity / CMDB / AI / EASM section
+    edr, ep = out["types"]
+    assert [(b["key"], b["builtin"], b["connected"]) for b in edr["sources"]] == [("crowdstrike", False, False), ("defender", False, True)]
+    assert [c["key"] for c in edr["sources"][1]["checks"]] == ["detections", "agent_health", "isolation", "no_edr"]
+    assert [(b["key"], b["label"], b["builtin"]) for b in ep["sources"]] == [("caiva_agent", "CAIVA agent", True)]
+    assert out["config"]["categories"]["edr"]["share"] + out["config"]["categories"]["endpoint"]["share"] == 100   # rescaled for the page
+    s.close()
 
-FULL = tel.catalog()                 # with the registry's connector-field factors
+
+# ── configs saved in the old shape (independent strengths) ─────────────────────────────
+
+FULL = tel.catalog()                 # with the registry's connectors and their fields
 FULL_CFG = tel.default_config(FULL)
 DEF_SEC = lambda **data: {"status": "discovered", "provider": "defender", "label": "Microsoft Defender for Endpoint",  # noqa: E731
                           "category": "edr", "last_seen": NOW.isoformat(), "data": data}
 DEF_ON = [{"id": 1, "provider": "defender", "category": "edr", "is_active": True, "status": "connected"}]
 
 
-@pytest.mark.parametrize("bad", [
-    {"categories": {"edr": {"connectors": []}}}, {"categories": {"edr": {"connectors": {"nope": {"weight": 50}}}}},
-    {"categories": {"edr": {"connectors": {"defender": {"weight": 101}}}}}, {"categories": {"edr": {"connectors": {"defender": {"weight": -1}}}}},
-    {"categories": {"edr": {"connectors": {"defender": {"weight": "50"}}}}}, {"categories": {"edr": {"connectors": {"defender": {"boost": 1}}}}},
-    {"categories": {"edr": {"connectors": {"defender": 50}}}},
+def _old_defaults(cat):
+    """The default config exactly as the old (pre-shares) code built it."""
+    return {"enabled": True, "weight": 30.0, "categories": {
+        ck: {"enabled": bool(c.get("enabled", True)), "weight": float(c["weight"]), "fresh_days": int(c["fresh_days"]),
+             "factors": {fk: {"enabled": bool(f.get("enabled", True)), "weight": float(f["weight"])} for fk, f in c["factors"].items()},
+             "custom_factors": {}, "connectors": {}} for ck, c in cat.items()}}
+
+
+def test_the_old_default_config_converts_to_exactly_the_new_defaults():
+    assert tel.validate_config(_old_defaults(FULL), FULL) == FULL_CFG
+
+
+def test_an_old_saved_config_converts_its_weights_into_shares():
+    old = {"enabled": True, "weight": 45, "categories": {
+        "siem": {"weight": 40, "fresh_days": 3},
+        "identity": {"enabled": False, "weight": 15},
+        "edr": {"weight": 30, "factors": {"detections": {"weight": 50}, "agent_health": {"weight": 50}, "isolation": {"enabled": False, "weight": 15},
+                                          "defender__risk_score": {"enabled": False, "weight": 30}},
+                "connectors": {"crowdstrike": {"weight": 50}},
+                "custom_factors": {"defender__aad_joined": {"enabled": True, "weight": 25, "rule": {"when": False}}}}}}
+    cfg = tel.validate_config(old, FULL)                           # converted, and the result is a valid new-shape config
+    assert cfg["version"] == 2 and cfg["weight"] == 30.0           # X scaled: 45 x 20 / 30
+    assert (cfg["categories"]["siem"]["share"], cfg["categories"]["siem"]["fresh_days"], cfg["categories"]["identity"]["share"]) == (40.0, 3, 0.0)
+    cs = cfg["categories"]["edr"]["sources"]["crowdstrike"]["items"]
+    assert {k: e["share"] for k, e in cs.items() if k in ("detections", "agent_health", "isolation") and e["enabled"]} == {"detections": 24.0, "agent_health": 25.0}   # 50 / 205 each; the tie goes to the first key
+    assert cs["isolation"] == {"enabled": False, "share": 0.0}
+    assert sum(e["share"] for e in cs.values() if e["enabled"]) == 100   # the old connector weight scaled all of it alike: gone
+    de = cfg["categories"]["edr"]["sources"]["defender"]["items"]
+    assert de["defender__risk_score"]["enabled"] is False and de["defender__aad_joined"]["rule"] == {"when": False}
+    assert sum(e["share"] for e in de.values() if e["enabled"]) == 100
+    assert tel.validate_config(cfg, FULL) == cfg                   # saved again unchanged
+
+
+@pytest.mark.parametrize("junk", [
+    {"weight": "lots", "categories": {"siem": {"weight": None, "fresh_days": -4, "factors": [], "connectors": {"x": 5}}}},
+    {"categories": {"gone_category": {"weight": 1}, "edr": {"factors": {"gone__field": {"weight": 9}}, "custom_factors": {"gone__x": {"weight": 5}, "defender__tags": "on"}}}},
+    {"categories": []}, {"enabled": "maybe"},
 ])
-def test_config_rejects_bad_connector_weights(bad):
-    with pytest.raises(ValueError):
-        tel.validate_config(bad, CAT)
+def test_an_old_config_never_crashes_the_conversion(junk):
+    cfg = tel.validate_config(junk, FULL)
+    assert cfg["version"] == 2 and set(cfg["categories"]) == set(FULL)
 
 
-def test_connector_weights_default_empty_and_merge():
-    assert all(c["connectors"] == {} for c in CFG["categories"].values())
-    cfg = tel.validate_config({"categories": {"edr": {"connectors": {"defender": {"weight": 40}}}}}, CAT)
-    assert cfg["categories"]["edr"]["connectors"] == {"defender": {"weight": 40.0}} and cfg["categories"]["siem"]["connectors"] == {}
-
-
-def _old_formula(t):
-    """The scoring as it was before connector weights, re-derived from the factor rows."""
-    miss = 1.0
-    live = [f for f in t["factors"] if f["enabled"] and f["state"] == "measured" and f["weight"] > 0]
-    for ck in {f["category"] for f in live}:
-        mine = [f for f in live if f["category"] == ck]
-        c_miss = 1.0
-        for f in mine:
-            c_miss *= 1.0 - f["factor_weight"] / 100.0 * f["score"]
-        miss *= 1.0 - mine[0]["category_weight"] / 100.0 * (1.0 - c_miss)
-    return round(1.0 - miss, 4)
-
-
-def test_every_connector_at_100_scores_exactly_as_before():
-    import random
-    rng = random.Random(20261213)
-    provs = {"edr": ["crowdstrike", "defender"], "siem": ["splunk"], "identity": ["okta"], "pentest": ["crowdstrike"]}
-    all100 = tel.validate_config({"categories": {"edr": {"connectors": {"crowdstrike": {"weight": 100}, "defender": {"weight": 100}}},
-                                                 "siem": {"connectors": {"splunk": {"weight": 100}}},
-                                                 "identity": {"connectors": {"okta": {"weight": 100}}}}}, FULL)
-    for case in range(120):
-        recs = [{**r, "provider": rng.choice(provs[r["category"]])} for r in _random_recs(rng, rng.randint(0, 8))]
-        a = SimpleNamespace(**{**vars(ASSET), "platform_properties": rng.choice([None, {"connector_defender": DEF_SEC(
-            risk_score=rng.choice(["High", "Low", "Medium"]), av_status=rng.choice(["Disabled", "Updated"]))}])})
-        t = tel.asset_telemetry(a, _idx({1: recs}, connections=DEF_ON), FULL_CFG, cat=FULL)
-        assert t == tel.asset_telemetry(a, _idx({1: recs}, connections=DEF_ON), all100, cat=FULL), case
-        assert t["score"] == _old_formula(t), case
-        assert all(f["connector_weight"] == 100.0 for f in t["factors"])
-
-
-def test_a_connector_weight_scales_only_that_connectors_contribution():
-    recs = [_rec("edr", id="d1", provider="crowdstrike", severity="high"), _rec("edr", id="d2", provider="defender", severity="high"),
-            _rec("edr", id="k", kind="devices", provider="crowdstrike", agent_status="offline"),
-            _rec("siem", id="s", provider="splunk", severity="critical")]
-    a = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"connector_defender": DEF_SEC(risk_score="High")}})
-    run = lambda raw: tel.asset_telemetry(a, _idx({1: recs}, connections=DEF_ON), tel.validate_config(raw, FULL), cat=FULL)  # noqa: E731
-    before = run(None)
-    half_cs = run({"categories": {"edr": {"connectors": {"crowdstrike": {"weight": 50}}}}})
-    # severity: crowdstrike's 5 points count 2.5, defender's 5 stay 5 -> 7.5 / 20
-    assert (_factor(before, "edr.detections")["score"], _factor(half_cs, "edr.detections")["score"]) == (0.5, 0.375)
-    assert _factor(half_cs, "edr.detections")["connector_weight"] == 100.0       # max of the providers that hit
-    # flag: the reading stays 1.0, the factor's strength halves
-    ah = _factor(half_cs, "edr.agent_health")
-    assert (ah["score"], ah["connector_weight"]) == (1.0, 50.0)
-    # defender's field factor and the SIEM factor are untouched
-    for key in ("edr.defender__risk_score", "siem.alerts"):
-        assert {k: v for k, v in _factor(half_cs, key).items() if k not in ("telemetry_points", "points")} == \
-            {k: v for k, v in _factor(before, key).items() if k not in ("telemetry_points", "points")}
-    assert half_cs["score"] < before["score"]
-    # a field factor's strength scales with its connector
-    half_def = run({"categories": {"edr": {"connectors": {"defender": {"weight": 50}}}}})
-    rs = _factor(half_def, "edr.defender__risk_score")
-    assert (rs["score"], rs["connector_weight"], rs["factor_weight"]) == (1.0, 50.0, _factor(before, "edr.defender__risk_score")["factor_weight"])
-    assert half_def["score"] < before["score"]
-    assert run({"categories": {"edr": {"connectors": {"defender": {"weight": 0}, "crowdstrike": {"weight": 0}}}}})["score"] == \
-        run({"categories": {"edr": {"enabled": False}}})["score"]
+def test_resolve_config_loads_an_old_shape_saved_config(db):
+    db.get(Tenant, 1).settings = {"risk_telemetry": {"weight": 60, "categories": {"siem": {"weight": 70, "fresh_days": 2}}}}
+    db.commit()
+    cfg = tel.resolve_config(db, 1)
+    assert (cfg["version"], cfg["weight"], cfg["categories"]["siem"]["share"], cfg["categories"]["siem"]["fresh_days"]) == (2, 40.0, 70.0, 2)
 
 
 # ── "No EDR reports this host" ───────────────────────────────────────────────────────
 
 EDR_ON = DEF_ON
-NO_EDR_ON = tel.validate_config({"categories": {"edr": {"factors": {"no_edr": {"enabled": True}}}}}, CAT)
+NO_EDR_ON = tel.validate_config(v2(categories={"edr": {"sources": {"defender": {"items": {
+    "detections": {"share": 40}, "agent_health": {"share": 20}, "isolation": {"share": 10}, "no_edr": {"share": 30}}}}}}), FULL)
 
 
 def _no_edr(asset, conns=EDR_ON, cfg=NO_EDR_ON, ext=False):
-    t = tel.asset_telemetry(asset, _idx(connections=conns), cfg, is_external=ext, cat=CAT)
-    return t, _factor(t, "edr.no_edr")
+    t = tel.asset_telemetry(asset, _idx(connections=conns), cfg, is_external=ext, cat=FULL)
+    return t, _factor(t, "edr.defender.no_edr")
 
 
 def test_no_edr_is_off_by_default_and_changes_nothing():
-    assert CAT["edr"]["factors"]["no_edr"]["enabled"] is False and CFG["categories"]["edr"]["factors"]["no_edr"] == {"enabled": False, "weight": 60.0}
-    t, f = _no_edr(ASSET, cfg=CFG)
+    assert CAT["edr"]["factors"]["no_edr"]["enabled"] is False and FULL_CFG["categories"]["edr"]["sources"]["defender"]["items"]["no_edr"] == {"enabled": False, "share": 0.0}
+    t, f = _no_edr(ASSET, cfg=FULL_CFG)
     assert (f["enabled"], f["state"], f["score"]) == (False, "measured", 1.0)
     assert (t["score"], t["known"], t["state"], t["by_category"]["edr"]) == (0.0, False, "not_measured", "not_measured")
 
@@ -559,7 +638,7 @@ def test_no_edr_is_off_by_default_and_changes_nothing():
 def test_no_edr_scores_an_uncovered_internal_host_and_not_a_covered_one():
     t, f = _no_edr(ASSET)
     assert (f["state"], f["score"], f["providers"]) == ("measured", 1.0, ["defender"])
-    assert t["score"] == round(0.30 * 0.60, 4)
+    assert t["score"] == 0.30                     # its 30% share of Defender, the only source measuring the host
     onboarded = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"connector_defender": DEF_SEC(onboarding="Onboarded")}})
     assert _no_edr(onboarded)[1]["score"] == 0.0
     discovered_only = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"connector_defender": DEF_SEC(onboarding="CanBeOnboarded")}})
@@ -588,8 +667,9 @@ def test_no_edr_is_not_measured_where_it_does_not_apply(why):
         a = SimpleNamespace(**{**vars(ASSET), "asset_type": "cloud"})
     else:
         a = SimpleNamespace(**{**vars(ASSET), "status": "decommissioned"})
-    t, f = _no_edr(a, conns=conns, ext=ext)
-    assert (f["state"], f["score"], t["score"]) == ("not_measured", None, 0.0)
+    t = tel.asset_telemetry(a, _idx(connections=conns), NO_EDR_ON, is_external=ext, cat=FULL)
+    rows = [f for f in t["factors"] if f["factor"] == "no_edr"]
+    assert all((f["state"], f["score"]) == ("not_measured", None) for f in rows) and t["score"] == 0.0
 
 
 # ── GET /telemetry/fields coverage counts ────────────────────────────────────────────
@@ -614,16 +694,15 @@ def test_fields_endpoint_counts_reporting_assets_and_filled_fields(db, monkeypat
     assert (by["risk_score"], by["av_status"], by["tags"], by["exposure_level"]) == (2, 0, 0, 0)
 
 
-def test_a_stale_saved_key_drops_itself_and_keeps_every_other_weight():
-    """A connector or template field removed after the admin saved must not reset all their weights."""
-    raw = {"weight": 55, "categories": {
-        "edr": {"weight": 42,
-                "factors": {"gone_provider__gone_field": {"enabled": True, "weight": 9}},
-                "connectors": {"defender": {"weight": 70}, "gone_provider": {"weight": 10}},
-                "custom_factors": {"gone_provider__x": {"weight": 5}}},
-        "gone_category": {"weight": 1}}}
+def test_a_stale_saved_key_drops_itself_and_keeps_every_other_share():
+    """A connector or template field removed after the admin saved must not reset all their shares."""
+    raw = v2(weight=55, categories={
+        "edr": {"share": 42, "sources": {
+            "defender": {"items": {"detections": {"share": 100}, "defender__gone_field": {"share": 9}}},
+            "gone_provider": {"items": {"detections": {"share": 100}}}}},
+        "gone_category": {"share": 1}})
     with pytest.raises(ValueError):
         tel.validate_config(raw)                       # the API still rejects it on save
     cfg = tel.validate_config(tel._known_only(raw))   # a stored copy keeps everything else
-    assert cfg["weight"] == 55 and cfg["categories"]["edr"]["weight"] == 42
-    assert cfg["categories"]["edr"]["connectors"] == {"defender": {"weight": 70.0}}
+    assert cfg["weight"] == 55 and cfg["categories"]["edr"]["share"] == 42
+    assert cfg["categories"]["edr"]["sources"]["defender"]["items"] == {"detections": {"enabled": True, "share": 100.0}}

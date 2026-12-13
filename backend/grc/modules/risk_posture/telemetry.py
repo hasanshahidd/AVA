@@ -1,7 +1,16 @@
 """Connector telemetry as a risk dimension (docs/interactive/RISK-TELEMETRY.md).
 
-What connected platforms (EDR, SIEM, identity, pentest, CMDB, EASM) already STORE becomes risk factors
-on each asset, a tenant-weighted "telemetry" dimension of the asset score, and so of the overall posture.
+What connected platforms (EDR, SIEM, identity, pentest, CMDB, EASM) already STORE, and what CAIVA reads itself
+(the host agent's endpoint protection, AI discovery, the external probe), becomes risk factors on each asset and
+a capped uplift on its score.
+
+Every level is a share of 100%, like the main score's dimensions:
+  * a connector (or built-in source) scores 0-1 on an asset: the shares of its ticked checks and fields
+    (adding up to 100) x each one's 0-1 reading;
+  * a type (EDR, SIEM, ...) scores the highest of its connectors that measure the asset;
+  * the asset's connector score = the type shares (adding up to 100) x type score, over ONLY the types that
+    measure this asset, rescaled so their shares add up to 100: a type with no data never waters it down;
+  * final = main score + (100 - main score) x connector score x the tenant's "up to X%".
 
 Rules this module keeps:
   * Read-only consumer. It never touches providers, adapters, the registry or sync code. It reads by
@@ -20,7 +29,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .custom_fields import CUSTOM_PREFIX, MAX_CUSTOM_FACTORS, _flag, _num, custom_factor_defs, rule_score, template_field, validate_custom
+from .custom_fields import MAX_CUSTOM_FACTORS, _flag, _num, field_def, field_rule_def, rule_score, validate_rule
 
 SEV_POINTS = {"critical": 10.0, "high": 5.0, "medium": 2.0, "low": 1.0, "info": 0.0}
 POINTS_CAP = 20.0          # severity points at which a factor is at its maximum (e.g. 2 critical, or 4 high)
@@ -30,7 +39,10 @@ MAX_HISTORY_ROWS = 2000    # shortcut: newest sync runs read per request; add a 
 BAD_AGENT = {"missing", "stale", "offline", "inactive", "disconnected", "unhealthy", "not_installed", "uninstalled"}
 RETIRED = {"retired", "decommissioned", "disposed", "end_of_life", "eol"}
 DIMENSION_LABEL = "Connector telemetry"
-DEFAULT_DIMENSION_WEIGHT = 30.0   # % of the headroom left to 100 that telemetry takes when every switched-on factor is at its maximum
+DEFAULT_DIMENSION_WEIGHT = 20.0   # X: % of the gap to 100 connector data adds at connector score 100; chosen so typical PCs score about as before
+OLD_DIMENSION_WEIGHT = 30.0       # the default before shares: a saved old-shape weight is scaled by DEFAULT / OLD
+CONFIG_VERSION = 2                # a stored config without "version" is the old independent-strengths shape
+SHARE_TOLERANCE = 0.5             # shares "add up to 100" within this, like the main score's totals
 
 # factor kinds: "severity" = severity points of the matching records; "flag:<field>" = a record field; "attr" = read off the asset
 CATALOG: Dict[str, Dict[str, Any]] = {
@@ -108,6 +120,14 @@ CATALOG: Dict[str, Dict[str, Any]] = {
                         "points": "live and no HTTPS = full"},
     }},
 }
+# CAIVA's own readings, one built-in source (a box on the admin page, shown only when the tenant has its data) per
+# type. A built-in type's checks belong to that source; connectors of the type (EASM ones) bring only their fields.
+BUILTIN: Dict[str, Dict[str, Any]] = {
+    "endpoint":    {"key": "caiva_agent", "label": "CAIVA agent", "data_keys": ("defender", "security_products")},
+    "ai":          {"key": "caiva_ai", "label": "CAIVA AI discovery", "data_keys": ("ai", "ai_rollup")},
+    "easm_source": {"key": "caiva_easm", "label": "CAIVA external probe", "data_keys": ("external_probe",)},
+}
+_BUILTIN_BY_KEY = {b["key"]: b for b in BUILTIN.values()}
 # Categories that are not asset telemetry: vulnerability scanners are already the "vuln" dimension (no double count).
 NOT_TELEMETRY = {"ticketing", "collab", "transcribe", "vuln_scanner", "cloud", "compliance"}
 _GENERIC_FACTORS = {"alerts": {"label": "Alerts on the host", "weight": 100, "kind": "severity", "source": "events[].severity",
@@ -135,7 +155,7 @@ def catalog() -> Dict[str, Dict[str, Any]]:
     """The static catalog, a generic "alerts" entry for any category the registry gains later, and one
     factor per scored connector field (ProviderMeta.asset_fields with a `score`): the data a connector
     writes on the asset becomes a factor the tenant can switch on and weight, with no code per field."""
-    out = {k: {**v, "factors": dict(v["factors"])} for k, v in CATALOG.items()}
+    out = {k: {**v, "factors": dict(v["factors"]), "providers": []} for k, v in CATALOG.items()}
     try:
         from grc.modules.connectors.registry import list_providers
         for p in list_providers():
@@ -145,9 +165,10 @@ def catalog() -> Dict[str, Dict[str, Any]]:
                 if not p.asset_fields:
                     continue
                 # not a telemetry feed (its sync runs are never read as records), but its asset fields can score
-                out.setdefault(p.category, {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": {}})
+                out.setdefault(p.category, {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": {}, "providers": []})
             elif p.category not in out:
-                out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": dict(_GENERIC_FACTORS)}
+                out[p.category] = {"label": p.category.replace("_", " ").title(), "weight": 10, "fresh_days": 7, "factors": dict(_GENERIC_FACTORS), "providers": []}
+            out[p.category]["providers"].append(p.provider)
             for f in p.asset_fields:
                 if f.score:
                     out[p.category]["factors"][field_factor_key(p.provider, f.key)] = {
@@ -169,6 +190,24 @@ def provider_label(key: str) -> str:
         return key
 
 
+def source_label(src: str) -> str:
+    """Display name of a source: a built-in CAIVA source, or a connector."""
+    return _BUILTIN_BY_KEY[src]["label"] if src in _BUILTIN_BY_KEY else provider_label(src)
+
+
+def type_sources(ck: str, c: Dict[str, Any]) -> List[str]:
+    """Every source a type can have: its built-in one (if any), then each registered connector of the type."""
+    return ([BUILTIN[ck]["key"]] if ck in BUILTIN else []) + list(c.get("providers") or [])
+
+
+def source_items(ck: str, c: Dict[str, Any], src: str) -> Dict[str, Dict[str, Any]]:
+    """The checks and built-in-rule fields one source offers (catalog factor defs): a connector gets its own
+    fields, and the type's checks unless the type has a built-in source (then the checks are that source's)."""
+    own = BUILTIN.get(ck, {}).get("key")
+    return {fk: f for fk, f in c["factors"].items()
+            if (f.get("provider") == src if f["kind"] == "field" else (src == own if own else src not in _BUILTIN_BY_KEY))}
+
+
 def _providers_by_category() -> Dict[str, List[Dict[str, str]]]:
     out: Dict[str, List[Dict[str, str]]] = {}
     try:
@@ -182,30 +221,74 @@ def _providers_by_category() -> Dict[str, List[Dict[str, str]]]:
 
 
 # ─── Tenant config ─────────────────────────────────────────────────────────────
+#
+#   {"version": 2, "enabled": bool, "weight": X (0-100: the most connector data adds, % of the gap to 100),
+#    "categories": {<type>: {"share": 0-100, "fresh_days": 1-365,
+#                            "sources": {<provider | built-in key>: {"items": {<check | "<provider>__<field>">:
+#                                        {"enabled": bool, "share": 0-100[, "rule": <custom_fields rule> | None]}}}}}}}
+#
+# Shares add up to 100: per source over its ticked items (0 = nothing counted), and over the types the tenant
+# sees (checked on save, where the visible types are known). A type with share 0 is off.
+
+def _to_100(weights: Dict[str, float]) -> Dict[str, float]:
+    """Whole-number shares adding up to 100, in proportion to `weights` (largest remainder); all zero stays zero."""
+    total = sum(weights.values())
+    if total <= 0:
+        return {k: 0.0 for k in weights}
+    raw = {k: w * 100.0 / total for k, w in weights.items()}
+    out = {k: float(int(v)) for k, v in raw.items()}
+    for k in sorted(raw, key=lambda k: (-(raw[k] - out[k]), k))[:100 - int(sum(out.values()))]:
+        out[k] += 1.0
+    return out
+
+
+def default_source(ck: str, c: Dict[str, Any], src: str) -> Dict[str, Any]:
+    """A source's items with the catalog's relative weights turned into shares of 100 (off-by-default ones at 0)."""
+    items = source_items(ck, c, src)
+    shares = _to_100({fk: float(f["weight"]) for fk, f in items.items() if f.get("enabled", True)})
+    return {"items": {fk: {"enabled": fk in shares, "share": shares.get(fk, 0.0)} for fk in items}}
+
 
 def default_config(cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Type shares are the catalog's relative weights (the page shows them rescaled over the visible types)."""
     cat = cat or catalog()
     return {
-        "enabled": True, "weight": DEFAULT_DIMENSION_WEIGHT,
+        "version": CONFIG_VERSION, "enabled": True, "weight": DEFAULT_DIMENSION_WEIGHT,
         "categories": {
-            ck: {"enabled": bool(c.get("enabled", True)), "weight": float(c["weight"]), "fresh_days": int(c["fresh_days"]),
-                 "factors": {fk: {"enabled": bool(f.get("enabled", True)), "weight": float(f["weight"])} for fk, f in c["factors"].items()},
-                 "custom_factors": {}, "connectors": {}}
+            ck: {"share": float(c["weight"]) if c.get("enabled", True) else 0.0, "fresh_days": int(c["fresh_days"]),
+                 "sources": {src: default_source(ck, c, src) for src in type_sources(ck, c)}}
             for ck, c in cat.items()
         },
     }
 
 
-def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Merge a (partial) config over the defaults. Unknown keys and out-of-range values raise ValueError."""
+def with_type_shares_100(cfg: Dict[str, Any], visible: Iterable[str]) -> Dict[str, Any]:
+    """A copy with the visible types' shares rescaled to whole numbers adding up to 100 (scores do not change:
+    each asset is rescaled over its own measuring types anyway). All-zero shares stay zero."""
+    visible = [ck for ck in visible if ck in cfg["categories"]]
+    shares = _to_100({ck: float(cfg["categories"][ck]["share"]) for ck in visible})
+    return {**cfg, "categories": {ck: ({**c, "share": shares[ck]} if ck in shares else c) for ck, c in cfg["categories"].items()}}
+
+
+def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None, *,
+                    visible: Optional[Iterable[str]] = None, check_sums: bool = True) -> Dict[str, Any]:
+    """Merge a (partial) config over the defaults. Unknown keys and out-of-range values raise ValueError, and with
+    `check_sums` so do shares that do not add up to 100 (every source; with `visible`, the types the tenant sees).
+    A source given in `raw` replaces its default items: an item it does not list is off.
+    A config without "version" is the old shape and is converted first (convert_old)."""
     cat = cat or catalog()
     cfg = default_config(cat)
     if raw is None:
         return cfg
     if not isinstance(raw, dict):
         raise ValueError("config must be an object")
+    if "version" not in raw:
+        raw = convert_old(raw, cat)
     for k, v in raw.items():
-        if k == "enabled":
+        if k == "version":
+            if v != CONFIG_VERSION:
+                raise ValueError(f"version must be {CONFIG_VERSION}")
+        elif k == "enabled":
             cfg["enabled"] = _flag(v, "enabled")
         elif k == "weight":
             cfg["weight"] = _num(v, 0, 100, "weight")
@@ -219,63 +302,142 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None) -
                     raise ValueError(f"category '{ck}' must be an object")
                 tgt = cfg["categories"][ck]
                 for ak, av in cv.items():
-                    if ak == "enabled":
-                        tgt["enabled"] = _flag(av, f"{ck}.enabled")
-                    elif ak == "weight":
-                        tgt["weight"] = _num(av, 0, 100, f"{ck}.weight")
+                    if ak == "share":
+                        tgt["share"] = _num(av, 0, 100, f"{ck}.share")
                     elif ak == "fresh_days":
                         tgt["fresh_days"] = int(_num(av, 1, MAX_LOOKBACK_DAYS, f"{ck}.fresh_days"))
-                    elif ak == "custom_factors":
-                        tgt["custom_factors"] = validate_custom(ck, av)
-                    elif ak == "connectors":
-                        tgt["connectors"] = _validate_connectors(ck, av)
-                    elif ak == "factors":
-                        if not isinstance(av, dict):
-                            raise ValueError(f"{ck}.factors must be an object")
-                        for fk, fv in av.items():
-                            if fk not in cat[ck]["factors"]:
-                                raise ValueError(f"unknown factor '{ck}.{fk}'")
-                            if not isinstance(fv, dict):
-                                raise ValueError(f"factor '{ck}.{fk}' must be an object")
-                            for xk, xv in fv.items():
-                                if xk == "enabled":
-                                    tgt["factors"][fk]["enabled"] = _flag(xv, f"{ck}.{fk}.enabled")
-                                elif xk == "weight":
-                                    tgt["factors"][fk]["weight"] = _num(xv, 0, 100, f"{ck}.{fk}.weight")
-                                else:
-                                    raise ValueError(f"unknown key '{ck}.{fk}.{xk}'")
+                    elif ak == "sources":
+                        tgt["sources"].update(_validate_sources(ck, cat[ck], av))
                     else:
                         raise ValueError(f"unknown key '{ck}.{ak}'")
         else:
             raise ValueError(f"unknown key '{k}'")
-    if sum(len(c["custom_factors"]) for c in cfg["categories"].values()) > MAX_CUSTOM_FACTORS:
+    if sum(1 for c in cfg["categories"].values() for sv in c["sources"].values() for e in sv["items"].values() if "rule" in e) > MAX_CUSTOM_FACTORS:
         raise ValueError(f"at most {MAX_CUSTOM_FACTORS} connector fields can be ticked")
+    if check_sums:
+        _check_sums(cfg, cat, visible)
     return cfg
 
 
-def _validate_connectors(ck: str, raw: Any) -> Dict[str, Dict[str, float]]:
-    """One category's per-connector weights: {<registered provider>: {"weight": 0-100}} (missing = 100)."""
-    from grc.modules.connectors.registry import get_provider_meta
+def _template_field(src: str, fk: str):
+    """The AssetField of a "<provider>__<field>" key of this source, or None."""
+    return field_def(src, fk[len(src) + 2:])[1] if fk.startswith(src + "__") and src not in _BUILTIN_BY_KEY else None
+
+
+def _validate_sources(ck: str, c: Dict[str, Any], raw: Any) -> Dict[str, Dict[str, Any]]:
     if not isinstance(raw, dict):
-        raise ValueError(f"{ck}.connectors must be an object")
-    out: Dict[str, Dict[str, float]] = {}
-    for p, v in raw.items():
-        meta = get_provider_meta(str(p))
-        if meta is None or meta.internal:
-            raise ValueError(f"unknown connector '{ck}.connectors.{p}'")
-        if not isinstance(v, dict):
-            raise ValueError(f"'{ck}.connectors.{p}' must be an object")
-        for xk in v:
-            if xk != "weight":
-                raise ValueError(f"unknown key '{ck}.connectors.{p}.{xk}'")
-        out[str(p)] = {"weight": _num(v.get("weight", 100.0), 0, 100, f"{ck}.connectors.{p}.weight")}
+        raise ValueError(f"{ck}.sources must be an object")
+    known = set(type_sources(ck, c))
+    out: Dict[str, Dict[str, Any]] = {}
+    for src, sv in raw.items():
+        what = f"{ck}.sources.{src}"
+        if src not in known:
+            raise ValueError(f"unknown connector '{what}'")
+        if not isinstance(sv, dict):
+            raise ValueError(f"'{what}' must be an object")
+        for xk in sv:
+            if xk != "items":
+                raise ValueError(f"unknown key '{what}.{xk}'")
+        items = sv.get("items", {})
+        if not isinstance(items, dict):
+            raise ValueError(f"{what}.items must be an object")
+        offered = source_items(ck, c, src)
+        out[str(src)] = {"items": {str(fk): _validate_item(str(src), offered, str(fk), e, f"{what}.items.{fk}") for fk, e in items.items()}}
+    return out
+
+
+def _validate_item(src: str, offered: Dict[str, Dict[str, Any]], fk: str, raw: Any, what: str) -> Dict[str, Any]:
+    """One check or field: {"enabled", "share"} and, for a template field, an optional admin `rule` (admin input)."""
+    fdef = _template_field(src, fk)
+    if fk not in offered and fdef is None:
+        raise ValueError(f"unknown factor '{what}'")
+    if not isinstance(raw, dict):
+        raise ValueError(f"'{what}' must be an object")
+    entry: Dict[str, Any] = {"enabled": True, "share": 0.0}
+    if fk not in offered:
+        entry["rule"] = None   # a field without a built-in rule counts once the admin gives it one
+    for xk, xv in raw.items():
+        if xk == "enabled":
+            entry["enabled"] = _flag(xv, f"{what}.enabled")
+        elif xk == "share":
+            entry["share"] = _num(xv, 0, 100, f"{what}.share")
+        elif xk == "rule" and fdef is not None:
+            entry["rule"] = None if xv is None else validate_rule(fdef.type, xv, f"{what}.rule")
+        else:
+            raise ValueError(f"unknown key '{what}.{xk}'")
+    return entry
+
+
+def _check_sums(cfg: Dict[str, Any], cat: Dict[str, Dict[str, Any]], visible: Optional[Iterable[str]]) -> None:
+    for ck, c in cfg["categories"].items():
+        for src, sv in c["sources"].items():
+            tot = sum(float(e["share"]) for e in sv["items"].values() if e["enabled"])
+            if tot > 0 and abs(tot - 100.0) > SHARE_TOLERANCE:
+                raise ValueError(f"{cat[ck]['label']} › {source_label(src)}: the ticked shares add up to {tot:g}%, not 100%")
+    shown = [ck for ck in (visible or []) if ck in cfg["categories"]]
+    if shown:
+        tot = sum(float(cfg["categories"][ck]["share"]) for ck in shown)
+        if abs(tot - 100.0) > SHARE_TOLERANCE:
+            raise ValueError(f"the connector types' shares add up to {tot:g}%, not 100%")
+
+
+_NO_RULE = object()   # convert_old: an item that carries no "rule" key (a check, or a built-in-rule field)
+
+
+def _old_num(v: Any, default: float, lo: float = 0.0, hi: float = 100.0) -> float:
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= float(v) <= hi
+    return float(v) if ok else float(default)
+
+
+def convert_old(raw: Dict[str, Any], cat: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """A config saved before shares (independent 0-100 strengths) -> the shares shape. Lenient: a value it cannot
+    read takes its default, an unknown key is dropped; it never raises.
+      * X = old weight x DEFAULT_DIMENSION_WEIGHT / OLD_DIMENSION_WEIGHT (the old default maps to the new one);
+      * a type's share = its old weight (0 when it was switched off); the page rescales the visible ones to 100;
+      * a source's items: old factor weight x the old connector weight, normalised over the ticked ones to 100;
+      * an old ticked field (custom_factors) keeps its rule; the per-connector weight itself is gone."""
+    def obj(v: Any) -> Dict[str, Any]:
+        return v if isinstance(v, dict) else {}
+    out: Dict[str, Any] = {"version": CONFIG_VERSION,
+                           "weight": round(min(100.0, _old_num(raw.get("weight"), OLD_DIMENSION_WEIGHT) * DEFAULT_DIMENSION_WEIGHT / OLD_DIMENSION_WEIGHT), 1)}
+    if isinstance(raw.get("enabled"), bool):
+        out["enabled"] = raw["enabled"]
+    cats: Dict[str, Any] = {}
+    for ck, c in cat.items():
+        old = obj(obj(raw.get("categories")).get(ck))
+        on = old["enabled"] if isinstance(old.get("enabled"), bool) else bool(c.get("enabled", True))
+        factors, custom, conns = obj(old.get("factors")), obj(old.get("custom_factors")), obj(old.get("connectors"))
+        sources: Dict[str, Any] = {}
+        for src in type_sources(ck, c):
+            cw = _old_num(obj(conns.get(src)).get("weight"), 100.0) / 100.0
+            picked: Dict[str, Tuple[bool, float, Any]] = {}
+            for fk, f in source_items(ck, c, src).items():
+                fo = obj(factors.get(fk))
+                en = fo["enabled"] if isinstance(fo.get("enabled"), bool) else bool(f.get("enabled", True))
+                picked[fk] = (en, _old_num(fo.get("weight"), float(f["weight"])) * cw, _NO_RULE)
+            for fk, e in custom.items():
+                fdef = _template_field(src, str(fk)) if isinstance(e, dict) else None
+                if fdef is None:
+                    continue
+                try:
+                    rule = None if e.get("rule") is None else validate_rule(fdef.type, e["rule"], str(fk))
+                except ValueError:
+                    rule = None
+                picked[str(fk)] = (e.get("enabled", True) is True, _old_num(e.get("weight"), 20.0) * cw, rule)
+            shares = _to_100({fk: w for fk, (en, w, _) in picked.items() if en})
+            sources[src] = {"items": {fk: {"enabled": en, "share": shares.get(fk, 0.0), **({} if rule is _NO_RULE else {"rule": rule})}
+                                      for fk, (en, _, rule) in picked.items()}}
+        cats[ck] = {"share": _old_num(old.get("weight"), float(c["weight"])) if on else 0.0,
+                    "fresh_days": int(_old_num(old.get("fresh_days"), c["fresh_days"], 1, MAX_LOOKBACK_DAYS)), "sources": sources}
+    out["categories"] = cats
     return out
 
 
 def resolve_config(db, tenant_id: int) -> Dict[str, Any]:
-    """This tenant's telemetry weights: Tenant.settings['risk_telemetry'] over the defaults (the same
-    per-tenant settings store the room-scan criticality weights use). A stored key that no longer
-    validates falls back to the defaults rather than breaking scoring."""
+    """This tenant's connector-data settings: Tenant.settings['risk_telemetry'] over the defaults (the same
+    per-tenant settings store the room-scan criticality weights use). An old-shape config is converted; a stored
+    key that no longer validates falls back to the defaults rather than breaking scoring. Sums are not re-checked
+    here (they were on save); scoring divides by each source's actual ticked total."""
     from .service import _session_cache
     cache = _session_cache(db)
     ck = ("telemetry_config", tenant_id)
@@ -288,34 +450,32 @@ def resolve_config(db, tenant_id: int) -> Dict[str, Any]:
         except Exception:  # noqa: BLE001 - older schema: defaults
             raw = None
         try:
-            cache[ck] = validate_config(_known_only(raw))
+            cache[ck] = validate_config(_known_only(raw), check_sums=False)
         except ValueError:
             cache[ck] = default_config()
     return cache[ck]
 
 
 def _known_only(raw: Any) -> Any:
-    """A stored config without the categories, factors and connectors the catalog no longer has (a connector
-    or template field removed since the admin saved), so one stale key drops itself instead of resetting
-    every weight the admin set. Saving through the API stays strict (validate_config)."""
-    if not isinstance(raw, dict) or not isinstance(raw.get("categories"), dict):
+    """A stored config without the types, sources and items the catalog no longer has (a connector or template
+    field removed since the admin saved), so one stale key drops itself instead of resetting every share the admin
+    set. The old shape needs nothing here: convert_old reads only what the catalog has. Saving stays strict."""
+    if not isinstance(raw, dict) or "version" not in raw or not isinstance(raw.get("categories"), dict):
         return raw
-    from grc.modules.connectors.registry import get_provider_meta
     cat = catalog()
     cats = {}
     for ck, cv in raw["categories"].items():
         if ck not in cat:
             continue
-        if isinstance(cv, dict):
-            cv = dict(cv)
-            if isinstance(cv.get("factors"), dict):
-                cv["factors"] = {fk: fv for fk, fv in cv["factors"].items() if fk in cat[ck]["factors"]}
-            if isinstance(cv.get("connectors"), dict):
-                cv["connectors"] = {p: v for p, v in cv["connectors"].items()
-                                    if (m := get_provider_meta(str(p))) is not None and not m.internal}
-            if isinstance(cv.get("custom_factors"), dict):
-                cv["custom_factors"] = {fk: fv for fk, fv in cv["custom_factors"].items()
-                                        if (hit := template_field(str(fk))) and hit[0].category == ck}
+        if isinstance(cv, dict) and isinstance(cv.get("sources"), dict):
+            known = set(type_sources(ck, cat[ck]))
+            srcs = {}
+            for src, sv in cv["sources"].items():
+                if src not in known or not isinstance(sv, dict) or not isinstance(sv.get("items"), dict):
+                    continue
+                offered = source_items(ck, cat[ck], src)
+                srcs[src] = {**sv, "items": {fk: e for fk, e in sv["items"].items() if fk in offered or _template_field(src, str(fk)) is not None}}
+            cv = {**cv, "sources": srcs}
         cats[ck] = cv
     return {**raw, "categories": cats}
 
@@ -416,12 +576,13 @@ def load_index(db, tenant_id: int, now: Optional[datetime] = None) -> Dict[str, 
         return cache[ck]
     from grc.models import IntegrationConnection, SyncHistory
     now = now or datetime.utcnow()
-    cats = [c for c in catalog() if c != "easm_source" and c not in NOT_TELEMETRY]
+    allcats = list(catalog())
+    cats = {c for c in allcats if c != "easm_source" and c not in NOT_TELEMETRY}   # the ones whose sync runs are records
     # Inactive connections are read too: their last telemetry keeps counting until it goes stale.
     conns = db.query(IntegrationConnection).filter(
-        IntegrationConnection.tenant_id == tenant_id, IntegrationConnection.category.in_(cats),
+        IntegrationConnection.tenant_id == tenant_id, IntegrationConnection.category.in_(allcats),
     ).all()
-    by_id = {c.id: c for c in conns}
+    by_id = {c.id: c for c in conns if (c.category or "").lower() in cats}
     records: List[Dict[str, Any]] = []
     if by_id:
         runs = (
@@ -474,13 +635,11 @@ def factor_records(kind: str, recs: Iterable[Dict[str, Any]]) -> List[Dict[str, 
     return list(recs) if kind == "any" else []
 
 
-def _score_records(kind: str, recs: List[Dict[str, Any]], conn_weights: Optional[Dict[str, float]] = None) -> Tuple[float, str]:
-    """(score 0-1, plain-words value) for a factor's records. Severity points are scaled by each record's
-    connector weight (missing = 100); the other kinds are scaled by the caller through the factor's strength."""
+def _score_records(kind: str, recs: List[Dict[str, Any]]) -> Tuple[float, str]:
+    """(score 0-1, plain-words value) for a check's records (one connector's)."""
     n = len(recs)
     if kind == "severity":
-        cw = conn_weights or {}
-        pts = sum(SEV_POINTS[r["severity"]] * (cw.get(r.get("provider"), 100.0) / 100.0) for r in recs)
+        pts = sum(SEV_POINTS[r["severity"]] for r in recs)
         counts = [(s, sum(1 for r in recs if r["severity"] == s)) for s in SEV_POINTS]
         return min(1.0, pts / POINTS_CAP), (", ".join(f"{c} {s}" for s, c in counts if c) or "none")
     if kind == "any":
@@ -514,12 +673,7 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
                 return None
             provs = sorted(markers) or list(index.get("cmdb_providers") or [])
             return (0.0, "registered", index["cmdb_synced_at"], provs) if markers else (1.0, "no configuration item", index["cmdb_synced_at"], provs)
-        states = {p: str(m.get("status") or m.get("lifecycle") or "").lower() for p, m in markers.items()}
-        states = {p: s for p, s in states.items() if s}
-        if not states:
-            return None   # the CMDB sync does not store a CI status today
-        bad = [s for s in states.values() if s in RETIRED]
-        return (1.0 if bad else 0.0), (bad[0] if bad else next(iter(states.values()))), index.get("cmdb_synced_at"), sorted(states)
+        return None   # "lifecycle" is read per CMDB connector: _attr_by_source
     if cat_key == "easm_source":
         ep = pp.get("external_probe")
         if not isinstance(ep, dict) or not ep.get("probed_at"):
@@ -640,106 +794,156 @@ def _field_factor(f: Dict[str, Any], asset, now: Optional[datetime] = None) -> O
     return score, str(value), _when(sec.get("last_seen")) or _when(sec.get("synced_at"))
 
 
+def _attr_by_source(ck: str, fk: str, asset, index: Dict[str, Any], is_external: bool) -> Dict[str, Tuple[float, str, Optional[datetime], List[str]]]:
+    """An asset-attribute check's reading per source. A built-in type's reading is its built-in source's; a
+    connector type's goes to every connector it names (CMDB "not registered", "no EDR"); a CMDB CI's
+    lifecycle is read per CMDB connector, from that connector's own CI."""
+    if ck == "cmdb" and fk == "lifecycle":
+        pp = getattr(asset, "platform_properties", None)
+        markers = ((pp if isinstance(pp, dict) else {}).get("cmdb") or {})
+        out = {}
+        for p, m in markers.items():
+            state = str(m.get("status") or m.get("lifecycle") or "").lower() if isinstance(m, dict) and m.get("ci_id") else ""
+            if state:   # the CMDB sync does not store a CI status for every provider
+                out[p] = (1.0 if state in RETIRED else 0.0, state, index.get("cmdb_synced_at"), [p])
+        return out
+    got = _attr_factor(ck, fk, asset, index, is_external)
+    if not got:
+        return {}
+    return {BUILTIN[ck]["key"]: got} if ck in BUILTIN else {p: got for p in got[3]}
+
+
+def _asset_sources(ck: str, c: Dict[str, Any], recs: List[Dict[str, Any]], pp: Dict[str, Any], index: Dict[str, Any],
+                   attrs: Dict[str, Dict[str, Any]]) -> List[str]:
+    """The sources of one type that can say something about this asset: its built-in one, the tenant's connectors
+    of the type, and any connector whose records, asset section or attribute reading is on the asset."""
+    from grc.services.connector_asset import section_key
+    own = BUILTIN.get(ck, {}).get("key")
+    srcs = {r["provider"] for r in recs}
+    srcs |= {x["provider"] for x in index.get("connections") or [] if x.get("category") == ck}
+    srcs |= {p for p in c.get("providers") or [] if section_key(p) in pp}
+    srcs |= {src for by in attrs.values() for src in by}
+    srcs.discard(own)
+    return ([own] if own else []) + sorted(x for x in srcs if x)
+
+
+def _item_defs(ck: str, c: Dict[str, Any], src: str, scfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """A source's items: the checks and built-in-rule fields it offers, plus the fields the admin ticked
+    (scored by the admin's rule; a built-in-rule field with an admin rule uses the admin's)."""
+    defs = dict(source_items(ck, c, src))
+    for fk, e in (scfg.get("items") or {}).items():
+        if (fk not in defs or (isinstance(e, dict) and e.get("rule"))) and fk.startswith(src + "__"):
+            d = field_rule_def(src, fk[len(src) + 2:], e.get("rule") if isinstance(e, dict) else None)
+            if d:
+                defs[fk] = d
+    return defs
+
+
+def _record_reading(kind: str, mine: List[Dict[str, Any]], cutoff: datetime) -> Optional[Dict[str, Any]]:
+    """A record-based check of one connector: its reading over the fresh records, else over the old ones (stale)."""
+    fresh = [r for r in mine if r.get("observed_at") and r["observed_at"] >= cutoff]
+    old = [r for r in mine if r not in fresh]
+    # a device record proves the platform covers the host, so "no detections" is a measured zero
+    covered = any(r.get("agent_status") is not None or r.get("isolated") is not None for r in fresh)
+    use, state = factor_records(kind, fresh), "measured"
+    if not use and kind == "severity" and covered:
+        return {"state": "measured", "score": 0.0, "value": "none", "count": 0}
+    if not use:
+        use, state = factor_records(kind, old), "stale"
+    if not use:
+        return None
+    score, value = _score_records(kind, use)
+    seen = max((r["observed_at"] for r in use if r.get("observed_at")), default=None)
+    return {"state": state, "score": round(score, 4), "value": value, "count": len(use),
+            "connections": sorted({r["connection"] for r in use}), "last_seen": seen.isoformat() if seen else None}
+
+
 def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_external: bool = False,
                     cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Every telemetry factor for one asset, with its state (measured | stale | not_measured | off),
-    and the telemetry dimension score over the measured, switched-on factors."""
+    """Every check / field of every source on one asset, with its state (measured | stale | not_measured), and the
+    asset's connector score 0-1 (module docstring):
+        source score = sum(share x reading) / the source's ticked total (100 on a saved config)
+        type score   = the highest source score among the type's sources that measure the asset
+        score        = sum(type share x type score) / sum(type share), over the types that measure the asset
+    `telemetry_points` split score x 100 over the rows of each type's highest source (they add up to it)."""
     cat = cat or catalog()
     now: datetime = index["now"]
     recs = index["by_asset"].get(asset.id, [])
-    factors: List[Dict[str, Any]] = []
-    by_category: Dict[str, str] = {}
+    pp = getattr(asset, "platform_properties", None)
+    pp = pp if isinstance(pp, dict) else {}
+    from grc.services.connector_asset import section_key
     # providers whose connection is connected now; an index without connection info (tests, callers) filters nothing
     connected = ({c["provider"] for c in index["connections"] if c.get("is_active") and c.get("status") == "connected"}
                  if "connections" in index else None)
-    # a factor's strength multiplier from its connector weight (severity factors carry it in their points instead)
-    mult: Dict[str, float] = {}
+    factors: List[Dict[str, Any]] = []
+    by_category: Dict[str, str] = {}
+    groups: List[Tuple[str, float, str, List[Dict[str, Any]], float]] = []   # (type, type share, source, rows, ticked total)
     for ck, c in cat.items():
-        ccfg = cfg["categories"].get(ck) or {"enabled": True, "weight": c["weight"], "fresh_days": c["fresh_days"], "factors": {}}
-        cutoff = now - timedelta(days=int(ccfg["fresh_days"]))
+        ccfg = cfg["categories"].get(ck) or {"share": float(c["weight"]), "fresh_days": c["fresh_days"], "sources": {}}
+        ts, days = float(ccfg["share"]), int(ccfg["fresh_days"])
+        cutoff = now - timedelta(days=days)
         mine = [r for r in recs if r["category"] == ck]
-        fresh = [r for r in mine if r.get("observed_at") and r["observed_at"] >= cutoff]
-        old = [r for r in mine if r not in fresh]
-        # a device record proves the platform covers the host, so "no detections" is a measured zero
-        covered = any(r.get("agent_status") is not None or r.get("isolated") is not None for r in fresh)
+        attrs = {fk: _attr_by_source(ck, fk, asset, index, is_external) for fk, f in c["factors"].items() if f["kind"] == "attr"}
         cat_state = "not_measured"
-        pp = getattr(asset, "platform_properties", None)
-        pp = pp if isinstance(pp, dict) else {}
-        cw = {p: float(v["weight"]) for p, v in (ccfg.get("connectors") or {}).items()}
-        for fk, f in {**c["factors"], **custom_factor_defs(ccfg)}.items():
-            if f["kind"] == "field" and (f"connector_{f['provider']}" not in pp or (connected is not None and f["provider"] not in connected)):
-                continue   # a connector's fields count only on the assets it reports, and only while it is connected
-            own = (ccfg.get("custom_factors") or {}).get(fk[len(CUSTOM_PREFIX):]) if fk.startswith(CUSTOM_PREFIX) else (ccfg["factors"] or {}).get(fk)
-            fcfg = own or {"enabled": bool(f.get("enabled", True)), "weight": f["weight"]}
-            on = bool(ccfg["enabled"]) and bool(fcfg["enabled"])
-            row = {"category": ck, "category_label": c["label"], "factor": fk, "key": f"{ck}.{fk}", "label": f["label"],
-                   "source": f["source"], "rule": f["points"], "fresh_days": int(ccfg["fresh_days"]), "enabled": on,
-                   "weight": round(float(ccfg["weight"]) * float(fcfg["weight"]) / 100.0, 2),
-                   "category_weight": float(ccfg["weight"]), "factor_weight": float(fcfg["weight"]), "connector_weight": 100.0,
-                   "state": "not_measured", "score": None, "value": None, "count": None, "providers": [], "connections": [],
-                   "last_seen": None, "telemetry_points": 0.0, "points": 0.0}
-            kind = f["kind"]
-            if kind == "field":
-                row["connector_weight"] = cw.get(f["provider"], 100.0)
-                got = _field_factor(f, asset, now)
-                if got:
-                    score, value, at = got
-                    state = "measured" if (at is None or at >= cutoff) else "stale"
-                    row.update(state=state, score=round(score, 4), value=value, providers=[f["provider"]],
-                               last_seen=at.isoformat() if at else None)
-            elif kind == "attr":
-                got = _attr_factor(ck, fk, asset, index, is_external)
-                if got:
-                    score, value, at, provs = got
-                    state = "measured" if (at is None or at >= cutoff) else "stale"
-                    row.update(state=state, score=round(score, 4), value=value, providers=provs, last_seen=at.isoformat() if at else None,
-                               connector_weight=max((cw[p] for p in provs if p in cw), default=100.0))
-            else:
-                use, state = factor_records(kind, fresh), "measured"
-                if not use and kind == "severity" and covered:
-                    row.update(state="measured", score=0.0, value="none", count=0)
-                    use = None
-                elif not use:
-                    use, state = factor_records(kind, old), "stale"
-                if use:
-                    score, value = _score_records(kind, use, cw)
-                    seen = max((r["observed_at"] for r in use if r.get("observed_at")), default=None)
-                    provs = sorted({r["provider"] for r in use})
-                    row.update(state=state, score=round(score, 4), value=value, count=len(use),
-                               providers=provs, connections=sorted({r["connection"] for r in use}),
-                               last_seen=seen.isoformat() if seen else None, connector_weight=max(cw.get(p, 100.0) for p in provs))
-            mult[row["key"]] = 1.0 if kind == "severity" else row["connector_weight"] / 100.0
-            # a switched-off factor is still listed, but it does not make the asset "measured" or "stale"
-            if on and (row["state"] == "measured" or (row["state"] == "stale" and cat_state == "not_measured")):
-                cat_state = row["state"]
-            row["provider_labels"] = [provider_label(p) for p in row["providers"]]
-            factors.append(row)
+        for src in _asset_sources(ck, c, mine, pp, index, attrs):
+            scfg = (ccfg.get("sources") or {}).get(src) or default_source(ck, c, src)
+            label = source_label(src)
+            rows: List[Dict[str, Any]] = []
+            total = 0.0
+            for fk, f in _item_defs(ck, c, src, scfg).items():
+                e = scfg["items"].get(fk) or {"enabled": False, "share": 0.0}
+                share = float(e["share"]) if e["enabled"] else 0.0
+                total += share
+                if f["kind"] == "field" and (section_key(src) not in pp or (connected is not None and src not in connected)):
+                    continue   # a connector's fields count only on the assets it reports, and only while it is connected
+                row = {"category": ck, "category_label": c["label"], "connector": src, "connector_label": label,
+                       "factor": fk, "key": f"{ck}.{src}.{fk}", "label": f["label"], "source": f["source"], "rule": f["points"],
+                       "fresh_days": days, "enabled": ts > 0 and share > 0, "share": share, "type_share": ts,
+                       "state": "not_measured", "score": None, "value": None, "count": None,
+                       "providers": [] if src in _BUILTIN_BY_KEY else [src], "provider_labels": [label], "connections": [],
+                       "last_seen": None, "telemetry_points": 0.0, "points": 0.0, "outscored_by": None}
+                if f["kind"] in ("field", "attr"):
+                    got = _field_factor(f, asset, now) if f["kind"] == "field" else attrs[fk].get(src)
+                    if got:
+                        score, value, at = got[:3]
+                        row.update(state="measured" if (at is None or at >= cutoff) else "stale", score=round(score, 4), value=value,
+                                   last_seen=at.isoformat() if at else None)
+                        if src in _BUILTIN_BY_KEY and len(got) > 3:
+                            row["providers"] = list(got[3])
+                else:
+                    got = _record_reading(f["kind"], [r for r in mine if r["provider"] == src], cutoff)
+                    if got:
+                        row.update(got)
+                # a switched-off item is still listed, but it does not make the asset "measured" or "stale"
+                if row["enabled"] and (row["state"] == "measured" or (row["state"] == "stale" and cat_state == "not_measured")):
+                    cat_state = row["state"]
+                rows.append(row)
+            factors.extend(rows)
+            groups.append((ck, ts, src, rows, total))
         by_category[ck] = cat_state
 
-    # Weights are INDEPENDENT STRENGTHS (0-100 = how much of the remaining headroom a source can take), not
-    # shares of a total. Combined as "at least one of them" (noisy-OR), inside a category and across categories:
-    #     category score  = 1 - prod(1 - factor_weight/100 x connector_weight/100 x factor score)  over its measured factors
-    # (a severity factor carries its records' connector weights in its points; every connector defaults to 100)
-    #     telemetry score = 1 - prod(1 - category_weight/100 x category score)  over the measured categories
-    # Bounded at 1 and monotonic in every weight and every factor score, so raising one source's weight, or one
-    # more adverse record, never lowers the score, and never changes an asset that source does not measure.
-    live = [f for f in factors if f["enabled"] and f["state"] == "measured" and f["weight"] > 0 and mult[f["key"]] > 0]
-    miss = 1.0
-    for ck in cat:
-        mine = [f for f in live if f["category"] == ck]
-        if mine:
-            c_miss = 1.0
-            for f in mine:
-                c_miss *= 1.0 - f["factor_weight"] * mult[f["key"]] / 100.0 * f["score"]
-            miss *= 1.0 - mine[0]["category_weight"] / 100.0 * (1.0 - c_miss)
-    score = 1.0 - miss
-    # each factor's part of the telemetry score, in proportion to its own strength x score (parts sum to the score)
-    solo = sum(f["weight"] * mult[f["key"]] * f["score"] for f in live)
-    for f in live:
-        f["telemetry_points"] = round(score * 100 * f["weight"] * mult[f["key"]] * f["score"] / solo, 2) if solo else 0.0
+    best: Dict[str, Tuple[str, float, List[Dict[str, Any]], float, float]] = {}   # type -> (source, score, live rows, total, type share)
+    measuring: Dict[str, List[Tuple[str, List[Dict[str, Any]]]]] = {}
+    for ck, ts, src, rows, total in groups:
+        live = [r for r in rows if r["enabled"] and r["state"] == "measured"]
+        if not live or total <= 0:
+            continue
+        s = min(1.0, sum(r["share"] * r["score"] for r in live) / total)
+        measuring.setdefault(ck, []).append((src, rows))
+        if ck not in best or s > best[ck][1]:
+            best[ck] = (src, s, live, total, ts)
+    den = sum(b[4] for b in best.values())
+    score = sum(b[4] * b[1] for b in best.values()) / den if den else 0.0
+    for ck, (src, _s, live, total, ts) in best.items():
+        for r in live:
+            r["telemetry_points"] = round(100.0 * ts / den * r["share"] * r["score"] / total, 2)
+        for other, rows in measuring[ck]:
+            if other != src:
+                for r in rows:
+                    r["outscored_by"] = source_label(src)
     states = set(by_category.values())
     return {
-        "score": round(score, 4), "known": bool(live),
+        "score": round(score, 4), "known": bool(best),
         "state": "measured" if "measured" in states else "stale" if "stale" in states else "not_measured",
         "by_category": by_category, "factors": factors,
     }
@@ -750,10 +954,10 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
 def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Add the telemetry uplift to a compute_asset_risk() result (internal or outside-in model).
 
-        score = base + uplift,   uplift = (100 - base) x telemetry score x (telemetry weight / 100)
+        score = base + uplift,   uplift = (100 - base) x connector score x (X / 100)
 
-    (telemetry score: see asset_telemetry; weights are independent strengths.) Telemetry only ever ADDS risk on top of the existing composite: it takes a share of the headroom left
-    to 100, so the result is capped at 100, and more or worse telemetry never lowers it. The base
+    (connector score: see asset_telemetry; X = cfg["weight"].) Connector data only ever ADDS risk on top of the
+    existing composite: it takes part of the gap left to 100, so the result is capped at 100. The base
     dimensions, their weights, contributions and data quality are returned untouched; the uplift is
     reported as `contributions['telemetry']` and split per factor (`factors[].points`, which sum to it).
     Always attaches `telemetry` (the explanation). Nothing measured and fresh, weight 0 or switched off
@@ -776,7 +980,7 @@ def apply_uplift(res: Dict[str, Any], tel: Dict[str, Any], cfg: Dict[str, Any]) 
     uplift = round(headroom * tel["score"] * share, 1)
     if uplift <= 0:
         return out
-    # split the (rounded) uplift across the factors in proportion to strength x score; the largest absorbs the rounding
+    # split the (rounded) uplift across the factors in proportion to their part of the score; the largest absorbs the rounding
     parts = [f for f in tel["factors"] if f["telemetry_points"] > 0]
     for f in parts:
         f["points"] = round(uplift * f["telemetry_points"] / (tel["score"] * 100.0), 1)
@@ -819,7 +1023,8 @@ def public_record(r: Dict[str, Any], cat: Dict[str, Dict[str, Any]], cfg: Dict[s
     c = cat.get(r["category"]) or {"label": r["category"], "factors": {}}
     days = int((cfg["categories"].get(r["category"]) or {}).get("fresh_days") or c.get("fresh_days") or 7)
     fresh = bool(r.get("observed_at") and r["observed_at"] >= now - timedelta(days=days))
-    feeds = [f"{r['category']}.{fk}" for fk, f in c["factors"].items() if f["kind"] != "attr" and factor_records(f["kind"], [r])]
+    feeds = [f"{r['category']}.{r['provider']}.{fk}" for fk, f in c["factors"].items()
+             if f["kind"] not in ("attr", "field") and factor_records(f["kind"], [r])]
     return {
         "key": f"{r['connection_id']}:{r['kind']}:{r['id']}", "category": r["category"], "category_label": c["label"],
         "provider": r["provider"], "provider_label": provider_label(r["provider"]), "connection": r["connection"], "kind": r["kind"], "title": r["title"], "severity": r["severity"],
@@ -845,7 +1050,8 @@ def tenant_summary(db, tenant_id: int, owner_id: Optional[int] = None, cfg: Opti
             "is_external": ext, "state": t["state"], "known": t["known"],
             "score": round(t["score"] * 100, 1) if t["known"] else None, "by_category": t["by_category"],
             "last_seen": max((f["last_seen"] for f in t["factors"] if f["last_seen"]), default=None),
-            "factors": [{k: f[k] for k in ("key", "category", "factor", "label", "state", "enabled", "score", "value", "count", "telemetry_points", "providers", "provider_labels", "last_seen", "connector_weight")}
+            "factors": [{k: f[k] for k in ("key", "category", "connector", "connector_label", "factor", "label", "state", "enabled", "score", "value",
+                                           "count", "telemetry_points", "providers", "provider_labels", "last_seen", "share")}
                         for f in t["factors"] if f["state"] != "not_measured"],
         })
     ids = {r["id"] for r in rows}
@@ -857,7 +1063,7 @@ def tenant_summary(db, tenant_id: int, owner_id: Optional[int] = None, cfg: Opti
         conns = [x for x in index["connections"] if x["category"] == ck]
         recs = [r for r in all_records if r["category"] == ck]
         categories.append({
-            "key": ck, "label": c["label"], "enabled": bool(cfg["categories"][ck]["enabled"]), "weight": cfg["categories"][ck]["weight"],
+            "key": ck, "label": c["label"], "enabled": float(cfg["categories"][ck]["share"]) > 0, "share": cfg["categories"][ck]["share"],
             "fresh_days": cfg["categories"][ck]["fresh_days"], "providers": providers.get(ck, []),
             "connections": [{**x, "last_sync_at": _iso(x["last_sync_at"])} for x in conns],
             "records": len(recs), "records_matched": sum(1 for r in recs if r.get("asset_id") in ids),
@@ -865,13 +1071,15 @@ def tenant_summary(db, tenant_id: int, owner_id: Optional[int] = None, cfg: Opti
             "stale": count(lambda r: r["by_category"][ck] == "stale"),
             "not_measured": count(lambda r: r["by_category"][ck] == "not_measured"),
         })
-    drivers = []
-    for ck, c in cat.items():
-        for fk, f in c["factors"].items():
-            hit = [x["telemetry_points"] for r in rows for x in r["factors"] if x["key"] == f"{ck}.{fk}" and x["telemetry_points"] > 0]
-            if hit:
-                drivers.append({"key": f"{ck}.{fk}", "category": ck, "category_label": c["label"], "factor": fk, "label": f["label"],
-                                "assets": len(hit), "avg_points": round(sum(hit) / len(hit), 1)})
+    hits: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        for x in r["factors"]:
+            if x["telemetry_points"] > 0:
+                d = hits.setdefault(x["key"], {"key": x["key"], "category": x["category"], "factor": x["factor"], "label": x["label"],
+                                               "category_label": f"{cat[x['category']]['label']} · {x['connector_label']}", "pts": []})
+                d["pts"].append(x["telemetry_points"])
+    drivers = [{**{k: v for k, v in d.items() if k != "pts"}, "assets": len(d["pts"]), "avg_points": round(sum(d["pts"]) / len(d["pts"]), 1)}
+               for d in hits.values()]
     drivers.sort(key=lambda d: (-d["assets"] * d["avg_points"], d["key"]))
     return {
         "config": cfg,

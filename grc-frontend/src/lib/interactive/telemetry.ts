@@ -12,21 +12,32 @@ export const TEL_STATE: Record<TelState, { label: string; c: string; ink: string
   not_measured: { label: 'Not measured', c: '#94A3B8', ink: '#475569', bg: '#F1F5F9' },
 };
 
-export type TelFactorCfg = { enabled: boolean; weight: number };
 /** An admin-ticked connector field's rule (backend risk_posture/custom_fields.py): each gives risk 0 or 1. */
 export type TelRule = { when: boolean } | { values: string[]; mode: 'in' | 'not_in' } | { empty: true } | { above: number } | { below: number } | { older_than_days: number } | { past: true };
-export type TelCustomCfg = { enabled: boolean; weight: number; rule: TelRule | null; provider?: string; field?: string };
-/** `connectors`: a connector's own strength (0-100) inside its category; a provider missing from the map is 100. */
-export type TelCategoryCfg = { enabled: boolean; weight: number; fresh_days: number; factors: Record<string, TelFactorCfg>; custom_factors?: Record<string, TelCustomCfg>; connectors?: Record<string, { weight: number }> };
-export type TelConfig = { enabled: boolean; weight: number; categories: Record<string, TelCategoryCfg> };
+/** One check or field of one connector: ticked or not, its share of that connector (the ticked shares add up to 100),
+    and for a field without a built-in rule the admin's own `rule` (no rule = not counted yet). */
+export type TelItemCfg = { enabled: boolean; share: number; rule?: TelRule | null };
+export type TelSourceCfg = { items: Record<string, TelItemCfg> };
+/** `share`: this type's share of the connector score (the visible types add up to 100). `sources`: per connector key
+    (a provider, or a built-in source such as caiva_agent). */
+export type TelCategoryCfg = { share: number; fresh_days: number; sources: Record<string, TelSourceCfg> };
+/** `weight`: the most connector data can add, as a % of the gap between the main score and 100. */
+export type TelConfig = { version: number; enabled: boolean; weight: number; categories: Record<string, TelCategoryCfg> };
+export type TelCheck = { key: string; label: string; points: string; source: string; default_enabled: boolean };
+/** A box on the admin page: a connector the tenant added, or a built-in CAIVA source that has data. */
+export type TelSource = { key: string; label: string; builtin: boolean; connected: boolean | null; checks: TelCheck[] };
+export type TelType = { key: string; label: string; builtin: boolean; fresh_days: number; note: string | null; sources: TelSource[] };
 export type TelCatalog = Record<string, { label: string; providers?: { provider: string; label: string }[]; factors: Record<string, { label: string; source: string; points: string }> }>;
 
 /** One factor on one asset, as GET /risk-posture/asset/{id} returns it in `telemetry.factors`. */
 export type TelFactor = {
   key: string; category: string; category_label: string; factor: string; label: string; source: string; rule: string;
-  fresh_days: number; enabled: boolean; weight: number; state: TelState; score: number | null; value: string | null; count: number | null;
+  fresh_days: number; enabled: boolean; state: TelState; score: number | null; value: string | null; count: number | null;
   providers: string[]; provider_labels: string[]; connections: string[]; last_seen: string | null; telemetry_points: number; points: number;
-  connector_weight?: number;
+  /** the connector (or built-in source) this row belongs to, its share inside that connector and the type's share */
+  connector: string; connector_label: string; share: number; type_share: number;
+  /** set when another connector of the same type scored this asset higher (only the highest counts) */
+  outscored_by: string | null;
 };
 export type AssetTelemetryData = {
   score: number; known: boolean; state: TelState; by_category: Record<string, TelState>; factors: TelFactor[];
@@ -46,7 +57,7 @@ export type TelRecord = {
   matched: boolean; scored: boolean; fresh: boolean; observed_at: string | null; factors: string[];
 };
 export type TelCategory = {
-  key: string; label: string; enabled: boolean; weight: number; fresh_days: number; providers: { provider: string; label: string }[];
+  key: string; label: string; enabled: boolean; share: number; fresh_days: number; providers: { provider: string; label: string }[];
   connections: { id: number; name: string; provider: string; status: string; is_active: boolean; last_sync_at: string | null }[];
   records: number; records_matched: number; measured: number; stale: number; not_measured: number;
 };
@@ -58,7 +69,7 @@ export type TelSummary = {
 /** GET /risk-posture/telemetry/fields: every connector the tenant added, with all its template fields. */
 export type TelField = { key: string; label: string; type: string; builtin_rule: boolean; factor: string; rule_words: string | null; weight: number; seen_values: string[]; assets_with_value?: number };
 export type TelFieldProvider = { provider: string; label: string; category: string; connected: boolean; fields: TelField[]; assets_reported?: number; category_label?: string };
-export type TelCountedFactor = Pick<TelFactor, 'key' | 'label' | 'category_label' | 'provider_labels' | 'value' | 'score' | 'points' | 'connector_weight'> & { factor_weight: number };
+export type TelCountedFactor = Pick<TelFactor, 'key' | 'label' | 'category_label' | 'connector_label' | 'provider_labels' | 'value' | 'score' | 'points' | 'share' | 'type_share'>;
 
 /** Factors grouped by the connector (or source) they come from, with each group's subtotal in points. */
 export function groupByConnector<T extends Pick<TelFactor, 'label' | 'category_label' | 'provider_labels' | 'points'>>(factors: T[]) {
@@ -93,7 +104,7 @@ export function loadTelemetry(): Promise<TelSummary> {
 export const bustTelemetry = () => { cache = null; };
 
 export const telemetryApi = {
-  config: () => apiClient.get('/risk-posture/telemetry/config').then((r) => r.data as { config: TelConfig; defaults: TelConfig; is_custom: boolean; can_edit: boolean; catalog: TelCatalog }),
+  config: () => apiClient.get('/risk-posture/telemetry/config').then((r) => r.data as { config: TelConfig; defaults: TelConfig; is_custom: boolean; migrated: boolean; can_edit: boolean; types: TelType[] }),
   save: (config: TelConfig) => apiClient.put('/risk-posture/telemetry/config', { config }).then((r) => r.data as { config: TelConfig }),
   fields: () => apiClient.get('/risk-posture/telemetry/fields').then((r) => r.data as { providers: TelFieldProvider[] }),
   preview: (config: TelConfig) => apiClient.post('/risk-posture/telemetry/preview', { config }).then((r) => r.data as { assets: TelPreviewRow[] }),

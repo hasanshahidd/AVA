@@ -18,7 +18,7 @@ import { T } from '@/lib/interactive/tokens';
 import MainScore, { mainBody, mainFrom, mainValid, type Main, type WeightsResponse } from './_components/MainScore';
 import ConnectorData from './_components/ConnectorData';
 import Preview from './_components/Preview';
-import { countDiff, errText } from './_components/edit';
+import { countDiff, errText, telProblems } from './_components/edit';
 
 export default function RiskScoringPage() {
   const qc = useQueryClient();
@@ -40,6 +40,8 @@ export default function RiskScoringPage() {
   const changes = mainChanges + telChanges;
   const editable = canEdit && !!cq.data?.can_edit;
   const mainOk = !main || mainValid(main);
+  // connector data: the visible types and every connector's ticked shares must add up to 100
+  const telIssues = cfg && cq.data ? telProblems(cfg, cq.data.types) : [];
 
   const discard = () => {
     if (savedMain) setMain(savedMain);
@@ -89,8 +91,9 @@ export default function RiskScoringPage() {
             </span>
           ) : null}
           {!mainOk ? <span className="text-[11.5px] font-semibold" style={{ color: T.danger }}>Main score totals must equal 100%</span> : null}
+          {telChanges > 0 && telIssues.length ? <span data-tel-issue className="text-[11.5px] font-semibold" style={{ color: T.danger }} title={telIssues.join('\n')}>{telIssues[0]}{telIssues.length > 1 ? ` (+${telIssues.length - 1} more)` : ''}</span> : null}
           <button type="button" onClick={discard} disabled={!changes || saving} data-action="discard" className={btn} style={{ borderColor: T.border, color: T.ink2 }}>Discard</button>
-          <button type="button" onClick={save} disabled={!canEdit || !changes || !mainOk || saving || (telChanges > 0 && !editable)} data-action="save"
+          <button type="button" onClick={save} disabled={!canEdit || !changes || !mainOk || saving || (telChanges > 0 && (!editable || telIssues.length > 0))} data-action="save"
             className={`${btn} border-transparent text-white`} style={{ background: T.base }}>
             {saving ? 'Saving…' : 'Save'}
           </button>
@@ -108,7 +111,7 @@ export default function RiskScoringPage() {
           : (
             <>
               <MainScore main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} />
-              <ConnectorData cfg={cfg} setCfg={setCfg} defaults={cq.data!.defaults} catalog={cq.data!.catalog} editable={editable} />
+              <ConnectorData cfg={cfg} setCfg={setCfg} defaults={cq.data!.defaults} types={cq.data!.types} editable={editable} />
               <Preview cfg={cfg} dirty={telChanges > 0} />
             </>
           )}

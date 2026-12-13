@@ -32,11 +32,12 @@ function makeRule(kind: string, prev: TelRule | null): TelRule | null {
 export default function RuleControl({ f, rule, disabled, onChange }: { f: TelField; rule: TelRule | null; disabled: boolean; onChange: (r: TelRule | null) => void }) {
   const kind = ruleKind(rule);
   const opts = RULE_OPTS[f.type] ?? RULE_OPTS.enum;
-  const sel = 'rounded border px-1 py-0.5 text-[10.5px] disabled:bg-slate-50 ' + (kind ? 'border-slate-300 text-slate-700' : 'border-amber-300 bg-amber-50 text-amber-800');
+  // w-auto + min-w-max + shrink-0: the select is as wide as its longest option, never squeezed by the table cell
+  const sel = 'h-auto w-auto min-w-max shrink-0 rounded border py-0.5 pl-1 pr-6 text-[11px] leading-[1.3] disabled:bg-slate-50 ' + (kind ? 'border-slate-300 text-slate-700' : 'border-amber-300 bg-amber-50 text-amber-800');
   const values = rule && 'values' in rule ? rule.values : [];
   const extra = values.filter((v) => !f.seen_values.includes(v));
   return (
-    <span className="flex flex-wrap items-center gap-1">
+    <span className="flex min-w-0 flex-wrap items-center gap-1">
       <select value={kind} disabled={disabled} onChange={(e) => onChange(makeRule(e.target.value, rule))} className={sel} aria-label={`${f.label} rule`}>
         <option value="">set a rule…</option>
         {opts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
