@@ -51,3 +51,16 @@ def test_support_article_change_lines_and_the_update_it_builds_on():
     assert d["title"].startswith("December 10, 2026") and d["from_kb"] == "KB5135566"
     assert d["changes"] == [{"area": "Printing", "text": "This update addresses an issue where printing might fail for zero-size images."}]
     assert parse_support_html("<html>no kb here</html>", "5143579") == {}
+
+
+def test_update_history_is_one_section_of_the_shared_probe_and_fits_winrm():
+    """Agent and agentless run the same _WIN_DEEP_PS, so the history lands the same on both paths."""
+    from grc.modules.compliance_plugins.services.agentless_inventory import (
+        _WIN_DEEP_PS, _win_deep_batches, _parse_deep_windows)
+    assert "$out.update_history = S {" in _WIN_DEEP_PS and "QueryHistory" in _WIN_DEEP_PS
+    batches = _win_deep_batches()
+    assert sum("$out.update_history" in b for b in batches) == 1
+    assert max(len(b) for b in batches) <= 2400
+    got = _parse_deep_windows('{"update_history": {"data": {"packages": {"KB5143579": "RollupFix"}, '
+                              '"history": [{"kb": "KB5135000", "title": "2026-11 Critical Update (KB5135000)", "result": 2}]}, "error": null}}')
+    assert got["update_history"]["data"]["history"][0]["title"].startswith("2026-11 Critical Update")

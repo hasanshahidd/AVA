@@ -66,11 +66,27 @@ function onThisPc(d: KbDetails, installed?: string, osBuild?: string | null): st
   return out;
 }
 
-export function PatchDetail({ assetId, kb, installed, kind, osBuild, onBack }: { assetId: number; kb: string; installed?: string; kind?: string; osBuild?: string | null; onBack: () => void }) {
-  const q = useQuery({
-    queryKey: ['asset-patch', assetId, kb], staleTime: 3_600_000, retry: 1,
-    queryFn: async () => (await apiClient.get(`/assets/${assetId}/patches/${encodeURIComponent(kb)}`)).data as KbDetails,
-  });
+/** One KB's details (Microsoft's notes + what it fixed on this asset); shared cache with the patches list. */
+export const usePatchDetails = (assetId: number, kb: string, enabled = true) => useQuery({
+  queryKey: ['asset-patch', assetId, kb], staleTime: 3_600_000, retry: 1, enabled,
+  queryFn: async () => (await apiClient.get(`/assets/${assetId}/patches/${encodeURIComponent(kb)}`)).data as KbDetails,
+});
+
+/** A patch's name for the list: Windows' own name, else Microsoft's published title, else an honest dash. */
+export function PatchName({ assetId, kb, windowsName }: { assetId: number; kb: string; windowsName?: string }) {
+  const q = usePatchDetails(assetId, kb, !windowsName);
+  if (windowsName) return <span>{windowsName}</span>;
+  if (q.isLoading) return <span className="text-[#aeb8c2]">…</span>;
+  return q.data?.found && q.data.title ? <span title="Microsoft's title (Windows' update history doesn't name it)">{q.data.title}</span>
+    : <span className="text-[#8a95a1]" title="Neither Microsoft nor this PC's update history names it">— no published name</span>;
+}
+
+export function PatchDetail({ assetId, kb, installed, kind, windowsName, failed, osBuild, onBack }: {
+  assetId: number; kb: string; installed?: string; kind?: string;
+  /** Windows' own name for the update (its update history), '' when Windows records none */
+  windowsName?: string; failed?: number; osBuild?: string | null; onBack: () => void;
+}) {
+  const q = usePatchDetails(assetId, kb);
   const d = q.data;
   const fixedHere = d?.on_device.filter((f) => f.fixed) ?? [];
   const stillOpen = d?.on_device.filter((f) => !f.fixed) ?? [];
@@ -78,18 +94,22 @@ export function PatchDetail({ assetId, kb, installed, kind, osBuild, onBack }: {
     <div data-patch-detail={kb} className="px-5 py-4 text-[12px] text-[#3a4653]">
       <button type="button" onClick={onBack} className="text-[#005B96] font-semibold text-[11.5px] mb-2">← All patches</button>
       <div className="text-[15px] font-bold text-[#0f1f2b]">{kb}</div>
+      {windowsName && <div className="text-[12.5px] text-[#0f1f2b] mt-0.5" data-windows-name>Windows calls it: <b>{windowsName}</b></div>}
       {q.isLoading && <div className="text-[#8a95a1] mt-2">Reading Microsoft's details for {kb}…</div>}
       {q.isError && <div className="text-[#b42318] mt-2">Could not reach Microsoft for {kb} right now. Try again in a moment, or open the catalog link below.</div>}
       {d && !d.found && (
         <>
           <H>What we know</H>
           <div className="flex flex-col gap-1">
-            {kind && kind !== '—' && <div>Windows records it on this PC as <b className="text-[#0f1f2b]">{kind}</b>.</div>}
+            {kind && kind !== '—' && <div>Kind of update: <b className="text-[#0f1f2b]">{kind}</b>.</div>}
             {installed && installed !== '—' && <div>Installed on this PC on <b className="text-[#0f1f2b]">{installed}</b>.</div>}
+            {!!failed && <div className="text-[#9a6410]">Windows recorded {failed} failed install attempt{failed === 1 ? '' : 's'} before it installed.</div>}
             <div>Microsoft's Security Update Guide lists <b className="text-[#0f1f2b]">no vulnerability</b> fixed by {kb}, so it closes no security findings.</div>
           </div>
           <H>Why there is no change list</H>
-          <div className="text-[#6b7787]">Microsoft has published no article for {kb}. Its name and purpose are only in this PC's own Windows Update history, which the scan does not read yet.</div>
+          <div className="text-[#6b7787]">{windowsName
+            ? `Microsoft has published no article for ${kb}; the name above is what Windows Update recorded on this PC.`
+            : `Microsoft has published no article for ${kb}, and Windows' own update history on this PC does not name it either. The KB number, kind and install date above are all that exists.`}</div>
         </>
       )}
       {d?.found && (
@@ -103,6 +123,7 @@ export function PatchDetail({ assetId, kb, installed, kind, osBuild, onBack }: {
 
           <H>On this device</H>
           {onThisPc(d, installed, osBuild).map((t, i) => <div key={i} className="mb-1">{t}</div>)}
+          {!!failed && <div className="mb-1 text-[#9a6410]">Windows recorded {failed} failed install attempt{failed === 1 ? '' : 's'} before it installed.</div>}
           {d.on_device.length === 0 ? (
             <div className="text-[#6b7787]">{d.security ? 'None of the vulnerabilities this patch fixes were ever found on this device.' : 'Not a security patch, so it closes no findings.'}</div>
           ) : (

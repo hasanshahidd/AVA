@@ -62,7 +62,7 @@ const DOMAINS: { key: string; label: string; sub: string; keys: string[] }[] = [
   { key: 'security', label: 'Security Telemetry', sub: 'Endpoint protection, encryption, firewall & accounts',
     keys: ['security_products', 'defender', 'firewall', 'bitlocker', 'selinux', 'apparmor', 'ssh_config', 'sshd', 'local_users', 'local_groups', 'users', 'sudoers'] },
 ];
-const NON_SECTIONS = new Set(['surface', 'fingerprint', 'discovery_classification', 'recon']);
+const NON_SECTIONS = new Set(['surface', 'fingerprint', 'discovery_classification', 'recon', 'update_history']);
 const TITLES: Record<string, string> = {
   identity: 'Machine identity', os: 'Operating system', [SOFTWARE_KEY]: 'Installed packages',
   selinux: 'SELinux', apparmor: 'AppArmor', bitlocker: 'BitLocker', sudoers: 'Sudoers',
