@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import ingest, link, rules
@@ -926,7 +927,18 @@ def _progress(srcs: Dict[str, AiObsSource], payload: Dict[str, Any], origin: str
 
 def store_push(db: Session, tenant_id: int, host, payload: Any, origin: str = "agent") -> Dict[str, Any]:
     """Store one push of session-file lines for `host`. Raises on any failure (nothing committed), so the sender keeps
-    its read position and sends the chunk again."""
+    its read position and sends the chunk again. A push that overlaps another carrying the same lines (a resend while
+    the first is still being stored, e.g. after the sender's timeout on a slow link) loses the race on a unique key:
+    it is stored once more from the start, when the lines the other one committed are skipped as already held."""
+    try:
+        return _store_push_once(db, tenant_id, host, payload, origin)
+    except IntegrityError:
+        db.rollback()
+        logger.info("AI usage push for host %s overlapped another; storing it again", getattr(host, "id", None))
+        return _store_push_once(db, tenant_id, host, payload, origin)
+
+
+def _store_push_once(db: Session, tenant_id: int, host, payload: Any, origin: str) -> Dict[str, Any]:
     if origin not in ORIGINS:
         raise ValueError("origin")
     now = datetime.utcnow()

@@ -790,3 +790,28 @@ def test_old_lines_slim_keeps_only_what_the_reader_uses_of_attachments_and_origi
     out = LU.slim(o, CC, CAP)
     assert out["attachment"] == {"type": "queued_command", "prompt": "p", "origin": {"kind": "peer", "name": "N"}}
     assert LU.kept(o, CC) and not LU.kept(_cc(type="queue-operation"), CC)
+
+
+def test_store_push_overlapping_resend_is_stored_again(monkeypatch):
+    """A push that loses a unique-key race to an overlapping resend is rolled back and stored once more."""
+    from sqlalchemy.exc import IntegrityError
+    from grc.modules.ai_observability import local_usage as LU
+
+    calls = []
+
+    def once(db, tid, host, payload, origin):
+        calls.append(origin)
+        if len(calls) == 1:
+            raise IntegrityError("INSERT", {}, Exception("uq_ai_obs_span"))
+        return {"stored": 1}
+
+    class _Db:
+        rolled = 0
+
+        def rollback(self):
+            self.rolled += 1
+
+    db = _Db()
+    monkeypatch.setattr(LU, "_store_push_once", once)
+    assert LU.store_push(db, 1, None, {"files": []}, "agent") == {"stored": 1}
+    assert calls == ["agent", "agent"] and db.rolled == 1
