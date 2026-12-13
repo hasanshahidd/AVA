@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.4.4"
+const agentVersion = "1.4.5"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -892,9 +892,13 @@ func cisRun(apiToken string) {
 	var jr struct {
 		Jobs     []cisJob `json:"jobs"`
 		Software []swReq  `json:"software"`
+		AiUsage  bool     `json:"ai_usage"` // a user asked for older AI history than read so far: read now
 	}
 	if json.Unmarshal(rb, &jr) != nil {
 		return
+	}
+	if jr.AiUsage {
+		usageStart(apiToken)
 	}
 	softwareRun(apiToken, jr.Software) // tracked software on this host waiting for an agent-side read
 	if len(jr.Jobs) == 0 {
@@ -1145,12 +1149,12 @@ func runAgent(stop <-chan struct{}) {
 	}
 	cisRun(st.APIToken) // run any pending CIS rules now
 	if os.Getenv("AVA_ONCE") == "1" {
-		if err := usageRun(st.APIToken, time.Now().Add(usageRunBudget)); err != nil {
+		if _, err := usageRun(st.APIToken, time.Now().Add(usageRunBudget)); err != nil {
 			fmt.Fprintln(os.Stderr, "AI usage:", err)
 		}
 		return
 	}
-	usageStart(st.APIToken) // AI programs' session files: then every 5 minutes, in the background
+	usageStart(st.APIToken) // AI programs' session files: then every minute (new chats), in the background
 	netStart(st.APIToken)   // AI network watch: which program talks to which AI service, every minute, in the background
 	// Two cadences: a tight scan-pickup poll so a "Rescan" click starts within
 	// ~15s (agents are behind NAT — often a link-local IP — so the server can't
@@ -1161,16 +1165,18 @@ func runAgent(stop <-chan struct{}) {
 	hbTick := time.NewTicker(5 * time.Minute)
 	defer scanTick.Stop()
 	defer hbTick.Stop()
-	elapsed := 0
+	elapsed, ticks := 0, 0
 	for {
 		select {
 		case <-stop:
 			return
 		case <-scanTick.C:
-			cisRun(st.APIToken)
+			cisRun(st.APIToken) // also starts an AI history read at once when a user asked for older days
+			if ticks++; ticks%4 == 0 {
+				usageStart(st.APIToken) // new chats every minute (only what was added since the last read)
+			}
 		case <-hbTick.C:
 			heartbeat(st.APIToken)
-			usageStart(st.APIToken)
 			netStart(st.APIToken) // only refreshes the token (a re-enroll may have replaced it)
 			elapsed += 5
 			if elapsed >= 60 {

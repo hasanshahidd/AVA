@@ -651,7 +651,7 @@ def test_an_ai_item_key_stands_for_all_its_usage_sources():
     assert LU.usage_keys("codex") == {"codex"} and LU.usage_keys(None) == set() and LU.usage_keys("gpu") == set()
 
 
-def test_agentless_reads_the_last_day_first_then_older_days_back_in_time(monkeypatch):
+def test_agentless_reads_the_last_day_first_then_older_days_only_when_asked(monkeypatch):
     from datetime import datetime, timedelta
     from types import SimpleNamespace
     day0 = datetime(2026, 12, 1)
@@ -679,15 +679,15 @@ def test_agentless_reads_the_last_day_first_then_older_days_back_in_time(monkeyp
 
     monkeypatch.setattr(A, "_Remote", Remote)
     monkeypatch.setattr(A, "parse_listing", lambda *_a: [{"key": "claude-code", "user": "u", "path": path,
-                                                         "size": len(data), "mtime": 0.0, "wal": False,
+                                                         "size": len(data), "mtime": 1796083200.0, "wal": False,
                                                          "wal_size": 0, "wal_mtime": 0.0}])
     monkeypatch.setattr(A, "_positions", lambda *_a: json.loads(json.dumps(store)))
     monkeypatch.setattr(A, "_save_positions", lambda _db, _t, _h, pos: store.update(json.loads(json.dumps(pos))))
     monkeypatch.setattr(A, "RECENT_MIN", 1 << 10)
     monkeypatch.setattr(A, "GAP_CHUNK", 60 << 10)
-    monkeypatch.setattr(A, "BACKFILL_BYTES", 60 << 10)
     monkeypatch.setattr(LU, "agent_spec", lambda *_a: spec)
-    monkeypatch.setattr(LU, "wanted_since", lambda *_a: None)
+    wish = {"at": None}
+    monkeypatch.setattr(LU, "wanted_since", lambda *_a: wish["at"])
     monkeypatch.setattr(LU, "store_push", lambda _db, _t, _h, body, origin: pushed.append(
         [ln["timestamp"] for f in body["files"] for ln in f["lines"] if "timestamp" in ln]))
     db, host = SimpleNamespace(commit=lambda: None), SimpleNamespace(id=1, tenant_id=1)
@@ -696,7 +696,10 @@ def test_agentless_reads_the_last_day_first_then_older_days_back_in_time(monkeyp
     got = [t for batch in pushed for t in batch]
     recent = [json.loads(ln)["timestamp"] for ln in lines[900:]]
     assert got[:100] == recent                                  # the last day first, whole and in order
-    assert store["claude-code"]["g|" + path]                    # older days still to read (a small share per scan)
+    gap = store["claude-code"]["g|" + path]
+    A.collect_usage(db, host, {}, "linux")
+    assert store["claude-code"]["g|" + path] == gap and len([t for b in pushed for t in b]) == 100  # nobody asked: no older days
+    wish["at"] = "2026-11-30T00:00:00Z"                       # a user picks a range back past the first line
     for _ in range(40):
         if not store["claude-code"].get("g|" + path):
             break
@@ -706,7 +709,8 @@ def test_agentless_reads_the_last_day_first_then_older_days_back_in_time(monkeyp
     assert sorted(got) == every                                 # every line once, none twice
     older = got[100:]
     assert older[0] > older[-1]                                 # filled back in time: newest older days first
-    assert A._progress(A.parse_listing(), store)["claude-code"]["done"] == len(data)
+    prog = A._progress(A.parse_listing(), store, A._when(wish["at"]))["claude-code"]
+    assert prog["done"] == len(data) and (prog["range"], prog["range_left"]) == (len(data), 0)
 
 
 def test_progress_keeps_the_unread_last_day_apart_from_older_history():
@@ -719,3 +723,15 @@ def test_progress_keeps_the_unread_last_day_apart_from_older_history():
                                "codex": {"total": 50, "done": 5, "files": 1}}}, "agent", datetime(2026, 12, 13))
     assert (new.sync_done, new.sync_total, new.sync_ahead) == (10, 100, 0)   # last day read, 90 bytes of older history left
     assert old.sync_ahead is None                                              # an agent before 1.4.4 does not say
+
+
+def test_a_background_task_notice_is_an_event_not_a_prompt_the_person_typed():
+    typed = _cc(type="user", uuid="h1", promptId="ph", origin={"kind": "human"}, message={"content": "fix the bar"})
+    notice = _cc(type="user", uuid="n1", promptId="pn", origin={"kind": "task-notification"}, timestamp="2026-12-10T10:05:00Z",
+                 message={"content": "<task-notification>\n<summary>Agent finished</summary>\n</task-notification>"})
+    old = _cc(type="user", uuid="c1", promptId="pc", timestamp="2026-12-10T10:06:00Z",         # no "origin" (older app)
+              message={"content": "<cross-session-message from=\"x\">hi</cross-session-message>"})
+    roles = {r.turn: r.data["role"] for r in LU.parse_claude_code([typed, notice, old], "p") if r.kind == "text"}
+    assert roles == {"ph": "prompt", "pn": "event", "pc": "event"}
+    turns = [r.turn for r in LU.parse_claude_code([typed, notice, old], "p") if r.kind == "turn"]
+    assert turns == ["ph", "pn", "pc"]                       # each still groups the AI's answer to it

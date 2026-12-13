@@ -275,7 +275,7 @@ func TestUsageRecentFirstJumpsToTheLastDaysThenFillsTheRest(t *testing.T) {
 		t.Fatalf("jumped again: %v", st2.Gap)
 	}
 	// progress counts the skipped part as not read
-	pr := usageProgress([]usageFile{*f}, st.Off, st.Gap, map[string]bool{})
+	pr := usageProgress([]usageFile{*f}, st.Off, st.Gap, map[string]bool{}, time.Time{})
 	if pr["claude-code"]["done"] != 0 {
 		t.Fatalf("progress %v", pr)
 	}
@@ -356,8 +356,35 @@ func TestUsageAFileWithNothingRecentIsAllOlderHistory(t *testing.T) {
 	if g, ok := st.Gap[p]; !ok || st.Off[p] != f.size || g.From != 0 || g.To != f.size {
 		t.Fatalf("off %d gap %+v size %d", st.Off[p], st.Gap[p], f.size)
 	}
-	pr := usageProgress([]usageFile{*f}, st.Off, st.Gap, map[string]bool{})["claude-code"]
+	pr := usageProgress([]usageFile{*f}, st.Off, st.Gap, map[string]bool{}, time.Time{})["claude-code"]
 	if pr["ahead"] != 0 || pr["done"] != 0 || pr["total"] != f.size {
+		t.Fatalf("progress %v", pr)
+	}
+}
+
+func TestUsageOlderDaysOnlyWhenAskedAndTheAskedRangeIsMeasured(t *testing.T) {
+	want := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	g := usageGap{From: 0, Cs: 800, At: 800, To: 800, Ct: "2026-12-07T00:00:00Z"}
+	if g.wanted(time.Time{}) {
+		t.Fatal("nobody asked: no older days")
+	}
+	if !g.wanted(want) {
+		t.Fatal("asked back past the gap's newest read day: keep filling")
+	}
+	old := usageGap{From: 0, Cs: 300, At: 300, To: 300, Ct: "2026-12-01T00:00:00Z"}
+	if old.wanted(want) {
+		t.Fatal("filled back past the asked day: stop")
+	}
+	if !(usageGap{From: 0, Cs: 300, At: 400, To: 500, Ct: "2026-12-01T00:00:00Z"}).wanted(want) {
+		t.Fatal("a started chunk is read to its end")
+	}
+	src := &usageSource{Key: "claude-code"}
+	files := []usageFile{
+		{src: src, path: "new", size: 1000, mtime: want.Add(48 * time.Hour)},
+		{src: src, path: "older", size: 500, mtime: want.Add(-time.Hour)},
+	}
+	pr := usageProgress(files, map[string]int64{"new": 1000, "older": 0}, map[string]usageGap{"new": g}, map[string]bool{}, want)["claude-code"]
+	if pr["range"] != 1000 || pr["range_left"] != 800 || pr["ahead"] != 500 {
 		t.Fatalf("progress %v", pr)
 	}
 }

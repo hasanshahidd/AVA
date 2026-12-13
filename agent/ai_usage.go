@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	usageRunBudget  = 3 * time.Minute // per run (runs every 5 minutes)
-	usageReadBudget = 96 << 20        // raw bytes read per run
+	usageRunBudget  = 3 * time.Minute // per pass (a pass a minute; back to back while one stopped at its budget)
+	usageReadBudget = 256 << 20       // raw bytes read per pass
+	usagePassPause  = 2 * time.Second // between back-to-back passes
 	usagePushBytes  = 2 << 20         // sliced lines per push
 	usageMaxLine    = 8 << 20         // one line may be this long; longer ones are skipped
 	usageMaxFiles   = 20000
@@ -132,8 +133,15 @@ func usageStart(apiToken string) {
 				fmt.Fprintln(os.Stderr, "AI usage: panic:", r)
 			}
 		}()
-		if err := usageRun(apiToken, time.Now().Add(usageRunBudget)); err != nil {
-			fmt.Fprintln(os.Stderr, "AI usage:", err)
+		for { // back to back while a pass stopped at its budget: the last day, or days a user asked for
+			more, err := usageRun(apiToken, time.Now().Add(usageRunBudget))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "AI usage:", err)
+			}
+			if err != nil || !more {
+				return
+			}
+			time.Sleep(usagePassPause)
 		}
 	}()
 }
@@ -487,7 +495,9 @@ func usageSaveState(st usageState) {
 	}
 }
 
-func usageProgress(files []usageFile, off map[string]int64, gap map[string]usageGap, unreadable map[string]bool) map[string]map[string]int64 {
+// range / range_left: the days a user asked for (want). shortcut: a file changed since want counts whole, so a long
+// session begun before it overstates the range's size (exact needs a time search per file); left stays exact.
+func usageProgress(files []usageFile, off map[string]int64, gap map[string]usageGap, unreadable map[string]bool, want time.Time) map[string]map[string]int64 {
 	out := map[string]map[string]int64{}
 	for _, f := range files {
 		if unreadable[f.path] { // left out: the bar can reach 100%
@@ -509,6 +519,13 @@ func usageProgress(files []usageFile, off map[string]int64, gap map[string]usage
 		d["done"] += done
 		d["files"]++
 		d["ahead"] += max(0, f.size-off[f.path]) // not read yet outside the older part: new and last-day activity
+		if !want.IsZero() && !f.mtime.Before(want) {
+			d["range"] += f.size
+			d["range_left"] += max(0, f.size-off[f.path])
+			if g, ok := gap[f.path]; ok && g.wanted(want) {
+				d["range_left"] += g.unread()
+			}
+		}
 	}
 	return out
 }
@@ -655,10 +672,11 @@ func cloneState(st usageState) usageState {
 	return n
 }
 
-func usageRun(apiToken string, deadline time.Time) error {
+// usageRun reads one pass; more: it stopped at its byte or time budget, so another pass has more to read.
+func usageRun(apiToken string, deadline time.Time) (bool, error) {
 	spec := usageSpecFromCache()
 	if spec == nil {
-		return nil
+		return false, nil
 	}
 	files := usageFiles(spec, aiHomes(runtime.GOOS))
 	// whole files and databases first: each is read only when it changed, so a long session-log backlog (read in
@@ -693,10 +711,11 @@ func usageRun(apiToken string, deadline time.Time) error {
 	sibs := map[string]map[string]any{}
 	var pending []usagePushFile
 	pendingBytes, readTotal, pushed := 0, 0, false
+	more := func() bool { return readTotal >= usageReadBudget || !time.Now().Before(deadline) }
 	next := cloneState(st) // positions of what is pending; saved once the server stored it
 	flush := func() error {
 		rb, code, err := post(base()+"/api/agents/ai-usage", apiToken, map[string]any{
-			"files": pending, "progress": usageProgress(files, next.Off, next.Gap, unreadable), "resumed": resumed})
+			"files": pending, "progress": usageProgress(files, next.Off, next.Gap, unreadable, want), "resumed": resumed})
 		if err != nil {
 			return err
 		}
@@ -752,7 +771,7 @@ func usageRun(apiToken string, deadline time.Time) error {
 				lines = append(usageHeader(f, 0, sibs), lines...)
 			}
 			if err := add(f, lines); err != nil {
-				return err
+				return false, err
 			}
 		case "sqlite":
 			if next.Mark[f.path] == usageMarker(f) {
@@ -769,7 +788,7 @@ func usageRun(apiToken string, deadline time.Time) error {
 				next.Off[f.path], next.Mark[f.path] = f.size, usageMarker(f)
 			}
 			if err := add(f, rows); err != nil {
-				return err
+				return false, err
 			}
 		default: // jsonl, markdown
 			usageTailFirst(f, &next, recent)
@@ -790,7 +809,7 @@ func usageRun(apiToken string, deadline time.Time) error {
 				next.Off[f.path] = to
 				next.Line[f.path] += n
 				if err := add(f, lines); err != nil {
-					return err
+					return false, err
 				}
 				if to >= f.size {
 					break
@@ -798,13 +817,12 @@ func usageRun(apiToken string, deadline time.Time) error {
 			}
 		}
 	}
-	// then the older parts recent-first skipped, newest file first and newest days first: a small share of each run,
-	// or all that is left of it while a user waits for days not read yet (spec.Want)
-	backfill := 0
+	// then the older parts recent-first skipped, newest file first and newest days first: only while a user asks for
+	// days not read yet (want); the last day alone is read without asking
 	for i := range files {
 		f := &files[i]
 		for g, ok := next.Gap[f.path]; ok && readTotal < usageReadBudget && time.Now().Before(deadline); g, ok = next.Gap[f.path] {
-			if backfill >= usageBackfillBudget && !g.wanted(want) {
+			if !g.wanted(want) {
 				break
 			}
 			if g.At >= g.To { // start the next chunk back in time
@@ -819,7 +837,6 @@ func usageRun(apiToken string, deadline time.Time) error {
 				break
 			}
 			readTotal += raw
-			backfill += raw
 			if to == g.At {
 				to = g.To // a cut line at the chunk's end: nothing more to read in it
 			}
@@ -833,14 +850,14 @@ func usageRun(apiToken string, deadline time.Time) error {
 				next.Gap[f.path] = g
 			}
 			if err := add(f, lines); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 	if len(pending) > 0 || !pushed && len(files) > 0 { // the rest, or just the progress when nothing was new
-		return flush()
+		return more(), flush()
 	}
-	return nil
+	return more(), nil
 }
 
 // usageTailFirst: a recent-first file whose unread part starts before spec.Recent jumps to its first line from
@@ -869,9 +886,8 @@ func usageTailFirst(f *usageFile, st *usageState, recent time.Time) {
 }
 
 const (
-	usageRecentMin      = 1 << 20  // less unread than this: read the file in order
-	usageBackfillChunk  = 8 << 20  // the older part is filled back in time in steps of this size
-	usageBackfillBudget = 16 << 20 // raw bytes of older history per run when no user is waiting for it
+	usageRecentMin     = 1 << 20 // less unread than this: read the file in order
+	usageBackfillChunk = 8 << 20 // the older part is filled back in time in steps of this size
 )
 
 // usageGap: the older part of a file recent-first skipped, [From, To) still unread except [At, To) of the current
@@ -886,13 +902,14 @@ type usageGap struct {
 
 func (g usageGap) unread() int64 { return (g.Cs - g.From) + (g.To - g.At) }
 
-// wanted: a user waits for history back to want and this gap has not filled back that far yet.
+// wanted: a user waits for history back to want and this gap has not filled back that far yet (a chunk started
+// is read to its end: its later lines may be inside the asked-for days).
 func (g usageGap) wanted(want time.Time) bool {
 	if want.IsZero() {
 		return false
 	}
 	t, err := time.Parse(time.RFC3339Nano, g.Ct)
-	return err != nil || !t.Before(want)
+	return err != nil || !t.Before(want) || g.At < g.To
 }
 
 // usageNextChunk starts the next chunk back in time: the line start at or after max(From, To-chunk) up to To.

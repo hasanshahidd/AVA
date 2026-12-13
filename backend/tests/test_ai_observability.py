@@ -1601,7 +1601,7 @@ def test_sources_carry_their_read_progress(env):
     key = new_key(env)
     ok(post(env, "traces", trace(), key))
     src = env["client"].get("/ai-observability/sources").json()["sources"][0]
-    assert src["sync"] == {"origin": None, "at": None, "files": None, "done": 0, "total": 0, "percent": None, "ahead": None}
+    assert src["sync"] == {"origin": None, "at": None, "files": None, "done": 0, "total": 0, "percent": None, "ahead": None, "range": None}
 
     def reading(db):
         s = db.query(AiObsSource).one()

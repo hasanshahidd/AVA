@@ -29,7 +29,7 @@ EDIT = "admin:settings:edit"
 router = APIRouter(prefix="/ai-observability", tags=["AI observability"])
 require_view = require_permission(VIEW)
 require_edit = require_permission(EDIT)
-Range = Literal["15m", "1h", "24h", "7d", "30d"]
+Range = Literal["15m", "1h", "24h", "2d", "3d", "7d", "14d", "30d", "60d", "90d"]
 MAX_DELETE_IDS = 1000
 AUDIT_IDS = 5000
 PLACEHOLDER_KEY = "<your CAIVA ingest key>"
@@ -68,6 +68,8 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 def insights(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
+    from .local_usage import ask_range
+    ask_range(db, _tenant(db), stats.window(range)[0], host_id, source_id)   # older days: the PCs read them now
     return stats.insights(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent, host_id=host_id)
 
 
@@ -79,6 +81,8 @@ def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
+    from .local_usage import ask_range
+    ask_range(db, tid, stats.window(range)[0], host_id, source_id)          # older days: the PCs read them now
     text = check_permission(user, db, EDIT)
     out = stats.sessions_list(db, tid, rng=range, q=q, source_id=source_id, status=status, include_gateway=gateway,
                               page=page, page_size=page_size, sort=sort, with_text=text, stream=stream, agent=agent,

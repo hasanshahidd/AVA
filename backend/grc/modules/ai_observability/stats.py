@@ -25,7 +25,9 @@ from sqlalchemy.orm import Session
 from .models import AiObsMetricPoint, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
 
 RANGES = {"15m": (timedelta(minutes=15), "minute"), "1h": (timedelta(hours=1), "minute"),
-          "24h": (timedelta(hours=24), "hour"), "7d": (timedelta(days=7), "hour"), "30d": (timedelta(days=30), "day")}
+          "24h": (timedelta(hours=24), "hour"), "2d": (timedelta(days=2), "hour"), "3d": (timedelta(days=3), "hour"),
+          "7d": (timedelta(days=7), "hour"), "14d": (timedelta(days=14), "day"), "30d": (timedelta(days=30), "day"),
+          "60d": (timedelta(days=60), "day"), "90d": (timedelta(days=90), "day")}
 ROW_CAP = 100_000                 # turns / spans read for one chart (shortcut: Python bucketing; SQL rollups past this)
 GATEWAY = "AI gateway"
 _COST = ("cost.usage", "cost_usage")
@@ -89,7 +91,10 @@ def sync_view(s: AiObsSource) -> Dict[str, Any]:
     done, total = s.sync_done or 0, s.sync_total or 0
     return {"origin": s.sync_origin, "at": iso(s.synced_at), "files": s.sync_files, "done": done, "total": total,
             "percent": round(100 * done / total, 1) if total else None,
-            "ahead": s.sync_ahead}   # bytes of new / last-24-hour history still unread (None: an older agent)
+            "ahead": s.sync_ahead,   # bytes of new / last-24-hour history still unread (None: an older agent)
+            # the older days a user asked for: their size and what is left to read (None until measured)
+            "range": {"since": iso(s.want_since), "total": s.sync_range, "left": s.sync_range_left}
+            if s.want_since else None}
 
 
 def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:

@@ -7,17 +7,25 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
-import { DEFAULT_STREAM, QK, getSources, type Filters, type Source } from './_api';
+import { DEFAULT_STREAM, QK, getSources, type Filters, type Source, type SyncProgress } from './_api';
 import { Empty, SourceMark } from './_ui';
 
 const MAX_ROWS = 4;                       // more programs reading than this: one summary line
-const READING_LINE = "Reading this PC's AI history: the last 24 hours first, then older days. New sessions appear as they are read.";
+const READING_LINE = "The last 24 hours are read on their own; older days are read when you pick a longer range. New chats arrive every minute.";
 
 export const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 export const pctText = (p: number) => `${p.toFixed(p < 10 ? 1 : 0)}%`;
-export const isReading = (s: Source) => !!s.sync && s.sync.total > 0 && (s.sync.percent ?? 0) < 100;
-export const hostOf = (s: Source) => s.host_asset_name || s.host_name || 'this PC';
 const READY_BELOW = 1e6;                  // a live session is always a little ahead: under this the last 24 h count as read
+/** Agents >= 1.4.4 read the last 24 hours, then only the older days a user picks: reading = either is unfinished.
+ *  Older agents read the whole history: reading = under 100%. */
+export const syncReading = (y?: SyncProgress | null) => !!y && (y.ahead != null
+  ? y.ahead >= READY_BELOW || (!!y.range && (y.range.left == null || y.range.left > 0))
+  : y.total > 0 && (y.percent ?? 0) < 100);
+export const isReading = (s: Source) => syncReading(s.sync);
+export const shortDay = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** The picked older days: percent read, or null while the PC measures them. */
+export const rangePct = (y: SyncProgress) => (y.range?.total ? (100 * (y.range.total - (y.range.left ?? y.range.total))) / y.range.total : null);
+export const hostOf = (s: Source) => s.host_asset_name || s.host_name || 'this PC';
 /** The last 24 hours (and anything new) are read: only older history is left. False when not known. */
 export const recentReady = (s: Source) => s.sync?.ahead != null && s.sync.ahead < READY_BELOW;
 
@@ -41,10 +49,41 @@ export function useSources() {
   });
 }
 
+/** What is being read, summed: an older agent's whole history; a newer one's picked days (the last 24 h have no total). */
 function overall(rows: Source[]) {
-  const done = rows.reduce((n, s) => n + (s.sync?.done ?? 0), 0);
-  const total = rows.reduce((n, s) => n + (s.sync?.total ?? 0), 0);
+  let done = 0, total = 0;
+  for (const s of rows) {
+    const y = s.sync;
+    if (!y) continue;
+    if (y.ahead == null) { done += y.done; total += y.total; } else if (y.range?.total) { total += y.range.total; done += y.range.total - (y.range.left ?? y.range.total); }
+  }
   return { done, total, percent: total ? (100 * done) / total : 0 };
+}
+
+/** One program's reading: "Last 24 h: 30 MB left" and, for days a user picked, their own bar with their real size. */
+function RowParts({ s }: { s: Source }) {
+  const y = s.sync;
+  if (!y) return null;
+  if (y.ahead == null) {                  // an older agent: one bar for the whole history
+    const p = y.percent ?? 0;
+    return (<>
+      <Bar percent={p} label={`${s.label} on ${hostOf(s)}: ${Math.round(p)}% read`} />
+      <span className="font-semibold tabular-nums" style={{ color: T.text }}>{pctText(p)}</span>
+      <span className="tabular-nums" style={{ color: T.muted }}>{gb(y.done)} of {gb(y.total)}</span>
+    </>);
+  }
+  const rp = rangePct(y);
+  return (<>
+    <RecentState s={s} />
+    {y.range && (y.range.left == null || y.range.left > 0) && (<>
+      <span style={{ color: T.muted }}>· since {shortDay(y.range.since)}:</span>
+      {rp == null ? <span style={{ color: T.muted }}>measuring…</span> : (<>
+        <Bar percent={rp} label={`${s.label} on ${hostOf(s)}, since ${shortDay(y.range.since)}: ${Math.round(rp)}% read`} />
+        <span className="font-semibold tabular-nums" style={{ color: T.text }}>{pctText(rp)}</span>
+        <span className="tabular-nums" style={{ color: T.muted }}>{gb((y.range.total ?? 0) - (y.range.left ?? 0))} of {gb(y.range.total ?? 0)}</span>
+      </>)}
+    </>)}
+  </>);
 }
 
 export function Bar({ percent, label, width = 120 }: { percent: number; label: string; width?: number }) {
@@ -69,13 +108,13 @@ export function ReadingBanner({ rows }: { rows: Source[] }) {
         <Loader2 size={14} className="animate-spin" style={{ color: T.base }} aria-hidden />
         {many ? (
           <>
-            <b style={{ color: T.text }}>Reading the AI history of {rows.length} programs on {pcs} PC{pcs === 1 ? '' : 's'}: {pctText(all.percent)}</b>
-            <Bar percent={all.percent} label={`AI history read: ${Math.round(all.percent)}%`} />
+            <b style={{ color: T.text }}>Reading the AI history of {rows.length} programs on {pcs} PC{pcs === 1 ? '' : 's'}{all.total ? `: ${pctText(all.percent)}` : ''}</b>
+            {all.total > 0 && <Bar percent={all.percent} label={`AI history read: ${Math.round(all.percent)}%`} />}
+            {all.total > 0 && <span className="tabular-nums" style={{ color: T.muted }}>{gb(all.done)} of {gb(all.total)}</span>}
             {rows.some((s) => s.sync?.ahead != null) && (
               <span className="font-semibold" style={{ color: rows.every(recentReady) ? T.success : T.base }}>
                 · last 24 h read on {rows.filter(recentReady).length} of {rows.length}
               </span>)}
-            <span className="tabular-nums" style={{ color: T.muted }}>{gb(all.done)} of {gb(all.total)}</span>
             <button type="button" className={`ml-1 font-semibold hover:underline ${focusRing}`} style={{ color: T.base }} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
               {open ? 'Hide each' : 'Show each'}
             </button>
@@ -86,17 +125,12 @@ export function ReadingBanner({ rows }: { rows: Source[] }) {
       {(!many || open) && (
         <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0">
           {rows.map((s) => {
-            const p = s.sync?.percent ?? 0;
             return (
               <li key={s.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]" data-obs-reading-row={s.id}>
                 <SourceMark catalogueKey={s.catalogue_key} name={s.label} size={16} />
                 <span className="font-semibold" style={{ color: T.text }}>{hostOf(s)}</span>
                 <span style={{ color: T.ink2 }}>{s.label}</span>
-                <RecentState s={s} />
-                {s.sync?.ahead != null && <span style={{ color: T.muted }}>· all history</span>}
-                <Bar percent={p} label={`${s.label} on ${hostOf(s)}: ${Math.round(p)}% read`} />
-                <span className="font-semibold tabular-nums" style={{ color: T.text }}>{pctText(p)}</span>
-                <span className="tabular-nums" style={{ color: T.muted }}>{gb(s.sync?.done ?? 0)} of {gb(s.sync?.total ?? 0)}</span>
+                <RowParts s={s} />
               </li>
             );
           })}
@@ -117,8 +151,8 @@ export function useReadingNote(f: Filters): ReadingNote | null {
   const { percent } = overall(rows);
   const who = hosts.length === 1 ? `${hosts[0]}'s` : `${hosts.length} PCs'`;
   if (rows.every(recentReady))            // nothing recent is waiting: an empty recent range really had no AI use
-    return { title: `${who[0].toUpperCase()}${who.slice(1)} last 24 hours are read; older history ${pctText(percent)}`, percent,
-      body: 'Nothing in this range. Days older than 24 hours appear as the older history is read.' };
+    return { title: `${who[0].toUpperCase()}${who.slice(1)} last 24 hours are read; the older days you picked: ${pctText(percent)}`, percent,
+      body: 'Nothing in this range yet. The older days appear as the PC reads them (it started when you picked the range).' };
   return { title: `Still reading ${who} AI history (${pctText(percent)})`, percent,
     body: 'Sessions appear as they are read: the last 24 hours first, then older days.' };
 }

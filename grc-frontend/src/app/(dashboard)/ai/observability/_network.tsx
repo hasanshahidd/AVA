@@ -7,7 +7,8 @@ import { AiNetUsage } from '../../assets/_ai/AiNetUsage';
 import { Box, Empty } from './_ui';
 import { RANGES, type Range } from './_api';
 
-const MINUTES: Record<Range, number> = { '15m': 15, '1h': 60, '24h': 1440, '7d': 10_080, '30d': 43_200 };
+const MINUTES: Record<Range, number> = { '15m': 15, '1h': 60, '24h': 1440, '2d': 2880, '3d': 4320, '7d': 10_080, '14d': 20_160,
+  '30d': 43_200, '60d': 86_400, '90d': 129_600 };
 
 export function NetworkTab({ range, setRange }: { range: Range; setRange: (r: Range) => void }) {
   // whole minutes, so the query key (and the request) stays the same between renders

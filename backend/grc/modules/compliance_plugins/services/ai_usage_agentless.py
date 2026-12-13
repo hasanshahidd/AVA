@@ -11,7 +11,7 @@ import json
 import re
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 READ_CHUNK = 1 << 20              # bytes per file per read
 BIG_LINE = 8 << 20                # one line may be this long (pictures, big tool output); longer lines are skipped
-SCAN_BYTES = 48 << 20             # read per scan
+SCAN_BYTES = 160 << 20            # read per scan
 SCAN_SECONDS = 240
 PUSH_BYTES = 4 << 20              # sliced lines stored per push
 MAX_LIST = 20000
@@ -289,11 +289,24 @@ def _save_positions(db: Session, tenant_id: int, host, pos: Dict[str, Dict[str, 
     db.commit()
 
 
-def _progress(files: List[Dict[str, Any]], pos: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
+def _progress(files: List[Dict[str, Any]], pos: Dict[str, Dict[str, Any]],
+              wish_at: Optional[datetime] = None) -> Dict[str, Dict[str, int]]:
+    """Read progress per program; with wish_at also the asked-for days (range / range_left). shortcut: as the agent,
+    a file changed since wish_at counts whole in range."""
     out: Dict[str, Dict[str, int]] = {}
     for f in files:
         d = out.setdefault(f["key"], {"total": 0, "done": 0, "files": 0, "ahead": 0})
         d["ahead"] += max(0, f["size"] - int(pos.get(f["key"], {}).get(f["path"], 0) or 0))
+        if wish_at is not None:
+            d.setdefault("range", 0)
+            d.setdefault("range_left", 0)
+            changed = datetime.fromtimestamp(max(f["mtime"], f.get("wal_mtime") or 0), timezone.utc).replace(tzinfo=None)
+            if changed >= wish_at:
+                d["range"] += f["size"]
+                d["range_left"] += max(0, f["size"] - int(pos.get(f["key"], {}).get(f["path"], 0) or 0))
+                g = pos.get(f["key"], {}).get("g|" + f["path"])
+                if g and (_when(g[2]) is None or _when(g[2]) >= wish_at):
+                    d["range_left"] += g[1] - g[0]
         d["total"] += f["size"]
         g = pos.get(f["key"], {}).get("g|" + f["path"])
         d["done"] += max(0, min(int(pos.get(f["key"], {}).get(f["path"], 0) or 0), f["size"]) - (g[1] - g[0] if g else 0))
@@ -304,7 +317,7 @@ def _progress(files: List[Dict[str, Any]], pos: Dict[str, Dict[str, Any]]) -> Di
 RECENT_MIN = 1 << 20              # less unread than this: a file is read in order
 PROBE = 64 << 10                  # bytes read at each step of the search for the recent part
 GAP_CHUNK = 4 << 20               # the skipped older part is read back in time in pieces of this size
-BACKFILL_BYTES = 8 << 20          # of older history per scan when no user waits for it
+MAX_PASSES = 30                   # scans back to back while one stopped at SCAN_BYTES (more is waiting)
 
 
 def _objs(lines: List[bytes], s: Dict[str, Any], spec: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -424,6 +437,8 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
             pos[f["key"]]["l|" + f["path"]] = 0
             pos[f["key"]]["g|" + f["path"]] = None
     started, read_total, stored = time.monotonic(), 0, {"lines": 0, "pushes": 0}
+    wish = LU.wanted_since(db, tid, host.id)        # older days a user asked for (None: the last day only)
+    wish_at = _when(wish) if wish else None
     pending: List[Dict[str, Any]] = []
     pending_bytes, pending_pos = 0, []
     sibs: Dict[str, Dict[str, Any]] = {}
@@ -443,7 +458,7 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
             return
         for k, p, o in pending_pos:
             pos[k][p] = o
-        LU.store_push(db, tid, host, {"files": pending, "progress": _progress(files, pos)}, origin="agentless")
+        LU.store_push(db, tid, host, {"files": pending, "progress": _progress(files, pos, wish_at)}, origin="agentless")
         _save_positions(db, tid, host, pos)
         stored["lines"] += sum(len(x["lines"]) for x in pending)
         stored["pushes"] += 1
@@ -484,20 +499,16 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
         todo = nxt + todo[16:]
     # the older parts the jump skipped, newest file first and newest days first: a little each scan, or all the
     # scan has left while a user waits for days not read yet
-    wish = LU.wanted_since(db, tid, host.id)
-    wish_at = _when(wish) if wish else None
-    back = 0
     for f in files:
         gk = "g|" + f["path"]
         while pos[f["key"]].get(gk) and read_total < SCAN_BYTES and time.monotonic() - started < SCAN_SECONDS:
             frm, to, ct = pos[f["key"]][gk]
-            if back >= BACKFILL_BYTES and not (wish_at and (_when(ct) is None or _when(ct) >= wish_at)):
-                break
+            if not (wish_at and (_when(ct) is None or _when(ct) >= wish_at)):
+                break                               # older days only while a user asks for them
             at = max(frm, to - GAP_CHUNK)
             db.commit()
             chunk = remote.read([(f["path"], at, to - at)])[0]
             read_total += len(chunk)
-            back += len(chunk)
             cut = 0
             if at > frm:                            # the line cut at `at` belongs to the next chunk back
                 cut = chunk.find(b"\n") + 1 or len(chunk)   # shortcut: one line longer than GAP_CHUNK is skipped
@@ -547,7 +558,7 @@ def collect_usage(db: Session, host, creds: Dict[str, Any], transport: str) -> D
         flush()
     flush()
     if not stored["pushes"] and files:              # nothing new: still record the progress and the scan time
-        LU.store_push(db, tid, host, {"files": [], "progress": _progress(files, pos)}, origin="agentless")
+        LU.store_push(db, tid, host, {"files": [], "progress": _progress(files, pos, wish_at)}, origin="agentless")
     return {"files": len(files), "read_bytes": read_total, **stored,
             "left": sum(max(0, f["size"] - int(pos[f["key"]].get(f["path"], 0) or 0)) for f in files)}
 
@@ -667,8 +678,11 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
                 db.rollback()
         if host is None or not ai_discovery_enabled(db, tenant_id) or _agent_reads(db, tenant_id, host_id):
             return None
-        out = collect_usage(db, host, creds, transport)
-        logger.info("AI usage (agentless) for host %s: %s", host_id, out)
+        for _ in range(MAX_PASSES):                 # again at once while a scan stopped at its byte budget
+            out = collect_usage(db, host, creds, transport)
+            logger.info("AI usage (agentless) for host %s: %s", host_id, out)
+            if (out.get("read_bytes") or 0) < SCAN_BYTES:
+                break
         return out
     except Exception:  # noqa: BLE001 - the next rescan continues from the last stored position
         db.rollback()

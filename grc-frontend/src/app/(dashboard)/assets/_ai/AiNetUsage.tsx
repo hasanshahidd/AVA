@@ -37,13 +37,27 @@ const ORIGIN = {
 } as const;
 const mins = (n: number) => (n >= 120 ? `${(n / 60).toFixed(n >= 600 ? 0 : 1)} h` : `${n} min`);
 
-type Props = { hostId?: number; since?: string; until?: string; showHost?: boolean; header?: ReactNode; empty?: ReactNode };
+type Props = { hostId?: number; since?: string; until?: string; showHost?: boolean; header?: ReactNode; empty?: ReactNode;
+  /** an AI app's drawer: only its vendor's AI service (e.g. 'anthropic' for Claude Code), from any program */
+  service?: string };
+
+/** The AI service (network) an AI app's traffic goes to, by its AI item key; undefined: none to show (a local model). */
+export function netServiceOf(aiKey?: string): string | undefined {
+  const k = (aiKey ?? '').toLowerCase();
+  if (k.startsWith('claude') || k.startsWith('anthropic')) return 'anthropic';
+  if (k.startsWith('chatgpt') || k.startsWith('codex') || k.startsWith('openai')) return 'openai';
+  if (k.includes('gemini')) return 'google-gemini';
+  if (k.includes('github-copilot')) return 'github-copilot';
+  return undefined;
+}
 
 /** The section. `header` replaces the default heading (false: none); `empty` shows when nothing was ever seen. */
-export function AiNetUsage({ hostId, since, until, showHost = false, header, empty = null }: Props) {
+export function AiNetUsage({ hostId, since, until, showHost = false, header, empty = null, service }: Props) {
   const params: Params = { host_id: hostId, since, until };
   const q = useQuery({ queryKey: ['ai-obs', 'net-usage', params], queryFn: () => getNetUsage(params), placeholderData: keepPreviousData, refetchInterval: 60_000 });
-  const d = q.data;
+  const d = q.data && service
+    ? { ...q.data, rows: q.data.rows.filter((r) => r.service === service), services: q.data.services.filter((s) => s.key === service) }
+    : q.data;
   if (d && !d.has_data) return <>{empty}</>;     // nothing ever seen here: no empty section
   return (
     <section className="border-t border-[#EEF1F4] py-2.5" data-ai-section-block="net-usage" aria-label="AI services used (network)">
@@ -53,6 +67,10 @@ export function AiNetUsage({ hostId, since, until, showHost = false, header, emp
           <Globe className="h-3.5 w-3.5" aria-hidden />AI services used (network)
         </h3>
       )}
+      <p className="m-0 mb-1.5 text-[11.5px] text-[#64748B]">
+        {service ? `Connections from this PC to ${d?.services[0]?.name ?? 'this app\'s AI service'}, by program (a browser here is a web chat). Times only, no content.`
+          : 'Which program on this PC connected to which AI service, and for how long. Times only, no content: web chats and apps that keep no history show here.'}
+      </p>
       {q.isLoading ? (
         <p role="status" className="m-0 flex items-center gap-1.5 text-[12px] text-[#64748B]"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />Loading AI services…</p>
       ) : q.isError || !d ? (

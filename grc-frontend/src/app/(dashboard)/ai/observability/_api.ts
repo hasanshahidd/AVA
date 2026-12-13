@@ -3,15 +3,19 @@ import apiClient from '@/lib/api';
 
 export { errText } from '../gateway/_api';
 
-export type Range = '15m' | '1h' | '24h' | '7d' | '30d';
-export const RANGES = [{ value: '15m', label: '15 min' }, { value: '1h', label: '1 h' }, { value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
-export const RANGE_KEYS: Range[] = ['15m', '1h', '24h', '7d', '30d'];
+export type Range = '15m' | '1h' | '24h' | '2d' | '3d' | '7d' | '14d' | '30d' | '60d' | '90d';
+export const RANGES = [{ value: '15m', label: '15 min' }, { value: '1h', label: '1 h' }, { value: '24h', label: '24 h' }, { value: '2d', label: '2 days' },
+  { value: '3d', label: '3 days' }, { value: '7d', label: '7 days' }, { value: '14d', label: '14 days' }, { value: '30d', label: '30 days' },
+  { value: '60d', label: '2 months' }, { value: '90d', label: '3 months' }] as const;
+export const RANGE_KEYS: Range[] = RANGES.map((r) => r.value);
 /** The PC / Source / Stream / Sub-agent filters of the monitoring tabs (unset = all). host_id = the PC's asset id. */
 export type Filters = { host_id?: number; source_id?: number; stream?: string; agent?: string };
 /** How far a program's history on its PC has been read (bytes); percent null = size not known yet. */
 export type SyncProgress = { origin: 'agent' | 'agentless' | null; at: string | null; files: number | null; done: number; total: number; percent: number | null;
   /** bytes of new / last-24-hour history not read yet (null: an agent older than 1.4.4) */
-  ahead?: number | null };
+  ahead?: number | null;
+  /** older days a user asked for: their size and what is left to read (null until the PC measured them) */
+  range?: { since: string; total: number | null; left: number | null } | null };
 /** A source sent without a stream-name header is on this stream. */
 export const DEFAULT_STREAM = 'default';
 
@@ -98,7 +102,8 @@ export type LocalUsage = {
 export type LocalUsageParams = { key?: string; since?: string; until?: string; host_user?: string; offset?: number; limit?: number };
 
 /** A page of a session as a chat (GET /sessions/{id}/conversation). */
-export type ChatItem = { role: 'prompt' | 'reply' | 'tool_input' | 'tool_output'; text: string; truncated: boolean;
+/** role 'event' = a message no person typed (a background task finished, another AI session, a system notice). */
+export type ChatItem = { role: 'prompt' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
   secrets_masked: number; pii_masked: boolean; span_id: string | null; tool: string | null; tool_status: 'ok' | 'error' | null; tool_ms: number | null };
 /** idx is the prompt's number in the whole session (whatever the filter); duration_ms is its active time. */
 export type ChatTurn = { id: number; idx: number; started_at: string | null; ended_at: string | null; duration_ms: number; first_token_ms: number | null;

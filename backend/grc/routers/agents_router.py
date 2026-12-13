@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.4.4"
+AGENT_VERSION = "1.4.5"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -1206,7 +1206,10 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
     # `software`: tracked software on this agent's host waiting for an agent-side scan (asset Track-as-asset,
     # services/software_track.queue_agent_scan). Agents that do not know the field ignore it; the agent posts what
     # it finds to POST /agents/software-results.
-    return {"jobs": jobs, "count": len(jobs), "software": software}
+    from grc.modules.ai_observability.local_usage import wants_reading
+    # a user asked for older AI history than read so far: the agent (>= 1.4.5) starts reading it within ~15 s
+    return {"jobs": jobs, "count": len(jobs), "software": software,
+            "ai_usage": bool(agent.asset_id) and wants_reading(db, agent.tenant_id, agent.asset_id)}
 
 
 _IIS_NAME = _re.compile(r"internet information services|^iis\b(?!.*express)", _re.I)

@@ -17,9 +17,9 @@ import { BrandLogo } from '@/components/ui/BrandLogo';
 import { usePermissions } from '@/hooks/usePermissions';
 import { getLocalUsage, QK, type LocalUsage, type LocalUsageSession } from '../../ai/observability/_api';
 import { DateTimeRange, shortWhen } from '../../ai/observability/_ui';
-import { gb, pctText } from '../../ai/observability/_reading';
+import { gb, pctText, rangePct, shortDay, syncReading } from '../../ai/observability/_reading';
 import { compact, Metric, ms, usd } from './AiActivity';
-import { AiNetUsage } from './AiNetUsage';
+import { AiNetUsage, netServiceOf } from './AiNetUsage';
 import type { AiItem } from './aiApi';
 
 const MUTED = 'text-[#94A3B8]';
@@ -31,14 +31,21 @@ const RULE_HITS_HELP = 'Prompts, answers or tool steps that broke an AI rule, e.
 const BY = { agent: 'the CAIVA agent on this host, every 5 minutes', agentless: 'the agentless scan, at each scan and rescan' } as const;
 const lastPart = (p?: string | null) => (p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p : null);
 
-type Preset = 'today' | '24h' | '7d' | '30d' | 'custom';
-const PRESETS: { v: Preset; l: string }[] = [{ v: 'today', l: 'Today' }, { v: '24h', l: '24 h' }, { v: '7d', l: '7 days' }, { v: '30d', l: '30 days' }, { v: 'custom', l: 'Custom' }];
-const DAYS: Record<string, number> = { '24h': 1, '7d': 7, '30d': 30 };
+type Preset = 'today' | '24h' | '2d' | '3d' | '7d' | '14d' | '30d' | '60d' | '90d' | 'custom';
+const PRESETS: { v: Preset; l: string }[] = [{ v: 'today', l: 'Today' }, { v: '24h', l: '24 h' }, { v: '2d', l: '2 days' }, { v: '3d', l: '3 days' },
+  { v: '7d', l: '7 days' }, { v: '14d', l: '14 days' }, { v: '30d', l: '30 days' }, { v: '60d', l: '2 months' }, { v: '90d', l: '3 months' }, { v: 'custom', l: 'Custom' }];
+const DAYS: Record<string, number> = { '24h': 1, '2d': 2, '3d': 3, '7d': 7, '14d': 14, '30d': 30, '60d': 60, '90d': 90 };
 // the default: the agent reads the last 24 hours of a program's history first, so this range fills in soonest
 const DEFAULT_PRESET: Preset = '24h';
 const presetSince = (p: Preset) => (p === 'today' ? new Date(new Date().setHours(0, 0, 0, 0)) : new Date(Date.now() - (DAYS[p] ?? 1) * DAY)).toISOString();
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-const readingNow = (p: Program) => !!p.sync.total && (p.sync.percent ?? 0) < 100;
+const OBS_DAYS: [number, string][] = [[1, '24h'], [2, '2d'], [3, '3d'], [7, '7d'], [14, '14d'], [30, '30d'], [60, '60d'], [90, '90d']];
+/** AI Observability's range covering this one (it has fixed ranges back from now). */
+const obsRange = (r: Range) => {
+  const days = r.preset in DAYS ? DAYS[r.preset] : r.since ? (Date.now() - new Date(r.since).getTime()) / DAY : 1;
+  return (OBS_DAYS.find(([d]) => d >= days - 0.01) ?? OBS_DAYS[OBS_DAYS.length - 1])[1];
+};
+const readingNow = (p: Program) => syncReading(p.sync);
 type Range = { preset: Preset; since?: string; until?: string };
 
 type Program = LocalUsage['programs'][number];
@@ -73,7 +80,32 @@ function RangeControl({ r, set }: { r: Range; set: (r: Range) => void }) {
 
 /** One line per program whose history is still being read. */
 function SyncLine({ p }: { p: Program }) {
-  const { done, total, percent, files } = p.sync;
+  const { done, total, percent, files, ahead, range } = p.sync;
+  if (ahead != null) {                    // agents >= 1.4.4: the last 24 h, then only the older days a user picked
+    if (!readingNow(p)) return null;
+    const rp = rangePct(p.sync);
+    return (
+      <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#475569]" data-ai-usage-sync={rp ?? 0}>
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#005B96]" aria-hidden />
+        <b className="font-semibold text-[#0F172A]">{p.name}</b>
+        {ahead < 1e6 ? <b className="font-semibold text-[#047857]">last 24 h ✓ read</b> : <b className="font-semibold text-[#005B96]">last 24 h: {gb(ahead)} left</b>}
+        {range && (range.left == null || range.left > 0) && (
+          <>
+            <span className={MUTED}>· since {shortDay(range.since)}:</span>
+            {rp == null ? <span className={MUTED}>measuring…</span> : (
+              <>
+                <span className="h-1.5 w-[72px] overflow-hidden rounded-full bg-[#EEF1F4]" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+                  aria-valuenow={Math.round(rp)} aria-label={`${p.name} since ${shortDay(range.since)}: ${Math.round(rp)}% read`}>
+                  <span className="block h-full rounded-full bg-[#005B96] transition-[width] duration-700" style={{ width: `${Math.max(3, rp)}%` }} />
+                </span>
+                <span className="tabular-nums">{pctText(rp)} ({gb((range.total ?? 0) - (range.left ?? 0))} of {gb(range.total ?? 0)})</span>
+              </>
+            )}
+          </>
+        )}
+      </p>
+    );
+  }
   if (!total || percent == null || percent >= 100) return null;
   return (
     <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#475569]" data-ai-usage-sync={percent}>
@@ -83,10 +115,7 @@ function SyncLine({ p }: { p: Program }) {
         aria-valuenow={Math.round(percent)} aria-label={`${p.name} history read: ${Math.round(percent)}%`}>
         <span className="block h-full rounded-full bg-[#005B96] transition-[width] duration-700" style={{ width: `${Math.max(3, percent)}%` }} />
       </span>
-      <span className={MUTED}>({gb(done)} of {gb(total)} in {files ?? 0} session file{files === 1 ? '' : 's'}) ·{' '}
-        {p.sync.ahead == null ? 'the last 24 hours are read first'
-          : p.sync.ahead < 1e6 ? <b className="font-semibold text-[#047857]">last 24 h ✓ read</b>
-          : <b className="font-semibold text-[#005B96]">last 24 h: {gb(p.sync.ahead)} left</b>}</span>
+      <span className={MUTED}>({gb(done)} of {gb(total)} in {files ?? 0} session file{files === 1 ? '' : 's'}) · the last 24 hours are read first</span>
     </p>
   );
 }
@@ -98,8 +127,8 @@ function Coverage({ d, progs }: { d: LocalUsage; progs: Program[] }) {
   return (
     <p className="m-0 text-[11.5px] text-[#475569]" data-ai-usage-coverage={reading.length ? 'reading' : 'read'}>
       {reading.length
-        ? `${shown}. ${reading.map((p) => `${p.name}: ${p.sync.ahead != null && p.sync.ahead < 1e6 ? 'last 24 hours read, ' : ''}all history ${pctText(p.sync.percent ?? 0)}`).join(', ')}. The last 24 hours are read first; older days fill in over the next hours.`
-        : progs.some((p) => p.sync.total) ? `${shown} · all history read` : `${shown} · history not read yet`}
+        ? `${shown}. Still reading ${reading.map((p) => p.name).join(', ')}: the last 24 hours on their own, older days once a longer range is picked (they start within a minute).`
+        : progs.some((p) => p.sync.total) ? `${shown} · everything in this range is read` : `${shown} · history not read yet`}
     </p>
   );
 }
@@ -118,7 +147,7 @@ function SessionsTable({ rows, showApp, range }: { rows: LocalUsageSession[]; sh
         <tr className="border-b border-[#E2E5EC]">
           <th scope="col" className={`${TH} text-left`}>Project</th>
           {showApp && <th scope="col" className={`${TH} text-left`}>App</th>}
-          <th scope="col" className={`${TH} text-left`} title="When the session started, in your local time">Started</th>
+          <th scope="col" className={`${TH} text-left`} title="When the session started and when it was last active, in your local time">Started / last</th>
           <th scope="col" className={`${TH} text-right`} title="Messages the user typed">Prompts</th>
           <th scope="col" className={`${TH} text-right`} title="Tokens the AI wrote">Tokens out</th>
           <th scope="col" className={`${TH} text-right`} title="At the vendor's list price (a subscription may cost the company less)">Cost</th>
@@ -151,7 +180,10 @@ function SessionsTable({ rows, showApp, range }: { rows: LocalUsageSession[]; sh
                 )}
               </td>
               {showApp && <td className="truncate px-1.5 text-[#334155]" title={s.app_name}><span className="flex min-w-0 items-center gap-1.5"><BrandLogo kind="ai" id={s.app} name={s.app_name} size={16} decorative /><span className="truncate">{s.app_name}</span></span></td>}
-              <td className="truncate px-1.5 text-[#475569]" title={s.last_activity ? `Last active ${shortWhen(s.last_activity)}` : undefined}>{shortWhen(s.started_at)}</td>
+              <td className="px-1.5 text-[#475569]">
+                <span className="block truncate">{shortWhen(s.started_at)}</span>
+                {s.last_activity && <span className="block truncate text-[10.5px] text-[#64748B]" title="The last prompt or answer read from this session">last {shortWhen(s.last_activity)}</span>}
+              </td>
               <td className={NUM}>{s.turns.toLocaleString()}</td>
               <td className={NUM} title={`${s.tokens_out.toLocaleString()} out · ${s.tokens_in.toLocaleString()} in · ${s.cache_read.toLocaleString()} cached`}>{compact(s.tokens_out)}</td>
               <td className={NUM}>{usd(s.cost_usd)}</td>
@@ -180,8 +212,8 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
     // while the history is being read, refresh often so each stored part shows; then keep the live badges fresh
     refetchInterval: (query) => {
       const progs = query.state.data?.programs ?? [];
-      if (!progs.some((p) => (p.sync.percent ?? 100) < 100)) return 60_000;
-      const done = progs.reduce((n, p) => n + p.sync.done, 0);
+      if (!progs.some(readingNow)) return 60_000;
+      const done = progs.reduce((n, p) => n + p.sync.done + (p.sync.range?.left ?? 0) + (p.sync.ahead ?? 0), 0);
       stall.current = done === stall.current.done ? { done, polls: stall.current.polls + 1 } : { done, polls: 0 };
       return stall.current.polls >= 6 ? 60_000 : 5_000;
     },
@@ -192,7 +224,11 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
   // an app's drawer shows that app only: other programs on the host are on the host page and in AI Observability
   const progs = (d?.programs ?? []).filter((p) => !aiKey || p.key === aiKey || p.catalogue === aiKey);
   if (d && !progs.length) {                        // no history CAIVA reads for it here: only the network watch (if any)
-    return <AiNetUsage hostId={hostId} since={range.since} until={range.until} header={
+    if (aiKey && !netServiceOf(aiKey)) return (
+      <section className="border-t border-[#EEF1F4] py-2.5" data-ai-section-block="usage" data-ai-usage-no-history>
+        <p className="m-0 text-[12px] text-[#64748B]">This app keeps no chat history on this PC that CAIVA can read, and it runs locally (no AI service on the network to watch).</p>
+      </section>);
+    return <AiNetUsage hostId={hostId} since={range.since} until={range.until} service={netServiceOf(aiKey)} header={
       <div className="mb-2 flex flex-col gap-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="m-0 text-[10.5px] font-bold uppercase tracking-[.06em] text-[#64748B]">AI services used (network)</h3>
@@ -221,7 +257,7 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
         <span className="flex flex-wrap items-center gap-2">
           <RangeControl r={range} set={setRange} />
           {/* the full sessions list (search, rule hits, cost) for this app, or for all of them */}
-          <Link href={`/ai/observability?tab=sessions&range=7d&host=${hostId}${app && shown && isApp(shown) ? `&source=${shown.source_id}` : ''}`}
+          <Link href={`/ai/observability?tab=sessions&range=${obsRange(range)}&host=${hostId}${app && shown && isApp(shown) ? `&source=${shown.source_id}` : ''}`}
             className={`inline-flex items-center gap-1 text-[11.5px] font-semibold ${LINK}`} data-ai-usage-open-obs>
             Open in AI Observability <ExternalLink className="h-3 w-3" aria-hidden />
           </Link>
@@ -298,8 +334,8 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
           )}
         </div>
       )}
-      {/* web chats and desktop AI apps that keep no history: seen on the network, same time range */}
-      <AiNetUsage hostId={hostId} since={range.since} until={range.until} />
+      {/* web chats and desktop AI apps that keep no history: seen on the network, same time range (an app: its service) */}
+      {(!aiKey || netServiceOf(aiKey)) && <AiNetUsage hostId={hostId} since={range.since} until={range.until} service={netServiceOf(aiKey)} />}
     </section>
   );
 }

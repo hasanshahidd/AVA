@@ -744,7 +744,8 @@ def refresh_turn(db: Session, t: AiObsTurn) -> None:
 
 def refresh_session(db: Session, s: AiObsSession) -> None:
     T = AiObsTurn
-    r = (db.query(func.count(T.id), func.min(T.started_at), func.max(T.ended_at), func.coalesce(func.sum(T.duration_ms), 0),
+    # prompts: turns a person began (a background task's or another session's message is not one)
+    r = (db.query(func.count(T.id).filter(T.by_person.isnot(False)), func.min(T.started_at), func.max(T.ended_at), func.coalesce(func.sum(T.duration_ms), 0),
                   func.coalesce(func.sum(T.tokens_in), 0), func.coalesce(func.sum(T.tokens_out), 0),
                   func.coalesce(func.sum(T.cache_read), 0), func.coalesce(func.sum(T.cache_write), 0), func.sum(T.cost_usd),
                   func.coalesce(func.sum(T.errors), 0), func.coalesce(func.sum(T.rule_hits), 0))

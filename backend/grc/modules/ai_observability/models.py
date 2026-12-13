@@ -83,6 +83,8 @@ class AiObsSource(Base):
     sync_origin = Column(String(12), nullable=True)          # agent | agentless
     sync_state = Column(JSON, nullable=True)                 # agentless read positions {path: bytes read}
     sync_ahead = Column(BigInteger, nullable=True)           # bytes of new / last-24-hour history not read yet
+    sync_range = Column(BigInteger, nullable=True)           # bytes of the days a user asked for (want_since on)
+    sync_range_left = Column(BigInteger, nullable=True)      # ... of them not read yet (None: not reported yet)
     want_since = Column(DateTime, nullable=True)             # a user asked for history back to here: read it next
     unscanned_at = Column(DateTime, nullable=True)                  # the last time that happened
     first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -150,6 +152,7 @@ class AiObsTurn(Base):
     has_content = Column(Boolean, nullable=False, default=False)
     prompt_length = Column(Integer, nullable=True)               # characters of the user prompt (sent even with text off)
     first_token_ms = Column(Integer, nullable=True)              # prompt -> first model reply (session-file usage)
+    by_person = Column(Boolean, nullable=True)                   # False: begun by a background task or another session
     review_status = Column(String(12), nullable=True)            # queued | reviewed
     queue_id = Column(Integer, nullable=True)                    # the review queue it is in (one at a time)
     review = Column(JSON, nullable=True)                         # {label, score, scores{key: value}, note, by, at}

@@ -74,6 +74,8 @@ ORIGINS = ("agent", "agentless")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 # Claude Code lines that are not a person's prompt: tool output, slash-command echo, interruptions, injected notes
 _NOT_PROMPT = ("<local-command-", "[Request interrupted", "<system-reminder>", "Caveat: The messages below")
+# lines in the user's place that no person typed (older Claude Code writes no "origin" to tell)
+_NOT_TYPED = ("<task-notification", "<cross-session-message", "<artifact-content", "[SYSTEM NOTIFICATION")
 _REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)\s*", re.S)   # notes the app adds, not the user's words
 
 
@@ -303,8 +305,12 @@ def parse_claude_code(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             text = _REMINDER.sub("", _blocks_text(content)).strip() if not results else ""
             if text and text != "[image]" and not side and not text.lstrip().startswith(_NOT_PROMPT):
                 pid = str(o.get("promptId") or line_id)
+                origin = o.get("origin") if isinstance(o.get("origin"), dict) else None
+                typed = origin.get("kind") == "human" if origin else not text.lstrip().startswith(_NOT_TYPED)
                 out.append(Rec("turn", sk, ts, pid, {"name": "Claude Code"}))
-                out.append(Rec("text", sk, ts, pid, {"line": _sid(line_id), "role": "prompt", "text": text}))
+                # a background task's notice or another session's message: shown apart, not counted as a prompt
+                out.append(Rec("text", sk, ts, pid, {"line": _sid(line_id), "role": "prompt" if typed else "event",
+                                                     "text": text}))
         elif kind == "assistant" and m.get("id"):
             mid, model = _sid(m["id"]), m.get("model") if isinstance(m.get("model"), str) else None
             start = prev_ts if prev_ts is not None and prev_ts <= ts else None   # None: the store finds the line before
@@ -668,6 +674,10 @@ class _Store:
         s = self.db.get(AiObsSession, t.session_id)
         if s is not None and s.content_deleted_at is not None:
             return                                   # an administrator deleted this session's text: never re-read it
+        if role == "prompt":
+            t.by_person = True
+        elif role == "event" and t.by_person is None:
+            t.by_person = False
         if role == "prompt" and t.prompt_length is None:
             t.prompt_length = len(raw)               # set once: a re-sent line never counts twice
         if role == "prompt" and t.session_id not in self.titled:
@@ -807,6 +817,8 @@ def _progress(srcs: Dict[str, AiObsSource], payload: Dict[str, Any], origin: str
         src.sync_files = _int(p.get("files")) or src.sync_files
         # agents >= 1.4.4 / agentless: what of the new and last-24-hour part is still unread (None: not reported)
         src.sync_ahead = _int(p.get("ahead")) if "ahead" in p else None
+        if "range" in p:                            # the asked-for days (agents >= 1.4.5 / agentless)
+            src.sync_range, src.sync_range_left = _int(p.get("range")), _int(p.get("range_left"))
         src.synced_at, src.sync_origin = now, origin
 
 
@@ -861,6 +873,7 @@ def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int
     for s in srcs:
         if (s.sync_total or 0) > (s.sync_done or 0) and (s.want_since is None or since < s.want_since):
             s.want_since, changed = since, True
+            s.sync_range = s.sync_range_left = None  # unknown until the next read measures the new range
     if changed:
         db.commit()
         if any(s.sync_origin == "agentless" for s in srcs):
@@ -868,11 +881,43 @@ def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int
             read_now(db, tenant_id, host_id)
 
 
+def ask_range(db: Session, tenant_id: int, since: datetime, host_id: Optional[int] = None,
+              source_id: Optional[int] = None) -> None:
+    """AI Observability shows days back to since: each PC whose AI history is read (agent / agentless) reads them next
+    (no-op for the last day, which is read anyway). Never raises: the page must still load."""
+    now = datetime.utcnow()
+    if since >= now - RECENT_FIRST:
+        return
+    try:
+        q = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.sync_origin.isnot(None),
+                                         AiObsSource.host_asset_id.isnot(None))
+        if host_id:
+            q = q.filter(AiObsSource.host_asset_id == host_id)
+        if source_id:
+            q = q.filter(AiObsSource.id == source_id)
+        by_host: Dict[int, list] = {}
+        for s in q.all():
+            by_host.setdefault(s.host_asset_id, []).append(s)
+        for hid, srcs in by_host.items():
+            _note_wish(db, srcs, since, now, tenant_id, hid)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.info("AI usage: older days not requested", exc_info=True)
+
+
 def holds_history(db: Session, tenant_id: int, host_id: int) -> bool:
     """Whether any of this host's AI programs has a source here (its history was received before)."""
     fps = [hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest() for k in USAGE_SOURCES]
     return db.query(AiObsSource.id).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint.in_(fps)).first() \
         is not None
+
+
+def wants_reading(db: Session, tenant_id: int, host_id: int) -> bool:
+    """A user asked for older days of this host's AI history and some of them are still unread (or not measured)."""
+    fps = [hashlib.sha256(f"local|{host_id}|{k}".encode()).hexdigest() for k in USAGE_SOURCES]
+    return db.query(AiObsSource.id).filter(
+        AiObsSource.tenant_id == tenant_id, AiObsSource.fingerprint.in_(fps), AiObsSource.want_since.isnot(None),
+        (AiObsSource.sync_range_left.is_(None)) | (AiObsSource.sync_range_left > 0)).first() is not None
 
 
 def wanted_since(db: Session, tenant_id: int, host_id: int) -> Optional[str]:
