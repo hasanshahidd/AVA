@@ -10,6 +10,7 @@ import { Bell, PanelRightOpen, User } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { ChatItem, SubAgent } from '../../_api';
 import { shortWhen } from '../../_ui';
+import { Deletable } from './_delete';
 import { useOpenDetail } from './_detail_ctx';
 import { ToolStep, masked, type ToolCall } from './_tool_step';
 
@@ -77,11 +78,13 @@ export function Note({ it }: { it: ChatItem }) {
 
 function UserBubble({ it }: { it: ChatItem }) {
   return (
-    <div className="min-w-0 max-w-full rounded-2xl rounded-tr-sm px-3.5 py-2 text-[13px] leading-relaxed" style={{ background: '#E8F1F8', color: T.text }} data-chat="prompt">
-      <span className="sr-only">User: </span>
-      <FoldText text={it.text} render={plain} />
-      <Note it={it} />
-    </div>
+    <Deletable ids={[it.id]} what="message" className="max-w-full">
+      <div className="min-w-0 max-w-full rounded-2xl rounded-tr-sm px-3.5 py-2 text-[13px] leading-relaxed" style={{ background: '#E8F1F8', color: T.text }} data-chat="prompt">
+        <span className="sr-only">User: </span>
+        <FoldText text={it.text} render={plain} />
+        <Note it={it} />
+      </div>
+    </Deletable>
   );
 }
 
@@ -101,11 +104,13 @@ export function PersonPrompt({ it, during }: { it: ChatItem; during?: boolean })
 /** A prompt a sub-agent got (the task its parent gave it, or a later message): a plain box, not a person's bubble. */
 function AgentTask({ it, first }: { it: ChatItem; first: boolean }) {
   return (
-    <div className="min-w-0 rounded-md border px-2.5 py-1.5 text-[12px]" style={{ borderColor: T.border, background: T.subtle, color: T.text }} data-chat="agent-task">
-      <p className="m-0 mb-0.5 text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{first ? 'Task it was given' : 'Message it received'}</p>
-      <FoldText text={it.text} render={plain} />
-      <Note it={it} />
-    </div>
+    <Deletable ids={[it.id]} what="message">
+      <div className="min-w-0 rounded-md border px-2.5 py-1.5 text-[12px]" style={{ borderColor: T.border, background: T.subtle, color: T.text }} data-chat="agent-task">
+        <p className="m-0 mb-0.5 text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{first ? 'Task it was given' : 'Message it received'}</p>
+        <FoldText text={it.text} render={plain} />
+        <Note it={it} />
+      </div>
+    </Deletable>
   );
 }
 
@@ -136,24 +141,26 @@ export function EventDivider({ it }: { it: ChatItem }) {
   const open = useOpenDetail();
   const e = eventInfo(it.text);
   return (
-    <div className="flex w-full items-center gap-2 py-0.5" data-chat="event">
-      <span className="h-px min-w-3 flex-1" style={{ background: T.border }} aria-hidden />
-      <button type="button" onClick={() => open({ kind: 'event', item: it })} aria-haspopup="dialog"
-        className={`flex min-w-0 max-w-[88%] items-start gap-1.5 rounded-xl border px-2.5 py-1 text-left text-[11.5px] hover:bg-[#F1F4F6] ${focusRing}`}
-        style={{ borderColor: T.border, background: T.subtle, color: T.muted }}>
-        <Bell size={11} className="mt-[3px] shrink-0" aria-hidden />
-        <span className="sr-only">Not typed by a person: </span>
-        <span className="min-w-0">
-          <span className="mr-1.5 inline-block rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.soft, color: T.base }}>{e.kind}</span>
-          {e.from && <b className="mr-1 font-semibold" style={{ color: T.ink2 }}>{e.from}</b>}
-          {e.status && <span className="mr-1">({e.status})</span>}
-          {it.at && <span className="tabular-nums" style={{ color: T.faint }}>· {shortWhen(it.at)}</span>}
-          {e.summary && <span className="mt-0.5 line-clamp-2 [overflow-wrap:anywhere]" style={{ color: T.ink2 }}>{e.summary}</span>}
-        </span>
-        <PanelRightOpen size={12} className="mt-[3px] shrink-0" aria-hidden />
-      </button>
-      <span className="h-px min-w-3 flex-1" style={{ background: T.border }} aria-hidden />
-    </div>
+    <Deletable ids={[it.id]} what="notice">
+      <div className="flex w-full items-center gap-2 py-0.5" data-chat="event">
+        <span className="h-px min-w-3 flex-1" style={{ background: T.border }} aria-hidden />
+        <button type="button" onClick={() => open({ kind: 'event', item: it })} aria-haspopup="dialog"
+          className={`flex min-w-0 max-w-[88%] items-start gap-1.5 rounded-xl border px-2.5 py-1 text-left text-[11.5px] hover:bg-[#F1F4F6] ${focusRing}`}
+          style={{ borderColor: T.border, background: T.subtle, color: T.muted }}>
+          <Bell size={11} className="mt-[3px] shrink-0" aria-hidden />
+          <span className="sr-only">Not typed by a person: </span>
+          <span className="min-w-0">
+            <span className="mr-1.5 inline-block rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.soft, color: T.base }}>{e.kind}</span>
+            {e.from && <b className="mr-1 font-semibold" style={{ color: T.ink2 }}>{e.from}</b>}
+            {e.status && <span className="mr-1">({e.status})</span>}
+            {it.at && <span className="tabular-nums" style={{ color: T.faint }}>· {shortWhen(it.at)}</span>}
+            {e.summary && <span className="mt-0.5 line-clamp-2 [overflow-wrap:anywhere]" style={{ color: T.ink2 }}>{e.summary}</span>}
+          </span>
+          <PanelRightOpen size={12} className="mt-[3px] shrink-0" aria-hidden />
+        </button>
+        <span className="h-px min-w-3 flex-1" style={{ background: T.border }} aria-hidden />
+      </div>
+    </Deletable>
   );
 }
 
@@ -240,10 +247,12 @@ function ToolRun({ calls, ctx }: { calls: ToolCall[]; ctx: Ctx }) {
 
 function Reply({ it }: { it: ChatItem }) {
   return (
-    <div className="min-w-0 px-1.5 text-[13px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: T.text }} data-chat="reply-text">
-      <FoldText text={it.text} render={(shown) => <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{closeFence(shown)}</ReactMarkdown>} />
-      <Note it={it} />
-    </div>
+    <Deletable ids={[it.id]} what="answer">
+      <div className="min-w-0 px-1.5 text-[13px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: T.text }} data-chat="reply-text">
+        <FoldText text={it.text} render={(shown) => <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{closeFence(shown)}</ReactMarkdown>} />
+        <Note it={it} />
+      </div>
+    </Deletable>
   );
 }
 

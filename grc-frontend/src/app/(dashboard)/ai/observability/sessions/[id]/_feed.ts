@@ -2,8 +2,9 @@
 
 /** The chat's filters and how its turns load: like a chat, the latest page first (?tail=true), older pages put on top
  *  ("Load 20 earlier"); a jump to a turn that is not loaded starts from its page (and can load later ones). Private. */
-import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
-import { CHAT_PAGE, getChat, QK, type ChatPage, type ChatTurn, type SubAgent } from '../../_api';
+import { keepPreviousData, useInfiniteQuery, type InfiniteData } from '@tanstack/react-query';
+import { CHAT_PAGE, getChat, QK, type ChatItem, type ChatPage, type ChatTurn, type SubAgent } from '../../_api';
+import { rangeWords } from '../../_ui';
 
 /** The range chips: back from now; 'all' = the whole chat. */
 export type ChatRange = '24h' | '48h' | '72h' | '7d' | 'all';
@@ -73,8 +74,23 @@ export function countLine(f: ChatFilter, w: ChatWindow): string {
   const n = (x: number) => x.toLocaleString();
   if (!w.total) return f.since || f.until || f.only || f.q ? `No turns match (${n(w.inSession)} in this chat)` : 'No turns in this chat';
   const chip = RANGE_CHIPS.find((c) => c.v === f.range && c.hours);
+  const custom = !f.range && (f.since || f.until) ? rangeWords(f.since, f.until) : null;
   const head = chip ? `Showing turns from ${chip.long} (${n(w.total)} of ${n(w.inSession)})`
+    : custom ? `Showing turns from ${custom} (${n(w.total)} of ${n(w.inSession)})`
     : w.total !== w.inSession ? `${n(w.total)} of ${n(w.inSession)} turns match` : `${n(w.inSession)} turns in this chat`;
   const loaded = w.turns.length >= w.total ? '' : w.to >= w.total ? ` · showing the latest ${n(w.turns.length)}` : ` · showing turns ${n(w.from)}–${n(w.to)}`;
   return `${head}${loaded} · oldest first, newest at the bottom`;
+}
+
+/** The loaded chat without the lines `ids` (a delete shown before the server answers). */
+export function withoutItems(data: InfiniteData<ChatPage>, ids: number[]): InfiniteData<ChatPage> {
+  const drop = (items: ChatItem[]) => items.filter((i) => !ids.includes(i.id));
+  return {
+    ...data,
+    pages: data.pages.map((p) => ({
+      ...p,
+      turns: p.turns.map((t) => ({ ...t, items: drop(t.items) })),
+      agents: p.agents && Object.fromEntries(Object.entries(p.agents).map(([k, a]) => [k, { ...a, items: drop(a.items) }])),
+    })),
+  };
 }

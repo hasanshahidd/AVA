@@ -5,49 +5,35 @@
  *  its result and, for a sub-agent, everything the sub-agent did. Another session's message: who sent it and all of
  *  it. A sub-agent's step clicked in the chat: its task, its own timeline and its report. Esc closes; focus stays inside. */
 import { isAxiosError } from 'axios';
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, X } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { QK, getCall, type ChatItem, type SubAgent } from '../../_api';
+import { useTrap } from '../../_dialog';
 import { Loading, shortWhen } from '../../_ui';
 import type { ChatDetail } from './_detail_ctx';
 import { FoldText, Note, Timeline, eventInfo, stepCount } from './_timeline';
 import { CallDetail, StepSummary, type ToolCall } from './_tool_step';
 
-const FOCUSABLE = 'a[href],button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])';
-const NOT_READ = 'This step was not read yet: it may be older than the days read so far. Pick a longer range on the AI Observability page to read older days.';
+const NOT_READ = "This step is not read yet: it is older than the days read so far on the PC. Pick a longer range above the chat and use 'Read back to…' to read them.";
 
 /** The window: a light backdrop that closes it, the panel with its title, Esc and a focus trap. */
 function Shell({ title, sub, onClose, children }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const { ref, onKeyDown } = useTrap(onClose);
   const titleId = useId();
-  useEffect(() => {
-    const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    ref.current?.querySelector<HTMLElement>('[data-drawer-close]')?.focus();
-    return () => back?.focus();
-  }, []);
-  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape') { e.stopPropagation(); onClose(); return; }
-    if (e.key !== 'Tab' || !ref.current) return;
-    const all = Array.from(ref.current.querySelectorAll<HTMLElement>(FOCUSABLE));
-    if (!all.length) return;
-    const [first, last] = [all[0], all[all.length - 1]];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-  };
   return createPortal(
     <div className="fixed inset-0 z-50" data-chat-drawer>
       <div className="absolute inset-0 bg-[#0F172A]/10" onClick={onClose} aria-hidden />
-      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKey}
+      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}
         className="absolute inset-y-0 right-0 flex w-[560px] max-w-full flex-col border-l bg-white shadow-2xl" style={{ borderColor: T.border }}>
         <div className="flex items-start gap-2 border-b px-4 py-3" style={{ borderColor: T.border }}>
           <div className="min-w-0 flex-1">
             <h2 id={titleId} className="m-0 text-[14px] font-semibold" style={{ color: T.text }}>{title}</h2>
             {sub && <p className="m-0 mt-0.5 flex flex-wrap items-center gap-x-2 text-[11.5px]" style={{ color: T.muted }}>{sub}</p>}
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" data-drawer-close
+          <button type="button" onClick={onClose} aria-label="Close" data-drawer-close data-autofocus
             className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-[#F1F4F6] ${focusRing}`} style={{ color: T.muted }}>
             <X size={16} aria-hidden />
           </button>

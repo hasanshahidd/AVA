@@ -14,8 +14,9 @@ export type Filters = { host_id?: number; source_id?: number; stream?: string; a
 export type SyncProgress = { origin: 'agent' | 'agentless' | null; at: string | null; files: number | null; done: number; total: number; percent: number | null;
   /** bytes of new / last-24-hour history not read yet (null: an agent older than 1.4.4) */
   ahead?: number | null;
-  /** older days a user asked for: their size and what is left to read (null until the PC measured them) */
-  range?: { since: string; total: number | null; left: number | null } | null };
+  /** older days a user asked for: their size and what is left to read (null until the PC measured them); asked_at / asked_by:
+   *  who confirmed it and when; sent_at: when the PC got the request (null: not picked up yet) */
+  range?: { since: string; total: number | null; left: number | null; asked_at?: string | null; asked_by?: string | null; sent_at?: string | null } | null };
 /** A source sent without a stream-name header is on this stream. */
 export const DEFAULT_STREAM = 'default';
 
@@ -107,7 +108,7 @@ export type LocalUsageParams = { key?: string; since?: string; until?: string; h
  * agent: on a sub-agent's own lines, that sub-agent's id; on the parent's Agent/Task tool_output, the id it started (look it up in ChatPage.agents).
  * A 'prompt' after the AI already worked in the same turn was typed by the person while the AI was working.
  * 'event': not typed by a person (a background task's notice, another session's or a sub-agent's message, a system notice). */
-export type ChatItem = { role: 'prompt' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
+export type ChatItem = { id: number; role: 'prompt' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
   secrets_masked: number; pii_masked: boolean; span_id: string | null; tool: string | null; tool_status: 'ok' | 'error' | null; tool_ms: number | null;
   at?: string | null; agent?: string | null };
 /** A sub-agent's own timeline: the task it was given (first 'prompt'), its steps and its final report (last 'reply'). */
@@ -256,6 +257,14 @@ export const getChat = (sessionId: string, p: ChatParams) =>
   get<ChatPage>(`/sessions/${encodeURIComponent(sessionId)}/conversation`, { limit: CHAT_PAGE, ...p });
 export const getCall = (sessionId: string, callId: string) =>
   get<ChatCall>(`/sessions/${encodeURIComponent(sessionId)}/calls/${encodeURIComponent(callId)}`);
+/** Deletes one chat line's captured text for good (a re-read never brings it back); 404: already gone. Administrators. */
+export const deleteChatItem = async (sessionId: string, itemId: number) =>
+  (await apiClient.delete<{ deleted: number }>(`${B}/sessions/${encodeURIComponent(sessionId)}/items/${itemId}`)).data;
+/** What POST /read-older asked of each PC: the apps asked, the apps already all read, and a note. */
+export type ReadOlderPc = { host_id: number; host_name: string | null; origin: 'agent' | 'agentless' | null; apps: string[]; all_read: string[]; note: string | null };
+/** After the user confirms: the PCs (all, one host, or one source) read their AI history back to since. Administrators. */
+export const readOlder = async (body: { since: string; host_id?: number; source_id?: number }) =>
+  (await apiClient.post<{ since: string; pcs: ReadOlderPc[] }>(`${B}/read-older`, body)).data;
 export const getGraph = (range: Range, f: Filters) => get<Graph>('/graph', { range, ...f });
 export const getBehaviour = (range: Range, f: Filters) =>
   get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, ...f });

@@ -16,7 +16,8 @@ import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, GitBranch, Loader2
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { usePermissions } from '@/hooks/usePermissions';
 import { getLocalUsage, QK, type LocalUsage, type LocalUsageSession } from '../../ai/observability/_api';
-import { DateTimeRange, shortWhen } from '../../ai/observability/_ui';
+import { CustomRange, rangeWords, shortWhen } from '../../ai/observability/_ui';
+import { OlderDays } from '../../ai/observability/_older';
 import { gb, pctText, rangePct, shortDay, syncReading } from '../../ai/observability/_reading';
 import { compact, Metric, ms, usd } from './AiActivity';
 import { AiNetUsage, netServiceOf } from './AiNetUsage';
@@ -38,7 +39,6 @@ const DAYS: Record<string, number> = { '24h': 1, '2d': 2, '3d': 3, '7d': 7, '14d
 // the default: the agent reads the last 24 hours of a program's history first, so this range fills in soonest
 const DEFAULT_PRESET: Preset = '24h';
 const presetSince = (p: Preset) => (p === 'today' ? new Date(new Date().setHours(0, 0, 0, 0)) : new Date(Date.now() - (DAYS[p] ?? 1) * DAY)).toISOString();
-const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 const OBS_DAYS: [number, string][] = [[1, '24h'], [2, '2d'], [3, '3d'], [7, '7d'], [14, '14d'], [30, '30d'], [60, '60d'], [90, '90d']];
 /** AI Observability's range covering this one (it has fixed ranges back from now). */
 const obsRange = (r: Range) => {
@@ -64,16 +64,17 @@ function RangeControl({ r, set }: { r: Range; set: (r: Range) => void }) {
   return (
     <div className="flex flex-wrap items-center justify-end gap-1.5">
       <div role="group" aria-label="Time range" className="inline-flex rounded-[7px] border border-[#D5DBE3] p-[2px]">
-        {PRESETS.map((p) => (
+        {PRESETS.filter((p) => p.v !== 'custom').map((p) => (
           <button key={p.v} type="button" aria-pressed={r.preset === p.v}
-            onClick={() => set(p.v === 'custom' ? { ...r, preset: 'custom' } : { preset: p.v, since: presetSince(p.v) })}
+            onClick={() => set({ preset: p.v, since: presetSince(p.v) })}
             className={`cursor-pointer rounded-[5px] border-0 px-2 py-[1px] text-[11.5px] font-semibold ${FOCUS} ${
               r.preset === p.v ? 'bg-[#005B96] text-white' : 'bg-transparent text-[#334155] hover:bg-[#F1F4F6]'}`}>
             {p.l}
           </button>
         ))}
       </div>
-      {r.preset === 'custom' && <DateTimeRange since={r.since} until={r.until} onChange={(since, until) => set({ preset: 'custom', since, until })} />}
+      <CustomRange since={r.preset === 'custom' ? r.since : undefined} until={r.preset === 'custom' ? r.until : undefined} active={r.preset === 'custom'}
+        onApply={(since, until) => set(since ? { preset: 'custom', since, until } : { preset: DEFAULT_PRESET, since: presetSince(DEFAULT_PRESET) })} />
     </div>
   );
 }
@@ -121,13 +122,13 @@ function SyncLine({ p }: { p: Program }) {
 }
 
 /** Under the range: which days are shown and how much of each program's history has been read. */
-function Coverage({ d, progs }: { d: LocalUsage; progs: Program[] }) {
+function Coverage({ d, progs, custom }: { d: LocalUsage; progs: Program[]; custom: boolean }) {
   const reading = progs.filter(readingNow);
-  const shown = `Showing ${day(d.range.since)} – ${day(d.range.until)}`;
+  const shown = `Sessions from ${rangeWords(d.range.since, custom ? d.range.until : null)}`;
   return (
     <p className="m-0 text-[11.5px] text-[#475569]" data-ai-usage-coverage={reading.length ? 'reading' : 'read'}>
       {reading.length
-        ? `${shown}. Still reading ${reading.map((p) => p.name).join(', ')}: the last 24 hours on their own, older days once a longer range is picked (they start within a minute).`
+        ? `${shown}. Still reading ${reading.map((p) => p.name).join(', ')}: the last 24 hours on their own; older days only when someone asks for them.`
         : progs.some((p) => p.sync.total) ? `${shown} · everything in this range is read` : `${shown} · history not read yet`}
     </p>
   );
@@ -278,7 +279,8 @@ export function AiUsage({ hostId, aiKey }: { hostId: number; aiKey?: string }) {
           {borrowed && <p className="m-0 rounded-[8px] bg-[#F1F5F9] px-2.5 py-1.5 text-[11.5px] text-[#475569]" data-ai-usage-borrowed>
             This app keeps no chat history on this PC that CAIVA can read (its chats are kept by the vendor online).
             {aiKey === 'claude' ? ' Sessions from its Code tab are listed under Claude Code.' : ''} Below: every AI session read on this PC.</p>}
-          <Coverage d={d} progs={progs} />
+          <Coverage d={d} progs={progs} custom={range.preset === 'custom'} />
+          <OlderDays since={range.since} hostId={hostId} targets={progs.map((p) => ({ app: p.name, host: 'this PC', sync: p.sync }))} />
           {progs.length > 1 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="App">
             <Chip on={!app} onClick={() => setApp(undefined)} title="All AI programs on this host">All apps {allCount.toLocaleString()}</Chip>
             {progs.map((p) => (
