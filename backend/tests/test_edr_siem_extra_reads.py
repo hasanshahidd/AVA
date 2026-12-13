@@ -218,3 +218,141 @@ def test_siem_reports_land_on_the_existing_asset_and_count_the_rest(monkeypatch,
     assert (row["cve_id"], row["asset_id"], row["fields"]["source"]) == ("CVE-2026-2001", a.id, "connector:wazuh")
     assert res.details["unmatched"] == {"syscollector packages": 1, "vulnerabilities": 1}
     assert res.details["extra_reads"]["syscollector hotfixes"].startswith("not read")   # no route: 404
+
+
+# ─── EDR: Cortex XDR Host Insights over XQL ───────────────────────────
+
+XQL_ROWS = {  # one query = one dataset; rows in the documented dataset shapes
+    "dataset = host_inventory | dedup agent_id by desc _time": [
+        {"agent_id": "ep1", "host_name": "ws6", "_time": 1764583200000,
+         "applications": ['{"application_name": "7-Zip", "vendor": "Igor Pavlov", "version": "23.01"}']},
+        {"agent_id": "ep404", "host_name": "gone", "applications": []}],          # not in the endpoint list
+    "dataset = va_endpoints": [{"endpoint_id": "ep1", "endpoint_name": "ws6", "cves": ["CVE-2026-3001"],
+                                "severity": "CRITICAL", "severity_score": 9.8}],
+    "dataset = va_cves": [{"cve_id": "CVE-2026-3001", "severity": "CRITICAL", "severity_score": 9.8,
+                           "affected_products": ["7-Zip 23.01"]}],
+}
+
+
+def _cortex_mock(monkeypatch, *, licensed=True):
+    from tests.vendor_mock import header
+    auth = header("x-xdr-auth-id", "7")
+    queries = {}
+    m = VendorMock("api-acme.xdr.us.paloaltonetworks.com")
+    m.route("POST", "/public_api/v1/alerts/get_alerts", auth=auth, json={"request_data"},
+            reply={"reply": {"total_count": 0, "alerts": []}})
+    m.route("POST", "/public_api/v1/endpoints/get_endpoint", auth=auth, json={"request_data"},
+            reply={"reply": {"total_count": 1, "endpoints": [
+                {"endpoint_id": "ep1", "endpoint_name": "ws6", "ip": ["10.0.0.6"], "last_seen": 1764583200000}]}})
+    m.route("POST", "/public_api/v1/xql/get_quota", auth=auth, json={"request_data"},
+            reply={"reply": {"license_quota": 5, "additional_purchased_quota": 0, "used_quota": 1.5, "eval_quota": 0}})
+
+    def start(r):
+        if not licensed:
+            return 403, {"reply": {"err_code": 403, "err_msg": "Host Insights is not licensed"}}
+        qid = f"q{len(queries)}"
+        queries[qid] = r.json["request_data"]["query"]
+        return {"reply": qid}
+    m.route("POST", "/public_api/v1/xql/start_xql_query", auth=auth, json={"request_data"}, reply=start)
+    m.route("POST", "/public_api/v1/xql/get_query_results", auth=auth, json={"request_data"},
+            reply=lambda r: {"reply": {"status": "SUCCESS", "remaining_quota": 3.0, "results": {
+                "data": XQL_ROWS[queries[r.json["request_data"]["query_id"]]]}}})
+    m.start(monkeypatch)
+    return m
+
+
+def _cortex_sync(db):
+    from grc.modules.connectors.providers.cortex_xdr import CortexXdrAdapter
+    ad = CortexXdrAdapter(console_url="https://api-acme.xdr.us.paloaltonetworks.com",
+                          credentials={"api_key_id": "7", "api_key": "k"}, config={"key_type": "standard"})
+    return sync_runner._dispatch_sync(ad, _conn("cortex_xdr", "edr"), db)
+
+
+def test_cortex_host_insights_land_on_the_existing_asset(monkeypatch, db, register):
+    host = _existing(db, host_name="ws6", ip_address="10.0.0.6")
+    m = _cortex_mock(monkeypatch)
+    try:
+        res = _cortex_sync(db)
+    finally:
+        m.stop()
+    assert res.success, res.errors
+    a = db.query(ITAsset).one()
+    assert a.id == host.id and [s["name"] for s in a.detected_software_json] == ["7-Zip"]
+    data = a.platform_properties["connector_cortex_xdr"]["data"]
+    assert (data["applications"], data["critical_cves"]) == (1, 1)
+    [row] = register["rows"]
+    assert (row["cve_id"], row["asset_id"], row["fields"]["source"]) == ("CVE-2026-3001", a.id, "connector:cortex_xdr")
+    assert row["fields"]["severity"] == "critical"
+    assert res.details["unmatched"] == {"installed applications": 1}
+
+
+def test_cortex_without_host_insights_notes_it(monkeypatch, db, register):
+    m = _cortex_mock(monkeypatch, licensed=False)
+    try:
+        res = _cortex_sync(db)
+    finally:
+        m.stop()
+    assert res.success, res.errors
+    assert register["rows"] == []
+    notes = res.details["extra_reads"]
+    assert notes["installed applications"].startswith("not read") and notes["vulnerabilities"].startswith("not read")
+
+
+# ─── SIEM: QRadar Vulnerability Manager ───────────────────────────────
+
+def _qradar_mock(monkeypatch, *, qvm=True):
+    from tests.vendor_mock import header
+    auth = header("sec", "tok")
+    m = VendorMock("qradar.example.com")
+    m.route("GET", "/api/siem/offenses", auth=auth, query={"filter", "sort"}, reply=[])
+    m.route("GET", "/api/asset_model/assets", auth=auth, reply=[
+        {"id": 9, "interfaces": [{"ip_addresses": [{"value": "10.0.0.9"}]}], "hostnames": [{"name": "db09"}]}])
+    if qvm:
+        m.route("GET", "/api/qvm/saved_searches", auth=auth, reply=[{"id": 3, "name": "All open vulnerabilities"}])
+        m.route("GET", "/api/qvm/saved_searches/3/vuln_instances", auth=auth,
+                reply=(201, {"id": 77, "status": "QUEUED", "retention_period_in_days": 2}))
+        m.route("GET", "/api/qvm/saved_searches/vuln_instances/77/status", auth=auth,
+                reply={"id": 77, "status": "COMPLETED"})
+        m.route("GET", "/api/qvm/saved_searches/vuln_instances/77/results/vuln_instances", auth=auth, reply=[
+            {"id": 1, "asset_id": 9, "vulnerability_id": 501, "risk_score": 8.1, "first_seen_date": 1764583200000},
+            {"id": 2, "asset_id": 44, "vulnerability_id": 501}])                  # an asset not in the list
+        m.route("GET", "/api/qvm/saved_searches/vuln_instances/77/results/vulnerabilities", auth=auth, reply=[
+            {"id": 501, "cve_ids": ["CVE-2026-4001"], "severity": {"code": 2, "name": "Urgent"},
+             "cvss_base_score": 9.0, "osvdb_title": "OpenSSL buffer overflow", "remediation": "Upgrade OpenSSL"}])
+    m.start(monkeypatch)
+    return m
+
+
+def _qradar_sync(db, saved_search="All open vulnerabilities"):
+    from grc.modules.connectors.providers.qradar import QRadarAdapter
+    ad = QRadarAdapter(console_url="https://qradar.example.com", credentials={"sec_token": "tok"},
+                       config={"qvm_saved_search": saved_search} if saved_search else {})
+    return sync_runner._dispatch_sync(ad, _conn("qradar", "siem"), db)
+
+
+def test_qradar_qvm_cves_land_on_the_existing_asset(monkeypatch, db, register):
+    host = _existing(db, host_name="db09", ip_address="10.0.0.9")
+    m = _qradar_mock(monkeypatch)
+    try:
+        res = _qradar_sync(db)
+    finally:
+        m.stop()
+    assert res.success, res.errors
+    a = db.query(ITAsset).one()
+    assert a.id == host.id
+    qvm = a.platform_properties["connector_qradar"]["data"]
+    assert (qvm["qvm_instances"], qvm["qvm_open_cves"], qvm["qvm_max_risk"]) == (1, 1, 8.1)
+    [row] = register["rows"]
+    assert (row["cve_id"], row["asset_id"], row["fields"]["source"]) == ("CVE-2026-4001", a.id, "connector:qradar")
+    assert res.details["unmatched"] == {"vulnerabilities (QVM)": 1}
+
+
+def test_qradar_without_qvm_notes_it(monkeypatch, db, register):
+    m = _qradar_mock(monkeypatch, qvm=False)
+    try:
+        unset, refused = _qradar_sync(db, saved_search=None), _qradar_sync(db)
+    finally:
+        m.stop()
+    assert unset.success and refused.success and register["rows"] == []
+    assert "no QVM saved search set" in unset.details["extra_reads"]["vulnerabilities (QVM)"]
+    assert refused.details["extra_reads"]["vulnerabilities (QVM)"].startswith("not read")

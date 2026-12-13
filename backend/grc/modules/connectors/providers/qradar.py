@@ -7,17 +7,29 @@ page by page until the `Content-Range: items a-b/<total>` total is reached.
 CVE ids are harvested from the offense description when present.
 
 Auth: SEC token issued via the QRadar admin UI, sent as `SEC: <token>`.
+
+Per-asset CVEs (optional, QRadar Vulnerability Manager licence): the vulnerability-instance search of a QVM saved
+search (setting `qvm_saved_search`: its id or name; it should list every open vulnerability), run the documented
+asynchronous way (ibmsecuritydocs.github.io/qradar_api_20.0, /qvm/saved_searches...):
+    GET /api/qvm/saved_searches                                       (resolve a name to its id)
+    GET /api/qvm/saved_searches/{id}/vuln_instances                   -> 201 {id: task id, status}
+    GET /api/qvm/saved_searches/vuln_instances/{task}/status          (polled until COMPLETED)
+    GET /api/qvm/saved_searches/vuln_instances/{task}/results/vuln_instances   (asset_id, vulnerability_id, ...)
+    GET /api/qvm/saved_searches/vuln_instances/{task}/results/vulnerabilities  (id, cve_ids, severity, cvss ...)
+The search returns at most 100,000 instances. The CVEs go to the vulnerability register on the asset whose
+asset-model id the instance names. Without QVM / the setting the sync notes it.
 """
 from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
+from ..base import SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from . import _device_reports as rep
 from ._common import epoch, find_cves, http_error
@@ -106,11 +118,92 @@ class QRadarAdapter(SiemAdapter):
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         devices = [_asset_to_device(a) for a in self._ranged("/api/asset_model/assets", None, limit)]
-        rep.start(self)
-        self.read_notes["vulnerabilities (QVM)"] = (
-            "not read: per-asset CVEs exist only behind QRadar Vulnerability Manager saved searches (licensed "
-            "add-on, asynchronous task); the asset model's vulnerability_count / risk_score_sum are kept")
+        self._qvm(devices)
         return devices
+
+    # ─── QRadar Vulnerability Manager (optional, licensed) ────────────
+
+    def _qvm(self, devices: List[EndpointDevice]) -> None:
+        rep.start(self)
+        what = "vulnerabilities (QVM)"
+        if not str(self.config.get("qvm_saved_search") or "").strip():
+            self.read_notes[what] = ("not read: no QVM saved search set (setting qvm_saved_search); "
+                                     "needs the QRadar Vulnerability Manager licence")
+            return
+        got = rep.optional_report(self, what, self._qvm_search, empty_is_unknown=False)
+        if got is None:
+            return
+        instances, vulns = got[0], {str(v.get("id")): v for v in got[1]}
+        by_asset = rep.group(instances, lambda r: r.get("asset_id"))
+        rep.count_unmatched(self, what, by_asset, [d.device_id for d in devices])
+        complete = len(instances) < min(_QVM_MAX, SYNC_LIMITS["vulns"])
+        self.read_notes[what] = f"{len(instances)} rows" if complete else "truncated"
+        for d in devices:
+            _attach_qvm(d, by_asset.get(d.device_id, []), vulns, complete)
+
+    def _qvm_search(self):
+        """(instances, vulnerability definitions) of the configured saved search; raises when QVM is refused."""
+        ref = str(self.config.get("qvm_saved_search")).strip()
+        if not ref.isdigit():
+            found = [x for x in self._ranged("/api/qvm/saved_searches", None, 10_000)
+                     if str(x.get("name") or "").strip().lower() == ref.lower()]
+            if not found:
+                raise RuntimeError(f"no QVM saved search named {ref!r}")
+            ref = str(found[0].get("id"))
+        resp = requests.get(f"{self.console_url}/api/qvm/saved_searches/{ref}/vuln_instances",
+                            headers=self._headers(), verify=self.verify_ssl, timeout=60)
+        if resp.status_code not in (200, 201):
+            raise http_error("QRadar QVM vulnerability search", resp)
+        task = (resp.json() or {}).get("id")
+        if task is None:
+            raise RuntimeError("QRadar QVM search returned no task id")
+        base = f"/api/qvm/saved_searches/vuln_instances/{task}"
+        deadline = time.monotonic() + _QVM_MAX_WAIT
+        while True:
+            st = requests.get(f"{self.console_url}{base}/status", headers=self._headers(),
+                              verify=self.verify_ssl, timeout=60)
+            if st.status_code != 200:
+                raise http_error("QRadar QVM search status", st)
+            status = str((st.json() or {}).get("status") or "").upper()
+            if status == "COMPLETED":
+                break
+            if status not in _QVM_RUNNING:
+                raise RuntimeError(f"QRadar QVM search ended {status or 'without a status'}")
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"QRadar QVM search still {status} after {_QVM_MAX_WAIT}s")
+            time.sleep(_QVM_POLL)
+        limit = min(_QVM_MAX, SYNC_LIMITS["vulns"])
+        return (self._ranged(f"{base}/results/vuln_instances", None, limit),
+                self._ranged(f"{base}/results/vulnerabilities", None, limit))
+
+
+
+_QVM_MAX = 100_000   # documented ceiling of one vulnerability-instance search
+_QVM_POLL = 5        # seconds between status polls
+_QVM_MAX_WAIT = 900  # give the search fifteen minutes, then note it
+_QVM_RUNNING = {"QUEUED", "INITIALIZING", "PROCESSING", "RESUMING", "PAUSED"}
+_QVM_SEV = {"urgent": "critical", "patch": "low"}  # QVM's own levels beyond the common words
+
+
+def _attach_qvm(d: EndpointDevice, instances: List[Dict[str, Any]], vulns: Dict[str, Dict[str, Any]],
+                complete: bool) -> None:
+    rows = []
+    for inst in instances:
+        v = vulns.get(str(inst.get("vulnerability_id"))) or {}
+        word = str((v.get("severity") or {}).get("name") or "").lower()
+        patch = next((p.get("security_notice") for p in v.get("patches") or [] if isinstance(p, dict)), None)
+        rows += [rep.cve(c, software=v.get("osvdb_title"), severity=_QVM_SEV.get(word, word),
+                         cvss=v.get("cvss_base_score"), exploitability=v.get("critical_details") or None,
+                         fix=v.get("remediation") or patch, first_seen=_ms_iso(inst.get("first_seen_date")))
+                 for c in v.get("cve_ids") or [] if c]
+    d.vulnerabilities, d.vulnerabilities_complete = rows, complete
+    risks = [float(i["risk_score"]) for i in instances if isinstance(i.get("risk_score"), (int, float))]
+    d.raw["qvm"] = {"instances": len(instances), **(rep.cve_summary(rows) or {}),
+                    "max_risk_score": max(risks) if risks else None, "cves": sorted({r["cve"] for r in rows})}
+
+
+def _ms_iso(ms: Any) -> Optional[str]:
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat() if isinstance(ms, (int, float)) else ms
 
 
 def _offense_to_event(it: Dict[str, Any]) -> SecurityEvent:
@@ -188,6 +281,11 @@ META = ProviderMeta(
                       kind="password", required=True),
         ProviderField(key="api_version", label="API version",
                       kind="text", required=False, placeholder="16.0",
+                      is_credential=False),
+        ProviderField(key="qvm_saved_search", label="QVM saved search (id or name)",
+                      kind="text", required=False, placeholder="All open vulnerabilities",
+                      help_text="QRadar Vulnerability Manager only: a saved search listing every open "
+                                "vulnerability. Its CVEs go to the vulnerability register per asset.",
                       is_credential=False),
     ],
     adapter_cls=QRadarAdapter,

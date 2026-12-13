@@ -361,6 +361,16 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("content_release", "Content released", "content_release_timestamp", "date"),
         F("active_directory", "Active Directory", "active_directory", "list"),
         F("endpoint_name", "Endpoint name", "endpoint_name"),
+        # Host Insights through XQL: applications go to the software list, CVEs to the register
+        F("applications", "Installed applications (Host Inventory)", "host_inventory.applications", "number"),
+        F("inventory_scanned", "Host inventory scanned", "host_inventory.scanned", "date"),
+        F("open_cves", "Open CVEs (Vulnerability Assessment)", "vulnerability_assessment.open_cves", "number"),
+        F("critical_cves", "Critical CVEs (Vulnerability Assessment)", "vulnerability_assessment.critical_cves",
+          "number", score={"lo": 0, "hi": 5}, weight=25),
+        F("high_cves", "High CVEs (Vulnerability Assessment)", "vulnerability_assessment.high_cves", "number"),
+        F("va_severity", "Endpoint vulnerability severity", "vulnerability_assessment.severity", "enum", facet=True),
+        F("va_score", "Endpoint vulnerability score", "vulnerability_assessment.severity_score", "number"),
+        F("cve_list", "Open CVE IDs (Vulnerability Assessment)", "vulnerability_assessment.cves", "list"),
     ],
     "carbon_black": [
         F("vulnerability_severity", "Vulnerability severity", "vulnerability_severity", "enum", facet=True, weight=25,
@@ -2092,6 +2102,13 @@ ASSET_FIELDS["qradar"] = [
     F("ip_addresses", "IP addresses", "ip_list", "list"),
     F("mac_addresses", "MAC addresses", "mac_list", "list"),
     F("asset_id", "QRadar asset ID", "id"),
+    # QRadar Vulnerability Manager (saved search results); the CVE rows go to the vulnerability register
+    F("qvm_instances", "QVM vulnerability instances", "qvm.instances", "number"),
+    F("qvm_open_cves", "Open CVEs (QVM)", "qvm.open_cves", "number"),
+    F("qvm_critical_cves", "Critical CVEs (QVM)", "qvm.critical_cves", "number"),
+    F("qvm_high_cves", "High CVEs (QVM)", "qvm.high_cves", "number"),
+    F("qvm_max_risk", "Highest QVM risk score", "qvm.max_risk_score", "number"),
+    F("qvm_cves", "Open CVE IDs (QVM)", "qvm.cves", "list"),
 ]
 
 # ─── SIEM host lists (each adapter's fetch_devices names its endpoint) ──────────
