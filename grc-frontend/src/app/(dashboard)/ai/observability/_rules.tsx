@@ -13,6 +13,7 @@ import apiClient from '@/lib/api';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { alertDialog } from '../../helpdesk/_confirm';
 import { QK, RULE_LABEL, confirmHost, errText, getSettings, getSources, putSettings, putSource, ticketFor, type Filters, type Range, type RuleHit, type RuleKey, type Rules, type Source } from './_api';
+import { APPROVAL_LABEL, aiTools, aiToolsKey, reviewHref, type AiApprovalStatus } from '../../assets/_ai/aiApi';
 import { Box, DENSE, Empty, Failed, ItemLinks, Loading, SevChip, SourceMark, TD, TH, btn, input, primary, usd, when } from './_ui';
 
 const lines = (v: string) => v.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
@@ -94,7 +95,7 @@ export function RulesForm() {
   );
 }
 
-function SourceRow({ s, canEdit }: { s: Source; canEdit: boolean }) {
+function SourceRow({ s, canEdit, decided }: { s: Source; canEdit: boolean; decided?: AiApprovalStatus }) {
   const qc = useQueryClient();
   const [budget, setBudget] = useState(s.budget_usd == null ? '' : String(s.budget_usd));
   const save = useMutation({
@@ -130,12 +131,10 @@ function SourceRow({ s, canEdit }: { s: Source; canEdit: boolean }) {
       </td>
       <td className={`${TD} max-w-[220px] truncate`} title={s.models.join(', ')}>{s.models.join(', ') || '—'}</td>
       <td className={TD}>
-        {s.registered ? <span className="text-[11.5px]" style={{ color: T.muted }}>In AI inventory</span> : canEdit ? (
-          <select value={s.approval ?? 'unreviewed'} onChange={(e) => save.mutate({ approval: e.target.value })} className={`rounded-md border bg-white px-1.5 py-0.5 text-[12px] ${focusRing}`}
-            style={{ borderColor: T.border }} aria-label={`Approval of ${s.label}`}>
-            <option value="unreviewed">Not reviewed</option><option value="approved">Approved</option><option value="rejected">Rejected</option>
-          </select>
-        ) : <span className="text-[12px]">{s.approval ?? 'unreviewed'}</span>}
+        {/* one place to decide: AI Observability > AI tools (ai_inventory approvals); here it is only shown */}
+        <span className="block text-[12px]">{APPROVAL_LABEL[decided ?? s.approval ?? 'unreviewed']}</span>
+        <Link href={s.catalogue_key ? reviewHref(s.catalogue_key) : '/ai/observability?tab=tools'} className="text-[11.5px] font-semibold hover:underline"
+          style={{ color: T.base }} data-obs-source-decide>Decide in AI Observability → AI tools</Link>
       </td>
       <td className={`${TD} text-right tabular-nums`}>{usd(s.month_cost_usd)}</td>
       <td className={TD}>
@@ -238,8 +237,11 @@ export function PolicyHits({ range, filters }: { range: Range; filters: Filters 
 /** Every app sending usage data, with its approval, its own monthly budget and its host link. */
 export function SourcesBox() {
   const src = useQuery({ queryKey: QK.sources, queryFn: getSources });
+  // the bank-wide decision per app, from the one approval store (ai_inventory), shown read-only
+  const tools = useQuery({ queryKey: aiToolsKey, queryFn: aiTools });
+  const decided = useMemo(() => new Map((tools.data ?? []).map((t) => [t.key, t.decision.status])), [tools.data]);
   return (
-    <Box title="Apps and their budgets" sub="Every AI app sending usage data. Unregistered ones are AI items waiting for approval; an app's own budget beats the rule default.">
+    <Box title="Apps and their budgets" sub="Every AI app sending usage data. Approve or reject an app in AI Observability > AI tools; an app's own budget beats the rule default.">
       {src.isLoading ? <Loading what="the sources" /> : src.isError || !src.data ? <Failed message="Could not load the sources." onRetry={() => src.refetch()} /> : src.data.sources.length === 0 ? (
         <Empty title="No apps yet">An app appears with its first usage data.</Empty>
       ) : (
@@ -247,7 +249,7 @@ export function SourcesBox() {
           <table className={`w-full ${DENSE}`}>
             <thead><tr><th className={TH}>Source</th><th className={TH}>AI item and host</th><th className={TH}>Models</th><th className={TH}>Approval</th>
               <th className={`${TH} text-right`}>This month</th><th className={TH}>Budget / month</th><th className={TH}>Last seen</th></tr></thead>
-            <tbody>{src.data.sources.map((s) => <SourceRow key={s.id} s={s} canEdit={src.data.can_edit} />)}</tbody>
+            <tbody>{src.data.sources.map((s) => <SourceRow key={s.id} s={s} canEdit={src.data.can_edit} decided={s.catalogue_key ? decided.get(s.catalogue_key) : undefined} />)}</tbody>
           </table>
         </div>
       )}

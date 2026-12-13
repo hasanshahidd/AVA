@@ -20,9 +20,10 @@ import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';
 import { AgentsTab } from './_behaviour';
 import { NetworkTab } from './_network';
+import { ToolsTab } from './_tools';
 
 const TABS = [
-  { key: 'dashboard', label: 'Dashboard' }, { key: 'sessions', label: 'Sessions' }, { key: 'agents', label: 'Agents' }, { key: 'network', label: 'AI services' },
+  { key: 'dashboard', label: 'Dashboard' }, { key: 'sessions', label: 'Sessions' }, { key: 'agents', label: 'Agents' }, { key: 'network', label: 'AI services' }, { key: 'tools', label: 'AI tools' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
@@ -154,6 +155,7 @@ export default function AiObservabilityPage() {
         {tab === 'sessions' && <SessionsTab range={range} filters={filters} goConnect={() => router.push(TELEMETRY_SETUP)} />}
         {tab === 'agents' && <AgentsTab range={range} filters={filters} initial={rawTab === 'graph' ? 'graph' : undefined} />}
         {tab === 'network' && <NetworkTab range={range} setRange={(v) => setRange(v)} />}
+        {tab === 'tools' && <ToolsTab />}
       </OneWindow>
       <ConfirmHost />
     </div>

@@ -1,27 +1,30 @@
 'use client';
 
 /**
- * One AI item in full (the register's side panel and the host's AI tab), in the order a reviewer reads it:
- * status + actions (Approve / Reject, Track as asset, Create model connection), what it is, where it runs, who uses
- * it, its risk factors, models, MCP servers, cloud resources, model connections + evaluations, gateway usage (AiActivity.tsx),
- * open findings, the approval decision, governance
- * (criticality, use cases, contracts) and which collectors saw it.
+ * One AI item (the register's side panel and the host's AI tab), as a story a reviewer reads top-down:
+ *   1. header: logo, vendor · category · version, the PC, how it was found, who uses it; risk, status chips and the
+ *      decision with its reason or conditions ("Review in AI Observability": decisions are made there); actions
+ *   2. why it matters: only what was seen (open port, MCP shell, data to a cloud, rule hits), and the open findings
+ *   3. usage: key figures, the 3 latest sessions, all of them in AI Observability (AiUsage.tsx)
+ *   4. technical details, folded: risk factors, data handling, network, models, MCP servers, cloud resources, model
+ *      connections + evaluations + gateway traffic (AiActivity.tsx), governance and the collectors that saw it.
+ * A part with no data is left out rather than shown empty.
  * Also the small shared pieces: the "AI" badge, approval chip, exposure cell, risk chip.
  */
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Info, Loader2, PlugZap, ShieldCheck, ShieldX } from 'lucide-react';
+import { ArrowRight, ChevronRight, Info, Loader2, PlugZap } from 'lucide-react';
 import { TrackSoftware } from '@/components/assets/TrackSoftware';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 import { FindingsTotal } from '@/components/interactive/FindingsNum';
 import { usePermissions } from '@/hooks/usePermissions';
 import { assetsApi } from '@/lib/api';
 import { AiActivitySections } from './AiActivity';
-import { AiUsageSection } from './AiUsage';
-import { AiApprovalDialog } from './AiApprovalDialog';
+import { AiUsageSection, useAiUsage } from './AiUsage';
 import {
   AI_FINDING_FAMILY, aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, approvalApplies, catLabel, FACTORS, fmtWhen,
-  hostSoftware, hostSoftwareKey, isGatewayRow, isLoopback, riskBand, SOURCE_HELP, SOURCE_LABEL, testApplies,
+  hostSoftware, hostSoftwareKey, isGatewayRow, isLoopback, reviewHref, riskBand, SOURCE_HELP, SOURCE_LABEL, testApplies,
   type AiApprovalStatus, type AiCloudResource, type AiItem, type AiModelEvaluation, type AiServiceSection, type AiSource,
 } from './aiApi';
 
@@ -40,7 +43,7 @@ export function AiBadge({ title }: { title?: string }) {
 
 export function ApprovalChip({ status, conditions }: { status?: AiApprovalStatus | null; conditions?: string | null }) {
   const s = status ?? 'unreviewed';
-  return <span data-ai-approval-status={s} className={`${CHIP} ${TONE[s]}`} title={conditions ? `Conditions: ${conditions}` : undefined}>{APPROVAL_LABEL[s]}</span>;
+  return <span data-ai-approval-status={s} className={`${CHIP} ${TONE[s]}`} title={conditions ? `${s === 'rejected' ? 'Reason' : 'Conditions'}: ${conditions}` : undefined}>{APPROVAL_LABEL[s]}</span>;
 }
 
 /** The approval state of a row: the chip, or "Not needed" where a decision changes nothing (a library, model file,
@@ -81,34 +84,19 @@ export function ExposureCell({ r }: { r: Pick<AiItem, 'listen' | 'exposed'> }) {
   );
 }
 
-/** Approve / Reject (or one "Review" button in a dense table), each opening the decision dialog. */
-export function AiApprovalButtons({ r, canEdit, compact = false }: {
-  r: { key: string; name: string; host_asset_id?: number | null; host_name?: string | null; approval?: AiItem['approval'] | null };
-  canEdit: boolean; compact?: boolean;
+/** Where to decide on a tool: approving and rejecting live in AI Observability > AI tools (one decision per tool for
+ *  the whole bank, with per-PC exceptions). Here: a link to that tool's row ("Review" in a dense table). */
+export function AiApprovalButtons({ r, compact = false }: {
+  r: { key: string; name: string; approval?: AiItem['approval'] | null; host_asset_id?: number | null; host_name?: string | null };
+  canEdit?: boolean; compact?: boolean;
 }) {
-  const [open, setOpen] = useState<AiApprovalStatus | 'current' | null>(null);
-  if (!canEdit) return null;
-  const B = 'inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] border bg-white font-semibold outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
   const decided = !!r.approval?.status && r.approval.status !== 'unreviewed';
   return (
-    <>
-      {compact ? (
-        <button type="button" onClick={(e) => { e.stopPropagation(); setOpen('current'); }} data-ai-review={r.key}
-          title={`${decided ? 'Change the decision on' : 'Approve or reject'} ${r.name}`}
-          className={`${B} border-[#C9DCEA] px-1.5 py-[1px] text-[10.5px] text-[#005B96] hover:bg-[#EFF5FA]`}>{decided ? 'Change' : 'Review'}</button>
-      ) : (
-        <>
-          <button type="button" onClick={(e) => { e.stopPropagation(); setOpen('approved'); }} data-ai-approve={r.key}
-            className={`${B} border-[#9BD3B8] px-2.5 py-[4px] text-[12px] text-[#1F7A54] hover:bg-[#F1FAF5]`}><ShieldCheck className="h-3.5 w-3.5" aria-hidden />Approve</button>
-          <button type="button" onClick={(e) => { e.stopPropagation(); setOpen('rejected'); }} data-ai-reject={r.key}
-            className={`${B} border-[#E7A3A3] px-2.5 py-[4px] text-[12px] text-[#B23A3A] hover:bg-[#FDF3F3]`}><ShieldX className="h-3.5 w-3.5" aria-hidden />Reject</button>
-        </>
-      )}
-      {open && (
-        <AiApprovalDialog initial={open === 'current' ? undefined : open} onClose={() => setOpen(null)}
-          target={{ key: r.key, name: r.name, host_asset_id: r.host_asset_id, host_name: r.host_name, status: r.approval?.status, conditions: r.approval?.conditions }} />
-      )}
-    </>
+    <Link href={reviewHref(r.key)} onClick={(e) => e.stopPropagation()} data-ai-review={r.key}
+      title={`${decided ? 'Change the decision on' : 'Approve or reject'} ${r.name} in AI Observability > AI tools`}
+      className={`inline-flex items-center gap-1 whitespace-nowrap font-semibold text-[#005B96] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96] ${compact ? 'text-[10.5px]' : 'text-[12px]'}`}>
+      {compact ? (decided ? 'Change' : 'Review') : 'Review in AI Observability'}<ArrowRight className={compact ? 'h-3 w-3' : 'h-3.5 w-3.5'} aria-hidden />
+    </Link>
   );
 }
 
@@ -345,89 +333,167 @@ function EvalChip({ e }: { e: AiModelEvaluation }) {
   );
 }
 
+/** "Rejected · reason: …" / "Approved with conditions · …" under the status chip. */
+function DecisionText({ r, scope, decidedAt }: { r: AiItem; scope?: 'asset' | 'estate' | null; decidedAt?: string | null }) {
+  const a = r.approval;
+  const s = a?.status ?? 'unreviewed';
+  const where = scope === 'asset' ? `${r.host_name} only` : scope === 'estate' ? 'the whole bank' : null;
+  return (
+    <p className="m-0 mt-1 text-[12px] leading-snug text-[#334155]" data-ai-decision-text={s}>
+      {s === 'rejected' && <><b className="font-semibold text-[#B23A3A]">Reason:</b> {a?.conditions || <span className={MUTED}>not given</span>}</>}
+      {s === 'approved_with_conditions' && <><b className="font-semibold text-[#2E63A8]">Conditions:</b> {a?.conditions}</>}
+      {s === 'unreviewed' && <span className="text-[#64748B]">Nobody has approved or rejected it yet.</span>}
+      {s === 'approved' && <span className="text-[#64748B]">Allowed.</span>}
+      {(where || decidedAt) && <span className="text-[#64748B]"> {[where && `For ${where}`, decidedAt && `decided ${fmtWhen(decidedAt)}`].filter(Boolean).join(', ')}.</span>}
+    </p>
+  );
+}
+
+/** Why it matters, in a few lines: only what was actually seen (exposure, MCP shell, data to a cloud, rule hits,
+ *  a failed evaluation), then the open findings. Nothing seen = says so. */
+function RiskGlance({ r, ruleHits, findingAssets }: { r: AiItem; ruleHits: number; findingAssets: string }) {
+  const gw = isGatewayRow(r);
+  const fs = r.factor_scores ?? {};
+  const open = (r.listen ?? []).filter((l) => !isLoopback(l.bind)).map((l) => `${l.bind}:${l.port}`);
+  const lines: ReactNode[] = [];
+  if (r.exposed) lines.push(<>{r.resources ? 'A cloud resource of it allows public network access' : 'Its AI API is open to the network'}{open.length ? <> on <span className="font-mono text-[11.5px]">{open.join(', ')}</span></> : ''}: other machines can use it, usually with no login.</>);
+  if ((fs.mcp_capability ?? 0) >= 1) lines.push(<>It has MCP tools with shell or file access: the AI can run commands and read files on this PC.</>);
+  if (r.deployment === 'cloud') lines.push(<>Prompts and anything pasted go to {r.provider && r.provider !== 'various' ? `${r.provider}'s` : 'the vendor\'s'} cloud.</>);
+  if (r.deployment === 'hybrid') lines.push(<>Can send prompts to {r.provider && r.provider !== 'various' ? `${r.provider}'s` : 'the vendor\'s'} cloud as well as run here.</>);
+  if (ruleHits > 0) lines.push(<><b className="font-semibold text-[#B23A3A]">{ruleHits.toLocaleString()} sensitive-data rule hit{ruleHits === 1 ? '' : 's'}</b> in its chats (last 90 days).</>);
+  if ((fs.evaluation ?? 0) > 0) lines.push(<>A model it serves failed its LLM evaluation.</>);
+  return (
+    <Section title="Why it matters" k="glance" tip="What CAIVA saw that makes this item risky. The full score and its factors are under Technical details.">
+      {lines.length ? (
+        <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4 text-[12px] leading-snug text-[#334155]" data-ai-glance>
+          {lines.map((l, i) => <li key={i}>{l}</li>)}
+        </ul>
+      ) : <p className="m-0 text-[12px] text-[#475569]" data-ai-glance="none">Nothing risky seen: {r.deployment === 'local' ? 'it runs on the PC, ' : ''}no open port, no shell tools{gw ? '' : ', no rule hits'}.</p>}
+      {!gw && (
+        <p className="m-0 mt-1.5 text-[12px] text-[#334155]">
+          <b className="tabular-nums"><FindingsTotal filters={{ asset: findingAssets, family: AI_FINDING_FAMILY, q: r.name, match: 'title' }}
+            label={`Open AI Discovery findings about ${r.name} on ${r.host_name}`} /></b>{' '}
+          open finding(s) about {r.name} on this {r.sources?.includes('repo') ? 'repository' : 'PC'} (Vulnerabilities, family AI Discovery).
+        </p>
+      )}
+    </Section>
+  );
+}
+
+/** Everything else CAIVA collected about the item, folded: rendered only once opened (its queries too). */
+function TechnicalDetails({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="border-t border-[#EEF1F4] py-2.5" data-ai-section-block="technical">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} data-ai-technical-toggle
+        className="flex w-full cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left text-[10.5px] font-bold uppercase tracking-[.06em] text-[#64748B] hover:text-[#005B96] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]">
+        <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden />
+        Technical details
+        <span className="ml-1 font-normal normal-case tracking-normal text-[#94A3B8]">risk factors, network, models, MCP, cloud, connections, governance, collectors</span>
+      </button>
+      {open && <div className="mt-1 pl-1" data-ai-technical>{children}</div>}
+    </section>
+  );
+}
+
 export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; canEdit: boolean; canTrack: boolean; onTracked?: () => void }) {
-  const canConnect = usePermissions().hasPermission('admin:settings:edit');
+  void canEdit;   // decisions are made in AI Observability > AI tools; the drawer shows them
+  const { hasPermission } = usePermissions();
+  const canConnect = hasPermission('admin:settings:edit');
   const d = useQuery({ queryKey: aiItemKey(r.id), queryFn: () => aiItem(r.id), staleTime: 60_000 });
+  const usage = useAiUsage(r, hasPermission('assets:ai_governance:view') && !!r.host_asset_id && !isGatewayRow(r));
   const detail = d.data;
   const gw = isGatewayRow(r);
   const removed = r.status === 'removed';
   const sources = Object.entries(r.source_detail ?? {}) as [AiSource, { first_seen?: string | null; last_seen?: string | null }][];
   const mcp = r.mcp_servers ?? [];
   const appr = detail?.approval_detail;
-  const canDecide = canEdit && !gw && !removed && approvalApplies(r);
+  const decides = approvalApplies(r) || (r.approval?.status ?? 'unreviewed') !== 'unreviewed';
   const findingAssets = [r.host_asset_id, r.tracked_asset_id].filter(Boolean).join(',');
+  const users = r.users ?? [];
+  const facts = [r.provider && r.provider !== 'various' ? r.provider : 'Various vendors', catLabel(r), r.version && `v${r.version}`].filter(Boolean).join(' · ');
+  const foundBy = (r.sources ?? []).map((s) => SOURCE_LABEL[s] ?? s).join(', ');
 
   return (
     <div className="flex flex-col" data-ai-item={r.id}>
-      {/* status at a glance, then what can be done */}
-      <div className="flex flex-wrap items-center gap-1.5 pb-2.5" data-ai-status-strip>
-        <RiskChip score={r.risk} big />
-        <AiApprovalState r={r} />
-        {r.running != null && !gw && (
-          <span className={`${CHIP} ${r.running ? 'bg-[#E7F5EE] text-[#1F7A54]' : 'bg-[#F1F4F6] text-[#64748B]'}`}>{r.running ? 'Running' : 'Not running'}</span>
-        )}
-        {r.exposed && <span className={`${CHIP} bg-[#FBEAEA] text-[#B23A3A]`} title={EXPOSED_HELP}>Exposed to the network</span>}
-        {gw && <span className={`${CHIP} bg-[#E9F1FB] text-[#2E63A8]`} title={SOURCE_HELP.gateway}>Gateway route</span>}
-        {removed && <span className={`${CHIP} bg-[#F1F4F6] text-[#64748B]`}>No longer seen{r.removed_at ? ` since ${fmtWhen(r.removed_at)}` : ''}</span>}
-      </div>
-      {(canDecide || !gw || (r.model_connection && canConnect)) && (
-        <div className="flex flex-wrap items-center gap-2 pb-3" data-ai-actions>
-          {canDecide && <AiApprovalButtons r={r} canEdit={canEdit} />}
-          {!gw && <AiTrack r={r} canTrack={canTrack} onTracked={onTracked} />}
-          {r.model_connection && canConnect && (
-            <Link href={`/admin/ai-models?from_item=${encodeURIComponent(r.id)}`} data-ai-create-connection={r.id}
-              title="Opens Administration → AI model connections filled in from this server, for LLM evaluations and the AI gateway"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#9cc0dd] bg-white px-2.5 py-[4px] text-[12px] font-semibold text-[#005B96] hover:bg-[#EFF5FA] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]">
-              <PlugZap className="h-3.5 w-3.5" aria-hidden />Create model connection
-            </Link>
-          )}
+      {/* 1. what it is, where, who, and the decision on it */}
+      <header className="flex flex-col gap-1.5 pb-2.5" data-ai-header>
+        <div className="flex items-start gap-2.5">
+          <BrandLogo kind="ai" id={r.key} name={r.name} category={r.category} size={36} decorative />
+          <div className="min-w-0 flex-1">
+            <p className="m-0 text-[12.5px] font-semibold text-[#0F172A]">{facts}</p>
+            <p className="m-0 text-[12px] text-[#475569]">
+              {gw ? SOURCE_HELP.gateway : <>
+                On <Link href={`/assets/${r.host_asset_id}`} className="font-semibold text-[#005B96] hover:underline">{r.host_name}</Link>
+                {r.host_ip && <span className="ml-1 font-mono text-[11px] text-[#64748B]">{r.host_ip}</span>}
+                {foundBy && <> · found by {foundBy}</>}
+              </>}
+            </p>
+            {!gw && <p className="m-0 text-[12px] text-[#475569]" title={users.join(', ') || undefined}>
+              {users.length ? <>Used by {users.slice(0, 3).join(', ')}{users.length > 3 ? ` and ${users.length - 3} more` : ''}</> : 'Installed for every user of the PC'}
+              {r.last_seen && <> · last seen {fmtWhen(r.last_seen)}</>}
+            </p>}
+          </div>
         </div>
-      )}
+        <div className="flex flex-wrap items-center gap-1.5" data-ai-status-strip>
+          <RiskChip score={r.risk} big />
+          <AiApprovalState r={r} />
+          {r.running != null && !gw && (
+            <span className={`${CHIP} ${r.running ? 'bg-[#E7F5EE] text-[#1F7A54]' : 'bg-[#F1F4F6] text-[#64748B]'}`}>{r.running ? 'Running' : 'Not running'}</span>
+          )}
+          {r.exposed && <span className={`${CHIP} bg-[#FBEAEA] text-[#B23A3A]`} title={EXPOSED_HELP}>Exposed to the network</span>}
+          {gw && <span className={`${CHIP} bg-[#E9F1FB] text-[#2E63A8]`} title={SOURCE_HELP.gateway}>Gateway route</span>}
+          {removed && <span className={`${CHIP} bg-[#F1F4F6] text-[#64748B]`}>No longer seen{r.removed_at ? ` since ${fmtWhen(r.removed_at)}` : ''}</span>}
+          {decides && !gw && <span className="ml-auto"><AiApprovalButtons r={r} /></span>}
+        </div>
+        {decides && !gw && <DecisionText r={r} scope={appr?.scope} decidedAt={appr?.decided_at} />}
+        {!gw && (!r.tracked_asset_id || (r.model_connection && canConnect)) && (
+          <div className="flex flex-wrap items-center gap-2 pt-1" data-ai-actions>
+            <AiTrack r={r} canTrack={canTrack} onTracked={onTracked} />
+            {r.model_connection && canConnect && (
+              <Link href={`/admin/ai-models?from_item=${encodeURIComponent(r.id)}`} data-ai-create-connection={r.id}
+                title="Opens Administration → AI model connections filled in from this server, for LLM evaluations and the AI gateway"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#9cc0dd] bg-white px-2.5 py-[4px] text-[12px] font-semibold text-[#005B96] hover:bg-[#EFF5FA] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]">
+                <PlugZap className="h-3.5 w-3.5" aria-hidden />Create model connection
+              </Link>
+            )}
+          </div>
+        )}
+      </header>
 
-      <Section title="What it is" k="what">
-        <KV k="Category">{catLabel(r)}</KV>
-        <KV k="Provider">{r.provider && r.provider !== 'various' ? r.provider : 'Various vendors'}</KV>
-        {r.deployment && <KV k="Runs">{DEPLOYMENT[r.deployment] ?? r.deployment}</KV>}
-        {!gw && <KV k="Version"><span className="font-mono">{r.version || <span className={`font-sans ${MUTED}`}>not recorded</span>}</span></KV>}
-        {detail?.data_handling && <p className="m-0 mt-1.5 text-[11.5px] leading-relaxed text-[#475569]">{detail.data_handling}</p>}
-      </Section>
+      {/* 2. why it matters */}
+      <RiskGlance r={r} ruleHits={usage.totals?.rule_hits ?? 0} findingAssets={findingAssets} />
 
-      <Section title={gw ? 'Where it is served' : 'Where it runs'} k="where">
-        {gw ? (
-          <p className="m-0 text-[12px] text-[#475569]">{SOURCE_HELP.gateway}</p>
-        ) : (
-          <>
-            <KV k="Host">
-              <Link href={`/assets/${r.host_asset_id}`} className="text-[#005B96] hover:underline">{r.host_name}</Link>
-              {r.host_ip && <span className="ml-1.5 font-mono text-[11px] text-[#64748B]">{r.host_ip}</span>}
-            </KV>
+      {/* 3. what it was used for: key figures, the latest sessions, the full list in AI Observability */}
+      {!gw && <AiUsageSection r={r} />}
+
+      {/* 4. everything else, folded */}
+      <TechnicalDetails>
+        <Section title="Risk score" k="risk" tip="The same factors and weights as the AI dimension of Risk Posture. Only measured factors count.">
+          <RiskFactors r={r} />
+        </Section>
+
+        {(r.deployment || detail?.data_handling) && (
+          <Section title="Where its data goes" k="what">
+            {r.deployment && <KV k="Runs">{DEPLOYMENT[r.deployment] ?? r.deployment}</KV>}
+            {detail?.data_handling && <p className="m-0 mt-1.5 text-[11.5px] leading-relaxed text-[#475569]">{detail.data_handling}</p>}
+          </Section>
+        )}
+
+        {!gw && (
+          <Section title="On the PC" k="where">
             {r.repo_path && <KV k="Path in repository"><span className="font-mono text-[11.5px]">{r.repo_path}</span></KV>}
-            <KV k="Listening on" tip={EXPOSED_HELP}><ExposureCell r={r} /></KV>
+            {!!r.listen?.length && <KV k="Listening on" tip={EXPOSED_HELP}><ExposureCell r={r} /></KV>}
             {!!r.gpus?.length && <KV k="GPUs">{r.gpus.map((g) => [g.model, fmtSize(g.vram_bytes)].filter(Boolean).join(' ')).join(', ')}</KV>}
             <KV k="Tracked as asset">{r.tracked_asset_id
               ? <Link href={`/assets/${r.tracked_asset_id}`} className="text-[#005B96] hover:underline">Asset #{r.tracked_asset_id}</Link>
-              : <span className={MUTED}>Not tracked: it lives on the host</span>}</KV>
-          </>
+              : <span className={MUTED}>Not tracked: it lives on the PC</span>}</KV>
+            {users.length > 3 && <KV k={`Users (${users.length})`}><span className="font-mono text-[11px]">{users.join(', ')}</span></KV>}
+            {r.first_seen && <KV k="First seen">{fmtWhen(r.first_seen)}</KV>}
+          </Section>
         )}
-        <KV k="First seen">{fmtWhen(r.first_seen) || <span className={MUTED}>not recorded</span>}</KV>
-        <KV k="Last seen">{fmtWhen(r.last_seen) || <span className={MUTED}>not recorded</span>}</KV>
-      </Section>
 
-      <Section title={gw ? 'Who calls it' : `Who uses it${r.users?.length ? ` (${r.users.length})` : ''}`} k="users">
-        {gw ? <Empty>Callers are the gateway&apos;s virtual keys; each call is in the AI gateway request log.</Empty>
-          : r.users?.length ? (
-            <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
-              {r.users.map((u) => <li key={u} className="rounded-md border border-[#E2E5EC] bg-[#F8FAFC] px-1.5 py-[1px] font-mono text-[11px] text-[#334155]">{u}</li>)}
-            </ul>
-          ) : <Empty>No user in particular: installed for every user of the host.</Empty>}
-      </Section>
-
-      <Section title="Risk" k="risk" tip="The same factors and weights as the AI dimension of Risk Posture. Only measured factors count.">
-        <RiskFactors r={r} />
-      </Section>
-
-      {(gw || r.model_connection || !!r.models?.length) && <Section title={`Models (${r.models?.length ?? 0})`} k="models">
-        {r.models?.length ? (
+        {!!r.models?.length && <Section title={`Models (${r.models.length})`} k="models">
           <ul className="m-0 list-none p-0">
             {/* one row per model; its latest LLM evaluation gate (F17, plan §8.22) on the right of the row */}
             {r.models.map((m) => (
@@ -440,96 +506,66 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
               </li>
             ))}
           </ul>
-        ) : <Empty>{gw ? 'No models listed for this route.' : 'No models found on disk or served by it.'}</Empty>}
-      </Section>}
+        </Section>}
 
-      {mcp.length > 0 && (
-        <Section title={`MCP servers (${mcp.length})`} k="mcp" tip={MCP_HELP}>
-          {(r.factor_scores?.mcp_capability ?? 0) >= 1 && (
-            <p className="m-0 mb-1.5 rounded-[7px] bg-[#FBEAEA] px-2 py-1 text-[11.5px] font-semibold text-[#B23A3A]">At least one gives the AI a shell or file-system access.</p>
-          )}
-          <ul className="m-0 list-none p-0">
-            {mcp.map((m, i) => (
-              <li key={`${m.name ?? ''}/${m.command ?? ''}/${i}`} className="flex items-baseline justify-between gap-3 border-b border-[#F4F6F8] py-1 text-[12px] last:border-b-0">
-                <span className="font-medium text-[#0F172A]">{m.name || <span className={MUTED}>unnamed</span>}</span>
-                <code className="min-w-0 text-right font-mono text-[11px] text-[#475569]" style={{ overflowWrap: 'anywhere' }}>{m.command || '—'}</code>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
-      {r.resources && (
-        <Section title={`Cloud resources (${r.resources.length})`} k="cloud">
-          <CloudResourcesTable rows={r.resources} />
-        </Section>
-      )}
-      {r.sources?.includes('cloud') && <div className="border-t border-[#EEF1F4] py-2.5"><HostAiServiceStatus hostId={r.host_asset_id} /></div>}
-
-      {/* sessions, prompts, tokens, cost and timing read off the program's own session files on the host */}
-      <AiUsageSection r={r} />
-
-      {/* model connections, latest evaluation per model, gateway traffic + health (plan §8.26) */}
-      <AiActivitySections r={r} />
-
-      {!gw && (
-        <Section title="Open findings" k="findings" tip="Exposed runtimes, unapproved tools or SDKs and MCP shell access are raised as findings in Vulnerabilities, family AI Discovery.">
-          <p className="m-0 text-[12px] text-[#334155]">
-            <b className="tabular-nums"><FindingsTotal filters={{ asset: findingAssets, family: AI_FINDING_FAMILY, q: r.name, match: 'title' }}
-              label={`Open AI Discovery findings about ${r.name} on ${r.host_name}`} /></b>{' '}
-            open AI Discovery finding(s) name {r.name} on this {r.sources?.includes('repo') ? 'repository' : 'host'}.
-          </p>
-        </Section>
-      )}
-
-      <Section title="Approval" k="approval" tip="A decision covers this tool on every host unless it was limited to one host.">
-        {!approvalApplies(r) && (r.approval?.status ?? 'unreviewed') === 'unreviewed' ? (
-          <Empty>No decision needed: approval applies to tools people use and AI SDKs in code, not to libraries, model files, MCP configs or GPUs on a host.</Empty>
-        ) : (
-          <>
-            <KV k="Decision"><ApprovalChip status={r.approval?.status} conditions={r.approval?.conditions} /></KV>
-            {appr?.scope && <KV k="Applies to">{appr.scope === 'asset' ? `${r.host_name} only` : 'Every host'}</KV>}
-            {appr?.decided_at && <KV k="Decided">{fmtWhen(appr.decided_at)}</KV>}
-            {r.approval?.conditions && <KV k="Conditions">{r.approval.conditions}</KV>}
-            {d.isLoading && <Loader2 className="mt-1 h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Loading the decision" />}
-          </>
+        {mcp.length > 0 && (
+          <Section title={`MCP servers (${mcp.length})`} k="mcp" tip={MCP_HELP}>
+            <ul className="m-0 list-none p-0">
+              {mcp.map((m, i) => (
+                <li key={`${m.name ?? ''}/${m.command ?? ''}/${i}`} className="flex items-baseline justify-between gap-3 border-b border-[#F4F6F8] py-1 text-[12px] last:border-b-0">
+                  <span className="font-medium text-[#0F172A]">{m.name || <span className={MUTED}>unnamed</span>}</span>
+                  <code className="min-w-0 text-right font-mono text-[11px] text-[#475569]" style={{ overflowWrap: 'anywhere' }}>{m.command || '—'}</code>
+                </li>
+              ))}
+            </ul>
+          </Section>
         )}
-      </Section>
 
-      <Section title="Governance" k="governance">
-        <KV k="Criticality">{r.assessment ? (
-          <Link href="/assets/criticality-assessments?tab=ai-system" className="text-[#005B96] hover:underline">
-            {LEVEL_LABEL[r.assessment.level] || r.assessment.level}, {r.assessment.total}/20 ({fmtWhen(r.assessment.assessed_at)})
-          </Link>
-        ) : <Link href="/assets/criticality-assessments?tab=ai-system" className="font-normal text-[#005B96] hover:underline">Not assessed: assess it</Link>}</KV>
-        <div className="py-[5px] text-[12px]">
-          <span className="text-[#64748B]">Approved use cases ({r.use_cases?.length ?? 0})</span>
-          {r.use_cases?.length ? r.use_cases.map((u) => (
-            <div key={u.ticket} className="mt-0.5">
-              <Link href={`/helpdesk/tickets/${u.ticket}`} className="font-medium text-[#005B96] hover:underline">Ticket {u.ticket}</Link>
-              {u.owner && <span className="text-[#64748B]"> · {u.owner}</span>}
-              {u.purpose && <span className="block text-[11.5px] text-[#475569]">{u.purpose}</span>}
-            </div>
-          )) : <span className={`block text-[11.5px] ${MUTED}`}>None names this tool. Request one through Help Desk: Register an AI use case.</span>}
-        </div>
-        <div className="py-[5px] text-[12px]">
-          <span className="text-[#64748B]">Contracts with this supplier{detail ? ` (${detail.contracts.length})` : ''}</span>
-          {d.isLoading ? <Loader2 className="mt-1 h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Loading the contracts" />
-            : d.isError || !detail ? <span className="block text-[11.5px] text-[#B23A3A]">The supplier details could not be loaded.</span>
-            : detail.contracts.length ? detail.contracts.map((c) => (
-              <div key={c.id} className="mt-0.5 flex justify-between gap-3">
-                <Link href={`/helpdesk/contracts/${c.id}`} className="min-w-0 text-[#005B96] hover:underline" style={{ overflowWrap: 'anywhere' }}>{c.reference} · {c.title}</Link>
-                <span className="shrink-0 capitalize text-[#64748B]" title={`Supplier name matched: ${c.matched_name}`}>{c.status}</span>
+        {r.resources && (
+          <Section title={`Cloud resources (${r.resources.length})`} k="cloud">
+            <CloudResourcesTable rows={r.resources} />
+          </Section>
+        )}
+        {r.sources?.includes('cloud') && <div className="border-t border-[#EEF1F4] py-2.5"><HostAiServiceStatus hostId={r.host_asset_id} /></div>}
+
+        {/* model connections, latest evaluation per model, gateway traffic + health (plan §8.26) */}
+        <AiActivitySections r={r} />
+
+        <Section title="Governance" k="governance">
+          <KV k="Criticality">{r.assessment ? (
+            <Link href="/assets/criticality-assessments?tab=ai-system" className="text-[#005B96] hover:underline">
+              {LEVEL_LABEL[r.assessment.level] || r.assessment.level}, {r.assessment.total}/20 ({fmtWhen(r.assessment.assessed_at)})
+            </Link>
+          ) : <Link href="/assets/criticality-assessments?tab=ai-system" className="font-normal text-[#005B96] hover:underline">Not assessed: assess it</Link>}</KV>
+          <div className="py-[5px] text-[12px]">
+            <span className="text-[#64748B]">Approved use cases ({r.use_cases?.length ?? 0})</span>
+            {r.use_cases?.length ? r.use_cases.map((u) => (
+              <div key={u.ticket} className="mt-0.5">
+                <Link href={`/helpdesk/tickets/${u.ticket}`} className="font-medium text-[#005B96] hover:underline">Ticket {u.ticket}</Link>
+                {u.owner && <span className="text-[#64748B]"> · {u.owner}</span>}
+                {u.purpose && <span className="block text-[11.5px] text-[#475569]">{u.purpose}</span>}
               </div>
-            )) : <span className={`block text-[11.5px] ${MUTED}`}>No Help Desk contract names this supplier.</span>}
-        </div>
-      </Section>
+            )) : <span className={`block text-[11.5px] ${MUTED}`}>None names this tool. Request one through Help Desk: Register an AI use case.</span>}
+          </div>
+          <div className="py-[5px] text-[12px]">
+            <span className="text-[#64748B]">Contracts with this supplier{detail ? ` (${detail.contracts.length})` : ''}</span>
+            {d.isLoading ? <Loader2 className="mt-1 h-3.5 w-3.5 animate-spin text-[#94A3B8]" aria-label="Loading the contracts" />
+              : d.isError || !detail ? <span className="block text-[11.5px] text-[#B23A3A]">The supplier details could not be loaded.</span>
+              : detail.contracts.length ? detail.contracts.map((c) => (
+                <div key={c.id} className="mt-0.5 flex justify-between gap-3">
+                  <Link href={`/helpdesk/contracts/${c.id}`} className="min-w-0 text-[#005B96] hover:underline" style={{ overflowWrap: 'anywhere' }}>{c.reference} · {c.title}</Link>
+                  <span className="shrink-0 capitalize text-[#64748B]" title={`Supplier name matched: ${c.matched_name}`}>{c.status}</span>
+                </div>
+              )) : <span className={`block text-[11.5px] ${MUTED}`}>No Help Desk contract names this supplier.</span>}
+          </div>
+        </Section>
 
-      <Section title="Seen by" k="sources" tip="Each collector that found it, with when it last saw it. An item no source has seen three times in a row is marked no longer seen.">
-        {sources.length ? sources.map(([s, v]) => (
-          <KV key={s} k={SOURCE_LABEL[s] ?? s} tip={SOURCE_HELP[s]}>{fmtWhen(v?.last_seen) || <span className={MUTED}>not recorded</span>}</KV>
-        )) : <Empty>No collector record.</Empty>}
-      </Section>
+        <Section title="Seen by" k="sources" tip="Each collector that found it, with when it last saw it. An item no source has seen three times in a row is marked no longer seen.">
+          {sources.length ? sources.map(([s, v]) => (
+            <KV key={s} k={SOURCE_LABEL[s] ?? s} tip={SOURCE_HELP[s]}>{fmtWhen(v?.last_seen) || <span className={MUTED}>not recorded</span>}</KV>
+          )) : <Empty>No collector record.</Empty>}
+        </Section>
+      </TechnicalDetails>
     </div>
   );
 }
