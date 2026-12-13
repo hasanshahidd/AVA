@@ -127,7 +127,8 @@ def test_lansweeper_and_itop_request_every_registered_field():
     from grc.modules.connectors.asset_fields import ASSET_FIELDS
     from grc.modules.connectors.providers.itop import _ALL_FIELDS
     from grc.modules.connectors.providers.lansweeper import _FIELDS, _FULL_FIELDS, _chunks
-    derived = {"warranty_end", "softwares_count", "vulnerabilities_count", "quickFixEngineerings_count"}
+    derived = {"warranty_end", "softwares_count", "vulnerabilities_count", "quickFixEngineerings_count",
+               "processes_count"}
     for f in ASSET_FIELDS["lansweeper"]:  # asked directly, or as the leaves of a list path (index dropped)
         q = f.path.replace(".0.", ".")
         assert f.path in derived or any(p == q or p.startswith(q + ".") for p in _FULL_FIELDS), f.path

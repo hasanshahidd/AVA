@@ -99,3 +99,35 @@ def test_lansweeper_cves_go_to_the_register_for_the_matching_asset(monkeypatch, 
     assert asset.id == existing.id and cves == [{"cve": "CVE-2024-1234"}] and call["complete"] is True
     assert res.details["cmdb"]["vulnerabilities"] == 1
     assert sum(res.details["unmatched"].values()) == 1  # the stray asset, in the request that asked for CVEs
+
+
+def test_snipeit_licence_seats_land_on_their_asset_and_user_seats_are_skipped(monkeypatch):
+    from grc.modules.connectors.providers import snipeit
+    fake = FakeHTTP(monkeypatch)
+    fake.add("GET", "/api/v1/hardware", json={"total": 1, "rows": [{"id": 9, "name": "ws09", "serial": "SN9"}]})
+    fake.add("GET", "/api/v1/licenses/3/seats", json={"total": 3, "rows": [
+        {"id": 1, "license_id": 3, "assigned_asset": {"id": 9, "name": "ws09"}, "assigned_user": None},
+        {"id": 2, "license_id": 3, "assigned_asset": None, "assigned_user": {"id": 4, "name": "Jo Bloggs"}},
+        {"id": 3, "license_id": 3, "assigned_asset": {"id": 77, "name": "gone"}, "assigned_user": None}]})
+    fake.add("GET", "/api/v1/licenses", json={"total": 1, "rows": [
+        {"id": 3, "name": "Office 365", "seats": 3, "product_key": "XXXX-SECRET", "license_email": "jo@bank.com",
+         "manufacturer": {"id": 1, "name": "Microsoft"}, "expiration_date": {"date": "2027-06-30"}}]})
+    ad = snipeit.META.adapter_cls(console_url="https://snipe.bank.local", credentials={"api_token": "t"}, config={})
+    (ci,) = ad.fetch_cis()
+    assert ci.raw["licenses"] == [{"license_id": 3, "name": "Office 365", "manufacturer": "Microsoft",
+                                   "expiration_date": "2027-06-30", "seats": 3}]
+    assert ci.raw["license_first_expiry"] == "2027-06-30" and "SECRET" not in str(ci.raw) and "Jo" not in str(ci.raw)
+    assert ad.unmatched == {"licence seats": 1}                     # the seat on asset 77, outside the import
+
+
+def test_broadcom_hier_rows_hang_off_the_ci_they_name():
+    from grc.modules.connectors.providers import broadcom_cmdb
+    ad = SimpleNamespace()
+    rows = [{"@id": "7", "hier_parent": {"@id": "U'1'", "@COMMON_NAME": "srv01"},
+             "hier_child": {"@id": "U'2'", "@COMMON_NAME": "app01"}, "hier_log_date": 1735603200,
+             "hier_license_num": "LIC-SECRET", "last_mod_by": {"@id": "U'9'", "@COMMON_NAME": "Doe, Jane"}},
+            {"@id": "8", "hier_parent": {"@id": "U'5'"}, "hier_child": {"@id": "U'6'"}}]
+    out = broadcom_cmdb._relations(rows, {"U'1'"}, ad)
+    assert out == {"U'1'": [{"hier_parent": "srv01", "hier_child": "app01", "hier_log_date": 1735603200,
+                             "role": "hier_parent", "with": "app01", "with_id": "U'2'"}]}
+    assert ad.unmatched == {"relationships": 1}

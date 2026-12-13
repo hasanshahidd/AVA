@@ -752,6 +752,7 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("created", "Created in CMDB", "creation_date", "date"),
         F("tenant", "Tenant", "tenant", "enum", facet=True),
         F("last_modified", "Last modified in CMDB", "last_mod_dt", "date"),
+        F("relationships", "CI relationships (hier)", "relationships", "list"),
     ],
     "bmc_helix_cmdb": [  # AR REST entry values (all fields of the class form), CDM attribute names
         F("company", "Company", "Company", "enum", facet=True),
@@ -844,6 +845,15 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("firmware", "Firmware version", "assetCustom.firmwareVersion"),
         F("last_full_backup", "Last full backup", "assetCustom.lastFullBackup", "date"),
         F("cost_center", "Cost center (cloud)", "cloudAssetCustom.costCenter", "enum", facet=True),
+        # product-specific groups (MDM, SCCM, hypervisors) and the process snapshot
+        F("process_count", "Running processes (last scan)", "processes_count", "number"),
+        F("mdm_compromised", "Compromised (AirWatch)", "airWatchDevice.compromisedStatus", "bool", facet=True,
+          score=_YES, weight=25),
+        F("mdm_compliance", "Compliance (AirWatch)", "airWatchDevice.complianceStatus", "enum", facet=True),
+        F("mdm_encrypted", "Encrypted (Intune)", "mobileDeviceManagement.isEncrypted", "bool", facet=True,
+          score=_NO, weight=15),
+        F("sccm_last_scan", "Last SCCM scan", "sccmAsset.lastScanDate", "date"),
+        F("vm_power_state", "VM power state", "virtualMachine.powerState", "enum", facet=True),
     ],
     "itop": [  # output_fields "*+" (providers/itop.py): every attribute, inside obj["fields"]
         F("warranty_end", "Warranty expires", "fields.end_of_warranty", "date", score={"past": 0.5}, weight=10),
@@ -1060,6 +1070,10 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("requests", "Times requested", "requests_counter", "number"),
         F("can_checkout", "Can be checked out", "user_can_checkout", "bool"),
         F("deleted", "Deleted in Snipe-IT", "deleted_at.datetime", "date"),
+        # licence seats checked out to the asset (providers/snipeit.py)
+        F("licenses", "Licences on this asset", "licenses", "list"),
+        F("license_first_expiry", "Earliest licence expiry", "license_first_expiry", "date", score={"past": 0.3},
+          weight=5),
     ],
     # ─── SIEM / identity / MDM device lists ──────────────────────────
     "wazuh": [  # GET /agents + GET /sca/{agent_id} (worst policy)

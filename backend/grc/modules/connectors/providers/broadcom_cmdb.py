@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from ..base import CmdbAdapter, ConfigurationItem, ConnectionTestResult
 from ..registry import ProviderField, ProviderMeta
+from . import _cmdb_kit as kit
 from ._ca_sdm import CaSdmRestMixin, sym, srel
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,11 @@ _DEFAULT_CI_OBJECT = "nr"
 _DEFAULT_FILTER = "delete_flag=0"     # active records only
 _DEFAULT_PUSH_CLASS = "Discovered Hardware"
 _PAGE_SIZE = 100
+# CI relationships: the `hier` object (Tech Ref "Asset_Assignment Table", SQL / object name hier: hier_parent /
+# hier_child -> ca_owned_resource uuid, hier_log_date). Its REST attribute names are not documented, so every
+# attribute is read ("*") and a row is tied to a CI by any SREL whose @id is one of this import's CIs.
+_REL_OBJECT = "hier"
+_REL_DROP = ("last_mod_by", "hier_license_num")   # a contact (person) / a licence serial number (secret)
 
 # ConfigurationItem field → CA CMDB attribute.
 _DEFAULT_ATTR_MAP = {
@@ -80,23 +86,32 @@ class BroadcomCmdbAdapter(CaSdmRestMixin, CmdbAdapter):
             logger.warning("Broadcom CMDB test_connection failed: %s", exc)
             return ConnectionTestResult(success=False, message=str(exc))
 
-    def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
-        obj, amap, wc = self._ci_object(), self._attr_map(), self._filter()
-        cis: List[ConfigurationItem] = []
+    def _all(self, obj: str, wc: Optional[str], limit: int) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
         start = 1
-        while True:
-            # X-Obj-Attrs "*": every attribute of the CI (SREL, BREL and plain), not a named selection.
+        while len(out) < limit:
+            # X-Obj-Attrs "*": every attribute of the object (SREL, BREL and plain), not a named selection.
             rows, total = self._collection(obj, attrs=["*"], wc=wc, start=start, size=_PAGE_SIZE)
-            cis.extend(self._to_ci(r, amap) for r in rows)
+            out.extend(rows)
             start += len(rows)
             # Stop on an empty page or once past @TOTAL_COUNT. A short page alone is not
             # the end: servers may cap `size` below what we asked for.
             if not rows or (total is not None and start > total) or (total is None and len(rows) < _PAGE_SIZE):
                 break
-            if len(cis) >= limit:
-                logger.warning("Broadcom CMDB: import capped at %d CIs (CMDB reports %s)", limit, total)
-                break
-        return cis[:limit]
+        return out[:limit]
+
+    def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
+        kit.start(self)
+        amap = self._attr_map()
+        rows = self._all(self._ci_object(), self._filter(), limit)
+        rels = kit.extra_read(self, "relationships (hier)", lambda: self._all(_REL_OBJECT, None, kit.EXTRA_ROWS))
+        by_ci = _relations(rels, {str(r.get("@id")) for r in rows if r.get("@id")}, self) if rels is not None else None
+        cis = []
+        for r in rows:
+            if by_ci is not None:
+                r = {**r, "relationships": by_ci.get(str(r.get("@id")), [])}
+            cis.append(self._to_ci(r, amap))
+        return cis
 
     @staticmethod
     def _to_ci(rec: Dict[str, Any], amap: Dict[str, str]) -> ConfigurationItem:
@@ -171,3 +186,25 @@ META = ProviderMeta(
     adapter_cls=BroadcomCmdbAdapter,
     docs_url="https://techdocs.broadcom.com/us/en/ca-enterprise-software/business-management/ca-service-management/17-3.html",
 )
+
+
+def _relations(rows: List[Dict[str, Any]], known: set, adapter) -> Dict[str, List[Dict[str, Any]]]:
+    """CI @id -> its hier rows, raw minus _REL_DROP, each with `role` (the attribute naming this CI) and the other
+    end (`with` name, `with_id`). A row that names no CI of this import is counted as unmatched."""
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    missed = 0
+    for row in rows:
+        refs = {k: v for k, v in row.items() if isinstance(v, dict) and v.get("@id") and k not in _REL_DROP}
+        mine = {k: str(v["@id"]) for k, v in refs.items() if str(v["@id"]) in known}
+        if not mine:
+            missed += 1
+            continue
+        kept = {k: (sym(v) if isinstance(v, dict) else v) for k, v in row.items()
+                if k not in _REL_DROP and not k.startswith("@")}
+        for role, ci in mine.items():
+            other = next(((k, v) for k, v in refs.items() if k != role), (None, {}))
+            out.setdefault(ci, []).append({**kept, "role": role, "with": sym(other[1]) or None,
+                                           "with_id": other[1].get("@id")})
+    kit.unmatched(adapter, "relationships", missed)
+    return out
+
