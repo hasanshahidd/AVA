@@ -808,28 +808,30 @@ def _looks_like_ip(v: str) -> bool:
 
 
 def _apply_ci(asset, ci, integration_type: str, source: str, connection_id=None) -> None:
-    """Copy CI fields onto the asset. Only sets a column when the CI actually
-    provides a value (never blanks an existing field). Sets required asset_type
-    on create and stamps provenance + the remote CI id."""
-    def put(col, val):
-        if val not in (None, "") and hasattr(asset, col):
-            setattr(asset, col, val)
-
-    put("host_name", ci.host_name)
-    put("ip_address", ci.ip_address)
-    put("fqdn", ci.fqdn)
-    put("primary_mac", ci.mac_address)
-    put("serial_number", ci.serial_number)
-    put("manufacturer", ci.manufacturer)
-    put("model", ci.model)
-    put("location", ci.location)
-    put("os_version", ci.os_name)
+    """Copy CI fields onto the asset, in the shape the agent / agentless paths store them. A host the agent,
+    a scan or another source filled keeps its values: the CMDB only fills what is empty, and only updates
+    hosts it created itself (owner rule: same fields, same meaning, whichever path read the host).
+    A CMDB record is a register entry, not proof the machine is on, so last seen is stamped only on create."""
+    from ...services.connector_asset import _fill_os, fill_empty, same_shape
+    own = getattr(asset, "id", None) is None or (getattr(asset, "origin_source", None) == "cmdb"
+                                                  and getattr(asset, "source_system", None) == integration_type)
+    cols = same_shape({"host_name": ci.host_name, "ip_address": ci.ip_address, "fqdn": ci.fqdn,
+                       "primary_mac": ci.mac_address, "serial_number": ci.serial_number,
+                       "manufacturer": ci.manufacturer, "model": ci.model, "location": ci.location,
+                       "os_version": ci.os_name})
+    if own:
+        for col, val in cols.items():
+            if val not in (None, "") and hasattr(asset, col):
+                setattr(asset, col, val)
+    else:
+        fill_empty(asset, cols)
+    _fill_os(asset, {})
     if not getattr(asset, "asset_type", None):
         asset.asset_type = "infrastructure"
-    put("source_system", integration_type)
-    put("last_seen_source", source)
-    if hasattr(asset, "last_seen_at"):
+    fill_empty(asset, {"source_system": integration_type})
+    if hasattr(asset, "last_seen_at") and getattr(asset, "last_seen_at", None) is None:
         asset.last_seen_at = datetime.utcnow()
+        asset.last_seen_source = source
     if hasattr(asset, "origin_source") and not getattr(asset, "origin_source", None):
         asset.origin_source = "cmdb"
     # Remote CI id → platform_properties, so push-back + provenance stay idempotent.
