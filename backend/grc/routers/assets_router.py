@@ -2613,6 +2613,12 @@ def get_asset_detail(
             return "|".join(map(str, k)) if isinstance(k, (tuple, list)) else str(k)
         except Exception:
             return f"_id:{v.id}"
+    def _connector_label(src):  # a finding a connector wrote (source "connector:<provider>") names that connector
+        if not (isinstance(src, str) and src.startswith("connector:")):
+            return None
+        from grc.modules.connectors.registry import get_provider_meta
+        meta = get_provider_meta(src.split(":", 1)[1])
+        return meta.label if meta else src.split(":", 1)[1]
     for link in vuln_links:
         vuln = link.vulnerability
         # findings only: an advisory/template row (template_type set) belongs to the Advisories tab
@@ -2630,6 +2636,7 @@ def get_asset_detail(
                 # Provenance — Auto badge + source chip on the UI.
                 "link_source": getattr(link, "link_source", "manual") or "manual",
                 "auto_linked": bool(getattr(link, "auto_linked", False)),
+                "source_label": _connector_label(getattr(vuln, "source", None)),  # "Microsoft Defender for Endpoint"
                 "dedup_key": _dk_for(vuln),
                 # What the finding attaches to (read-only, for the tab's search / filters / spec chips).
                 "cve_id": vuln.cve_id,
