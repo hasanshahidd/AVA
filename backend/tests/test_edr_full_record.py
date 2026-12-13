@@ -171,7 +171,13 @@ GZ_DETAIL = {  # getManagedEndpointDetails, options.includeScanLogs
 }
 
 CASES = {
-    "defender": lambda: defender._machine_to_device(DEFENDER, False),
+    "defender": lambda: defender._machine_to_device(  # with the antivirus-health and vulnerability exports
+        DEFENDER, False, {"m1": [{"machineId": "m1", "avMode": "0", **{k: "x" for k in (
+            "avIsSignatureUpToDate", "avIsEngineUpToDate", "avIsPlatformUpToDate", "avSignatureVersion",
+            "avEngineVersion", "avPlatformVersion", "quickScanResult", "fullScanResult")},
+            "avSignaturePublishTime": T, "quickScanTime": T, "fullScanTime": T}]},
+        {"m1": [{"softwareName": "chrome", "endOfSupportStatus": "EOS Version"}]},
+        {"m1": [{"cveId": "CVE-2026-1", "vulnerabilitySeverityLevel": "Critical"}]}),
     "crowdstrike": lambda: crowdstrike._host_to_device(CROWDSTRIKE),
     "sentinelone": lambda: sentinelone._agent_to_device(SENTINELONE),
     "carbon_black": lambda: carbon_black._device(CARBON_BLACK),

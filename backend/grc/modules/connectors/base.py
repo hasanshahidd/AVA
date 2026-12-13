@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 # reaches one is flagged on its history row (details["truncated"]) and logged, so the gap is seen, not lost.
 # shortcut: a sync holds its records in memory; stream them page by page if a tenant outgrows these.
 SYNC_LIMITS = {"devices": 50_000, "events": 20_000, "exploits": 20_000, "transcripts": 1_000,
-               "assets": 50_000, "cis": 50_000, "tickets": 50_000, "users": 200_000}
+               "assets": 50_000, "cis": 50_000, "tickets": 50_000, "users": 200_000,
+               "software": 300_000, "vulns": 300_000}  # rows of a fleet-wide software / CVE export
 
 
 def note_truncated(result: "SyncResult", kind: str, got: int) -> None:
@@ -333,6 +334,11 @@ class EndpointDevice:
     last_seen: Optional[datetime] = None
     # The vendor's own record; only the provider's registered asset_fields are kept from it (never stored whole).
     raw: Dict[str, Any] = field(default_factory=dict)
+    # Optional extra reads, in the shapes the host agent stores them. None = not read (the asset keeps what it has).
+    software: Optional[List[Dict[str, Any]]] = None         # installed programs [{name, version, vendor, source}]
+    vulnerabilities: Optional[List[Dict[str, Any]]] = None  # open CVEs [{cve, software, version, severity, cvss, ...}]
+    vulnerabilities_complete: bool = True                    # False when the read stopped at its limit: never close any
+    host_reads: Optional[Dict[str, Dict[str, Any]]] = None  # agent-shape blocks (platform_properties.<key>), e.g. "defender"
 
 
 @dataclass

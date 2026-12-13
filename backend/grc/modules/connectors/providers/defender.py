@@ -17,7 +17,12 @@ API). The Azure AD app registration must have the **Alert.Read.All**
 application permission (admin-consented), otherwise /api/alerts returns 403,
 and **Machine.Read.All** for the device inventory: GET /api/machines
 (healthStatus, lastSeen) plus GET /api/machineactions (the newest successful
-Isolate vs Unisolate per machine = network isolation). Lists page via
+Isolate vs Unisolate per machine = network isolation) and GET /api/deviceavinfo
+(antivirus health). Optional, read when admin-consented: **Software.Read.All**
+(GET /api/machines/SoftwareInventoryByMachine -> the host's programs) and
+**Vulnerability.Read.All** (GET /api/machines/SoftwareVulnerabilitiesByMachine ->
+its open CVEs, a current snapshot). A report the app may not read is skipped and
+noted on the sync; what the asset holds from it stays. Lists page via
 @odata.nextLink.
 """
 from __future__ import annotations
@@ -29,7 +34,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
+from ..base import SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import same_origin
 from ._common import iso_z
@@ -39,6 +44,8 @@ logger = logging.getLogger(__name__)
 _DEFAULT_API_BASE = "https://api.securitycenter.microsoft.com"
 _SCOPE = "https://api.securitycenter.microsoft.com/.default"
 _TOKEN_SKEW_SECONDS = 60  # refresh a minute before the real expiry
+_EXPORT_PAGE = 200_000    # page-size ceiling of the software / vulnerability exports
+_AV_ACTIVE = "0"          # deviceavinfo avMode: 0 active, 1 passive, 4 EDR block mode
 
 # MDE alert.severity is a string; map to our bands.
 _SEV_WORDS = {
@@ -174,7 +181,30 @@ class DefenderAdapter(SiemAdapter):
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         machines = self._list("/api/machines", {"$top": min(limit, 10000)}, limit, "machines query")
         isolated = self._isolation_state()
-        return [_machine_to_device(m, isolated.get(m.get("id"))) for m in machines]
+        self.read_notes: Dict[str, str] = {}
+        av = self._by_machine("/api/deviceavinfo", {"$top": 10000}, limit, "antivirus health", "machineId")
+        sw = self._by_machine("/api/machines/SoftwareInventoryByMachine", {"pageSize": _EXPORT_PAGE},
+                              SYNC_LIMITS["software"], "software inventory", "deviceId")
+        cves = self._by_machine("/api/machines/SoftwareVulnerabilitiesByMachine", {"pageSize": _EXPORT_PAGE},
+                                SYNC_LIMITS["vulns"], "vulnerabilities", "deviceId")
+        complete = self.read_notes.get("vulnerabilities") != "truncated"
+        return [_machine_to_device(m, isolated.get(m.get("id")), av, sw, cves, complete) for m in machines]
+
+    def _by_machine(self, path: str, params: Dict[str, Any], limit: int, what: str,
+                    key: str) -> Optional[Dict[str, List[Dict[str, Any]]]]:
+        """machine id -> rows of an extra Defender report; None when it could not be read (most often the app
+        lacks that permission), so the asset keeps what it has instead of being wiped."""
+        try:
+            rows = self._list(path, params, limit, what)
+        except Exception as exc:  # noqa: BLE001 - an optional report never fails the device sync
+            logger.warning("Microsoft Defender %s not read: %s", what, exc)
+            self.read_notes[what] = f"not read: {str(exc)[:200]}"
+            return None
+        self.read_notes[what] = "truncated" if len(rows) >= limit else f"{len(rows)} rows"
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rows:
+            out.setdefault(str(r.get(key)), []).append(r)
+        return out
 
     def _isolation_state(self) -> Dict[str, bool]:
         """machineId -> isolated, from the newest SUCCEEDED Isolate / Unisolate action."""
@@ -211,7 +241,70 @@ _HEALTH = {"active": "online", "inactive": "inactive", "impairedcommunication": 
            "nosensordata": "unhealthy", "nosensordataimpairedcommunication": "unhealthy"}
 
 
-def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool]) -> EndpointDevice:
+def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool], av=None, sw=None, cves=None,
+                       complete: bool = True) -> EndpointDevice:
+    mid = str(m.get("id"))
+    av_row = (av or {}).get(mid, [None])[0]
+    programs = [_program(r) for r in sw[mid]] if sw is not None and mid in sw else None
+    open_cves = [_cve(r) for r in cves.get(mid, [])] if cves is not None else None
+    raw = dict(m)
+    if av_row:
+        raw["avHealth"] = {k: v for k, v in av_row.items() if k not in _AV_IDS}
+    if programs is not None or open_cves is not None:
+        raw["tvm"] = {k: v for k, v in {
+            "programs": len(programs) if programs is not None else None,
+            "end_of_support": sum(1 for p in programs or [] if p.get("end_of_support")) if programs is not None else None,
+            "open_cves": len(open_cves) if open_cves is not None else None,
+            "critical_cves": sum(1 for c in open_cves or [] if c["severity"] == "critical") if open_cves is not None else None,
+        }.items() if v is not None}
+    dev = _device(m, isolated, raw)
+    dev.software, dev.vulnerabilities, dev.vulnerabilities_complete = programs, open_cves, complete
+    dev.host_reads = _av_block(av_row)
+    return dev
+
+
+_AV_IDS = ("id", "machineId", "computerDnsName", "osKind", "osPlatform", "osVersion", "rbacGroupId", "rbacGroupName")
+
+
+def _program(r: Dict[str, Any]) -> Dict[str, Any]:
+    """An export row as the agent's inventory item: Defender names are lower_snake ('google', 'chrome')."""
+    vendor, name = str(r.get("softwareVendor") or "").strip(), str(r.get("softwareName") or "").strip()
+    label = " ".join(w.capitalize() for w in f"{vendor} {name}".replace("_", " ").split())
+    eos = str(r.get("endOfSupportStatus") or "").strip()
+    return {"name": label or name, "version": r.get("softwareVersion") or None, "vendor": vendor or None,
+            "source": "defender", **({"end_of_support": eos} if eos and eos.lower() not in ("none", "") else {})}
+
+
+def _cve(r: Dict[str, Any]) -> Dict[str, Any]:
+    """An open-CVE export row. Severity follows the register's rule (CVSS score first, then Defender's label)
+    so the Defender tab's counts match the vulnerability register."""
+    from grc.modules.pentest.dedup_tables import severity_from_cvss
+    vendor, name = str(r.get("softwareVendor") or ""), str(r.get("softwareName") or "")
+    label = _SEV_WORDS.get(str(r.get("vulnerabilitySeverityLevel") or "").lower(), "info")
+    return {"cve": str(r.get("cveId") or "").strip(), "software": name, "vendor": vendor,
+            "version": str(r.get("softwareVersion") or ""),
+            "severity": (severity_from_cvss(r["cvssScore"]) if r.get("cvssScore") is not None else None) or label,
+            "cvss": r.get("cvssScore"), "exploitability": r.get("exploitabilityLevel"),
+            "fix": r.get("recommendedSecurityUpdate") or r.get("recommendedSecurityUpdateId"),
+            "first_seen": r.get("firstSeenTimestamp")}
+
+
+def _av_block(av: Optional[Dict[str, Any]]) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Antivirus health in the agent's platform_properties.defender shape. Only an ACTIVE Defender is written:
+    in passive mode another antivirus is primary and Defender's report cannot name it."""
+    if not av or str(av.get("avMode")) != _AV_ACTIVE:
+        return None
+    data: Dict[str, Any] = {"antivirus_enabled": True, "engine_version": str(av.get("avEngineVersion") or ""),
+                            "signature_version": str(av.get("avSignatureVersion") or ""),
+                            "source": "Microsoft Defender for Endpoint"}
+    if av.get("avSignaturePublishTime"):
+        utc = lambda d: d if d.tzinfo else d.replace(tzinfo=timezone.utc)  # noqa: E731
+        ref = _parse_ts(av["dataRefreshTimestamp"]) if av.get("dataRefreshTimestamp") else datetime.now(timezone.utc)
+        data["signature_age_days"] = max(0, (utc(ref) - utc(_parse_ts(av["avSignaturePublishTime"]))).days)
+    return {"defender": data}
+
+
+def _device(m: Dict[str, Any], isolated: Optional[bool], raw: Dict[str, Any]) -> EndpointDevice:
     nics = [n for n in m.get("ipAddresses") or [] if isinstance(n, dict)]
     mac = next((n.get("macAddress") for n in nics if n.get("ipAddress") == m.get("lastIpAddress")), None)
     health = str(m.get("healthStatus") or "")
@@ -224,7 +317,7 @@ def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool]) -> EndpointD
         agent_status=_HEALTH.get(health.lower(), health.lower() or None),
         isolated=bool(isolated),  # no successful Isolate on record = not isolated
         last_seen=_parse_ts(m["lastSeen"]) if m.get("lastSeen") else None,
-        raw=m,
+        raw=raw,
     )
 
 
@@ -292,6 +385,6 @@ META = ProviderMeta(
                       help_text="Client secret value for the app registration (shown once on creation)."),
     ],
     adapter_cls=DefenderAdapter,
-    oauth_scopes=["Alert.Read.All", "Machine.Read.All"],
+    oauth_scopes=["Alert.Read.All", "Machine.Read.All", "Software.Read.All", "Vulnerability.Read.All"],
     docs_url="https://learn.microsoft.com/en-us/defender-endpoint/api/exposed-apis-list",
 )
