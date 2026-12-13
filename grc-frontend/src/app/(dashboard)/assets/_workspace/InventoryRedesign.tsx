@@ -564,6 +564,9 @@ export default function InventoryRedesign(p: Props) {
                                           style={chip('#EEF1F3', '#6B7787')} data-software-way={(a as any).software_way}>{(a as any).software_way === 'agentless' ? 'Agentless' : 'Agentless · no login'}</span>)
                                     : agentManaged(a)
                                     ? <span title="Managed by an installed Ava agent (local collector)" style={chip('#CFF2E7', '#0B6B4F')}>Agent</span>
+                                    : (a as any).origin_source === 'connector' && (a as any).scan_mode !== 'credential'
+                                    // only a connector (Defender, a CMDB, …) reports it: not a credentialed scan
+                                    ? <span title={`Reported by ${((a as any).reported_by ?? []).map((r: any) => r.label).join(', ') || 'a connector'}; nothing installed by CAIVA`} style={chip('#EFEAF8', '#5B3FA0')} data-connector-only>Connector</span>
                                     : (a.scan_depth ?? 'credentialed') === 'surface'
                                       ? <span title="Found by network discovery — no credentials" style={chip('#EEF1F3', '#6B7787')}>Agentless</span>
                                       : <span title="Credentialed remote scan (deep)" style={chip('#E7F0F8', '#28578F')}>Credentialed</span>}

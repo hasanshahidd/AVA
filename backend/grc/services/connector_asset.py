@@ -69,6 +69,16 @@ def pick_fields(fields: Iterable[Any], raw: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _utc_naive(value: Any) -> Optional[datetime]:
+    """A vendor time as naive UTC (the last_seen_at column's form); None when missing or unreadable."""
+    try:
+        dt = value if isinstance(value, datetime) else (
+            datetime.fromisoformat(str(value).replace("Z", "+00:00")[:32]) if value else None)
+    except ValueError:
+        return None
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt and dt.tzinfo else dt
+
+
 def _iso(dt: Any) -> Optional[str]:
     if isinstance(dt, datetime):
         return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
@@ -218,8 +228,13 @@ def upsert_reported_asset(db, *, tenant_id: int, meta, connection_id: Optional[i
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
                   connection_id=connection_id, record_id=record_id,
                   data=pick_fields(meta.asset_fields, raw), last_seen=last_seen, extra=extra, raw=raw)
-    asset.last_seen_source = f"{meta.category}:{meta.provider}"
-    asset.last_seen_at = datetime.utcnow()
+    # Last seen = when the vendor last heard from the device (an off PC must not look seen at every sync);
+    # a fresher agent / scan time is kept, but this connector corrects its own earlier value. No vendor time: sync time.
+    source = f"{meta.category}:{meta.provider}"
+    seen = min(_utc_naive(last_seen) or datetime.utcnow(), datetime.utcnow())
+    if asset.last_seen_at is None or seen > asset.last_seen_at or asset.last_seen_source == source:
+        asset.last_seen_at = seen
+        asset.last_seen_source = source
     db.flush()
     if created:
         _journal_created(db, asset, meta.label)

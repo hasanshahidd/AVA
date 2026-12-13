@@ -336,3 +336,29 @@ def test_matcher_rules_for_real_world_host_identities(db):
     assert match(db, 1, _ident(host_name="ws_")) is None
     # never across tenants
     assert match(db, 1, _ident(host_name="srv77")) is None
+
+
+def test_last_seen_is_the_devices_own_contact_time_not_the_sync_time(db):
+    from grc.modules.connectors.registry import get_provider_meta
+    from grc.services.connector_asset import upsert_reported_asset
+    meta = get_provider_meta("defender")
+    yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+
+    def sync(seen, **ident):
+        return upsert_reported_asset(db, tenant_id=1, meta=meta, connection_id=7, record_id="d1",
+                                     identity={"host_name": "pc-off", **ident}, columns={}, raw={}, last_seen=seen)[0]
+
+    # an off PC: Defender last heard from it yesterday, so it must not look seen at sync time
+    a = sync(yesterday.isoformat().replace("+00:00", "Z"))
+    assert abs((a.last_seen_at - yesterday.replace(tzinfo=None)).total_seconds()) < 1
+    assert a.last_seen_source == "edr:defender"
+    # the connector corrects its own earlier stamp (old rows were stamped with the sync time)
+    a.last_seen_at = datetime.utcnow()
+    assert sync(yesterday).last_seen_at < datetime.utcnow() - timedelta(hours=23)
+    # a fresher agent time is kept
+    a.last_seen_at, a.last_seen_source = datetime.utcnow(), "agent"
+    assert sync(yesterday).last_seen_source == "agent"
+    # no vendor time: the sync time; a vendor time in the future is capped at now
+    b = sync(None, host_name="pc-2")
+    assert b.last_seen_at > datetime.utcnow() - timedelta(minutes=1)
+    assert sync(datetime.now(timezone.utc) + timedelta(days=3), host_name="pc-2").last_seen_at <= datetime.utcnow()

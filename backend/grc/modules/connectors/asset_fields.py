@@ -41,7 +41,8 @@ ASSET_FIELDS: Dict[str, List[F]] = {
         F("os_version", "OS version", "osVersion", column="os_version"),
         F("os_build", "OS build", "osBuild"),
         F("os_architecture", "Architecture", "osArchitecture"),
-        F("agent_version", "Sensor version", "version"),
+        F("agent_version", "Sensor version", "agentVersion"),
+        F("os_release", "Windows release", "version"),  # Defender's "version" is the OS release (e.g. 26H2)
         F("device_group", "Device group", "rbacGroupName", "enum", facet=True),
         F("tags", "Tags", "machineTags", "list"),
         F("aad_joined", "Entra ID joined", "isAadJoined", "bool", facet=True),

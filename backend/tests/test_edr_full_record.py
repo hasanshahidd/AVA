@@ -19,7 +19,7 @@ T = "2026-12-01T10:00:00Z"
 
 DEFENDER = {  # GET /api/machines
     "id": "m1", "computerDnsName": "ws1.bank.local", "firstSeen": T, "lastSeen": T, "osPlatform": "Windows11",
-    "osVersion": "10.0", "osProcessor": "x64", "version": "22H2", "lastIpAddress": "10.0.0.1",
+    "osVersion": "10.0", "osProcessor": "x64", "version": "22H2", "agentVersion": "10.8845.22631.1", "lastIpAddress": "10.0.0.1",
     "lastExternalIpAddress": "203.0.113.1", "osBuild": 22631, "osArchitecture": "64-bit", "healthStatus": "Active",
     "rbacGroupId": 7, "rbacGroupName": "Finance", "riskScore": "High", "exposureLevel": "Medium",
     "isAadJoined": True, "aadDeviceId": "aad-1", "machineTags": ["pci"], "defenderAvStatus": "Updated",
