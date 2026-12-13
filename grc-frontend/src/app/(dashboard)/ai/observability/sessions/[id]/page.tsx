@@ -8,11 +8,11 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Info, ListChecks, OctagonAlert, Ticket } from 'lucide-react';
-import { SEV, T, focusRing, sevOf, utc } from '@/lib/interactive/tokens';
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ListChecks } from 'lucide-react';
+import { T, focusRing, utc } from '@/lib/interactive/tokens';
 import { ConfirmHost, alertDialog, confirmDialog } from '../../../../helpdesk/_confirm';
 import {
-  CHAT_PAGE, QK, RULE_LABEL, deleteSession, errText, getContent, getSession, reviewTurn, ticketFor, type RuleHitGroup, type SessionDetail, type Step, type Turn,
+  CHAT_PAGE, QK, deleteSession, errText, getContent, getSession, reviewTurn, type SessionDetail, type Step, type Turn,
 } from '../../_api';
 import {
   Box, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, Loading, Segmented, SourceMark, StatusDot, TD, TH, btn,
@@ -20,17 +20,15 @@ import {
 } from '../../_ui';
 import { SessionActions } from '../../_session_actions';
 import { ActivityBox, ChatView, chatFilterFromUrl, chatRange, type ChatFilter } from './_chat';
+import { SessionCards } from './_cards';
+import { SessionToolbar, type Shown, type View } from './_toolbar';
 
-type View = 'chat' | 'steps' | 'tools';
 const VIEWS_LOCAL = [{ value: 'chat', label: 'Chat' }, { value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
 const VIEWS_OTHER = [{ value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
 const READ_BY = { agent: 'CAIVA agent', agentless: 'Agentless scan' } as const;
 const READS = { agent: "CAIVA's agent reads it every 5 minutes", agentless: "CAIVA's agentless scan reads it at each scan and rescan" } as const;
 const LIVE_MS = 10 * 60_000;
 const STEPS_PAGE = 20;
-const GROUPS_SHOWN = 5;
-const NUMS_SHOWN = 3;
-const RULE_HITS_HELP = 'Prompts, answers or tool steps that broke an AI rule, e.g. a password or personal data sent to the AI. Masked and raised as a finding.';
 
 /** Steps as a tree: children under their parent span, in time order. */
 function tree(steps: Step[]): { s: Step; depth: number }[] {
@@ -161,85 +159,6 @@ function TurnBlock({ t, open, toggle, canEdit, sessionId }: { t: Turn; open: boo
   );
 }
 
-const SEV_ICON = { critical: OctagonAlert, high: AlertTriangle, medium: AlertTriangle, low: Info, info: Info } as const;
-
-/** Rule hits summed per rule: how many, on which prompts (each jumps to it), and the findings they raised. */
-function RuleGroups({ d, onJump, onAllHits }: { d: SessionDetail; onJump: (idx: number) => void; onAllHits: (() => void) | null }) {
-  const qc = useQueryClient();
-  const [all, setAll] = useState(false);
-  const ticket = useMutation({
-    mutationFn: (id: number) => ticketFor(id),
-    onSuccess: async (r) => { qc.invalidateQueries({ queryKey: ['ai-obs'] }); await alertDialog(r?.created === false ? 'This finding already has a Help Desk ticket.' : 'Help Desk ticket created.', 'Help Desk'); },
-    onError: (e) => alertDialog(errText(e, 'create a ticket for')),
-  });
-  const groups: RuleHitGroup[] = d.rule_hit_groups ?? [];
-  const byVuln = useMemo(() => new Map(d.rule_hits.filter((h) => h.vuln_id).map((h) => [h.vuln_id as string, h])), [d.rule_hits]);
-  if (!groups.length) return null;
-  const total = groups.reduce((n, g) => n + g.count, 0);
-  const shown = all ? groups : groups.slice(0, GROUPS_SHOWN);
-  const num = `rounded px-1 font-semibold tabular-nums hover:underline ${focusRing}`;
-  return (
-    <Box title={`Rule hits (${total.toLocaleString()})`} sub="Prompts, answers or tool steps that broke an AI rule: masked, and raised as a finding on the AI item or host">
-      <table className={`w-full table-fixed ${DENSE}`} data-obs-rule-groups>
-        <colgroup><col /><col style={{ width: 84 }} /><col style={{ width: 230 }} /><col style={{ width: 230 }} /></colgroup>
-        <thead><tr><th scope="col" className={TH}>Rule</th><th scope="col" className={`${TH} text-right`}>Hits</th><th scope="col" className={TH}>On prompts</th><th scope="col" className={TH}>Finding</th></tr></thead>
-        <tbody>{shown.map((g) => {
-          const sev = sevOf(g.severity);
-          const Icon = SEV_ICON[sev];
-          const rest = g.turns.length - NUMS_SHOWN;
-          const finds = g.findings.map((v) => ({ v, h: byVuln.get(v) }));
-          const first = finds.find((x) => x.h?.finding_id)?.h;
-          return (
-            <tr key={`${g.rule}:${g.severity}`} className="border-t align-top" style={{ borderColor: T.line }} data-obs-rule={g.rule}>
-              <td className={TD}>
-                <span className="flex min-w-0 items-start gap-2">
-                  <Icon size={15} className="mt-[1px] shrink-0" style={{ color: SEV[sev].c }} aria-label={SEV[sev].label} />
-                  <span className="min-w-0">
-                    <span className="block font-semibold" style={{ color: T.text }}>{RULE_LABEL[g.rule] ?? g.rule}</span>
-                    <span className="block truncate text-[11.5px]" style={{ color: T.muted }} title={g.detail}>{SEV[sev].label} · {g.detail}</span>
-                  </span>
-                </span>
-              </td>
-              <td className={`${TD} text-right font-semibold tabular-nums`} style={{ color: T.danger }}>{g.count.toLocaleString()} hit{g.count === 1 ? '' : 's'}</td>
-              <td className={TD}>
-                {g.turns.length ? (
-                  <span className="flex flex-wrap items-center gap-x-0.5 gap-y-0.5">
-                    <span style={{ color: T.muted }}>prompts</span>
-                    {g.turns.slice(0, NUMS_SHOWN).map((n) => (
-                      <button key={n} type="button" onClick={() => onJump(n)} className={num} style={{ color: T.base }} aria-label={`Go to prompt ${n}`}>{n}</button>
-                    ))}
-                    {rest > 0 && (onAllHits
-                      ? <button type="button" onClick={onAllHits} className={num} style={{ color: T.base }} title="Show only the prompts with rule hits">+{rest}</button>
-                      : <span style={{ color: T.muted }}>+{rest}</span>)}
-                  </span>
-                ) : <span style={{ color: T.faint }}>not tied to a prompt</span>}
-              </td>
-              <td className={TD}>
-                {first?.finding_id ? (
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <Link href={`/vulnerabilities/${first.finding_id}`} className="font-semibold hover:underline" style={{ color: T.base }} title={first.vuln_id ?? undefined}>
-                      Finding ({first.finding_status ?? 'open'})</Link>
-                    {finds.length > 1 && <span style={{ color: T.muted }} title={g.findings.join('\n')}>+{finds.length - 1}</span>}
-                    <button type="button" className={`${btn} inline-flex items-center !px-1.5 !py-0.5 !text-[11.5px]`} style={{ borderColor: T.border }}
-                      disabled={ticket.isPending} onClick={() => ticket.mutate(first.finding_id as number)} aria-label="Create a Help Desk ticket for this finding">
-                      <Ticket size={12} className="mr-1" aria-hidden />Ticket</button>
-                  </span>
-                ) : <span style={{ color: T.faint }}>{d.session.host_asset_id ? '—' : 'no host: no finding'}</span>}
-              </td>
-            </tr>
-          );
-        })}</tbody>
-      </table>
-      {groups.length > GROUPS_SHOWN && (
-        <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all}
-          className={`m-2 ml-3 w-fit cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
-          {all ? 'Show fewer' : `Show all ${groups.length} rules`}
-        </button>
-      )}
-    </Box>
-  );
-}
-
 /** Turns as a small table: prompt number and one value; a click opens the turn. */
 function TurnList({ title, sub, col, rows, value, onPick, empty }: {
   title: string; sub: string; col: string; rows: Turn[]; value: (t: Turn) => string; onPick: (idx: number) => void; empty: string;
@@ -321,16 +240,6 @@ function StepsView({ d, sid, page, setPage, open, setOpen, onPick }: {
   );
 }
 
-/** One key number in the header: a small label over a bold value (`hint` on hover). */
-function Stat({ label, value, hint, bad }: { label: string; value: string; hint?: string; bad?: boolean }) {
-  return (
-    <div className="flex min-w-0 flex-col" title={hint}>
-      <dt className="text-[10.5px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{label}</dt>
-      <dd className="m-0 text-[15px] font-bold tabular-nums leading-tight" style={{ color: bad ? T.danger : T.text }}>{value}</dd>
-    </div>
-  );
-}
-
 /** The model most of the session's turns used. */
 const mainModel = (d: SessionDetail) => {
   const n = new Map<string, number>();
@@ -339,7 +248,7 @@ const mainModel = (d: SessionDetail) => {
 };
 
 /** The session at a glance: app and title, where and who, model, when (in words), then five key numbers. */
-function Header({ d, sid, hits, durations }: { d: SessionDetail; sid: string; hits: number; durations: number[] }) {
+function Header({ d, sid }: { d: SessionDetail; sid: string }) {
   const router = useRouter();
   const qc = useQueryClient();
   const s = d.session;
@@ -362,7 +271,6 @@ function Header({ d, sid, hits, durations }: { d: SessionDetail; sid: string; hi
   const project = s.project?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
   const readBy = s.origin ? [`Read by the ${READ_BY[s.origin]} (${READS[s.origin]})`, s.file_path && `from ${s.file_path}`,
     d.source?.last_seen && `last read ${when(d.source.last_seen)}`].filter(Boolean).join(', ') : undefined;
-  const c = d.cards;
   return (
     <section className="flex flex-col gap-2 rounded-xl border bg-white px-4 py-2.5" style={{ borderColor: T.border }} data-obs-session-head>
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -394,22 +302,19 @@ function Header({ d, sid, hits, durations }: { d: SessionDetail; sid: string; hi
           </div>
         )}
       </div>
-      <dl className="m-0 flex flex-wrap gap-x-7 gap-y-1.5 border-t pt-2" style={{ borderColor: T.line }} data-obs-metrics>
-        <Stat label="Prompts" value={compact(c.turns)} hint={`${c.errors} with errors (${pct(c.error_rate, 0)}): messages a person typed`} />
-        <Stat label="Active time" value={ms(c.duration_total_ms)} hint={`Time the AI was busy answering (pauses over 15 minutes not counted). Median answer ${ms(median(durations))}, slowest ${ms(c.duration_max_ms)}`} />
-        <Stat label="Tokens" value={`${compact(c.tokens_out)} out`} hint={`${compact(c.tokens_in)} new prompt tokens in, ${compact(c.cache_read)} read from the prompt cache`} />
-        <Stat label="Cost" value={usd(c.cost_usd)} hint={s.from_metrics ? 'From the app\'s metrics' : "At the vendor's list price (a subscription may cost the company less)"} />
-        <Stat label="Rule hits" value={compact(hits)} bad={hits > 0} hint={RULE_HITS_HELP} />
-      </dl>
     </section>
   );
 }
 
-const median = (xs: number[]) => {
-  if (!xs.length) return null;
-  const v = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(v.length / 2);
-  return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2);
+/** The session with only the turns in the toolbar's range and filter (the Steps view). */
+const inRange = (d: SessionDetail, f: ChatFilter): SessionDetail => {
+  const since = f.since ? Date.parse(f.since) : null, until = f.until ? Date.parse(f.until) : null;
+  const keep = (t: Turn) => {
+    const at = t.started_at ? utc(t.started_at)?.getTime() ?? null : null;
+    if (at != null && ((since != null && at < since) || (until != null && at > until))) return false;
+    return f.only === 'errors' ? t.status === 'error' : f.only === 'rule_hits' ? t.rule_hits > 0 : true;
+  };
+  return { ...d, turns: d.turns.filter(keep) };
 };
 
 /** The first turn to load so that turn `idx` (1-based, whole session) is in view: the start of its page of 20. */
@@ -423,6 +328,7 @@ export default function SessionPage() {
   const d = q.data;
   const local = !!d?.session.origin;
   const [view, setView] = useState<View | null>(null);
+  const [shown, setShown] = useState<Shown>({ who: 'all', expand: false });
   const shownView: View = view ?? (local ? 'chat' : 'steps');
   // ?turn=N opens the chat at that turn; else ?range= (the sessions list) or ?from=&to= (an app's sessions) pick the range
   const turnParam = Number(search.get('turn')) || null;
@@ -455,10 +361,9 @@ export default function SessionPage() {
     setTarget(idx);
     document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-  const allHits = local ? () => { setView('chat'); setChat({ ...chatRange('all'), only: 'rule_hits' }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } : null;
+  const allHits = () => { setView(local ? 'chat' : 'steps'); setChat({ ...chatRange('all'), only: 'rule_hits' }); document.querySelector('[data-obs-views]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 
   const hits = (d?.rule_hit_groups ?? []).reduce((n, g) => n + g.count, 0) || (d?.rule_hits.length ?? 0);
-  const durations = useMemo(() => (d?.ribbon ?? []).map((r) => r.duration_ms), [d?.ribbon]);
   return (
     <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1" data-obs-session={sid}>
       <Link href="/ai/observability?tab=sessions" className={`inline-flex w-fit items-center gap-1 text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
@@ -466,21 +371,17 @@ export default function SessionPage() {
       </Link>
       {q.isLoading ? <Loading what="the session" /> : q.isError || !d ? <Failed message="Could not load this session. It may have been deleted." onRetry={() => q.refetch()} /> : (
         <>
-          <Header d={d} sid={sid} hits={hits} durations={durations} />
-          <RuleGroups d={d} onJump={jump} onAllHits={allHits} />
-          <div className="flex scroll-mt-2 flex-wrap items-center gap-3" data-obs-views>
-            <Segmented label="View" value={shownView} options={local ? VIEWS_LOCAL : VIEWS_OTHER} onChange={(v) => setView(v)} />
-            {shownView !== 'chat' && <span className="text-[12px]" style={{ color: T.muted }}>
-              {shownView === 'steps' ? 'Each turn broken into its steps, with their timing, tokens and cost.' : 'Which tools the AI used, its costliest and slowest prompts, and what it touched.'}
-            </span>}
-          </div>
+          <Header d={d} sid={sid} />
+          <SessionCards d={d} sid={sid} hits={hits} onJump={jump} onAllHits={allHits} />
+          <SessionToolbar views={local ? VIEWS_LOCAL : VIEWS_OTHER} view={shownView} setView={setView} f={chat} setF={setChat}
+            canSearch={d.can_read_content} shown={shown} setShown={setShown} />
           {shownView === 'chat' && local ? (
             <section className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-white" style={{ borderColor: T.border }} aria-label="Conversation" data-tile data-tile-title="Conversation">
-              <ChatView sid={sid} f={chat} setF={setChat} canSearch={d.can_read_content} target={target} onTargetShown={clearTarget} onJump={jump}
+              <ChatView sid={sid} f={chat} shown={shown} canSearch={d.can_read_content} target={target} onTargetShown={clearTarget} onJump={jump}
                 sourceId={d.session.source_id} app={d.session.source} />
             </section>
           ) : shownView === 'tools' ? <ToolsView d={d} onPick={jump} /> : (
-            <StepsView d={d} sid={sid} page={stepsPage} setPage={setStepsPage} open={open} setOpen={setOpen} onPick={pickStep} />
+            <StepsView d={inRange(d, chat)} sid={sid} page={stepsPage} setPage={setStepsPage} open={open} setOpen={setOpen} onPick={pickStep} />
           )}
         </>
       )}

@@ -6,7 +6,7 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Bell, PanelRightOpen, User } from 'lucide-react';
+import { Bell, ChevronDown, ChevronRight, PanelRightOpen, User } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { ChatItem, SubAgent } from '../../_api';
 import { shortWhen } from '../../_ui';
@@ -168,6 +168,7 @@ export function EventDivider({ it }: { it: ChatItem }) {
 // ── the timeline ─────────────────────────────────────────────────────────────────────────────────────────────────
 type Entry =
   | { kind: 'reply'; item: ChatItem }
+  | { kind: 'thinking'; item: ChatItem }
   | { kind: 'event'; item: ChatItem }
   | { kind: 'prompt'; item: ChatItem; during: boolean; first: boolean }
   | { kind: 'tool'; call: ToolCall };
@@ -189,8 +190,8 @@ function entriesOf(items: ChatItem[]): Entry[] {
       return;
     }
     if (it.role === 'prompt') { out.push({ kind: 'prompt', item: it, during: worked, first: prompts === 0 }); prompts += 1; return; }
-    if (it.role === 'reply') worked = true;
-    out.push(it.role === 'reply' ? { kind: 'reply', item: it } : { kind: 'event', item: it });
+    if (it.role === 'reply' || it.role === 'thinking') worked = true;
+    out.push(it.role === 'reply' ? { kind: 'reply', item: it } : it.role === 'thinking' ? { kind: 'thinking', item: it } : { kind: 'event', item: it });
   });
   return out;
 }
@@ -257,6 +258,28 @@ function Reply({ it }: { it: ChatItem }) {
   );
 }
 
+/** The AI's thinking before it wrote or acted: closed, as the app shows it; opens to the full (masked) text. */
+function Thinking({ it }: { it: ChatItem }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Deletable ids={[it.id]} what="thinking">
+      <div className="min-w-0 px-1.5" data-chat="thinking">
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+          className={`flex w-fit items-center gap-1 rounded-md px-1 py-[1px] text-[12px] font-semibold italic hover:bg-[#F1F4F6] ${focusRing}`} style={{ color: T.muted }}>
+          {open ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}Thinking
+          {!open && <span className="ml-1 max-w-[520px] truncate font-normal not-italic" style={{ color: T.faint }}>{it.text.replace(/\s+/g, ' ').slice(0, 120)}</span>}
+        </button>
+        {open && (
+          <div className="ml-2 mt-1 border-l-2 pl-3 text-[12.5px] italic leading-relaxed [overflow-wrap:anywhere]" style={{ borderColor: T.border, color: T.ink2 }}>
+            <FoldText text={it.text} render={(shown) => <span className="whitespace-pre-wrap">{shown}</span>} />
+            <Note it={it} />
+          </div>
+        )}
+      </div>
+    </Deletable>
+  );
+}
+
 /** The timeline of a turn (or of a sub-agent when `nested`). `showAll` opens every folded run. */
 export function Timeline({ items, agents, showAll, nested = false }: {
   items: ChatItem[]; agents: Record<string, SubAgent>; showAll: boolean; nested?: boolean;
@@ -268,6 +291,7 @@ export function Timeline({ items, agents, showAll, nested = false }: {
       {blocks.map((b, i) => {
         if (b.kind === 'tools') return <ToolRun key={i} calls={b.calls} ctx={ctx} />;
         if (b.kind === 'reply') return <Reply key={i} it={b.item} />;
+        if (b.kind === 'thinking') return <Thinking key={i} it={b.item} />;
         if (b.kind === 'event') return <EventDivider key={i} it={b.item} />;
         return nested ? <AgentTask key={i} it={b.item} first={b.first} /> : <PersonPrompt key={i} it={b.item} during={b.during} />;
       })}

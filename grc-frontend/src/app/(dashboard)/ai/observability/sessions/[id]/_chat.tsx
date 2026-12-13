@@ -1,26 +1,25 @@
 'use client';
 
-/** A session read off an AI program's own files, shown as a chat: the newest turns at the bottom of its own scroll box,
- *  older ones loaded on top. Each turn in the order it happened: the person's prompt on the right; the AI's card on the
- *  left with its usage (model, active time, first reply, tokens, cost, rule hits) and a timeline of its words, each
- *  tool call as one line (command, file, URL, click; opens to input and output), messages no person typed as dividers
- *  and prompts sent while it worked at that point. A background task, another session's message or a sub-agent's step
- *  opens in a side window. Turns no person started are shown in full under a grey rail. Filtered by range chips, time,
- *  text (administrators), errors or rule hits on the server (GET /sessions/{id}/conversation, each page read audited)
- *  and by who began the turn here. Plus what the session touched (files, programs, websites, MCP servers). */
+/** A session read off an AI program's own files, shown as a chat: the newest turn on top, older ones load as you scroll
+ *  down. Each turn in the order it happened: the person's prompt; the AI's card with its usage (model, active time,
+ *  first reply, tokens, cost, rule hits), then its thinking (closed), words and each tool call as one line (opens to
+ *  input and output), messages no person typed as dividers and prompts sent while it worked at that point. A background
+ *  task, another session's message or a sub-agent's step opens in a side window. Range, search and filters come from
+ *  the page's toolbar and are applied on the server (GET /sessions/{id}/conversation, each page read audited). */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { isAxiosError } from 'axios';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { Bot, ChevronDown, ChevronUp, Search } from 'lucide-react';
+import { Bot, ChevronDown, ChevronUp } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { CHAT_PAGE, deleteChatItem, errText, type ChatItem, type ChatPage, type ChatTurn, type SessionActivity, type SubAgent } from '../../_api';
 import { OlderDays } from '../../_older';
 import { hostOf, useSources } from '../../_reading';
-import { Box, CustomRange, Empty, Failed, Loading, btn, compact, ms, shortWhen, usd } from '../../_ui';
+import { Box, Empty, Failed, Loading, btn, compact, ms, shortWhen, usd } from '../../_ui';
 import { DeleteContext, DetailContext, type ChatDetail } from './_detail_ctx';
 import { ChatDrawer } from './_drawer';
-import { RANGE_CHIPS, chatRange, countLine, useChatFeed, windowOf, withoutItems, type ChatFilter, type ChatRange } from './_feed';
+import { countLine, useChatFeed, windowOf, withoutItems, type ChatFilter, type ChatRange } from './_feed';
 import { Timeline, eventInfo } from './_timeline';
+import { Coverage, type Shown, type Who } from './_toolbar';
 import { friendlyTool } from './_tool_step';
 
 export { chatFilterFromUrl, chatRange, type ChatFilter } from './_feed';
@@ -53,7 +52,7 @@ function Flags({ t }: { t: ChatTurn }) {
   );
 }
 
-const isWork = (i: ChatItem) => i.role === 'reply' || i.role === 'tool_input' || i.role === 'tool_output';
+const isWork = (i: ChatItem) => i.role === 'reply' || i.role === 'thinking' || i.role === 'tool_input' || i.role === 'tool_output';
 const isTool = (i: ChatItem) => i.role === 'tool_input' || i.role === 'tool_output';
 /** No person began it: a background task's, another session's or the AI's own continuation. */
 const isBackground = (t: ChatTurn) => t.by_person === false
@@ -129,60 +128,6 @@ function TurnChat({ t, agents, showAll, canRead }: { t: ChatTurn; agents: Record
   );
 }
 
-function Toggle({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button type="button" aria-pressed={on} onClick={onClick}
-      className={`h-[28px] rounded-md border px-2.5 text-[12px] font-semibold ${focusRing}`}
-      style={on ? { borderColor: T.base, background: T.base, color: '#fff' } : { borderColor: T.border, background: '#fff', color: T.ink2 }}>
-      {children}
-    </button>
-  );
-}
-
-/** Who began the turns shown (of those loaded); 'tools' shows every turn with every step open. */
-type View = 'all' | 'person' | 'background' | 'tools';
-const VIEWS: { v: View; label: string; hint: string }[] = [
-  { v: 'all', label: 'All', hint: 'Every turn loaded' },
-  { v: 'person', label: 'Your prompts', hint: 'Only the turns a person began' },
-  { v: 'background', label: 'Background', hint: 'Only the turns a background task, another session or the AI itself began' },
-  { v: 'tools', label: 'Tools', hint: 'Every turn, with every tool step shown (long runs not folded)' },
-];
-const inView = (t: ChatTurn, v: View) => (v === 'person' ? !isBackground(t) : v === 'background' ? isBackground(t) : true);
-
-function ViewSwitch({ view, setView }: { view: View; setView: (v: View) => void }) {
-  return (
-    <div role="group" aria-label="Show turns" className="inline-flex h-[28px] overflow-hidden rounded-md border" style={{ borderColor: T.border }} data-chat-views>
-      {VIEWS.map((o, i) => (
-        <button key={o.v} type="button" aria-pressed={view === o.v} title={o.hint} onClick={() => setView(o.v)}
-          className={`px-2.5 text-[12px] font-semibold ${i ? 'border-l' : ''} ${focusRing}`}
-          style={view === o.v ? { borderColor: T.border, background: T.base, color: '#fff' } : { borderColor: T.border, background: '#fff', color: T.ink2 }}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function RangeChips({ f, pick, custom }: { f: ChatFilter; pick: (r: ChatRange) => void; custom: (since?: string, until?: string) => void }) {
-  const isCustom = !f.range && !!(f.since || f.until);
-  return (
-    <div role="group" aria-label="Which turns of the chat" className="flex flex-wrap items-center gap-1.5" data-chat-range>
-      <span className="text-[12px] font-semibold" style={{ color: T.ink2 }}>Show:</span>
-      {RANGE_CHIPS.map((c) => {
-        const on = f.range === c.v || (c.v === 'all' && !f.range && !isCustom);
-        return (
-          <button key={c.v} type="button" aria-pressed={on} onClick={() => pick(c.v)}
-            className={`rounded-full border px-2.5 py-[2px] text-[11.5px] font-semibold ${focusRing}`}
-            style={on ? { borderColor: T.base, background: T.base, color: '#fff' } : { borderColor: T.border, background: '#fff', color: T.ink2 }}>
-            {c.label}
-          </button>
-        );
-      })}
-      <CustomRange since={f.since} until={f.until} active={isCustom} onApply={custom} />
-    </div>
-  );
-}
-
 /** A desktop app that keeps its chats on the vendor's servers: why its chat has only times and titles. */
 function vendorNote(app?: string | null): string | null {
   if (!app) return null;
@@ -211,10 +156,13 @@ function useDeleteItems(sid: string) {
   return { remove, error };
 }
 
+const LOAD_NEAR_PX = 300;
 const loadBtn = `${btn} mx-auto my-2 flex w-fit items-center gap-1 !px-3 !py-1 !text-[12px]`;
+const inView = (t: ChatTurn, who: Who) => (who === 'person' ? !isBackground(t) : who === 'background' ? isBackground(t) : true);
 
-/** Keeps the scroll box where it was when older turns are put on top; opens a new list at its newest turn. */
-function useChatScroll(ready: boolean, feedKey: string, firstFrom: number, bottom: boolean) {
+/** Newest turn on top: a new list opens at the top; later turns put on top (after a jump) keep the place; older turns
+ *  load by themselves when the end of the list scrolls into view. */
+function useChatScroll(ready: boolean, feedKey: string, lastTo: number, top: boolean) {
   const box = useRef<HTMLDivElement>(null);
   const keep = useRef<{ h: number; top: number } | null>(null);
   const opened = useRef('');
@@ -224,44 +172,43 @@ function useChatScroll(ready: boolean, feedKey: string, firstFrom: number, botto
     if (keep.current) { el.scrollTop = keep.current.top + el.scrollHeight - keep.current.h; keep.current = null; return; }
     if (opened.current === feedKey) return;
     opened.current = feedKey;
-    if (bottom) el.scrollTop = el.scrollHeight;
-  }, [ready, feedKey, firstFrom, bottom]);
+    if (top) el.scrollTop = 0;
+  }, [ready, feedKey, lastTo, top]);
   const holdPlace = () => { if (box.current) keep.current = { h: box.current.scrollHeight, top: box.current.scrollTop }; };
   return { box, holdPlace };
 }
 
-/** The conversation as a chat: newest turns at the bottom of its own scroll box, older ones loaded on top; `target`
+/** The conversation as a chat: newest turn on top, older ones loaded below as you scroll; `target`
  *  (a turn's number) is scrolled to once shown; `onJump` brings a turn that is not loaded (the page loads its part). */
-export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJump, sourceId, app }: {
-  sid: string; f: ChatFilter; setF: (f: ChatFilter) => void; canSearch: boolean; target: number | null; onTargetShown: () => void; onJump: (idx: number) => void;
+export function ChatView({ sid, f, shown, canSearch, target, onTargetShown, onJump, sourceId, app }: {
+  sid: string; f: ChatFilter; shown: Shown; canSearch: boolean; target: number | null; onTargetShown: () => void; onJump: (idx: number) => void;
   /** the session's program: its reading of older days, and what an empty chat means */
   sourceId?: number | null; app?: string | null;
 }) {
   const q = useChatFeed(sid, f, canSearch);
   const { remove, error: delError } = useDeleteItems(sid);
   const source = useSources().data?.sources.find((s) => s.id === sourceId);
-  const [draft, setDraft] = useState(f.q ?? '');
-  const [view, setView] = useState<View>('all');
   const [detail, setDetail] = useState<ChatDetail | null>(null);
-  useEffect(() => setDraft(f.q ?? ''), [f.q]);
   const ready = !!q.data && !q.isPlaceholderData;
   const w = q.data ? windowOf(q.data.pages) : null;
   const feedKey = JSON.stringify([sid, f.since, f.until, f.only, f.q, f.start]);
-  const { box, holdPlace } = useChatScroll(ready, feedKey, w?.from ?? 0, target == null && f.start == null);
+  const { box, holdPlace } = useChatScroll(ready, feedKey, w?.to ?? 0, target == null && f.start == null);
+  // older turns load by themselves when the end of the chat is scrolled near
+  const nearEnd = (el: HTMLDivElement) => {
+    if (q.hasPreviousPage && !q.isFetchingPreviousPage && el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_NEAR_PX) void q.fetchPreviousPage();
+  };
   useEffect(() => {
     if (target == null || !ready) return;
     const el = document.getElementById(`prompt-${target}`);
-    if (!el && view !== 'all') { setView('all'); return; }    // the jump target is hidden by the view: show all, then jump
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       el.focus({ preventScroll: true });
       el.animate?.([{ background: '#FFF7D6' }, { background: 'transparent' }], { duration: 1800 });
     }
     onTargetShown();
-  }, [target, ready, onTargetShown, view]);
+  }, [target, ready, onTargetShown]);
 
-  const set = (patch: Partial<ChatFilter>) => setF({ ...f, ...patch, start: undefined });
-  const shownTurns = w ? w.turns.filter((t) => inView(t, view)) : [];
+  const shownTurns = w ? w.turns.filter((t) => inView(t, shown.who) || t.idx === target).reverse() : [];
   const filtered = !!(f.since || f.until || f.only || (canSearch && f.q));
   const note = !w ? null : !w.canRead ? 'Only administrators read the conversation text; the timings, counts and tools are shown.'
     : w.deleted ? 'The conversation text of this session was deleted; the timings and counts stay.'
@@ -270,28 +217,13 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
 
   return (
     <div data-chat-view>
-      <div className="flex flex-col gap-1.5 border-b px-3 py-1.5" style={{ borderColor: T.border, background: T.subtle }}>
-        <RangeChips f={f} pick={(r) => set(chatRange(r))} custom={(since, until) => set({ since, until, range: since || until ? undefined : 'all' })} />
-        <div className="flex flex-wrap items-center gap-2">
-          {canSearch && (
-            <form role="search" className="relative" onSubmit={(e) => { e.preventDefault(); set({ q: draft.trim() || undefined }); }}>
-              <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" style={{ color: T.faint }} aria-hidden />
-              <input type="search" value={draft} onChange={(e) => { setDraft(e.target.value); if (!e.target.value && f.q) set({ q: undefined }); }}
-                placeholder="Search prompts and answers" aria-label="Search the prompts, answers and tool text (press Enter)"
-                className={`h-[28px] w-[220px] rounded-md border bg-white pl-7 pr-2 text-[12px] ${focusRing}`} style={{ borderColor: T.border, color: T.text }} />
-            </form>
-          )}
-          <Toggle on={f.only === 'errors'} onClick={() => set({ only: f.only === 'errors' ? undefined : 'errors' })}>Only with errors</Toggle>
-          <Toggle on={f.only === 'rule_hits'} onClick={() => set({ only: f.only === 'rule_hits' ? undefined : 'rule_hits' })}>Only rule hits</Toggle>
-          <ViewSwitch view={view} setView={setView} />
-        </div>
-      </div>
       {q.isLoading ? <Loading what="the conversation" /> : q.isError || !w ? <Failed message="Could not load the conversation." onRetry={() => q.refetch()} /> : (
         <div className={q.isPlaceholderData ? 'opacity-60 transition-opacity' : ''} aria-busy={q.isFetching}>
           <p className="m-0 px-3 py-1.5 text-[12px] tabular-nums" style={{ color: T.ink2 }} aria-live="polite" data-chat-count>{countLine(f, w)}{w.turns.some((t) => t.items.some((i) => i.pii_masked)) ? ' · personal data in this chat is hidden' : ''}</p>
           {note && <p className="m-0 px-3 pb-1.5 text-[12px]" style={{ color: T.muted }} data-chat-note>{note}</p>}
           {source && (
-            <div className="px-3 pb-1.5">
+            <div className="flex flex-col gap-1 px-3 pb-1.5">
+              <Coverage source={source} />
               <OlderDays since={f.since} sourceId={source.id} targets={[{ app: source.label, host: hostOf(source), hostId: source.host_asset_id, sync: source.sync }]} />
             </div>
           )}
@@ -301,30 +233,33 @@ export function ChatView({ sid, f, setF, canSearch, target, onTargetShown, onJum
               {filtered ? 'Pick Whole chat, clear the search or turn off a filter.' : undefined}
             </Empty>
           ) : (
-            <div ref={box} className="max-h-[78vh] overflow-y-auto border-t" style={{ borderColor: T.line }} data-chat-scroll>
-              {q.hasPreviousPage && (
-                <button type="button" className={loadBtn} style={{ borderColor: T.border }} disabled={q.isFetchingPreviousPage}
-                  onClick={() => { holdPlace(); void q.fetchPreviousPage(); }} data-chat-earlier>
-                  <ChevronUp size={13} aria-hidden />{q.isFetchingPreviousPage ? 'Loading…' : `Load ${earlier} earlier turn${earlier === 1 ? '' : 's'}`}
+            <div ref={box} onScroll={(e) => nearEnd(e.currentTarget)} className="max-h-[78vh] overflow-y-auto border-t" style={{ borderColor: T.line }} data-chat-scroll>
+              {q.hasNextPage && (
+                <button type="button" className={loadBtn} style={{ borderColor: T.border }} disabled={q.isFetchingNextPage}
+                  onClick={() => { holdPlace(); void q.fetchNextPage(); }} data-chat-later>
+                  <ChevronUp size={13} aria-hidden />{q.isFetchingNextPage ? 'Loading…' : 'Load newer turns'}
                 </button>
               )}
               {!shownTurns.length ? (
-                <Empty title={view === 'background' ? 'No background turns loaded' : 'No turns a person began are loaded'}>
-                  Pick All to see every turn, or load earlier turns.
+                <Empty title={shown.who === 'background' ? 'No background turns loaded' : 'No turns a person began are loaded'}>
+                  Pick Everyone under Filter, or scroll down for older turns.
                 </Empty>
               ) : (
                 <DeleteContext.Provider value={w.canRead ? remove : null}>
                   <DetailContext.Provider value={setDetail}>
                     <div className="w-full max-w-[1180px]" data-chat-column>
-                      {shownTurns.map((t) => <TurnChat key={t.id} t={t} agents={w.agents} showAll={view === 'tools'} canRead={w.canRead} />)}
+                      {shownTurns.map((t) => <TurnChat key={t.id} t={t} agents={w.agents} showAll={shown.expand} canRead={w.canRead} />)}
                     </div>
                   </DetailContext.Provider>
                 </DeleteContext.Provider>
               )}
-              {q.hasNextPage && (
-                <button type="button" className={loadBtn} style={{ borderColor: T.border }} disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()} data-chat-later>
-                  <ChevronDown size={13} aria-hidden />{q.isFetchingNextPage ? 'Loading…' : 'Load later turns'}
-                </button>
+              {q.hasPreviousPage && (
+                <div>
+                  <button type="button" className={loadBtn} style={{ borderColor: T.border }} disabled={q.isFetchingPreviousPage}
+                    onClick={() => void q.fetchPreviousPage()} data-chat-earlier>
+                    <ChevronDown size={13} aria-hidden />{q.isFetchingPreviousPage ? 'Loading older turns…' : `Load ${earlier} older turn${earlier === 1 ? '' : 's'}`}
+                  </button>
+                </div>
               )}
             </div>
           )}

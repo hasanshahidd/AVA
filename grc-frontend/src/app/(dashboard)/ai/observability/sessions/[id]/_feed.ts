@@ -79,7 +79,7 @@ export function countLine(f: ChatFilter, w: ChatWindow): string {
     : custom ? `Showing turns from ${custom} (${n(w.total)} of ${n(w.inSession)})`
     : w.total !== w.inSession ? `${n(w.total)} of ${n(w.inSession)} turns match` : `${n(w.inSession)} turns in this chat`;
   const loaded = w.turns.length >= w.total ? '' : w.to >= w.total ? ` · showing the latest ${n(w.turns.length)}` : ` · showing turns ${n(w.from)}–${n(w.to)}`;
-  return `${head}${loaded} · oldest first, newest at the bottom`;
+  return `${head}${loaded} · newest first`;
 }
 
 /** The loaded chat without the lines `ids` (a delete shown before the server answers). */

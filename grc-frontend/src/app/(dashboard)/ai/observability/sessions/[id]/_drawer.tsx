@@ -20,7 +20,7 @@ import { CallDetail, StepSummary, type ToolCall } from './_tool_step';
 const NOT_READ = "This step is not read yet: it is older than the days read so far on the PC. Pick a longer range above the chat and use 'Read back to…' to read them.";
 
 /** The window: a light backdrop that closes it, the panel with its title, Esc and a focus trap. */
-function Shell({ title, sub, onClose, children }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode }) {
+export function Shell({ title, sub, onClose, children }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode }) {
   const { ref, onKeyDown } = useTrap(onClose);
   const titleId = useId();
   return createPortal(

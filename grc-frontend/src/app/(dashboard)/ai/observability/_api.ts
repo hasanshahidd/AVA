@@ -110,7 +110,7 @@ export type LocalUsageParams = { key?: string; since?: string; until?: string; h
  * agent: on a sub-agent's own lines, that sub-agent's id; on the parent's Agent/Task tool_output, the id it started (look it up in ChatPage.agents).
  * A 'prompt' after the AI already worked in the same turn was typed by the person while the AI was working.
  * 'event': not typed by a person (a background task's notice, another session's or a sub-agent's message, a system notice). */
-export type ChatItem = { id: number; role: 'prompt' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
+export type ChatItem = { id: number; role: 'prompt' | 'thinking' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
   secrets_masked: number; pii_masked: boolean; span_id: string | null; tool: string | null; tool_status: 'ok' | 'error' | null; tool_ms: number | null;
   at?: string | null; agent?: string | null };
 /** A sub-agent's own timeline: the task it was given (first 'prompt'), its steps and its final report (last 'reply'). */
@@ -119,7 +119,9 @@ export type SubAgent = { id: string; items: ChatItem[] };
 export type ChatTurn = { id: number; idx: number; /** the person's prompt number; null: begun by a background task or another session */
   prompt_no?: number | null; by_person?: boolean; started_at: string | null; ended_at: string | null; duration_ms: number; first_token_ms: number | null;
   model: string | null; tokens_in: number; tokens_out: number; cache_read: number; cache_write: number; cost_usd: number | null; status: 'ok' | 'error';
-  errors: number; rule_hits: number; tool_calls: number; tools_used: { name: string; count: number }[]; items: ChatItem[] };
+  errors: number; rule_hits: number; tool_calls: number; tools_used: { name: string; count: number }[]; items: ChatItem[];
+  /** time the AI spent thinking before it answered (when the app's file shows it) */
+  thinking_ms?: number | null };
 export type ChatPage = { total: number; turns_in_session: number; offset: number; can_read_content: boolean; content_deleted: boolean; turns: ChatTurn[];
   /** the sub-agents the shown turns started, by id */
   agents?: Record<string, SubAgent> };
@@ -159,6 +161,11 @@ export type RuleHit = {
   source?: string | null; host_name?: string | null;
 };
 /** Rule hits summed per rule and severity: on which prompts (session numbers) and the findings (vuln ids) raised. */
+/** A job the AI started in the background (a command or a sub-agent): when it began and ended, and the turns where it
+ *  began and where its finish notice arrived. title is null for people who don't read the text. */
+export type BackgroundTask = { id: string; kind: 'command' | 'agent'; name: string; title: string | null; started_at: string | null;
+  ended_at: string | null; duration_ms: number | null; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
+  started_turn_idx: number | null; finished_turn_idx: number | null; agent_id: string | null };
 export type RuleHitGroup = { rule: RuleKey; severity: string; count: number; turns: number[]; findings: string[]; first_at: string | null; detail: string };
 export type SessionDetail = {
   session: SessionRow; source: Source | null; can_read_content: boolean; turns: Turn[]; rule_hits: RuleHit[]; rule_hit_groups?: RuleHitGroup[];
@@ -234,6 +241,7 @@ export const QK = {
   chat: (id: string, p: ChatParams) => ['ai-obs', 'chat', id, p] as const,
   chatFeed: (id: string, p: Omit<ChatParams, 'offset'> & { start: number | null }) => ['ai-obs', 'chat-feed', id, p] as const,
   call: (id: string, callId: string) => ['ai-obs', 'call', id, callId] as const,
+  background: (id: string) => ['ai-obs', 'background', id] as const,
   graph: (r: Range, f: Filters) => ['ai-obs', 'graph', r, f] as const,
   behaviour: (r: Range, f: Filters) => ['ai-obs', 'behaviour', r, f] as const,
   sources: ['ai-obs', 'sources'] as const,
@@ -257,6 +265,8 @@ export const getLocalUsage = (hostId: number, p: LocalUsageParams) => get<LocalU
 export const CHAT_PAGE = 20;
 export const getChat = (sessionId: string, p: ChatParams) =>
   get<ChatPage>(`/sessions/${encodeURIComponent(sessionId)}/conversation`, { limit: CHAT_PAGE, ...p });
+export const getBackground = (sessionId: string) =>
+  get<{ tasks: BackgroundTask[] }>(`/sessions/${encodeURIComponent(sessionId)}/background`);
 export const getCall = (sessionId: string, callId: string) =>
   get<ChatCall>(`/sessions/${encodeURIComponent(sessionId)}/calls/${encodeURIComponent(callId)}`);
 /** Deletes one chat line's captured text for good (a re-read never brings it back); 404: already gone. Administrators. */
