@@ -1063,12 +1063,22 @@ class _Store:
         S, P = AiObsSpan, AiObsPayload
         q = self.db.query(S).filter(S.turn_id.in_(list(by_id)), S.started_at >= since)
         q = q.filter(S.kind.in_(("chat", "execute_tool"))) if every else q.filter(S.agent_name == "sub-agent")
-        for sp in q:
+        spans = q.all()
+        held = {(sp.turn_id, sp.span_id) for sp in spans}   # each turn's steps: a step moves in at most once
+        for sp in spans:
             end = sp.started_at + timedelta(milliseconds=sp.duration_ms or 0)
             t = home(end if sp.kind == "chat" else sp.started_at)        # the line's own time: a call's end, a tool's start
-            if t is not None and t.id != sp.turn_id:
-                touched |= {sp.turn_id, t.id}
-                moved[sp.span_id], sp.turn_id = t, t.id
+            if t is None or t.id == sp.turn_id:
+                continue
+            touched |= {sp.turn_id, t.id}
+            moved[sp.span_id] = t
+            if (t.id, sp.span_id) in held or self.db.query(S.id).filter(
+                    S.turn_id == t.id, S.span_id == sp.span_id).first() is not None:
+                self.db.delete(sp)                   # the same step already there (a copy read earlier)
+            else:
+                held.discard((sp.turn_id, sp.span_id))
+                held.add((t.id, sp.span_id))
+                sp.turn_id = t.id
         step_turn = dict(self.db.query(S.span_id, S.turn_id).filter(S.turn_id.in_(list(by_id))))
         for p in self.db.query(P).filter(P.turn_id.in_(list(by_id)), P.at >= since):
             own = p.agent and not p.agent.startswith("@")
