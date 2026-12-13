@@ -13,6 +13,7 @@ DirectoryAdapter comes first in the bases so its `category` and `run_sync` win.
 from __future__ import annotations
 
 import gzip
+import itertools
 import json
 import logging
 import time
@@ -36,7 +37,8 @@ from .pingone import PINGONE_FIELDS, PingOneAdapter
 
 logger = logging.getLogger(__name__)
 
-_MAX_PAGES = 200  # hard stop for a vendor that keeps returning a next link
+# No page cap: each read follows the vendor's pages to the end or to the central SYNC_LIMITS["users"] (`limit`);
+# _capped flags a read that reached it, so nobody is deactivated for being missing from it.
 
 
 def _name(*parts: Any) -> Optional[str]:
@@ -61,7 +63,8 @@ class EntraDirectoryAdapter(DirectoryAdapter, EntraAdapter):
         out: List[DirectoryUser] = []
         url: Optional[str] = "/users"
         params: Optional[Dict[str, Any]] = {"$top": 999, "$select": self._SELECT}
-        for _ in range(_MAX_PAGES):
+        while True:
+            before = len(out)
             body = ok("Microsoft Entra ID", self._get(url, params), "user list").json()
             for u in body.get("value") or []:
                 out.append(DirectoryUser(
@@ -69,10 +72,8 @@ class EntraDirectoryAdapter(DirectoryAdapter, EntraAdapter):
                     display_name=u.get("displayName"), username=u.get("userPrincipalName"),
                     active=u.get("accountEnabled") is not False, raw=u))
             url, params = body.get("@odata.nextLink"), None
-            if not url or len(out) >= limit or not same_origin(url, "https://graph.microsoft.com"):
+            if not url or len(out) == before or len(out) >= limit or not same_origin(url, "https://graph.microsoft.com"):
                 break
-        else:
-            self.truncated = True
         return self._capped(out, limit)
 
 
@@ -91,7 +92,8 @@ class OktaDirectoryAdapter(DirectoryAdapter, OktaAdapter):
         # The plain list leaves DEPROVISIONED people out: ask for them too, so they read as disabled.
         for params in ({"limit": 200}, {"limit": 200, "filter": 'status eq "DEPROVISIONED"'}):
             resp = self._get("/api/v1/users", params)
-            for _ in range(_MAX_PAGES):
+            while True:
+                before = len(out)
                 for u in ok("Okta", resp, "user list").json() or []:
                     p = u.get("profile") or {}
                     out.append(DirectoryUser(
@@ -99,11 +101,9 @@ class OktaDirectoryAdapter(DirectoryAdapter, OktaAdapter):
                         display_name=_name(p.get("firstName"), p.get("lastName")), username=p.get("login"),
                         active=u.get("status") not in self._INACTIVE, raw=u))
                 nxt = (resp.links.get("next") or {}).get("url")  # Okta pages via the Link header
-                if not nxt or len(out) >= limit or not same_origin(nxt, base):
+                if not nxt or len(out) == before or len(out) >= limit or not same_origin(nxt, base):
                     break
                 resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=FETCH_TIMEOUT)
-            else:
-                self.truncated = True
         return self._capped(out, limit)
 
 
@@ -120,7 +120,8 @@ class GoogleDirectoryAdapter(DirectoryAdapter, GoogleWorkspaceAdapter):
     def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
         out: List[DirectoryUser] = []
         params: Dict[str, Any] = {"customer": "my_customer", "maxResults": 500}
-        for _ in range(_MAX_PAGES):
+        while True:
+            before = len(out)
             body = ok("Google Workspace", self._get(f"{ADMIN_BASE}/directory/v1/users", params),
                       "user list").json()
             for u in body.get("users") or []:
@@ -129,11 +130,9 @@ class GoogleDirectoryAdapter(DirectoryAdapter, GoogleWorkspaceAdapter):
                     display_name=(u.get("name") or {}).get("fullName"), username=u.get("primaryEmail"),
                     active=not u.get("suspended") and not u.get("archived"), raw=u))
             token = body.get("nextPageToken")
-            if not token or len(out) >= limit:
+            if not token or len(out) == before or len(out) >= limit:
                 break
             params = {**params, "pageToken": token}
-        else:
-            self.truncated = True
         return self._capped(out, limit)
 
 
@@ -153,7 +152,7 @@ class JumpCloudDirectoryAdapter(DirectoryAdapter, JumpCloudAdapter):
 
     def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
         out: List[DirectoryUser] = []
-        for page in range(_MAX_PAGES):
+        for page in itertools.count():
             rows = self._page(page * self._PAGE, self._PAGE)
             for u in rows:
                 out.append(DirectoryUser(
@@ -163,8 +162,6 @@ class JumpCloudDirectoryAdapter(DirectoryAdapter, JumpCloudAdapter):
                     active=bool(u.get("activated", True)) and not u.get("suspended"), raw=u))
             if len(rows) < self._PAGE or len(out) >= limit:
                 break
-        else:
-            self.truncated = True
         return self._capped(out, limit)
 
 
@@ -179,7 +176,7 @@ class KeycloakDirectoryAdapter(DirectoryAdapter, KeycloakAdapter):
 
     def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
         out: List[DirectoryUser] = []
-        for page in range(_MAX_PAGES):
+        for page in itertools.count():
             rows = ok("Keycloak", self._admin_get("/users", {"first": page * self._PAGE, "max": self._PAGE}),
                       "user list").json() or []
             for u in rows:
@@ -189,8 +186,6 @@ class KeycloakDirectoryAdapter(DirectoryAdapter, KeycloakAdapter):
                     active=u.get("enabled") is not False, raw=u))
             if len(rows) < self._PAGE or len(out) >= limit:
                 break
-        else:
-            self.truncated = True
         return self._capped(out, limit)
 
 
@@ -207,7 +202,8 @@ class PingOneDirectoryAdapter(DirectoryAdapter, PingOneAdapter):
         base = self._api_base()
         out: List[DirectoryUser] = []
         url, params = f"{base}/users", {"limit": 100}
-        for _ in range(_MAX_PAGES):
+        while True:
+            before = len(out)
             body = ok("PingOne", self._get(url, params), "user list").json()
             for u in first_page_items(body, "_embedded", "users"):
                 n = u.get("name") or {}
@@ -216,10 +212,8 @@ class PingOneDirectoryAdapter(DirectoryAdapter, PingOneAdapter):
                     display_name=n.get("formatted") or _name(n.get("given"), n.get("family")),
                     username=u.get("username"), active=u.get("enabled") is not False, raw=u))
             url, params = ((body.get("_links") or {}).get("next") or {}).get("href"), None
-            if not url or len(out) >= limit or not same_origin(url, base):
+            if not url or len(out) == before or len(out) >= limit or not same_origin(url, base):
                 break
-        else:
-            self.truncated = True
         return self._capped(out, limit)
 
 
@@ -310,7 +304,8 @@ class DuoDirectoryAdapter(DirectoryAdapter, DuoAdapter):
     def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
         out: List[DirectoryUser] = []
         offset = 0
-        for _ in range(_MAX_PAGES):
+        while True:
+            before = len(out)
             body = self._users(offset, self._PAGE)
             for u in body.get("response") or []:
                 if not isinstance(u, dict):
@@ -321,11 +316,9 @@ class DuoDirectoryAdapter(DirectoryAdapter, DuoAdapter):
                     username=u.get("username"),
                     active=str(u.get("status") or "active").lower() not in self._INACTIVE, raw=u))
             nxt = (body.get("metadata") or {}).get("next_offset")
-            if nxt in (None, "") or len(out) >= limit:
+            if nxt in (None, "") or len(out) == before or len(out) >= limit:
                 break
             offset = int(nxt)
-        else:
-            self.truncated = True
         return self._capped(out, limit)
 
 
@@ -344,7 +337,8 @@ class OneLoginDirectoryAdapter(DirectoryAdapter, OneLoginAdapter):
     def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
         out: List[DirectoryUser] = []
         params: Dict[str, Any] = {"limit": self._PAGE}
-        for _ in range(_MAX_PAGES):
+        while True:
+            before = len(out)
             resp = ok("OneLogin", self._get("/api/2/users", params), "user list")
             for u in resp.json() or []:
                 if not isinstance(u, dict):
@@ -354,11 +348,9 @@ class OneLoginDirectoryAdapter(DirectoryAdapter, OneLoginAdapter):
                     display_name=_name(u.get("firstname"), u.get("lastname")), username=u.get("username"),
                     active=u.get("status") != self._SUSPENDED and u.get("state") != self._REJECTED, raw=u))
             cursor = resp.headers.get("After-Cursor")
-            if not cursor or len(out) >= limit:
+            if not cursor or len(out) == before or len(out) >= limit:
                 break
             params = {"limit": self._PAGE, "cursor": cursor}
-        else:
-            self.truncated = True
         return self._capped(out, limit)
 
 

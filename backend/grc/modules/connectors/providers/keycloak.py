@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 
 VENDOR = "Keycloak"
 _LOCKOUT_ERRORS = {"user_temporarily_disabled", "user_disabled"}
-_MAX_PAGES = 50
 _PAGE = 100
 
 
@@ -79,11 +78,13 @@ class KeycloakAdapter(SiemAdapter):
         if since:
             params["dateFrom"] = since.strftime("%Y-%m-%d")  # day granularity; filtered precisely below
         events: List[SecurityEvent] = []
-        for n in range(_MAX_PAGES):
+        n = 0
+        while len(events) < limit:
             body = ok(VENDOR, self._admin_get("/events", {**params, "first": n * page}), "event read").json()
+            n += 1
             rows = [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
             events.extend(_to_event(r) for r in rows)
-            if len(rows) < page or len(events) >= limit:
+            if len(rows) < page:
                 break
         if since:
             events = [e for e in events if e.timestamp >= aware(since)]

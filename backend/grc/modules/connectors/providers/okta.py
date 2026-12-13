@@ -87,18 +87,22 @@ class OktaAdapter(SiemAdapter):
         if since:
             params["since"] = aware(since).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-        events: List[SecurityEvent] = []
-        resp = self._get("/api/v1/logs", params=params)
-        for _ in range(_MAX_PAGES):
-            rows = ok(VENDOR, resp, "System Log read").json()
-            rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-            events.extend(_log_to_event(r) for r in rows)
-            # Without `until` Okta always returns a rel="next" link (polling); an empty page is the end.
+        # Without `until` Okta always returns a rel="next" link (polling); an empty page is the end.
+        return [_log_to_event(r) for r in self._list(base, "/api/v1/logs", params, limit, "System Log read")]
+
+    def _list(self, base: str, path: str, params: Dict[str, Any], limit: int, action: str) -> List[Dict[str, Any]]:
+        """Every row of an Okta list, following the Link rel="next" header (same org only) until an empty or last
+        page or `limit` (the sync's central SYNC_LIMITS)."""
+        rows: List[Dict[str, Any]] = []
+        resp = self._get(path, params=params)
+        while True:
+            page = ok(VENDOR, resp, action).json()
+            page = [r for r in page if isinstance(r, dict)] if isinstance(page, list) else []
+            rows.extend(page)
             nxt = (resp.links.get("next") or {}).get("url")
-            if not rows or not nxt or len(events) >= limit or not same_origin(nxt, base):
-                break
+            if not page or not nxt or len(rows) >= limit or not same_origin(nxt, base):
+                return rows[:limit]
             resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=60)
-        return events[:limit]
 
     # ─── fetch_app_grants (AI Discovery) ────────────────────────────
 
@@ -133,17 +137,8 @@ class OktaAdapter(SiemAdapter):
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         base = require_http_url(self.console_url, "Okta org URL")
-        rows: List[Dict[str, Any]] = []
-        resp = self._get("/api/v1/devices", params={"limit": 200})
-        for _ in range(_MAX_PAGES):
-            page = ok(VENDOR, resp, "devices read").json()
-            page = [r for r in page if isinstance(r, dict)] if isinstance(page, list) else []
-            rows.extend(page)
-            nxt = (resp.links.get("next") or {}).get("url")
-            if not page or not nxt or len(rows) >= limit or not same_origin(nxt, base):
-                break
-            resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=60)
-        return [_device(r) for r in rows[:limit]]
+        rows = self._list(base, "/api/v1/devices", {"limit": 200}, limit, "devices read")
+        return [_device(r) for r in rows]
 
 
 def _app_hosts(settings: Any, depth: int = 0) -> List[str]:
