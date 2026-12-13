@@ -22,8 +22,8 @@ import { RoutesTab } from './_routes';
 import { SettingsTab } from './_settings';
 
 const TABS = [
-  { key: 'overview', label: 'Overview' }, { key: 'requests', label: 'Request log' }, { key: 'keys', label: 'Gateway keys' },
-  { key: 'routes', label: 'Routes' }, { key: 'settings', label: 'Settings' }, { key: 'bypass', label: 'Around the gateway' },
+  { key: 'overview', label: 'Overview' }, { key: 'requests', label: 'Request log' }, { key: 'keys', label: 'Keys & access' },
+  { key: 'routes', label: 'Routes' }, { key: 'settings', label: 'Settings' }, { key: 'bypass', label: 'Bypassing the gateway' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);

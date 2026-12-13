@@ -13,7 +13,19 @@ import { btn, usd } from '@/components/ai/ui';
 /** A cost: the amount (dotted when it is the model's public list price), or "no price set" when tokens were used
  *  but the model has no price; administrators get a link to set one. */
 /** A real but tiny cost reads "< $0.0001", never "$0.0000" (which reads as free). */
-const price = (n: number) => (n > 0 && n < 0.0001 ? '< $0.0001' : usd(n));
+export const money = (n: number) => (n > 0 && n < 0.0001 ? '< $0.0001' : usd(n));
+
+/** A summed cost: "no price set" when nothing priced was spent but some calls had an unpriced model, a "*" when
+ *  only some did (they are not in the sum). */
+export function CostTotal({ cost, unpriced }: { cost: number; unpriced?: number }) {
+  if (unpriced && !cost) return <span style={{ color: T.muted }} data-cost="unpriced">no price set</span>;
+  if (!unpriced) return <>{money(cost)}</>;
+  return (
+    <span title={`${unpriced.toLocaleString()} call${unpriced === 1 ? '' : 's'} used a model with no price: not in this sum`}>
+      {money(cost)}<span style={{ color: T.muted }}>*</span>
+    </span>
+  );
+}
 
 export function Cost({ cost, basis, tokens, canSet, long }: {
   cost: number | null; basis: 'list' | 'tenant' | null; tokens: number | null; canSet?: boolean; long?: boolean;
@@ -26,10 +38,10 @@ export function Cost({ cost, basis, tokens, canSet, long }: {
       </span>
     );
   }
-  if (basis !== 'list') return <span data-cost="tenant">{price(cost)}</span>;
+  if (basis !== 'list') return <span data-cost="tenant">{money(cost)}</span>;
   return long
-    ? <span data-cost="list">{price(cost)} <span style={{ color: T.muted }}>at list price</span></span>
-    : <span className="underline decoration-dotted underline-offset-2" title="At the model's public list price" data-cost="list">{price(cost)}</span>;
+    ? <span data-cost="list">{money(cost)} <span style={{ color: T.muted }}>at list price</span></span>
+    : <span className="underline decoration-dotted underline-offset-2" title="At the model's public list price" data-cost="list">{money(cost)}</span>;
 }
 
 /** The calling machine: its asset (linked), else "CAIVA server" / "Unknown machine", with the address under it. */
@@ -61,7 +73,7 @@ export function useBlocking() {
     items.find((b) => (ip && b.client_ip === ip) || (hostId != null && b.host?.id === hostId));
   const askBlock = async (ip: string | null, hostId: number | null, name: string) => {
     if (await confirmDialog({ title: 'Block this PC', danger: true, confirmLabel: 'Block PC',
-      message: `Every gateway call from ${name}${ip ? ` (${ip})` : ''} will be refused and counted under Refused, whatever key it sends. Other PCs are not affected. You can unblock it on the Gateway keys tab.` }))
+      message: `Every gateway call from ${name}${ip ? ` (${ip})` : ''} will be refused and counted under Refused, whatever key it sends. Other PCs are not affected. You can unblock it on the Keys & access tab.` }))
       block.mutate({ client_ip: ip, host_id: hostId });
   };
   const askUnblock = async (b: BlockedPc) => {

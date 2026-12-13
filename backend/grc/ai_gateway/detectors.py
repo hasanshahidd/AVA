@@ -187,7 +187,25 @@ def find(text: str, entities: List[str]) -> List[Hit]:
             ok = _VALID.get(ent, bool)
             for rx, score in st["fallback_re"].get(ent, []):
                 hits.extend(Hit(ent, m.start(), m.end(), score) for m in rx.finditer(text) if ok(m.group()))
-    return _dedupe([h for h in hits if not _not_a_name(text, h)])
+    return _dedupe([h for h in hits if not _not_a_name(text, h) and not _bare_number_noise(text, h)])
+
+
+# A bare 13-digit number is far more often a millisecond time stamp (1734012345678) than a CNIC or a card: an undashed
+# CNIC counts only with an identity-card word within 30 characters, and a bare 13-digit "card" in the epoch-ms range of
+# 2001-2100 is dropped. A dashed CNIC (35202-1234567-1) always counts.
+_ID_WORDS = re.compile(r"\b(?:c?nic|id[\s-]?card|identity\s+card|national\s+id)\b|شناختی", re.IGNORECASE)
+_ID_WINDOW = 30
+_EPOCH_MS = (1_000_000_000_000, 4_102_444_800_000)   # 2001-09-09 .. 2100-01-01 in milliseconds
+
+
+def _bare_number_noise(text: str, h: Hit) -> bool:
+    value = text[h.start:h.end]
+    if not (value.isdigit() and len(value) == 13):
+        return False
+    if h.entity == "PK_CNIC":
+        near = text[max(0, h.start - _ID_WINDOW):h.start] + " " + text[h.end:h.end + _ID_WINDOW]
+        return not _ID_WORDS.search(near)
+    return h.entity == "CREDIT_CARD" and _EPOCH_MS[0] <= int(value) <= _EPOCH_MS[1]
 
 
 # spaCy's PERSON is always 0.85, so the score threshold cannot drop its misses on a security product's prompts:

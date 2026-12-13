@@ -29,7 +29,7 @@ export function RefusedTable({ range, keyId, q }: { range: Range; keyId?: string
   const pages = d ? Math.max(1, Math.ceil(d.total / PAGE_SIZE)) : 1;
   return (
     <Box title="Refused calls" data-ai-gateway-refused
-      sub={d ? `${compact(d.attempts)} attempt${d.attempts === 1 ? '' : 's'} in ${d.total.toLocaleString()} row${d.total === 1 ? '' : 's'}: one row per PC, key and reason per minute. Only the start of a key is kept, never the key.` : undefined}
+      sub={d ? `${compact(d.attempts)} attempt${d.attempts === 1 ? '' : 's'} in ${d.total.toLocaleString()} row${d.total === 1 ? '' : 's'}: one row per PC, key and reason per minute. Only the start of a key is kept, never the key. A call that names no tenant (no gateway key and no tenant address) cannot be listed here.` : undefined}
       right={d && (
         <select aria-label="Reason" value={reason} onChange={(e) => setReason(e.target.value)}
           className={`rounded-md border bg-white px-2 py-1 text-[12.5px] ${focusRing}`} style={{ borderColor: reason ? T.base : T.border, color: reason ? T.base : T.ink2 }}>

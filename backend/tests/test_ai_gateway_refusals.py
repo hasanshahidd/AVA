@@ -170,6 +170,8 @@ def test_a_known_model_behind_a_compatible_server_is_costed_at_list_price(env):
     assert got == [("chat-default", 0.15, "list"), ("local-known", 0.15, "list"), ("local-llama", None, None)]
     assert api(env).get("/ai-gateway/overview").json()["totals"]["unpriced_requests"] == 1
     assert api(env).get("/ai-gateway/requests").json()["items"][0]["cost_basis"] is None
+    month = next(x for x in api(env).get("/ai-gateway/keys").json()["keys"] if x["id"] == k["id"])["month"]
+    assert (month["requests"], month["unpriced"]) == (3, 1)        # the keys screen says the sum leaves one call out
     db = env["db"]
     pricing.set_override(db, 1, "openai_compatible", "llama3.1:8b", 1.0, 2.0, "admin")
     db.commit()

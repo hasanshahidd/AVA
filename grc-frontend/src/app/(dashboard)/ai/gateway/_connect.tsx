@@ -133,7 +133,7 @@ export function Connect() {
       </div>
       <dl className="grid grid-cols-[150px_1fr] gap-x-4 gap-y-2 [&_code]:font-mono [&_code]:text-[11.5px]">
         <Field k="Address (base URL)"><code className="select-all break-all font-mono text-[12px]">{base || '…'}</code></Field>
-        <Field k="Key">A key from the Gateway keys tab, sent as <code>Authorization: Bearer cvk_…</code> (never the provider&apos;s own key)</Field>
+        <Field k="Key">A key from the Keys &amp; access tab, sent as <code>Authorization: Bearer cvk_…</code> (never the provider&apos;s own key)</Field>
         <Field k="Model">A route name from the Routes tab{enabled.length ? <>, e.g. <code className="font-mono">{model}</code></> : ''}</Field>
         <Field k="Endpoints"><code>POST /chat/completions</code> (streaming too), <code>POST /embeddings</code>, <code>GET /models</code></Field>
         <Field k="Fields forwarded">{FORWARDED}. Anything else (top_p, stop, response_format&hellip;) is refused with an error naming it.</Field>

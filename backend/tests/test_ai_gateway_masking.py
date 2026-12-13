@@ -64,7 +64,9 @@ def test_a_cut_never_leaves_half_a_secret():
 
 @pytest.mark.parametrize("text, masked", [
     ("CNIC 35202-1234567-1 ok", "CNIC <CNIC> ok"),
-    ("CNIC 3520212345671 ok", "CNIC <CNIC> ok"),
+    ("CNIC: 3520212345671 ok", "CNIC: <CNIC> ok"),
+    ("my national ID is 6110112345671.", "my national ID is <CNIC>."),
+    ("3520212345671 is my ID card number", "<CNIC> is my ID card number"),
     ("IBAN PK36SCBL0000001123456702 ok", "IBAN <IBAN> ok"),
     ("IBAN PK36 SCBL 0000 0011 2345 6702 ok", "IBAN <IBAN> ok"),
     ("to DE89370400440532013000 and GB82 WEST 1234 5698 7654 32.", "to <IBAN> and <IBAN>."),
@@ -81,6 +83,10 @@ def test_cnic_iban_and_card_are_masked_with_their_own_label(text, masked):
     "order 4111 1111 1111 1112 fails Luhn",
     "ticket ABCD12345678901234 is no IBAN",
     "build 8520212345672 starts with 8 (no province) and fails Luhn",
+    # millisecond time stamps: no identity-card word near them, so no CNIC; 1734012345677 also passes Luhn
+    '{"ts": 1734012345678, "created": 1734012345677}',
+    "at 3520212345671 ms the job ended",
+    "id 13520212345671 and 0x3520212345671 and 3520212345671-ab12-cd34 are longer runs",
 ])
 def test_numbers_that_fail_their_check_are_left_alone(text):
     from grc.ai_gateway import detectors, rails

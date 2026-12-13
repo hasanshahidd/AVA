@@ -1,6 +1,6 @@
 'use client';
 
-/** Gateway keys tab: the gateway's keys (one per app, team or person) with their owner and this month's use against
+/** Keys & access tab: the gateway's keys (one per app, team or person) with their owner and this month's use against
  *  their budget. Administrators create a key or issue keys for several people at once (each secret shown once, then
  *  only its prefix and last four; _bulk.tsx), change its owner, limits, budget, routes, expiry and capture, or
  *  revoke it. Each key shows its refused attempts (revoked, expired, blocked PC); the Blocked PCs list sits below. */
@@ -15,6 +15,7 @@ import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, errText, getKeys, getRoutes, type GatewayKey, type Issued, type KeyBody, type OwnerType } from './_api';
 import { BulkForm, Issued as IssuedList, OWNER_TYPES } from './_bulk';
 import { BlockedPcs } from './_blocked';
+import { CostTotal, money } from './_parts';
 import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from '@/components/ai/ui';
 
 const EMPTY: KeyBody = {
@@ -130,7 +131,7 @@ function OneTimeKey({ value, onDone }: { value: string; onDone: () => void }) {
 
 const budgetText = (k: GatewayKey) => [
   k.budget_tokens ? `${compact(k.month.tokens)} of ${compact(k.budget_tokens)} tokens` : null,
-  k.budget_usd ? `${usd(k.month.cost_usd)} of ${usd(k.budget_usd)}` : null,
+  k.budget_usd ? `${money(k.month.cost_usd)} of ${usd(k.budget_usd)}${k.month.unpriced ? ' + unpriced calls' : ''}` : null,
 ].filter(Boolean).join(' · ');
 
 export function KeysTab({ openRequests }: { openRequests: (f: Record<string, string>) => void }) {
@@ -206,7 +207,7 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
                     <td className={TD}>
                       <UsageBar value={k.budget.pct} title={budgetText(k) || 'Budget used'} />
                       <span className="block truncate text-[10.5px]" style={{ color: T.muted }}>
-                        {budgetText(k) || `${compact(k.month.tokens)} tokens · ${usd(k.month.cost_usd)}`}{k.budget.pct != null && k.budget_mode === 'alert' ? ' · alert only' : ''}
+                        {budgetText(k) || <>{compact(k.month.tokens)} tokens · <CostTotal cost={k.month.cost_usd} unpriced={k.month.unpriced} /></>}{k.budget.pct != null && k.budget_mode === 'alert' ? ' · alert only' : ''}
                       </span>
                     </td>
                     <td className={`${TD} tabular-nums`}>{k.rpm_limit || k.tpm_limit ? `${k.rpm_limit ? `${compact(k.rpm_limit)} req` : ''}${k.rpm_limit && k.tpm_limit ? ' · ' : ''}${k.tpm_limit ? `${compact(k.tpm_limit)} tok` : ''}` : 'None'}</td>

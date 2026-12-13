@@ -15,6 +15,11 @@ export type Totals = {
   cost_usd: number; unpriced_requests: number; p50_ms: number | null; p95_ms: number | null;
   rpm_avg?: number; rpm_peak?: number;
 };
+
+/** The Cost tile: "no price set" when nothing priced was spent but some calls had an unpriced model, "< $0.0001" for a real but tiny cost (never "$0.0000"). */
+const costTile = (t: Totals) =>
+  !t.cost_usd && t.unpriced_requests > 0 ? 'no price set' : t.cost_usd > 0 && t.cost_usd < 0.0001 ? '< $0.0001' : usd(t.cost_usd);
+
 export type Point = Totals & { t: string };
 export type Breakdown = Totals & { id: string | number | null; label: string; provider?: string | null };
 export type Bucket = 'hour' | 'day';
@@ -59,7 +64,7 @@ export function kpis(t: Totals, p: Totals, noun = 'Requests'): Kpi[] {
     { label: 'Latency p95', value: ms(t.p95_ms), now: t.p95_ms, before: p.p95_ms, goodUp: false },
     { label: 'Tokens', value: compact(t.tokens_in + t.tokens_out), now: t.tokens_in + t.tokens_out, before: p.tokens_in + p.tokens_out,
       goodUp: null, hint: `${t.tokens_in.toLocaleString()} in, ${t.tokens_out.toLocaleString()} out` },
-    { label: 'Cost', value: usd(t.cost_usd), now: t.cost_usd, before: p.cost_usd, goodUp: false,
+    { label: 'Cost', value: costTile(t), now: t.cost_usd, before: p.cost_usd, goodUp: false,
       hint: t.unpriced_requests ? `${t.unpriced_requests.toLocaleString()} ${lower} used a model without a price and are not in this sum` : undefined },
   ];
 }

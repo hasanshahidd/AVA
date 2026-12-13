@@ -1,6 +1,6 @@
 'use client';
 
-/** "Blocked PCs" on the Gateway keys tab: the machines whose gateway calls are refused whatever key they send, with
+/** "Blocked PCs" on the Keys & access tab: the machines whose gateway calls are refused whatever key they send, with
  *  how many attempts they made since; administrators unblock one, or block an address by hand (PCs are usually
  *  blocked from the Request log, its Refused view or the Overview's By PC table). */
 import { useState } from 'react';

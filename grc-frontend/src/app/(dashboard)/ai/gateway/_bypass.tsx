@@ -1,6 +1,6 @@
 'use client';
 
-/** "Around the gateway" tab: PCs and programs that reached an AI provider's API directly instead of through CAIVA,
+/** "Bypassing the gateway" tab (key bypass): PCs and programs that reached an AI provider's API directly instead of through CAIVA,
  *  from the AI network watch. Browsers, the providers' chat apps and the CAIVA server itself are left out.
  *  Administrators raise them as findings on each PC's asset. */
 import { useState } from 'react';
@@ -46,7 +46,7 @@ export function BypassTab({ goRoutes }: { goRoutes: () => void }) {
                 <ShieldAlert size={15} className="mt-0.5 shrink-0" aria-hidden />
                 <span><b>{d.advice}</b> Then give each program a gateway key instead, and block the provider&apos;s API at the proxy for everything but the CAIVA server.</span>
               </p>
-              <Box title="Going around the gateway"
+              <Box title="Bypassing the gateway"
                 sub={d.rows.length ? `${d.pcs.toLocaleString()} PC${d.pcs === 1 ? '' : 's'} · ${d.programs.toLocaleString()} program${d.programs === 1 ? '' : 's'} reached ${d.services.map((s) => s.name).join(', ')} directly` : undefined}
                 right={d.can_edit && d.rows.length ? (
                   <button type="button" className={primary} style={{ background: T.base }} disabled={raise.isPending} onClick={async () => {
@@ -71,7 +71,7 @@ export function BypassTab({ goRoutes }: { goRoutes: () => void }) {
                     It needs the CAIVA agent (1.4.1 or later) or an agentless scan on the PCs. Nothing can be checked until then.
                   </Empty>
                 ) : !d.rows.length ? (
-                  <Empty title="Nothing went around the gateway in this period.">
+                  <Empty title="Nothing bypassed the gateway in this period.">
                     No program reached {d.services.map((s) => s.name).join(', ')} directly from a watched PC.
                   </Empty>
                 ) : (

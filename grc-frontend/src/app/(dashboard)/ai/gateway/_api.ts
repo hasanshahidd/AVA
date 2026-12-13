@@ -63,7 +63,7 @@ export type GatewayKey = {
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null;
   max_concurrent: number | null; max_output_tokens: number | null;
   expires_at: string | null; revoked_at: string | null; last_used_at: string | null; created_at: string; capture: boolean;
-  month: { requests: number; tokens: number; cost_usd: number }; budget: Budget;
+  month: { requests: number; tokens: number; cost_usd: number; unpriced?: number }; budget: Budget;
   /** refused calls with this key (revoked, expired, or from a blocked PC) over the last `days` days */
   refused: { count: number; days: number; last_at: string | null; last_from: string | null } | null;
 };

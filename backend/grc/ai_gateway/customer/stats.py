@@ -335,6 +335,13 @@ def keys_listed(db: Session, tenant_id: int) -> List[Dict[str, Any]]:
     from .refusals import by_key
     used = month_usage(db, tenant_id, [k.id for k in rows])
     refused = by_key(db, tenant_id, [k.id for k in rows])
+    # calls this month on a model with no price: their cost is unknown, not $0 (the counter only sums priced costs)
+    start = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    unpriced = dict(db.query(R.key_id, func.count(R.id)).filter(
+        R.tenant_id == tenant_id, R.created_at >= start, R.cost_usd.is_(None), R.tokens_in.isnot(None)).group_by(R.key_id).all())
+    for kid, n in unpriced.items():
+        if kid in used:
+            used[kid] = {**used[kid], "unpriced": int(n)}
     return [key_view(k, used.get(k.id), refused.get(k.id)) for k in rows]
 
 

@@ -18,8 +18,8 @@ import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { QK, errText, getKeys, getOverview, getRoutes, type GroupBy, type HostRow, type Metric, type Overview, type Range, type SplitBy } from './_api';
 import { HealthStrip } from './_health';
-import { Empty, Failed, Loading, Segmented, TD, TH, compact, pct, usd, when } from '@/components/ai/ui';
-import { BlockButton, useBlocking } from './_parts';
+import { Empty, Failed, Loading, Segmented, TD, TH, compact, pct, when } from '@/components/ai/ui';
+import { BlockButton, CostTotal, money, useBlocking } from './_parts';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 export const RANGES = [{ value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
@@ -28,7 +28,7 @@ const SPLITS = [{ value: 'model', label: 'Model' }, { value: 'key', label: 'Key'
 const PALETTE = ['#005B96', '#0EA5E9', '#7C3AED', '#F59E0B', '#10B981'];
 const OTHER = '#94A3B8';
 
-const fmtMetric = (m: Metric) => (v: number) => (m === 'cost' ? usd(v) : compact(v));
+const fmtMetric = (m: Metric) => (v: number) => (m === 'cost' ? money(v) : compact(v));
 
 function TrafficChart({ d, metric }: { d: Overview; metric: Metric }) {
   const split = d.split;
@@ -141,7 +141,7 @@ function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; 
                   <td className={`${TD} text-right tabular-nums`} style={{ color: r.error_rate >= 0.05 ? T.danger : undefined }}>{pct(r.error_rate, 0)}</td>
                   <td className={`${TD} text-right tabular-nums`}>{compact(r.tokens)}</td>
                   <td className={`${TD} text-right tabular-nums`} title={r.unpriced ? `${r.unpriced.toLocaleString()} call${r.unpriced === 1 ? '' : 's'} used a model with no price: not in this sum` : undefined}>
-                    {r.unpriced && r.unpriced >= r.requests ? <span style={{ color: T.muted }}>no price set</span> : <>{usd(r.cost_usd)}{r.unpriced ? <span style={{ color: T.muted }}>*</span> : null}</>}
+                    <CostTotal cost={r.cost_usd} unpriced={r.unpriced} />
                   </td>
                   {host && <td className={`${TD} tabular-nums`}>{when(r.host?.last_seen)}</td>}
                 </tr>
@@ -239,7 +239,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
                   <Legend items={TOKENS_LEGEND} />
                   <TokensChart timeline={d.timeline} bucket={d.bucket} range={d.range} />
                 </Box>
-                <Box title="Cost over time" sub={`${usd(d.totals.cost_usd)} in this range`}>
+                <Box title="Cost over time" sub={!d.totals.cost_usd && d.totals.unpriced_requests > 0 ? 'No price set for the models used in this range' : `${money(d.totals.cost_usd)} in this range${d.totals.unpriced_requests ? ` (${d.totals.unpriced_requests.toLocaleString()} unpriced calls not in it)` : ''}`}>
                   <CostChart timeline={d.timeline} bucket={d.bucket} range={d.range} />
                 </Box>
               </div>
