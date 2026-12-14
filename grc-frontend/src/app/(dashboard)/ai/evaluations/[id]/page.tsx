@@ -6,7 +6,7 @@
  *  a row opens that conversation's prompts); other tests list every question and answer as a chat with its scores,
  *  failed answers first, and admins mark failed answers good or bad with a reason. Gateway answers link back to their
  *  AI gateway request. Cancel, resume, run again, export (PDF / JSON evidence), delete. */
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -105,6 +105,12 @@ export default function TestResultsPage() {
     refetchInterval: (x) => (x.state.data && ACTIVE.includes(x.state.data.status) ? 3000 : false),
   });
   const active = !!exp.data && ACTIVE.includes(exp.data.status);
+  // the last answers land between the final poll and the finish: fetch the lists once more when the test stops
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (wasActive.current && !active) qc.invalidateQueries({ queryKey: KEYS.results(id) });
+    wasActive.current = active;
+  }, [active, id, qc]);
   // an AI Observability test lists conversations (their own query), not single answers
   const obs = exp.data?.data_source === 'observability';
   const res = useQuery({
