@@ -1,0 +1,71 @@
+{
+  "_doc": [
+    "AI provider API keys on a PC: the ONE rule set of the agent (agent/ai_keys.go embeds this file) and of the",
+    "agentless reader (backend/grc/modules/compliance_plugins/services/ai_keys_agentless.py builds its PowerShell and",
+    "sh scripts from it). Only fingerprints leave the PC: fp = first 32 hex of SHA-256(key), hint = last 4 chars.",
+    "A text (a file's first max_bytes, or an environment variable as NAME=value) is read in two steps:",
+    "1. named_re matches (case-insensitive): the trailing [A-Za-z0-9_-] run of the match is the key, the provider is",
+    "   named[upper(name)]; kept only when that key matches no providers pattern (prefix-less keys only).",
+    "2. every token (maximal [A-Za-z0-9_-] run of 20+ chars) is tested against providers in order, anchored; the first",
+    "   match decides; provider \"\" = not a key we report (Claude OAuth tokens and other sk-ant-/sk-or- forms).",
+    "A key is a placeholder (dropped) when its lower case holds a placeholder_word or it has fewer than min_distinct",
+    "distinct [A-Za-z0-9] characters. Files: FIXED list per OS, relative to each user's home; never a disk crawl.",
+    "only: just the text of these matches is read (a file that holds much more than its key). Items are sorted by",
+    "(kind, where, fp, scope, user) and the first of each (fp, kind, where) kept.",
+    "Regexes use only the syntax Go RE2, .NET and POSIX grep -E share (no \\d, no lookaround, no [[:class:]])."
+  ],
+  "token": "[A-Za-z0-9_-]{20,}",
+  "providers": [
+    ["anthropic", "^sk-ant-(api|admin)[0-9][0-9]-[A-Za-z0-9_-]{20,}$"],
+    ["openrouter", "^sk-or-v1-[A-Za-z0-9_-]{20,}$"],
+    ["", "^sk-(ant|or)-"],
+    ["openai", "^sk-(proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}$"],
+    ["google", "^AIza[0-9A-Za-z_-]{35}$"],
+    ["groq", "^gsk_[A-Za-z0-9]{20,}$"],
+    ["xai", "^xai-[A-Za-z0-9]{20,}$"],
+    ["huggingface", "^hf_[A-Za-z0-9]{20,}$"]
+  ],
+  "named": {"AZURE_OPENAI_API_KEY": "azure_openai", "MISTRAL_API_KEY": "mistral"},
+  "named_re": "(AZURE_OPENAI_API_KEY|MISTRAL_API_KEY)[\"' \t]*[=:][\"' \t]*[A-Za-z0-9_-]{20,}",
+  "placeholder_words": ["your", "example", "placeholder", "xxxx", "changeme"],
+  "min_distinct": 10,
+  "max_bytes": 1048576,
+  "files": {
+    "all": [
+      {"path": ".codex/auth.json", "app": "codex"},
+      {"path": ".codex/config.toml", "app": "codex"},
+      {"path": ".aider.conf.yml", "app": "aider"},
+      {"path": ".continue/config.json", "app": "continue"},
+      {"path": ".continue/config.yaml", "app": "continue"},
+      {"path": ".claude.json", "app": "claude_code", "only": "\"primaryApiKey\"[ \t]*:[ \t]*\"[A-Za-z0-9_-]*\""},
+      {"path": ".gemini/.env", "app": "gemini_cli"},
+      {"path": ".env", "app": ""},
+      {"path": ".config/openai", "app": ""},
+      {"path": ".config/shell_gpt/.sgptrc", "app": "shell_gpt"},
+      {"path": ".config/fabric/.env", "app": "fabric"},
+      {"path": ".config/aichat/config.yaml", "app": "aichat"}
+    ],
+    "windows": [
+      {"path": "AppData/Roaming/Code/User/settings.json", "app": "vscode"},
+      {"path": "AppData/Roaming/Cursor/User/settings.json", "app": "cursor"},
+      {"path": "AppData/Roaming/Windsurf/User/settings.json", "app": "windsurf"},
+      {"path": "AppData/Roaming/io.datasette.llm/keys.json", "app": "llm"}
+    ],
+    "linux": [
+      {"path": ".config/Code/User/settings.json", "app": "vscode"},
+      {"path": ".config/Cursor/User/settings.json", "app": "cursor"},
+      {"path": ".config/Windsurf/User/settings.json", "app": "windsurf"},
+      {"path": ".config/io.datasette.llm/keys.json", "app": "llm"}
+    ],
+    "darwin": [
+      {"path": "Library/Application Support/Code/User/settings.json", "app": "vscode"},
+      {"path": "Library/Application Support/Cursor/User/settings.json", "app": "cursor"},
+      {"path": "Library/Application Support/Windsurf/User/settings.json", "app": "windsurf"},
+      {"path": "Library/Application Support/io.datasette.llm/keys.json", "app": "llm"}
+    ]
+  },
+  "unix_env": {
+    "machine": "/etc/environment",
+    "user": [".bashrc", ".zshrc", ".profile", ".bash_profile"]
+  }
+}

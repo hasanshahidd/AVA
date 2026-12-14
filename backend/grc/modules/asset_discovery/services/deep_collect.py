@@ -795,6 +795,15 @@ def _start_ai_net(db: Session, asset: ITAsset, creds: Dict[str, Any], transport:
         logger.info("deep_collect: AI network watch not started for %s", asset.ip_address, exc_info=True)
 
 
+def _start_ai_keys(db: Session, asset: ITAsset, creds: Dict[str, Any], transport: str) -> None:
+    """AI provider keys on the host (fingerprints only, computed on the host), in the background like AI usage."""
+    try:
+        from grc.modules.compliance_plugins.services.ai_keys_agentless import start_in_background
+        start_in_background(db.get_bind(), asset.tenant_id, asset.id, dict(creds), transport)
+    except Exception:  # noqa: BLE001 — the key read must never fail the collect
+        logger.info("deep_collect: AI keys not started for %s", asset.ip_address, exc_info=True)
+
+
 @change_source("discovery")
 def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
                  transport: str) -> Dict[str, Any]:
@@ -1005,6 +1014,7 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
         _collect_ai(db, asset, creds, transport)
         _start_ai_usage(db, asset, creds, transport)
         _start_ai_net(db, asset, creds, transport)
+        _start_ai_keys(db, asset, creds, transport)
     # After the deep merge: the posture reads THIS run's defender/security_products.
     apply_posture(asset)
     # platform_kind stays "server" for an agentless OS host (the UI routes the

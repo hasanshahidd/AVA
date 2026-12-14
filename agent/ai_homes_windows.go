@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/windows/registry"
@@ -41,6 +42,49 @@ func aiWinProfiles() []string {
 			continue
 		}
 		out = append(out, p)
+	}
+	return out
+}
+
+// keysWinEnv: the machine environment (HKLM Session Manager) and the user environment of every loaded profile hive
+// (HKEY_USERS\<sid>\Environment; user = its profile folder name, service accounts left out). Raw (unexpanded) strings.
+func keysWinEnv() []keyEnv {
+	out := keysRegEnv(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, "machine", "")
+	sids, err := registry.USERS.ReadSubKeyNames(-1)
+	if err != nil {
+		return out
+	}
+	sysRoot := strings.ToLower(os.Getenv("SystemRoot"))
+	for _, sid := range sids {
+		pk, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`+sid, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		p, _, err := pk.GetStringValue("ProfileImagePath")
+		pk.Close()
+		if x, e := registry.ExpandString(p); e == nil {
+			p = x
+		}
+		if err != nil || p == "" || (sysRoot != "" && strings.HasPrefix(strings.ToLower(p), sysRoot)) {
+			continue
+		}
+		out = append(out, keysRegEnv(registry.USERS, sid+`\Environment`, "user", filepath.Base(p))...)
+	}
+	return out
+}
+
+func keysRegEnv(root registry.Key, path, scope, user string) []keyEnv {
+	k, err := registry.OpenKey(root, path, registry.QUERY_VALUE)
+	if err != nil {
+		return nil
+	}
+	defer k.Close()
+	names, _ := k.ReadValueNames(-1)
+	var out []keyEnv
+	for _, n := range names {
+		if v, _, err := k.GetStringValue(n); err == nil { // REG_SZ / REG_EXPAND_SZ only
+			out = append(out, keyEnv{Scope: scope, User: user, Name: n, Value: v})
+		}
 	}
 	return out
 }
