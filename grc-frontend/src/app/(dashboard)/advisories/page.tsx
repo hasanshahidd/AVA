@@ -207,7 +207,15 @@ export default function AdvisoriesPage() {
     return advisories.filter((a) => keep.has(a.id));
   }, [advisories, rows, listFilters, s.q, s.matchOn]);
   /** rows under the page cross-filter with this datum on top (its own dimension lifted) */
-  const under = (d: Record<string, string> = {}): AdvisoryRow[] => applyLocal(rows, merge(pf.filters, d), ADV_FACETS, ADV_GET);
+  // memoised per datum: every list row asks for its severity/status count, and re-filtering all ~4,400
+  // advisories twice per row froze the browser for 30 s+ on load
+  const underCache = useMemo(() => new Map<string, AdvisoryRow[]>(), [rows, pf.filters]);
+  const under = (d: Record<string, string> = {}): AdvisoryRow[] => {
+    const k = JSON.stringify(d);
+    let hit = underCache.get(k);
+    if (!hit) { hit = applyLocal(rows, merge(pf.filters, d), ADV_FACETS, ADV_GET); underCache.set(k, hit); }
+    return hit;
+  };
   // Every affected asset, AI-pentest ad-hoc targets included (the inventory register hides those, so
   // this opens the page's own affected-assets list, which shows exactly these ids).
   const affectedIds = new Set(under().flatMap((r) => r.affected_asset_ids));
@@ -326,7 +334,8 @@ export default function AdvisoriesPage() {
   }
 
   // While a search or filter is active every level is open, so matches are never hidden inside a collapsed group.
-  const isCollapsed = (k: string) => !searching && collapsed.has(k);
+  // Until the first-load collapse is seeded, treat every group as closed: otherwise the first render draws all advisories.
+  const isCollapsed = (k: string) => !searching && (!sourcesSeeded.current || collapsed.has(k));
   const sevParts: Datum[] = (['critical', 'high', 'medium', 'low', 'none'] as const).map((k) => ({
     key: k, label: k === 'none' ? 'Not rated' : SEV[k].label, n: under({ severity: k }).length, c: k === 'none' ? '#94A3B8' : SEV[k].c, filters: { severity: k },
   }));
