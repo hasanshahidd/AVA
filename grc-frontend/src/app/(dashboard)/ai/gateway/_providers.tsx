@@ -448,7 +448,7 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
               </button>
             )}>
             <table className={`w-full table-fixed border-collapse ${DENSE}`} data-ai-models-table>
-              <colgroup><col style={{ width: '20%' }} /><col style={{ width: '12%' }} /><col style={{ width: '22%' }} /><col style={{ width: '15%' }} /><col style={{ width: '9%' }} /><col style={{ width: '11%' }} /><col style={{ width: 118 }} /></colgroup>
+              <colgroup><col style={{ width: '18%' }} /><col style={{ width: '9%' }} /><col style={{ width: '20%' }} /><col style={{ width: '14%' }} /><col style={{ width: '8%' }} /><col style={{ width: '10%' }} /><col style={{ width: 118 }} />{!ro && <col style={{ width: 148 }} />}</colgroup>
               <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
                 <th className="ix-thead px-3 py-2">Name</th><th className="ix-thead px-3 py-2">Provider</th><th className="ix-thead px-3 py-2">Address</th>
                 <th className="ix-thead px-3 py-2">Model names apps send</th><th className="ix-thead px-3 py-2">Key</th><th className="ix-thead px-3 py-2">Source</th><th className="ix-thead px-3 py-2">Where used</th>{!ro && <th className="ix-thead px-3 py-2"><span className="sr-only">Actions</span></th>}
