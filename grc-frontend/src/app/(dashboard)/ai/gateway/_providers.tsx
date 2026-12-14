@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Plus, PlugZap, Sparkles } from 'lucide-react';
+import { Plus, PlugZap } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { useUrlState } from '@/lib/interactive/nav';
@@ -294,38 +294,6 @@ function Prices({ providers, canEdit }: { providers: Provider[]; canEdit: boolea
 
 /** The two ways a bank runs the gateway (owner 2026-12-14): on CAIVA's own key (one built-in account, no key entered,
  *  CAIVA's spend on the AI usage page) or on the bank's own key (an account it adds; its own spend). */
-function TwoWays({ caiva, ro, onOwn, onCaiva }: { caiva: Conn | null; ro: boolean; onOwn: () => void; onCaiva: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const useCaiva = async () => {
-    setBusy(true); setErr(null);
-    try { await apiClient.post('/ai-models/connections/use-caiva'); onCaiva(); }
-    catch (e) { setErr(errText(e, 'turn on')); }
-    finally { setBusy(false); }
-  };
-  const card = 'flex min-w-0 flex-1 flex-col gap-2 rounded-lg border bg-white p-3.5';
-  const act = 'inline-flex w-fit items-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-50';
-  return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-gateway-two-ways>
-      <div className={card} style={{ borderColor: caiva ? '#1D9E75' : T.border }} data-way="caiva">
-        <p className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#0F172A]"><Sparkles size={15} aria-hidden className="text-[#005B96]" /> Use CAIVA&apos;s AI</p>
-        <p className="text-[12.5px]" style={{ color: T.muted }}>No key to enter. Calls run on CAIVA&apos;s own OpenAI key; CAIVA pays and counts them on the <Link href="/admin/ai-usage" className={`font-semibold text-[#005B96] hover:underline ${focusRing}`}>AI usage</Link> page.</p>
-        {caiva
-          ? <span className="text-[12px] font-semibold text-[#0F6E56]" data-caiva-on>Built in and on: the route &ldquo;caiva-chat&rdquo; uses it. Give staff a key under Keys &amp; access; nothing is spent until a key is used.</span>
-          : <button type="button" disabled={ro || busy} onClick={useCaiva} data-action="use-caiva" className={`${act} text-white`} style={{ background: T.base }}>
-              <Sparkles size={14} aria-hidden /> {busy ? 'Turning on…' : "Use CAIVA's AI"}</button>}
-        {err && <span role="alert" className="text-[12px] font-semibold" style={{ color: T.danger }}>{err}</span>}
-      </div>
-      <div className={card} style={{ borderColor: T.border }} data-way="own">
-        <p className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#0F172A]"><KeyRound size={15} aria-hidden className="text-[#005B96]" /> Use our own key</p>
-        <p className="text-[12.5px]" style={{ color: T.muted }}>Add the bank&apos;s OpenAI, Azure OpenAI, Anthropic or in-house model key. The bank&apos;s account pays; CAIVA keeps its own key for its own features only.</p>
-        <button type="button" disabled={ro} onClick={onOwn} data-action="add" className={act} style={{ border: `1px solid ${T.border}`, color: T.base }}>
-          <Plus size={14} aria-hidden /> Add our own key</button>
-      </div>
-    </div>
-  );
-}
-
 /** The AI gateway's Providers tab: the provider accounts (key + prices) the gateway's routes, LLM evaluations and
  *  bypass detection use. Was Administration → AI model connections; its old links redirect here. */
 export function ProvidersTab() {
@@ -393,9 +361,13 @@ export function ProvidersTab() {
       </div>
       <div>
         <div className="flex flex-col gap-3 pb-4">
-          <TwoWays caiva={d.connections.find((c) => c.source === 'caiva') ?? null} ro={ro}
-            onOwn={() => setOpen(blank())} onCaiva={refresh} />
-          <Box title={`Connections (${d.connections.length})`} sub={ro ? 'Read only: changing these needs the admin:settings:edit permission.' : undefined} data-ai-connections="">
+          <Box title={`Connections (${d.connections.length})`} sub={ro ? 'Read only: changing these needs the admin:settings:edit permission.' : undefined} data-ai-connections=""
+            right={!ro && (
+              <button type="button" onClick={() => setOpen(blank())} data-action="add"
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] font-semibold text-white ${focusRing}`} style={{ background: T.base }}>
+                <Plus size={14} aria-hidden /> Add your own key
+              </button>
+            )}>
             <table className={`w-full table-fixed border-collapse ${DENSE}`} data-ai-models-table>
               <colgroup><col style={{ width: '20%' }} /><col style={{ width: '12%' }} /><col style={{ width: '22%' }} /><col style={{ width: '15%' }} /><col style={{ width: '9%' }} /><col style={{ width: '11%' }} /><col style={{ width: 118 }} /></colgroup>
               <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
