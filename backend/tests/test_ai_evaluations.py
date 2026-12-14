@@ -1356,3 +1356,20 @@ def test_observability_results_roll_up_per_conversation_and_the_list_names_the_m
     listed = next(x for x in api.get("/ai/evaluations/experiments").json()["experiments"] if x["id"] == eid)
     assert listed["usage"] == {"models": ["opus", "sonnet"], "prompts": 5, "conversations": 3}
     assert api.get(f"/ai/evaluations/experiments/{eid}").json()["usage"]["conversations"] == 3
+
+
+def test_gateway_model_filter_narrows_to_the_picked_keys_account(db):
+    """Real usage: AI gateway: once a key is picked, Model offers only that key's account's models (and what it called),
+    so CAIVA's own model and an own account never show together (owner 2026-12-14)."""
+    from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRoute
+    _real_usage_tables(db)
+    db.add_all([AiGatewayRoute(tenant_id=1, name="caiva-chat", connection_id=1, model="gpt-4o-mini"),
+                AiGatewayRoute(tenant_id=1, name="gpt-4.1", connection_id=2, model="gpt-4.1"),
+                AiGatewayRoute(tenant_id=1, name="gpt-5-mini", connection_id=2, model="gpt-5-mini"),
+                AiGatewayKey(tenant_id=1, name="own", key_hash="h1", key_prefix="cvk_t.aaaa", key_last4="0a1b", connection_id=2),
+                AiGatewayKey(tenant_id=1, name="bot", key_hash="h2", key_prefix="cvk_t.bbbb", key_last4="0c2d", connection_id=1),
+                AiGatewayKey(tenant_id=1, name="narrow", key_hash="h3", key_prefix="cvk_t.cccc", key_last4="0e3f",
+                             connection_id=2, allowed_routes=["gpt-4.1"])])
+    db.commit()
+    keys = {k["name"]: k["models"] for k in client(db).get("/ai/evaluations/meta").json()["real_usage"]["gateway"]["keys"]}
+    assert keys == {"own": ["gpt-4.1", "gpt-5-mini"], "bot": ["caiva-chat"], "narrow": ["gpt-4.1"]}

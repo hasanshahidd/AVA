@@ -42,7 +42,7 @@ export type SourceFilter = {
   sample?: number; route?: string; source_id?: number;
 };
 export type RealUsage = {
-  gateway: { keeps_text: boolean; keys: { id: number; name: string }[]; models: string[]; apps: string[]; users: string[] };
+  gateway: { keeps_text: boolean; keys: { id: number; name: string; models: string[] }[]; models: string[]; apps: string[]; users: string[] };
   /** hosts: the host name the filter matches, and the PC's name in Inventory (the host name when not linked) */
   observability: { keeps_text: boolean; hosts: { host: string; name: string }[]; apps: string[]; people: string[];
     /** which PC has which app and person (App narrows by PC, Person by both) */

@@ -258,7 +258,20 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
         return sorted(v for (v,) in db.query(col).filter(R.tenant_id == tid, R.created_at >= since, col.isnot(None))
                       .distinct().limit(MAX_OPTIONS) if v)
 
-    models = set(seen(R.route_name)) | {n for (n,) in db.query(AiGatewayRoute.name).filter(AiGatewayRoute.tenant_id == tid)}
+    routes = db.query(AiGatewayRoute.name, AiGatewayRoute.connection_id).filter(AiGatewayRoute.tenant_id == tid).all()
+    models = set(seen(R.route_name)) | {n for n, _ in routes}
+    used: Dict[int, set] = {}
+    for kid, name in (db.query(R.key_id, R.route_name).filter(R.tenant_id == tid, R.created_at >= since,
+                                                             R.key_id.isnot(None), R.route_name.isnot(None)).distinct()):
+        used.setdefault(kid, set()).add(name)
+
+    def key_models(k) -> List[str]:
+        """The models one key can call (its account's, within its allowed list) and the ones it did call: the Model
+        filter narrows to these once the key is picked, so CAIVA's own model and an own account never mix."""
+        names = {n for n, c in routes if k.connection_id is None or c == k.connection_id}
+        if k.allowed_routes:
+            names &= set(k.allowed_routes)
+        return sorted(names | used.get(k.id, set()))
     sources = db.query(AiObsSource).filter(AiObsSource.tenant_id == tid).all()
     asset_ids = {s.host_asset_id for s in sources if s.host_asset_id}
     assets = {i: n for i, n in db.query(ITAsset.id, func.coalesce(ITAsset.host_name, ITAsset.name))
@@ -276,7 +289,7 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
         AiObsSession.tenant_id == tid, AiObsSession.user_name.isnot(None)).distinct().limit(MAX_OPTIONS) if p]
     return {
         "gateway": {"keeps_text": gw_keys.settings_of(tenant)["capture"],
-                    "keys": [{"id": k.id, "name": k.name} for k in
+                    "keys": [{"id": k.id, "name": k.name, "models": key_models(k)} for k in
                              db.query(AiGatewayKey).filter(AiGatewayKey.tenant_id == tid).order_by(AiGatewayKey.name)],
                     "models": sorted(models), "apps": seen(R.app_tag), "users": seen(R.user_ref)},
         "observability": {"keeps_text": obs_keys.settings_of(tenant)["capture_text"],

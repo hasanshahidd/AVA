@@ -226,6 +226,7 @@ function RealFields({ meta, src, f, set, name }: { meta: Meta; src: RealSource; 
   const apps = narrowed(ob.combos, ob.apps, f, 'app');
   const people = narrowed(ob.combos, ob.people, f, 'person');
   const gw = ru.gateway;
+  const gwModels = gw.keys.find((k) => k.id === f.key_id)?.models ?? gw.models;   // a picked key: only its own models
   return (
     <div className="flex flex-col gap-3">
       {!ru[src].keeps_text && (
@@ -241,14 +242,17 @@ function RealFields({ meta, src, f, set, name }: { meta: Meta; src: RealSource; 
         </Select>
         {src === 'gateway' ? (<>
           {gw.keys.length > 0 && (
-            <Select label="Key" value={f.key_id} onChange={(v) => set({ ...f, key_id: v ? Number(v) : undefined })}>
+            <Select label="Key" value={f.key_id} onChange={(v) => {
+              const k = gw.keys.find((x) => x.id === Number(v));   // a key's account decides the models: drop a model it cannot use
+              set({ ...f, key_id: k ? k.id : undefined, model: k && f.model && !k.models.includes(f.model) ? undefined : f.model });
+            }}>
               <option value="">Every key</option>
               {gw.keys.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
             </Select>
           )}
           {gw.users.length > 0 && <Select label="User" value={f.user} onChange={(v) => set({ ...f, user: str(v) })}>{opts('Every user', gw.users)}</Select>}
           {gw.apps.length > 0 && <Select label="App" value={f.app_tag} onChange={(v) => set({ ...f, app_tag: str(v) })}>{opts('Every app', gw.apps)}</Select>}
-          {gw.models.length > 0 && <Select label="Model" value={f.model} onChange={(v) => set({ ...f, model: str(v) })}>{opts('Every model', gw.models)}</Select>}
+          {gwModels.length > 0 && <Select label="Model" value={f.model} onChange={(v) => set({ ...f, model: str(v) })}>{opts('Every model', gwModels)}</Select>}
         </>) : (<>
           {ru.observability.hosts.length > 0 && (
             <Select label="PC" value={f.host} onChange={(v) => narrow({ host: str(v) })}>
