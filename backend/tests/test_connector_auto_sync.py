@@ -249,3 +249,12 @@ def test_asset_page_connection_carries_auto_sync(db):
     assert v == {"interval_minutes": 60, "source": "default", "override_minutes": None,
                  "next_sync_at": "2026-12-12T12:15:00", "last_sync_at": "2026-12-12T11:15:00",
                  "last_status": "success", "last_ok": True}
+
+
+def test_refused_optional_reads_are_named_as_a_missing_permission():
+    from grc.modules.connectors.sync_runner import skipped_reads
+    notes = {"software inventory": "not read: Client error '403 Forbidden' for url ...", "vulnerabilities": "12 rows",
+             "certificates": "not read: 403", "browser extensions": "not read: timed out", "hardware": "empty: kept what the assets hold"}
+    assert skipped_reads(notes) == ["Partly read: missing permission for software inventory, certificates",
+                                    "browser extensions not read: timed out"]
+    assert skipped_reads({"vulnerabilities": "3 rows"}) == []

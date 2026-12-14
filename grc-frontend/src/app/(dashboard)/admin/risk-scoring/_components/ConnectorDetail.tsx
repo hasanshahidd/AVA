@@ -6,6 +6,7 @@
  * this connector's score; the ticked shares must add up to 100% (or 0%: nothing counted).
  * `fields`: undefined while loading, null when the connector has no template fields.
  */
+import Link from 'next/link';
 import type { TelConfig, TelField, TelFieldProvider, TelSource, TelType } from '@/lib/interactive/telemetry';
 import { DENSE } from '../../ai-guardrails/_box';
 import { Total } from './MainScore';
@@ -15,6 +16,8 @@ import { clamp, num, sourceCfg, sourceTotal, splitEvenly, withItem, withTicks } 
 type Props = { ty: TelType; s: TelSource; fields?: TelFieldProvider | null; cfg: TelConfig; setCfg: (c: TelConfig) => void; editable: boolean };
 
 const link = 'border-0 bg-transparent p-0 font-semibold text-[#005B96] hover:underline disabled:text-slate-400';
+/** The asset's Overview opened on this connector's section: every value it sent for that asset. */
+const onAsset = (id: number, provider: string) => `/assets/${id}?tab=overview&a.ov=c:${encodeURIComponent(provider)}`;
 
 export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }: Props) {
   const ck = ty.key;
@@ -34,6 +37,14 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
             {ty.label} · {s.connected ? <span className="font-semibold text-emerald-700">Connected</span> : <span className="font-semibold text-slate-500">Not reporting yet</span>}
             {fields ? <> · reports {fields.assets_reported ?? '—'} device{fields.assets_reported === 1 ? '' : 's'}</> : null}
           </p>
+          {fields?.example_assets?.length ? (
+            <p className="mt-1 text-[11.5px] text-slate-600" data-see-on-asset>
+              See it on an asset:{' '}
+              {fields.example_assets.map((a, i) => (
+                <span key={a.id}>{i ? ', ' : ''}<Link href={onAsset(a.id, fields.provider)} target="_blank" title={`Every value ${s.label} sent for ${a.name}`} className={link}>{a.name}</Link></span>
+              ))}
+            </p>
+          ) : null}
           <p className="mt-1 max-w-[680px] text-[11px] leading-[1.45] text-slate-600">
             <b>How it counts:</b> the ticked checks and fields below add up to 100% and give {s.label} a score of 0–100 on each
             asset it reports. Its bar on the page sets how much that score counts next to the other connectors that report the same asset.
@@ -106,7 +117,10 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
                         <input type="number" min={0} max={100} value={on ? share(f.factor) : 0} disabled={off || !on} className={num} aria-label={`${s.label} ${f.label} share, percent`}
                           onChange={(e) => setShare(f.factor, e.target.value)} /> <span className="text-slate-500">%</span>
                       </td>
-                      <td className="text-right tabular-nums text-slate-600">{f.assets_with_value ?? '—'}</td>
+                      <td className="whitespace-nowrap text-right tabular-nums text-slate-600">
+                        {f.assets_with_value ?? '—'}
+                        {f.example_asset && fields ? <Link href={onAsset(f.example_asset.id, fields.provider)} target="_blank" title={`See ${f.label} on ${f.example_asset.name}`} className={`${link} ml-1.5`}>see ›</Link> : null}
+                      </td>
                     </tr>
                   );
                 })}

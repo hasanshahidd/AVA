@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from grc.services.asset_change_log import change_source
 import logging
+import re
 import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -84,13 +85,14 @@ def run_inline_sync(conn: IntegrationConnection, db: Session, actor_user_id: Opt
         result = _dispatch_sync(adapter, conn, db, actor_user_id)
         # where this sync's per-item reads stopped: the next sync continues from there (providers/_device_reports.Rotation)
         result.details["cursors"] = dict(adapter.cursors or {})
+        partly = _note_skipped_reads(adapter, result)
 
         # Adapter may have refreshed OAuth tokens during the sync — persist.
         if adapter.oauth_tokens and adapter.oauth_tokens != tokens:
             conn.oauth_tokens = encrypt_credentials(adapter.oauth_tokens)
 
         conn.last_sync_at = datetime.utcnow()
-        conn.last_sync_status = "success" if result.success else (
+        conn.last_sync_status = ("partial" if partly else "success") if result.success else (
             "partial" if (result.items_pulled + result.items_pushed + result.items_updated) else "failed"
         )
         conn.last_sync_stats = {
@@ -634,6 +636,25 @@ def _apply_ticket_summary(asset, adapter, conn: IntegrationConnection, meta, row
                                          "data": {**rest(sec.get("data")), **data},
                                          "all_fields": {**rest(sec.get("all_fields")), **flatten_record(summary)}}
     asset.platform_properties = props
+
+
+def skipped_reads(notes: Dict[str, Any]) -> List[str]:
+    """One line per optional report the vendor refused or failed (providers/_device_reports.optional_report notes):
+    refused ones (401/403) grouped as a missing permission, so the admin knows what to grant."""
+    failed = {k: str(v) for k, v in (notes or {}).items() if str(v).startswith("not read")}
+    denied = [k for k, v in failed.items() if re.search(r"\b(401|403)\b|forbidden|unauthori[sz]ed", v, re.I)]
+    out = [f"Partly read: missing permission for {', '.join(denied)}"] if denied else []
+    return out + [f"{k} {v}" for k, v in failed.items() if k not in denied]
+
+
+def _note_skipped_reads(adapter, result: SyncResult) -> bool:
+    """A sync whose optional reads failed is "partial", never "success": the reads and their notes are kept on the result."""
+    notes = getattr(adapter, "read_notes", None) or {}
+    if notes:
+        result.details["reads"] = dict(notes)
+    lines = skipped_reads(notes)
+    result.errors[:0] = lines   # first, so they survive the 10-error cut in last_sync_stats
+    return bool(lines)
 
 
 def _count_unmatched(result: SyncResult, report: str, n: int) -> None:

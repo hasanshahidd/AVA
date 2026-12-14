@@ -204,7 +204,8 @@ def test_fields_endpoint_shape_and_tenant_scoping(db, monkeypatch):
     assert by_key["operational_state"]["builtin_rule"] is False and by_key["active_threats"]["builtin_rule"] is True
     assert by_key["active_threats"]["factor"] == "sentinelone__active_threats" and by_key["active_threats"]["rule_words"]
     assert by_key["cpu_count"]["seen_values"] == [] and by_key["cpu_count"]["type"] == "number"
-    assert set(by_key["cpu_count"]) == {"key", "label", "type", "builtin_rule", "factor", "rule_words", "weight", "seen_values", "assets_with_value"}
+    assert set(by_key["cpu_count"]) == {"key", "label", "type", "builtin_rule", "factor", "rule_words", "weight", "seen_values", "assets_with_value", "example_asset"}
+    assert by_key["operational_state"]["example_asset"]["id"] and p["example_assets"] and {"id", "name"} == set(p["example_assets"][0])
     other = tr.get_fields(db, SimpleNamespace(id=2, tenant=2))
     assert [x["provider"] for x in other["providers"]] == ["defender"]
     assert all(not f["seen_values"] for f in other["providers"][0]["fields"])       # tenant 2 has no defender assets

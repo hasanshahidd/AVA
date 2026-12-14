@@ -169,18 +169,21 @@ def get_fields(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     metas = [m for m in (get_provider_meta(p) for p in sorted({c[0] for c in conns}))
              if m and not m.internal and m.asset_fields and m.category in cat]
     from grc.models import ITAsset
-    rows = tel.inventory_query(db, tenant_id, owner_id).with_entities(ITAsset.platform_properties).yield_per(500)
-    reported, with_value = _coverage(rows, [m.provider for m in metas])
+    rows = tel.inventory_query(db, tenant_id, owner_id).with_entities(ITAsset.id, ITAsset.name, ITAsset.platform_properties).yield_per(500)
+    reported, with_value, seen_on = _coverage(rows, [m.provider for m in metas])
     out = []
     for meta in metas:
         seen = _seen_values(db, tenant_id, meta, owner_id)
         out.append({
             "provider": meta.provider, "label": meta.label, "category": meta.category, "connected": meta.provider in connected,
             "category_label": cat[meta.category]["label"], "assets_reported": reported[meta.provider],
+            # assets this connector reports, to open its section on (the asset's Overview › this connector)
+            "example_assets": seen_on[meta.provider]["*"],
             "fields": [{"key": f.key, "label": f.label, "type": f.type, "builtin_rule": bool(f.score),
                         "factor": tel.field_factor_key(meta.provider, f.key),
                         "rule_words": tel._rule_words(f) if f.score else None, "weight": float(f.weight),
-                        "seen_values": seen.get(f.key, []), "assets_with_value": with_value[meta.provider].get(f.key, 0)}
+                        "seen_values": seen.get(f.key, []), "assets_with_value": with_value[meta.provider].get(f.key, 0),
+                        "example_asset": (seen_on[meta.provider].get(f.key) or [None])[0]}
                        for f in sorted(meta.asset_fields, key=lambda x: x.label.lower())],
         })
     return {"providers": out}
@@ -188,10 +191,17 @@ def get_fields(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
 
 def _coverage(assets, providers: List[str]):
     """One pass over the inventory: per provider, the assets carrying its section, and per field key the
-    assets whose section data holds a non-empty value."""
+    assets whose section data holds a non-empty value; plus a few of those assets ({id, name}) to open, per
+    provider ("*") and per field key."""
     from grc.services.connector_asset import section_key
     reported = {p: 0 for p in providers}
     with_value: Dict[str, Dict[str, int]] = {p: {} for p in providers}
+    seen_on: Dict[str, Dict[str, List[Dict[str, Any]]]] = {p: {"*": []} for p in providers}
+
+    def keep(p: str, k: str, a) -> None:
+        lst = seen_on[p].setdefault(k, [])
+        if len(lst) < (EXAMPLE_ASSETS if k == "*" else 1):
+            lst.append({"id": a.id, "name": a.name})
     for a in assets:
         pp = a.platform_properties if isinstance(a.platform_properties, dict) else {}  # a row or an asset
         for p in providers:
@@ -199,11 +209,16 @@ def _coverage(assets, providers: List[str]):
             if not isinstance(sec, dict):
                 continue
             reported[p] += 1
+            keep(p, "*", a)
             data = sec.get("data") if isinstance(sec.get("data"), dict) else {}
             for k, v in data.items():
                 if v not in (None, "", [], {}):
                     with_value[p][k] = with_value[p].get(k, 0) + 1
-    return reported, with_value
+                    keep(p, k, a)
+    return reported, with_value, seen_on
+
+
+EXAMPLE_ASSETS = 3   # assets listed under "See it on an asset" in a connector's panel
 
 
 class ConfigBody(BaseModel):

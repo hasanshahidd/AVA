@@ -71,8 +71,10 @@ export type TelSummary = {
   assets: TelAssetRow[]; records: TelRecord[];
 };
 /** GET /risk-posture/telemetry/fields: every connector the tenant added, with all its template fields. */
-export type TelField = { key: string; label: string; type: string; builtin_rule: boolean; factor: string; rule_words: string | null; weight: number; seen_values: string[]; assets_with_value?: number };
-export type TelFieldProvider = { provider: string; label: string; category: string; connected: boolean; fields: TelField[]; assets_reported?: number; category_label?: string };
+export type TelField = { key: string; label: string; type: string; builtin_rule: boolean; factor: string; rule_words: string | null; weight: number; seen_values: string[]; assets_with_value?: number;
+  /** an asset carrying this field, to open its value on */ example_asset?: TelAssetRef | null };
+export type TelAssetRef = { id: number; name: string };
+export type TelFieldProvider = { provider: string; label: string; category: string; connected: boolean; fields: TelField[]; assets_reported?: number; category_label?: string; example_assets?: TelAssetRef[] };
 export type TelCountedFactor = Pick<TelFactor, 'key' | 'label' | 'category_label' | 'connector_label' | 'provider_labels' | 'value' | 'score' | 'points' | 'share' | 'connector_share'>;
 
 /** Factors grouped by the connector (or source) they come from, with each group's subtotal in points. */
