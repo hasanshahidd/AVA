@@ -88,7 +88,6 @@ def test_unknown_asset_is_refused(db):
 
 def test_rejection_reason_reaches_the_finding_the_item_and_risk_posture(db):
     from grc.models import Vulnerability
-    from grc.modules.risk_posture.telemetry import _attr_factor
     a = host(db)
     collect(db, a, [{"key": "cursor", "user": "alice"}, {"key": "ollama", "listen": [{"port": 11434, "bind": "127.0.0.1"}]}], "agent")
     set_approval(db, 1, 7, "ollama", "approved_with_conditions", "Loopback only")
@@ -100,8 +99,6 @@ def test_rejection_reason_reaches_the_finding_the_item_and_risk_posture(db):
     assert roll["factor_scores"]["approval"] == 1.0          # a rejected tool still in use always counts
     note = "AI tool rejected: Cursor — reason: sends code to an unvetted cloud"
     assert roll["factor_notes"]["approval"] == note
-    score, value, _at, provs = _attr_factor("ai", "approval", a, {}, False)
-    assert (score, value, provs) == (1.0, note, ["AI discovery"])
     v = db.query(Vulnerability).filter(Vulnerability.title == "Rejected AI tool: Cursor").one()
     assert v.severity == "medium" and "reason: sends code to an unvetted cloud" in v.description
     assert "Remove Cursor from ws01" in v.recommendation

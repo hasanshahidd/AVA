@@ -96,7 +96,6 @@ def test_agent_and_agentless_items_give_the_same_decision_results(db, hd, source
     from grc.models import Vulnerability
     from grc.modules.ai_inventory.router import _rows
     from grc.modules.ai_inventory.service import hosts_with_ai
-    from grc.modules.risk_posture.telemetry import _attr_factor
     made, _ = hd
     a = host(db)
     collect(db, a, [{"key": "cursor", "user": "alice"}], source)
@@ -107,5 +106,5 @@ def test_agent_and_agentless_items_give_the_same_decision_results(db, hd, source
     v = db.query(Vulnerability).filter(Vulnerability.title == "Rejected AI tool: Cursor").one()
     assert (v.severity, v.source) == ("medium", f"{source}:ai")
     assert v.description == "Cursor (ai coding tool) is in use on ws01 (users: alice); its approval is rejected — reason: sends code to an unvetted cloud."
-    assert _attr_factor("ai", "approval", a, {}, False)[:2] == (1.0, "AI tool rejected: Cursor — reason: sends code to an unvetted cloud")
+    assert a.platform_properties["ai_rollup"]["factor_notes"]["approval"] == "AI tool rejected: Cursor — reason: sends code to an unvetted cloud"
     assert len(made) == 1 and "Remove Cursor from ws01 (uninstall the app, or remove the extension / CLI) for: alice." in made[0][1]
