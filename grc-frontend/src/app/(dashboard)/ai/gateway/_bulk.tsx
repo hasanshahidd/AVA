@@ -10,6 +10,7 @@ import { T, focusRing } from '@/lib/interactive/tokens';
 import { DENSE } from '../../admin/ai-guardrails/_box';
 import { QK, errText, getRoutes, issueKeys, type BulkBody, type Issued as IssuedKey, type Owner, type OwnerType } from './_api';
 import { Failed, TD, TH, btn, input, label, primary } from '@/components/ai/ui';
+import { Connect } from './_connect';
 
 export const OWNER_TYPES: { value: OwnerType; label: string }[] = [{ value: 'person', label: 'Person' }, { value: 'team', label: 'Team' }, { value: 'app', label: 'App' }];
 const MAX_LINES = 500;
@@ -166,6 +167,8 @@ export function Issued({ keys, onDone }: { keys: IssuedKey[]; onDone: () => void
           ))}
         </tbody>
       </table>
+      <h3 className="m-0 mt-1 text-[13.5px] font-bold" style={{ color: T.text }}>Use a key in the app</h3>
+      <Connect />
       <div className="flex justify-end"><button type="button" className={primary} style={{ background: T.base }} onClick={onDone}>Done</button></div>
     </div>
   );

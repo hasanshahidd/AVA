@@ -1,6 +1,6 @@
 'use client';
 
-/** "Connect your app": the help panel the page header opens. The gateway speaks one API, OpenAI's (chat completions,
+/** The code to use a gateway key, shown only when a key is made (with that key filled in). The gateway speaks one API, OpenAI's (chat completions,
  *  embeddings, model list); which provider answers (OpenAI, Anthropic, Azure OpenAI, Gemini, a local Ollama / vLLM /
  *  LM Studio server...) is chosen by the route the app names as its model. So every sample here is an OpenAI-style
  *  client pointed at the gateway; apps that only speak another provider's own API are said not to work, not shown. */
@@ -35,8 +35,8 @@ type Lang = (typeof LANGS)[number]['value'];
 /** What the gateway really forwards; any other field gets a 400 that names it. */
 const FORWARDED = 'model, messages, stream (and stream_options), temperature, max_tokens / max_completion_tokens, tools, user, n = 1';
 
-function samples(base: string, model: string, embedModel: string): Record<Lang, string> {
-  return {
+function samples(base: string, model: string, embedModel: string, key: string): Record<Lang, string> {
+  const all: Record<Lang, string> = {
     curl: `curl ${base}/chat/completions \\
   -H "Authorization: Bearer $CAIVA_GATEWAY_KEY" \\
   -H "Content-Type: application/json" \\
@@ -112,11 +112,12 @@ client = OpenAI(base_url="${base}", api_key="cvk_...")
 vectors = client.embeddings.create(model="${embedModel}", input=["first text", "second text"])
 print(len(vectors.data[0].embedding))`,
   };
+  return Object.fromEntries(Object.entries(all).map(([k, v]) => [k, v.split('cvk_...').join(key)])) as Record<Lang, string>;
 }
 
-/** The "Connect your app" help: the real address, the key and route to send, which providers a route can reach, and
- *  samples for curl, the OpenAI SDKs and common tools. */
-export function Connect() {
+/** How to use a key just made: the real address, the key (filled in) and route to send, which providers a route can
+ *  reach, and samples for curl, the OpenAI SDKs and common tools. */
+export function Connect({ apiKey }: { apiKey?: string }) {
   const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
   const [lang, setLang] = useState<Lang>('python');
   const [base, setBase] = useState('');
@@ -133,7 +134,7 @@ export function Connect() {
       </div>
       <dl className="grid grid-cols-[150px_1fr] gap-x-4 gap-y-2 [&_code]:font-mono [&_code]:text-[11.5px]">
         <Field k="Address (base URL)"><code className="select-all break-all font-mono text-[12px]">{base || '…'}</code></Field>
-        <Field k="Key">A key from the Keys &amp; access tab, sent as <code>Authorization: Bearer cvk_…</code> (never the provider&apos;s own key)</Field>
+        <Field k="Key">{apiKey ? 'The key above' : 'Each key'}, sent as <code>Authorization: Bearer cvk_…</code> (never the provider&apos;s own key). The samples read it from <code>CAIVA_GATEWAY_KEY</code></Field>
         <Field k="Model">A route name from Providers &amp; routes{enabled.length ? <>, e.g. <code className="font-mono">{model}</code></> : ''}</Field>
         <Field k="Endpoints"><code>POST /chat/completions</code> (streaming too), <code>POST /embeddings</code>, <code>GET /models</code></Field>
         <Field k="Fields forwarded">{FORWARDED}. Anything else (top_p, stop, response_format&hellip;) is refused with an error naming it.</Field>
@@ -141,7 +142,7 @@ export function Connect() {
       </dl>
       {enabled.length > 0 && <RouteList routes={enabled} />}
       <Segmented label="Code sample" value={lang} options={LANGS} onChange={setLang} />
-      <CodeBlock code={samples(base, model, embedModel)[lang]} label={`${LANGS.find((l) => l.value === lang)?.label} sample`} />
+      <CodeBlock code={samples(base, model, embedModel, apiKey ?? 'cvk_...')[lang]} label={`${LANGS.find((l) => l.value === lang)?.label} sample`} />
       <div className="rounded-lg border px-3 py-2.5 text-[12px] leading-relaxed" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: '#92400E' }} data-connect-limits>
         <b>What cannot point at the gateway</b> (it does not speak these APIs): the Anthropic SDK and tools built on it such as Claude Code
         (Anthropic&apos;s Messages API), Google&apos;s Gemini SDK, the <code className="font-mono text-[11.5px]">AzureOpenAI</code> client (deployment URLs), and the OpenAI Responses or

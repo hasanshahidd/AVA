@@ -110,7 +110,7 @@ export default function AiObservabilityPage() {
             </button>
           ))}
         </nav>
-        <button type="button" onClick={openSettings} aria-haspopup="dialog" data-obs-settings title="Keep chat text or not, and connect an in-house AI app"
+        <button type="button" onClick={openSettings} aria-haspopup="dialog" data-obs-settings title="Keep the text of AI chats or not, and for how long"
           className={`inline-flex items-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-[12.5px] font-semibold ${focusRing}`} style={{ borderColor: T.border, color: T.base }}>
           <Settings2 size={14} aria-hidden /> Settings
         </button>
@@ -145,8 +145,8 @@ export default function AiObservabilityPage() {
       )}
       <WaitingBanner />
       <OneWindow className="pr-1">
-        {tab === 'dashboard' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={openSettings} />}
-        {tab === 'sessions' && <SessionsTab range={range} custom={custom} asked={picked} filters={filters} goConnect={openSettings} />}
+        {tab === 'dashboard' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} />}
+        {tab === 'sessions' && <SessionsTab range={range} custom={custom} asked={picked} filters={filters} />}
         {tab === 'agents' && <AgentsTab range={range} filters={filters} initial={rawTab === 'graph' ? 'graph' : undefined} />}
         {tab === 'network' && <NetworkTab range={range} setRange={(v) => setRange(v)} />}
         {tab === 'tools' && <ToolsTab />}
@@ -154,8 +154,8 @@ export default function AiObservabilityPage() {
         {tab === 'keys' && <KeysOnPcsTab />}
       </OneWindow>
       {settingsOpen && (
-        <RightSlidePanel isOpen onClose={() => setSettings(null)} title="AI Observability settings" width="w-full max-w-[920px]"
-          subtitle="Whether the text of prompts and replies copied from PCs is kept, and for how long. Then, only for in-house AI apps that send their own usage data (OpenTelemetry): their set-up keys. The CAIVA agent needs none of it.">
+        <RightSlidePanel isOpen onClose={() => setSettings(null)} title="AI Observability settings" width="w-full max-w-xl"
+          subtitle="Whether the text of AI prompts and replies is kept, and for how long.">
           <OnboardingTab />
         </RightSlidePanel>
       )}

@@ -2,11 +2,11 @@
 
 /** AI Governance > AI gateway (plan §8.23 / §8.24): the OpenAI-compatible gateway your own apps call. Four tabs:
  *  Start (its two ways, CAIVA's AI or your own key, each with its steps; then traffic), Keys & access, Providers &
- *  routes, and Activity (the request log, and programs going around the gateway). Settings and "Connect your app"
+ *  routes, and Activity (the request log, and programs going around the gateway). Settings
  *  open from the header. */
 import { useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Network, Plug, Settings2 } from 'lucide-react';
+import { Network, Settings2 } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
@@ -16,7 +16,6 @@ import { ConfirmHost } from '../../helpdesk/_confirm';
 import { type Metric, type Range, type SplitBy } from './_api';
 import { OverviewTab } from './_overview';
 import { BypassTab } from './_bypass';
-import { Connect } from './_connect';
 import { RequestsTab } from './_requests';
 import { RequestDrawer } from './_detail';
 import { KeysTab } from './_keys';
@@ -58,7 +57,6 @@ export default function AiGatewayPage() {
   const [metric, setMetric] = useUrlState<Metric>('metric', 'requests', ['requests', 'tokens', 'cost'], 'replace');
   const [req, setReq] = useUrlState<string>('req', '');
   const [preset, setPreset] = useState<{ n: number; f: Record<string, string> }>({ n: 0, f: {} });
-  const [connect, setConnect] = useState(false);
 
   const openRequests = (f: Record<string, string>) => {
     setPreset((p) => ({ n: p.n + 1, f: { range, ...f } }));
@@ -92,16 +90,12 @@ export default function AiGatewayPage() {
           className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-semibold ${focusRing}`} style={{ borderColor: T.border, color: T.ink2, background: '#fff' }}>
           <Settings2 size={14} aria-hidden /> Settings
         </button>
-        <button type="button" onClick={() => setConnect(true)} aria-haspopup="dialog" data-connect-open
-          className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-semibold ${focusRing}`} style={{ borderColor: T.border, color: T.base, background: '#fff' }}>
-          <Plug size={14} aria-hidden /> Connect your app
-        </button>
         </div>
       </div>
       <OneWindow className="pr-1">
         {tab === 'overview' && (
           <OverviewTab range={range} setRange={(v) => setRange(v)} by={by} setBy={(v) => setBy(v)} metric={metric} setMetric={(v) => setMetric(v)}
-            openRequests={openRequests} goProviders={() => setTab('providers')} goKeys={() => setTab('keys')} openConnect={() => setConnect(true)} />
+            openRequests={openRequests} goProviders={() => setTab('providers')} goKeys={() => setTab('keys')} />
         )}
         {tab === 'keys' && <KeysTab openRequests={openRequests} />}
         {tab === 'providers' && (
@@ -123,10 +117,6 @@ export default function AiGatewayPage() {
       <RightSlidePanel isOpen={settings} onClose={() => setSettings(false)} width="w-full max-w-2xl"
         title={<span className="inline-flex items-center gap-2"><Settings2 size={16} aria-hidden />AI gateway settings</span>}>
         <SettingsTab />
-      </RightSlidePanel>
-      <RightSlidePanel isOpen={connect} onClose={() => setConnect(false)} width="w-full max-w-2xl"
-        title={<span className="inline-flex items-center gap-2"><Plug size={16} aria-hidden />Connect your app</span>}>
-        <Connect />
       </RightSlidePanel>
       <RequestDrawer id={reqId} onClose={() => setReq(null)} />
       <ConfirmHost />

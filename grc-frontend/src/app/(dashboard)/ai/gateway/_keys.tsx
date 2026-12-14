@@ -13,6 +13,7 @@ import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, errText, getKeys, getRoutes, type GatewayKey, type Issued, type KeyBody, type OwnerType } from './_api';
+import { Connect } from './_connect';
 import { BulkForm, Issued as IssuedList, OWNER_TYPES } from './_bulk';
 import { CostTotal, money } from './_parts';
 import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from '@/components/ai/ui';
@@ -122,7 +123,8 @@ function OneTimeKey({ value, onDone }: { value: string; onDone: () => void }) {
           {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}{copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <p className="text-[12px]" style={{ color: T.muted }}>Send it as <code>Authorization: Bearer …</code>. <b>Connect your app</b> (top right) shows the address and code samples.</p>
+      <h3 className="m-0 mt-1 text-[13.5px] font-bold" style={{ color: T.text }}>Use it in the app</h3>
+      <Connect apiKey={value} />
       <div className="flex justify-end"><button type="button" className={primary} style={{ background: T.base }} onClick={onDone}>Done</button></div>
     </div>
   );
@@ -238,7 +240,7 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
           </div>
         )}
       </Box>
-      <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width="w-full max-w-xl"
+      <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width={panel?.mode === 'created' || panel?.mode === 'issued' ? 'w-full max-w-2xl' : 'w-full max-w-xl'}
         title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created'
           : panel?.mode === 'bulk' ? 'Issue keys for several people' : panel?.mode === 'issued' ? `${panel.keys.length} keys issued` : 'New key'}</span>}
         subtitle={panel?.mode === 'edit' ? `${panel.key.prefix}…${panel.key.last4}` : undefined}>

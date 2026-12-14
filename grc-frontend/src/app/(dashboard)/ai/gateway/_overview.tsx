@@ -158,9 +158,9 @@ type StartView = 'start' | 'traffic';
 /** The Start tab opens on the two ways to start; the traffic charts and tables sit one click away. */
 const START_VIEWS = [{ value: 'start', label: 'Get started' }, { value: 'traffic', label: 'Traffic' }] as const;
 
-export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, openRequests, goProviders, goKeys, openConnect }: {
+export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, openRequests, goProviders, goKeys }: {
   range: Range; setRange: (r: Range) => void; by: SplitBy; setBy: (b: SplitBy) => void; metric: Metric; setMetric: (m: Metric) => void;
-  openRequests: (f: Record<string, string>) => void; goProviders: () => void; goKeys: () => void; openConnect: () => void;
+  openRequests: (f: Record<string, string>) => void; goProviders: () => void; goKeys: () => void;
 }) {
   const [view, setView] = useState<StartView>('start');
   const q = useQuery({ queryKey: QK.overview(range, by, metric), queryFn: () => getOverview(range, by, metric), refetchInterval: 60_000 });
@@ -170,7 +170,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
     return (
       <div className="flex flex-col gap-3 pb-4" data-ai-gateway-overview data-view="start">
         <div>{switcher}</div>
-        <StartCases goProviders={goProviders} goKeys={goKeys} openConnect={openConnect} />
+        <StartCases goProviders={goProviders} goKeys={goKeys} />
       </div>
     );
   }
@@ -196,7 +196,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
           {none ? (
             <Box title="No traffic yet">
               <Empty title="No app has called the gateway in this period.">
-                Point an app at the gateway with one of its keys (Connect your app, at the top right). Calls show here within a minute.
+                Point an app at the gateway with one of its keys (the code comes with the key). Calls show here within a minute.
               </Empty>
             </Box>
           ) : (

@@ -15,7 +15,7 @@ import { PolicyHits } from './_rules';
 import { StillReading, useReadingNote } from './_reading';
 import {
   AXIS, Box, Chart, DENSE, Empty, Failed, ItemLinks, KIND_COLOR, KIND_LABEL, KpiTile, Legend, Loading, PALETTE, Segmented, TD, TH, TIP,
-  btn, compact, ms, pct, primary, tickOf, tipLabel, usd, type Kpi,
+  btn, compact, ms, pct, tickOf, tipLabel, usd, type Kpi,
 } from './_ui';
 
 const OTHER_COLOR = '#94A3B8';
@@ -160,7 +160,7 @@ function Health({ d }: { d: Insights }) {
   );
 }
 
-export function InsightsTab({ range, filters, openSessions, goConnect }: { range: Range; filters: Filters; openSessions: () => void; goConnect: () => void }) {
+export function InsightsTab({ range, filters, openSessions }: { range: Range; filters: Filters; openSessions: () => void }) {
   const q = useQuery({ queryKey: QK.insights(range, filters), queryFn: () => getInsights(range, filters) });
   const [tokenView, setTokenView] = useState<TokenView>('model');
   const note = useReadingNote(filters);
@@ -173,10 +173,9 @@ export function InsightsTab({ range, filters, openSessions, goConnect }: { range
   if (!d.sources.length && !d.totals.traces) {
     return (
       <Box title="No AI telemetry yet">
-        <Empty title="Nothing has been received yet"
-          action={<button type="button" className={primary} style={{ background: T.base }} onClick={goConnect}>Set up an app</button>}>
-          The CAIVA agent reads the AI apps on the PCs it runs on by itself: nothing to set up. Apps that send their own usage data
-          (OpenTelemetry) need an ingest key, in Administration, AI telemetry. Requests through the AI gateway appear here as soon as they are made.
+        <Empty title="Nothing has been received yet">
+          The CAIVA agent reads the AI apps on the PCs it runs on by itself: nothing to set up. Calls through the AI gateway
+          appear here as soon as they are made.
         </Empty>
       </Box>
     );

@@ -11,7 +11,7 @@ import { QK, getSessions, type Filters, type Range, type SessionRow } from './_a
 import { OlderDays, rangeSince } from './_older';
 import { Choice, Popover, menuHead, type Custom } from './_range';
 import { Coverage, StillReading, hostOf, inScope, useReadingNote, useSources } from './_reading';
-import { Box, DENSE, Empty, Failed, ItemLinks, Loading, SourceMark, StatusDot, TD, TH, btn, compact, ms, primary, usd, when } from './_ui';
+import { Box, DENSE, Empty, Failed, ItemLinks, Loading, SourceMark, StatusDot, TD, TH, btn, compact, ms, usd, when } from './_ui';
 
 const SORTS = [
   { value: '-last_activity', label: 'Latest activity' }, { value: '-cost', label: 'Highest cost' }, { value: '-tokens', label: 'Most tokens' },
@@ -67,7 +67,7 @@ function Row({ r }: { r: SessionRow }) {
 
 /** custom: a from / to range picked on the page (the preset `range` then reaches back to its start); asked: the user
  *  picked the range here, so a range past what is copied asks the PCs at once. */
-export function SessionsTab({ range, custom, asked, filters, goConnect }: { range: Range; custom: Custom; asked: boolean; filters: Filters; goConnect: () => void }) {
+export function SessionsTab({ range, custom, asked, filters }: { range: Range; custom: Custom; asked: boolean; filters: Filters }) {
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<Status>('');
@@ -119,9 +119,8 @@ export function SessionsTab({ range, custom, asked, filters, goConnect }: { rang
         </div>
       }>
       {s.isLoading ? <Loading what="sessions" /> : s.isError || !d ? <Failed message="Could not load the sessions." onRetry={() => s.refetch()} /> : d.rows.length === 0 && note && !q && !status ? <StillReading note={note} /> : d.rows.length === 0 ? (
-        <Empty title={q || status ? 'No session matches' : 'No sessions in this range'}
-          action={!q && !status && !d.sources.length ? <button type="button" className={primary} style={{ background: T.base }} onClick={goConnect}>Connect a tool</button> : undefined}>
-          {q || status ? 'Try another search, status or a longer time range.' : 'Sessions appear as soon as a connected tool or the AI gateway sends a request.'}
+        <Empty title={q || status ? 'No session matches' : 'No sessions in this range'}>
+          {q || status ? 'Try another search, status or a longer time range.' : 'Sessions appear as the CAIVA agent copies them from the PCs, and as soon as an app calls the AI gateway.'}
         </Empty>
       ) : (
         <>

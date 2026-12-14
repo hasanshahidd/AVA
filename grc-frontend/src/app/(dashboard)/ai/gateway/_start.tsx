@@ -4,7 +4,7 @@
  *  A: CAIVA's own AI (built in, CAIVA pays). B: the bank's own provider key (the bank pays). */
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Check, KeyRound, Plug, Sparkles } from 'lucide-react';
+import { Check, KeyRound, Sparkles } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { QK, getKeys, getRoutes, type GatewayKey } from './_api';
 
@@ -47,7 +47,7 @@ function Case({ icon, title, sub, steps, data, connect }: {
   );
 }
 
-export function StartCases({ goProviders, goKeys, openConnect }: { goProviders: () => void; goKeys: () => void; openConnect: () => void }) {
+export function StartCases({ goProviders, goKeys }: { goProviders: () => void; goKeys: () => void }) {
   const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
   const keys = useQuery({ queryKey: QK.keys, queryFn: getKeys });
   if (!routes.data || !keys.data) return null;
@@ -63,9 +63,7 @@ export function StartCases({ goProviders, goKeys, openConnect }: { goProviders: 
       style={{ borderColor: T.border, color: T.base }}>{text}</button>
   );
   const connect = (
-    <button type="button" onClick={openConnect} className={`inline-flex items-center gap-1.5 text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>
-      <Plug size={13} aria-hidden /> Then point the app at CAIVA: Connect your app
-    </button>
+    <p className="m-0 text-[12.5px]" style={{ color: T.muted }}>The code for the app comes with each key, when the key is made.</p>
   );
   return (
     <div className="grid min-w-0 gap-3 lg:grid-cols-2" data-gateway-start>
