@@ -454,6 +454,12 @@ def test_the_uplift_is_the_gap_times_the_connector_score_times_x(base, conn, x, 
 
 def test_tenant_summary_numbers_equal_their_rows(db, monkeypatch):
     monkeypatch.setattr(tel, "inventory_assets", lambda d, t, owner_id=None: d.query(ITAsset).filter(ITAsset.tenant_id == t).all())
+
+    class _Frozen(datetime):   # the records are dated from NOW: read them on that day, not today
+        @classmethod
+        def utcnow(cls):
+            return NOW
+    monkeypatch.setattr(tel, "datetime", _Frozen)
     _sync(db, 1, "edr", "crowdstrike", {"events": [{"id": "D1", "severity": "high", "host": "SRV01", "rule": "Mimikatz"}]})
     _sync(db, 1, "identity", "okta", {"events": [{"id": "S1", "severity": "medium", "host": "web.bank.example"}]}, days_old=40)
     _sync(db, 1, "siem", "splunk", {"events": [{"id": "E1", "severity": "low", "host": "ghost-host"}]})

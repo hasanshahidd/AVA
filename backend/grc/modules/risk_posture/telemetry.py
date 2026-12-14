@@ -638,8 +638,13 @@ def load_index(db, tenant_id: int, now: Optional[datetime] = None) -> Dict[str, 
             by_asset.setdefault(hit[0], []).append(rec)
     cmdb = [c for c in conns if (c.category or "").lower() == "cmdb"]
     from .ai_usage import read as read_ai
+    try:
+        ai = read_ai(db, tenant_id, now)
+    except Exception:  # noqa: BLE001 - no AI reading must never cost a tenant its posture numbers
+        logger.warning("AI usage not read for tenant %s", tenant_id, exc_info=True)
+        ai = {}
     index = {
-        "ai": read_ai(db, tenant_id, now),
+        "ai": ai,
         "now": now, "records": records, "by_asset": by_asset,
         "connections": [{"id": c.id, "name": c.connection_name, "provider": c.integration_type, "category": (c.category or "").lower(),
                          "status": c.status, "is_active": bool(c.is_active), "last_sync_at": c.last_sync_at} for c in conns],
