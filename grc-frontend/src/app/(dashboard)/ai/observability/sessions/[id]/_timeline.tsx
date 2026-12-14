@@ -9,7 +9,7 @@
 import { useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Bot, ChevronDown, ChevronRight, FileText, Image as ImageIcon } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileText, Image as ImageIcon } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { BackgroundTask, ChatItem, SubAgent } from '../../_api';
 import { shortWhen } from '../../_ui';
@@ -396,16 +396,11 @@ function Reply({ it }: { it: ChatItem }) {
   );
 }
 
-/** Answers that follow one another on screen: one left-aligned bubble beside a small avatar. */
+/** One answer, as the Claude app shows it: plain text on the page (no box, no avatar), the work in between as gray lines. */
 function ReplyBubble({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-w-0 items-start gap-2" data-chat="reply">
-      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full" style={{ background: T.base, color: '#fff' }} title="The AI">
-        <Bot size={13} aria-hidden />
-      </span>
-      <div className="flex min-w-0 max-w-[75%] flex-col gap-2.5 rounded-2xl rounded-tl-md border bg-white px-3.5 py-2" style={{ borderColor: T.border }}>
-        <span className="sr-only">AI: </span>{children}
-      </div>
+    <div className="flex min-w-0 flex-col gap-2 pr-6" data-chat="reply">
+      <span className="sr-only">AI: </span>{children}
     </div>
   );
 }
@@ -429,10 +424,11 @@ export function Timeline({ items, agents, showAll, nested = false, anchors, work
   // hidden log lines stay only for their jump targets
   const pieces = piecesOf(entriesOf(items, worked), bg.bySpan, anchors).filter((p) => logs || !isLog(p) || p.anchors.length);
   const shown = (p: Piece) => logs || !isLog(p);
-  // rows: answers that follow one another on screen (hidden lines between them too) share one bubble
+  // rows: one answer = one box: its text, steps, sub-agents and background tasks together, as the Claude app shows it;
+  // only a new prompt starts a new row
   const rows = pieces.reduce<Piece[][]>((out, p) => {
     const last = out[out.length - 1];
-    const joins = !nested && last?.[0].kind === 'reply' && (p.kind === 'reply' || !shown(p));
+    const joins = !nested && !!last && last[0].kind !== 'prompt' && p.kind !== 'prompt';
     return joins ? [...out.slice(0, -1), [...last, p]] : [...out, [p]];
   }, []);
   const marks = (p: Piece) => p.anchors.map((a) => <span key={a} id={`prompt-${a}`} data-chat-anchor={a} className="block h-0 scroll-mt-16" />);
@@ -443,7 +439,7 @@ export function Timeline({ items, agents, showAll, nested = false, anchors, work
           : nested ? <AgentMessage it={p.item} /> : <PersonPrompt it={p.item} during={p.during} />);
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
-      {rows.map((r, i) => (!nested && r[0].kind === 'reply' ? (
+      {rows.map((r, i) => (!nested && r[0].kind !== 'prompt' ? (
         <ReplyBubble key={i}>{r.map((p, k) => (shown(p) || p.anchors.length ? <div key={k} className="min-w-0">{marks(p)}{one(p)}</div> : null))}</ReplyBubble>
       ) : (
         <div key={i} className="min-w-0" data-chat-log={isLog(r[0]) || undefined}>
