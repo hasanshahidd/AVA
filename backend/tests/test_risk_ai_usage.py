@@ -63,9 +63,10 @@ def test_ai_findings_leave_the_vuln_measure_only_while_ai_usage_counts():
 
 def test_vuln_measure_skips_ai_findings_only_while_ai_usage_counts(monkeypatch):
     from grc.modules.risk_posture import service
-    ai, scan = SimpleNamespace(source="agent:ai"), SimpleNamespace(source="nessus")
+    ai, gw, scan = SimpleNamespace(source="agent:ai"), SimpleNamespace(source="gateway:ai"), SimpleNamespace(source="nessus")
+    kept = [SimpleNamespace(source=s) for s in ("identity:ai", "repo:ai", "cloud:ai", "eval:ai")]   # no AI usage check covers them
     cfg = tel.default_config()
     monkeypatch.setattr(tel, "resolve_config", lambda db, tid: cfg)
-    assert service._counted_links(None, 1, [ai, scan]) == [scan]
+    assert service._counted_links(None, 1, [ai, gw, scan, *kept]) == [scan, *kept]
     cfg = {**cfg, "enabled": False}
     assert service._counted_links(None, 1, [ai, scan]) == [ai, scan]

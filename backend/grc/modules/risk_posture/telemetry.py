@@ -83,8 +83,8 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     }},
     # EASM connectors score external assets (websites) only: see group_of.
     "easm_source": {"label": "EASM", "weight": 10, "fresh_days": 30, "factors": {}},
-    # CAIVA's AI governance on each PC (ai_usage.py), one built-in source. While it counts, AI-made vulnerability
-    # findings (source "*:ai") leave the vuln dimension so a signal is not counted twice (ai_counts).
+    # CAIVA's AI governance on each PC (ai_usage.py), one built-in source. While it counts, the AI findings it
+    # re-scores (AI_RESCORED_SOURCES) leave the vuln dimension so a signal is not counted twice (ai_counts).
     "ai_usage": {"label": "AI usage", "weight": 15, "fresh_days": 30, "factors": {
         "approval":           {"label": "AI tools not approved", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai_rollup.factor_scores.approval",
                                "points": "rejected tool = full · not yet reviewed 60%"},
@@ -442,8 +442,12 @@ def convert_old(raw: Dict[str, Any], cat: Dict[str, Dict[str, Any]]) -> Dict[str
     return out
 
 
+# AI finding sources whose signal AI usage scores on the PC (confirmed with the AI governance session 2026-12-14)
+AI_RESCORED_SOURCES = frozenset({"agent:ai", "agentless:ai", "probe:ai", "netflow:ai", "otel:ai", "gateway:ai"})
+
+
 def ai_counts(cfg: Dict[str, Any]) -> bool:
-    """Whether AI usage adds to internal assets' scores. While it does, AI-made vulnerability findings stay out of the
+    """Whether AI usage adds to internal assets' scores. While it does, the AI findings it re-scores stay out of the
     vuln dimension (owner's option A, 2026-12-14): each AI signal counts once, here."""
     if not cfg.get("enabled") or float(cfg.get("weight") or 0) <= 0:
         return False
