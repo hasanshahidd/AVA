@@ -6,7 +6,8 @@ PURGE  rows that are about this asset alone: deleted, with whatever points at th
 DETACH shared records: kept, their pointer to the asset cleared (a suggested AI host, a pentest audit line);
        JSON id lists on shared records (policy exceptions, BIA, scopes ...) lose the asset's id.
        Help Desk tickets on the asset's CMDB CI get an internal note; a ticket auto-raised from a finding that
-       goes with the asset is cancelled. The CI itself is retired by the CMDB sync (asset left the inventory).
+       goes with the asset is cancelled. The CI and its own software CIs (code AVA-SW-<asset id>-...) are deleted
+       (owner rule): tickets stay as history, unlinked from them (grc_hd_ticket.ci_id is nullable).
 
 The link / evidence rows that the asset FK needs gone (CIS runs, discovery, control links ...) stay in
 assets_router._purge_asset_references. Call purge_asset_data FIRST: it reads the vulnerability links to find
@@ -66,6 +67,8 @@ _PURGE: Tuple[Tuple[str, str, str], ...] = (
     ("software_inventory", "grc_sbp_asset_inventory", "tenant_id = :tid AND asset_id = :aid"),
     ("contract_links", "grc_contract_assets", "tenant_id = :tid AND asset_id = :aid"),
     ("notes", "grc_entity_notes", "tenant_id = :tid AND entity_type = 'asset' AND entity_id = :aid"),
+    # after _close_tickets has noted the tickets on it; ticket links + relationship edges go with the CI
+    ("helpdesk_ci", "grc_hd_ci", "tenant_id = :tid AND (ava_asset_id = :aid OR code LIKE :swcode)"),
     # deleted by _purge_asset_references; listed here for the impact count only
     ("agents", "grc_compliance_agents", "tenant_id = :tid AND asset_id = :aid"),
 )
@@ -131,6 +134,7 @@ def _tables(cols: Set[Tuple[str, str]]) -> Set[str]:
 def _params(db: Session, asset, cols) -> Dict:
     from grc.modules.ai_observability.local_usage import USAGE_SOURCES
     p = {"aid": asset.id, "tid": asset.tenant_id, "aid_s": str(asset.id), "aref": f"{asset.id}:%",
+         "swcode": f"AVA-SW-{asset.id}-%",   # the host's software CIs (cmdb_sync)
          "fps": [hashlib.sha256(f"local|{asset.id}|{k}".encode()).hexdigest() for k in USAGE_SOURCES]}
     have = _tables(cols)
     p["vids"] = ([v for (v,) in db.execute(text(_OWN_VULNS), p).all()]

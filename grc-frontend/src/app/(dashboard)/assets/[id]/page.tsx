@@ -2736,6 +2736,7 @@ const DELETE_IMPACT_LABELS: Record<string, string> = {
   contract_links: 'contract links',
   agents: 'agents',
   notes: 'notes',
+  helpdesk_ci: 'Help Desk CMDB items (the PC and its software; tickets stay)',
 };
 
 function DeleteConfirmModal({

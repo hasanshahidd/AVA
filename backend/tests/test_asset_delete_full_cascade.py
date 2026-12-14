@@ -97,9 +97,12 @@ def test_delete_purges_every_module_and_detaches_shared_rows(monkeypatch):
         # Help Desk: a ticket on the PC's CI (shared -> note) and one auto-raised from the own finding (-> cancel)
         open_st = HDTicketStatus(tenant_id=1, label_agent="Open", category="Open")
         ci = HDConfigurationItem(tenant_id=1, code=f"AVA-{pc_id}", name="PC-01", ava_asset_id=pc_id)
+        sw = HDConfigurationItem(tenant_id=1, code=f"AVA-SW-{pc_id}-Git", name="Git")             # the PC's software CI
+        other_ci = HDConfigurationItem(tenant_id=1, code=f"AVA-{other_id}", name="PC-02", ava_asset_id=other_id)
+        other_sw = HDConfigurationItem(tenant_id=1, code=f"AVA-SW-{other_id}-Git", name="Git")
         conn = IntegrationConnection(tenant_id=1, integration_type="native_helpdesk", connection_name="HD",
                                      console_url="-")
-        db.add_all([open_st, ci, conn])
+        db.add_all([open_st, ci, sw, other_ci, other_sw, conn])
         db.flush()
         on_ci = HDTicket(tenant_id=1, subject="PC slow", ci_id=ci.id, status_id=open_st.id, status_category="Open")
         auto = HDTicket(tenant_id=1, subject="Fix V-own", status_id=open_st.id, status_category="Open")
@@ -116,6 +119,7 @@ def test_delete_purges_every_module_and_detaches_shared_rows(monkeypatch):
         assert impact["ai_items"] == 1 and impact["ai_net_usage"] == 1 and impact["findings"] == 1
         assert impact["pentest_results"] == 1 and impact["network_data"] == 1 and impact["agents"] == 1
         assert impact["tickets_cancelled"] == 1 and impact["tickets_noted"] == 2 and impact["cis_results"] == 1
+        assert impact["helpdesk_ci"] == 2
 
         monkeypatch.setattr(assets_router, "get_user_tenants", lambda user, db: [1])
         assets_router.delete_asset(pc_id, db=db, current_user=None)
@@ -147,6 +151,9 @@ def test_delete_purges_every_module_and_detaches_shared_rows(monkeypatch):
         notes = {c.reference_ticket_id: c.content for c in db.query(HDTicketComment)}
         assert set(notes) == {on_ci_id, auto_id} and "PC-01" in notes[on_ci_id] and "cancelled" in notes[auto_id]
         assert db.get(ITAsset, other_id) is not None
+        # Help Desk: the PC's CI and its software CI are deleted, the ticket stays (unlinked); PC-02's are untouched
+        assert {c for (c,) in db.query(HDConfigurationItem.code)} == {f"AVA-{other_id}", f"AVA-SW-{other_id}-Git"}
+        assert kept.ci_id is None
 
 
 _FILL = {"integer": 0, "bigint": 0, "smallint": 0, "boolean": False, "double precision": 0.0, "real": 0.0,
