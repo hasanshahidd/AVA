@@ -396,6 +396,14 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
   }
   const ro = !d.can_edit;
   const refresh = () => { qc.invalidateQueries({ queryKey: KEY }); qc.invalidateQueries({ queryKey: ['ai-gateway'] }); refreshKeys(); };
+  const removeConn = async (c: Conn) => {
+    const names = routes.filter((r) => r.connection_id === c.id).map((r) => r.name);
+    const ok = await confirmDialog({ title: `Delete "${c.name}"?`, danger: true, confirmLabel: 'Delete connection',
+      message: `The connection${c.api_key_set ? ', its saved key' : ''}${names.length ? ` and its model names (${names.join(', ')})` : ''} are removed from CAIVA. Apps that send those names get "model not found".` });
+    if (!ok) return;
+    try { await apiClient.delete(`/ai-models/connections/${c.id}`); refresh(); }
+    catch (e) { window.alert(errText(e, 'delete')); }
+  };
 
   return (
     <div className="flex min-h-0 flex-col" data-ai-models-admin>
@@ -443,7 +451,7 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
               <colgroup><col style={{ width: '20%' }} /><col style={{ width: '12%' }} /><col style={{ width: '22%' }} /><col style={{ width: '15%' }} /><col style={{ width: '9%' }} /><col style={{ width: '11%' }} /><col style={{ width: 118 }} /></colgroup>
               <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
                 <th className="ix-thead px-3 py-2">Name</th><th className="ix-thead px-3 py-2">Provider</th><th className="ix-thead px-3 py-2">Address</th>
-                <th className="ix-thead px-3 py-2">Model names apps send</th><th className="ix-thead px-3 py-2">Key</th><th className="ix-thead px-3 py-2">Source</th><th className="ix-thead px-3 py-2">Where used</th>
+                <th className="ix-thead px-3 py-2">Model names apps send</th><th className="ix-thead px-3 py-2">Key</th><th className="ix-thead px-3 py-2">Source</th><th className="ix-thead px-3 py-2">Where used</th>{!ro && <th className="ix-thead px-3 py-2"><span className="sr-only">Actions</span></th>}
               </tr></thead>
               <tbody>
                 {d.connections.map((c) => (
@@ -460,7 +468,7 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
                       return (
                         <td className={TD} title={rs.map((r) => `${r.name} → ${r.model}${r.enabled ? '' : ' (off)'}`).join('\n') || undefined} style={{ overflowWrap: 'anywhere' }} data-conn-routes>
                           {rs.length ? <span className="font-mono text-[11.5px]">{rs.slice(0, 3).map((r) => r.name).join(', ')}{rs.length > 3 ? ` +${rs.length - 3}` : ''}</span>
-                            : <span className="text-[#94A3B8]">{c.models.length ? 'no route' : 'no models listed'}</span>}
+                            : <span className="text-[#94A3B8]">{c.models.length ? 'none yet: open and press Save' : 'no models ticked'}</span>}
                         </td>
                       );
                     })()}
@@ -477,9 +485,18 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
                         className={`border-0 bg-transparent p-0 text-left text-[12px] font-semibold text-[#005B96] hover:underline ${focusRing}`}>Where it&apos;s used</button>
                       {c.watch_usage && <span className="block text-[10.5px] text-[#64748B]">watching</span>}
                     </>}</td>
+                    {!ro && (
+                      <td className={`${TD} whitespace-nowrap`} onClick={(e) => e.stopPropagation()}>
+                        <button type="button" onClick={() => setOpen(fromConn(c))} className={btn} style={{ borderColor: T.base, color: T.base }}>Edit</button>
+                        {c.source !== 'caiva' && (
+                          <button type="button" onClick={() => removeConn(c)} data-action="row-delete" className={`${btn} ml-1.5`}
+                            style={{ borderColor: T.border, color: T.danger }}>Delete</button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
-                {!d.connections.length && <tr><td colSpan={7} className={`${TD} py-6 text-center text-[#94A3B8]`}>No model connections yet. Add one, or use &ldquo;Create model connection&rdquo; on a model server in Inventory → AI.</td></tr>}
+                {!d.connections.length && <tr><td colSpan={ro ? 7 : 8} className={`${TD} py-6 text-center text-[#94A3B8]`}>No model connections yet. Add one, or use &ldquo;Create model connection&rdquo; on a model server in Inventory → AI.</td></tr>}
               </tbody>
             </table>
           </Box>
