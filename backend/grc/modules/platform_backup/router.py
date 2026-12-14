@@ -7,7 +7,7 @@ Any Administrator of the signed-in bank may use it. Every call is scoped to the 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -64,6 +64,8 @@ def list_tenant_backups(tenant: str = Depends(require_tenant_admin)) -> Dict[str
 class BackupChoice(BaseModel):
     data: bool = True    # this bank's database
     files: bool = True   # the files this bank uploaded
+    data_areas: Optional[List[str]] = None   # only these parts of the app keep their rows (None = all)
+    file_areas: Optional[List[str]] = None   # only the files of these parts of the app (None = all)
 
 
 @router.get("/options")
@@ -71,8 +73,13 @@ def tenant_backup_options(tenant: str = Depends(require_tenant_admin)) -> Dict[s
     return service.backup_options(tenant)
 
 
-def _what(data: bool, files: bool) -> str:
-    return " and ".join(p for p, on in (("the data", data), ("the uploaded files", files)) if on)
+def _what(sel: Dict[str, Any]) -> str:
+    def part(label: str, on: bool, areas: Optional[List[str]]) -> str:
+        if not on:
+            return ""
+        return label if areas is None else f"{label} ({', '.join(service.AREA_LABELS[a] for a in areas)})"
+    return " and ".join(p for p in (part("the data", sel["data"], sel["data_areas"]),
+                                     part("the uploaded files", sel["files"], sel["file_areas"])) if p)
 
 
 @router.post("", status_code=202)
@@ -83,7 +90,8 @@ def start_tenant_backup(request: Request, body: BackupChoice = BackupChoice(),
 
     try:
         st = service.start_backup(tenant, trigger="manual", by=user.email or user.username,
-                                  data=body.data, files=body.files)
+                                  data=body.data, files=body.files,
+                                  data_areas=body.data_areas, file_areas=body.file_areas)
     except service.AlreadyRunning as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except service.BackupError as exc:
@@ -95,7 +103,7 @@ def start_tenant_backup(request: Request, body: BackupChoice = BackupChoice(),
         service.release_lock(tenant, st["id"])
         service._update(st, status="failed", step="Failed", error="Could not reach the background worker.")
         raise HTTPException(status_code=503, detail="The background worker is not reachable, so the backup could not start.")
-    _audit(db, request, user, "tenant_backup.start", st["id"], f"Started a backup of {_what(body.data, body.files)}")
+    _audit(db, request, user, "tenant_backup.start", st["id"], f"Started a backup of {_what(st['selection'])}")
     return st
 
 

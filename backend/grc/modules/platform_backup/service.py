@@ -12,6 +12,7 @@ Each backup's progress and result sit beside it in <id>.json, so no database tab
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import json
 import logging
@@ -70,6 +71,78 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# ── what the data is: the app's areas, so a person picks "Help Desk" rather than 125 table names ──────
+# First matching prefix wins (the activity log before audits, CIS before assets).
+AREAS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("activity", "Activity & audit log", ("grc_audit_log", "grc_rich_audit", "grc_activity", "grc_login", "grc_notification", "grc_ldap_login")),
+    ("cis", "CIS benchmarks, agents & compliance scans", ("grc_compliance", "grc_plugin", "grc_benchmark", "grc_agent", "grc_cis_")),
+    ("assets", "IT assets, discovery & inventory", ("grc_it_", "grc_asset", "grc_discovery", "grc_license", "grc_normalized", "grc_criticality",
+                                                 "grc_critical", "grc_db_", "grc_software", "grc_host", "grc_endpoint", "grc_sbp_asset",
+                                                 "grc_os_versions", "grc_info_system_criticality", "grc_infra_asset_criticality",
+                                                 "grc_scan_records", "grc_scanner_writeback")),
+    ("vulns", "Vulnerabilities & advisories", ("grc_vuln", "grc_advisor", "grc_reachability", "grc_ctem", "grc_choke", "grc_cve", "grc_threat")),
+    ("pentest", "Penetration testing", ("grc_pentest",)),
+    ("risk", "Risk management & RCSA", ("grc_risk", "grc_rcsa", "grc_kri", "grc_metric", "grc_erm", "grc_loss", "grc_likelihood_impact")),
+    ("controls", "Controls, frameworks & regulations", ("grc_control", "grc_framework", "grc_scf", "grc_internal", "grc_nca", "grc_regulat",
+                                                        "grc_requirement", "grc_attestation", "grc_certification", "grc_common", "grc_obligation",
+                                                        "grc_parsed_framework", "grc_uploaded_frameworks", "grc_clause", "grc_statement_control",
+                                                        "grc_cwe_control")),
+    ("policies", "Policies, documents & evidence", ("grc_policy", "grc_policies", "grc_document", "grc_doc", "grc_evidence", "grc_artifact",
+                                                    "grc_curated_evidence", "grc_implementation_evidence", "grc_required_evidence")),
+    ("audits", "Audits, assessments & issues", ("grc_audit", "grc_assessment", "grc_issue", "grc_finding", "grc_exception", "grc_action",
+                                                "grc_outbound_exception")),
+    ("helpdesk", "Help Desk & ITSM", ("grc_hd", "grc_itsm", "grc_incident", "grc_sla", "grc_ticket", "grc_escalation")),
+    ("ai", "AI governance & AI usage", ("grc_ai", "ai_", "grc_llm", "grc_model")),
+    ("vendors", "Third parties, vendors & contracts", ("grc_tpra", "grc_vendor", "grc_contract", "grc_third")),
+    ("bcm", "Business continuity", ("grc_bcm", "grc_bia", "grc_bcp")),
+    ("workflows", "Workflows & automation", ("grc_workflow", "wf_", "grc_automation", "grc_schedule")),
+    ("network", "Network devices & configurations", ("grc_net",)),
+    ("governance", "Governance, committees & meetings", ("grc_governance", "grc_committee", "grc_meeting", "grc_is_", "grc_board", "grc_oversight")),
+    ("people", "Users, roles, teams & settings", ("grc_user", "grc_role", "grc_department", "grc_tenant", "grc_identity", "grc_access",
+                                                  "grc_setting", "grc_integration", "grc_permission", "grc_api", "grc_session", "grc_org",
+                                                  "grc_team", "grc_business_units", "grc_cloud_connectors", "grc_credential_profiles",
+                                                  "grc_password_policies", "grc_ui_saved_views", "grc_report_definitions", "grc_scorecard",
+                                                  "grc_sod_rules")),
+)
+OTHER_AREA = ("other", "Everything else")
+AREA_LABELS = {k: label for k, label, _ in AREAS} | {OTHER_AREA[0]: OTHER_AREA[1]}
+
+
+def area_of(table: str) -> str:
+    for key, _label, prefixes in AREAS:
+        if table.startswith(prefixes):
+            return key
+    return OTHER_AREA[0]
+
+
+def _table_of(record: str) -> str:
+    """'cyber_ava.grc_evidence.file_path#7' -> 'grc_evidence'."""
+    parts = record.split(".")
+    return parts[1] if len(parts) >= 3 else ""
+
+
+def data_inventory(url: str) -> List[Dict[str, Any]]:
+    """Every table of the bank's database with its area, approximate rows and size on disk."""
+    eng = create_engine(url, poolclass=NullPool)
+    try:
+        with eng.connect() as c:
+            rows = c.execute(text(
+                "select c.relname, greatest(c.reltuples, 0)::bigint, pg_total_relation_size(c.oid) from pg_class c "
+                "join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r', 'p') "
+                "order by c.relname")).all()
+    finally:
+        eng.dispose()
+    return [{"name": t, "area": area_of(t), "rows": int(r), "size": int(s)} for t, r, s in rows]
+
+
+def _group(items: List[Dict[str, Any]], key: str, extra: Callable[[List[Dict[str, Any]]], Dict[str, Any]]) -> List[Dict[str, Any]]:
+    by: Dict[str, List[Dict[str, Any]]] = {}
+    for it in items:
+        by.setdefault(it[key], []).append(it)
+    order = [k for k, _, _ in AREAS] + [OTHER_AREA[0]]
+    return [{"key": k, "label": AREA_LABELS[k], **extra(by[k])} for k in order if k in by]
 
 
 def tenant_dir(tenant: str) -> Path:
@@ -158,22 +231,43 @@ def tenant_files(tenant: str, files: List[Dict[str, Any]], own_refs: Dict[str, L
     return [f for f in files if (n := os.path.basename(f["source"])) in own_refs and n not in other_refs]
 
 
+def file_area(f: Dict[str, Any], own_refs: Dict[str, List[str]]) -> str:
+    """The app area of the record a file belongs to (its first linking row)."""
+    recs = own_refs.get(os.path.basename(f["source"])) or [""]
+    return area_of(_table_of(recs[0]))
+
+
 def backup_options(tenant: str) -> Dict[str, Any]:
-    """What this bank can back up right now, with today's sizes, for the "what to back up" picker."""
+    """Everything this bank can back up right now, in detail, for the "what to back up" picker:
+    every area of the app with its tables (rows, size), and every uploaded file with the record it belongs to."""
     name, url = tenant_database(tenant)
+    tables = data_inventory(url)
     own = file_references([(name, url)])
     files = tenant_files(tenant, list_files(upload_roots()), own, file_references(other_databases(tenant)))
-    return {"data": {"name": name, "size": _db_size(url)},
-            "files": {"count": len(files), "size": sum(f["size"] for f in files)}}
+    shown = [{"name": os.path.basename(f["source"]), "folder": f["path"].rsplit("/", 1)[0], "size": f["size"],
+              "record": (own.get(os.path.basename(f["source"])) or [""])[0].split(".", 1)[-1],
+              "area": file_area(f, own)} for f in files]
+    return {
+        "data": {"name": name, "size": _db_size(url), "tables": len(tables), "rows": sum(t["rows"] for t in tables),
+                 "areas": _group(tables, "area", lambda ts: {
+                     "count": len(ts), "rows": sum(t["rows"] for t in ts), "size": sum(t["size"] for t in ts),
+                     "tables": sorted(({k: t[k] for k in ("name", "rows", "size")} for t in ts), key=lambda t: -t["size"])})},
+        "files": {"count": len(files), "size": sum(f["size"] for f in files),
+                  "areas": _group(shown, "area", lambda fs: {
+                      "count": len(fs), "size": sum(f["size"] for f in fs),
+                      "files": [{k: f[k] for k in ("name", "folder", "size", "record")} for f in fs]})},
+    }
 
 
-def _pg_dump(url: str, out_path: Path) -> None:
+def _pg_dump(url: str, out_path: Path, exclude_data: Iterable[str] = ()) -> None:
+    """The whole schema always; rows of every table except those in `exclude_data` (areas not chosen)."""
     exe = os.environ.get("CAIVA_PG_DUMP") or shutil.which("pg_dump")
     if not exe:
         raise BackupError("pg_dump is not installed on this server, so the data cannot be backed up.")
     u = make_url(url)
     cmd = [exe, "-Fc", "-f", str(out_path), "-h", u.host or "localhost", "-p", str(u.port or 5432),
            "-U", u.username or "postgres", "-d", u.database]
+    cmd += [f'--exclude-table-data=public."{t}"' for t in exclude_data]
     env = {**os.environ, "PGPASSWORD": u.password or ""}   # not on the command line, where `ps` shows it
     res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=DUMP_TIMEOUT)
     if res.returncode != 0:
@@ -338,10 +432,24 @@ def release_lock(tenant: str, owner: str) -> None:
         pass
 
 
-def start_backup(tenant: str, *, trigger: str, by: Optional[str], data: bool = True,
-                 files: bool = True) -> Dict[str, Any]:
+def _areas(chosen: Optional[Iterable[str]]) -> Optional[List[str]]:
+    if chosen is None:
+        return None   # every area
+    keys = sorted(set(chosen))
+    bad = [k for k in keys if k not in AREA_LABELS]
+    if bad:
+        raise BackupError(f"Unknown part of the app: {', '.join(bad)[:80]}.")
+    return keys
+
+
+def start_backup(tenant: str, *, trigger: str, by: Optional[str], data: bool = True, files: bool = True,
+                 data_areas: Optional[Iterable[str]] = None, file_areas: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """Reserve this bank's backup slot and record a queued backup; the caller runs run_backup(tenant, id).
-    `data` = include the bank's database; `files` = include the bank's uploaded files."""
+    `data` / `files` = include the bank's database / uploaded files; `data_areas` / `file_areas` narrow them to
+    some parts of the app (None = all). The database's schema is always complete; unchosen areas keep no rows."""
+    data_areas, file_areas = _areas(data_areas), _areas(file_areas)
+    data = data and data_areas != []
+    files = files and file_areas != []
     if not data and not files:
         raise BackupError("Choose the data, the uploaded files, or both.")
     now = _now()
@@ -351,8 +459,10 @@ def start_backup(tenant: str, *, trigger: str, by: Optional[str], data: bool = T
         return _write_status({"id": backup_id, "tenant": tenant, "status": "queued", "trigger": trigger, "by": by,
                               "started_at": _iso(now), "updated_at": _iso(now), "seq": time.time_ns(),
                               "step": "Waiting for the worker", "progress": 0,
-                              "selection": {"data": data, "files": files},
-                              "scope": "full" if data and files else "partial"})
+                              "selection": {"data": data, "files": files,
+                                            "data_areas": data_areas if data else None,
+                                            "file_areas": file_areas if files else None},
+                              "scope": "full" if data and files and data_areas is None and file_areas is None else "partial"})
     except Exception:
         release_lock(tenant, backup_id)
         raise
@@ -361,7 +471,8 @@ def start_backup(tenant: str, *, trigger: str, by: Optional[str], data: bool = T
 def run_backup(tenant: str, backup_id: str, *, dump: Callable[[str, Path], None] = _pg_dump,
                db: Optional[Tuple[str, str]] = None, others: Optional[List[Tuple[str, str]]] = None,
                roots: Optional[List[Path]] = None, sizes: Optional[Callable[[str], int]] = None,
-               refs: Optional[Callable[[List[Tuple[str, str]]], Dict[str, List[str]]]] = None) -> Dict[str, Any]:
+               refs: Optional[Callable[[List[Tuple[str, str]]], Dict[str, List[str]]]] = None,
+               inventory: Optional[Callable[[str], List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
     """Make the archive for a queued backup of ONE bank. The keyword arguments exist for tests."""
     st = read_status(tenant, backup_id)
     if not st or st.get("status") != "queued":
@@ -382,6 +493,12 @@ def run_backup(tenant: str, backup_id: str, *, dump: Callable[[str, Path], None]
             others = other_databases(tenant) if others is None else others
             every = [f for f in list_files(roots) if BACKUP_DIR.resolve() not in Path(f["source"]).resolve().parents]
             files = tenant_files(tenant, every, own_refs, ref_fn(others) if others else {})
+            if sel.get("file_areas") is not None:
+                files = [f for f in files if file_area(f, own_refs) in sel["file_areas"]]
+        skip: List[str] = []   # tables whose rows are left out (their area not chosen); their schema stays
+        if dbs and sel.get("data_areas") is not None:
+            skip = [t["name"] for t in (inventory or data_inventory)(own_db[1]) if t["area"] not in sel["data_areas"]]
+        dumper = functools.partial(dump, exclude_data=skip) if skip else dump
         units = len(dbs) + 3   # the database, the files, writing, checking
         pct = lambda done: min(99, max(1, round(100 * done / units)))
         db_bytes = sum((sizes or _db_size)(url) for _, url in dbs)
@@ -397,9 +514,10 @@ def run_backup(tenant: str, backup_id: str, *, dump: Callable[[str, Path], None]
             st = _update(st, step="Backing up the data", progress=pct(0))
             out = work / f"{name}.dump"
             t0 = time.monotonic()
-            dump(url, out)
+            dumper(url, out)
             db_entries.append({"name": name, "path": f"db/{name}.dump", "size": out.stat().st_size, "sha256": _sha256(out),
-                               "seconds": round(time.monotonic() - t0, 1)})
+                               "seconds": round(time.monotonic() - t0, 1), "schema": "complete",
+                               "areas": sel.get("data_areas"), "tables_without_rows": skip})
         st = _update(st, step=f"Copying {len(files)} files", progress=pct(len(dbs)))
         t_files = time.monotonic()
         file_entries = []
@@ -420,6 +538,8 @@ def run_backup(tenant: str, backup_id: str, *, dump: Callable[[str, Path], None]
             "upload_roots": sorted({f["path"].rsplit("/", 1)[0] for f in file_entries}),
             "files": [{k: v for k, v in f.items() if k != "_copy"} for f in file_entries],
             "note": "One bank only: its database and the uploaded files its records point to. "
+                    "The database schema (every table, index, constraint, sequence) is always complete; "
+                    "tables listed under tables_without_rows were left empty because their area was not chosen. "
                     "Files stored inside the database (e.g. artifact originals, generated PDFs) are in the dump. "
                     "The server's .env (secrets and the encryption key) is NOT included: keep it safe separately.",
         }
@@ -440,7 +560,8 @@ def run_backup(tenant: str, backup_id: str, *, dump: Callable[[str, Path], None]
         st = _update(st, status="done", step="Done", finished_at=_iso(_now()), archive=f"{backup_id}.tar",
                      size_bytes=(home / f"{backup_id}.tar").stat().st_size,
                      progress=100, files_seconds=files_seconds,
-                     databases=[{"name": d["name"], "size": d["size"], "seconds": d["seconds"]} for d in db_entries],
+                     databases=[{"name": d["name"], "size": d["size"], "seconds": d["seconds"],
+                                 "empty_tables": len(d["tables_without_rows"])} for d in db_entries],
                      file_count=len(file_entries), files_bytes=sum(f["size"] for f in file_entries),
                      linked_files=sum(1 for f in file_entries if f["records"]))
         prune(tenant)

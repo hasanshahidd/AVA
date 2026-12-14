@@ -2,7 +2,7 @@
 
 /** Administration > Backups: this organisation's OWN data and uploaded files, as one archive.
  *  Never another organisation's: the server scopes every call to the signed-in tenant. */
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, DatabaseBackup, Download, HardDrive, ShieldCheck } from 'lucide-react';
 import { AnimatedModal } from '@/components/ui/AnimatedModal';
@@ -14,14 +14,22 @@ type Backup = {
   id: string; status: 'queued' | 'running' | 'done' | 'failed'; trigger: 'manual' | 'daily'; by?: string | null;
   started_at: string; finished_at?: string; step?: string; error?: string; size_bytes?: number; progress?: number;
   scope?: 'full' | 'partial'; files_seconds?: number;
-  databases?: { name: string; size: number; seconds?: number }[]; file_count?: number; files_bytes?: number; linked_files?: number;
+  databases?: { name: string; size: number; seconds?: number; empty_tables?: number }[]; file_count?: number; files_bytes?: number; linked_files?: number;
+  selection?: { data: boolean; files: boolean; data_areas?: string[] | null; file_areas?: string[] | null };
 };
-type Options = { data: { name: string; size: number }; files: { count: number; size: number } };
+type Area<I> = { key: string; label: string; count: number; size: number; rows?: number } & I;
+type Options = {
+  data: { name: string; size: number; tables: number; rows: number; areas: Area<{ tables: { name: string; rows: number; size: number }[] }>[] };
+  files: { count: number; size: number; areas: Area<{ files: { name: string; folder: string; size: number; record: string }[] }>[] };
+};
+export type Choice = { data: boolean; files: boolean; data_areas: string[] | null; file_areas: string[] | null };
 type Settings = { keep: number; daily_hour_utc: number; free_bytes: number };
 const contents = (b: Backup) => {
   if (!b.databases) return '—';
   const files = `${(b.file_count ?? 0).toLocaleString()} file${b.file_count === 1 ? '' : 's'}`;
-  return b.databases.length ? `Data · ${files}` : `${files} only`;
+  const parts = b.selection?.data_areas;
+  const data = parts ? `Data (${parts.length} part${parts.length === 1 ? '' : 's'})` : 'All data';
+  return b.databases.length ? `${data} · ${files}` : `${files} only`;
 };
 
 const size = (b?: number) => (b == null ? '—' : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : b >= 1024 ** 2 ? `${Math.round(b / 1024 ** 2)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
@@ -53,45 +61,141 @@ function Tile({ icon: Icon, label, value, sub }: { icon: typeof HardDrive; label
   );
 }
 
-function Picker({ open, onClose, onStart, busy }: { open: boolean; onClose: () => void; busy: boolean; onStart: (data: boolean, files: boolean) => void }) {
+const num = (n: number) => n.toLocaleString();
+
+/** One area of the app: tick to include, open to see exactly which tables or files are in it. */
+function AreaRow({ label, on, onToggle, stats, children, test }: { label: string; on: boolean; onToggle: () => void; stats: string; children: React.ReactNode; test: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-lg border" style={{ borderColor: on ? T.base : T.border }} data-area={test}>
+      <div className="flex items-center gap-2 px-3 py-1.5 text-[12.5px]">
+        <input type="checkbox" checked={on} onChange={onToggle} aria-label={label} />
+        <button type="button" onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-center gap-1.5 text-left" aria-expanded={open}>
+          {open ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
+          <span className="truncate font-semibold" style={{ color: T.text }}>{label}</span>
+          <span className="ml-auto shrink-0 text-[11px]" style={{ color: T.faint }}>{stats}</span>
+        </button>
+      </div>
+      {open && <div className="max-h-52 overflow-y-auto border-t px-3 py-1.5" style={{ borderColor: T.border }}>{children}</div>}
+    </div>
+  );
+}
+
+function Section({ title, sub, all, none, onAll, children }: { title: string; sub: string; all: boolean; none: boolean; onAll: (v: boolean) => void; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2 pt-1">
+        <input type="checkbox" checked={all} ref={(el) => { if (el) el.indeterminate = !all && !none; }} onChange={(e) => onAll(e.target.checked)} aria-label={`All of ${title}`} />
+        <span className="text-[13px] font-bold" style={{ color: T.text }}>{title}</span>
+        <span className="text-[11.5px]" style={{ color: T.muted }}>{sub}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Picker({ open, onClose, onStart, busy }: { open: boolean; onClose: () => void; busy: boolean; onStart: (c: Choice) => void }) {
   const q = useQuery({ queryKey: ['platform-backup-options'], enabled: open, staleTime: 60_000,
     queryFn: async () => (await apiClient.get('/platform-backups/options')).data as Options });
-  const [data, setData] = useState(true);
-  const [files, setFiles] = useState(true);
-  const est = (data ? q.data?.data.size ?? 0 : 0) + (files ? q.data?.files.size ?? 0 : 0);
-  const everything = data && files;
-  const row = 'flex items-center gap-3 rounded-lg border px-3 py-2 text-[12.5px] cursor-pointer hover:bg-slate-50';
+  const o = q.data;
+  const [full, setFull] = useState(true);
+  const [dataSel, setDataSel] = useState<Set<string>>(new Set());
+  const [fileSel, setFileSel] = useState<Set<string>>(new Set());
+  const dataKeys = o?.data.areas.map((a) => a.key) ?? [];
+  const fileKeys = o?.files.areas.map((a) => a.key) ?? [];
+  useEffect(() => { if (o && open) { setFull(true); setDataSel(new Set(dataKeys)); setFileSel(new Set(fileKeys)); } },
+    [o, open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const flip = (set: Set<string>, k: string) => { const n = new Set(set); if (n.has(k)) n.delete(k); else n.add(k); return n; };
+  const dSel = full ? new Set(dataKeys) : dataSel;
+  const fSel = full ? new Set(fileKeys) : fileSel;
+  const est = (o?.data.areas ?? []).filter((a) => dSel.has(a.key)).reduce((n, a) => n + a.size, 0)
+    + (o?.files.areas ?? []).filter((a) => fSel.has(a.key)).reduce((n, a) => n + a.size, 0);
+  const allData = dataKeys.every((k) => dSel.has(k));
+  const allFiles = fileKeys.every((k) => fSel.has(k));
+  const choice: Choice = {
+    data: dSel.size > 0, files: fSel.size > 0,
+    data_areas: allData ? null : [...dSel], file_areas: allFiles ? null : [...fSel],
+  };
+  const nothing = !choice.data && !choice.files;
+  const custom = (setter: () => void) => { setFull(false); setter(); };
+  const radio = 'flex items-start gap-2 rounded-lg border px-3 py-2 text-[12.5px] cursor-pointer';
   return (
-    <AnimatedModal isOpen={open} onClose={onClose} size="lg" title="What to back up"
-      subtitle={everything ? 'Both are selected. Untick what you don\'t need this time.' : 'Only what is ticked goes into this backup. The nightly backup takes both.'}
+    <AnimatedModal isOpen={open} onClose={onClose} size="2xl" title="What to back up"
+      subtitle="Everything you see here belongs to your organisation only. Open any part to see exactly what is in it."
       footer={
         <div className="flex w-full items-center justify-between gap-3">
-          <span className="text-[12px]" style={{ color: T.muted }}>{q.data ? `About ${size(est)} of data${everything ? ' · full backup' : ' · partial backup'}` : ''}</span>
+          <span className="text-[12px]" style={{ color: T.muted }}>{o ? `About ${size(est)} · ${full || (allData && allFiles) ? 'full backup' : 'partial backup'} · schema always complete` : ''}</span>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-[12.5px] font-semibold" style={{ borderColor: T.border, color: T.ink2 }}>Cancel</button>
-            <button type="button" disabled={busy || !q.data || (!data && !files)} onClick={() => onStart(data, files)} data-action="start-backup"
+            <button type="button" disabled={busy || !o || nothing} onClick={() => onStart(choice)} data-action="start-backup"
               className="rounded-md px-4 py-1.5 text-[12.5px] font-semibold text-white disabled:opacity-50" style={{ background: T.base }}>
               {busy ? 'Starting…' : 'Start backup'}
             </button>
           </div>
         </div>
       }>
-      {!q.data ? <p className="px-5 py-4 text-[12.5px]" style={{ color: T.muted }}>{q.isError ? 'Could not load what can be backed up.' : 'Reading your data and files…'}</p> : (
-        <div className="flex flex-col gap-2 px-5 py-4">
-          <label className={row} style={{ borderColor: data ? T.base : T.border }} data-data>
-            <input type="checkbox" checked={data} onChange={(e) => setData(e.target.checked)} />
-            <span className="flex-1">
-              <span className="block font-semibold" style={{ color: T.text }}>Your data</span>
-              <span className="block text-[11px]" style={{ color: T.faint }}>Assets, risks, controls, findings, tickets, settings and every other record · {size(q.data.data.size)}</span>
-            </span>
-          </label>
-          <label className={row} style={{ borderColor: files ? T.base : T.border }} data-files>
-            <input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} />
-            <span className="flex-1">
-              <span className="block font-semibold" style={{ color: T.text }}>Your uploaded files</span>
-              <span className="block text-[11px]" style={{ color: T.faint }}>Evidence, attachments, advisory PDFs and documents · {q.data.files.count.toLocaleString()} files · {size(q.data.files.size)}</span>
-            </span>
-          </label>
+      {!o ? <p className="px-5 py-4 text-[12.5px]" style={{ color: T.muted }}>{q.isError ? 'Could not load what can be backed up.' : 'Reading your data and files…'}</p> : (
+        <div className="flex flex-col gap-3 px-5 py-4">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className={radio} style={{ borderColor: full ? T.base : T.border, background: full ? T.soft : undefined }} data-mode="full">
+              <input type="radio" name="bk-mode" checked={full} onChange={() => { setFull(true); setDataSel(new Set(dataKeys)); setFileSel(new Set(fileKeys)); }} className="mt-0.5" />
+              <span>
+                <span className="block font-semibold" style={{ color: T.text }}>Full backup: the whole app</span>
+                <span className="block text-[11px]" style={{ color: T.faint }}>
+                  Every part of the app, all {num(o.data.tables)} tables with their complete schema (about {num(o.data.rows)} rows), and all {num(o.files.count)} uploaded files · {size(o.data.size + o.files.size)}
+                </span>
+              </span>
+            </label>
+            <label className={radio} style={{ borderColor: !full ? T.base : T.border, background: !full ? T.soft : undefined }} data-mode="custom">
+              <input type="radio" name="bk-mode" checked={!full} onChange={() => setFull(false)} className="mt-0.5" />
+              <span>
+                <span className="block font-semibold" style={{ color: T.text }}>Choose what to include</span>
+                <span className="block text-[11px]" style={{ color: T.faint }}>Pick parts of the app and which uploaded files. The schema is still saved in full, so a restore rebuilds the whole app; parts you leave out are saved empty.</span>
+              </span>
+            </label>
+          </div>
+
+          <Section title="Data" sub={`${num(o.data.tables)} tables · about ${num(o.data.rows)} rows · ${size(o.data.size)}`}
+            all={allData} none={dSel.size === 0} onAll={(v) => custom(() => setDataSel(v ? new Set(dataKeys) : new Set()))}>
+            <div className="grid gap-1.5 lg:grid-cols-2">
+              {o.data.areas.map((a) => (
+                <AreaRow key={a.key} test={`data-${a.key}`} label={a.label} on={dSel.has(a.key)} onToggle={() => custom(() => setDataSel(flip(dSel, a.key)))}
+                  stats={`${a.count} tables · ${num(a.rows ?? 0)} rows · ${size(a.size)}`}>
+                  <table className="w-full text-[11.5px]">
+                    <tbody>
+                      {a.tables.map((t) => (
+                        <tr key={t.name} style={{ color: T.ink2 }}>
+                          <td className="truncate py-0.5 pr-2 font-mono text-[11px]">{t.name}</td>
+                          <td className="whitespace-nowrap py-0.5 pr-2 text-right">{num(t.rows)} rows</td>
+                          <td className="whitespace-nowrap py-0.5 text-right" style={{ color: T.faint }}>{size(t.size)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </AreaRow>
+              ))}
+            </div>
+          </Section>
+
+          <Section title="Uploaded files" sub={`${num(o.files.count)} files · ${size(o.files.size)}`}
+            all={allFiles} none={fSel.size === 0} onAll={(v) => custom(() => setFileSel(v ? new Set(fileKeys) : new Set()))}>
+            {o.files.areas.length === 0 ? <p className="text-[12px]" style={{ color: T.muted }}>No uploaded files yet.</p> : (
+              <div className="grid gap-1.5 lg:grid-cols-2">
+                {o.files.areas.map((a) => (
+                  <AreaRow key={a.key} test={`files-${a.key}`} label={a.label} on={fSel.has(a.key)} onToggle={() => custom(() => setFileSel(flip(fSel, a.key)))}
+                    stats={`${a.count} file${a.count === 1 ? '' : 's'} · ${size(a.size)}`}>
+                    {a.files.map((f) => (
+                      <div key={f.folder + f.name} className="flex items-center gap-2 py-0.5 text-[11.5px]" style={{ color: T.ink2 }}>
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={`${f.folder}/${f.name}`}>{f.name}</span>
+                        <span className="shrink-0 truncate" style={{ color: T.faint }} title={f.record}>{f.record}</span>
+                        <span className="shrink-0" style={{ color: T.faint }}>{size(f.size)}</span>
+                      </div>
+                    ))}
+                  </AreaRow>
+                ))}
+              </div>
+            )}
+          </Section>
         </div>
       )}
     </AnimatedModal>
@@ -119,10 +223,10 @@ export default function BackupsPage() {
   const active = backups.find((b) => b.status === 'queued' || b.status === 'running');
   const last = backups.find((b) => b.status === 'done' && b.scope !== 'partial') ?? backups.find((b) => b.status === 'done');
 
-  const start = async (data: boolean, files: boolean) => {
+  const start = async (choice: Choice) => {
     setBusy(true); setMsg(null);
     try {
-      await apiClient.post('/platform-backups', { data, files });
+      await apiClient.post('/platform-backups', choice);
       setMsg({ ok: true, text: 'Backup started. You can leave this page.' });
       await qc.invalidateQueries({ queryKey: ['platform-backups'] });
     } catch (e) {
@@ -225,7 +329,8 @@ export default function BackupsPage() {
                           <div>
                             <div className="mb-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: T.faint }}>Data</div>
                             {(b.databases ?? []).length === 0 ? <span style={{ color: T.muted }}>Not in this backup</span>
-                              : (b.databases ?? []).map((d) => <div key={d.name}>{size(d.size)}{d.seconds != null ? ` · ${d.seconds} s` : ''}</div>)}
+                              : (b.databases ?? []).map((d) => <div key={d.name}>{size(d.size)}{d.seconds != null ? ` · ${d.seconds} s` : ''} · complete schema
+                                {b.selection?.data_areas ? <div style={{ color: T.muted }}>Parts with their rows: {b.selection.data_areas.join(', ')}{d.empty_tables ? ` (${d.empty_tables} other tables saved empty)` : ''}</div> : <div style={{ color: T.muted }}>Every part of the app, every row</div>}</div>)}
                           </div>
                           <div>
                             <div className="mb-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: T.faint }}>Uploaded files</div>
@@ -252,6 +357,7 @@ export default function BackupsPage() {
             <summary className="cursor-pointer font-semibold" style={{ color: T.ink2 }}>Technical details</summary>
             <ul className="mt-2 list-disc space-y-1 pl-5">
               <li>Only this organisation: its own data and the uploaded files its own records point to.</li>
+              <li>The database schema (every table, index, link and sequence) is always saved in full, so a restore rebuilds the whole app. Parts you leave out are saved empty.</li>
               <li>Each file has a checksum and the record it belongs to.</li>
               <li>The server&apos;s secrets file (.env, with the encryption key) is not included; keep it safe separately.</li>
               <li>Restore is done on the server with <code>backend/scripts/restore_platform_backup.py</code>, never from this page.</li>

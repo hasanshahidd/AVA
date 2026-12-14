@@ -299,3 +299,37 @@ def test_partial_backups_never_push_out_the_last_full_one(tmp_path, bdir, monkey
         _go(tmp_path, files=False)
     kept = {s["id"]: s["scope"] for s in service.list_backups(T) if s["status"] == "done"}
     assert full in kept and list(kept.values()).count("partial") == 2
+
+
+def test_tables_are_grouped_into_the_apps_areas():
+    assert service.area_of("grc_hd_tickets") == "helpdesk" and service.area_of("grc_audit_logs") == "activity"
+    assert service.area_of("grc_audits") == "audits" and service.area_of("grc_compliance_plugins") == "cis"
+    assert service.area_of("grc_evidence") == "policies" and service.area_of("zz_new_table") == "other"
+
+
+def test_chosen_areas_keep_their_rows_and_files_while_the_schema_stays_complete(tmp_path, bdir):
+    seen = {}
+    def dump(url, out, exclude_data=()):
+        seen["skip"] = list(exclude_data); _fake_dump(url, out)
+    inv = lambda url: [{"name": "grc_hd_tickets", "area": "helpdesk"}, {"name": "grc_risks", "area": "risk"},
+                       {"name": "grc_audit_logs", "area": "activity"}]
+    st = service.start_backup(T, trigger="manual", by="a", data_areas=["helpdesk", "risk"], file_areas=["policies"])
+    assert st["scope"] == "partial" and st["selection"]["data_areas"] == ["helpdesk", "risk"]
+    st = service.run_backup(T, st["id"], dump=dump, db=OWN_DB, others=OTHERS, roots=_roots(tmp_path),
+                            sizes=lambda url: 10, refs=_refs, inventory=inv)
+    assert st["status"] == "done" and seen["skip"] == ["grc_audit_logs"] and st["databases"][0]["empty_tables"] == 1
+    assert st["file_count"] == 1   # e1.pdf (an evidence record) only; adv.pdf belongs to advisories
+    with tarfile.open(bdir / T / st["archive"]) as tar:
+        m = json.load(tar.extractfile("manifest.json"))
+    assert m["databases"][0]["schema"] == "complete" and m["databases"][0]["tables_without_rows"] == ["grc_audit_logs"]
+
+
+def test_the_full_backup_leaves_no_table_empty_and_odd_areas_are_refused(tmp_path, bdir):
+    def dump(url, out, **kw):
+        assert not kw, "a full backup dumps every row"
+        _fake_dump(url, out)
+    assert _go(tmp_path, dump=dump)["scope"] == "full"
+    with pytest.raises(service.BackupError):
+        service.start_backup(T, trigger="manual", by="a", data_areas=["../../etc"])
+    with pytest.raises(service.BackupError):
+        service.start_backup(T, trigger="manual", by="a", data_areas=[], file_areas=[])
