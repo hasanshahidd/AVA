@@ -30,11 +30,11 @@ function Body() {
         <p className="rounded bg-slate-50 px-2 py-1.5 font-medium text-slate-800">Final = main + (100 − main) × connector score × X%</p>
         <p>X% is the &quot;can add up to&quot; slider. Example: main score 50, connector score 40, X = 30% → 50 + 50 × 40% × 30% = <b>56</b>.</p>
       </Part>
-      <Part title="Internal assets and websites">
-        <p>Each kind has its own X%. A connector counts on whatever kind of asset it reports: if it reports websites, its Websites bar is used there; if it reports servers and PCs, its Internal bar is used.</p>
+      <Part title="Which assets a connector counts on">
+        <p>Internal assets and websites are all assets in IT Assets. A connector is linked to the assets it reports, so it counts on exactly those assets, whatever kind they are. It has one bar.</p>
       </Part>
       <Part title="Bars and shares">
-        <p><b>Bars:</b> each connected connector has a bar per asset kind. The bars of one kind add up to 100%. A bigger bar means that connector counts more.</p>
+        <p><b>Bars:</b> each connected connector has one bar. The bars add up to 100%. A bigger bar means that connector counts more. On an asset only the connectors that report it count, so a connector that does not see an asset never waters its score down.</p>
         <p><b>Shares:</b> click a connector to tick the checks and fields it should judge. Their shares add up to 100% inside that connector.</p>
       </Part>
       <Part title="AI governance">

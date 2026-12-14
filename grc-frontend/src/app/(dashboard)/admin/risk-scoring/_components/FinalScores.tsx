@@ -141,6 +141,11 @@ export default function FinalScores({ cfg, dirty }: { cfg: TelConfig; dirty: boo
 
   return (
     <Box title="Final scores" sub={sub} data-final-scores="">
+      <p className="m-0 border-b border-slate-200 bg-sky-50/60 px-4 py-2 text-[12.5px] text-slate-700" data-final-scores-note="">
+        These are the same scores the <Link href="/risk-posture" className="font-semibold text-[#005B96] hover:underline">Risk Posture</Link> page
+        (IT Assets) shows. This table only explains each one: <b>main score</b> (vulnerabilities, CIS, CIA and the rest)
+        + <b>points added by connector data</b> = <b>final score</b>. When you press Save, both pages update.
+      </p>
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-2 text-[12.5px]">
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search asset or host" aria-label="Search assets" className="h-7 w-[220px] rounded border border-slate-300 px-2" />
         <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} aria-label="Kind" className="h-7 rounded border border-slate-300 px-1">

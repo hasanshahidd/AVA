@@ -13,32 +13,30 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Activity, Bot, Boxes, ChevronDown, ChevronRight, Cpu, Fingerprint, Globe, MessageSquare, Mic, Plug, ShieldAlert, Ticket, Users } from 'lucide-react';
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
-import { telemetryApi, type TelConfig, type TelGroup, type TelSource, type TelType } from '@/lib/interactive/telemetry';
+import { telemetryApi, type TelConfig, type TelSource, type TelType } from '@/lib/interactive/telemetry';
 import { Box } from '../../ai-guardrails/_box';
 import { AnimatedModal } from '@/components/ui/AnimatedModal';
 import ConnectorDetail from './ConnectorDetail';
 import { MiniTotal } from './MainScore';
-import { GROUP_LABEL, SHARE_KEY, groupConnected, groupTotal, sourceCfg, withShare, withTicks } from './edit';
+import { anyConnected, barsTotal, sourceCfg, withShare, withTicks } from './edit';
 
 type Props = { cfg: TelConfig; setCfg: (c: TelConfig) => void; defaults: TelConfig; types: TelType[]; editable: boolean };
 
 const AI_TYPE = 'ai_usage';
 const AI_SRC = 'caiva_ai';
-const BAR_LABEL: Record<TelGroup, string> = { internal: 'Internal', external: 'Websites' };
 const ICON: Record<string, typeof Cpu> = {
   edr: Cpu, siem: Activity, identity: Fingerprint, pentest: ShieldAlert, cmdb: Boxes,
   easm_source: Globe, collab: MessageSquare, ticketing: Ticket, directory: Users, transcribe: Mic, ai_usage: Bot,
 };
-const scores = (ty: TelType, s: TelSource) => ty.scores !== false && s.scores !== false && ty.groups.length > 0;
+const scores = (ty: TelType, s: TelSource) => ty.scores !== false && s.scores !== false;
 
-/** One thin bar: a connector's share for one asset kind. */
-function Bar({ ty, s, g, cfg, setCfg, editable }: { ty: TelType; s: TelSource; g: TelGroup; cfg: TelConfig; setCfg: (c: TelConfig) => void; editable: boolean }) {
-  const v = sourceCfg(cfg, ty.key, s.key)[SHARE_KEY[g]] ?? 0;
+/** A connector's one thin bar: its share, on whatever asset it reports. */
+function Bar({ ty, s, cfg, setCfg, editable }: { ty: TelType; s: TelSource; cfg: TelConfig; setCfg: (c: TelConfig) => void; editable: boolean }) {
+  const v = sourceCfg(cfg, ty.key, s.key).share;
   return (
-    <label className="grid grid-cols-[50px_1fr_30px] items-center gap-1.5 text-[10.5px] text-slate-500" data-bar={g}>
-      <span>{BAR_LABEL[g]}</span>
-      <input type="range" min="0" max="100" step="1" value={v} disabled={!editable} aria-label={`${s.label} share on ${GROUP_LABEL[g]}, percent`}
-        onChange={(e) => setCfg(withShare(cfg, ty.key, s.key, g, Number(e.target.value)))}
+    <label className="grid grid-cols-[1fr_30px] items-center gap-1.5 text-[10.5px] text-slate-500" data-bar="">
+      <input type="range" min="0" max="100" step="1" value={v} disabled={!editable} aria-label={`${s.label} share, percent`}
+        onChange={(e) => setCfg(withShare(cfg, ty.key, s.key, Number(e.target.value)))}
         style={{ accentColor: '#005B96' }} className="h-1 w-full cursor-pointer disabled:cursor-not-allowed" />
       <span className="text-right font-semibold tabular-nums text-[#005B96]">{v.toFixed(0)}%</span>
     </label>
@@ -59,7 +57,7 @@ function SourceCard({ ty, s, cfg, setCfg, editable, active, onOpen }:
         {s.connected ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" title="Connected" aria-label="Connected" /> : null}
       </button>
       {!counts ? <span className="text-[10.5px] text-slate-400">No asset data</span>
-        : s.connected ? ty.groups.map((g) => <Bar key={g} ty={ty} s={s} g={g} cfg={cfg} setCfg={setCfg} editable={editable} />)
+        : s.connected ? <Bar ty={ty} s={s} cfg={cfg} setCfg={setCfg} editable={editable} />
           : <Link href="/admin/connectors" className="text-[10.5px] font-medium text-[#005B96] hover:underline">Connect</Link>}
     </div>
   );
@@ -80,7 +78,7 @@ function AiCard({ ty, s, cfg, setCfg, editable, onOpen }:
           {s.label} · {ticked} of {s.checks.length} checks ticked{s.connected ? '' : ' · counts once AI is found on a PC'}
         </div>
       </div>
-      {s.connected && scores(ty, s) ? <div className="w-[230px] max-w-full">{ty.groups.map((g) => <Bar key={g} ty={ty} s={s} g={g} cfg={cfg} setCfg={setCfg} editable={editable} />)}</div> : null}
+      {s.connected && scores(ty, s) ? <div className="w-[200px] max-w-full"><Bar ty={ty} s={s} cfg={cfg} setCfg={setCfg} editable={editable} /></div> : null}
       <button type="button" onClick={onOpen} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11.5px] font-semibold text-slate-700 hover:bg-slate-50">
         Edit AI checks
       </button>
@@ -88,7 +86,7 @@ function AiCard({ ty, s, cfg, setCfg, editable, onOpen }:
   );
 }
 
-/** "Can add up to X%" for one asset kind. */
+/** "Can add up to X%": the most connector data adds, as a share of the gap to 100. */
 function MaxSlider({ label, value, disabled, onChange }: { label: string; value: number; disabled: boolean; onChange: (v: number) => void }) {
   return (
     <label className="flex items-center gap-2 text-[12px] text-slate-700">
@@ -101,7 +99,7 @@ function MaxSlider({ label, value, disabled, onChange }: { label: string; value:
 }
 
 export default function ConnectorData({ cfg, setCfg, defaults, types, editable }: Props) {
-  const reset = () => setCfg({ ...cfg, weight: defaults.weight, external_weight: defaults.external_weight, categories: defaults.categories });
+  const reset = () => setCfg({ ...cfg, weight: defaults.weight, categories: defaults.categories });
   const fieldsQ = useQuery({ queryKey: ['risk-telemetry.fields'], queryFn: telemetryApi.fields });
   const byProvider = new Map((fieldsQ.data?.providers ?? []).map((p) => [p.provider, p]));
   const [sel, setSel] = useState<{ ck: string; src: string } | null>(null);
@@ -138,9 +136,9 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
     setTimeout(() => document.querySelector(`[data-tel-field="${CSS.escape(f.factor)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 80);
   }, [focus, fieldsQ.data, cfg, setCfg, editable, types]);
 
-  const totals = (['internal', 'external'] as const).map((g) => groupConnected(types, g)
-    ? <MiniTotal key={g} label={`${BAR_LABEL[g]} bars`} total={groupTotal(cfg, types, g)} zeroOk />
-    : <span key={g} className="text-[11px] text-slate-400">{BAR_LABEL[g]}: nothing connected</span>);
+  const totals = anyConnected(types)
+    ? <MiniTotal label="Connector bars" total={barsTotal(cfg, types)} zeroOk />
+    : <span className="text-[11px] text-slate-400">No connector connected yet</span>;
 
   return (
     <Box title="Connector data" sub="What your connected tools find on an asset can raise its score" data-risk-connector-data=""
@@ -151,8 +149,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
           <input type="checkbox" checked={cfg.enabled} disabled={!editable} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} />
           Count connector data
         </label>
-        <MaxSlider label="Internal assets: can add up to" value={cfg.weight} disabled={!editable || !cfg.enabled} onChange={(v) => setCfg({ ...cfg, weight: v })} />
-        <MaxSlider label="Websites: can add up to" value={cfg.external_weight} disabled={!editable || !cfg.enabled} onChange={(v) => setCfg({ ...cfg, external_weight: v })} />
+        <MaxSlider label="Can add up to" value={cfg.weight} disabled={!editable || !cfg.enabled} onChange={(v) => setCfg({ ...cfg, weight: v })} />
         <span className="ml-auto flex flex-wrap items-center gap-2" data-tel-totals="">{totals}</span>
       </div>
 
@@ -173,7 +170,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
                 <Icon className="h-3.5 w-3.5 text-slate-500" aria-hidden />
                 <h3 className="text-[12px] font-semibold text-slate-700">{ty.label}</h3>
                 <span className={`text-[11px] ${connected ? 'text-emerald-700' : 'text-slate-400'}`}>{connected} of {sources.length} connected</span>
-                {ty.scores === false || !ty.groups.length ? <span className="ml-auto text-[10.5px] text-slate-400">No asset data</span> : null}
+                {ty.scores === false ? <span className="ml-auto text-[10.5px] text-slate-400">No asset data</span> : null}
               </button>
               {isOpen ? (
                 <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
@@ -189,7 +186,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
       </div>
       {/* a connected connector's checks and fields open in a popup, so the page stays a short list of cards */}
       <AnimatedModal isOpen={!!selSrc} onClose={() => setSel(null)} size="3xl" title={selSrc?.label}
-        subtitle={selTy ? `${selTy.label} · counts on ${selTy.groups.map((g) => GROUP_LABEL[g]).join(' and ') || 'no assets'}` : undefined}
+        subtitle={selTy ? `${selTy.label} · counts on every asset it reports` : undefined}
         footer={
           <div className="flex items-center justify-between gap-3">
             <span className="text-[11.5px] text-slate-500">Changes here count once you press <b>Save</b> at the top of the page.</span>

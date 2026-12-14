@@ -70,7 +70,7 @@ NO_SCORE_LABELS = {"transcribe": "Meeting transcription"}
 
 
 def _visible(added: Dict[str, Any], cat: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """The connected connectors (type, provider): only their bars can be set, and per group they add up to 100."""
+    """The connected connectors (type, provider): only their bars can be set, and they add up to 100."""
     return [(ck, p) for ck in cat for p, on in sorted(added.get(ck, {}).items()) if on]
 
 
@@ -79,12 +79,13 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     """The settings and what the admin page shows: every connector type with ALL its connectors (`sources`): each
     says whether the tenant added it and whether it is connected (only connected ones can be set), plus its built-in
     checks. A tenant that never saved, or saved type shares (the old shapes), gets its connected connectors' shares
-    rescaled to add up to 100 in each group (internal / external)."""
+    rescaled to add up to 100."""
     tenant_id = get_user_primary_tenant(current_user, db)
     cat = tel.catalog()
     added = _present(db, tenant_id, cat)
     visible = _visible(added, cat)
     stored = _stored(db, tenant_id)
+    # an old shape, or a stored copy from another version (it scores as the defaults), is shown rescaled to 100
     migrated = isinstance(stored, dict) and (stored.get("version") != tel.CONFIG_VERSION or any(
         isinstance(c, dict) and "share" in c for c in (stored.get("categories") or {}).values()))
     defaults = tel.with_connector_shares_100(tel.default_config(cat), visible)
@@ -108,7 +109,7 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
             continue
         # connected first, then added, then the rest; by name inside each
         boxes = sorted((box(ck, p) for p in srcs), key=lambda b: (not b["connected"], not b["added"], b["label"].lower()))
-        types.append({"key": ck, "label": c["label"], "groups": list(tel.groups_of(ck)), "fresh_days": int(c["fresh_days"]), "sources": boxes})
+        types.append({"key": ck, "label": c["label"], "fresh_days": int(c["fresh_days"]), "sources": boxes})
     # every connector is listed (owner rule): those that put nothing on an asset (transcription, a ticketing tool
     # without asset fields) are shown with scores=False and never have a bar
     from grc.modules.connectors.registry import list_providers
@@ -121,7 +122,7 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
         t = by_key.get(p.category)
         if t is None:
             t = by_key[p.category] = {"key": p.category, "label": NO_SCORE_LABELS.get(p.category, p.category.replace("_", " ").title()),
-                                      "groups": [], "fresh_days": 0, "sources": [], "scores": False}
+                                      "fresh_days": 0, "sources": [], "scores": False}
             types.append(t)
         mine = all_added.get(p.category, {})
         t["sources"].append({"key": p.provider, "label": tel.source_label(p.provider), "added": p.provider in mine,
@@ -215,7 +216,7 @@ class ConfigBody(BaseModel):
 @router.put("/config")
 def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     """Save this tenant's connector-data settings. Administrator only; unknown keys, out-of-range values and shares
-    that do not add up to 100 (inside each connector, and the connected connectors of each group) are rejected; audited."""
+    that do not add up to 100 (inside each connector, and the connected connectors' bars) are rejected; audited."""
     tenant_id = get_user_primary_tenant(current_user, db)
     if not _is_admin(db, current_user):
         raise HTTPException(403, "Only Tenant Administrators can change risk weights.")
