@@ -16,7 +16,8 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { usePermissions } from '@/hooks/usePermissions';
 import { bustTelemetry, telemetryApi, type TelConfig } from '@/lib/interactive/telemetry';
 import { T } from '@/lib/interactive/tokens';
-import MainScore, { mainBody, mainFrom, mainValid, type Main, type WeightsResponse } from './_components/MainScore';
+import { MainCard, mainBody, mainFrom, mainValid, type Main, type WeightsResponse } from './_components/MainScore';
+import AiGovernanceCard from './_components/AiGovernanceCard';
 import ConnectorData from './_components/ConnectorData';
 import SyncSchedule from './_components/SyncSchedule';
 import FinalScores from './_components/FinalScores';
@@ -148,7 +149,12 @@ export default function RiskScoringPage() {
               </nav>
               {tab === 'scoring' ? (
                 <>
-                  <MainScore main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} />
+                  {/* row 1: internal assets; row 2: AI governance + EASM; row 3: connector data */}
+                  <MainCard group="internal" main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} />
+                  <div className="grid gap-3 lg:grid-cols-2">
+                    <AiGovernanceCard cfg={cfg} setCfg={setCfg} types={cq.data!.types} editable={editable} />
+                    <MainCard group="external" main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} />
+                  </div>
                   <ConnectorData cfg={cfg} setCfg={setCfg} defaults={cq.data!.defaults} types={cq.data!.types} editable={editable} />
                 </>
               ) : tab === 'sync' ? <SyncSchedule /> : <FinalScores cfg={cfg} dirty={telChanges > 0} />}

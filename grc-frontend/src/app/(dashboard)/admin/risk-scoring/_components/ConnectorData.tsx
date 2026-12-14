@@ -1,12 +1,11 @@
 'use client';
 
 /**
- * "Connector data": whether it counts and the most it can add (per asset kind), then every connector as a small card,
- * grouped by type. A connected connector has one thin bar per asset kind it can count on (Internal / Websites); per
- * kind the connected bars add up to 100%. Clicking a connected card opens its checks and fields (ConnectorDetail),
- * whose shares add up to 100% inside it. CAIVA's own AI governance reading has its own card at the top.
- * ?addField=<provider>:<key> opens that connector and ticks that field (the "Use in Risk Posture" link on an asset);
- * ?ai=1 opens the AI governance checks.
+ * "Connector data": whether it counts and the most it can add, then every connector as a small card, grouped by type.
+ * A connected connector has ONE bar and counts on every asset it reports; the connected bars (CAIVA AI governance's
+ * included, whose card is AiGovernanceCard) add up to 100%. Clicking a connected card opens its checks and fields
+ * (ConnectorDetail), whose shares add up to 100% inside it.
+ * ?addField=<provider>:<key> opens that connector and ticks that field (the "Use in Risk Posture" link on an asset).
  */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -22,6 +21,8 @@ import { anyConnected, barsTotal, sourceCfg, withShare, withTicks } from './edit
 
 type Props = { cfg: TelConfig; setCfg: (c: TelConfig) => void; defaults: TelConfig; types: TelType[]; editable: boolean };
 
+// put nothing on an asset's score: the bank's tickets live in CAIVA's own Help Desk (same set as SyncSchedule)
+const NOT_SCORING = new Set(['ticketing', 'collab', 'transcribe']);
 const AI_TYPE = 'ai_usage';
 const AI_SRC = 'caiva_ai';
 const ICON: Record<string, typeof Cpu> = {
@@ -63,29 +64,6 @@ function SourceCard({ ty, s, cfg, setCfg, editable, active, onOpen }:
   );
 }
 
-/** CAIVA's own AI governance reading on PCs: its own card, its bars, how many checks are ticked, and a button to the checks. */
-function AiCard({ ty, s, cfg, setCfg, editable, onOpen }:
-  { ty: TelType; s: TelSource; cfg: TelConfig; setCfg: (c: TelConfig) => void; editable: boolean; onOpen: () => void }) {
-  const items = sourceCfg(cfg, ty.key, s.key).items;
-  const ticked = s.checks.filter((c) => items[c.key]?.enabled).length;
-  return (
-    <div data-ai-governance-card="" data-tel-connector={s.key}
-      className="mx-4 mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-sky-200 bg-sky-50/60 px-3 py-2">
-      <ConnectorLogo provider={s.key} label={s.label} size={24} />
-      <div className="min-w-0 flex-1">
-        <div className="text-[12.5px] font-semibold text-slate-900">AI governance on PCs</div>
-        <div className="text-[11px] text-slate-500">
-          {s.label} · {ticked} of {s.checks.length} checks ticked{s.connected ? '' : ' · counts once AI is found on a PC'}
-        </div>
-      </div>
-      {s.connected && scores(ty, s) ? <div className="w-[200px] max-w-full"><Bar ty={ty} s={s} cfg={cfg} setCfg={setCfg} editable={editable} /></div> : null}
-      <button type="button" onClick={onOpen} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11.5px] font-semibold text-slate-700 hover:bg-slate-50">
-        Edit AI checks
-      </button>
-    </div>
-  );
-}
-
 /** "Can add up to X%": the most connector data adds, as a share of the gap to 100. */
 function MaxSlider({ label, value, disabled, onChange }: { label: string; value: number; disabled: boolean; onChange: (v: number) => void }) {
   return (
@@ -106,22 +84,13 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
   const selTy = sel ? types.find((t) => t.key === sel.ck) : undefined;
   // a connected connector opens; CAIVA's own AI reading opens even before it reports anything
   const selSrc = sel ? selTy?.sources.find((s) => s.key === sel.src && (s.connected || s.builtin)) : undefined;
-  const aiTy = types.find((t) => t.key === AI_TYPE);
-  const aiSrc = aiTy?.sources.find((s) => s.key === AI_SRC);
-  const openAi = () => setSel({ ck: AI_TYPE, src: AI_SRC });
   // a type with a connected connector starts open; the rest start closed
   const [openTypes, setOpenTypes] = useState<Set<string>>(() => new Set(types.filter((t) => t.sources.some((s) => s.connected)).map((t) => t.key)));
   const toggle = (ck: string) => setOpenTypes((cur) => { const n = new Set(cur); if (n.has(ck)) n.delete(ck); else n.add(ck); return n; });
 
-  // ?addField=<provider>:<key>: open that connector and tick that field, once. ?ai=1: open the AI governance checks.
+  // ?addField=<provider>:<key>: open that connector and tick that field, once
   const [focus, setFocus] = useState<string | null>(null);
-  useEffect(() => {
-    const p = new URLSearchParams(window.location.search);
-    setFocus(p.get('addField'));
-    if (p.get('ai') !== '1') return;
-    openAi();
-    setTimeout(() => document.querySelector('[data-ai-governance-card]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 80);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setFocus(new URLSearchParams(window.location.search).get('addField')); }, []);
   useEffect(() => {
     if (!focus || !fieldsQ.data) return;
     setFocus(null);
@@ -153,11 +122,10 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
         <span className="ml-auto flex flex-wrap items-center gap-2" data-tel-totals="">{totals}</span>
       </div>
 
-      {aiTy && aiSrc ? <AiCard ty={aiTy} s={aiSrc} cfg={cfg} setCfg={setCfg} editable={editable} onOpen={openAi} /> : null}
 
       <div className="py-1">
-        {types.map((ty) => {
-          // CAIVA's own AI reading has its own card above
+        {types.filter((ty) => !NOT_SCORING.has(ty.key)).map((ty) => {
+          // CAIVA's own AI reading has its own card (AiGovernanceCard)
           const sources = ty.sources.filter((s) => !(ty.key === AI_TYPE && s.key === AI_SRC));
           if (!sources.length) return null;
           const Icon = ICON[ty.key] ?? Plug;

@@ -68,7 +68,7 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
         ) : <p className="py-1 text-[11px] text-slate-400">No built-in check of its own: the fields below are what it measures.</p>}
       </div>
 
-      <div className="px-4 pb-3 pt-3">
+      <div className={`px-4 pb-3 pt-3${s.builtin ? ' hidden' : ''}`}>
           <div className="flex flex-wrap items-baseline gap-3">
             <h4 className="text-[12px] font-semibold uppercase tracking-wide text-slate-600">Fields</h4>
             {editable && flds.length ? (

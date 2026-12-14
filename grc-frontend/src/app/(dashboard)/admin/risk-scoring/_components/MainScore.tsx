@@ -1,10 +1,12 @@
 'use client';
 
 /**
- * "Main score": the per-tenant dimension weights (GET/PUT /risk-posture/weights). One compact card: the 5 internal
- * dimensions on the left, the 4 website (EASM) dimensions on the right; each side must total 100%. Presets set both.
+ * Main score: the per-tenant dimension weights (GET/PUT /risk-posture/weights), shown as two cards (MainCard): internal
+ * assets (5 areas) and EASM websites (4 areas), each listing every area with its % and an Edit popup; each totals 100%.
+ * ParamCard is the card shape the AI governance card uses too.
  */
-import { Box } from '../../ai-guardrails/_box';
+import { useState } from 'react';
+import { AnimatedModal } from '@/components/ui/AnimatedModal';
 
 export type WeightsResponse = {
   weight_cis: number; weight_vuln: number; weight_cia: number; weight_ctrl: number; weight_risk: number;
@@ -75,7 +77,15 @@ export function Total({ label, total, zeroOk = false }: { label: string; total: 
   );
 }
 
-export default function MainScore({ main, setMain, data, canEdit }: { main: Main; setMain: (m: Main) => void; data: WeightsResponse; canEdit: boolean }) {
+/** One asset kind's main score as a card: every area with its %, the total, and Edit (a popup with the sliders and presets). */
+export function MainCard({ group, main, setMain, data, canEdit }:
+  { group: 'internal' | 'external'; main: Main; setMain: (m: Main) => void; data: WeightsResponse; canEdit: boolean }) {
+  const [open, setOpen] = useState(false);
+  const internal = group === 'internal';
+  const vals: Record<string, number> = internal ? main.w : main.ew;
+  const labels: Record<string, string> = internal ? DIM_LABEL : EASM_LABEL;
+  const colors: Record<string, string> = internal ? DIM_COLOR : EASM_COLOR;
+  const set = (dim: string, v: number) => setMain(internal ? { ...main, w: { ...main.w, [dim]: v }, preset: 'Custom' } : { ...main, ew: { ...main.ew, [dim]: v }, preset: 'Custom' });
   const applyPreset = (name: string) => {
     const p = data.presets[name];
     if (!p) return;
@@ -85,36 +95,70 @@ export default function MainScore({ main, setMain, data, canEdit }: { main: Main
       preset: name,
     });
   };
-  const sub = `How much each area counts in an asset's score${data.updated_at ? ` · last changed ${new Date(data.updated_at).toLocaleString()}` : ''}`;
-  const presets = (
-    <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Presets">
-      {Object.keys(data.presets || {}).map((name) => (
-        <button key={name} type="button" onClick={() => applyPreset(name)} disabled={!canEdit} aria-pressed={main.preset === name}
-          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${main.preset === name ? 'border-[#005B96] bg-[#EFF5FA] text-[#005B96]' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'} disabled:cursor-not-allowed disabled:opacity-50`}>
-          {name}
-        </button>
-      ))}
-    </div>
-  );
-  const head = 'mb-1 flex items-center justify-between gap-2 text-[12px] font-semibold text-slate-800';
+  const items = Object.keys(labels).map((k) => ({ key: k, label: labels[k], pct: vals[k], color: colors[k] }));
   return (
-    <Box title="Main score" sub={sub} right={presets} data-risk-main-score="">
-      <div className="grid gap-x-10 gap-y-3 px-4 py-3 lg:grid-cols-2">
-        <div className="min-w-0 space-y-1.5" data-main-group="internal">
-          <div className={head}><span>Internal assets</span><MiniTotal label="Total" total={sum(main.w)} /></div>
-          {(Object.keys(DIM_LABEL) as (keyof Internal)[]).map((dim) => (
-            <Slider key={dim} label={DIM_LABEL[dim]} color={DIM_COLOR[dim]} value={main.w[dim]} disabled={!canEdit}
-              onChange={(v) => setMain({ ...main, w: { ...main.w, [dim]: v }, preset: 'Custom' })} />
-          ))}
+    <>
+      <ParamCard data-main-group={group} wide={internal}
+        title={internal ? 'Internal assets' : 'EASM (websites)'}
+        sub={internal ? `Servers, PCs and other internal assets · ${items.length} areas · preset: ${main.preset}` : `Websites found by EASM · ${items.length} areas · preset: ${main.preset}`}
+        items={items} total={sum(vals)} onEdit={() => setOpen(true)} editLabel={canEdit ? 'Edit' : 'View'} />
+      <AnimatedModal isOpen={open} onClose={() => setOpen(false)} size="xl" title={internal ? 'Internal assets: main score' : 'EASM (websites): main score'}
+        subtitle="How much each area counts in the score. They must add up to 100%."
+        footer={
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11.5px] text-slate-500">Changes count once you press <b>Save</b> at the top of the page.</span>
+            <button type="button" onClick={() => setOpen(false)} className="rounded-md px-3 py-1.5 text-[12.5px] font-semibold text-white" style={{ background: '#005B96' }}>Done</button>
+          </div>
+        }>
+        <div className="space-y-3 p-4">
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Presets">
+            <span className="mr-1 text-[11.5px] text-slate-500">Presets:</span>
+            {Object.keys(data.presets || {}).map((name) => (
+              <button key={name} type="button" onClick={() => applyPreset(name)} disabled={!canEdit} aria-pressed={main.preset === name}
+                className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${main.preset === name ? 'border-[#005B96] bg-[#EFF5FA] text-[#005B96]' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'} disabled:cursor-not-allowed disabled:opacity-50`}>
+                {name}
+              </button>
+            ))}
+          </div>
+          <div className="space-y-2">
+            {items.map((it) => <Slider key={it.key} label={it.label} color={it.color} value={it.pct} disabled={!canEdit} onChange={(v) => set(it.key, v)} />)}
+          </div>
+          <Total label="Total" total={sum(vals)} />
         </div>
-        <div className="min-w-0 space-y-1.5" data-main-group="external">
-          <div className={head}><span>Websites</span><MiniTotal label="Total" total={sum(main.ew)} /></div>
-          {(Object.keys(EASM_LABEL) as (keyof External)[]).map((dim) => (
-            <Slider key={dim} label={EASM_LABEL[dim]} color={EASM_COLOR[dim]} value={main.ew[dim]} disabled={!canEdit}
-              onChange={(v) => setMain({ ...main, ew: { ...main.ew, [dim]: v }, preset: 'Custom' })} />
-          ))}
+      </AnimatedModal>
+    </>
+  );
+}
+
+export type ParamItem = { key: string; label: string; pct: number; color?: string; off?: boolean };
+
+/** The card shape every scoring block uses: title, every parameter with its %, a total, an Edit button and optional extra row. */
+export function ParamCard({ title, sub, items, total, onEdit, editLabel = 'Edit', extra, wide = false, ...rest }:
+  { title: string; sub: string; items: ParamItem[]; total?: number; onEdit: () => void; editLabel?: string; extra?: React.ReactNode; wide?: boolean } & Record<`data-${string}`, string>) {
+  return (
+    <section {...rest} className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white">
+      <header className="flex items-start gap-3 border-b border-slate-100 px-4 py-2.5">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[13.5px] font-semibold text-slate-900">{title}</h3>
+          <p className="text-[11.5px] text-slate-500">{sub}</p>
         </div>
-      </div>
-    </Box>
+        {total !== undefined ? <MiniTotal label="Total" total={total} zeroOk /> : null}
+        <button type="button" onClick={onEdit} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11.5px] font-semibold text-slate-700 hover:bg-slate-50">{editLabel}</button>
+      </header>
+      <ul className={`m-0 grid list-none gap-x-6 gap-y-1.5 px-4 py-2.5 ${wide ? 'sm:grid-cols-2 lg:grid-cols-5' : 'sm:grid-cols-2'}`}>
+        {items.map((it) => (
+          <li key={it.key} className={`min-w-0 ${it.off ? 'opacity-50' : ''}`} data-param={it.key}>
+            <div className="flex items-baseline justify-between gap-2 text-[12px]">
+              <span className="truncate text-slate-700" title={it.label}>{it.label}</span>
+              <span className="shrink-0 font-semibold tabular-nums" style={{ color: it.off ? '#94a3b8' : it.color ?? '#005B96' }}>{it.off ? 'off' : `${it.pct.toFixed(0)}%`}</span>
+            </div>
+            <div className="mt-0.5 h-1 rounded-full bg-slate-100">
+              <div className="h-1 rounded-full" style={{ width: `${it.off ? 0 : Math.min(100, it.pct)}%`, background: it.color ?? '#005B96' }} />
+            </div>
+          </li>
+        ))}
+      </ul>
+      {extra ? <div className="mt-auto border-t border-slate-100 px-4 py-2">{extra}</div> : null}
+    </section>
   );
 }
