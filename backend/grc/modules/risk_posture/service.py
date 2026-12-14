@@ -1493,19 +1493,6 @@ def compute_tenant_posture(
             db.rollback()
         except Exception:
             pass
-    # Risk-level SLA (risk_sla.py), read after today's snapshot is written; non-fatal like the snapshot.
-    try:
-        from .risk_sla import sla_status
-        sla = sla_status(db, tenant_id, rows)
-        for r in rows:
-            r["sla"] = sla.get(r.get("id"))
-    except Exception:
-        import logging
-        logging.getLogger(__name__).exception("risk SLA failed tenant=%s", tenant_id)
-        try:
-            db.rollback()
-        except Exception:
-            pass
 
     scored_rows = [r for r in rows if r["score"] is not None]
     if scored_rows:

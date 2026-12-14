@@ -48,18 +48,7 @@ const MUTED = '#64748B', FAINT = '#94A3B8', INK = '#0F172A';
 type AssetRow = RiskRow & {
   mode?: string | null; internet_facing?: boolean | null; is_internet_facing?: boolean | null; origin_source?: string | null; last_seen_source?: string | null;
   cde_environment?: boolean | null; total_vulns?: number | null; cia_known?: boolean; total_risks?: number | null;
-  /** risk-level SLA (risk_posture/risk_sla.py), only when the asset's level has a deadline */
-  sla?: { level: string; since: string; days_allowed: number; due: string; days_left: number; overdue: boolean };
 };
-
-/** "Overdue 3d" / "Due in 5d" against the risk-level SLA set in Admin › Risk scoring. */
-function SlaBadge({ sla }: { sla?: AssetRow['sla'] }) {
-  if (!sla) return null;
-  const t = `At ${sla.level} or worse since ${sla.since}; the SLA allows ${sla.days_allowed} days (due ${sla.due})`;
-  return sla.overdue
-    ? <span title={t} className="shrink-0 rounded bg-[#FDECEC] px-1.5 py-px text-[10px] font-bold text-[#991B1B]">Overdue {-sla.days_left}d</span>
-    : <span title={t} className="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-px text-[10px] font-semibold text-[#475569]">Due in {sla.days_left}d</span>;
-}
 type Dashboard = {
   assets: AssetRow[];
   sweep_hosts?: AssetRow[];
@@ -490,7 +479,6 @@ export default function RiskPostureWorkspace() {
                           <span className="flex items-center gap-2">
                             <span className="truncate text-[12.5px] font-semibold text-[#0F172A]">{a.name}</span>
                             <span className="shrink-0"><Pill tone={tone} /></span>
-                            <SlaBadge sla={a.sla} />
                           </span>
                           <span className="block truncate text-[11px] text-[#475569]">{topDriver(a)}</span>
                           <span className="block truncate text-[10.5px] text-[#94A3B8]">{isExternal(a) ? 'External' : 'Internal'} · criticality {a.criticality ? a.criticality.toLowerCase() : 'not assessed'}</span>

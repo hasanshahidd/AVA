@@ -442,7 +442,3 @@ def update_weights(
 from .telemetry_router import router as _telemetry_router  # noqa: E402
 
 router.include_router(_telemetry_router)
-# Risk-level SLA: settings (risk_sla.py); the dashboard rows carry each asset's SLA state.
-from .risk_sla import router as _sla_router  # noqa: E402
-
-router.include_router(_sla_router)

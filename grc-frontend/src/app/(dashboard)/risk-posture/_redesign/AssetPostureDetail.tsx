@@ -23,10 +23,10 @@ import type { CSSProperties, ReactNode } from 'react';
 import Link from 'next/link';
 import { BackLink } from '@/components/interactive/BackLink';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { X, RefreshCw, Sparkles, ExternalLink, SlidersHorizontal } from 'lucide-react';
+import { X, RefreshCw, Sparkles, ExternalLink } from 'lucide-react';
 import { assetsApi, riskPostureApi } from '@/lib/api';
 import { Drill } from '@/components/interactive';
-import AssetTelemetry from '../_telemetry/AssetTelemetry';
+import { AiGovernanceCard, ConnectedTelemetryCard } from '../_telemetry/AssetTelemetry';
 import { useToast } from '@/components/ui/ToastProvider';
 
 // ── shared design tokens (copied from RiskPostureWorkspace so the landing stays untouched) ──
@@ -51,8 +51,8 @@ const card: CSSProperties = { background: '#fff', border: `1px solid ${BORDER}`,
 const btn: CSSProperties = { border: '1px solid #E4E8EC', background: '#fff', color: SEC, borderRadius: 9, padding: '7px 12px', fontSize: 12, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', textDecoration: 'none' };
 const btnSm: CSSProperties = { ...btn, padding: '5px 10px', fontSize: 11.5 };
 const btnGreen: CSSProperties = { ...btn, background: AC, borderColor: AC, color: '#06342B', fontWeight: 600 };
-const lnkStyle: CSSProperties = { fontSize: 10.5, fontWeight: 600, color: ACSTRONG, whiteSpace: 'nowrap', textDecoration: 'none' };
-const lnkBtn: CSSProperties = { border: 0, background: 'none', padding: 0, fontSize: 10.5, fontWeight: 600, color: ACSTRONG, whiteSpace: 'nowrap', cursor: 'pointer' };
+const lnkStyle: CSSProperties = { fontSize: 11.5, fontWeight: 600, color: ACSTRONG, whiteSpace: 'nowrap', textDecoration: 'none' };
+const lnkBtn: CSSProperties = { border: 0, background: 'none', padding: 0, fontSize: 11.5, fontWeight: 600, color: ACSTRONG, whiteSpace: 'nowrap', cursor: 'pointer' };
 
 // ── types (the shapes we actually read; matches asset/[id]/page.tsx) ──
 type PerVuln = {
@@ -145,17 +145,23 @@ function Hbar({ label, sub, pct, pts, ev, col, link }: { label: string; sub: str
     </div>
   );
 }
-function MutedRow({ label, weight, note, link }: { label: string; weight: string; note: string; link?: ReactNode }) {
+/** One score dimension as a compact card: points, a severity bar, one line of evidence, its link. */
+function DimCard({ label, weight, known, pct, pts, ev, extra, link }: { label: string; weight: string; known: boolean; pct: number; pts: number; ev: string; extra?: ReactNode; link?: ReactNode }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '6px 0', borderBottom: '1px solid #F4F6F7', flexWrap: 'wrap' }}>
-      <span style={{ flex: '0 0 168px', minWidth: 0, opacity: 0.6 }}>
-        <span style={{ fontSize: 12, color: MUTED, fontWeight: 500, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
-        <span style={{ fontSize: 10, color: FAINT, display: 'block' }}>{weight} · muted</span>
+    <div data-dim-card={label} style={{ ...card, padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+        <b style={{ fontSize: 13, flex: 1, minWidth: 0, color: known ? INK : MUTED }}>{label}</b>
+        <b className="mono" style={{ fontSize: 13, color: known && pts > 0 ? INK : FAINT }}>{known ? `+${pts}` : '—'}<span style={{ fontWeight: 400, fontSize: 11, color: FAINT }}> pts</span></b>
+      </div>
+      <span style={{ height: 6, borderRadius: 99, background: '#F0F3F5', overflow: 'hidden', display: 'block' }}>
+        <i style={{ display: 'block', height: '100%', width: `${known ? Math.min(100, Math.max(0, pct)) : 0}%`, background: sevCol(pct), borderRadius: 99 }} />
       </span>
-      <span style={{ flex: '1 1 70px', minWidth: 56, height: 8, borderRadius: 99, background: '#F0F3F5', display: 'block', opacity: 0.6 }} />
-      <span style={{ flex: '0 0 158px', fontSize: 10.5, color: FAINT, textAlign: 'right', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{note}</span>
-      <b style={{ flex: '0 0 52px' }} />
-      {link ? <span style={{ flex: '0 0 92px', textAlign: 'right', whiteSpace: 'nowrap' }}>{link}</span> : null}
+      <div style={{ fontSize: 12, color: known ? SEC : MUTED }}>{ev}</div>
+      {extra ? <div style={{ fontSize: 11.5, color: MUTED }}>{extra}</div> : null}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 'auto', paddingTop: 2 }}>
+        <span style={{ fontSize: 11.5, color: FAINT, flex: 1, minWidth: 0 }}>{weight}</span>
+        {link}
+      </div>
     </div>
   );
 }
@@ -425,7 +431,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
           })}
           <div style={{ fontSize: 10, color: FAINT, marginTop: 8 }}>Observed from outside via EASM — no agent on this asset. Unknown signals are excluded, never zeroed.</div>
         </Card>
-        <AssetTelemetry assetId={d.asset?.id} name={d.asset?.name ?? 'this asset'} telemetry={(d as any).telemetry} points={d.contributions?.telemetry} />
+        <div style={{ marginBottom: 10 }}><ConnectedTelemetryCard assetId={d.asset?.id} name={d.asset?.name ?? 'this asset'} telemetry={(d as any).telemetry} /></div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(280px,100%),1fr))', gap: 12, alignItems: 'stretch' }}>
           <Card title="Top contributors" sub="fix these to shrink the external surface" grow>
@@ -480,11 +486,14 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   ];
   const evidence = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk'): string => {
     switch (k) {
-      case 'vuln': return `${comp.vuln.active_count} active${comp.vuln.total_linked > comp.vuln.active_count ? ` of ${comp.vuln.total_linked}` : ''} · ${comp.vuln.by_severity?.critical ?? 0} crit / ${comp.vuln.by_severity?.high ?? 0} high / ${comp.vuln.by_severity?.medium ?? 0} med${kev ? ` · ${kev} KEV` : ''}${comp.vuln.raw_points != null ? ` · ${comp.vuln.raw_points} severity-weighted pts` : ''}`;
-      case 'cis': return comp.cis.total === 0 ? 'no CIS rules in the library yet' : comp.cis.pass_rate != null ? `${comp.cis.pass_rate}% pass · ${comp.cis.passed}/${comp.cis.total} rules · ${comp.cis.failed} fail${comp.cis.errored ? ` · ${comp.cis.errored} errored` : ''}${comp.cis.skipped ? ` · ${comp.cis.skipped} n/a` : ''}${comp.cis.never_scanned ? ` · ${comp.cis.never_scanned} never-scanned` : ''}` : 'not scanned yet';
-      case 'cia': return comp.cia.auto_derived ? 'auto · derived Medium from criticality (unconfirmed) — set explicit C/I/A to confirm' : `C${comp.cia.confidentiality ?? '–'} · I${comp.cia.integrity ?? '–'} · A${comp.cia.availability ?? '–'} · criticality ${asset.criticality || '—'}`;
-      case 'ctrl': return `${comp.ctrl.coverage_pct}% covered · ${comp.ctrl.linked_count} of ${comp.ctrl.target} controls linked`;
-      case 'risk': return `${comp.risk.active_count} active${comp.risk.total_linked > comp.risk.active_count ? ` of ${comp.risk.total_linked} linked` : ''}`;
+      case 'vuln': {
+        const v = comp.vuln, crit = v.by_severity?.critical ?? 0, high = v.by_severity?.high ?? 0;
+        return `${v.active_count} open finding${v.active_count === 1 ? '' : 's'}${crit || high ? ` · ${crit} critical, ${high} high` : ''}${kev ? ` · ${kev} actively exploited` : ''}`;
+      }
+      case 'cis': return comp.cis.total === 0 ? 'No CIS rules in the library yet' : comp.cis.pass_rate != null ? `${comp.cis.pass_rate}% of ${comp.cis.total} rules pass · ${comp.cis.failed} fail` : 'Not scanned yet';
+      case 'cia': return comp.cia.auto_derived ? 'Not confirmed: Medium, taken from criticality' : `C${comp.cia.confidentiality ?? '–'} · I${comp.cia.integrity ?? '–'} · A${comp.cia.availability ?? '–'} · criticality ${asset.criticality || 'not set'}`;
+      case 'ctrl': return `${comp.ctrl.coverage_pct}% covered (${comp.ctrl.linked_count} of ${comp.ctrl.target} controls)`;
+      case 'risk': return `${comp.risk.active_count} active risk${comp.risk.active_count === 1 ? '' : 's'}${comp.risk.total_linked > comp.risk.active_count ? ` of ${comp.risk.total_linked} linked` : ''}`;
     }
   };
   const dimLink = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk', muted: boolean): ReactNode => {
@@ -522,8 +531,6 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   const maxCIA = Math.max(form.confidentiality_rating, form.integrity_rating, form.availability_rating);
   const derivedCrit = maxCIA >= 5 ? 'Critical' : maxCIA >= 4 ? 'High' : maxCIA >= 3 ? 'Medium' : 'Low';
 
-  const ciaSet = !comp.cia.missing;
-
   return (
     <div className="inv2" style={root}>
       <style>{`.mono{font-variant-numeric:tabular-nums}`}</style>
@@ -535,29 +542,36 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
         </>
       ))}
 
-      {/* Business impact & scoring inputs opener → CIA modal */}
-      <div style={{ ...card, marginBottom: 12 }}>
-        <div onClick={() => setOpen(true)} style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '10px 14px', cursor: 'pointer' }}>
-          <span style={{ width: 30, height: 30, borderRadius: 9, background: '#EFF5FA', color: ACSTRONG, display: 'grid', placeItems: 'center', flex: 'none' }}><SlidersHorizontal size={15} /></span>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <b style={{ fontSize: 12.5 }}>Business impact &amp; scoring inputs</b>
-            <div style={{ fontSize: 11, color: MUTED }}>CIA ratings <b style={{ color: ciaSet ? '#1F7A54' : '#9A6410' }}>{ciaSet ? `set · derived ${asset.criticality || derivedCrit}` : `auto · ${derivedCrit} (unconfirmed)`}</b> · customer-facing {form.is_customer_facing ? 'yes' : 'no'} · regulated data {rdBucket(form.regulated_data_type).toLowerCase()} — set them to confirm this score{isDirty ? <span style={{ color: '#9A6410' }}> · ● unsaved</span> : null}</div>
-          </div>
-          <span style={{ fontSize: 11.5, fontWeight: 600, color: ACSTRONG }}>Edit ›</span>
-        </div>
+      {/* Row 1: connected telemetry and CAIVA AI governance side by side (stacked on narrow screens) */}
+      <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2" style={{ marginBottom: 10 }}>
+        <ConnectedTelemetryCard assetId={asset.id} name={asset.name} telemetry={(d as any).telemetry} />
+        <AiGovernanceCard assetId={asset.id} telemetry={(d as any).telemetry} />
       </div>
 
-      {/* Why this score — real known dims as weighted bars, unknowns muted */}
-      <Card title="Why this score" sub={`weighted dimensions · unknowns excluded & weights renormalise · total ${d.score ?? '—'}/100 · bar = dimension severity, number = points added`} grow>
-        {DIMS.map((dim) => {
-          const c = comp[dim.key];
-          if (!c.known) return <MutedRow key={dim.key} label={dim.label} weight={`${Math.round(d.weights[dim.key] * 100)}%`} note="not assessed → excluded" link={dimLink(dim.key, true)} />;
-          const pct = Math.round((c.score ?? 0) * 100);
-          return <Hbar key={dim.key} label={dim.label} sub={`${effPct(dim.key)}% of live weight · ${dim.desc}`} pct={pct} pts={d.contributions[dim.key]} col={sevCol(pct)} ev={evidence(dim.key)} link={dimLink(dim.key, false)} />;
+      {/* Row 2: the three main score dimensions. Unknown ones are muted and left out of the score, never zero. */}
+      <div id="risk-dimensions" className="grid grid-cols-1 gap-2.5 md:grid-cols-3" style={{ marginBottom: 10 }}>
+        {(['vuln', 'cis', 'cia'] as const).map((k) => {
+          const c = comp[k], dim = DIMS.find((x) => x.key === k)!;
+          return (
+            <DimCard key={k} label={k === 'cia' ? 'Business impact' : dim.label} known={c.known} pct={Math.round((c.score ?? 0) * 100)} pts={d.contributions[k]}
+              weight={c.known ? `${effPct(k)}% of the score` : 'not assessed · left out'}
+              ev={c.known ? evidence(k) : 'No data yet, so it is left out of the score (not counted as zero).'}
+              extra={k === 'cia' ? <>Customer-facing {form.is_customer_facing ? 'yes' : 'no'} · regulated data {rdBucket(form.regulated_data_type).toLowerCase()}{isDirty ? <span style={{ color: '#9A6410' }}> · unsaved</span> : null}</> : undefined}
+              link={dimLink(k, !c.known)} />
+          );
         })}
-        <div style={{ fontSize: 10, color: FAINT, marginTop: 8 }}>Excluded dimensions are left out of the score rather than counted as zero, so the number isn&apos;t artificially low. Data quality {d.data_quality}% · {d.known_dimensions.length} of 5 signals known.</div>
-      </Card>
-      <AssetTelemetry assetId={asset.id} name={asset.name} telemetry={(d as any).telemetry} points={(d.contributions as Record<string, number>).telemetry} />
+      </div>
+      <div style={{ ...card, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '6px 20px', padding: '8px 14px', marginBottom: 12, fontSize: 12 }}>
+        {(['ctrl', 'risk'] as const).map((k) => (
+          <span key={k} style={{ display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+            <b style={{ color: SEC, fontWeight: 600 }}>{DIMS.find((x) => x.key === k)!.label}</b>
+            <span style={{ color: MUTED }}>{comp[k].known ? evidence(k) : 'not assessed, left out'}</span>
+            {comp[k].known ? <b className="mono" style={{ color: d.contributions[k] > 0 ? INK : FAINT }}>+{d.contributions[k]} pts</b> : null}
+            {dimLink(k, !comp[k].known)}
+          </span>
+        ))}
+        <span style={{ marginLeft: 'auto', fontSize: 11.5, color: FAINT }}>Data quality {d.data_quality}% · {d.known_dimensions.length} of 5 signals measured</span>
+      </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(300px,100%),1fr))', gap: 12, alignItems: 'stretch' }}>
         {/* Top contributors — the real findings adding the most risk */}

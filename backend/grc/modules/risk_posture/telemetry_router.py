@@ -85,7 +85,7 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     added = _present(db, tenant_id, cat)
     visible = _visible(added, cat)
     stored = _stored(db, tenant_id)
-    migrated = isinstance(stored, dict) and ("version" not in stored or any(
+    migrated = isinstance(stored, dict) and (stored.get("version") != tel.CONFIG_VERSION or any(
         isinstance(c, dict) and "share" in c for c in (stored.get("categories") or {}).values()))
     defaults = tel.with_connector_shares_100(tel.default_config(cat), visible)
     # a config saved before a built-in source existed gets its connected bars rescaled to 100 with it (scores do not change)
@@ -108,7 +108,7 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
             continue
         # connected first, then added, then the rest; by name inside each
         boxes = sorted((box(ck, p) for p in srcs), key=lambda b: (not b["connected"], not b["added"], b["label"].lower()))
-        types.append({"key": ck, "label": c["label"], "group": tel.group_of(ck), "fresh_days": int(c["fresh_days"]), "sources": boxes})
+        types.append({"key": ck, "label": c["label"], "groups": list(tel.groups_of(ck)), "fresh_days": int(c["fresh_days"]), "sources": boxes})
     # every connector is listed (owner rule): those that put nothing on an asset (transcription, a ticketing tool
     # without asset fields) are shown with scores=False and never have a bar
     from grc.modules.connectors.registry import list_providers
@@ -121,7 +121,7 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
         t = by_key.get(p.category)
         if t is None:
             t = by_key[p.category] = {"key": p.category, "label": NO_SCORE_LABELS.get(p.category, p.category.replace("_", " ").title()),
-                                      "group": "internal", "fresh_days": 0, "sources": [], "scores": False}
+                                      "groups": [], "fresh_days": 0, "sources": [], "scores": False}
             types.append(t)
         mine = all_added.get(p.category, {})
         t["sources"].append({"key": p.provider, "label": tel.source_label(p.provider), "added": p.provider in mine,

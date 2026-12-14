@@ -89,7 +89,6 @@ celery_app = Celery(
         # Help Desk email -> ticket inbox poll, beat-driven.
         "grc.tasks.helpdesk_mail",
         "grc.tasks.contracts_renewal",
-        "grc.tasks.risk_snapshots",  # daily risk snapshot: the risk-level SLA clock
         # Help Desk preventive maintenance (recurring scheduled tickets), beat-driven.
         "grc.tasks.helpdesk_maintenance",
         "grc.tasks.helpdesk_digest",  # Help Desk per-agent daily digest email (night-b)
@@ -183,7 +182,6 @@ celery_app.conf.update(
         "grc.tasks.helpdesk_escalation.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_mail.*": {"queue": "parsing"},
         "grc.tasks.contracts_renewal.*": {"queue": "parsing"},
-        "grc.tasks.risk_snapshots.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_maintenance.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_digest.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_itsm_sync.*": {"queue": "parsing"},
@@ -409,12 +407,6 @@ celery_app.conf.update(
         # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
         "contracts-renewal-alerts": {
             "task": "grc.tasks.contracts_renewal.renewal_alerts",
-            "schedule": 24 * 60 * 60,
-            "options": {"queue": "parsing"},
-        },
-        # Daily per-asset risk snapshot, so the risk-level SLA clock has a row per day (risk_posture/risk_sla.py).
-        "risk-snapshots-daily": {
-            "task": "grc.tasks.risk_snapshots.daily_risk_snapshots",
             "schedule": 24 * 60 * 60,
             "options": {"queue": "parsing"},
         },

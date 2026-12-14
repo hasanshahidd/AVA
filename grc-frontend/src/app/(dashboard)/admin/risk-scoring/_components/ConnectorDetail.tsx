@@ -31,12 +31,12 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2 border-b border-slate-200 px-4 py-3">
         <div className="min-w-0 flex-1">
           <p className="text-[11.5px] text-slate-500">
-            {ty.label} · <span className="font-semibold text-emerald-700">Connected</span>
+            {ty.label} · {s.connected ? <span className="font-semibold text-emerald-700">Connected</span> : <span className="font-semibold text-slate-500">Not reporting yet</span>}
             {fields ? <> · reports {fields.assets_reported ?? '—'} device{fields.assets_reported === 1 ? '' : 's'}</> : null}
           </p>
           <p className="mt-1 max-w-[680px] text-[11px] leading-[1.45] text-slate-600">
             <b>How it counts:</b> the ticked checks and fields below add up to 100% and give {s.label} a score of 0–100 on each
-            {ty.group === 'external' ? ' website' : ' internal asset'} it reports. Its bar sets how much that score counts next to the other connectors that report the same asset.
+            asset it reports. Its bar on the page sets how much that score counts next to the other connectors that report the same asset.
           </p>
         </div>
         <div className="w-[300px] max-w-full">

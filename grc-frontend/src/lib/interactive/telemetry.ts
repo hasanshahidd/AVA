@@ -17,8 +17,8 @@ export type TelRule = { when: boolean } | { values: string[]; mode: 'in' | 'not_
 /** One check or field of one connector: ticked or not, its share of that connector (the ticked shares add up to 100),
     and for a field without a built-in rule the admin's own `rule` (no rule = not counted yet). */
 export type TelItemCfg = { enabled: boolean; share: number; rule?: TelRule | null };
-/** `share`: this connector's bar (the connected connectors of a group add up to 100). */
-export type TelSourceCfg = { share: number; items: Record<string, TelItemCfg> };
+/** A connector's two bars: `share` on internal assets, `external_share` on websites (per group the connected connectors add up to 100). */
+export type TelSourceCfg = { share: number; external_share: number; items: Record<string, TelItemCfg> };
 /** `sources`: per connector key (a provider). */
 export type TelCategoryCfg = { fresh_days: number; sources: Record<string, TelSourceCfg> };
 /** `weight`: the most connector data can add, as a % of the gap between the main score and 100. */
@@ -29,9 +29,10 @@ export type TelCheck = { key: string; label: string; points: string; source: str
 /** scores false = the connector puts nothing on an asset (transcription, a ticketing tool without asset fields): listed, never a bar */
 /** builtin = CAIVA's own reading (AI usage), not a connector to add */
 export type TelSource = { key: string; label: string; added: boolean; connected: boolean; checks: TelCheck[]; scores?: false; builtin?: boolean };
-/** `group`: the assets the type's connectors score: "external" = websites (EASM), "internal" = the rest. */
+/** "internal" = internal assets, "external" = websites. A connector counts on whichever kind of asset it reports. */
 export type TelGroup = 'internal' | 'external';
-export type TelType = { key: string; label: string; group: TelGroup; fresh_days: number; sources: TelSource[]; scores?: false };
+/** `groups`: the asset groups the type's connectors can count on (AI usage: internal only; types that never score: none). */
+export type TelType = { key: string; label: string; groups: TelGroup[]; fresh_days: number; sources: TelSource[]; scores?: false };
 export type TelCatalog = Record<string, { label: string; providers?: { provider: string; label: string }[]; factors: Record<string, { label: string; source: string; points: string }> }>;
 
 /** One factor on one asset, as GET /risk-posture/asset/{id} returns it in `telemetry.factors`. */
