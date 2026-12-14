@@ -23,6 +23,10 @@ import { GuardChips } from '../_guard';
 import { Box, BTN, Chip, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip } from '../_ui';
 import { kindLabel, originHref, SourceMark } from '../_real';
 
+// a deploy restarts the server for ~20-30 s: keep retrying (and keep what is on screen) before showing an error
+const RESTART_RETRIES = 10;
+const RESTART_RETRY_MS = 3000;
+
 const PAGE = 50;
 const SHOW = [['all', 'All answers'], ['failed', 'Failed only'], ['error', 'Errors'], ['reviewed', 'Marked by a person']] as const;
 
@@ -220,12 +224,13 @@ export default function TestResultsPage() {
   const meta = useQuery({ queryKey: KEYS.meta, queryFn: api.meta });
   const exp = useQuery({
     queryKey: KEYS.exp(id), queryFn: () => api.exp(id), enabled: Number.isFinite(id),
+    retry: RESTART_RETRIES, retryDelay: RESTART_RETRY_MS,
     refetchInterval: (x) => (x.state.data && ACTIVE.includes(x.state.data.status) ? 3000 : false),
   });
   const active = !!exp.data && ACTIVE.includes(exp.data.status);
   const res = useQuery({
     queryKey: [...KEYS.results(id), q], queryFn: () => api.results(id, q),
-    enabled: Number.isFinite(id), refetchInterval: active ? 3000 : false,
+    enabled: Number.isFinite(id), refetchInterval: active ? 3000 : false, retry: RESTART_RETRIES, retryDelay: RESTART_RETRY_MS,
   });
   const failedQ = useQuery({
     queryKey: [...KEYS.results(id), 'failed-count'], queryFn: () => api.results(id, { filter: 'failed', offset: 0, limit: 1 }),
@@ -248,7 +253,7 @@ export default function TestResultsPage() {
       message: `"${exp.data?.name}" and every answer and score are deleted.` });
     if (!ok) return;
     setBusy('delete');
-    try { await api.remove(id); qc.invalidateQueries({ queryKey: KEYS.list }); router.push('/ai/evaluations'); }
+    try { await api.remove(id); qc.invalidateQueries({ queryKey: KEYS.list }); router.push('/ai/evaluations?results=1'); }
     catch (x) { setMsg(errText(x, 'delete this test')); setBusy(''); }
   };
   const exportAs = async (format: 'json' | 'pdf') => {
@@ -258,7 +263,7 @@ export default function TestResultsPage() {
   };
 
   if (!Number.isFinite(id)) return <Failed text="This is not a test address." />;
-  if (exp.isError) return <Failed text={errText(exp.error, 'view this test')} retry={() => exp.refetch()} />;
+  if (exp.isError && !exp.data) return <Failed text={errText(exp.error, 'view this test')} retry={() => exp.refetch()} />;
   if (!exp.data) return <Loading what="the test" />;
   const e = exp.data;
   const real = !!e.data_source;
@@ -352,7 +357,7 @@ export default function TestResultsPage() {
                 ))}
               </div>
             )}>
-            {res.isError ? <Failed text={errText(res.error, 'load the answers')} retry={() => res.refetch()} />
+            {res.isError && !res.data ? <Failed text={errText(res.error, 'load the answers')} retry={() => res.refetch()} />
               : res.isLoading ? <Loading what="the answers" />
                 : (
                   <ol className="m-0 flex list-none flex-col gap-2 p-3">

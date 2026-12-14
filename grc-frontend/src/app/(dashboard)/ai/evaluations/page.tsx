@@ -70,7 +70,8 @@ export default function TestsPage() {
   const rows = list.data?.experiments ?? [];
   const total = Object.values(list.data?.counts ?? {}).reduce((a, b) => a + b, 0);
   // no test yet: the Tests tab opens straight on the New test form (owner 2026-12-14)
-  const none = !!list.data && total === 0 && !status && !gate && !model && !query && !!meta.data?.can_edit;
+  const askedForResults = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('results');
+  const none = !askedForResults && !!list.data && total === 0 && !status && !gate && !model && !query && !!meta.data?.can_edit;
   useEffect(() => { if (none) router.replace('/ai/evaluations/new'); }, [none, router]);
   const toggle = (id: number) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= 6 ? p : [...p, id]));
   const clear = () => { setStatus(null); setGate(null); setModel(null); setQText(''); setQuery(''); };
@@ -102,11 +103,11 @@ export default function TestsPage() {
               : !total ? (
                 <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-white px-4 py-4 text-[13px]" style={{ borderColor: T.border, color: T.ink2 }} data-ai-eval-empty="">
                   <FlaskConical size={18} style={{ color: T.base }} aria-hidden />
-                  No tests yet: ask a model one question, run a question set, or score real replies.
+                  No results yet: start a test and its results appear here.
                   {newTest}
                 </div>
               ) : (
-                <Box title={`Tests (${total})`} icon={FlaskConical} data-ai-eval-list=""
+                <Box title={`Results (${total})`} icon={FlaskConical} data-ai-eval-list=""
                   sub={picked.length === 1 ? 'Tick one more test to compare.' : 'Click a test for its answers and scores. Tick two or more to compare them.'}>
                   <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: T.border, background: T.subtle }}>
                     <form role="search" onSubmit={(e) => { e.preventDefault(); setQuery(qText.trim()); }} className="relative min-w-[180px] flex-1">

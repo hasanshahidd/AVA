@@ -36,35 +36,42 @@ const status = (e: unknown) => (e as { response?: { status?: number } })?.respon
 
 /** A model to call: a connection and the model name it is sent. */
 type Pick = { conn: number | null; model: string };
-type Opt = { value: string; label: string; conn: number; model: string; same: string; typed?: boolean };
+type Opt = { value: string; label: string; group: string; conn: number; model: string; same: string; typed?: boolean };
 const enc = (p: Pick) => (p.conn ? `${p.conn}::${p.model}` : '');
 
-/** One flat list, each (provider, model) once: the AI gateway's model names first ("caiva-chat (OpenAI · gpt-4o-mini)"),
- *  then every other model ("gpt-4o (OpenAI)"); a connection that lists no models takes a typed name. */
+/** One list grouped by provider, each (provider, model) once. The heading names the AI gateway model on that
+ *  provider ("caiva-chat (OpenAI)") and the models sit under it ("gpt-4o-mini", "gpt-4o"); a model the gateway
+ *  routes is called through the gateway's connection. A connection that lists no models takes a typed name. */
 function modelOptions(m: Meta): Opt[] {
   const byId = new Map(m.connections.map((c) => [c.id, c]));
+  const provOf = (id: number) => byId.get(id)?.provider ?? String(id);
+  const plabel = new Map(m.connections.map((c) => [c.provider, c.provider_label]));
+  const names = new Map<string, string[]>();
+  m.gateway_models.forEach((g) => { const k = provOf(g.connection_id); names.set(k, [...(names.get(k) ?? []), g.name]); });
+  const group = (prov: string) => {
+    const label = plabel.get(prov) ?? 'AI gateway';
+    const gw = Array.from(new Set(names.get(prov) ?? []));
+    return gw.length ? `${gw.join(' / ')} (${label})` : label;
+  };
   const seen = new Set<string>();
   const out: Opt[] = [];
-  m.gateway_models.forEach((g) => {
-    const c = byId.get(g.connection_id);
-    const same = `${c?.provider ?? g.connection_id}|${g.model}`;
+  const add = (conn: number, prov: string, model: string) => {
+    const same = `${prov}|${model}`;
     if (seen.has(same)) return;
     seen.add(same);
-    out.push({ value: `${g.connection_id}::${g.model}`, label: `${g.name} (${c?.provider_label ?? 'AI gateway'} · ${g.model})`, conn: g.connection_id, model: g.model, same });
-  });
+    out.push({ value: `${conn}::${model}`, label: model, group: group(prov), conn, model, same });
+  };
+  m.gateway_models.forEach((g) => add(g.connection_id, provOf(g.connection_id), g.model));
   m.connections.forEach((c) => {
     if (!c.models.length) {
-      out.push({ value: `${c.id}::`, label: `Another ${c.provider_label} model (type its name, ${c.name})`, conn: c.id, model: '', same: `${c.id}|`, typed: true });
+      out.push({ value: `${c.id}::`, label: `Another model (type its name, ${c.name})`, group: group(c.provider), conn: c.id, model: '', same: `${c.id}|`, typed: true });
       return;
     }
-    c.models.forEach((model) => {
-      const same = `${c.provider}|${model}`;
-      if (seen.has(same)) return;
-      seen.add(same);
-      out.push({ value: `${c.id}::${model}`, label: `${model} (${c.provider_label})`, conn: c.id, model, same });
-    });
+    c.models.forEach((model) => add(c.id, c.provider, model));
   });
-  return out;
+  // headings in first-seen order, models kept together under their heading
+  const order = Array.from(new Set(out.map((o) => o.group)));
+  return order.flatMap((g) => out.filter((o) => o.group === g));
 }
 
 /** The option a pick shows as: its own, else the one for the same provider and model (a de-duplicated copy). */
@@ -90,7 +97,11 @@ function ModelSelect({ meta, opts, value, onChange, label, id }: { meta: Meta; o
       <select id={id} aria-label={label ? undefined : 'Judge model'} value={cur?.value ?? ''} className={INPUT} style={{ borderColor: T.border, color: T.text }}
         onChange={(e) => { const o = opts.find((x) => x.value === e.target.value); onChange(o ? { conn: o.conn, model: o.model } : { conn: null, model: '' }); }}>
         <option value="">Choose a model…</option>
-        {opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        {Array.from(new Set(opts.map((o) => o.group))).map((g) => (
+          <optgroup key={g} label={g}>
+            {opts.filter((o) => o.group === g).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </optgroup>
+        ))}
       </select>
       {cur?.typed && <input value={value.model} onChange={(e) => onChange({ conn: value.conn, model: e.target.value.trim() })} placeholder="Model name, as the service calls it"
         aria-label="Model name" className={`${INPUT} font-mono`} style={{ borderColor: T.border, color: T.text }} autoComplete="off" spellCheck={false} />}
@@ -316,7 +327,8 @@ export default function NewTestPage() {
   const estErr = est.isError ? errText(est.error, 'estimate the cost') : null;
   const textOff = real && !!estErr && /kept|keep/i.test(estErr);
   const sameModel = !real && f.target.conn === judge.conn && f.target.model === judge.model;
-  const judgeLabel = optionOf(options, m, judge)?.label ?? judge.model;
+  const judgeOpt = optionOf(options, m, judge);
+  const judgeLabel = judgeOpt ? `${judgeOpt.label} · ${judgeOpt.group}` : judge.model;
 
   const start = async () => {
     if (!body) return;
@@ -339,7 +351,7 @@ export default function NewTestPage() {
   return (
     <div className="flex min-h-0 flex-col" data-ai-eval-new>
       <EvalHeader title="New test" sub="Pick what to test, then what to check."
-        actions={<><CostLimit meta={m} /><Link href="/ai/evaluations" className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</Link></>} />
+        actions={<><CostLimit meta={m} /><Link href="/ai/evaluations?results=1" className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</Link></>} />
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-3 pb-4">
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="What to test" data-ai-eval-kind={f.kind}>
