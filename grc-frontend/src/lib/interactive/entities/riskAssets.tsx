@@ -26,6 +26,8 @@ export type RiskRow = {
   is_external?: boolean | null; unit?: string | null; owner_id?: number | null; department?: string | null;
   score: number | null; band: { label: string; description?: string }; data_quality: number;
   known_dimensions: string[]; contributions: Record<string, number>;
+  /** points connector data / AI governance added (dim "added.connector" / "added.ai" filters on them) */
+  added?: { connector: number; ai: number };
   cis_pass_rate?: number | null; active_vulns?: number | null; control_coverage_pct?: number | null; active_risks?: number | null;
   /** set by applyRiskFilters: hosts a rolled-up row stands for · points of the filtered dimension */
   _hosts?: number; _pts?: number;
@@ -70,6 +72,7 @@ const passList = (v: string, f?: string) => {
   const inc = dec.include(f).map((x) => x.toLowerCase()), exc = dec.exclude(f).map((x) => x.toLowerCase());
   return (!inc.length || inc.includes(v)) && !exc.includes(v);
 };
+const addedKey = (dim: string) => (dim === 'added.connector' ? 'connector' : dim === 'added.ai' ? 'ai' : null);
 /** The rows a filter set means. Pure; the page's tile numbers and this entity's totals both come from it. */
 export function applyRiskFilters(all: RiskRow[], f: Filters, q?: string, matchOn?: string[]): RiskRow[] {
   const scored = dec.bool(f.scored), vulns = dec.bool(f.has_vulns), noCtrl = dec.bool(f.no_controls);
@@ -81,9 +84,9 @@ export function applyRiskFilters(all: RiskRow[], f: Filters, q?: string, matchOn
     (scored == null || (a.score != null) === scored) &&
     (vulns == null || ((a.active_vulns ?? 0) > 0) === vulns) &&
     (noCtrl == null || (!a.is_external && (a.control_coverage_pct ?? 0) === 0) === noCtrl) &&
-    (!f.dim || (a.known_dimensions ?? []).includes(f.dim)) &&
+    (!f.dim || (addedKey(f.dim) ? (a.added?.[addedKey(f.dim)!] ?? 0) > 0 : (a.known_dimensions ?? []).includes(f.dim))) &&
     matches(text, ...fields.map((k) => (a as Record<string, unknown>)[k] as string)),
-  ).map((a) => (f.dim ? { ...a, _pts: a.contributions?.[f.dim] ?? 0 } : a));
+  ).map((a) => (f.dim ? { ...a, _pts: (addedKey(f.dim) ? a.added?.[addedKey(f.dim)!] : a.contributions?.[f.dim]) ?? 0 } : a));
 }
 
 type Dash = { assets: RiskRow[]; sweep_hosts?: RiskRow[] };

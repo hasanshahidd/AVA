@@ -44,8 +44,10 @@ export type TelFactor = {
 export type AssetTelemetryData = {
   score: number; known: boolean; state: TelState; by_category: Record<string, TelState>; factors: TelFactor[];
   enabled: boolean; weight: number; label: string; counted: boolean;
-  /** score = base_score + uplift; uplift = (100 - base_score) x score x weight, and factors[].points sum to it */
+  /** final = base_score + uplift; uplift = (100 - base_score) x rate, rate = (C x connector_score + A x ai_score) / (M + C + A)
+   *  over the blocks with data here (the four weights of Risk scoring); factors[].points sum to the uplift */
   base_score: number | null; uplift: number;
+  rate?: number; connector_score?: number; ai_score?: number; main_weight?: number; connector_weight?: number; ai_weight?: number;
 };
 
 export type TelAssetRow = {

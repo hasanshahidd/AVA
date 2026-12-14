@@ -26,7 +26,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, RefreshCw, Sparkles, ExternalLink } from 'lucide-react';
 import { assetsApi, riskPostureApi } from '@/lib/api';
 import { Drill } from '@/components/interactive';
-import { AiGovernanceCard, ConnectedTelemetryCard } from '../_telemetry/AssetTelemetry';
+import { AiGovernanceCard, ConnectedTelemetryCard, ScoreMakeup, hasAiData } from '../_telemetry/AssetTelemetry';
 import { useToast } from '@/components/ui/ToastProvider';
 
 // ── shared design tokens (copied from RiskPostureWorkspace so the landing stays untouched) ──
@@ -419,6 +419,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
 <b>Externally-discovered</b> — scored on outside-in exposure (TLS, headers, transport, email auth, known CVEs), <b>not</b> CIA / CIS / controls.
         </div>
 
+        <div style={{ ...card, padding: '8px 14px', marginBottom: 10 }}><ScoreMakeup score={data.score} telemetry={(d as any).telemetry} external /></div>
         <Card title="Why this score" sub={`weighted outside-in signals · total ${data.score ?? '—'}/100 · bar = signal severity, number = points added`} grow>
           {comps.length === 0 ? (
             <div style={{ fontSize: 12, color: MUTED }}>{d.health?.reason || 'Not probed yet — run an external discovery to grade exposure.'}</div>
@@ -542,10 +543,11 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
         </>
       ))}
 
-      {/* Row 1: connected telemetry and CAIVA AI governance side by side (stacked on narrow screens) */}
-      <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2" style={{ marginBottom: 10 }}>
+      <div style={{ ...card, padding: '8px 14px', marginBottom: 10 }}><ScoreMakeup score={d.score} telemetry={(d as any).telemetry} external={false} /></div>
+      {/* Row 1: connected telemetry and CAIVA AI governance side by side; the AI card only where AI use was read (PCs) */}
+      <div className={`grid grid-cols-1 gap-2.5 ${hasAiData((d as any).telemetry) ? 'lg:grid-cols-2' : ''}`} style={{ marginBottom: 10 }}>
         <ConnectedTelemetryCard assetId={asset.id} name={asset.name} telemetry={(d as any).telemetry} />
-        <AiGovernanceCard assetId={asset.id} telemetry={(d as any).telemetry} />
+        {hasAiData((d as any).telemetry) ? <AiGovernanceCard assetId={asset.id} telemetry={(d as any).telemetry} /> : null}
       </div>
 
       {/* Row 2: the three main score dimensions. Unknown ones are muted and left out of the score, never zero. */}

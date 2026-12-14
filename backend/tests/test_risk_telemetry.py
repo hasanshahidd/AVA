@@ -752,3 +752,10 @@ def test_one_connector_percent_for_every_asset():
     base = {"score": 40.0, "band": {"label": "watch"}, "contributions": {}}
     assert tel.apply_uplift(base, t_int, cfg)["score"] == tel.apply_uplift(base, {**t_int, "external": True}, cfg)["score"] == round(40 + 60 * t_int["score"] * 0.2, 1)
     assert "external_weight" not in cfg
+
+
+def test_added_split_sums_connector_and_ai_points_apart():
+    from grc.modules.risk_posture.telemetry import added_split
+    tel = {"factors": [{"category": "edr", "points": 1.25}, {"category": "siem", "points": 0.5}, {"category": "ai_usage", "points": 3.8}]}
+    assert added_split(tel) == {"connector": 1.8, "ai": 3.8}
+    assert added_split(None) == {"connector": 0.0, "ai": 0.0}

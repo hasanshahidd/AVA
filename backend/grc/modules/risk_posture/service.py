@@ -1459,6 +1459,7 @@ def compute_tenant_posture(
             "data_quality": r["data_quality"],
             "known_dimensions": r["known_dimensions"],
             "contributions": r["contributions"],
+            "added": _added_split(r.get("telemetry")),   # what connector data and AI governance each add (Risk scoring blocks)
             # External (EASM) assets return a different component set (tls/headers/
             # …), with NO cis/cia/ctrl/risk keys — access defensively so an
             # external asset in the estate doesn't KeyError the whole dashboard.
@@ -1568,7 +1569,7 @@ def compute_tenant_posture(
 # ── Connector telemetry dimension (telemetry.py). Appended as a wrapper so the scorer above stays untouched:
 # every caller of compute_asset_risk (and the tenant sweep) gets the telemetry-aware result; an asset with
 # no connector telemetry gets the base result back unchanged.
-from .telemetry import with_telemetry as _with_telemetry  # noqa: E402
+from .telemetry import added_split as _added_split, with_telemetry as _with_telemetry  # noqa: E402
 
 _compute_asset_risk_base = compute_asset_risk
 

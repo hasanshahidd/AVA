@@ -907,9 +907,10 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
     # AI governance is one source: its own block, whatever share an older config gave it among the connectors
     ai_score, ai_meas, ai_den = block([(1.0, *g[1:]) for g in groups if g[4] == AI_CATEGORY])
     main_w = float(cfg.get("easm_weight" if is_external else "internal_weight", DEFAULT_MAIN_WEIGHT))
+    conn_w = float(cfg["weight"]) if cfg.get("enabled") else 0.0
+    ai_w = float(cfg.get("ai_weight", DEFAULT_AI_WEIGHT))
     used = [(w, s, meas, den) for w, s, meas, den in (
-        (float(cfg["weight"]) if cfg.get("enabled") else 0.0, conn_score, conn_meas, conn_den),
-        (float(cfg.get("ai_weight", DEFAULT_AI_WEIGHT)), ai_score, ai_meas, ai_den)) if w > 0 and den > 0]
+        (conn_w, conn_score, conn_meas, conn_den), (ai_w, ai_score, ai_meas, ai_den)) if w > 0 and den > 0]
     all_w = main_w + sum(u[0] for u in used)
     rate = sum(w * s for w, s, _m, _d in used) / all_w if all_w > 0 else 0.0
     score = sum(w * s for w, s, _m, _d in used) / sum(u[0] for u in used) if used else 0.0
@@ -920,7 +921,8 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
     states = set(by_category.values())
     return {
         "score": round(score, 4), "rate": round(rate, 4), "connector_score": round(conn_score, 4), "ai_score": round(ai_score, 4),
-        "main_weight": main_w, "known": bool(conn_meas or ai_meas), "external": bool(is_external),
+        "main_weight": main_w, "connector_weight": conn_w, "ai_weight": ai_w,
+        "known": bool(conn_meas or ai_meas), "external": bool(is_external),
         "state": "measured" if "measured" in states else "stale" if "stale" in states else "not_measured",
         "by_category": by_category, "factors": factors,
     }
@@ -967,6 +969,14 @@ def apply_uplift(res: Dict[str, Any], tel: Dict[str, Any], cfg: Dict[str, Any]) 
     out.update(score=score, band=_band_for(score), contributions={**(res.get("contributions") or {}), "telemetry": uplift})
     out["telemetry"].update(counted=True, uplift=uplift)
     return out
+
+
+def added_split(tel: Optional[Dict[str, Any]]) -> Dict[str, float]:
+    """The points connector data and AI governance each added to one asset's score (their factors' points)."""
+    out = {"connector": 0.0, "ai": 0.0}
+    for f in (tel or {}).get("factors") or []:
+        out["ai" if f.get("category") == AI_CATEGORY else "connector"] += float(f.get("points") or 0.0)
+    return {k: round(v, 1) for k, v in out.items()}
 
 
 # ─── Tenant roll-up (the Telemetry card) ───────────────────────────────────────

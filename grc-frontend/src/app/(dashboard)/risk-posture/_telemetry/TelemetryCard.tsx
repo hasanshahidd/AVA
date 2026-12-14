@@ -20,29 +20,39 @@ import { Card, Empty, Eyebrow, Loading, nfmt } from '../../dashboard/_components
 const CONNECTORS = '/admin/connectors';
 const connectHref = (cats: string[]) => `${CONNECTORS}?f.category=${cats.join(',')}`;
 const SHORT: Record<string, string> = { edr: 'EDR', siem: 'SIEM', identity: 'Identity', pentest: 'Pentest', cmdb: 'CMDB', easm_source: 'EASM' };
+const AI = 'ai_usage';
+const NOT_SCORING = ['ticketing', 'collab', 'transcribe'];   // never move a score (the bank uses CAIVA's own Help Desk)
 
-export default function TelemetryCard() {
+/** ai = the CAIVA AI governance card (PCs only); otherwise Connector data (any asset a connector reports). */
+export default function TelemetryCard({ ai = false }: { ai?: boolean }) {
   const pf = usePageFilters();
   const q = useQuery({ queryKey: ['risk-posture.telemetry'], queryFn: loadTelemetry, staleTime: 30_000 });
   const risk = useQuery({ queryKey: ['risk-posture.telemetry.risk'], queryFn: () => loadRisk(), enabled: pf.active, staleTime: 30_000 });
-  const s = q.data;
-  const n = (datum: Filters) => (s ? applyTelemetryFilters(s.assets, merge(pf.filters, datum), risk.data ?? [], pf.filters.q).length : 0);
+  const all = q.data;
+  // this card's own categories and drivers: AI governance alone, or the scoring connectors without it
+  const mine = (key: string) => (ai ? key === AI : key !== AI && !NOT_SCORING.includes(key));
+  const s = all && { ...all, categories: all.categories.filter((c) => mine(c.key)), drivers: all.drivers.filter((d) => mine(d.category)) };
+  const scope: Filters = s ? { source: s.categories.map((c) => c.key).join(',') } : {};   // host counts only from this card's sources
+  const n = (datum: Filters) => (s ? applyTelemetryFilters(s.assets, merge(pf.filters, merge(scope, datum)), risk.data ?? [], pf.filters.q).length : 0);
   // AI discovery measures hosts from the agent and scans, not a connector: a category that measures any host counts as connected
   const connected = s ? s.categories.filter((c) => c.connections.length > 0 || c.records > 0 || c.measured + c.stale > 0) : [];
   const empty = !!s && connected.length === 0;
+  const what = ai ? 'PCs' : 'Assets';
 
   return (
-    <Card className="lg:col-span-2" title="Connector telemetry" sub={empty ? 'What connected security platforms add to each host’s risk' : 'Hosts measured by connected platforms, and what their telemetry adds to risk'}
-      menu={<TileMenu entity="telemetryAssets" filters={{}} title="Hosts by connector telemetry" />}>
+    <Card title={ai ? 'AI governance' : 'Connector data'}
+      sub={ai ? 'PCs where CAIVA read AI use, and what the 10 AI checks add to their risk'
+        : empty ? 'What connected security platforms add to each asset’s risk' : 'Assets measured by connected platforms, and what their data adds to risk'}
+      menu={<TileMenu entity="telemetryAssets" filters={scope} title={ai ? 'PCs by AI governance' : 'Assets by connector data'} />}>
       {q.isLoading ? <Loading rows={2} /> : q.isError || !s ? (
         <Empty compact icon={<Radio size={16} />} title="Telemetry didn't load" body="The scoring service didn't respond. Try again in a moment." />
-      ) : empty ? <NoTelemetry cats={s.categories} /> : (
-        <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[200px_minmax(0,1.2fr)_minmax(0,1fr)]" data-telemetry="data">
+      ) : empty ? (ai ? <p className="m-0 text-[12px] text-[#64748B]">No PC has reported AI use yet: the CAIVA agent reads it on Windows and Linux PCs.</p> : <NoTelemetry cats={s.categories} />) : (
+        <div className={`grid flex-1 grid-cols-1 gap-4 ${ai ? 'lg:grid-cols-[170px_minmax(0,1fr)]' : 'lg:grid-cols-[170px_minmax(0,1fr)_minmax(0,1fr)]'}`} data-telemetry={ai ? 'ai' : 'data'}>
           {/* hosts by telemetry state */}
           <div className="flex flex-col gap-1.5">
-            <Eyebrow>Hosts by telemetry state</Eyebrow>
+            <Eyebrow>{what} by state</Eyebrow>
             {TEL_STATES.map((st) => (
-              <Drill key={st} entity="telemetryAssets" filters={{ state: st }} count={n({ state: st })} label={`Hosts with telemetry ${TEL_STATE[st].label.toLowerCase()}`} variant="cell" as="div"
+              <Drill key={st} entity="telemetryAssets" filters={{ state: st }} count={n({ state: st })} label={`${what} with ${ai ? 'AI governance' : 'connector data'} ${TEL_STATE[st].label.toLowerCase()}`} variant="cell" as="div"
                 className="flex items-center gap-2 rounded-[10px] border border-[#E7EBF0] bg-[#F8FAFC] px-3 py-1.5">
                 <i aria-hidden className="h-[8px] w-[8px] rounded-full" style={{ background: TEL_STATE[st].c }} />
                 <span className="flex-1 text-[12px] text-[#334155]">{TEL_STATE[st].label}</span>
@@ -52,8 +62,8 @@ export default function TelemetryCard() {
             <p className="m-0 text-[10.5px] leading-[1.45] text-[#94A3B8]">Stale telemetry is shown but not counted; not measured is never treated as safe.</p>
           </div>
 
-          {/* hosts measured per source */}
-          <div className="min-w-0">
+          {/* hosts measured per source (the AI card has one source: its drivers say more) */}
+          {!ai && <div className="min-w-0">
             <Eyebrow>Hosts measured · by source</Eyebrow>
             <ul className="m-0 mt-1.5 flex list-none flex-col gap-[3px] p-0">
               {connected.map((c) => {
@@ -75,13 +85,13 @@ export default function TelemetryCard() {
                 <Link href={connectHref(s.categories.filter((c) => !connected.includes(c)).map((c) => c.key))} className="font-medium text-[#005B96] hover:underline">Connect</Link>
               </p>
             )}
-          </div>
+          </div>}
 
           {/* top drivers */}
           <div className="min-w-0">
-            <Eyebrow>Top telemetry drivers · hosts affected</Eyebrow>
+            <Eyebrow>{ai ? 'Top AI checks' : 'Top drivers'} · {what.toLowerCase()} affected</Eyebrow>
             {s.drivers.filter((d) => n({ factor: d.key }) > 0).length === 0 ? (
-              <p className="m-0 mt-2 text-[11.5px] leading-[1.5] text-[#64748B]">No connector telemetry is adding risk{pf.active ? ' to the filtered hosts' : ''}.</p>
+              <p className="m-0 mt-2 text-[11.5px] leading-[1.5] text-[#64748B]">{ai ? 'No AI check is adding risk' : 'No connector data is adding risk'}{pf.active ? ' to the filtered assets' : ''}.</p>
             ) : (
               <ul className="m-0 mt-1.5 flex list-none flex-col gap-[3px] p-0">
                 {s.drivers.filter((d) => n({ factor: d.key }) > 0).slice(0, 5).map((d) => (

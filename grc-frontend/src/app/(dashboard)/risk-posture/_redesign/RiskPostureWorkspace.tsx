@@ -26,6 +26,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, SlidersHorizontal, Activity, ShieldAlert, Target, Layers } from 'lucide-react';
 import { riskPostureApi } from '@/lib/api';
 import TelemetryCard from '../_telemetry/TelemetryCard';
+import ScoringPolicy from '../_telemetry/ScoringPolicy';
 import { NotApplied } from '@/components/interactive/NotApplied';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
@@ -48,6 +49,8 @@ const MUTED = '#64748B', FAINT = '#94A3B8', INK = '#0F172A';
 type AssetRow = RiskRow & {
   mode?: string | null; internet_facing?: boolean | null; is_internet_facing?: boolean | null; origin_source?: string | null; last_seen_source?: string | null;
   cde_environment?: boolean | null; total_vulns?: number | null; cia_known?: boolean; total_risks?: number | null;
+  /** points connector data and AI governance added on top of the main score (Risk scoring's other two blocks) */
+  added?: { connector: number; ai: number };
 };
 type Dashboard = {
   assets: AssetRow[];
@@ -80,6 +83,16 @@ function topDriver(a: AssetRow): string {
 }
 
 /** Avg contribution points per dimension across a set of assets (only where the dimension is measured). */
+/** Connector data and AI governance as drivers: avg points they add, over the assets they add to. */
+function addedRows(list: AssetRow[]): BarRow[] {
+  return (['connector', 'ai'] as const).map((k) => {
+    const hit = list.filter((a) => (a.added?.[k] ?? 0) > 0);
+    const avg = hit.length ? hit.reduce((s, a) => s + (a.added?.[k] ?? 0), 0) / hit.length : null;
+    return { key: `added.${k}`, label: k === 'ai' ? 'AI governance' : 'Connector data', n: avg, value: avg == null ? undefined : avg.toFixed(1),
+      title: `adds to ${hit.length} of ${list.length} assets (average over those)` };
+  }).filter((r) => (r.n ?? 0) > 0);
+}
+
 function driverRows(list: AssetRow[], dims: string[]): BarRow[] {
   return dims.map((k) => {
     const known = list.filter((a) => (a.known_dimensions ?? []).includes(k));
@@ -150,8 +163,8 @@ export default function RiskPostureWorkspace() {
     // Driver decomposition — avg points per dimension, split by model (outside-in vs tunable-weight).
     const extDims = Array.from(new Set(ext.flatMap((a) => a.known_dimensions ?? [])));
     const intDims = Object.keys(weights).length ? Object.keys(weights) : Array.from(new Set(int.flatMap((a) => a.known_dimensions ?? [])));
-    const intDrivers = driverRows(int, intDims);
-    const extDrivers = driverRows(ext, extDims);
+    const intDrivers = [...driverRows(int, intDims), ...addedRows(int)].sort((a, b) => (b.n ?? -1) - (a.n ?? -1));
+    const extDrivers = [...driverRows(ext, extDims), ...addedRows(ext)].sort((a, b) => (b.n ?? -1) - (a.n ?? -1));
 
     // Measurement coverage — the two scan-driven dimensions are the real blind spots
     // (cia/ctrl/risk are policy-counted on every asset by the backend).
@@ -242,8 +255,6 @@ export default function RiskPostureWorkspace() {
     key: k, label: k === 'unknown' ? 'Unscored' : BAND[k].label, n: bandN(k), c: BAND[k].c, hint: BAND[k].desc, filters: { ...R, band: k },
   }));
   const highest = assets.filter((a) => a.score != null)[0];   // rows arrive sorted by score, highest first
-  const weightRows: BarRow[] = Object.entries(weights).map(([k, w]) => ({ key: k, label: DIM[k] ?? titleCase(k), n: Math.round(w * 100), value: `${Math.round(w * 100)}%` }))
-    .sort((a, b) => (b.n ?? 0) - (a.n ?? 0));
 
   // Risk concentration = the page's register: the ranked host list under the page filters AND its own ?f.* filters.
   const concentration = applyRiskFilters(allAssets, merge(pf.filters, search.filters), search.q || undefined, search.matchOn) as AssetRow[];   // empty box: the page search (?pf.q) applies
@@ -343,8 +354,8 @@ export default function RiskPostureWorkspace() {
               </Insight>
               <div className="flex flex-col gap-4">
                 {[
-                  { show: D.int.length > 0 && D.intDrivers.length > 0, label: 'Internal', k: 'internal' as const, c: '#475569', bg: '#F1F5F9', note: 'tunable weights', rows: D.intDrivers },
-                  { show: D.ext.length > 0 && D.extDrivers.length > 0, label: 'External', k: 'external' as const, c: T.base, bg: alpha(T.base, 0.07), note: 'outside-in model', rows: D.extDrivers },
+                  { show: D.int.length > 0 && D.intDrivers.length > 0, label: 'Internal', k: 'internal' as const, c: '#475569', bg: '#F1F5F9', note: 'Internal weights', rows: D.intDrivers },
+                  { show: D.ext.length > 0 && D.extDrivers.length > 0, label: 'External', k: 'external' as const, c: T.base, bg: alpha(T.base, 0.07), note: 'EASM weights', rows: D.extDrivers },
                 ].filter((g) => g.show).map((g) => {
                   const max = Math.max(1, ...g.rows.map((r) => r.n ?? 0));
                   return (
@@ -441,24 +452,8 @@ export default function RiskPostureWorkspace() {
           )}
         </Card>
 
-        {/* Row 3B — Scoring policy (weights) */}
-        <Card title="Scoring policy" sub="How this tenant's composite risk score is weighted">
-          <div className="flex flex-1 flex-col">
-            <Insight>Scores blend five dimensions on your tenant's policy. Any dimension with no evidence drops out, so every asset is judged only on what's actually measured.</Insight>
-            {weightRows.length ? (
-              /* every weight row opens the weight settings (Administration > Risk scoring, same as Tune weights) */
-              <div className="idr flex-1 rounded-[8px]" data-variant="row" role="button" tabIndex={0} title="Open the weight settings for these dimensions"
-                onClick={tuneWeights} onKeyDown={(e) => { if (e.key === 'Enter') tuneWeights(); }}><BarList rows={weightRows} max={100} labelWidth={150} color={T.base} fill /></div>
-            ) : <Empty compact title="Using default weights" />}
-            <p className="m-0 mt-3 rounded-[8px] bg-[#F6F7FB] px-3 py-2 text-[11px] leading-[1.5] text-[#64748B]">
-              External assets use a fixed <b className="font-medium text-[#334155]">outside-in</b> model — exposure, exploitability, hygiene and business impact — not these weights.
-            </p>
-            <button type="button" onClick={tuneWeights}
-              className="mt-2.5 inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">
-              <SlidersHorizontal size={13} aria-hidden style={{ color: T.base }} />Tune weights
-            </button>
-          </div>
-        </Card>
+        {/* Row 3B — Scoring policy: the four Risk scoring blocks, their weights and the formula */}
+        <ScoringPolicy />
 
         {/* Row 4A — Where to act first */}
         <Card title="Where to act first" sub="Severe & elevated assets, worst first" href={D.actFirst.length ? registerUrl('/vulnerabilities', { asset: D.actFirst.map((a) => a.id).join(',') }, {}, { pane: 'reg' }) : '/vulnerabilities'} cta="Open their findings">
@@ -523,8 +518,11 @@ export default function RiskPostureWorkspace() {
           </div>
         </Card>
 
-        {/* Row 5 — Connector telemetry (coverage by source, measured / stale / not measured, top drivers) */}
-        <TelemetryCard />
+        {/* Row 5 — the two add-on blocks of Risk scoring: Connector data (any asset) and AI governance (PCs) */}
+        <div className="grid grid-cols-1 gap-3 lg:col-span-2 lg:grid-cols-2">
+          <TelemetryCard />
+          <TelemetryCard ai />
+        </div>
 
       </div></div>
     </Shell>

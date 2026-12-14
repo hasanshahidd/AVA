@@ -114,6 +114,38 @@ export function ConnectedTelemetryCard({ assetId, name, telemetry }: { assetId: 
   );
 }
 
+/** Whether CAIVA AI governance has any reading on this asset (a PC with AI use); a server or website has none. */
+export const hasAiData = (t?: AssetTelemetryData) => !!t && (t.by_category?.[AI_CAT] ?? 'not_measured') !== 'not_measured';
+
+/** "How this score is made": main score (Internal or EASM) + connector data + AI governance = final, with the four
+ *  weights of Risk scoring. The same line on the asset's Risk Posture page and its Risk & Controls tab. */
+export function ScoreMakeup({ score, telemetry, external }: { score: number | null | undefined; telemetry?: AssetTelemetryData; external: boolean }) {
+  if (!telemetry || score == null) return null;
+  const main = telemetry.base_score ?? score;
+  const conn = telemetry.enabled ? sumPts(telemetry.factors.filter((f) => f.category !== AI_CAT)) : 0;
+  const ai = sumPts(telemetry.factors.filter((f) => f.category === AI_CAT));
+  const w = (n?: number) => (n == null ? '' : ` · weight ${Math.round(n)}`);
+  const part = (label: string, value: string, sub: string, key: string) => (
+    <span data-makeup={key} style={{ display: 'inline-flex', flexDirection: 'column', padding: '4px 10px', borderRadius: 8, background: '#F6F8FA', minWidth: 0 }}>
+      <b style={{ fontSize: 13, color: INK, fontVariantNumeric: 'tabular-nums' }}>{value}</b>
+      <span style={{ fontSize: 11, color: MUTED, whiteSpace: 'nowrap' }}>{label}{sub}</span>
+    </span>
+  );
+  const op = (s: string) => <span aria-hidden style={{ fontSize: 15, color: FAINT, fontWeight: 600 }}>{s}</span>;
+  return (
+    <div data-score-makeup style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+      <span style={{ fontSize: 11.5, fontWeight: 600, color: SEC, marginRight: 2 }}>How this score is made</span>
+      {part(external ? 'Main score (EASM)' : 'Main score (Internal)', String(Math.round(main * 10) / 10), w(telemetry.main_weight), 'main')}
+      {op('+')}
+      {part('Connector data', `+${conn}`, telemetry.enabled ? w(telemetry.connector_weight) : ' · off', 'connector')}
+      {!external ? <>{op('+')}{part('AI governance', `+${ai}`, w(telemetry.ai_weight), 'ai')}</> : null}
+      {op('=')}
+      {part('Final score', String(Math.round(score * 10) / 10), '', 'final')}
+      <Link href="/admin/risk-scoring" title="Open Risk scoring: the weights and the formula (Guide)" style={{ fontSize: 11.5, fontWeight: 600, color: LINK, textDecoration: 'none', marginLeft: 4 }}>Weights &amp; formula →</Link>
+    </div>
+  );
+}
+
 /** All ten CAIVA AI governance checks on this PC, found or not, each opening its evidence. */
 export function AiGovernanceCard({ assetId, telemetry }: { assetId: number; telemetry?: AssetTelemetryData }) {
   if (!telemetry) return null;
@@ -123,7 +155,8 @@ export function AiGovernanceCard({ assetId, telemetry }: { assetId: number; tele
   const checks = [...AI_CHECKS, ...ai.filter((f) => !AI_CHECKS.some((c) => c.key === f.factor)).map((f) => ({ key: f.factor, label: f.label, href: null, where: f.source }))];
   const found = (f?: TelFactor): f is TelFactor => !!f && f.state !== 'not_measured' && (f.score ?? 0) > 0;
   const nFound = checks.filter((c) => found(byKey.get(c.key))).length;
-  const off = !telemetry.enabled || (ai.length > 0 && ai.every((f) => !f.enabled));
+  // AI governance has its own weight in Risk scoring (the connector data switch does not turn it off)
+  const off = (telemetry.ai_weight ?? 20) <= 0 || (ai.length > 0 && ai.every((f) => !f.enabled));
   const sub = off ? 'Switched off in Risk scoring: shown, not counted.'
     : nFound === 0 ? `All ${checks.length} checks: nothing found on this PC.`
       : `${nFound} of ${checks.length} checks found something. Click a check to see it.`;

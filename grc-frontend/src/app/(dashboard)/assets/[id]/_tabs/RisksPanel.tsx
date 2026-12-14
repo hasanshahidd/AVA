@@ -36,6 +36,7 @@ import {
 import { assetsApi, riskPostureApi } from '@/lib/api';
 import { cisCoverage } from '@/lib/cisCoverage';
 import { GuideMarker } from '@/components/guide';
+import { AiGovernanceCard, ConnectedTelemetryCard, ScoreMakeup, hasAiData } from '../../../risk-posture/_telemetry/AssetTelemetry';
 import { InlineLinkPicker, PageLoader } from '@/components/ui';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -185,7 +186,8 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
       icon={<AlertTriangle size={15} />}
       title={isEasm ? 'Compromise risk' : 'Residual Risk'}
       guide={isEasm ? undefined : <GuideMarker id="asset.residualRisk" n={1} />}
-      subtitle={isEasm ? 'Likelihood × impact: hygiene (one factor) + exploitability + exposure + business context. Not 100 minus health.' : `Weighted composite of ${total} signals · higher = more risk`}
+      subtitle={isEasm ? 'Main score: hygiene (one factor) + exploitability + exposure + business context, then connector data on top. Not 100 minus health.'
+        : `Main score: weighted composite of ${total} signals, then connector data and AI governance on top · higher = more risk`}
       right={
         <Link href={`/risk-posture/asset/${assetId}`} className="flex items-center gap-1 text-[11px] font-semibold text-[#014A81] hover:text-[#005B96] whitespace-nowrap mt-px">
           Full posture <ArrowRight size={12} />
@@ -242,6 +244,10 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
             </div>
           </div>
 
+          <div className="mt-3 pt-[11px] border-t border-[#F0F3F5]">
+            <ScoreMakeup score={score} telemetry={d.telemetry} external={isEasm} />
+          </div>
+
           <div className="mt-3 pt-[11px] border-t border-[#F0F3F5] flex items-center justify-between gap-3 text-[11px] text-[#8A95A1] flex-wrap">
             <span>
               <b className="text-[#0F1F2B]">{knownCount} of {total}</b> signals known{d.data_quality != null ? ` · ${Math.round(d.data_quality)}% data quality` : ''}
@@ -266,6 +272,22 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
     return <div className="rounded-[17px] border-2 border-[#9A6410] bg-[#FBF2DF] p-0.5">{card}</div>;
   }
   return card;
+}
+
+/* ─── Connector data + AI governance on this asset (the same cards as its Risk Posture page) ─── */
+
+function TelemetryRow({ assetId, name }: { assetId: number; name: string }) {
+  // same query key as the Residual Risk card: one fetch, one number
+  const q = useQuery({ queryKey: ['asset-risk-posture', assetId], queryFn: async () => (await riskPostureApi.asset(assetId)).data as any });
+  const t = q.data?.telemetry;
+  if (!t) return null;
+  const ai = q.data?.mode !== 'easm' && hasAiData(t);   // AI governance only where AI use was read (PCs); websites never
+  return (
+    <div className={`grid gap-3 ${ai ? 'lg:grid-cols-2' : ''}`} data-risk-telemetry-row>
+      <ConnectedTelemetryCard assetId={assetId} name={name} telemetry={t} />
+      {ai ? <AiGovernanceCard assetId={assetId} telemetry={t} /> : null}
+    </div>
+  );
 }
 
 /* ─── Findings banner: open vuln count, feeds the Likelihood signal ────── */
@@ -923,6 +945,7 @@ export default function RisksPanel({
       {/* Reproduces RiskControls.html main content 1:1: ring + dimension
           bars, findings banner, mapped-controls table with coverage ring. */}
       <ResidualRiskCard assetId={assetId} asset={asset} />
+      <TelemetryRow assetId={assetId} name={asset?.name ?? 'this asset'} />
       <FindingsBanner assetId={assetId} />
       <MappedControlsCard
         asset={asset}
