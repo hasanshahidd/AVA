@@ -172,7 +172,7 @@ export function InsightsTab({ range, filters, openSessions }: { range: Range; fi
   if (q.isError || !d) return <Failed message="Could not load the insights." onRetry={() => q.refetch()} />;
   if (!d.sources.length && !d.totals.traces) {
     return (
-      <Box title="No AI telemetry yet">
+      <Box title="No AI activity yet">
         <Empty title="Nothing has been received yet">
           The CAIVA agent reads the AI apps on the PCs it runs on by itself: nothing to set up. Calls through the AI gateway
           appear here as soon as they are made.

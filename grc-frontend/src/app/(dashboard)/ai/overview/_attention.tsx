@@ -41,11 +41,12 @@ export function Attention({ items, onOpen }: { items: AttentionItem[]; onOpen: (
         <p className="m-0 flex items-center gap-1.5 py-1 text-[12.5px] text-[#1F7A54]"><CheckCircle2 className="h-4 w-4" aria-hidden />Nothing needs you now.</p>
       ) : (
         <ul className="m-0 grid list-none gap-1.5 p-0 lg:grid-cols-2" style={{ gridAutoRows: '1fr' }}>
-          {sorted.map((i) => {
+          {sorted.map((i, n) => {
             const t = TONE[i.tone];
             const I = t.icon;
             return (
-              <li key={i.key} data-ai-attention-item={i.key}>
+              // an odd last box spans the row, so no empty gap is left beside it
+              <li key={i.key} data-ai-attention-item={i.key} className={n === sorted.length - 1 && sorted.length % 2 ? 'lg:col-span-2' : undefined}>
                 <button type="button" onClick={() => onOpen(i.key)} aria-haspopup="dialog" title={`${i.label}. Open the details.`}
                   className={`group flex h-[54px] w-full cursor-pointer items-center gap-2.5 rounded-[9px] border border-transparent px-2.5 text-left hover:border-[#D5DBE3] ${focusRing}`}
                   style={{ background: t.bg }}>
@@ -179,7 +180,7 @@ export function AttentionDrawer({ item, d, bypass, onClose, onOpenItem }: {
   const body: Record<string, ReactNode> = {
     'data-leak': <><Say>Secrets (keys, tokens, passwords) or personal data (card numbers, IBANs, CNICs) that people pasted into an AI app, read from the chats on their PCs. Each finding is open in the Vulnerabilities register until someone closes it; rotate any secret that left.</Say><Findings rule="data_leak" /></>,
     'rule-findings': <><Say>Findings the other AI usage rules raised: models outside the allow-list, risky tools run on sensitive hosts, AI services not on the approved list.</Say><Findings other /></>,
-    unapproved: <><Say>AI tools on your assets that are rejected or not reviewed yet. Decide once for the bank (or per PC) in AI Observability &gt; AI tools; a tool name opens its details.</Say><Items items={d.items.filter((i) => i.unapproved)} onOpenItem={onOpenItem} /></>,
+    unapproved: <><Say>AI tools on your assets that are rejected or not reviewed yet. Decide once for the organization (or per PC) in AI Observability &gt; AI tools; a tool name opens its details.</Say><Items items={d.items.filter((i) => i.unapproved)} onOpenItem={onOpenItem} /></>,
     exposed: <><Say>AI servers whose API listens on the network, so other machines can call them (and read their models and prompts if there is no authentication).</Say><Items items={d.items.filter((i) => i.exposed)} onOpenItem={onOpenItem} exposed /></>,
     bypass: <><Say>Programs on these PCs reached an AI provider&apos;s API directly, not through the CAIVA AI gateway, so no guardrail saw what they sent. {bypass?.advice}</Say><BypassRows b={bypass} /></>,
     gateway: <>

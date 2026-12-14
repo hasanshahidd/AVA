@@ -1,9 +1,10 @@
 'use client';
 
-/** AI gateway > Providers (plan §8.21, was Administration > AI model connections): the model providers LLM evaluations and the AI gateway call
- *  (/ai-models/connections; Test = one real 1-token request). Keys never come back from the server: only their last
- *  four characters; a blank key keeps the saved one. ?from_item={host_id}:{key} opens the form prefilled from an AI
- *  inventory item (the "Create model connection" button on the AI item panel). Model prices (/ai-models/prices). */
+/** AI gateway > Providers (plan §8.21, was Administration > AI model connections): the model providers LLM
+ *  evaluations and the AI gateway call (/ai-models/connections; Test = one real 1-token request). Saving a connection
+ *  makes one gateway route per model (server side), so each row lists the names apps send. Keys never come back from
+ *  the server: only their last four characters; a blank key keeps the saved one. ?from_item={host_id}:{key} opens the
+ *  form prefilled from an AI inventory item (the "Create model connection" button on the AI item panel). */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -16,6 +17,7 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { HowThisWorks } from '../../helpdesk/_how';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { KeyWatch, WhereUsedPanel, useRefreshKeys } from './_key_usage';
+import { QK, getRoutes, type Route } from './_api';
 
 type Provider = { key: string; label: string; self_hosted: boolean; default_url: string | null };
 type Conn = {
@@ -34,10 +36,8 @@ type Form = { id: number | null; name: string; provider: string; base_url: strin
   /** the saved key's last four ('' when too short to show); null when no key is saved */
   hint: string | null };
 type TestResult = { ok: boolean; message: string; model: string | null; latency_ms: number | null };
-type Price = { provider: string; model: string; input: number; output: number; as_of: string; updated_by?: string | null };
 
 const KEY = ['ai-models', 'connections'];
-const PKEY = ['ai-models', 'prices'];
 const blank = (): Form => ({ id: null, name: '', provider: 'openai', base_url: '', api_version: '', api_key: '', models: '',
   allow_private_network: false, ai_item_ref: null, notes: [], hint: null });
 const fromConn = (c: Conn): Form => ({ id: c.id, name: c.name, provider: c.provider, base_url: c.base_url, api_version: c.api_version ?? '',
@@ -107,8 +107,115 @@ function LatestEvaluations({ connectionId }: { connectionId: number }) {
   );
 }
 
-function ConnectionForm({ f, conn, providers, ro, onClose, onSaved, onWhere }: {
-  f: Form; conn: Conn | null; providers: Provider[]; ro: boolean; onClose: () => void; onSaved: (c: Conn | null) => void; onWhere: (id: number) => void;
+/** The names apps send as "model": a saved route of this connection for the model, else the model id (what a new
+ *  route is named unless another route has that name, then "<connection>-<model>"). */
+type Price = { provider: string; model: string; input: number; output: number };
+const PRICES_KEY = ['ai-models', 'prices'];
+const usd = (n: number) => `$${n.toFixed(2)}`;
+
+/** The provider's models to tick (CAIVA's dated price list, with each price), and a price box for a model typed by
+ *  hand that has no price, so the cost of its calls is known (owner 2026-12-14: prices belong in this form). */
+function ModelPicker({ provider, models, onChange, ro, addLabel }: { provider: string; models: string[]; onChange: (m: string[]) => void; ro: boolean; addLabel: string }) {
+  const [add, setAdd] = useState('');
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: PRICES_KEY, queryFn: async () => (await apiClient.get<{ list: Price[]; overrides: Price[] }>('/ai-models/prices')).data });
+  const [draft, setDraft] = useState<Record<string, { input: string; output: string }>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const priced = new Map<string, Price>();
+  for (const r of [...(q.data?.list ?? []), ...(q.data?.overrides ?? [])]) if (r.provider === provider) priced.set(r.model, r);
+  const listed = (q.data?.list ?? []).filter((r) => r.provider === provider).map((r) => r.model);
+  const added = models.filter((m) => !listed.includes(m));
+  const addOne = () => { const m = add.trim(); if (m && !models.includes(m)) onChange([...models, m]); setAdd(''); };
+  const toggle = (m: string) => onChange(models.includes(m) ? models.filter((x) => x !== m) : [...models, m]);
+  const own = new Set((q.data?.overrides ?? []).filter((r) => r.provider === provider).map((r) => r.model));
+  const current = (m: string) => {
+    const pr = priced.get(m);
+    return pr ? { input: String(pr.input), output: String(pr.output) } : { input: '', output: '' };
+  };
+  const savePrice = async (model: string) => {
+    const d = draft[model] ?? current(model);
+    setErr(null);
+    try {
+      qc.setQueryData(PRICES_KEY, (await apiClient.put('/ai-models/prices', { provider, model, input: Number(d.input), output: Number(d.output) })).data);
+    } catch {
+      setErr(`Could not save the price of ${model}.`);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2" data-model-picker>
+      {listed.length > 0 && (
+        <fieldset className="grid grid-cols-1 gap-1 rounded-md border px-3 py-2 sm:grid-cols-2" style={{ borderColor: T.border }}>
+          <legend className="px-1 text-[11px]" style={{ color: T.muted }}>Tick the models apps may use (price in / out, USD per 1M tokens)</legend>
+          {listed.map((m) => {
+            const pr = priced.get(m);
+            return (
+              <label key={m} className="flex items-center gap-2 text-[12.5px] font-normal" style={{ color: T.text }}>
+                <input type="checkbox" checked={models.includes(m)} disabled={ro} onChange={() => toggle(m)} data-model={m} />
+                <code className="font-mono">{m}</code>
+                {pr && <span className="text-[11px] tabular-nums" style={{ color: T.muted }}>{usd(pr.input)} / {usd(pr.output)}</span>}
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+      <div className="flex flex-col gap-1" data-add-model>
+        <span className="text-[11px] font-semibold" style={{ color: T.ink2 }}>{addLabel}</span>
+        <div className="flex gap-2">
+          <input value={add} disabled={ro} onChange={(e) => setAdd(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addOne(); } }}
+            placeholder="Model name, e.g. a new or in-house model" aria-label={addLabel} className={`h-8 flex-1 rounded-md border px-2 font-mono text-[12.5px] ${focusRing}`} style={{ borderColor: T.border }} />
+          <button type="button" disabled={ro || !add.trim()} onClick={addOne} className={btn} style={{ borderColor: T.border, color: T.base }}>Add</button>
+        </div>
+        {added.length > 0 && (
+          <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+            {added.map((m) => (
+              <li key={m} className="flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[12px]" style={{ borderColor: T.border, color: T.text }}>
+                {m}
+                {!ro && <button type="button" onClick={() => toggle(m)} aria-label={`Remove ${m}`} className="px-0.5" style={{ color: T.muted }}>×</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {q.data && models.length > 0 && <span className="text-[11px] font-semibold" style={{ color: T.ink2 }}>Price of each model (USD per 1M tokens), used for the cost of its calls</span>}
+      {q.data && models.map((m) => {
+        const now = current(m);
+        const d = draft[m] ?? now;
+        const ok = d.input !== '' && d.output !== '' && Number(d.input) >= 0 && Number(d.output) >= 0;
+        const changed = d.input !== now.input || d.output !== now.output;
+        const note = !priced.has(m) ? 'no price yet: its calls count as $0' : own.has(m) ? 'your price' : 'the provider\'s list price';
+        return (
+          <div key={m} className="flex flex-wrap items-center gap-2 text-[12px]" style={{ color: T.ink2 }} data-price-row={m}>
+            <code className="min-w-[9rem] font-mono" style={{ color: T.text }}>{m}</code> in
+            <input type="number" min={0} step="any" value={d.input} disabled={ro} aria-label={`${m} input price`}
+              onChange={(e) => setDraft({ ...draft, [m]: { ...d, input: e.target.value } })} className={`h-7 w-20 rounded-md border px-2 ${focusRing}`} style={{ borderColor: T.border }} />
+            out
+            <input type="number" min={0} step="any" value={d.output} disabled={ro} aria-label={`${m} output price`}
+              onChange={(e) => setDraft({ ...draft, [m]: { ...d, output: e.target.value } })} className={`h-7 w-20 rounded-md border px-2 ${focusRing}`} style={{ borderColor: T.border }} />
+            <span className="text-[11px]" style={{ color: priced.has(m) ? T.muted : T.warning }}>{note}</span>
+            {changed && <button type="button" disabled={ro || !ok} onClick={() => savePrice(m)} className={`${btn} !py-0.5`} style={{ borderColor: T.border, color: T.base }}>Save price</button>}
+          </div>
+        );
+      })}
+      {err && <p role="alert" className="m-0 text-[12px]" style={{ color: T.danger }}>{err}</p>}
+    </div>
+  );
+}
+
+function CallNames({ models, routes }: { models: string[]; routes: Route[] }) {
+  const named = models.map((m) => routes.find((r) => r.model === m)?.name ?? m);
+  const extra = routes.filter((r) => !models.includes(r.model)).map((r) => r.name);
+  const all = [...named, ...extra.filter((n) => !named.includes(n))];
+  if (!all.length) return null;
+  return (
+    <p className="rounded-md border px-3 py-2 text-[12px]" style={{ borderColor: T.border, background: '#F7FAFC', color: T.ink2 }} data-call-names>
+      Apps will call these models by name: {all.map((n, i) => <span key={n}>{i ? ', ' : ''}<code className="font-mono" style={{ color: T.text }}>{n}</code></span>)}.
+      <span className="block text-[11px]" style={{ color: T.muted }}>They work as soon as you save; give a gateway key under Keys &amp; access to use them.</span>
+    </p>
+  );
+}
+
+function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWhere }: {
+  f: Form; conn: Conn | null; providers: Provider[]; routes: Route[]; ro: boolean; onClose: () => void; onSaved: (c: Conn | null) => void; onWhere: (id: number) => void;
 }) {
   const [form, setForm] = useState<Form>(f);
   const [base, setBase] = useState<Form>(f);   // as last saved: a saved key stays only for the same provider and address
@@ -141,7 +248,7 @@ function ConnectionForm({ f, conn, providers, ro, onClose, onSaved, onWhere }: {
   };
   const remove = async () => {
     const ok = await confirmDialog({ title: `Delete "${base.name}"?`, danger: true, confirmLabel: 'Delete connection',
-      message: 'The connection and its saved key are removed from CAIVA. Anything that calls this connection needs another one.' });
+      message: `The connection, its saved key${mine.length ? ` and its routes (${mine.map((r) => r.name).join(', ')})` : ''} are removed from CAIVA. Apps that send those names get "model not found".` });
     if (!ok) return;
     setBusy('delete');
     try { await apiClient.delete(`/ai-models/connections/${form.id}`); onSaved(null); onClose(); }
@@ -157,6 +264,7 @@ function ConnectionForm({ f, conn, providers, ro, onClose, onSaved, onWhere }: {
       setForm({ ...form, hint: null, api_key: '' }); setBase(fromConn(c)); onSaved(c); setMsg('Saved.');
     } catch (e) { setMsg(errText(e, 'remove the key of')); } finally { setBusy(''); }
   };
+  const mine = form.id == null ? [] : routes.filter((r) => r.connection_id === form.id);
   const keeps = base.hint != null && base.provider === form.provider && base.base_url === form.base_url.trim().replace(/\/+$/, '');
   const httpKey = form.base_url.trim().startsWith('http://') && (!!form.api_key.trim() || keeps);
   return (
@@ -211,14 +319,16 @@ function ConnectionForm({ f, conn, providers, ro, onClose, onSaved, onWhere }: {
               style={{ borderColor: T.border, color: T.danger }}>Remove saved key</button>
           )}
         </label>
-        <label className={label}>{form.provider === 'azure_openai' ? 'Deployment names' : 'Models'} (one per line)
-          <textarea value={form.models} disabled={ro} onChange={(e) => set({ models: e.target.value })} rows={4} className={`${input} font-mono`} style={{ borderColor: T.border, color: T.text }} data-field="models" />
+        <div className={label}>
+          <ModelPicker provider={form.provider} models={body(form).models} ro={ro} onChange={(m) => set({ models: m.join('\n') })}
+            addLabel={form.provider === 'azure_openai' ? 'Add a deployment name' : 'Add a model not in the list'} />
+          <CallNames models={body(form).models} routes={mine} />
           {saved && form.provider !== 'azure_openai' && (
             <button type="button" onClick={listModels} disabled={ro || !!busy} className={`${btn} self-start`} style={{ borderColor: T.border, color: T.base }} data-action="list-models">
               {busy === 'list' ? 'Listing…' : 'Fill from the service'}
             </button>
           )}
-        </label>
+        </div>
         <label className="flex items-start gap-2 text-[12.5px]">
           <input type="checkbox" checked={form.allow_private_network} disabled={ro} onChange={(e) => set({ allow_private_network: e.target.checked })} data-field="allow_private_network" className="mt-0.5" />
           <span>Allow private network addresses (a model server on the LAN, such as Ollama or LM Studio). Cloud metadata and link-local addresses are always refused.</span>
@@ -241,64 +351,15 @@ function ConnectionForm({ f, conn, providers, ro, onClose, onSaved, onWhere }: {
   );
 }
 
-function Prices({ providers, canEdit }: { providers: Provider[]; canEdit: boolean }) {
-  const qc = useQueryClient();
-  const q = useQuery({ queryKey: PKEY, queryFn: async () => (await apiClient.get<{ list: Price[]; overrides: Price[] }>('/ai-models/prices')).data });
-  const [f, setF] = useState({ provider: 'azure_openai', model: '', input: '', output: '' });
-  const [msg, setMsg] = useState<string | null>(null);
-  const put = async (b: { provider: string; model: string; input: number | null; output: number | null }) => {
-    setMsg(null);
-    try { qc.setQueryData(PKEY, (await apiClient.put('/ai-models/prices', b)).data); setF({ ...f, model: '', input: '', output: '' }); }
-    catch (e) { setMsg(errText(e)); }
-  };
-  const label2 = (k: string) => providers.find((p) => p.key === k)?.label ?? k;
-  const price = (v: string) => (v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
-  const inP = price(f.input), outP = price(f.output);
-  const bad = (v: string) => v.trim() !== '' && price(v) == null;
-  const rows = q.data?.overrides ?? [];
-  return (
-    <Box title="Model prices" sub={`USD per 1M tokens. ${q.data?.list.length ?? 0} list prices are built in, each read from the provider's own pricing page on a stated day; your own prices win, and any model without a price has no cost shown.`} data-ai-prices="">
-      <table className={`w-full border-collapse ${DENSE}`}>
-        <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
-          <th className="ix-thead px-3 py-2">Provider</th><th className="ix-thead px-3 py-2">Model</th>
-          <th className="ix-thead px-3 py-2 text-right">Input</th><th className="ix-thead px-3 py-2 text-right">Output</th><th className="ix-thead px-3 py-2" />
-        </tr></thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={`${r.provider}:${r.model}`} className="border-b border-[#EEF1F4]">
-              <td className={TD}>{label2(r.provider)}</td><td className={`${TD} font-mono`} style={{ overflowWrap: 'anywhere' }}>{r.model}</td>
-              <td className={`${TD} text-right tabular-nums`}>{r.input}</td><td className={`${TD} text-right tabular-nums`}>{r.output}</td>
-              <td className={`${TD} text-right`}>{canEdit && <button type="button" onClick={() => put({ provider: r.provider, model: r.model, input: null, output: null })} className="text-[11.5px] font-semibold text-[#B23A3A] hover:underline">Remove</button>}</td>
-            </tr>
-          ))}
-          {!rows.length && <tr><td colSpan={5} className={`${TD} text-[#94A3B8]`}>No prices of your own yet.</td></tr>}
-        </tbody>
-      </table>
-      {canEdit && (
-        <div className="flex flex-wrap items-end gap-2 border-t p-3" style={{ borderColor: T.border }}>
-          <select value={f.provider} onChange={(e) => setF({ ...f, provider: e.target.value })} className={input} style={{ borderColor: T.border }} aria-label="Provider">
-            {providers.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
-          </select>
-          <input value={f.model} onChange={(e) => setF({ ...f, model: e.target.value })} placeholder="Model" className={`${input} min-w-[160px] flex-1`} style={{ borderColor: T.border }} aria-label="Model" />
-          <input value={f.input} onChange={(e) => setF({ ...f, input: e.target.value })} placeholder="Input" inputMode="decimal" className={`${input} w-20`} style={{ borderColor: bad(f.input) ? T.danger : T.border }} aria-label="Input price, USD per 1M tokens" aria-invalid={bad(f.input)} />
-          <input value={f.output} onChange={(e) => setF({ ...f, output: e.target.value })} placeholder="Output" inputMode="decimal" className={`${input} w-20`} style={{ borderColor: bad(f.output) ? T.danger : T.border }} aria-label="Output price, USD per 1M tokens" aria-invalid={bad(f.output)} />
-          <button type="button" disabled={!f.model.trim() || inP == null || outP == null} onClick={() => put({ provider: f.provider, model: f.model.trim(), input: inP, output: outP })}
-            className={btn} style={{ borderColor: T.base, color: T.base }}>Set price</button>
-          {(bad(f.input) || bad(f.output)) && <span className="text-[12px]" style={{ color: T.danger }}>Prices are numbers of 0 or more.</span>}
-          {msg && <span className="text-[12px] font-semibold" style={{ color: T.danger }}>{msg}</span>}
-        </div>
-      )}
-    </Box>
-  );
-}
-
-/** The two ways a bank runs the gateway (owner 2026-12-14): on CAIVA's own key (one built-in account, no key entered,
- *  CAIVA's spend on the AI usage page) or on the bank's own key (an account it adds; its own spend). */
+/** The two ways an organization runs the gateway (owner 2026-12-14): on CAIVA's own key (one built-in account, no key entered,
+ *  CAIVA's spend on the AI usage page) or on the organization's own key (an account it adds; its own spend). */
 /** The AI gateway's Providers tab: the provider accounts (key + prices) the gateway's routes, LLM evaluations and
  *  bypass detection use. Was Administration → AI model connections; its old links redirect here. */
 export function ProvidersTab() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: KEY, queryFn: async () => (await apiClient.get<ListView>('/ai-models/connections')).data });
+  const rq = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
+  const routes = rq.data?.routes ?? [];
   const [fromItem, setFromItem] = useUrlState<string>('from_item', '');
   const [open, setOpen] = useState<Form | null>(null);
   const [itemErr, setItemErr] = useState<string | null>(null);
@@ -328,16 +389,20 @@ export function ProvidersTab() {
     );
   }
   const ro = !d.can_edit;
-  const refresh = () => { qc.invalidateQueries({ queryKey: KEY }); refreshKeys(); };
+  const refresh = () => { qc.invalidateQueries({ queryKey: KEY }); qc.invalidateQueries({ queryKey: ['ai-gateway'] }); refreshKeys(); };
 
   return (
     <div className="flex min-h-0 flex-col" data-ai-models-admin>
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
         <div className="flex min-w-0 items-center gap-1">
-          <p className="text-[12.5px]" style={{ color: T.muted }}>The AI provider accounts (OpenAI, Azure OpenAI, Anthropic, a model server in the bank…) that the gateway&apos;s routes and LLM evaluations call: their keys and prices.</p>
+          <p className="text-[12.5px]" style={{ color: T.muted }}>The AI provider accounts (OpenAI, Azure OpenAI, Anthropic, a model server in the organization…) that the gateway and LLM evaluations call. Apps name the model they want (e.g. gpt-4o) and CAIVA sends the call to the account here that has it.</p>
           <HowThisWorks compact>
             Each connection is one model provider: OpenAI, Azure OpenAI, Anthropic, Google Gemini, Mistral, xAI, or a server
-            inside the bank (Ollama, LM Studio, vLLM, Hugging Face TGI and any OpenAI-compatible API).
+            inside the organization (Ollama, LM Studio, vLLM, Hugging Face TGI and any OpenAI-compatible API).
+            <br /><br />
+            <b>Model names.</b> Each model you tick becomes a name apps can send as &ldquo;model&rdquo; with their gateway key
+            (the model id, or &ldquo;connection-model&rdquo; when another account already uses that name). A key can be limited to
+            some models under Keys &amp; access.
             <br /><br />
             <b>The key.</b> Stored encrypted and never shown again: only its last four characters. Changing the provider or
             the address needs the key again, so a saved key is never sent to a new address. Every change is in the audit log, without the key.
@@ -351,7 +416,7 @@ export function ProvidersTab() {
             inventoried but have no connection type yet.
             <br /><br />
             <b>Two ways.</b> &ldquo;Use CAIVA&apos;s AI&rdquo; runs the gateway on CAIVA&apos;s own OpenAI key: no key to enter,
-            CAIVA pays and counts it on the AI usage page. &ldquo;Use our own key&rdquo; runs it on the bank&apos;s key and account.
+            CAIVA pays and counts it on the AI usage page. &ldquo;Use our own key&rdquo; runs it on the organization&apos;s key and account.
             CAIVA&apos;s own features (Help Desk, pentest…) always use CAIVA&apos;s key.
           </HowThisWorks>
         </div>
@@ -372,7 +437,7 @@ export function ProvidersTab() {
               <colgroup><col style={{ width: '20%' }} /><col style={{ width: '12%' }} /><col style={{ width: '22%' }} /><col style={{ width: '15%' }} /><col style={{ width: '9%' }} /><col style={{ width: '11%' }} /><col style={{ width: 118 }} /></colgroup>
               <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
                 <th className="ix-thead px-3 py-2">Name</th><th className="ix-thead px-3 py-2">Provider</th><th className="ix-thead px-3 py-2">Address</th>
-                <th className="ix-thead px-3 py-2">Models</th><th className="ix-thead px-3 py-2">Key</th><th className="ix-thead px-3 py-2">Source</th><th className="ix-thead px-3 py-2">Where used</th>
+                <th className="ix-thead px-3 py-2">Model names apps send</th><th className="ix-thead px-3 py-2">Key</th><th className="ix-thead px-3 py-2">Source</th><th className="ix-thead px-3 py-2">Where used</th>
               </tr></thead>
               <tbody>
                 {d.connections.map((c) => (
@@ -384,7 +449,15 @@ export function ProvidersTab() {
                     </td>
                     <td className={TD}>{c.provider_label}</td>
                     <td className={`${TD} font-mono text-[11.5px]`} style={{ overflowWrap: 'anywhere' }}>{c.base_url}{c.allow_private_network && <span className="ml-1 font-sans text-[10.5px] text-[#9A6410]">private network</span>}</td>
-                    <td className={TD} title={c.models.join(', ') || undefined} style={{ overflowWrap: 'anywhere' }}>{c.models.length ? `${c.models.slice(0, 2).join(', ')}${c.models.length > 2 ? ` +${c.models.length - 2}` : ''}` : <span className="text-[#94A3B8]">none declared</span>}</td>
+                    {(() => {
+                      const rs = routes.filter((r) => r.connection_id === c.id);
+                      return (
+                        <td className={TD} title={rs.map((r) => `${r.name} → ${r.model}${r.enabled ? '' : ' (off)'}`).join('\n') || undefined} style={{ overflowWrap: 'anywhere' }} data-conn-routes>
+                          {rs.length ? <span className="font-mono text-[11.5px]">{rs.slice(0, 3).map((r) => r.name).join(', ')}{rs.length > 3 ? ` +${rs.length - 3}` : ''}</span>
+                            : <span className="text-[#94A3B8]">{c.models.length ? 'no route' : 'no models listed'}</span>}
+                        </td>
+                      );
+                    })()}
                     <td className={TD}>{c.caiva_key ? "CAIVA's key" : c.api_key_set ? `••••${c.api_key_hint ?? ''}` : <span className="text-[#94A3B8]">none</span>}</td>
                     <td className={TD}>{c.source === 'ai_inventory' && c.ai_item_ref ? (
                       <Link href={`/assets?tab=ai&ai.pick=${encodeURIComponent(c.ai_item_ref)}`} onClick={(e) => e.stopPropagation()}
@@ -404,10 +477,9 @@ export function ProvidersTab() {
               </tbody>
             </table>
           </Box>
-          <Prices providers={d.providers} canEdit={d.can_edit} />
         </div>
       </div>
-      {open && <ConnectionForm f={open} conn={d.connections.find((c) => c.id === open.id) ?? null} providers={d.providers} ro={ro}
+      {open && <ConnectionForm f={open} conn={d.connections.find((c) => c.id === open.id) ?? null} providers={d.providers} routes={routes} ro={ro}
         onClose={() => setOpen(null)} onSaved={refresh} onWhere={(id) => { setOpen(null); setWhere(id); }} />}
       {where != null && <WhereUsedPanel connId={where} canEdit={d.can_edit} onClose={() => setWhere(null)} />}
     </div>

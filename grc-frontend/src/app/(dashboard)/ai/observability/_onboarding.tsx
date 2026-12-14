@@ -1,7 +1,7 @@
 'use client';
 
 /** AI Observability settings: whether the text of AI prompts and replies is kept, and for how long. Nothing else:
- *  the CAIVA agent needs no set-up, and an app of the bank's own goes through the AI gateway with its key. */
+ *  the CAIVA agent needs no set-up, and an app of the organization's own goes through the AI gateway with its key. */
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { T, focusRing } from '@/lib/interactive/tokens';

@@ -19,6 +19,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from grc.ai_gateway.customer.models import AiGatewayRequest
 from grc.models import AuditLog, GRCUser, ITAsset, Permission, Role, RolePermission, Tenant, UserRole, get_db
 from grc.models._37_artifact_catalog_tenant_artifacts import ComplianceAgent
 from grc.modules.ai_keys import schema, usage, views
@@ -46,7 +47,7 @@ def item(key=BANK_KEY, where="OPENAI_API_KEY", kind="env", provider="openai", **
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, ITAsset,
-              AiKeySighting, AiKeyUsageDay, ComplianceAgent, AiObsNetUsage):
+              AiKeySighting, AiKeyUsageDay, ComplianceAgent, AiObsNetUsage, AiGatewayRequest):
         m.__table__.create(engine, checkfirst=True)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="Bank A", slug="bank-a", primary_contact_email="a@bank.local", settings={}))
@@ -102,6 +103,72 @@ def test_views_split_bank_and_other_keys(db):
     acc = views.account(db, 1, db.get(AiModelConnection, 5))
     assert acc["holders"]["pcs"] == 2 and acc["usage"]["supported"] is True
     assert acc["direct"]["pcs"] == 1 and acc["direct"]["rows"][0]["host_name"] == "PC-BOB"
+
+
+def _net(host, service, process, user="bob", minutes=3, conns=4, at=None):
+    at = at or datetime.utcnow()
+    return AiObsNetUsage(tenant_id=1, host_asset_id=host, day=at.date(), service=service, user_name=user, process=process,
+                         origin="agent", first_seen=at, last_seen=at, minutes=minutes, connections=conns)
+
+
+def test_each_key_carries_what_caiva_knows_of_its_use(db):
+    """Registered key: provider report + gateway calls through its account + holders' direct traffic. Other key: only
+    the holders' direct traffic to its provider (any key), never another PC's or another provider's."""
+    store_sightings(db, 1, 10, [item(), item(PERSONAL_KEY, "~/.anthropic/key", "file", "anthropic")], "agent", NOW)
+    store_sightings(db, 1, 11, [item(where="~/.codex/auth.json", kind="file", app="Codex")], "agentless", NOW)
+    db.add(ITAsset(id=12, tenant_id=1, name="PC-CAROL", host_name="PC-CAROL", asset_type="infrastructure"))
+    now = datetime.utcnow()
+    db.add_all([_net(11, "openai", "python.exe"), _net(10, "openai", "chrome.exe", user="alice"),
+                _net(10, "anthropic", "node.exe", user="alice", minutes=7),
+                _net(12, "anthropic", "node.exe", user="carol"),          # holds no key: never shown
+                AiKeyUsageDay(tenant_id=1, connection_id=5, day=now.date(), kind="usage", is_account_key=1,
+                              requests=9, input_tokens=100, output_tokens=50),
+                AiKeyUsageDay(tenant_id=1, connection_id=5, day=now.date(), kind="usage", is_account_key=0,
+                              requests=1, input_tokens=10, output_tokens=0),
+                AiGatewayRequest(tenant_id=1, request_id="r1", created_at=now, endpoint="chat", connection_id=5,
+                                 status_code=200, outcome="ok", tokens_in=20, tokens_out=5, cost_usd=0.01)])
+    db.commit()
+    groups = {g["provider"]: g for g in views.sightings(db, 1)["groups"]}
+    bank, other = groups["openai"], groups["anthropic"]
+
+    report = bank["use"]["provider_report"]
+    assert report["supported"] and report["account_key_found"]
+    assert report["this_key"] == {"requests": 9, "tokens": 150}
+    assert report["account"]["requests"] == 10 and report["account"]["tokens"] == 160
+    assert bank["use"]["gateway"]["calls"] == 1 and bank["use"]["gateway"]["tokens"] == 25
+    direct = {(r["host_name"], r["process"]): r for r in bank["use"]["direct"]["rows"]}
+    assert set(direct) == {("PC-BOB", "python.exe"), ("PC-ALICE", "chrome.exe")}
+    assert direct[("PC-ALICE", "chrome.exe")]["browser_or_chat_app"] is True
+    assert direct[("PC-BOB", "python.exe")]["browser_or_chat_app"] is False and direct[("PC-BOB", "python.exe")]["connections"] == 4
+
+    assert other["bank"] is False and other["use"]["provider_report"] is None and other["use"]["gateway"] is None
+    rows = other["use"]["direct"]["rows"]
+    assert other["use"]["direct"]["service"] == "anthropic"
+    assert [(r["host_name"], r["minutes"]) for r in rows] == [("PC-ALICE", 7)]
+    # only the fingerprint and the last 4 characters ever leave: never a key
+    text = json.dumps(views.sightings(db, 1))
+    assert BANK_KEY not in text and PERSONAL_KEY not in text and BANK_KEY[-5:] not in text
+
+
+def test_a_key_of_a_provider_with_no_network_service_has_no_direct_block(db):
+    store_sightings(db, 1, 10, [item("sk-other-made-up-key-0000", "OTHER_KEY", provider="other")], "agent", NOW)
+    g = views.sightings(db, 1)["groups"][0]
+    assert g["use"] == {"provider_report": None, "gateway": None, "direct": None}
+
+
+def test_net_usage_says_since_when_each_pc_is_watched(db):
+    from grc.modules.ai_observability.net_usage import usage
+    early, late = datetime(2026, 12, 1, 8, 0), datetime(2026, 12, 10, 9, 30)
+    db.add_all([_net(10, "openai", "python.exe", at=early), _net(10, "openai", "python.exe", at=late),
+                _net(11, "anthropic", "node.exe", at=late)])
+    db.commit()
+    out = usage(db, 1, None, datetime(2026, 12, 12), datetime(2026, 12, 13))
+    assert out["rows"] == []                                     # nothing in the range ...
+    assert out["watching_since"].startswith("2026-12-01T08:00")  # ... but the watch is known to run since then
+    assert [(w["host_name"], w["since"][:16]) for w in out["watch"]] == [("PC-ALICE", "2026-12-01T08:00"), ("PC-BOB", "2026-12-10T09:30")]
+    one = usage(db, 1, 11, None, None)
+    assert one["watching_since"].startswith("2026-12-10T09:30") and len(one["watch"]) == 1
+    assert usage(db, 1, 99, None, None)["watching_since"] is None
 
 
 @pytest.mark.parametrize("bad", [

@@ -2,10 +2,10 @@
 
 /** AI Governance > AI Observability (plan §8.27): what AI agents and LLM apps did (read by the CAIVA agent, sent as
  *  OpenTelemetry, or from the AI gateway's request log), and whether it was allowed. Tabs: Dashboard (with the policy
- *  hits), PCs (per PC: keys, AI traffic, gateway calls, apps and chats), Sessions, Agents (behaviour, and the graph of
- *  who called what), AI services (network), AI tools and Keys on PCs (moved here from the AI gateway). Moved out:
- *  human review to LLM Evaluations, the rule settings to Administration > AI guardrails, ingest keys and text capture
- *  to Administration > AI telemetry; their old ?tab= links still land there. */
+ *  hits), PCs (per PC: keys, AI traffic, gateway calls, apps and chats), Sessions (each session's page shows its agents),
+ *  AI services (network), AI tools and Keys on PCs (moved here from the AI gateway). Moved out: human review to LLM
+ *  Evaluations, the rule settings to Administration > AI guardrails; the Agents tab was dropped (old ?tab=agents, graph and
+ *  behaviour links land on Sessions). Settings: chat-text keep-time only. */
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
@@ -22,7 +22,6 @@ import { ReadingChip, WaitingBanner, inScope, useSources } from './_reading';
 import { SELECT, ScopeFilters } from './_scope';
 import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';
-import { AgentsTab } from './_behaviour';
 import { NetworkTab } from './_network';
 import { ToolsTab } from './_tools';
 import { OnboardingTab } from './_onboarding';
@@ -30,14 +29,14 @@ import { PcsTab } from './_pcs';
 import { KeysOnPcsTab } from './_keys_on_pcs';
 
 const TABS = [
-  { key: 'dashboard', label: 'Dashboard' }, { key: 'pcs', label: 'PCs' }, { key: 'sessions', label: 'Sessions' }, { key: 'agents', label: 'Agents' },
+  { key: 'dashboard', label: 'Dashboard' }, { key: 'pcs', label: 'PCs' }, { key: 'sessions', label: 'Sessions' },
   { key: 'network', label: 'AI services' }, { key: 'tools', label: 'AI tools' }, { key: 'keys', label: 'Keys on PCs' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
-const SCOPED: Tab[] = ['dashboard', 'sessions', 'agents'];
+const SCOPED: Tab[] = ['dashboard', 'sessions'];
 /** Old ?tab= values: the tab they became, or the page they moved to. */
-const OLD_TAB: Record<string, Tab> = { insights: 'dashboard', rules: 'dashboard', graph: 'agents', behaviour: 'agents' };
+const OLD_TAB: Record<string, Tab> = { insights: 'dashboard', rules: 'dashboard', agents: 'sessions', graph: 'sessions', behaviour: 'sessions' };
 const MOVED: Record<string, string> = { review: '/ai/evaluations/review' };
 const AUTO_REFRESH_MS = 60_000;
 const TICK_MS = 10_000;
@@ -59,7 +58,7 @@ export default function AiObservabilityPage() {
   const [stream, setStream] = useUrlState<string>('stream', '', undefined, 'replace');
   const [app, setApp] = useUrlState<string>('app', '', undefined, 'replace');
   const [model, setModel] = useUrlState<string>('model', '', undefined, 'replace');
-  // Settings (was Administration > AI telemetry): keep chat text or not, and set-up keys for in-house apps (OpenTelemetry)
+  // Settings (was Administration > AI telemetry): keep chat text or not, and for how long
   const [settingsOpen, setSettings] = useUrlState<string>('settings', '');
   const openSettings = () => setSettings('1');
   useEffect(() => { if (rawTab === 'onboarding') setSettings('1'); }, [rawTab, setSettings]);
@@ -124,7 +123,7 @@ export default function AiObservabilityPage() {
             onCustom={(since, until) => { setFrom(since); setTo(until ?? null); setPicked(true); }} />
 
           <ScopeFilters hostId={hostId} sourceId={sourceId} app={app} model={model} stream={stream} sources={all}
-            gatewayHint={tab !== 'agents' && !stream && !hostId && !sourceId && !model}
+            gatewayHint={!stream && !hostId && !sourceId && !model}
             set={{ host: setHost, source: setSrc, app: setApp, model: setModel }} />
           {(streams.length > 1 || stream) && (
             <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
@@ -147,7 +146,6 @@ export default function AiObservabilityPage() {
       <OneWindow className="pr-1">
         {tab === 'dashboard' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} />}
         {tab === 'sessions' && <SessionsTab range={range} custom={custom} asked={picked} filters={filters} />}
-        {tab === 'agents' && <AgentsTab range={range} filters={filters} initial={rawTab === 'graph' ? 'graph' : undefined} />}
         {tab === 'network' && <NetworkTab range={range} setRange={(v) => setRange(v)} />}
         {tab === 'tools' && <ToolsTab />}
         {tab === 'pcs' && <PcsTab />}

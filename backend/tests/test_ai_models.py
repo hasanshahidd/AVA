@@ -412,9 +412,9 @@ def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     from grc.modules.ai_inventory.models import AiApproval
     from grc.modules.workflows.models import WfEvent
-    from grc.ai_gateway.customer.models import AiGatewayRoute
+    from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRoute
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, ITAsset,
-              AiApproval, WfEvent, AiGatewayRoute):
+              AiApproval, WfEvent, AiGatewayRoute, AiGatewayKey):
         m.__table__.create(engine, checkfirst=True)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="Bank A", slug="bank-a", primary_contact_email=ADMIN, settings={}))
@@ -757,3 +757,29 @@ def test_caiva_ai_is_built_in_with_its_route_once_and_cannot_be_deleted(db, monk
     assert len(api.get("/ai-models/connections").json()["connections"]) == 1        # made once: not again
     assert db.query(AiGatewayRoute).count() == 0
     assert api.delete(f"/ai-models/connections/{conns[0]['id']}").status_code == 422
+
+
+def test_adding_a_key_makes_one_route_per_model_and_edit_and_delete_keep_them_in_step(db):
+    """"Add your own key" makes the routes (owner 2026-12-14): one per model, named after it, else after the
+    connection; an edit adds routes for new models only and deletes none; deleting the connection deletes its routes
+    and takes them off keys limited to them."""
+    from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRoute
+    api = client(db)
+    db.add(AiGatewayRoute(tenant_id=1, name="gpt-4o", connection_id=999, model="gpt-4o"))   # name already taken
+    db.commit()
+    cid = _create(api, models=["gpt-4o-mini", "gpt-4o"]).json()["id"]
+    mine = lambda: {r.name: (r.model, r.enabled) for r in db.query(AiGatewayRoute).filter_by(connection_id=cid)}
+    assert mine() == {"gpt-4o-mini": ("gpt-4o-mini", True), "OpenAI-prod-gpt-4o": ("gpt-4o", True)}
+    assert "its routes gpt-4o-mini, OpenAI-prod-gpt-4o" in str(db.query(AuditLog).one().__dict__)
+    r = api.put(f"/ai-models/connections/{cid}", json={"name": "OpenAI prod", "provider": "openai",
+                                                       "models": ["gpt-4o-mini", "o3-mini"]})
+    assert r.status_code == 200, r.text
+    assert set(mine()) == {"gpt-4o-mini", "OpenAI-prod-gpt-4o", "o3-mini"}               # gpt-4o's route stays
+    assert service._route_name("llama3:8b (q4)", "Lab", set()) == "llama3:8b-q4"
+    assert service._route_name("m", "Lab", {"m", "Lab-m"}) == "Lab-m-2"
+    db.add_all([AiGatewayKey(tenant_id=1, name="only o3", key_prefix="a", key_hash="h1", key_last4="1111", allowed_routes=["o3-mini"]),
+                AiGatewayKey(tenant_id=1, name="mixed", key_prefix="b", key_hash="h2", key_last4="2222", allowed_routes=["gpt-4o", "o3-mini"])])
+    db.commit()
+    assert api.delete(f"/ai-models/connections/{cid}").status_code == 200
+    assert mine() == {} and [r.name for r in db.query(AiGatewayRoute)] == ["gpt-4o"]
+    assert {k.name: k.allowed_routes for k in db.query(AiGatewayKey)} == {"only o3": [], "mixed": ["gpt-4o"]}

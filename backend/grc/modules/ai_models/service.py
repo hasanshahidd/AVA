@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -243,6 +244,62 @@ def use_caiva(db: Session, tenant_id: int, user_id: Optional[int]) -> tuple:
 
 
 CAIVA_ROUTE = "caiva-chat"
+_ROUTE_BAD = re.compile(r"[^A-Za-z0-9._:/-]+")
+MAX_ROUTE_CHARS = 100
+
+
+def _route_name(model: str, conn_name: str, taken: set) -> str:
+    """A free route name for a model: the model id, else "<connection>-<model>", else that with -2, -3…
+    (the gateway's route-name rule: starts with a letter or digit, then letters, digits and . _ : / -)."""
+    def clean(s: str) -> str:
+        return _ROUTE_BAD.sub("-", s).strip("-._:/")[:MAX_ROUTE_CHARS] or "model"
+    for name in (clean(model), clean(f"{clean(conn_name)}-{clean(model)}")):
+        if name not in taken:
+            return name
+    n = 2
+    while (name := f"{clean(conn_name)[:40]}-{clean(model)[:MAX_ROUTE_CHARS - 46]}-{n}") in taken:
+        n += 1
+    return name
+
+
+def add_routes(db: Session, c: AiModelConnection, models: List[str], user_id: Optional[int]) -> List[str]:
+    """One enabled gateway route per model that has none on this connection yet ("Add your own key" makes the
+    routes too, owner 2026-12-14). Never commits. Returns the names made."""
+    from grc.ai_gateway.customer.models import AiGatewayRoute
+    rows = db.query(AiGatewayRoute.name, AiGatewayRoute.connection_id, AiGatewayRoute.model).filter(
+        AiGatewayRoute.tenant_id == c.tenant_id).all()
+    taken = {r.name for r in rows}
+    routed = {r.model for r in rows if r.connection_id == c.id}
+    made: List[str] = []
+    for m in models:
+        if m in routed:
+            continue
+        name = _route_name(m, c.name, taken)
+        db.add(AiGatewayRoute(tenant_id=c.tenant_id, name=name, connection_id=c.id, model=m, enabled=True,
+                              created_by=user_id, description=f"Made with the connection {c.name}"[:300]))
+        taken.add(name)
+        routed.add(m)
+        made.append(name)
+    db.flush()
+    return made
+
+
+def drop_routes(db: Session, c: AiModelConnection) -> List[str]:
+    """Delete a connection's routes and take their names off every key's route list (a key limited only to them
+    then reaches no route, never every route). Never commits. Returns the names deleted."""
+    from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRoute
+    rows = db.query(AiGatewayRoute).filter(AiGatewayRoute.tenant_id == c.tenant_id,
+                                           AiGatewayRoute.connection_id == c.id).all()
+    names = {r.name for r in rows}
+    if not names:
+        return []
+    for k in db.query(AiGatewayKey).filter(AiGatewayKey.tenant_id == c.tenant_id, AiGatewayKey.allowed_routes.isnot(None)):
+        if names & set(k.allowed_routes or []):
+            k.allowed_routes = sorted(n for n in k.allowed_routes if n not in names)
+    for r in rows:
+        db.delete(r)
+    db.flush()
+    return sorted(names)
 
 
 def ensure_caiva(db: Session, tenant_id: int) -> None:

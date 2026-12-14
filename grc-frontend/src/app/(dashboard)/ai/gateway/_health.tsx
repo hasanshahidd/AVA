@@ -34,7 +34,7 @@ export function HealthStrip({ openRequests }: { openRequests: (f: Record<string,
       style={{ borderColor: T.border }} data-health-strip>
       <span className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>Health now</span>
       {d.routes.length > 0 && (
-        <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Routes">{d.routes.map((r) => item(r, 'route'))}</ul>
+        <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Models">{d.routes.map((r) => item(r, 'route'))}</ul>
       )}
       {d.connections.length > 0 && (
         <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 border-l pl-3" style={{ borderColor: T.border }} aria-label="Model connections">
@@ -48,7 +48,7 @@ export function HealthStrip({ openRequests }: { openRequests: (f: Record<string,
         <p className="mb-2">
           Health comes from your apps&apos; real calls over the last {t.window_minutes} minutes; the gateway sends no test traffic of its own.
           Only successes and provider faults count toward the error rate: refused keys, budget or rate limits, guardrail blocks and requests
-          the provider rejected as malformed do not. Use <b>Test</b> on Providers &amp; routes to try a route by hand.
+          the provider rejected as malformed do not. Use <b>Test connection</b> on a provider under Providers to try it by hand.
         </p>
         <HealthRules t={t} />
       </HowThisWorks>

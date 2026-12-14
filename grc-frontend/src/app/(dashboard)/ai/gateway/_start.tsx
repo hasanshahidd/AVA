@@ -1,7 +1,7 @@
 'use client';
 
 /** The gateway's first page: its two ways, each with its steps ticked once done.
- *  A: CAIVA's own AI (built in, CAIVA pays). B: the bank's own provider key (the bank pays). */
+ *  A: CAIVA's own AI (built in, CAIVA pays). B: the organization's own provider key (the organization pays). */
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Check, KeyRound, Sparkles } from 'lucide-react';
@@ -71,16 +71,15 @@ export function StartCases({ goProviders, goKeys }: { goProviders: () => void; g
         sub="No key to enter. Calls run on CAIVA's own OpenAI account; CAIVA pays. Nothing is spent until a staff key is used."
         connect={connect} steps={[
           { done: caivaIds.length > 0, title: "CAIVA's AI is built in", text: 'Switched on for you, with nothing to set up.' },
-          { done: caivaRoutes.length > 0, title: 'Its route "caiva-chat" is on', text: 'The model name your apps send. Turned off under Providers & routes.',
-            action: btn('Providers & routes', goProviders) },
+          { done: caivaRoutes.length > 0, title: 'Its route "caiva-chat" is on', text: 'The model name your apps send. A key limited to other routes cannot use it.' },
           { done: keyFor(ks, caivaRoutes), title: 'Give staff a key', text: 'One key per app, team or person, with its budget and limits.', action: btn('Keys & access', goKeys) },
         ]} />
       <Case data="own" icon={<KeyRound size={16} aria-hidden style={{ color: T.base }} />} title="B. Use your own key"
-        sub="The bank's OpenAI, Azure OpenAI, Anthropic or in-house model key; the bank's account pays. The key stays on the server."
+        sub="The organization's OpenAI, Azure OpenAI, Anthropic or in-house model key; the organization's account pays. The key stays on the server."
         connect={connect} steps={[
-          { done: ownIds.length > 0, title: 'Add your provider key', text: 'Once, under Providers & routes.', action: btn('Add a key', goProviders) },
-          { done: ownRoutes.length > 0, title: 'Add a route to one of its models', text: 'The model name your apps send, pointing at your key and a model.',
-            action: btn('Add a route', goProviders) },
+          { done: ownIds.length > 0, title: 'Add your provider key', text: 'Once, under Providers, with the models to use.', action: btn('Add a key', goProviders) },
+          { done: ownRoutes.length > 0, title: 'Its models get routes', text: 'Each model you list is made a route: the model name your apps send.',
+            action: btn('List a model', goProviders) },
           { done: keyFor(ks, ownRoutes), title: 'Give staff a key', text: 'One key per app, team or person, with its budget and limits.', action: btn('Keys & access', goKeys) },
         ]} />
     </div>

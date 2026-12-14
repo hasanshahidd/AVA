@@ -82,7 +82,9 @@ def tools(db, tenant_id: int, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]
     hits = _rule_hits(db, tenant_id)
     by_key: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
-        sdk = "repo" in (r.get("sources") or []) and r.get("category") not in NOT_SDK_CATEGORIES
+        # an AI library in code, or installed on a PC (the asset's AI tab lists those too, owner 2026-12-14)
+        sdk = r.get("category") not in NOT_SDK_CATEGORIES and (
+            "repo" in (r.get("sources") or []) or str(r.get("category") or "").endswith("_library"))
         if r.get("status") == "removed" or not (r.get("needs_approval") or sdk):
             continue
         by_key.setdefault(r["key"], []).append({**r, "_sdk": sdk})

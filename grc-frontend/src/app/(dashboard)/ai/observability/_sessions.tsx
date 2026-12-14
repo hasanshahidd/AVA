@@ -6,16 +6,17 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Filter, Search } from 'lucide-react';
-import { T, focusRing } from '@/lib/interactive/tokens';
-import { QK, getSessions, type Filters, type Range, type SessionRow } from './_api';
+import { T, focusRing, utc } from '@/lib/interactive/tokens';
+import { QK, getSessions, type Filters, type Range, type SessionRow, type Source } from './_api';
 import { OlderDays, rangeSince } from './_older';
 import { Choice, Popover, menuHead, type Custom } from './_range';
 import { Coverage, StillReading, hostOf, inScope, useReadingNote, useSources } from './_reading';
-import { Box, DENSE, Empty, Failed, ItemLinks, Loading, SourceMark, StatusDot, TD, TH, btn, compact, ms, usd, when } from './_ui';
+import { Box, DENSE, Empty, Failed, ItemLinks, Loading, SourceMark, StatusDot, TD, TH, btn, compact, ms, shortWhen, usd, when } from './_ui';
+import { partlyCopied } from './sessions/[id]/_whole';
 
 const SORTS = [
   { value: '-last_activity', label: 'Latest activity' }, { value: '-cost', label: 'Highest cost' }, { value: '-tokens', label: 'Most tokens' },
-  { value: '-turns', label: 'Most turns' }, { value: '-duration', label: 'Longest' }, { value: '-errors', label: 'Most errors' },
+  { value: '-turns', label: 'Most prompts' }, { value: '-duration', label: 'Most AI working time' }, { value: '-errors', label: 'Most errors' },
 ] as const;
 /** A long session id cut to its start; the full id is in the title. */
 const shortId = (s: string) => (s.length > 14 ? `${s.slice(0, 12)}…` : s);
@@ -31,7 +32,23 @@ const brandHead = (el: HTMLTableCellElement | null) => {
   el.style.setProperty('border-bottom-color', T.base, 'important');
 };
 
-function Row({ r }: { r: SessionRow }) {
+/** The table's columns: right-aligned numbers, and a tooltip where the name alone is not enough. */
+const COLS: { h: string; right?: boolean; tip?: string }[] = [
+  { h: 'Session' }, { h: 'PC' }, { h: 'User' },
+  { h: 'Prompts', right: true, tip: 'Messages a person typed. 0 = no message typed by a person in this range (e.g. started by another AI session)' },
+  { h: 'Status', tip: 'OK = no step failed; a rule hit = a guardrail rule flagged something in this chat' },
+  { h: 'AI working time', right: true, tip: 'Time the AI spent answering, added up; not how long the chat was open.' },
+  { h: 'Tokens', right: true }, { h: 'Cost', right: true }, { h: 'Last activity' },
+];
+const hhmm = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+/** "08:12 → 09:55" (same day), else the start with its day. */
+function span(a?: string | null, b?: string | null): string | null {
+  const x = utc(a), y = utc(b);
+  if (!x || !y) return null;
+  return `${x.toDateString() === y.toDateString() ? hhmm(x) : shortWhen(a)} → ${hhmm(y)}`;
+}
+
+function Row({ r, source }: { r: SessionRow; source?: Source }) {
   const href = `/ai/observability/sessions/${encodeURIComponent(r.id)}`;   // a session shows its whole chat
   const sid = r.session_key ?? r.id;
   return (
@@ -49,12 +66,18 @@ function Row({ r }: { r: SessionRow }) {
         <p className="truncate font-mono text-[11px]" style={{ color: T.faint }} title={`Session ID: ${sid}`}>
           {shortId(sid)}{r.app_tag ? <span className="font-sans"> · {r.app_tag}</span> : null}
         </p>
+        {partlyCopied(r.started_at, source?.sync) && (
+          <p className="text-[11px]" style={{ color: T.muted }} data-obs-partly-copied>Only the last 24 h copied · the rest is fetched when you open it</p>
+        )}
       </td>
-      <td className={TD}><ItemLinks aiItemRef={r.ai_item_ref} hostId={r.host_asset_id} hostName={r.host_name} /></td>
+      <td className={TD}><ItemLinks hostId={r.host_asset_id} hostName={r.host_name} /></td>
       <td className={`${TD} font-mono text-[11px]`} style={{ color: T.muted }} title="Salted hash of the user's e-mail or account id">{r.user ?? '—'}</td>
       <td className={`${TD} text-right tabular-nums`}>{compact(r.turns)}</td>
       <td className={TD}><StatusDot status={r.status} />{r.rule_hits ? <span className="ml-2 text-[11px] font-semibold" style={{ color: '#9A3412' }}>{r.rule_hits} rule hit{r.rule_hits > 1 ? 's' : ''}</span> : null}</td>
-      <td className={`${TD} text-right tabular-nums`}>{ms(r.duration_ms)}</td>
+      <td className={`${TD} text-right tabular-nums`}>
+        {ms(r.duration_ms)}
+        {span(r.started_at, r.last_activity) && <p className="whitespace-nowrap text-[11px] font-normal" style={{ color: T.muted }} title="When the chat started → its last activity">{span(r.started_at, r.last_activity)}</p>}
+      </td>
       <td className={`${TD} text-right tabular-nums`} title={`${(r.tokens_in ?? 0).toLocaleString()} in, ${(r.tokens_out ?? 0).toLocaleString()} out${r.from_metrics ? ' (from the source\'s metrics)' : ''}`}>
         <span className="whitespace-nowrap" style={{ color: T.muted }}>{compact(r.tokens_in ?? 0)} → {compact(r.tokens_out ?? 0)}</span>{' '}
         <span className="whitespace-nowrap font-semibold">= {compact((r.tokens_in ?? 0) + (r.tokens_out ?? 0))}{r.from_metrics ? '*' : ''}</span>
@@ -83,6 +106,7 @@ export function SessionsTab({ range, custom, asked, filters }: { range: Range; c
   const pages = d ? Math.max(1, Math.ceil(d.total / d.page_size)) : 1;
   const since = useMemo(() => custom?.since ?? rangeSince(range), [custom, range]);
   const sources = useSources().data?.sources ?? [];
+  const bySource = new Map(sources.map((x) => [x.id, x]));
   const scope = sources.filter((x) => x.sync && inScope(x, filters));
   const targets = scope.map((x) => ({ app: x.label, host: hostOf(x), hostId: x.host_asset_id, sync: x.sync }));
   const filtersOn = (status ? 1 : 0) + (sort !== '-last_activity' ? 1 : 0);
@@ -127,11 +151,11 @@ export function SessionsTab({ range, custom, asked, filters }: { range: Range; c
           <div className="overflow-x-auto">
             <table className={`w-full ${DENSE}`}>
               <thead><tr data-obs-sessions-head>
-                {(['Session', 'AI item and host', 'User', 'Turns', 'Status', 'Duration', 'Tokens', 'Cost', 'Last activity'] as const).map((h) => (
-                  <th key={h} className={`${TH} ${['Turns', 'Duration', 'Tokens', 'Cost'].includes(h) ? 'text-right' : ''}`} ref={brandHead}>{h}</th>
+                {COLS.map((c) => (
+                  <th key={c.h} className={`${TH} ${c.right ? 'text-right' : ''} ${c.tip ? 'cursor-help' : ''}`} ref={brandHead} title={c.tip}>{c.h}</th>
                 ))}
               </tr></thead>
-              <tbody>{d.rows.map((r) => <Row key={r.id} r={r} />)}</tbody>
+              <tbody>{d.rows.map((r) => <Row key={r.id} r={r} source={r.source_id != null ? bySource.get(r.source_id) : undefined} />)}</tbody>
             </table>
           </div>
           <div className="flex items-center justify-between gap-2 border-t px-4 py-2 text-[12px]" style={{ borderColor: T.line, color: T.muted }}>

@@ -1,6 +1,6 @@
 'use client';
 
-/** LLM Evaluations > Human review (was AI Observability > Review & discovery): people grade the answers of the bank's
+/** LLM Evaluations > Human review (was AI Observability > Review & discovery): people grade the answers of the organization's
  *  own AI apps. Turns worth a look, review queues, and (once a judge and a scoring job exist) automatic scoring. */
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { T } from '@/lib/interactive/tokens';
@@ -17,7 +17,7 @@ export default function HumanReviewPage() {
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-3 pb-4">
           <p className="text-[13px]" style={{ color: T.ink2 }} data-ai-eval-review-intro>
-            People grade AI answers (good / bad, and why), to check the quality of the bank&apos;s own AI apps. Pick conversations worth a look,
+            People grade AI answers (good / bad, and why), to check the quality of the organization&apos;s own AI apps. Pick conversations worth a look,
             add them to a queue, grade them.
           </p>
           <ReviewTab range="7d" filters={NO_FILTERS} />

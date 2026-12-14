@@ -2,8 +2,8 @@
 
 /** AI Governance > AI gateway (plan §8.23 / §8.24): the OpenAI-compatible gateway your own apps call. Four tabs:
  *  Start (its two ways, CAIVA's AI or your own key, each with its steps; then traffic), Keys & access, Providers &
- *  routes, and Activity (the request log, and programs going around the gateway). Settings
- *  open from the header. */
+ *  routes (the provider connections; each listed model is a route), and Activity (the request log, and programs going
+ *  around the gateway). Settings (with prices for models CAIVA has no price for) open from the header. */
 import { useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Network, Settings2 } from 'lucide-react';
@@ -19,13 +19,12 @@ import { BypassTab } from './_bypass';
 import { RequestsTab } from './_requests';
 import { RequestDrawer } from './_detail';
 import { KeysTab } from './_keys';
-import { RoutesTab } from './_routes';
 import { SettingsTab } from './_settings';
 import { ProvidersTab } from './_providers';
 
 const TABS = [
   { key: 'overview', label: 'Start' }, { key: 'keys', label: 'Keys & access' },
-  { key: 'providers', label: 'Providers & routes' }, { key: 'activity', label: 'Activity' },
+  { key: 'providers', label: 'Providers' }, { key: 'activity', label: 'Activity' },
 ] as const;
 /** Old tabs, now inside another one (their links keep working). */
 const MERGED: Record<string, { tab: Tab; view?: ActivityView }> = {
@@ -101,7 +100,6 @@ export default function AiGatewayPage() {
         {tab === 'providers' && (
           <div className="flex flex-col gap-6 pb-4" data-gateway-providers-routes>
             <ProvidersTab />
-            <RoutesTab />
           </div>
         )}
         {tab === 'activity' && (

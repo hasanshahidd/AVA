@@ -233,7 +233,9 @@ def unapproved(db: Session, tenant_id: int, host, services: set, rows: List[Dict
 
 def usage(db: Session, tenant_id: int, host_id: Optional[int], since: Optional[datetime], until: Optional[datetime]) -> Dict[str, Any]:
     """AI services used over a time range: per service totals and per (host, service, user, program) rows, newest
-    first. `has_data`: the host (or tenant) has any network-watch rows at all (else the screen hides the section)."""
+    first. `has_data`: the host (or tenant) has any network-watch rows at all (else the screen hides the section).
+    `watching_since`: the earliest minute kept for the host (or any host), and per host in `watch`: the watch starts
+    when the agent is installed and cannot look back, so a range starting earlier holds nothing before it."""
     from grc.models import ITAsset
     from .stats import iso
     now = datetime.utcnow()
@@ -244,9 +246,14 @@ def usage(db: Session, tenant_id: int, host_id: Optional[int], since: Optional[d
     if host_id is not None:
         base = base.filter(N.host_asset_id == host_id)
     out: Dict[str, Any] = {"range": {"since": iso(since), "until": iso(until)}, "services": [], "rows": [],
-                           "total_rows": 0, "has_data": base.first() is not None, "sample_seconds": 60}
+                           "total_rows": 0, "has_data": base.first() is not None, "sample_seconds": 60,
+                           "watching_since": None, "watch": []}
     if not out["has_data"]:
         return out
+    wq = db.query(N.host_asset_id, func.min(N.first_seen)).filter(N.tenant_id == tenant_id)
+    if host_id is not None:
+        wq = wq.filter(N.host_asset_id == host_id)
+    watch = wq.group_by(N.host_asset_id).all()
     cols = (N.host_asset_id, N.service, N.user_name, N.process)
     q = (db.query(*cols, func.min(N.first_seen), func.max(N.last_seen), func.sum(N.minutes), func.sum(N.connections),
                   func.min(N.match), func.min(N.origin), func.max(N.process_path))
@@ -256,11 +263,16 @@ def usage(db: Session, tenant_id: int, host_id: Optional[int], since: Optional[d
         q = q.filter(N.host_asset_id == host_id)
     rows = q.group_by(*cols).all()
     hosts = {a.id: a for a in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id,
-                                                        ITAsset.id.in_(list({r[0] for r in rows}) or [-1]))}
+                                                        ITAsset.id.in_(list({r[0] for r in rows} | {w[0] for w in watch}) or [-1]))}
+
+    def name(h):
+        a = hosts.get(h)
+        return (a.host_name or a.name or a.ip_address) if a is not None else None
+    out["watching_since"] = iso(min(w[1] for w in watch))
+    out["watch"] = sorted(({"host_id": h, "host_name": name(h), "since": iso(f)} for h, f in watch), key=lambda w: w["since"] or "")
     views = []
     for h, s, u, p, first, last, mins, conns, match, origin, path in rows:
-        a = hosts.get(h)
-        views.append({"host_id": h, "host_name": (a.host_name or a.name or a.ip_address) if a is not None else None,
+        views.append({"host_id": h, "host_name": name(h),
                       "service": s, "service_name": AI_SERVICES.get(s, {}).get("name", s), "user": u or None,
                       "process": p or None, "process_path": path, "first_seen": iso(first), "last_seen": iso(last),
                       "minutes": int(mins or 0), "connections": int(conns or 0), "match": match, "origin": origin})
@@ -282,19 +294,22 @@ def usage(db: Session, tenant_id: int, host_id: Optional[int], since: Optional[d
 
 
 def direct_use(db: Session, tenant_id: int, services: List[str], since: datetime, until: datetime,
-               limit: int = PAGE) -> List[Dict[str, Any]]:
-    """Read only (the AI gateway's "going around the gateway" view): one row per (host, service, user, program) that
-    reached one of these services in the range, newest first, with the host's name and address."""
+               limit: int = PAGE, host_ids: Optional[List[int]] = None) -> List[Dict[str, Any]]:
+    """Read only (the AI gateway's "going around the gateway" view, Keys on PCs): one row per (host, service, user,
+    program) that reached one of these services in the range, newest first, with the host's name and address.
+    host_ids: only these hosts."""
     from grc.models import ITAsset
     N = AiObsNetUsage
-    if not services:
+    if not services or host_ids == []:
         return []
     cols = (N.host_asset_id, N.service, N.user_name, N.process)
-    rows = (db.query(*cols, func.min(N.first_seen), func.max(N.last_seen), func.sum(N.minutes), func.sum(N.connections),
-                     func.max(N.process_path), func.min(N.origin))
-            .filter(N.tenant_id == tenant_id, N.service.in_(services), N.last_seen >= since, N.first_seen <= until,
-                    N.day >= since.date(), N.day <= until.date())
-            .group_by(*cols).order_by(func.max(N.last_seen).desc()).limit(limit).all())
+    q = (db.query(*cols, func.min(N.first_seen), func.max(N.last_seen), func.sum(N.minutes), func.sum(N.connections),
+                  func.max(N.process_path), func.min(N.origin))
+         .filter(N.tenant_id == tenant_id, N.service.in_(services), N.last_seen >= since, N.first_seen <= until,
+                 N.day >= since.date(), N.day <= until.date()))
+    if host_ids is not None:
+        q = q.filter(N.host_asset_id.in_(host_ids))
+    rows = q.group_by(*cols).order_by(func.max(N.last_seen).desc()).limit(limit).all()
     hosts = {a.id: a for a in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id,
                                                         ITAsset.id.in_(list({r[0] for r in rows}) or [-1]))}
     out = []

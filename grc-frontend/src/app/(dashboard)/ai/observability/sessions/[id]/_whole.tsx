@@ -8,7 +8,7 @@ import { isAxiosError } from 'axios';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { T, utc } from '@/lib/interactive/tokens';
-import { errText, readOlder, type SessionDetail } from '../../_api';
+import { errText, readOlder, type SessionDetail, type SyncProgress } from '../../_api';
 import { gb, hostOf } from '../../_reading';
 import { dayTime } from '../../_ui';
 
@@ -20,8 +20,12 @@ export const WHOLE_CHAT_REFRESH_MS = 15_000;
 
 /** Whether this chat's earlier part is still on the PC only (not asked for, or asked and not all copied). */
 export function wholeChatPending(d: SessionDetail): boolean {
-  const y = d.source?.sync;
-  const start = ms(d.session.started_at);
+  return partlyCopied(d.session.started_at, d.source?.sync);
+}
+
+/** The same test for a chat's start and its program's sync (the Sessions list marks such chats). */
+export function partlyCopied(startedAt: string | null, y?: SyncProgress | null): boolean {
+  const start = ms(startedAt);
   if (!y || y.ahead == null || !(start < Date.now() - DAY_MS)) return false;
   return !y.range || ms(y.range.since) > start + SLACK_MS || y.range.left == null || y.range.left > 0;
 }

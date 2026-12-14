@@ -15,7 +15,7 @@ import { Empty, Failed, Loading, btn, input, label, primary, usd } from './_ui';
 
 const POLL_MS = 3000;
 const POLL_FOR_MS = 3 * 60 * 1000;
-const TEXT_OFF = 'Text capture was off for this session, so there is no prompt or reply for a judge to read. Turn on text capture in Administration, AI telemetry, to evaluate new sessions.';
+const TEXT_OFF = 'Text capture was off for this session, so there is no prompt or reply for a judge to read. Turn on keeping chat text in AI Observability > Settings to evaluate new sessions.';
 
 function ReviewPanel({ sid, onClose }: { sid: string; onClose: () => void }) {
   const qc = useQueryClient();

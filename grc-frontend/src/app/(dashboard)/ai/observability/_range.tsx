@@ -65,22 +65,25 @@ export type Custom = { since: string; until?: string } | null;
 function CustomForm({ custom, onApply }: { custom: Custom; onApply: (since: string, until?: string) => void }) {
   const [from, setFrom] = useState(toLocalInput(custom?.since));
   const [to, setTo] = useState(toLocalInput(custom?.until));
-  const bad = !!from && !!to && from >= to;
+  // either calendar may pick any day up to now; picked the wrong way round, the two ends are swapped on Apply
+  const [lo, hi] = from && to && from > to ? [to, from] : [from, to];
+  const now = toLocalInput(new Date().toISOString());
+  const bad = !!lo && !!hi && lo === hi;
   const cls = `h-[30px] w-full rounded-md border bg-white px-2 text-[12.5px] tabular-nums ${focusRing}`;
-  const since = fromLocalInput(from);
+  const since = fromLocalInput(lo);
   return (
     <div role="group" aria-label="Custom dates" className="flex flex-col gap-1.5 border-t px-2 pb-1 pt-2" style={{ borderColor: T.line }} data-custom-range>
       <label className="flex flex-col gap-0.5 text-[11px] font-semibold" style={{ color: T.ink2 }}>
         From
-        <input type="datetime-local" className={cls} style={{ borderColor: T.border, color: T.text }} value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+        <input type="datetime-local" className={cls} style={{ borderColor: T.border, color: T.text }} value={from} max={now} onChange={(e) => setFrom(e.target.value)} />
       </label>
       <label className="flex flex-col gap-0.5 text-[11px] font-semibold" style={{ color: T.ink2 }}>
         To (empty = now)
-        <input type="datetime-local" className={cls} style={{ borderColor: T.border, color: T.text }} value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+        <input type="datetime-local" className={cls} style={{ borderColor: T.border, color: T.text }} value={to} max={now} onChange={(e) => setTo(e.target.value)} />
       </label>
-      {bad && <p role="alert" className="m-0 text-[11.5px]" style={{ color: T.danger }}>&quot;From&quot; must be before &quot;To&quot;.</p>}
+      {bad && <p role="alert" className="m-0 text-[11.5px]" style={{ color: T.danger }}>&quot;From&quot; and &quot;To&quot; are the same time.</p>}
       <button type="button" className={`${btn} !py-1`} style={{ borderColor: T.base, background: T.base, color: '#fff' }} disabled={!since || bad}
-        onClick={() => since && onApply(since, fromLocalInput(to))}>Apply</button>
+        onClick={() => since && onApply(since, fromLocalInput(hi))}>Apply</button>
     </div>
   );
 }

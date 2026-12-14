@@ -10,6 +10,7 @@ import { type ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Globe, Loader2 } from 'lucide-react';
 import apiClient from '@/lib/api';
+import { utc } from '@/lib/interactive/tokens';
 import { shortWhen } from '../../ai/observability/_ui';
 
 export type NetUsageRow = {
@@ -20,6 +21,8 @@ export type NetUsageRow = {
 export type NetUsage = {
   range: { since: string; until: string }; has_data: boolean; total_rows: number; sample_seconds: number; rows: NetUsageRow[];
   services: { key: string; name: string; minutes: number; connections: number; users: number; hosts: number; programs: number; last_seen: string | null }[];
+  /** the earliest minute kept (the watch starts with the agent and cannot look back); per host in `watch` */
+  watching_since?: string | null; watch?: { host_id: number; host_name: string | null; since: string | null }[];
 };
 type Params = { host_id?: number; since?: string; until?: string };
 const getNetUsage = async (p: Params) => (await apiClient.get<NetUsage>('/ai-observability/net-usage', { params: p })).data;
@@ -35,6 +38,34 @@ const ORIGIN = {
   agent: { label: 'network, agent', tip: 'Seen by the CAIVA agent on this host, sampled every minute.' },
   agentless: { label: 'network, scan', tip: 'Seen by the agentless scan at scan time only: one sample per scan, so minutes are a floor.' },
 } as const;
+const t = (iso?: string | null) => utc(iso)?.getTime() ?? NaN;
+
+/** "Watching since …" (per PC with several), and a note when the range starts before the watch did. Shows only what is known. */
+function WatchSince({ d, since, perPc }: { d: NetUsage; since?: string; perPc: boolean }) {
+  if (!d.watching_since) return null;
+  const from = t(since);
+  const before = (d.watch ?? []).filter((w) => from < t(w.since));
+  const several = perPc && (d.watch?.length ?? 0) > 1;
+  return (
+    <div className="m-0 mb-1.5 text-[11.5px] text-[#475569]" data-ai-net-watch>
+      <p className="m-0">
+        Watching since <b>{shortWhen(d.watching_since)}</b>{several ? ' (the earliest PC)' : ''}. The watch starts when the CAIVA agent is installed and can&apos;t look back.
+        {before.length > 0 && <> {several ? `On ${before.length} PC${before.length === 1 ? '' : 's'} the` : 'The'} watch began after the start of this range, so nothing before it is known: no data is not the same as no use.</>}
+      </p>
+      {several && (
+        <details className="mt-0.5">
+          <summary className="cursor-pointer font-semibold text-[#334155]">Watching since, per PC ({d.watch!.length})</summary>
+          <ul className="m-0 list-none p-0 pt-0.5">
+            {d.watch!.map((w) => (
+              <li key={w.host_id} className="tabular-nums">{w.host_name ?? `#${w.host_id}`}: since {shortWhen(w.since)}
+                {from < t(w.since) && <span className={MUTED}> · after this range&apos;s start</span>}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
 const mins = (n: number) => (n >= 120 ? `${(n / 60).toFixed(n >= 600 ? 0 : 1)} h` : `${n} min`);
 
 type Props = { hostId?: number; since?: string; until?: string; showHost?: boolean; header?: ReactNode; empty?: ReactNode;
@@ -71,6 +102,7 @@ export function AiNetUsage({ hostId, since, until, showHost = false, header, emp
         {service ? `Connections from this PC to ${d?.services[0]?.name ?? 'this app\'s AI service'}, by program (a browser here is a web chat). Times only, no content.`
           : 'Which program on this PC connected to which AI service, and for how long. Times only, no content: web chats and apps that keep no history show here.'}
       </p>
+      {d && <WatchSince d={d} since={since} perPc={showHost} />}
       {q.isLoading ? (
         <p role="status" className="m-0 flex items-center gap-1.5 text-[12px] text-[#64748B]"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />Loading AI services…</p>
       ) : q.isError || !d ? (

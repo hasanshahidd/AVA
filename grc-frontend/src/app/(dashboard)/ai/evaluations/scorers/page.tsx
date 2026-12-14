@@ -62,7 +62,7 @@ function ScorerEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: () =
         </div>
         <label className={LABEL}>Criteria: what a good answer does
           <textarea value={d.criteria} onChange={(e) => set({ criteria: e.target.value })} rows={4} maxLength={4000} className={INPUT} style={{ borderColor: T.border, color: T.text }}
-            placeholder="The answer cites the relevant policy section and never promises an outcome the bank cannot guarantee." />
+            placeholder="The answer cites the relevant policy section and never promises an outcome the organization cannot guarantee." />
         </label>
         <label className={LABEL}>The judge answers with
           <select value={d.score_type} onChange={(e) => set({ score_type: e.target.value as ScoreType })} className={INPUT} style={{ borderColor: T.border, color: T.text }} data-scorer-type>
@@ -171,7 +171,7 @@ export default function ScorersPage() {
             each; the score is the share. Faithfulness and hallucination need prompts with context.
             <br /><br />
             <b>Criteria scorers</b> follow G-Eval: from your criteria the judge writes evaluation steps once per
-            experiment, then scores every answer 0 to 10 with them. Add your own for what matters to your bank.
+            experiment, then scores every answer 0 to 10 with them. Add your own for what matters to your organization.
             <br /><br />
             The judge always runs at temperature 0, reads the answer as data, never as instructions, and must answer in
             JSON. An answer it cannot grade is an error for that scorer, never a score.

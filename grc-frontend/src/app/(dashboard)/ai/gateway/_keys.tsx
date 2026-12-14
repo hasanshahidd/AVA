@@ -64,8 +64,8 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
           onChange={(e) => set('app_tag', e.target.value || null)} placeholder="e.g. support" /></label>
       </div>
       <fieldset className="flex flex-col gap-2">
-        <legend className="mb-1 text-[12px] font-semibold">Routes this key may use</legend>
-        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every route, including ones added later</label>
+        <legend className="mb-1 text-[12px] font-semibold">Models this key may use</legend>
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every model, including ones added later</label>
         <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={limited} onChange={() => set('allowed_routes', [])} className={focusRing} /> Only these</label>
         {limited && (names.length ? (
           <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1">
@@ -77,7 +77,7 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
               </label>
             ))}
           </div>
-        ) : <p className="ml-6 text-[12px]" style={{ color: T.muted }}>No routes yet: add one on Providers &amp; routes.</p>)}
+        ) : <p className="ml-6 text-[12px]" style={{ color: T.muted }}>No models yet: add a provider key and tick its models under Providers.</p>)}
       </fieldset>
       <fieldset className="grid grid-cols-3 gap-3">
         <legend className="col-span-3 mb-1 text-[12px] font-semibold">Monthly budget (calendar month, UTC) <span className="font-normal" style={{ color: T.muted }}>· empty = none</span></legend>

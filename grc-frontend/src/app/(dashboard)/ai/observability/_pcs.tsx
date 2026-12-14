@@ -56,18 +56,18 @@ const None = ({ children }: { children: ReactNode }) => <p className="px-4 py-3 
 function KeysSection({ rows }: { rows: KeyRow[] }) {
   const now = rows.filter((k) => !k.gone_at).length;
   return (
-    <Box title={`Keys on this PC (${now})`} sub="AI provider keys in environment variables and app config files. Only the last 4 characters are kept."
+    <Box title={`Keys on this PC (${now})`} sub="AI provider keys in environment variables and files on this PC. Only the last 4 characters are kept."
       right={<Link href="/ai/observability?tab=keys" className={`text-[12px] ${link}`} style={{ color: T.base }}>All keys on PCs</Link>} data-pc-keys="">
       {!rows.length ? <None>No keys found on this PC. Fills when the agent or the agentless scan finds an AI provider key here.</None> : (
         <table className={`w-full table-fixed border-collapse ${DENSE}`}>
           <colgroup><col style={{ width: '17%' }} /><col style={{ width: 70 }} /><col style={{ width: '20%' }} /><col /><col style={{ width: '12%' }} /><col style={{ width: 100 }} /></colgroup>
-          {head(['Provider', 'Key', 'Account', 'Where', 'User', 'Last seen'])}
+          {head(['Provider', 'Key', 'In CAIVA', 'Where', 'User', 'Last seen'])}
           <tbody>
             {rows.map((k) => (
               <tr key={`${k.fp}-${k.kind}-${k.where}`} className={row} style={k.gone_at ? { opacity: 0.55 } : undefined} data-pc-key={k.bank ? 'bank' : 'other'}>
                 <td className={`${TD} truncate`}><Link href="/ai/observability?tab=keys" className={link} style={{ color: T.base }} title="Open Keys on PCs">{k.provider_label}</Link></td>
                 <td className={`${TD} font-mono`}>••••{k.hint ?? '????'}</td>
-                <td className={`${TD} truncate`}>{k.account ? k.account.name : <span style={{ color: '#B45309' }}>personal / unknown</span>}</td>
+                <td className={`${TD} truncate`}>{k.account ? k.account.name : <span style={{ color: '#92400E' }}>Not registered in CAIVA</span>}</td>
                 <td className={TD} title={k.where}>
                   <span className="block truncate font-mono text-[11.5px]">{k.where}</span>
                   <span className="text-[10.5px]" style={MUTED}>{k.kind === 'env' ? 'environment variable' : 'file'}{k.app ? ` · ${k.app}` : ''} · {ORIGIN[k.origin] ?? k.origin}</span>

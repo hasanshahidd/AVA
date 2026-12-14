@@ -1,14 +1,15 @@
 'use client';
 
-/** Settings tab: prompt and reply capture, personal-data masking, the two retention periods and the fixed alert
- *  and health rules (read-only). "Connect your app" is the help panel in the page header (_connect.tsx). */
+/** Settings panel: prompt and reply capture, personal-data masking, the two retention periods, the fixed alert
+ *  and health rules (read-only). Model prices are set in each connection's form (Providers). */
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import apiClient from '@/lib/api';
 import { T, focusRing } from '@/lib/interactive/tokens';
-import { Box } from '../../admin/ai-guardrails/_box';
+import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { QK, errText, getSettings, type Settings, type SettingsBody } from './_api';
-import { Days, Failed, Field, Loading, Toggle, pct, primary } from '@/components/ai/ui';
+import { Days, Failed, Field, Loading, TD, TH, Toggle, btn, input, pct, primary } from '@/components/ai/ui';
+
 
 function Form({ s }: { s: Settings }) {
   const qc = useQueryClient();
@@ -33,7 +34,7 @@ function Form({ s }: { s: Settings }) {
           Secrets such as keys, passwords and tokens are always masked before anything is stored. A key can opt out on its own.
         </Toggle>
         <Toggle title="Also mask personal data" checked={f.pii_mask} disabled={ro || !f.capture} onChange={(v) => setF({ ...f, pii_mask: v })}>
-          Names, e-mail addresses, phone and card numbers and national IDs are replaced before storing. On by default for bank tenants.
+          Names, e-mail addresses, phone and card numbers and national IDs are replaced before storing. On by default for every organization.
         </Toggle>
         <div className="grid gap-3 lg:grid-cols-2">
           <Days label="Keep prompts and replies for" value={f.payload_retention_days} min={fx.payload_retention_min_days} max={fx.payload_retention_max_days}

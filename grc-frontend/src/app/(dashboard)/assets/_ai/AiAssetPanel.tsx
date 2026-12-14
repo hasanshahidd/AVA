@@ -85,7 +85,7 @@ export function ExposureCell({ r }: { r: Pick<AiItem, 'listen' | 'exposed'> }) {
 }
 
 /** Where to decide on a tool: approving and rejecting live in AI Observability > AI tools (one decision per tool for
- *  the whole bank, with per-PC exceptions). Here: a link to that tool's row ("Review" in a dense table). */
+ *  the whole organization, with per-PC exceptions). Here: a link to that tool's row ("Review" in a dense table). */
 export function AiApprovalButtons({ r, compact = false }: {
   r: { key: string; name: string; approval?: AiItem['approval'] | null; host_asset_id?: number | null; host_name?: string | null };
   canEdit?: boolean; compact?: boolean;
@@ -337,7 +337,7 @@ function EvalChip({ e }: { e: AiModelEvaluation }) {
 function DecisionText({ r, scope, decidedAt }: { r: AiItem; scope?: 'asset' | 'estate' | null; decidedAt?: string | null }) {
   const a = r.approval;
   const s = a?.status ?? 'unreviewed';
-  const where = scope === 'asset' ? `${r.host_name} only` : scope === 'estate' ? 'the whole bank' : null;
+  const where = scope === 'asset' ? `${r.host_name} only` : scope === 'estate' ? 'the whole organization' : null;
   return (
     <p className="m-0 mt-1 text-[12px] leading-snug text-[#334155]" data-ai-decision-text={s}>
       {s === 'rejected' && <><b className="font-semibold text-[#B23A3A]">Reason:</b> {a?.conditions || <span className={MUTED}>not given</span>}</>}

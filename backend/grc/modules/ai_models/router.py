@@ -142,14 +142,15 @@ def create_connection(body: ConnectionIn, request: Request, db: Session = Depend
         source, ref = "ai_inventory", body.ai_item_ref
     try:
         c = service.create(db, tid, user.id, body.fields(), body.api_key, source, ref)
+        made = service.add_routes(db, c, c.models or [], user.id)    # apps call each model by name at once
     except service.NameTaken as exc:
         db.rollback()
         raise HTTPException(409, str(exc))
     except InvalidSettings as exc:
         db.rollback()
         raise HTTPException(422, str(exc))
-    _audit(request, db, user, tid, "create", c, f"Added the AI model connection {c.name}", None, service.audited(c),
-           bool(c.api_key_enc))
+    _audit(request, db, user, tid, "create", c, f"Added the AI model connection {c.name}"
+           + (f" and its routes {', '.join(made)}" if made else ""), None, service.audited(c), bool(c.api_key_enc))
     _commit(db)
     return service.view(c)
 
@@ -162,6 +163,10 @@ def update_connection(conn_id: int, body: ConnectionIn, request: Request, db: Se
     before = service.audited(c)
     try:
         changed = service.update(db, c, body.fields(), body.api_key)
+        # a route for each model added in this edit (not CAIVA's built-in one, whose route is caiva-chat); a removed
+        # model keeps its route (keys may be limited to it) and a route someone deleted is not brought back
+        added = [m for m in (c.models or []) if m not in ((before or {}).get("models") or [])]
+        made = service.add_routes(db, c, added, user.id) if c.source != service.CAIVA_SOURCE else []
     except service.NameTaken as exc:
         db.rollback()
         raise HTTPException(409, str(exc))
@@ -173,7 +178,9 @@ def update_connection(conn_id: int, body: ConnectionIn, request: Request, db: Se
         raise HTTPException(409, str(exc))
     removed = body.api_key is not None and not body.api_key.strip() and before["api_key_set"]
     _audit(request, db, user, tid, "update", c, f"Removed the saved API key of the AI model connection {c.name}"
-           if removed else f"Changed the AI model connection {c.name}", before, service.audited(c), changed)
+           if removed else f"Changed the AI model connection {c.name}" + (f" and added the routes {', '.join(made)}"
+                                                                          if made else ""),
+           before, service.audited(c), changed)
     _commit(db)
     return service.view(c)
 
@@ -183,10 +190,11 @@ def delete_connection(conn_id: int, request: Request, db: Session = Depends(get_
     tid = _tenant(db)
     c = _one(db, tid, conn_id)
     if c.source == service.CAIVA_SOURCE:
-        raise HTTPException(422, "CAIVA's own AI is built in and costs nothing until a gateway key uses it: "
-                                 "turn its routes off (AI gateway > Providers & routes) to stop it.")
-    _audit(request, db, user, tid, "delete", c, f"Deleted the AI model connection {c.name}", service.audited(c), None,
-           bool(c.api_key_enc))
+        raise HTTPException(422, "CAIVA's own AI is built in and costs nothing until a gateway key uses it: to keep "
+                                 "a key off it, limit the key to your own routes (AI gateway > Keys & access).")
+    dropped = service.drop_routes(db, c)
+    _audit(request, db, user, tid, "delete", c, f"Deleted the AI model connection {c.name}"
+           + (f" and its routes {', '.join(dropped)}" if dropped else ""), service.audited(c), None, bool(c.api_key_enc))
     db.delete(c)
     db.commit()
     return {"deleted": conn_id}

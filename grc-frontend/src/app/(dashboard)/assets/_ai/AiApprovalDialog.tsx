@@ -2,7 +2,7 @@
 
 /**
  * Approve or reject an AI tool: POST /ai-inventory/approvals. Opened from AI Observability > AI tools. One decision
- * covers the tool for the whole bank; "Only on one PC" records an exception for that PC. Approving with conditions
+ * covers the tool for the whole organization; "Only on one PC" records an exception for that PC. Approving with conditions
  * needs the conditions, rejecting needs the reason (both shown wherever the decision shows). The backend audit-logs
  * it and re-scores every matching item.
  */
@@ -64,7 +64,7 @@ export function AiApprovalDialog({ target, initial, onClose }: { target: AiAppro
 
   return (
     <AnimatedModal isOpen onClose={onClose} size="md" title={`Decision: ${target.name}`}
-      subtitle="For the whole bank, unless you limit it to one PC."
+      subtitle="For the whole organization, unless you limit it to one PC."
       footer={(
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className={`${BTN} border border-[#D5DBE3] bg-white text-[#334155] hover:bg-[#F6F7FB]`}>Cancel</button>
@@ -100,7 +100,7 @@ export function AiApprovalDialog({ target, initial, onClose }: { target: AiAppro
             <span className="text-[11.5px] font-semibold text-[#64748B]">Applies to</span>
             <select value={hostId} onChange={(e) => setHostId(e.target.value ? Number(e.target.value) : '')} data-ai-approval-scope
               className="rounded-[8px] border border-[#D5DBE3] bg-white px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[#005B96]">
-              <option value="">The whole bank (every PC)</option>
+              <option value="">The whole organization (every PC)</option>
               {hosts.map((h) => <option key={h.host_asset_id} value={h.host_asset_id}>Only on {h.host_name || `asset #${h.host_asset_id}`} (an exception)</option>)}
             </select>
           </label>

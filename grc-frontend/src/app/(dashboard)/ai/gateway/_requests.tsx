@@ -57,7 +57,7 @@ function pickers(f: Facets | undefined) {
 }
 
 const LABEL: Record<FilterKey, string> = {
-  outcome: 'Status', host_id: 'PC / server', key_id: 'Key', app_tag: 'App', route: 'Route', model: 'Model', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
+  outcome: 'Status', host_id: 'PC / server', key_id: 'Key', app_tag: 'App', route: 'Model asked', model: 'Model', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
 };
 
 export function RequestsTab({ preset, openRequest }: { preset: Record<string, string>; openRequest: (id: number) => void }) {

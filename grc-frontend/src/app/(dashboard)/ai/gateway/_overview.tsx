@@ -203,7 +203,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
             <>
               <div className="grid min-w-0 gap-3 lg:grid-cols-2">
                 <Box title={`${metricName} by ${splitName}`} sub={d.totals.unpriced_requests && metric === 'cost'
-                  ? `${d.totals.unpriced_requests.toLocaleString()} requests used a model without a price: set prices in Providers & routes.` : undefined}>
+                  ? `${d.totals.unpriced_requests.toLocaleString()} requests used a model without a price: set its price in Settings.` : undefined}>
                   <Legend items={(d.split?.groups ?? []).map((g, i) => ({ label: g, color: g === 'Other' ? OTHER : PALETTE[i % PALETTE.length] }))} />
                   <TrafficChart d={d} metric={metric} />
                 </Box>

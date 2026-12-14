@@ -237,7 +237,7 @@ export function PolicyHits({ range, filters }: { range: Range; filters: Filters 
 /** Every app sending usage data, with its approval, its own monthly budget and its host link. */
 export function SourcesBox() {
   const src = useQuery({ queryKey: QK.sources, queryFn: getSources });
-  // the bank-wide decision per app, from the one approval store (ai_inventory), shown read-only
+  // the organization-wide decision per app, from the one approval store (ai_inventory), shown read-only
   const tools = useQuery({ queryKey: aiToolsKey, queryFn: aiTools });
   const decided = useMemo(() => new Map((tools.data ?? []).map((t) => [t.key, t.decision.status])), [tools.data]);
   return (

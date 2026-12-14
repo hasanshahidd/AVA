@@ -1,7 +1,7 @@
 'use client';
 
-/** AI tools: every AI tool people use (and AI SDKs in code) across the bank, one row per tool, where it is approved or
- *  rejected. One decision covers the whole bank; a PC can have its own (an exception). Each row carries a suggested
+/** AI tools: every AI tool people use (and AI SDKs in code) across the organization, one row per tool, where it is approved or
+ *  rejected. One decision covers the whole organization; a PC can have its own (an exception). Each row carries a suggested
  *  decision with its reasons, worked out by fixed rules from what CAIVA scanned (backend ai_inventory/recommend.py):
  *  where its data goes, open ports, MCP shell tools, a known vendor or not, how many PCs and people, rule hits.
  *  Rejecting needs a reason: it shows on the finding, the Help Desk ticket raised to remove the tool and Risk Posture.
@@ -101,7 +101,7 @@ export function ToolsTab() {
 
   return (
     <Box title="AI tools" data-obs-tools=""
-      sub={q.data ? `${q.data.length} tools in use across the bank · ${todo} to review. One decision per tool for the whole bank; a PC can have its own exception.` : undefined}
+      sub={q.data ? `${q.data.length} tools in use across the organization · ${todo} to review. One decision per tool for the whole organization; a PC can have its own exception.` : undefined}
       right={(
         <span className="flex flex-wrap items-center gap-2">
           <span className="inline-flex rounded-md border p-[2px]" style={{ borderColor: T.border }} role="group" aria-label="Show">

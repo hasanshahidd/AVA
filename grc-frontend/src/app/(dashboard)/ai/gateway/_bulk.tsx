@@ -61,7 +61,7 @@ export function BulkForm({ onDone }: { onDone: (keys: IssuedKey[]) => void }) {
       <label className={label}>
         People, one per line: <span className="font-normal" style={{ color: T.muted }}>name, e-mail, team (e-mail and team optional)</span>
         <textarea className={`${field} min-h-[140px] font-mono text-[12px]`} style={{ borderColor: T.border }} value={text} autoFocus
-          onChange={(e) => setText(e.target.value)} placeholder={'Jane Roe,jane.roe@bank.com,Finance\nAli Khan,ali.khan@bank.com,Risk'} />
+          onChange={(e) => setText(e.target.value)} placeholder={'Jane Roe,jane.roe@example.com,Finance\nAli Khan,ali.khan@example.com,Risk'} />
       </label>
       <div className="flex flex-wrap items-center gap-3 text-[12.5px]">
         <label className={`${btn} cursor-pointer`} style={{ borderColor: T.border, color: T.ink2 }}>
@@ -77,8 +77,8 @@ export function BulkForm({ onDone }: { onDone: (keys: IssuedKey[]) => void }) {
         </span>
       </div>
       <fieldset className="flex flex-col gap-2">
-        <legend className="mb-1 text-[12px] font-semibold">Routes these keys may use</legend>
-        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every route, including ones added later</label>
+        <legend className="mb-1 text-[12px] font-semibold">Models these keys may use</legend>
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every model, including ones added later</label>
         <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={limited} onChange={() => set('allowed_routes', [])} className={focusRing} /> Only these</label>
         {limited && (
           <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1">

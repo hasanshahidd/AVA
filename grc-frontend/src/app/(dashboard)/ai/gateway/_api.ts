@@ -108,10 +108,6 @@ export type Route = {
   price_basis: 'list' | 'tenant' | null;
   last_7d: { requests: number; errors: number; cost_usd: number };
 };
-export type RouteBody = {
-  name: string; connection_id: number; model: string; description: string | null; max_output_tokens: number | null; enabled: boolean;
-};
-export type TestResult = { ok: boolean; message: string; model: string | null; latency_ms: number | null };
 
 export type Health = { as_of: string; thresholds: HealthThresholds; routes: HealthRow[]; connections: HealthRow[]; models: HealthRow[] };
 
@@ -162,8 +158,8 @@ export const blockPc = async (body: { client_ip?: string | null; host_id?: numbe
   (await apiClient.post<{ id: number }>('/ai-gateway/blocked-pcs', body)).data;
 export const unblockPc = async (id: number) => (await apiClient.delete(`/ai-gateway/blocked-pcs/${id}`)).data;
 
-/** Where a tenant sets its own model prices (the "Model prices" box). */
-export const PRICES_HREF = '/ai/gateway?tab=providers';
+/** Where a tenant sets its own model prices: the gateway Settings panel ("Prices for models CAIVA has no price for"). */
+export const PRICES_HREF = '/ai/gateway?tab=providers';   // each model's price is edited in its connection's form
 
 export type DeleteLevel = 'content' | 'request';
 export const deleteRequest = async (id: number, level: DeleteLevel) =>

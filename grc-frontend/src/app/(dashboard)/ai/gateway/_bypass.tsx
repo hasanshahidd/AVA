@@ -63,7 +63,7 @@ export function BypassTab({ goRoutes }: { goRoutes: () => void }) {
                   </p>
                 )}
                 {!d.services.length ? (
-                  <Empty title="No AI provider connected yet." action={<button type="button" onClick={goRoutes} className={`text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Set up routes</button>}>
+                  <Empty title="No AI provider connected yet." action={<button type="button" onClick={goRoutes} className={`text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Add a provider</button>}>
                     Once the gateway fronts a provider (an AI model connection for OpenAI, Anthropic and the like), programs that call that provider directly show here.
                   </Empty>
                 ) : !d.network_watch ? (

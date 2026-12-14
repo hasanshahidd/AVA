@@ -1,6 +1,7 @@
-"""Read views for AI Gateway > Providers: keys found on PCs (grouped by fingerprint, the bank's vs other keys) and,
-per provider account, where its key is used (PCs holding it, PCs calling the provider directly, what the provider
-reports). Never a key: only the fingerprint, the last 4 characters and the places."""
+"""Read views for AI Observability > Keys on PCs and AI Gateway > Providers: keys found on PCs (one group per
+fingerprint, registered in CAIVA or not, with what CAIVA knows of their use) and, per provider account, where its key
+is used (PCs holding it, PCs calling the provider directly, what the provider reports). Never a key: only the
+fingerprint, the last 4 characters and the places."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -17,6 +18,11 @@ PROVIDER_LABELS = {"openai": "OpenAI", "anthropic": "Anthropic", "google": "Goog
                    "groq": "Groq", "xai": "xAI", "mistral": "Mistral", "huggingface": "Hugging Face",
                    "openrouter": "OpenRouter", "other": "Other"}
 DIRECT_DAYS = 30
+# a key's provider -> the AI service (net_usage.AI_SERVICES) its direct traffic goes to
+KEY_SERVICES = {"openai": "openai", "anthropic": "anthropic", "google": "google-gemini", "azure_openai": "azure-openai",
+                "groq": "groq", "xai": "xai", "mistral": "mistral", "huggingface": "huggingface",
+                "openrouter": "openrouter"}
+WATCH_START = datetime(2000, 1, 1)      # direct traffic: everything kept since each PC's network watch began
 
 
 def _iso(dt) -> Optional[str]:
@@ -60,7 +66,68 @@ def sightings(db: Session, tenant_id: int, include_gone: bool = False) -> Dict[s
                        "pcs": len({s.host_asset_id for s in current}), "places": [_place(s, hosts) for s in group],
                        "last_seen": _iso(max((s.last_seen for s in group if s.last_seen), default=None))})
     groups.sort(key=lambda g: (not g["bank"], -g["pcs"], g["provider"]))
+    _add_use(db, tenant_id, groups, fps)
     return {"groups": groups, "summary": summary_of(groups)}
+
+
+def _add_use(db: Session, tenant_id: int, groups: List[Dict[str, Any]], fps: Dict[str, Any]) -> None:
+    """Each group's "use". A key is used straight with the vendor, so CAIVA cannot tie a call to it: what it shows is
+    (registered keys) the provider's own report and the gateway calls through that account, and (every key) the
+    holding PCs' direct traffic to the key's provider since their network watch began, by any key."""
+    from grc.ai_gateway.customer.bypass import counts
+    from grc.modules.ai_observability.net_usage import AI_SERVICES, direct_use
+    now = datetime.utcnow()
+    gw = _gateway_calls(db, tenant_id, [g["account"]["id"] for g in groups if g["account"]], now - timedelta(days=DIRECT_DAYS))
+    direct: Dict[str, List[Dict[str, Any]]] = {}
+    for service in {KEY_SERVICES[g["provider"]] for g in groups if g["provider"] in KEY_SERVICES}:
+        holders = sorted({p["host_id"] for g in groups if KEY_SERVICES.get(g["provider"]) == service for p in g["places"]})
+        direct[service] = direct_use(db, tenant_id, [service], WATCH_START, now, host_ids=holders)
+    for g in groups:
+        acc = fps.get(g["fp"])
+        service = KEY_SERVICES.get(g["provider"])
+        hosts = {p["host_id"] for p in g["places"]}
+        rows = [r for r in direct.get(service, []) if r["host_id"] in hosts]
+        g["use"] = {
+            "provider_report": _report(db, acc) if acc is not None else None,
+            "gateway": gw.get(acc.id, _no_calls()) if acc is not None else None,
+            "direct": None if not service else {
+                "service": service, "service_name": AI_SERVICES.get(service, {}).get("name", service),
+                "rows": [{k: r[k] for k in ("host_id", "host_name", "user", "process", "minutes", "connections", "origin")}
+                         | {"first_seen": _iso(r["first_seen"]), "last_seen": _iso(r["last_seen"]),
+                            "browser_or_chat_app": not counts(r["process"])} for r in rows]},
+        }
+
+
+def _no_calls() -> Dict[str, Any]:
+    return {"days": DIRECT_DAYS, "calls": 0, "tokens": 0, "cost_usd": 0.0, "last_at": None}
+
+
+def _gateway_calls(db: Session, tenant_id: int, conn_ids: List[int], since: datetime) -> Dict[int, Dict[str, Any]]:
+    """Calls through the AI gateway per provider account (connection) since `since`."""
+    from sqlalchemy import func
+    from grc.ai_gateway.customer.models import AiGatewayRequest as R
+    if not conn_ids:
+        return {}
+    rows = (db.query(R.connection_id, func.count(R.id), func.sum(func.coalesce(R.tokens_in, 0) + func.coalesce(R.tokens_out, 0)),
+                     func.sum(R.cost_usd), func.max(R.created_at))
+            .filter(R.tenant_id == tenant_id, R.connection_id.in_(conn_ids), R.created_at >= since)
+            .group_by(R.connection_id).all())
+    return {c: {"days": DIRECT_DAYS, "calls": int(n), "tokens": int(t or 0), "cost_usd": round(float(cost or 0), 4),
+                "last_at": _iso(last)} for c, n, t, cost, last in rows}
+
+
+def _report(db: Session, c) -> Dict[str, Any]:
+    """The provider's own usage report for the account, in short (the full one: account() > usage)."""
+    u = _usage(db, c)
+    out = {k: u.get(k) for k in ("supported", "watching", "pulled_at", "error", "days", "note")}
+    if not u["supported"]:
+        return out
+    mine = u["account_key_by_day"]
+    return {**out, "account_key_found": u["account_key_found"],
+            "account": {"requests": sum(d["requests"] for d in u["by_day"]), "tokens": u["total_tokens"],
+                        "cost_usd": u["total_cost_usd"]},
+            "this_key": {"requests": sum(d["requests"] for d in mine),
+                         "tokens": sum(d["input_tokens"] + d["output_tokens"] for d in mine)} if u["account_key_found"] else None}
 
 
 def summary_of(groups: List[Dict[str, Any]]) -> Dict[str, Any]:
