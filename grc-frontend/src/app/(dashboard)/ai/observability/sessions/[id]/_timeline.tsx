@@ -396,11 +396,14 @@ function Reply({ it }: { it: ChatItem }) {
   );
 }
 
-/** One answer, as the Claude app shows it: plain text on the page (no box, no avatar), the work in between as gray lines. */
+/** One answer in one box on the left (the prompt's box is on the right): its text and, between paragraphs, the work as
+ *  gray lines that open. Lines stop near the middle so they read like a chat, not a log. */
 function ReplyBubble({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-2 pr-6" data-chat="reply">
-      <span className="sr-only">AI: </span>{children}
+    <div className="flex min-w-0 justify-start" data-chat="reply">
+      <div className="flex min-w-0 max-w-[min(75%,860px)] flex-col gap-2 rounded-2xl border px-4 py-3" style={{ borderColor: T.border, background: '#FFFFFF' }}>
+        <span className="sr-only">AI: </span>{children}
+      </div>
     </div>
   );
 }
