@@ -107,6 +107,8 @@ interface SLAConfig {
 // Row cap for the register list call — high enough to load the whole register
 // (incl. "show closed") so client-side filters/counts cover every finding.
 const REGISTER_LIMIT = 10000;
+// First page shown while the whole register loads, so the page never sits on a spinner.
+const FIRST_PAGE = 200;
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 
@@ -363,14 +365,13 @@ export default function VulnerabilitiesPage() {
     },
   });
 
-  const { data: vulnerabilities, isLoading, error } = useQuery({
-    queryKey: ['vulnerabilities', statusFilter, severityFilter, showClosed, registerType, exploitFilter, tacticsFilter, assetFilter, serverSearch, ctemScopeId, drillFilters.filters],
-    queryFn: async () => {
+  const registerKey = ['vulnerabilities', statusFilter, severityFilter, showClosed, registerType, exploitFilter, tacticsFilter, assetFilter, serverSearch, ctemScopeId, drillFilters.filters];
+  const loadRegister = async (limit: number): Promise<Vulnerability[]> => {
       // Arrived from a dashboard drill: the SAME facet filters on the SAME counting basis as the tile
       // (distinct findings, see finding_basis.py), so this list's total equals the number that was clicked.
       if (drillFilters.active) {
         // (not vulnManagementApi.getAll: its param allow-list would silently drop the facet filters)
-        const res = await listFindings(drillFilters.filters, { skip: 0, limit: REGISTER_LIMIT }, ctemScopeId ? { ctem_scope_id: ctemScopeId } : {});
+        const res = await listFindings(drillFilters.filters, { skip: 0, limit }, ctemScopeId ? { ctem_scope_id: ctemScopeId } : {});
         return res.rows as unknown as Vulnerability[];
       }
       // Load the whole register (not the backend's default page of 100) so the triage-rail
@@ -380,7 +381,7 @@ export default function VulnerabilitiesPage() {
       // this list, so it must be the WHOLE register — a 500 cap showed only the newest
       // 500 of ~2.4k open rows (High 68 of 967, 0 KEV, hosts with "0 findings").
       // shortcut: whole-register load, move filters server-side if it outgrows 10k rows.
-      const params: Record<string, unknown> = { limit: REGISTER_LIMIT };
+      const params: Record<string, unknown> = { limit };
       if (ctemScopeId) params.ctem_scope_id = ctemScopeId;
       if (statusFilter !== 'all') params.status = statusFilter;
       if (severityFilter !== 'all') params.severity = severityFilter;
@@ -415,9 +416,21 @@ export default function VulnerabilitiesPage() {
         }
       );
       return response.data as Vulnerability[];
-    },
+  };
+  const { data: fullRegister, error } = useQuery({
+    queryKey: registerKey,
+    queryFn: () => loadRegister(REGISTER_LIMIT),
     placeholderData: keepPreviousData,
   });
+  // The newest rows, fetched alongside: shown until the whole register arrives (only while nothing is on screen yet).
+  const { data: firstPage } = useQuery({
+    queryKey: [...registerKey, 'first-page'],
+    queryFn: () => loadRegister(FIRST_PAGE),
+    enabled: !fullRegister,
+  });
+  const vulnerabilities = fullRegister ?? firstPage;
+  const isLoading = !vulnerabilities && !error;
+  const registerPartial = !fullRegister && !!firstPage;
 
   const { data: dashboard } = useQuery({
     queryKey: ['vuln-dashboard'],
@@ -1088,6 +1101,7 @@ export default function VulnerabilitiesPage() {
           scoped={!!ctemScopeId}
           domains={domainsResp?.domains ?? []}
           loading={isLoading}
+          partial={registerPartial}
           registerType={registerType}
           setRegisterType={setRegisterType}
           renderNcaRegister={renderNcaRegister}

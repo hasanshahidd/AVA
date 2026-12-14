@@ -76,6 +76,8 @@ interface VulnDashboard {
 export interface VulnsWorkspaceProps {
   vulns: Vulnerability[]; filteredVulns: Vulnerability[]; dashboard: VulnDashboard | undefined; scoped?: boolean;
   domains?: { family: string; total: number; worst_severity: string }[]; loading?: boolean;
+  /** only the newest rows are loaded so far; the whole register is still on its way */
+  partial?: boolean;
   registerType: 'standard' | 'nca'; setRegisterType: (v: 'standard' | 'nca') => void; renderNcaRegister: () => React.ReactNode;
   searchTerm: string; setSearchTerm: (v: string) => void;
   statusFilter: string; setStatusFilter: (v: string) => void;
@@ -161,7 +163,7 @@ const PANE_META: { key: Pane; label: string; Icon?: typeof Target }[] = [
 
 export function VulnsWorkspace(props: VulnsWorkspaceProps) {
   const {
-    vulns, filteredVulns, dashboard, domains = [], loading = false, scoped = false,
+    vulns, filteredVulns, dashboard, domains = [], loading = false, partial = false, scoped = false,
     registerType, setRegisterType, renderNcaRegister,
     searchTerm, setSearchTerm, canCreate, canDelete, onDelete, onView, onOpenFull, onTemplate, onBulkUpload, onImport, onAdd,
     bulkUploadState = 'idle', bulkUploadMsg, onBulkCreateTickets, onBulkAssign,
@@ -506,7 +508,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
               {fUrl.active && (
                 <FilterChips entity="findings" filters={fUrl.filters} onRemove={(k) => fUrl.set(k, null)} onClear={() => fUrl.clear()} label="Filtered by" className="mb-2.5 shrink-0">
                   <span style={{ marginLeft: 'auto', fontSize: 12, color: MUTED }} aria-live="polite">
-                    <b className="num" data-register-total={loading ? undefined : rows.length} data-loading={loading || undefined} style={{ color: INK, fontWeight: 600 }}>{loading ? '…' : rows.length.toLocaleString()}</b> {rows.length === 1 ? 'finding' : 'findings'}
+                    <b className="num" data-register-total={loading || partial ? undefined : rows.length} data-loading={loading || undefined} style={{ color: INK, fontWeight: 600 }}>{loading ? '…' : rows.length.toLocaleString()}</b> {rows.length === 1 ? 'finding' : 'findings'}{partial && <span style={{ color: '#9BA6B2', fontWeight: 400 }}> (newest shown, loading the rest…)</span>}
                   </span>
                 </FilterChips>
               )}
@@ -555,14 +557,14 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
                 <SavedViews scope="findings.register" current={{ f: fUrl.filters, r: rUrl.filters }} onApply={applyView} />
                 <span aria-hidden style={{ width: 1, height: 20, background: BORDER, flex: 'none' }} />
                 <Link href="/vulnerabilities/departments" title="Manage department routing" style={{ ...btn, height: 34, color: SEC, textDecoration: 'none' }}><Building2 size={14} />Departments</Link>
-                {onBulkAssign && rows.length > 0 && (
+                {onBulkAssign && !partial && rows.length > 0 && (
                   <button data-route-department style={{ ...btn, height: 34, color: SEC }} onClick={() => onBulkAssign(rows.map((v) => v.id))}
                     title={`Route the ${rows.length} record(s) shown in this view to a department (filter or search first to narrow them)`}>
                     <Building2 size={14} />Route shown ({rows.length})
                   </button>
                 )}
                 <Link href="/vulnerabilities/sla" title="SLA policies & compliance" style={{ ...btn, height: 34, color: SEC, textDecoration: 'none' }}><Clock size={14} />SLA</Link>
-                {onBulkCreateTickets && rows.length > 0 && (
+                {onBulkCreateTickets && !partial && rows.length > 0 && (
                   <button
                     style={{ ...btnGreen, height: 34 }}
                     title="Open a Help Desk ticket for every finding shown in this view (idempotent — findings that already have a ticket are skipped)"
