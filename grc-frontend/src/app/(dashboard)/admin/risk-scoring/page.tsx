@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, SlidersHorizontal } from 'lucide-react';
+import { ArrowRight, BookOpen, SlidersHorizontal } from 'lucide-react';
 import { riskPostureApi } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -117,6 +117,9 @@ export default function RiskScoringPage() {
           ) : null}
           {!mainOk ? <span className="text-[11.5px] font-semibold" style={{ color: T.danger }}>Main score totals must be 100%</span> : null}
           {telChanges > 0 && telIssues.length ? <span data-tel-issue className="text-[11.5px] font-semibold" style={{ color: T.danger }} title={telIssues.join('\n')}>{telIssues[0]}{telIssues.length > 1 ? ` (+${telIssues.length - 1} more)` : ''}</span> : null}
+          <Link href="/risk-posture" data-action="open-risk-posture" className={`${btn} flex items-center gap-1.5`} style={{ borderColor: T.border, color: T.ink2 }}>
+            Open Risk Posture <ArrowRight size={14} aria-hidden />
+          </Link>
           <button type="button" onClick={() => setGuide(true)} data-action="guide" className={`${btn} flex items-center gap-1.5`} style={{ borderColor: T.border, color: T.ink2 }}>
             <BookOpen size={14} aria-hidden /> Guide
           </button>

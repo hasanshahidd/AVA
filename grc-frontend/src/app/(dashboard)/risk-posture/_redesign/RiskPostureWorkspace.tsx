@@ -266,7 +266,7 @@ export default function RiskPostureWorkspace() {
           </label>
           <button type="button" onClick={tuneWeights}
             className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">
-            <SlidersHorizontal size={13} aria-hidden style={{ color: T.base }} />Tune weights
+            <SlidersHorizontal size={13} aria-hidden style={{ color: T.base }} />Risk scoring settings
           </button>
           <button type="button" onClick={recalc} disabled={q.isFetching}
             className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#005B96] bg-[#005B96] px-3 text-[12px] font-semibold text-white hover:bg-[#014A81] disabled:opacity-70">
