@@ -1,7 +1,7 @@
 'use client';
 
-/** Administration > Backups: back up the whole platform (every bank's database and every uploaded file)
- *  as one archive. Only the platform operator's Administrators see this page's data (server-enforced). */
+/** Administration > Backups: this organisation's OWN data and uploaded files, as one archive.
+ *  Never another organisation's: the server scopes every call to the signed-in tenant. */
 import { Fragment, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, DatabaseBackup, Download, HardDrive, ShieldCheck } from 'lucide-react';
@@ -16,9 +16,13 @@ type Backup = {
   scope?: 'full' | 'partial'; files_seconds?: number;
   databases?: { name: string; size: number; seconds?: number }[]; file_count?: number; files_bytes?: number; linked_files?: number;
 };
-type Options = { databases: { name: string; label: string; size: number }[]; files: { count: number; size: number } };
-const dbName = (n: string) => (n === 'cyber_master' ? 'Platform catalogue' : n.replace(/^cyber_/, ''));
-type Settings = { keep: number; daily_hour_utc: number; folder: string; free_bytes: number; upload_folders: string[] };
+type Options = { data: { name: string; size: number }; files: { count: number; size: number } };
+type Settings = { keep: number; daily_hour_utc: number; free_bytes: number };
+const contents = (b: Backup) => {
+  if (!b.databases) return '—';
+  const files = `${(b.file_count ?? 0).toLocaleString()} file${b.file_count === 1 ? '' : 's'}`;
+  return b.databases.length ? `Data · ${files}` : `${files} only`;
+};
 
 const size = (b?: number) => (b == null ? '—' : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : b >= 1024 ** 2 ? `${Math.round(b / 1024 ** 2)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
 const when = (s?: string) => (s ? new Date(s).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
@@ -49,62 +53,45 @@ function Tile({ icon: Icon, label, value, sub }: { icon: typeof HardDrive; label
   );
 }
 
-function Picker({ open, onClose, onStart, busy }: { open: boolean; onClose: () => void; busy: boolean; onStart: (dbs: string[], files: boolean, all: boolean) => void }) {
+function Picker({ open, onClose, onStart, busy }: { open: boolean; onClose: () => void; busy: boolean; onStart: (data: boolean, files: boolean) => void }) {
   const q = useQuery({ queryKey: ['platform-backup-options'], enabled: open, staleTime: 60_000,
     queryFn: async () => (await apiClient.get('/platform-backups/options')).data as Options });
-  const [picked, setPicked] = useState<Set<string> | null>(null);
+  const [data, setData] = useState(true);
   const [files, setFiles] = useState(true);
-  const all = q.data?.databases.map((d) => d.name) ?? [];
-  const sel = picked ?? new Set(all);
-  const toggle = (n: string) => { const s2 = new Set(sel); if (s2.has(n)) s2.delete(n); else s2.add(n); setPicked(s2); };
-  const est = (q.data?.databases.filter((d) => sel.has(d.name)).reduce((a, d) => a + d.size, 0) ?? 0) + (files ? q.data?.files.size ?? 0 : 0);
-  const everything = sel.size === all.length && files;
+  const est = (data ? q.data?.data.size ?? 0 : 0) + (files ? q.data?.files.size ?? 0 : 0);
+  const everything = data && files;
   const row = 'flex items-center gap-3 rounded-lg border px-3 py-2 text-[12.5px] cursor-pointer hover:bg-slate-50';
   return (
     <AnimatedModal isOpen={open} onClose={onClose} size="lg" title="What to back up"
-      subtitle={everything ? 'Everything is selected. Untick anything you don\'t need this time.' : 'Only what is ticked goes into this backup. The nightly backup still takes everything.'}
+      subtitle={everything ? 'Both are selected. Untick what you don\'t need this time.' : 'Only what is ticked goes into this backup. The nightly backup takes both.'}
       footer={
         <div className="flex w-full items-center justify-between gap-3">
           <span className="text-[12px]" style={{ color: T.muted }}>{q.data ? `About ${size(est)} of data${everything ? ' · full backup' : ' · partial backup'}` : ''}</span>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-[12.5px] font-semibold" style={{ borderColor: T.border, color: T.ink2 }}>Cancel</button>
-            <button type="button" disabled={busy || !q.data || (sel.size === 0 && !files)} onClick={() => onStart(Array.from(sel), files, sel.size === all.length)} data-action="start-backup"
+            <button type="button" disabled={busy || !q.data || (!data && !files)} onClick={() => onStart(data, files)} data-action="start-backup"
               className="rounded-md px-4 py-1.5 text-[12.5px] font-semibold text-white disabled:opacity-50" style={{ background: T.base }}>
               {busy ? 'Starting…' : 'Start backup'}
             </button>
           </div>
         </div>
       }>
-      {!q.data ? <p className="px-5 py-4 text-[12.5px]" style={{ color: T.muted }}>{q.isError ? 'Could not load what can be backed up.' : 'Reading the databases and folders…'}</p> : (
-        <div className="flex flex-col gap-4 px-5 py-4">
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wide" style={{ color: T.faint }}>Databases ({q.data.databases.length})</span>
-              <button type="button" className="text-[11.5px] font-semibold" style={{ color: T.base }}
-                onClick={() => setPicked(sel.size === all.length ? new Set() : new Set(all))}>{sel.size === all.length ? 'Clear all' : 'Select all'}</button>
-            </div>
-            <div className="grid gap-1.5 sm:grid-cols-2">
-              {q.data.databases.map((d) => (
-                <label key={d.name} className={row} style={{ borderColor: sel.has(d.name) ? T.base : T.border }} data-db={d.name}>
-                  <input type="checkbox" checked={sel.has(d.name)} onChange={() => toggle(d.name)} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-semibold" style={{ color: T.text }}>{d.label}</span>
-                    <span className="block text-[11px]" style={{ color: T.faint }}>{d.name} · {size(d.size)}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </div>
-          <div>
-            <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide" style={{ color: T.faint }}>Uploaded files</span>
-            <label className={row} style={{ borderColor: files ? T.base : T.border }} data-files>
-              <input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} />
-              <span className="flex-1">
-                <span className="block font-semibold" style={{ color: T.text }}>Evidence, attachments, advisory PDFs and documents</span>
-                <span className="block text-[11px]" style={{ color: T.faint }}>{q.data.files.count.toLocaleString()} files · {size(q.data.files.size)}</span>
-              </span>
-            </label>
-          </div>
+      {!q.data ? <p className="px-5 py-4 text-[12.5px]" style={{ color: T.muted }}>{q.isError ? 'Could not load what can be backed up.' : 'Reading your data and files…'}</p> : (
+        <div className="flex flex-col gap-2 px-5 py-4">
+          <label className={row} style={{ borderColor: data ? T.base : T.border }} data-data>
+            <input type="checkbox" checked={data} onChange={(e) => setData(e.target.checked)} />
+            <span className="flex-1">
+              <span className="block font-semibold" style={{ color: T.text }}>Your data</span>
+              <span className="block text-[11px]" style={{ color: T.faint }}>Assets, risks, controls, findings, tickets, settings and every other record · {size(q.data.data.size)}</span>
+            </span>
+          </label>
+          <label className={row} style={{ borderColor: files ? T.base : T.border }} data-files>
+            <input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} />
+            <span className="flex-1">
+              <span className="block font-semibold" style={{ color: T.text }}>Your uploaded files</span>
+              <span className="block text-[11px]" style={{ color: T.faint }}>Evidence, attachments, advisory PDFs and documents · {q.data.files.count.toLocaleString()} files · {size(q.data.files.size)}</span>
+            </span>
+          </label>
         </div>
       )}
     </AnimatedModal>
@@ -125,17 +112,17 @@ export default function BackupsPage() {
   });
 
   const status = (q.error as { response?: { status?: number } } | null)?.response?.status;
-  if (status === 403) return <p className="p-4 text-[13px]" style={{ color: T.muted }}>Platform backups are run by the platform operator&apos;s Administrators.</p>;
+  if (status === 403) return <p className="p-4 text-[13px]" style={{ color: T.muted }}>Backups are run by this organisation&apos;s Administrators.</p>;
   if (q.isError) return <p className="p-4 text-[13px]" style={{ color: T.danger }}>Could not load the backups.</p>;
   if (!q.data) return <p className="p-4 text-[13px]" style={{ color: T.muted }}>Loading backups…</p>;
   const { backups, settings } = q.data;
   const active = backups.find((b) => b.status === 'queued' || b.status === 'running');
   const last = backups.find((b) => b.status === 'done' && b.scope !== 'partial') ?? backups.find((b) => b.status === 'done');
 
-  const start = async (dbs: string[], files: boolean, allDbs: boolean) => {
+  const start = async (data: boolean, files: boolean) => {
     setBusy(true); setMsg(null);
     try {
-      await apiClient.post('/platform-backups', { databases: allDbs ? null : dbs, files });
+      await apiClient.post('/platform-backups', { data, files });
       setMsg({ ok: true, text: 'Backup started. You can leave this page.' });
       await qc.invalidateQueries({ queryKey: ['platform-backups'] });
     } catch (e) {
@@ -152,7 +139,7 @@ export default function BackupsPage() {
           <h1 className="flex items-center gap-2 text-[20px] font-bold leading-tight" style={{ color: T.text }}>
             <DatabaseBackup size={20} style={{ color: T.base }} aria-hidden /> Backups
           </h1>
-          <p className="mt-0.5 text-[12.5px]" style={{ color: T.muted }}>Every bank&apos;s data and every uploaded file, in one archive.</p>
+          <p className="mt-0.5 text-[12.5px]" style={{ color: T.muted }}>Your organisation&apos;s data and uploaded files, in one archive. Nothing from any other organisation.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           {msg && (!msg.ok || active) && <span role="status" className="text-[12px] font-semibold" style={{ color: msg.ok ? T.success : T.danger }}>{msg.text}</span>}
@@ -166,7 +153,7 @@ export default function BackupsPage() {
         <div className="flex flex-col gap-4 pb-4">
           <div className="grid gap-3 sm:grid-cols-3">
             <Tile icon={ShieldCheck} label={last?.scope === 'partial' ? 'Last backup' : 'Last full backup'} value={last ? when(last.started_at) : 'None yet'}
-              sub={last ? `${size(last.size_bytes)} · ${last.databases?.length ?? 0} databases · ${(last.file_count ?? 0).toLocaleString()} files` : 'Press “Back up now”'} />
+              sub={last ? `${size(last.size_bytes)} · ${contents(last)}` : 'Press “Back up now”'} />
             <Tile icon={CalendarClock} label="Automatic" value={`Daily at ${localHour(settings.daily_hour_utc)}`} sub={`Newest ${settings.keep} kept, older ones removed`} />
             <Tile icon={HardDrive} label="Server space" value={`${size(settings.free_bytes)} free`} sub="Each backup is stored on this server" />
           </div>
@@ -214,10 +201,7 @@ export default function BackupsPage() {
                         <span className="pl-5">{b.trigger === 'daily' ? 'Automatic' : 'Manual'}{b.scope === 'partial' ? ' · partial' : ''}{b.finished_at ? ` · ${took(b.started_at, b.finished_at)}` : ''}</span>
                       </div>
                     </td>
-                    <td className="px-4 py-3" style={{ color: T.ink2 }}
-                      title={(b.databases ?? []).map((d) => `${d.name.replace(/^cyber_/, '')}: ${size(d.size)}`).join('\n')}>
-                      {b.databases ? `${b.databases.length} database${b.databases.length === 1 ? '' : 's'} · ${(b.file_count ?? 0).toLocaleString()} files` : '—'}
-                    </td>
+                    <td className="px-4 py-3" style={{ color: T.ink2 }}>{contents(b)}</td>
                     <td className="whitespace-nowrap px-4 py-3" style={{ color: T.ink2 }}>{size(b.size_bytes)}</td>
                     <td className="px-4 py-3">
                       <span className="inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11.5px] font-semibold" style={{ color: STATUS[b.status].c, background: STATUS[b.status].bg }}>
@@ -239,15 +223,9 @@ export default function BackupsPage() {
                       <td colSpan={5} className="px-4 py-3">
                         <div className="grid gap-4 text-[12px] sm:grid-cols-2" style={{ color: T.ink2 }}>
                           <div>
-                            <div className="mb-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: T.faint }}>Databases</div>
-                            {(b.databases ?? []).length === 0 ? <span style={{ color: T.muted }}>None in this backup</span> : (
-                              <table className="w-full"><tbody>
-                                {(b.databases ?? []).map((d) => (
-                                  <tr key={d.name}><td className="py-0.5 pr-3 font-semibold">{dbName(d.name)}</td>
-                                    <td className="py-0.5 pr-3">{size(d.size)}</td><td className="py-0.5" style={{ color: T.muted }}>{d.seconds != null ? `${d.seconds} s` : ''}</td></tr>
-                                ))}
-                              </tbody></table>
-                            )}
+                            <div className="mb-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: T.faint }}>Data</div>
+                            {(b.databases ?? []).length === 0 ? <span style={{ color: T.muted }}>Not in this backup</span>
+                              : (b.databases ?? []).map((d) => <div key={d.name}>{size(d.size)}{d.seconds != null ? ` · ${d.seconds} s` : ''}</div>)}
                           </div>
                           <div>
                             <div className="mb-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: T.faint }}>Uploaded files</div>
@@ -273,9 +251,8 @@ export default function BackupsPage() {
           <details className="rounded-xl border bg-white px-4 py-2.5 text-[12px]" style={{ borderColor: T.border, color: T.muted }}>
             <summary className="cursor-pointer font-semibold" style={{ color: T.ink2 }}>Technical details</summary>
             <ul className="mt-2 list-disc space-y-1 pl-5">
-              <li>Stored in <code>{settings.folder}</code>.</li>
-              <li>Upload folders included: {settings.upload_folders.join(', ') || 'none found'}.</li>
-              <li>Each file has a checksum and the database record it belongs to.</li>
+              <li>Only this organisation: its own data and the uploaded files its own records point to.</li>
+              <li>Each file has a checksum and the record it belongs to.</li>
               <li>The server&apos;s secrets file (.env, with the encryption key) is not included; keep it safe separately.</li>
               <li>Restore is done on the server with <code>backend/scripts/restore_platform_backup.py</code>, never from this page.</li>
             </ul>
