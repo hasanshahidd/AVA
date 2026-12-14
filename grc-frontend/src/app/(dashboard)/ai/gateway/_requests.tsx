@@ -1,10 +1,10 @@
 'use client';
 
-/** Request log tab: one row per gateway call (metadata only) with the PC it came from, filters, search, paging,
- *  sorting, and quick views (newest, slowest, errors only). Administrators
- *  also search prompt and reply text (within the chosen time window) and delete content or whole requests,
- *  for the selected rows or everything the filters match. Opening a row shows its detail drawer. The "Refused" view
- *  (status filter or quick view) lists calls stopped before a route: wrong, revoked or expired keys and blocked PCs. */
+/** Request log tab: one row per gateway call (metadata only) with the PC it came from, sorting by the When and Latency
+ *  headings, search, paging and three filters (status, key, model; the rest under "More filters"). Administrators
+ *  also search prompt and reply text (within the chosen time window) and delete content or whole requests for the
+ *  rows they tick. Opening a row shows its detail drawer. Status "Refused" lists calls stopped before reaching a
+ *  model: wrong, revoked or expired keys and blocked PCs. */
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Search, Trash2, X } from 'lucide-react';
@@ -20,8 +20,7 @@ import { BrandLogo } from '@/components/ui/BrandLogo';
 
 const PAGE_SIZE = 25;
 const FILTERS = ['outcome', 'host_id', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;
-const VIEWS = [{ value: 'newest', label: 'Newest' }, { value: 'slow', label: 'Slowest' }, { value: 'errors', label: 'Errors' }, { value: 'refused', label: 'Refused' }] as const;
-type View = (typeof VIEWS)[number]['value'];
+const MAIN: readonly FilterKey[] = ['outcome', 'key_id', 'route'];
 type FilterKey = (typeof FILTERS)[number];
 type Filters = Partial<Record<FilterKey | 'q' | 'content_q', string>>;
 
@@ -57,7 +56,7 @@ function pickers(f: Facets | undefined) {
 }
 
 const LABEL: Record<FilterKey, string> = {
-  outcome: 'Status', host_id: 'PC / server', key_id: 'Key', app_tag: 'App', route: 'Model asked', model: 'Model', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
+  outcome: 'Status', host_id: 'PC / server', key_id: 'Key', app_tag: 'App', route: 'Model', model: 'Model used', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
 };
 
 export function RequestsTab({ preset, openRequest }: { preset: Record<string, string>; openRequest: (id: number) => void }) {
@@ -74,11 +73,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
   const cq = useDebounced(contentText.trim());
   const [paging, setPaging] = useState({ base: '', page: 1 });
   const [sort, setSort] = useState(preset.sort === '-latency_ms' ? '-latency_ms' : '-created_at');
-  const view: View = filters.outcome === 'refused' ? 'refused' : filters.outcome === 'error' ? 'errors' : sort === '-latency_ms' ? 'slow' : 'newest';
-  const setView = (v: View) => {
-    setSort(v === 'slow' ? '-latency_ms' : '-created_at');
-    setFilters((f) => ({ ...f, outcome: v === 'errors' ? 'error' : v === 'refused' ? 'refused' : f.outcome === 'error' || f.outcome === 'refused' ? undefined : f.outcome }));
-  };
+  const [more, setMore] = useState(() => FILTERS.some((k) => !MAIN.includes(k) && preset[k]));
   const refusedView = filters.outcome === 'refused';
   const [selected, setSelected] = useState<Set<number>>(new Set());
 
@@ -133,11 +128,10 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
     <div className="flex flex-col gap-3 pb-4" data-ai-gateway-requests>
       <div className="flex flex-wrap items-center gap-2">
         <Segmented label="Time range" value={range} options={RANGES} onChange={setRange} />
-        <Segmented label="Quick view" value={view} options={VIEWS} onChange={setView} />
         <label className="relative">
-          <span className="sr-only">Search request id, user, key, route or address</span>
+          <span className="sr-only">Search user, key, request id or address</span>
           <Search size={14} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" style={{ color: T.muted }} aria-hidden />
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Request id, user, key, route, IP" maxLength={100}
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Search user, key or request id" maxLength={100}
             className={`${input} ${focusRing} w-[210px] py-1 pl-7 text-[12.5px]`} style={{ borderColor: T.border }} />
         </label>
         {admin && (
@@ -148,9 +142,14 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
               className={`${input} ${focusRing} w-[220px] py-1 pl-7 text-[12.5px]`} style={{ borderColor: contentText ? T.base : T.border }} />
           </label>
         )}
-        {FILTERS.filter((k) => !refusedView || k === 'outcome' || k === 'key_id').map((k) => (
+        {FILTERS.filter((k) => (more || MAIN.includes(k)) && (!refusedView || k === 'outcome' || k === 'key_id')).map((k) => (
           <Pick key={k} label={LABEL[k]} value={filters[k]} options={opts[k]} onChange={(v) => setFilters((f) => ({ ...f, [k]: v || undefined }))} />
         ))}
+        {!refusedView && (
+          <button type="button" className={btn} style={{ borderColor: T.border, color: T.base }} aria-expanded={more} onClick={() => setMore((m) => !m)}>
+            {more ? 'Fewer filters' : 'More filters'}
+          </button>
+        )}
         {active > 0 && (
           <button type="button" className={`${btn} inline-flex items-center gap-1`} style={{ borderColor: T.border, color: T.ink2 }}
             onClick={() => { setFilters({}); setText(''); setContentText(''); }}>
@@ -160,11 +159,9 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
       </div>
 
       {refusedView ? <RefusedTable range={range} keyId={filters.key_id} q={q || undefined} /> : (<>
-      {admin && d && d.total > 0 && (
+      {admin && d && selected.size > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: T.border, background: T.soft }} data-bulk>
-          <span style={{ color: T.ink2 }}>
-            {selected.size ? <><b>{selected.size.toLocaleString()}</b> selected</> : <>No rows selected: actions apply to all <b>{d.total.toLocaleString()}</b> matching</>}
-          </span>
+          <span style={{ color: T.ink2 }}><b>{selected.size.toLocaleString()}</b> selected</span>
           <span className="flex-1" />
           <button type="button" className={`${btn} inline-flex items-center gap-1.5`} style={{ borderColor: '#FECACA', color: T.danger, background: '#fff' }}
             disabled={del.isPending} onClick={() => askDelete('content')}>
@@ -174,9 +171,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
             disabled={del.isPending} onClick={() => askDelete('request')}>
             <Trash2 size={13} aria-hidden /> Delete requests
           </button>
-          {selected.size > 0 && (
-            <button type="button" className={btn} style={{ borderColor: T.border, color: T.ink2, background: '#fff' }} onClick={() => setSelected(new Set())}>Clear selection</button>
-          )}
+          <button type="button" className={btn} style={{ borderColor: T.border, color: T.ink2, background: '#fff' }} onClick={() => setSelected(new Set())}>Clear selection</button>
         </div>
       )}
       {del.isError && <Failed message={errText(del.error, 'delete')} />}
@@ -205,7 +200,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                             onChange={() => setSelected((s) => { const n = new Set(s); pageIds.forEach((id) => (allOnPage ? n.delete(id) : n.add(id))); return n; })} />
                         </th>
                       )}
-                      {[['created_at', 'When'], [null, 'Key · app'], [null, 'User'], [null, 'PC / server'], [null, 'Route → model'], ['status_code', 'Status'],
+                      {[['created_at', 'When'], [null, 'Key · app'], [null, 'User'], [null, 'PC / server'], [null, 'Model sent → model used'], ['status_code', 'Status'],
                         ['tokens', 'Tokens in / out'], ['cost_usd', 'Cost'], ['latency_ms', 'Latency'], [null, 'Guardrails']].map(([k, l]) => (
                         <th key={l} className={`${TH} ${['tokens', 'cost_usd', 'latency_ms'].includes(k ?? '') ? 'text-right' : ''}`}
                           aria-sort={k && sort.replace('-', '') === k ? (sort.startsWith('-') ? 'descending' : 'ascending') : undefined}>

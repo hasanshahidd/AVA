@@ -39,7 +39,7 @@ function samples(base: string, model: string, key: string): Record<Lang, string>
     curl: `curl ${base}/chat/completions \\
   -H "Authorization: Bearer $CAIVA_GATEWAY_KEY" \\
   -H "Content-Type: application/json" \\
-  -H "X-User: jane.doe@yourcompany.com" \\
+  -H "X-User: user-one" \\
   -d '{"model": "${model}", "messages": [{"role": "user", "content": "Hello"}]}'`,
     python: `# pip install openai
 import os
@@ -48,7 +48,7 @@ from openai import OpenAI
 client = OpenAI(
     base_url="${base}",
     api_key=os.environ["CAIVA_GATEWAY_KEY"],              # cvk_...
-    default_headers={"X-User": "jane.doe@yourcompany.com"},  # optional: who asked
+    default_headers={"X-User": "user-one"},  # optional: who asked
 )
 reply = client.chat.completions.create(
     model="${model}",                                     # a model name from the list above
@@ -61,7 +61,7 @@ import OpenAI from "openai";
 const client = new OpenAI({
   baseURL: "${base}",
   apiKey: process.env.CAIVA_GATEWAY_KEY,                // cvk_...
-  defaultHeaders: { "X-User": "jane.doe@yourcompany.com" }, // optional: who asked
+  defaultHeaders: { "X-User": "user-one" }, // optional: who asked
 });
 const reply = await client.chat.completions.create({
   model: "${model}",                                    // a model name from the list above

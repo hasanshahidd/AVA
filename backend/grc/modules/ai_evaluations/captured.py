@@ -5,7 +5,8 @@ replies" is on) and AI Observability turns with captured text (grc_ai_obs_payloa
 tool text" is on). No model under test is called: the reply is the one the app really got, and only the judge runs.
 
 Filters: gateway - period, key, user (X-User), app tag, model name (the name the app asked for, or the provider model);
-observability - period, PC (host), app, person (the PC's user). Every matching pair is scored, newest first, up to
+observability - period, PC (host), app, person (the PC's user), and optionally the conversations ticked (session_ids,
+the chats AI Observability -> Sessions lists). Every matching pair is scored, newest first, up to
 MAX_SAMPLE; the cost estimate and the per-experiment cost limit are the guard, not a sample size.
 
 An experiment keeps refs ("gw:<request id>" / "obs:<turn id>"), picked newest first when it is created; the runner
@@ -25,6 +26,7 @@ SOURCES = {"gateway": "AI gateway calls", "observability": "AI Observability con
 MAX_SAMPLE = 500                 # = service.MAX_ITEMS: the most pairs one experiment scores
 MAX_DAYS = 90
 MAX_OPTIONS = 200
+MAX_SESSIONS = 200               # conversations listed by sessions(), and the most one experiment may tick
 MODEL_LABEL = "as-used"          # target_model of a real-usage experiment: each reply came from whatever model served it
 _MASKING_FAILED = "[masking failed]"
 
@@ -49,6 +51,24 @@ def _str(v: Any, what: str) -> Optional[str]:
     return v.strip() or None
 
 
+def _ids(v: Any) -> Optional[List[int]]:
+    """The ticked conversations: None (all matching) or 1 to MAX_SESSIONS session ids, without repeats."""
+    if v is None or v == []:
+        return None
+    if not isinstance(v, list) or len(v) > MAX_SESSIONS or any(
+            isinstance(i, bool) or not isinstance(i, int) or not 1 <= i <= 2**31 - 1 for i in v):
+        raise Invalid(f"Conversations is a list of at most {MAX_SESSIONS} conversation ids.")
+    return sorted(set(v))
+
+
+def check_sessions(db: Session, tid: int, f: Dict[str, Any]) -> None:
+    """Every ticked conversation is one of this organization's. Raises Invalid."""
+    from grc.modules.ai_observability.models import AiObsSession as S
+    ids = f.get("session_ids")
+    if ids and db.query(S.id).filter(S.tenant_id == tid, S.id.in_(ids)).count() != len(ids):
+        raise Invalid("A ticked conversation no longer exists; pick the conversations again.")
+
+
 def check_filter(source: Any, f: Any) -> Dict[str, Any]:
     """The real-usage selection, checked: {source, days, sample, and the source's own filters}. `sample` and
     `route` / `source_id` are still read for experiments saved before the filters were simplified."""
@@ -63,7 +83,8 @@ def check_filter(source: Any, f: Any) -> Dict[str, Any]:
                    user=_str(f.get("user"), "User"), route=_str(f.get("route"), "Model"))
     else:
         out.update(source_id=_int(f.get("source_id"), "Observability source", 1, 2**31 - 1),
-                   host=_str(f.get("host"), "PC"), app=_str(f.get("app"), "App"), person=_str(f.get("person"), "Person"))
+                   host=_str(f.get("host"), "PC"), app=_str(f.get("app"), "App"), person=_str(f.get("person"), "Person"),
+                   session_ids=_ids(f.get("session_ids")))
     return {k: v for k, v in out.items() if v is not None}
 
 
@@ -73,6 +94,8 @@ def describe(f: Dict[str, Any]) -> str:
     labels = (("route", "model"), ("model", "model"), ("app_tag", "app"), ("user", "user"), ("host", "PC"),
               ("app", "app"), ("person", "person"))
     parts += [f"{label} {f[k]}" for k, label in labels if f.get(k)]
+    if f.get("session_ids"):
+        parts.append(f"{len(f['session_ids'])} conversation(s) picked")
     return ", ".join(parts)
 
 
@@ -94,9 +117,13 @@ def _gateway_query(db: Session, tid: int, f: Dict[str, Any], with_text: bool):
 def _observability_query(db: Session, tid: int, f: Dict[str, Any], with_text: bool):
     from grc.modules.ai_observability.models import AiObsSession as S, AiObsSource as Src, AiObsTurn as T
     since = datetime.utcnow() - timedelta(days=f["days"])
-    q = db.query(T.id).filter(T.tenant_id == tid, T.started_at >= since)
+    # only the chats AI Observability -> Sessions lists (not an app's own job or a copy filed under another chat)
+    q = (db.query(T.id).join(S, S.id == T.session_id)
+         .filter(T.tenant_id == tid, T.started_at >= since, S.tenant_id == tid, S.merged_into.is_(None)))
     if with_text:
         q = q.filter(T.has_content.is_(True))
+    if f.get("session_ids"):
+        q = q.filter(T.session_id.in_(f["session_ids"]))
     if f.get("source_id") is not None:
         q = q.filter(T.source_id == f["source_id"])
     if f.get("host") or f.get("app"):
@@ -106,7 +133,7 @@ def _observability_query(db: Session, tid: int, f: Dict[str, Any], with_text: bo
         if f.get("app"):
             q = q.filter(Src.service_name == f["app"])
     if f.get("person"):
-        q = q.join(S, S.id == T.session_id).filter(S.user_name == f["person"])
+        q = q.filter(S.user_name == f["person"])
     if f.get("model"):
         q = q.filter(T.model == f["model"])
     return q.order_by(T.started_at.desc(), T.id.desc()), T
@@ -132,6 +159,30 @@ def count(db: Session, tid: int, f: Dict[str, Any]) -> Dict[str, Any]:
     any_q, _ = _observability_query(db, tid, f, False)
     convs = q.order_by(None).with_entities(func.count(func.distinct(T.session_id))).scalar()
     return {"matched": q.order_by(None).count(), "any": any_q.order_by(None).count(), "conversations": convs or 0}
+
+
+def sessions(db: Session, tid: int, f: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The conversations an AI Observability real-usage test can tick: those in the period matching PC, app and person
+    (session_ids ignored) with kept text, newest first, at most MAX_SESSIONS: {id, title, app, host, at, replies}."""
+    from sqlalchemy import func
+    from grc.modules.ai_observability.models import AiObsSession as S, AiObsSource as Src
+    q, T = _observability_query(db, tid, {**f, "session_ids": None}, True)
+    counts = (q.order_by(None).with_entities(T.session_id, func.count(T.id), func.max(T.started_at))
+              .group_by(T.session_id).order_by(func.max(T.started_at).desc()).limit(MAX_SESSIONS).all())
+    if not counts:
+        return []
+    rows = {s.id: (s, src) for s, src in db.query(S, Src).outerjoin(Src, Src.id == S.source_id)
+            .filter(S.tenant_id == tid, S.id.in_([c[0] for c in counts]))}
+    out = []
+    for sid, n, last in counts:
+        s, src = rows.get(sid, (None, None))
+        if s is None:
+            continue
+        out.append({"id": sid, "title": (s.title or "").strip()[:120] or f"Conversation {sid}",
+                    "app": (src.agent_name or src.service_name) if src else None,
+                    "host": src.host_name if src else None, "person": s.user_name,
+                    "at": last.isoformat() + "Z" if last else None, "replies": int(n)})
+    return out
 
 
 def _text(content: Any) -> str:
@@ -193,9 +244,10 @@ def load(db: Session, tid: int, ref: str) -> Optional[Dict[str, Any]]:
 
 def options(db: Session, tid: int) -> Dict[str, Any]:
     """What the real-usage filters offer, per source, and whether each source keeps text at all."""
+    from sqlalchemy import func
     from grc.ai_gateway.customer import keys as gw_keys
     from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRequest as R, AiGatewayRoute
-    from grc.models import Tenant
+    from grc.models import ITAsset, Tenant
     from grc.modules.ai_observability import keys as obs_keys
     from grc.modules.ai_observability.models import AiObsSession, AiObsSource
     tenant = db.query(Tenant).filter(Tenant.id == tid).first()
@@ -207,6 +259,13 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
 
     models = set(seen(R.route_name)) | {n for (n,) in db.query(AiGatewayRoute.name).filter(AiGatewayRoute.tenant_id == tid)}
     sources = db.query(AiObsSource).filter(AiObsSource.tenant_id == tid).all()
+    asset_ids = {s.host_asset_id for s in sources if s.host_asset_id}
+    assets = {i: n for i, n in db.query(ITAsset.id, func.coalesce(ITAsset.host_name, ITAsset.name))
+              .filter(ITAsset.tenant_id == tid, ITAsset.id.in_(asset_ids))} if asset_ids else {}
+    hosts: Dict[str, str] = {}          # host name -> the name Inventory gives the PC (the host name when not linked)
+    for s in sources:
+        if s.host_name:
+            hosts[s.host_name] = assets.get(s.host_asset_id) or hosts.get(s.host_name) or s.host_name
     people = [p for (p,) in db.query(AiObsSession.user_name).filter(
         AiObsSession.tenant_id == tid, AiObsSession.user_name.isnot(None)).distinct().limit(MAX_OPTIONS) if p]
     return {
@@ -215,7 +274,7 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
                              db.query(AiGatewayKey).filter(AiGatewayKey.tenant_id == tid).order_by(AiGatewayKey.name)],
                     "models": sorted(models), "apps": seen(R.app_tag), "users": seen(R.user_ref)},
         "observability": {"keeps_text": obs_keys.settings_of(tenant)["capture_text"],
-                          "hosts": sorted({s.host_name for s in sources if s.host_name}),
+                          "hosts": [{"host": h, "name": n} for h, n in sorted(hosts.items(), key=lambda x: x[1].lower())],
                           "apps": sorted({s.service_name for s in sources if s.service_name}),
                           "people": sorted(people)},
         "max_sample": MAX_SAMPLE, "max_days": MAX_DAYS,

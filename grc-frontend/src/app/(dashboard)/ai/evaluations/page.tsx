@@ -3,18 +3,19 @@
 /** AI Governance > LLM evaluations > Tests: every test (one question, a question set, or real usage from the AI
  *  gateway / AI Observability), scored by a judge model; search, filters, compare. ?status= and ?gate= are kept for
  *  links from the AI overview. */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Columns2, FlaskConical, Plus, Search, X } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { useUrlState } from '@/lib/interactive/nav';
 import { focusRing, T } from '@/lib/interactive/tokens';
-import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Meta, type Status } from './_api';
+import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Status } from './_api';
 import { Box, BTN, DENSE, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip, TD, Th, TH } from './_ui';
 import { kindLabel, SourceMark } from './_real';
+import { CostLimit } from './_cost';
 
 const STATUSES: Status[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
 
@@ -35,43 +36,6 @@ function MetricChips({ e }: { e: Experiment }) {
 }
 
 /** The per-test cost limit (organization setting): shown to every reader, changed with admin:settings:edit. */
-function CostLimit({ meta }: { meta?: Meta }) {
-  const qc = useQueryClient();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  if (!meta) return null;
-  const limit = meta.settings?.max_experiment_usd ?? 25;
-  const save = async () => {
-    const v = Number(draft);
-    if (!Number.isFinite(v) || v <= 0 || v > 100000) { setErr('Enter an amount above 0 and at most 100,000.'); return; }
-    setBusy(true); setErr(null);
-    try {
-      await api.saveSettings({ max_experiment_usd: v });
-      await qc.invalidateQueries({ queryKey: KEYS.meta });
-      setDraft(null);
-    } catch (e) { setErr(errText(e, 'change the cost limit')); } finally { setBusy(false); }
-  };
-  if (draft == null) {
-    return (
-      <button type="button" disabled={!meta.can_edit} onClick={() => { setDraft(String(limit)); setErr(null); }} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}
-        title={meta.can_edit ? 'Change the cost limit per test' : 'The cost limit per test (changing it needs admin:settings:edit)'} data-action="cost-limit">
-        Cost limit {usd(limit)} per test
-      </button>
-    );
-  }
-  return (
-    <form onSubmit={(e) => { e.preventDefault(); save(); }} className="flex flex-wrap items-center gap-1.5" data-ai-eval-cost-limit="">
-      <label className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: T.ink2 }}>Cost limit (USD)
-        <input type="number" min={0.01} max={100000} step="0.01" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus className={`${INPUT} w-[110px]`} style={{ borderColor: T.border }} />
-      </label>
-      <button type="submit" disabled={busy} className={PRIMARY} style={{ background: T.base }}>{busy ? 'Saving…' : 'Save'}</button>
-      <button type="button" onClick={() => { setDraft(null); setErr(null); }} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</button>
-      {err && <span role="alert" className="text-[12px]" style={{ color: T.danger }}>{err}</span>}
-    </form>
-  );
-}
-
 function ModelCell({ e }: { e: Experiment }) {
   if (e.data_source) {
     return (
@@ -105,6 +69,9 @@ export default function TestsPage() {
   const canEdit = !!meta.data?.can_edit;
   const rows = list.data?.experiments ?? [];
   const total = Object.values(list.data?.counts ?? {}).reduce((a, b) => a + b, 0);
+  // no test yet: the Tests tab opens straight on the New test form (owner 2026-12-14)
+  const none = !!list.data && total === 0 && !status && !gate && !model && !query && !!meta.data?.can_edit;
+  useEffect(() => { if (none) router.replace('/ai/evaluations/new'); }, [none, router]);
   const toggle = (id: number) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= 6 ? p : [...p, id]));
   const clear = () => { setStatus(null); setGate(null); setModel(null); setQText(''); setQuery(''); };
   const newTest = (

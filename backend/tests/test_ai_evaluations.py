@@ -1024,11 +1024,12 @@ def test_real_usage_text_stays_admin_only_and_needs_captured_text(db, script, ru
 
 
 def test_real_observability_turns_are_scored_from_their_captured_text(db, script, run_inline):
-    from grc.modules.ai_observability.models import AiObsPayload, AiObsSource, AiObsTurn
+    from grc.modules.ai_observability.models import AiObsPayload, AiObsSession, AiObsSource, AiObsTurn
     _real_usage_tables(db)
     db.add(AiObsSource(id=5, tenant_id=1, fingerprint="f", service_name="triage-svc", agent_name="vuln-triage-agent",
                        host_name="PC-07"))
     now = datetime.utcnow()
+    db.add(AiObsSession(id=1, tenant_id=1, source_id=5, session_key="s1", started_at=now, last_at=now))
     db.add_all([AiObsTurn(id=9, tenant_id=1, session_id=1, source_id=5, trace_id="t9", started_at=now, ended_at=now,
                           model="gpt-4o-mini", has_content=True),
                 AiObsTurn(id=10, tenant_id=1, session_id=1, source_id=5, trace_id="t10", started_at=now, ended_at=now,
@@ -1038,7 +1039,7 @@ def test_real_observability_turns_are_scored_from_their_captured_text(db, script
     db.commit()
     api = client(db)
     opts = api.get("/ai/evaluations/meta").json()["real_usage"]
-    assert opts["observability"]["hosts"] == ["PC-07"] and opts["observability"]["apps"] == ["triage-svc"]
+    assert opts["observability"]["hosts"] == [{"host": "PC-07", "name": "PC-07"}] and opts["observability"]["apps"] == ["triage-svc"]
     r = _real_start(api, "observability", {"days": 1, "source_id": 5})                # filters saved before still work
     assert r.status_code == 201, r.text
     e = api.get(f"/ai/evaluations/experiments/{r.json()['id']}").json()
@@ -1192,7 +1193,7 @@ def test_observability_real_usage_filters_by_pc_app_and_person(db, script, run_i
     db.commit()
     api = client(db)
     opts = api.get("/ai/evaluations/meta").json()["real_usage"]["observability"]
-    assert opts["hosts"] == ["PC-01", "PC-02"] and opts["apps"] == ["claude-code", "codex"]
+    assert [h["host"] for h in opts["hosts"]] == ["PC-01", "PC-02"] and opts["apps"] == ["claude-code", "codex"]
     assert opts["people"] == ["amna", "bilal"]
     body = {"judge_connection_id": 2, "judge_model": JUDGE, "data_source": "observability",
             "source_filter": {"days": 1, "person": "amna"}, "scorers": [{"key": "bias"}]}
@@ -1228,3 +1229,57 @@ def test_a_filled_in_template_is_checked_row_by_row_before_saving(db):
     assert nocol["errors"][0]["row"] == 0 and "question" in nocol["errors"][0]["message"]
     assert _viewer(db).post("/ai/evaluations/datasets/check",
                             files={"file": ("set.csv", good.encode(), "text/csv")}).status_code == 403
+
+
+def test_observability_conversations_are_listed_and_ticked_ones_only_are_scored(db, script, run_inline):
+    from grc.modules.ai_observability.models import AiObsPayload, AiObsSession, AiObsSource, AiObsTurn
+    _real_usage_tables(db)
+    now = datetime.utcnow()
+    db.add(ITAsset(id=40, tenant_id=1, name="Finance laptop", host_name="FIN-LT-04", asset_type="workstation"))
+    db.add_all([AiObsSource(id=1, tenant_id=1, fingerprint="a", service_name="claude-code", host_name="pc-1",
+                            host_asset_id=40),
+                AiObsSource(id=2, tenant_id=2, fingerprint="b", service_name="codex", host_name="pc-x")])
+    db.add_all([AiObsSession(id=11, tenant_id=1, source_id=1, session_key="s1", started_at=now, last_at=now,
+                             title="Fix the login bug", user_name="amna"),
+                AiObsSession(id=12, tenant_id=1, source_id=1, session_key="s2", started_at=now, last_at=now,
+                             user_name="amna"),
+                AiObsSession(id=13, tenant_id=1, source_id=1, session_key="job", started_at=now, last_at=now,
+                             merged_into=0),                                  # an app's own job: not listed
+                AiObsSession(id=14, tenant_id=2, source_id=2, session_key="other", started_at=now, last_at=now)])
+    for tid_, sess, src, ten in ((21, 11, 1, 1), (22, 11, 1, 1), (23, 12, 1, 1), (24, 13, 1, 1), (25, 14, 2, 2)):
+        db.add(AiObsTurn(id=tid_, tenant_id=ten, session_id=sess, source_id=src, trace_id=f"t{tid_}", started_at=now,
+                         ended_at=now, model="m", has_content=True))
+        db.add_all([AiObsPayload(tenant_id=ten, turn_id=tid_, role="prompt", text=f"question {tid_}"),
+                    AiObsPayload(tenant_id=ten, turn_id=tid_, role="reply", text=f"reply {tid_}")])
+    db.commit()
+    api = client(db)
+    hosts = api.get("/ai/evaluations/meta").json()["real_usage"]["observability"]["hosts"]
+    assert hosts == [{"host": "pc-1", "name": "FIN-LT-04"}]                  # the PC's name in Inventory
+    listed = api.get("/ai/evaluations/real-usage/sessions", params={"days": 1, "host": "pc-1"}).json()["sessions"]
+    assert {s["id"]: s["replies"] for s in listed} == {11: 2, 12: 1}
+    assert next(s for s in listed if s["id"] == 11)["title"] == "Fix the login bug"
+    assert next(s for s in listed if s["id"] == 12)["title"] == "Conversation 12"
+    assert _viewer(db).get("/ai/evaluations/real-usage/sessions").status_code == 403
+    body = {"judge_connection_id": 2, "judge_model": JUDGE, "data_source": "observability",
+            "source_filter": {"days": 1, "session_ids": [12]}, "scorers": [{"key": "bias"}]}
+    est = api.post("/ai/evaluations/experiments/estimate", json=body).json()
+    assert est["matched"] == {"matched": 1, "any": 1, "conversations": 1}
+    r = _real_start(api, "observability", {"days": 1, "session_ids": [12]})
+    assert r.status_code == 201, r.text
+    rows = api.get(f"/ai/evaluations/experiments/{r.json()['id']}/results").json()["results"]
+    assert [x["item_id"] for x in rows] == ["obs:23"]
+    other = _real_start(api, "observability", {"days": 1, "session_ids": [14]})     # another organization's
+    assert other.status_code == 422 and "no longer exists" in other.text
+    too_many = _real_start(api, "observability", {"days": 1, "session_ids": list(range(1, 202))})
+    assert too_many.status_code == 422 and "at most 200" in too_many.text
+
+
+def test_one_question_with_reference_text_can_be_checked_for_faithfulness(db):
+    api = client(db)
+    body = {"target_connection_id": 1, "target_model": TARGET, "judge_connection_id": 2, "judge_model": JUDGE,
+            "scorers": [{"key": "faithfulness"}]}
+    bare = api.post("/ai/evaluations/experiments/estimate", json={**body, "items": [{"input": "What is our RTO?"}]})
+    assert bare.status_code == 422
+    ok = api.post("/ai/evaluations/experiments/estimate",
+                  json={**body, "items": [{"input": "What is our RTO?", "context": ["The RTO is 2 hours."]}]})
+    assert ok.status_code == 200, ok.text

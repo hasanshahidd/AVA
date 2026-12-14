@@ -556,6 +556,7 @@ def _checked_real_usage(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str
     from . import captured
     try:
         f = captured.check_filter(body.get("data_source"), body.get("source_filter"))
+        captured.check_sessions(db, tid, f)
     except captured.Invalid as exc:
         raise Invalid(str(exc))
     judge = conn_service.get(db, tid, body.get("judge_connection_id") or 0)
