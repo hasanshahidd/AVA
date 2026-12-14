@@ -706,3 +706,33 @@ def test_a_connection_call_without_a_tenant_is_not_kept(service_answers, usage_r
     service_answers["handler"] = lambda r: httpx.Response(200, json=OPENAI_ANSWER)
     chat(conn(), MSGS, model="gpt-4o-mini")
     assert usage_rows == []
+
+
+def test_caiva_own_ai_uses_the_server_key_without_storing_or_showing_it(db, service_answers, monkeypatch):
+    server_key = "sk-proj-caivaServerKey000000000000000000000001"
+    monkeypatch.delenv("AI_INTEGRATIONS_OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    api = client(db)
+    assert api.post("/ai-models/connections/use-caiva").status_code == 422          # no server key: refused
+    monkeypatch.setenv("OPENAI_API_KEY", server_key)
+    r = api.post("/ai-models/connections/use-caiva")
+    assert r.status_code == 200, r.text
+    v = r.json()
+    assert v["caiva_key"] is True and v["api_key_set"] is True and v["api_key_hint"] == "CAIVA" and server_key not in r.text
+    assert api.post("/ai-models/connections/use-caiva").json()["id"] == v["id"]      # one per tenant
+    assert db.execute(text("SELECT api_key_enc FROM grc_ai_model_connections")).scalar() is None
+    service_answers["handler"] = lambda req: httpx.Response(200, json=OPENAI_ANSWER)
+    assert api.post(f"/ai-models/connections/{v['id']}/test").json()["ok"] is True
+    assert service_answers["seen"][0].headers["authorization"] == f"Bearer {server_key}"
+    same = {"name": "Our CAIVA AI", "provider": "openai", "models": ["gpt-4o-mini"]}
+    assert api.put(f"/ai-models/connections/{v['id']}", json=same).json()["name"] == "Our CAIVA AI"
+    assert api.put(f"/ai-models/connections/{v['id']}", json={**same, "api_key": "sk-other"}).status_code == 422
+    audit = " ".join(str(a.__dict__) for a in db.query(AuditLog).all())
+    assert server_key not in audit
+
+
+def test_calls_on_caiva_key_count_as_caiva_spend_and_bank_key_calls_do_not():
+    from types import SimpleNamespace
+    from grc.services.ai_usage import CONNECTION_SOURCE, _billed_to
+    assert _billed_to(SimpleNamespace(source="caiva")) == "explicit"
+    assert _billed_to(SimpleNamespace(source="manual")) == CONNECTION_SOURCE

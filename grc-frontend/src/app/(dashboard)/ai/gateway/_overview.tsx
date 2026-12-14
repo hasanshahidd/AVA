@@ -199,7 +199,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
   const steps = [
     { done: !!routes.data?.connections.length, title: 'Connect your AI provider',
       text: 'Give CAIVA the bank\'s OpenAI, Anthropic or other provider key once, as an AI model connection. It never leaves the server.',
-      action: <Link href="/admin/ai-models" className={`text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Add a model connection</Link> },
+      action: <Link href="/ai/gateway?tab=providers" className={`text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Add a model connection</Link> },
     { done: !!routes.data?.routes.length, title: 'Add a route',
       text: 'A route is the model name your apps send; it points at a connection and a model.', action: link('Add a route', goRoutes) },
     { done: !!keys.data?.keys.some((k) => k.status === 'active'), title: 'Issue gateway keys',
@@ -227,7 +227,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
             <>
               <div className="grid min-w-0 gap-3 lg:grid-cols-2">
                 <Box title={`${metricName} by ${splitName}`} sub={d.totals.unpriced_requests && metric === 'cost'
-                  ? `${d.totals.unpriced_requests.toLocaleString()} requests used a model without a price: set prices in Administration → AI model connections.` : undefined}>
+                  ? `${d.totals.unpriced_requests.toLocaleString()} requests used a model without a price: set prices in the Providers tab.` : undefined}>
                   <Legend items={(d.split?.groups ?? []).map((g, i) => ({ label: g, color: g === 'Other' ? OTHER : PALETTE[i % PALETTE.length] }))} />
                   <TrafficChart d={d} metric={metric} />
                 </Box>

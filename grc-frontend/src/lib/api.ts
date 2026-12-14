@@ -3541,6 +3541,8 @@ export interface TokenUsageOverview {
   series: TokenUsageSeriesPoint[];
   consumers: TokenUsageConsumer[];
   active_user_count: number;
+  /** the bank's apps on CAIVA's key through the AI gateway: kept apart from CAIVA's own features */
+  gateway?: { tokens: number; calls: number; cost: number; keys: { key: string; tokens: number; calls: number; cost: number }[] };
 }
 
 export interface TokenBudgetModule {

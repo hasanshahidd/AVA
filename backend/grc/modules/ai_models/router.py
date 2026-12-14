@@ -106,6 +106,24 @@ def from_ai_item(item_id: str = Query(..., max_length=200), db: Session = Depend
         raise HTTPException(422, str(exc))
 
 
+@router.post("/connections/use-caiva", description="Use CAIVA's own AI key (no key entered); made once per tenant")
+def use_caiva(request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    try:
+        c, made = service.use_caiva(db, tid, user.id)
+    except service.NameTaken as exc:
+        db.rollback()
+        raise HTTPException(409, f"{exc} Rename it first.")
+    except InvalidSettings as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc))
+    if made:
+        _audit(request, db, user, tid, "create", c, "Turned on CAIVA's own AI for the AI gateway", None,
+               service.audited(c), False)
+        _commit(db)
+    return service.view(c)
+
+
 @router.get("/connections/{conn_id}")
 def get_connection(conn_id: int, db: Session = Depends(get_db), user=Depends(require_view)):
     return service.view(_one(db, _tenant(db), conn_id))

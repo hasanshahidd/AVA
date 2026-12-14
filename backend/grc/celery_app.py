@@ -97,6 +97,7 @@ celery_app = Celery(
         "grc.modules.ai_evaluations.tasks",  # LLM evaluation experiments (long AI work, per-prompt commits)
         "grc.tasks.ai_gateway",  # customer AI gateway request-log retention purge
         "grc.modules.ai_observability.tasks",  # AI observability: retention purge, online eval jobs, findings sweep
+        "grc.modules.ai_keys.tasks",  # AI keys on PCs: hourly provider usage pull for watched accounts
         "grc.modules.platform_backup.tasks",  # Administration > Backups: daily whole-platform backup + "Back up now"
     ],
 )
@@ -279,6 +280,11 @@ celery_app.conf.update(
         },
         "ai-observability-evals-hourly": {
             "task": "ai_observability.evals_all",
+            "schedule": 60 * 60,
+            "options": {"queue": "parsing"},
+        },
+        "ai-keys-usage-pull-hourly": {
+            "task": "ai_keys.pull_usage_all",
             "schedule": 60 * 60,
             "options": {"queue": "parsing"},
         },

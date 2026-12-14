@@ -431,6 +431,11 @@ def record_provider_attempt(
 CONNECTION_SOURCE = "model_connection"
 
 
+def _billed_to(conn: Any) -> str:
+    """CAIVA's built-in account spends CAIVA's own key, so it counts with CAIVA's AI; any other account is the bank's."""
+    return "explicit" if getattr(conn, "source", None) == "caiva" else CONNECTION_SOURCE
+
+
 def record_connection_call(conn: Any, model: Optional[str], *, usage: Optional[dict] = None,
                            raw_model: Optional[str] = None, error: Optional[BaseException] = None,
                            duration_ms: int = 0, api_family: str = "chat_completions",
@@ -459,7 +464,7 @@ def record_connection_call(conn: Any, model: Optional[str], *, usage: Optional[d
                 request_id=ctx.request_id, operation_id=operation_id, background_job_id=ctx.background_job_id,
                 actor_user_id=ctx.actor_user_id, actor_username=ctx.actor_username, actor_type=ctx.actor_type,
                 module_key=ctx.module_key or module, feature_key=ctx.feature_key or feature,
-                attribution_source=CONNECTION_SOURCE, endpoint=ctx.endpoint, http_method=ctx.http_method,
+                attribution_source=_billed_to(conn), endpoint=ctx.endpoint, http_method=ctx.http_method,
                 provider=(conn.provider or "unknown")[:50], api_family=api_family, requested_model=model,
                 response_model=raw_model, prompt_tokens=tin, completion_tokens=tout, total_tokens=tin + tout,
                 estimated_cost=Decimal(str(cost)) if cost is not None else None,

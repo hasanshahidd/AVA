@@ -20,6 +20,7 @@ from grc.modules.helpdesk_native.rca.ai.settings import (_API_VERSION, AZURE_API
                                                          MAX_URL_CHARS, InvalidSettings, _numeric, _plain, checked_key)
 
 from . import adapters
+from .models import CAIVA_SOURCE
 from .adapters import DEFAULT_URLS, PROVIDERS, SELF_HOSTED, ModelCallError
 from .models import AiModelConnection
 
@@ -123,9 +124,13 @@ def _needs_key(provider: str) -> bool:
 def view(c: AiModelConnection) -> Dict[str, Any]:
     """What answers carry; never the key."""
     return {"id": c.id, "name": c.name, "provider": c.provider, "provider_label": PROVIDERS.get(c.provider, c.provider),
-            "base_url": c.base_url, "api_version": c.api_version, "api_key_set": bool(c.api_key_enc),
-            "api_key_hint": c.api_key_hint, "models": list(c.models or []),
+            "base_url": c.base_url, "api_version": c.api_version,
+            "api_key_set": bool(c.api_key_enc) or c.source == CAIVA_SOURCE,
+            "api_key_hint": "CAIVA" if c.source == CAIVA_SOURCE else c.api_key_hint,
+            "caiva_key": c.source == CAIVA_SOURCE, "models": list(c.models or []),
             "allow_private_network": bool(c.allow_private_network), "source": c.source, "ai_item_ref": c.ai_item_ref,
+            "watch_usage": bool(c.watch_usage), "usage_key_set": bool(c.usage_key_enc), "usage_key_hint": c.usage_key_hint,
+            "usage_pulled_at": _iso(c.usage_pulled_at), "usage_error": c.usage_error,
             "created_by": c.created_by, "created_at": _iso(c.created_at), "updated_at": _iso(c.updated_at)}
 
 
@@ -180,6 +185,13 @@ def update(db: Session, c: AiModelConnection, fields: Dict[str, Any], api_key: O
     is dropped), "" removes it (allowed for every provider: revoking a leaked key; calls then fail until a key is
     entered), anything else replaces it. Never commits. Returns whether the key changed.
     Raises InvalidSettings, NameTaken."""
+    if c.source == CAIVA_SOURCE:       # CAIVA's key: only the name and model list change
+        if (fields["provider"], fields["base_url"]) != (c.provider, c.base_url) or api_key:
+            raise InvalidSettings("CAIVA's own AI keeps its provider, address and key: delete it to stop using it.")
+        _name_free(db, c.tenant_id, fields["name"], c.id)
+        c.name, c.models = fields["name"], fields["models"]
+        db.flush()
+        return False
     key = checked_key(api_key)
     same_service = (fields["provider"], fields["base_url"]) == (c.provider, c.base_url)
     keep = key is None and same_service and bool(c.api_key_enc)
@@ -190,11 +202,39 @@ def update(db: Session, c: AiModelConnection, fields: Dict[str, Any], api_key: O
     _name_free(db, c.tenant_id, fields["name"], c.id)
     old = c.secret() if keep else None
     had = bool(c.api_key_enc)
+    if fields["provider"] != c.provider:
+        c.seal_usage(None)              # a usage key belongs to one provider
     for k, v in fields.items():
         setattr(c, k, v)
     c.seal(old if keep else (key or None))
     db.flush()
     return bool(key) or (had and not keep)
+
+
+CAIVA_NAME = "CAIVA AI (built in)"
+CAIVA_MODELS = ["gpt-4o-mini", "gpt-4o"]
+
+
+def caiva_account(db: Session, tenant_id: int) -> Optional[AiModelConnection]:
+    return (db.query(AiModelConnection)
+            .filter(AiModelConnection.tenant_id == tenant_id, AiModelConnection.source == CAIVA_SOURCE).first())
+
+
+def use_caiva(db: Session, tenant_id: int, user_id: Optional[int]) -> tuple:
+    """The tenant's one account on CAIVA's own OpenAI key (made on first use). Never commits.
+    Returns (account, made). Raises InvalidSettings when the server has no key, NameTaken."""
+    from grc.config import get_openai_api_key
+    if not get_openai_api_key():
+        raise InvalidSettings("CAIVA's own AI key is not set on this server.")
+    own = caiva_account(db, tenant_id)
+    if own is not None:
+        return own, False
+    _name_free(db, tenant_id, CAIVA_NAME)
+    c = AiModelConnection(tenant_id=tenant_id, created_by=user_id, source=CAIVA_SOURCE, name=CAIVA_NAME,
+                          provider="openai", base_url=DEFAULT_URLS["openai"], models=list(CAIVA_MODELS))
+    db.add(c)
+    db.flush()
+    return c, True
 
 
 # ─── Test and model lists ────────────────────────────────────────────────────

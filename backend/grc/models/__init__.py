@@ -55,6 +55,7 @@ from ._67_helpdesk_location_fields_models import *  # noqa: F401,F403 - HD locat
 from ..modules.advisories.models import *  # noqa: F401,F403 - Advisory ingestion/applicability tables
 from ..modules.ai_inventory.models import *  # noqa: F401,F403 - AI inventory approvals (grc_ai_approvals)
 from ..modules.ai_models.models import *  # noqa: F401,F403 - AI model connections (grc_ai_model_connections)
+from ..modules.ai_keys.models import *  # noqa: F401,F403 - AI keys on PCs + provider usage (grc_ai_key_*)
 from ..modules.ai_evaluations.models import *  # noqa: F401,F403 - LLM evaluations (grc_ai_eval_*)
 from ..modules.ai_observability.models import *  # noqa: F401,F403 - AI observability (grc_ai_obs_*)
 from ._71_helpdesk_rca_models import *  # noqa: F401,F403 - HD AI root cause analysis (ported from Avacom)

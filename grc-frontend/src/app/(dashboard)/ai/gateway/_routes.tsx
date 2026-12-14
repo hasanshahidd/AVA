@@ -1,7 +1,7 @@
 'use client';
 
-/** Routes tab: the model name an app sends ("route") mapped to one of the tenant's AI model connections and a
- *  model. Administrators add, change, turn off, delete and test a route (the test is the AI model connections
+/** Routes tab: the model name an app sends ("route") mapped to one of the tenant's AI provider accounts and a
+ *  model. Administrators add, change, turn off, delete and test a route (the test is the AI provider accounts
  *  test: one small real call). */
 import { useState } from 'react';
 import Link from 'next/link';
@@ -108,9 +108,9 @@ export function RoutesTab() {
       <Box title="Routes" sub="Apps choose a route by sending its name as the model. The provider key stays in CAIVA." right={add}>
         {!d.routes.length ? (
           <Empty title="No routes yet." action={noConn
-            ? <Link href="/admin/ai-models" className={`text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Add an AI model connection first</Link>
+            ? <Link href="/ai/gateway?tab=providers" className={`text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Add an AI model connection first</Link>
             : add}>
-            {noConn ? 'A route sends calls to one of your AI model connections (OpenAI, Azure OpenAI, Anthropic or a self-hosted model).'
+            {noConn ? 'A route sends calls to one of your AI provider accounts (OpenAI, Azure OpenAI, Anthropic or a self-hosted model).'
               : 'Add a route such as "chat-default" and point it at a model connection.'}
           </Empty>
         ) : (
