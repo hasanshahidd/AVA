@@ -45,13 +45,11 @@ def get_summary(db: Session = Depends(get_db), current_user: GRCUser = Depends(r
     return tel.tenant_summary(db, tenant_id, owner_id=_owner_scope(db, current_user, tenant_id))
 
 
-EASM_NOTE = "External assets already score TLS and transport in the outside-in model: a share here counts them a second time."
+EASM_NOTE = "External assets are already scored by the outside-in model: a share here counts them a second time."
 
 
 def _present(db: Session, tenant_id: int, cat: Dict[str, Any]):
-    """What the admin page shows: {type: {provider: connected}} for the connectors this tenant ADDED (any status),
-    and the types whose built-in CAIVA source has data on at least one of the tenant's assets."""
-    from sqlalchemy import or_
+    """What the admin page shows: {type: {provider: connected}} for the connectors this tenant ADDED (any status)."""
     from grc.models import IntegrationConnection
     from grc.modules.connectors.registry import get_provider_meta
     added: Dict[str, Dict[str, bool]] = {}
@@ -62,43 +60,37 @@ def _present(db: Session, tenant_id: int, cat: Dict[str, Any]):
             continue
         mine = added.setdefault(meta.category, {})
         mine[p] = mine.get(p, False) or bool(active and status == "connected")
-    builtin = set()
-    for ck, b in tel.BUILTIN.items():
-        if ck in cat and tel.inventory_query(db, tenant_id).with_entities(ITAsset.id).filter(
-                or_(*[ITAsset.platform_properties[k].as_string().isnot(None) for k in b["data_keys"]])).first():
-            builtin.add(ck)
-    return added, builtin
+    return added
 
 
-def _visible(added: Dict[str, Any], builtin: set, cat: Dict[str, Any]) -> List[str]:
-    return [ck for ck in cat if ck in added or ck in builtin]
+def _visible(added: Dict[str, Any], cat: Dict[str, Any]) -> List[str]:
+    return [ck for ck in cat if ck in added]
 
 
 @router.get("/config")
 def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
-    """The settings and what the admin page shows: one type per connector type the tenant added a connector of (or
-    whose built-in CAIVA source has data), each with its boxes (`sources`) and every box's built-in checks. A tenant
+    """The settings and what the admin page shows: one type per connector type the tenant added a connector of,
+    each with its boxes (`sources`) and every box's built-in checks. A tenant
     that never saved, or saved the old shape, gets its visible types' shares rescaled to add up to 100."""
     tenant_id = get_user_primary_tenant(current_user, db)
     cat = tel.catalog()
-    added, builtin = _present(db, tenant_id, cat)
-    visible = _visible(added, builtin, cat)
+    added = _present(db, tenant_id, cat)
+    visible = _visible(added, cat)
     stored = _stored(db, tenant_id)
     migrated = isinstance(stored, dict) and "version" not in stored
     defaults = tel.with_type_shares_100(tel.default_config(cat), visible)
     cfg = defaults if stored is None else tel.with_type_shares_100(tel.resolve_config(db, tenant_id), visible) if migrated \
         else tel.resolve_config(db, tenant_id)
 
-    def box(ck: str, src: str, connected: Optional[bool]) -> Dict[str, Any]:
-        return {"key": src, "label": tel.source_label(src), "builtin": connected is None, "connected": connected,
+    def box(ck: str, src: str, connected: bool) -> Dict[str, Any]:
+        return {"key": src, "label": tel.source_label(src), "connected": connected,
                 "checks": [{"key": fk, "label": f["label"], "points": f["points"], "source": f["source"],
                             "default_enabled": bool(f.get("enabled", True))}
                            for fk, f in tel.source_items(ck, cat[ck], src).items() if f["kind"] != "field"]}
     types = []
     for ck in visible:
-        boxes = ([box(ck, tel.BUILTIN[ck]["key"], None)] if ck in builtin else []) + \
-                [box(ck, p, on) for p, on in sorted(added.get(ck, {}).items(), key=lambda kv: tel.source_label(kv[0]).lower())]
-        types.append({"key": ck, "label": cat[ck]["label"], "builtin": ck in tel.BUILTIN, "fresh_days": int(cat[ck]["fresh_days"]),
+        boxes = [box(ck, p, on) for p, on in sorted(added.get(ck, {}).items(), key=lambda kv: tel.source_label(kv[0]).lower())]
+        types.append({"key": ck, "label": cat[ck]["label"], "fresh_days": int(cat[ck]["fresh_days"]),
                       "note": EASM_NOTE if ck == "easm_source" else None, "sources": boxes})
     return {"config": cfg, "defaults": defaults, "is_custom": stored is not None, "migrated": migrated,
             "can_edit": _is_admin(db, current_user), "types": types}
@@ -193,7 +185,7 @@ def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db)
         raise HTTPException(403, "Only Tenant Administrators can change risk weights.")
     cat = tel.catalog()
     try:
-        cfg = tel.validate_config(body.config, cat, visible=_visible(*_present(db, tenant_id, cat), cat))
+        cfg = tel.validate_config(body.config, cat, visible=_visible(_present(db, tenant_id, cat), cat))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()

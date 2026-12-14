@@ -25,7 +25,7 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
   const setShare = (key: string, v: string) => setCfg(withItem(cfg, ck, s.key, key, { share: clamp(v, 0, 100) }));
   const flds = fields?.fields ?? [];
   const total = sourceTotal(cfg, ck, s.key);
-  const status = s.builtin ? 'Built into CAIVA' : s.connected ? 'Connected' : 'Not connected: its data stops counting';
+  const status = s.connected ? 'Connected' : 'Not connected: its data stops counting';
 
   return (
     <div data-connector-detail={s.key} className="mt-3 rounded-xl border border-[var(--color-base)] bg-white">
@@ -33,7 +33,7 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
         <div className="min-w-0 flex-1">
           <h3 className="text-[15px] font-bold text-slate-900">{s.label}</h3>
           <p className="mt-0.5 text-[11.5px] text-slate-500">
-            {ty.label} · <span className={s.builtin || s.connected ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'}>{status}</span>
+            {ty.label} · <span className={s.connected ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'}>{status}</span>
             {fields ? <> · reports {fields.assets_reported ?? '—'} device{fields.assets_reported === 1 ? '' : 's'}</> : null}
           </p>
         </div>
@@ -66,8 +66,7 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
         ) : <p className="py-1 text-[11px] text-slate-400">No built-in check of its own: the fields below are what it measures.</p>}
       </div>
 
-      {s.builtin ? null : (
-        <div className="px-4 pb-3 pt-3">
+      <div className="px-4 pb-3 pt-3">
           <div className="flex flex-wrap items-baseline gap-3">
             <h4 className="text-[12px] font-semibold uppercase tracking-wide text-slate-600">Fields</h4>
             {editable && flds.length ? (
@@ -114,7 +113,6 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
             </table>
           </div>
         </div>
-      )}
     </div>
   );
 }

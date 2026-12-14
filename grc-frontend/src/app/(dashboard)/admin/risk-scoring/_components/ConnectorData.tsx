@@ -2,7 +2,7 @@
 
 /**
  * "Connector data": whether it counts and the most it can add, then one section per connector type the tenant added
- * a connector of (or whose built-in CAIVA source has data), laid out like the Connectors page: a box per connector.
+ * a connector of, laid out like the Connectors page: a box per connector.
  * Clicking a box opens its panel (ConnectorDetail). Every level is a share of 100%: the types here, and inside each
  * connector its ticked checks and fields. ?addField=<provider>:<key> opens that connector and ticks that field
  * (the "Use in Risk Posture" link on an asset's connector tab).
@@ -10,7 +10,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Bot, Boxes, Cpu, Fingerprint, Globe, MessageSquare, Plug, ShieldAlert, ShieldCheck, Ticket, Users } from 'lucide-react';
+import { Activity, Boxes, Cpu, Fingerprint, Globe, MessageSquare, Plug, ShieldAlert, Ticket, Users } from 'lucide-react';
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
 import { telemetryApi, type TelConfig, type TelSource, type TelType } from '@/lib/interactive/telemetry';
 import { Box } from '../../ai-guardrails/_box';
@@ -21,12 +21,11 @@ import { clamp, isHundred, num, sourceCfg, sourceTotal, typeTotal, withTicks, wi
 type Props = { cfg: TelConfig; setCfg: (c: TelConfig) => void; defaults: TelConfig; types: TelType[]; editable: boolean };
 
 const ICON: Record<string, typeof Cpu> = {
-  edr: Cpu, siem: Activity, identity: Fingerprint, pentest: ShieldAlert, cmdb: Boxes, ai: Bot, endpoint: ShieldCheck,
+  edr: Cpu, siem: Activity, identity: Fingerprint, pentest: ShieldAlert, cmdb: Boxes,
   easm_source: Globe, collab: MessageSquare, ticketing: Ticket, directory: Users,
 };
 
 function SourceBox({ ty, s, cfg, active, onOpen }: { ty: TelType; s: TelSource; cfg: TelConfig; active: boolean; onOpen: () => void }) {
-  const Icon = ICON[ty.key] ?? Plug;
   const items = Object.values(sourceCfg(cfg, ty.key, s.key).items);
   const counted = items.filter((e) => e.enabled && e.share > 0).length;
   const total = sourceTotal(cfg, ty.key, s.key);
@@ -34,14 +33,11 @@ function SourceBox({ ty, s, cfg, active, onOpen }: { ty: TelType; s: TelSource; 
     <button type="button" onClick={onOpen} aria-expanded={active} data-tel-connector={s.key}
       className={`group flex h-full flex-col rounded-xl border bg-white p-4 text-left transition-all hover:border-[var(--color-base)] hover:shadow-sm ${active ? 'border-[var(--color-base)] shadow-sm' : 'border-slate-200'}`}>
       <div className="flex w-full items-start gap-3">
-        {s.builtin ? (
-          <span className="grid h-[52px] w-[52px] shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-[#005B96]" aria-hidden><Icon size={22} /></span>
-        ) : <ConnectorLogo provider={s.key} label={s.label} size={52} />}
+        <ConnectorLogo provider={s.key} label={s.label} size={52} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
             <h4 className="min-w-0 break-words text-sm font-semibold leading-5 text-slate-900">{s.label}</h4>
-            {s.builtin ? <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-[var(--color-base-soft)] text-[var(--color-base)]">Built-in</span>
-              : s.connected ? <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">Connected</span>
+            {s.connected ? <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">Connected</span>
                 : <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">Not connected</span>}
           </div>
           <p className="mt-1 text-xs leading-[18px] text-slate-500">
@@ -76,7 +72,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
 
   const total = typeTotal(cfg, types);
   return (
-    <Box title="Connector data" sub="What the connectors you added, and CAIVA's own readings, say about each asset can raise its score" data-risk-connector-data=""
+    <Box title="Connector data" sub="What the connectors you added say about each asset can raise its score" data-risk-connector-data=""
       right={editable ? <button type="button" onClick={() => setCfg(defaults)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50">Reset to defaults</button> : undefined}>
       <div className="border-b border-slate-200 px-4 py-3">
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
@@ -107,7 +103,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
 
       {!types.length ? (
         <p className="p-6 text-center text-[12px] text-slate-500">
-          No connector added yet, and no built-in CAIVA reading has data. <Link href="/admin/connectors" className="font-semibold text-[#005B96] hover:underline">Add one on the Connectors page</Link>.
+          No connector added yet. <Link href="/admin/connectors" className="font-semibold text-[#005B96] hover:underline">Add one on the Connectors page</Link>.
         </p>
       ) : types.map((ty) => {
         const Icon = ICON[ty.key] ?? Plug;
@@ -137,7 +133,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
             </div>
             {open ? (
               <ConnectorDetail ty={ty} s={open} cfg={cfg} setCfg={setCfg} editable={editable}
-                fields={open.builtin ? null : fieldsQ.data ? byProvider.get(open.key) ?? null : undefined} />
+                fields={fieldsQ.data ? byProvider.get(open.key) ?? null : undefined} />
             ) : null}
           </section>
         );

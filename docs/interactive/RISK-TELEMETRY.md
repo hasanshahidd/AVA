@@ -107,7 +107,7 @@ not a telemetry factor, so they cannot be counted twice.
   **off** (tenant switched the factor or its category off).
 - **Every level is a share of 100%.** Two levels, each with a running total on the settings page; Save is
   blocked unless each total is exactly 100 (a connector may also count nothing: total 0).
-  - Level 1, types: each type the tenant has (an added connector, or CAIVA's own data) gets a share; they add up to 100.
+  - Level 1, types: each type the tenant added a connector of gets a share; they add up to 100.
   - Level 2, inside one connector: its built-in checks plus the template fields ticked for it add up to 100.
 
   `connector score = sum(item share x item score) / ticked total` (0-1)
@@ -154,7 +154,8 @@ reads for the room-scan criticality weights (`composite_weights`). No migration,
                                "defender__aad_joined": { "enabled": true, "share": 40, "rule": { "when": false } } } } } } } }
 ```
 
-A source is a connector (its registry key) or a built-in CAIVA source (`caiva_agent`, `caiva_ai`, `caiva_easm`).
+A source is a connector (its registry key). CAIVA's own readings (agent, AI discovery, external probe) are not connector
+data and are not scored here.
 An item is a built-in check or a template field (`<provider>__<field>`, optional `rule`; no rule = the field's own
 scoring). Validation (`validate_config`): shares 0-100, `fresh_days` 1-365, unknown keys rejected (422); on save,
 each connector's ticked shares add up to 100 (or 0) and the types on the page add up to 100.
@@ -167,7 +168,7 @@ which a share of 100 already covers.
 | Endpoint | Does | Permission |
 |---|---|---|
 | `GET /risk-posture/telemetry/summary` | the Telemetry card: categories, totals, drivers, per-asset rows, records | `erm:risks:view` (router gate); owner-scoped like the dashboard |
-| `GET /risk-posture/telemetry/config` | config, defaults (rescaled to the types shown), `types` (only added connectors and built-in sources with data), `migrated`, `can_edit` | `erm:risks:view` |
+| `GET /risk-posture/telemetry/config` | config, defaults (rescaled to the types shown), `types` (only added connectors), `migrated`, `can_edit` | `erm:risks:view` |
 | `PUT /risk-posture/telemetry/config` | save; audited with before / after (`risk_telemetry_weights`) | Administrator role, the same rule as `PUT /risk-posture/weights` |
 | `POST /risk-posture/telemetry/preview` | current vs proposed score for up to 10 assets; saves nothing | `erm:risks:view` |
 

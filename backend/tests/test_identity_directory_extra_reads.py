@@ -172,7 +172,7 @@ def test_entra_reads_every_device_report_onto_the_matching_assets(monkeypatch, d
     f = _factors(ws)
     assert f["entra__compliance"]["score"] == 1.0 and f["entra__encrypted"]["score"] == 1.0
     assert f["entra__av_signatures_overdue"]["score"] == 1.0 and f["entra__av_device_state"]["score"] == 0.4
-    assert f["entra__dha_secure_boot"]["score"] == 0.0 and f["realtime_off"]["score"] == 1.0
+    assert f["entra__dha_secure_boot"]["score"] == 0.0
     # one vendor fact scores once: Entra's isCompliant / BitLocker attestation / antivirus switches are shown only
     assert not {"entra__entra_compliant", "entra__dha_bitlocker", "entra__av_on", "entra__av_realtime",
                 "entra__av_tamper", "entra__entra_rooted"} & set(f)
@@ -317,7 +317,6 @@ def test_jumpcloud_system_insights_land_where_the_agent_puts_them(monkeypatch, d
     assert ext == "C:\\Users\\~\\AppData\\Local\\Google\\Chrome\\ext"   # the person's folder name removed
     assert not any(k.endswith(".uid") for k in sec["all_fields"])
     f = _factors(pc)
-    assert f["av_off"]["score"] == 0.0   # the agent-shape antivirus block feeds the built-in antivirus factor
     scored = {k for k in f if k.startswith(f"{provider}__")}
     if provider == "jumpcloud":
         assert f["jumpcloud__wsc_firewall"]["score"] == 1.0 and f["jumpcloud__days_since_patch"]["score"] > 0.0

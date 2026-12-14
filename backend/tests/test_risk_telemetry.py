@@ -117,7 +117,7 @@ def test_cmdb_unregistered_needs_a_synced_cmdb_and_a_hardware_identity():
 def test_no_telemetry_is_not_measured_not_safe():
     t = tel.asset_telemetry(ASSET, _idx(), CFG, cat=CAT)
     assert (t["known"], t["state"], t["score"]) == (False, "not_measured", 0.0)
-    assert {f["state"] for f in t["factors"]} == {"not_measured"} and all(f["score"] is None for f in t["factors"])
+    assert all(f["state"] == "not_measured" and f["score"] is None for f in t["factors"])
 
 
 def test_old_telemetry_is_stale_shown_and_not_counted():
@@ -140,15 +140,15 @@ def test_type_shares_and_on_off():
     assert _factor(tel.asset_telemetry(ASSET, _idx({1: recs}), off, cat=CAT), "pentest.confirmed_exploits")["enabled"] is False
 
 
-def test_easm_is_off_by_default_so_the_outside_in_model_is_not_double_counted():
-    ext = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"external_probe": {"probed_at": NOW.isoformat(), "tls_expired": True, "live": True}}})
-    t = tel.asset_telemetry(ext, _idx(), CFG, is_external=True, cat=CAT)
-    f = _factor(t, "easm_source.tls_expired")
-    assert f["score"] == 1.0 and f["connector"] == "caiva_easm" and f["provider_labels"] == ["CAIVA external probe"]
-    assert t["known"] is False and t["score"] == 0.0 and CFG["categories"]["easm_source"]["share"] == 0.0
-    assert (t["state"], t["by_category"]["easm_source"]) == ("not_measured", "not_measured")   # an off source is not coverage
-    on = tel.validate_config(v2(categories={"easm_source": {"share": 10}}), CAT)
-    assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == 1.0    # TLS 60 + no HTTPS 40, both full
+def test_caiva_own_readings_are_not_connector_data():
+    """The external probe is the outside-in model's, the agent's antivirus read and AI discovery are CAIVA's own:
+    none is a connector, so none scores here (EASM is only its connectors' fields, and off by default)."""
+    pp = {"external_probe": {"probed_at": NOW.isoformat(), "tls_expired": True, "live": True},
+          "defender": {"status": "discovered", "data": {"antivirus_enabled": False}}, "ai": {"factor_scores": {"exposure": 1.0}}}
+    t = tel.asset_telemetry(SimpleNamespace(**{**vars(ASSET), "platform_properties": pp}), _idx(), CFG, is_external=True, cat=CAT)
+    assert (t["factors"], t["known"], t["score"]) == ([], False, 0.0)
+    assert "endpoint" not in CAT and "ai" not in CAT and CAT["easm_source"]["factors"] == {}
+    assert CFG["categories"]["easm_source"]["share"] == 0.0
 
 
 def test_a_null_field_is_not_measured_never_safe_or_bad():
@@ -169,23 +169,23 @@ def test_a_null_field_is_not_measured_never_safe_or_bad():
     v2(nope=1), v2(weight=101), v2(weight=-1), v2(weight="15"), v2(enabled="yes"), {"version": 3},
     v2(categories={"quantum": {}}), v2(categories={"siem": {"share": 500}}), v2(categories={"siem": {"fresh_days": 0}}),
     v2(categories={"siem": {"fresh_days": 400}}), v2(categories={"siem": {"colour": "red"}}), v2(categories={"siem": {"weight": 20}}),
-    v2(categories={"endpoint": {"sources": {"ghost": {}}}}), v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"ghost": {}}}}}}),
-    v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"share": 101}}}}}}),
-    v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"boost": 2}}}}}}),
-    v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"share": 100, "rule": {"empty": True}}}}}}}),
-    v2(categories={"endpoint": {"sources": {"caiva_agent": {"extra": {}}}}}), [],
+    v2(categories={"edr": {"sources": {"ghost": {}}}}), v2(categories={"edr": {"sources": {"defender": {"items": {"ghost": {}}}}}}),
+    v2(categories={"edr": {"sources": {"defender": {"items": {"detections": {"share": 101}}}}}}),
+    v2(categories={"edr": {"sources": {"defender": {"items": {"detections": {"boost": 2}}}}}}),
+    v2(categories={"edr": {"sources": {"defender": {"items": {"detections": {"share": 100, "rule": {"empty": True}}}}}}}),
+    v2(categories={"edr": {"sources": {"defender": {"extra": {}}}}}), v2(categories={"endpoint": {}}), [],
 ])
 def test_config_rejects_unknown_keys_and_out_of_range(bad):
     with pytest.raises(ValueError):
-        tel.validate_config(bad, CAT)
+        tel.validate_config(bad, FULL)
 
 
 def test_config_merges_a_partial_over_the_defaults():
-    cfg = tel.validate_config(v2(weight=40, categories={"endpoint": {"share": 50, "sources": {"caiva_agent": {"items": {"av_off": {"share": 100}}}}}}), CAT)
-    assert cfg["weight"] == 40 and cfg["categories"]["endpoint"]["share"] == 50
+    cfg = tel.validate_config(v2(weight=40, categories={"edr": {"share": 50, "sources": {"defender": {"items": {"detections": {"share": 100}}}}}}), FULL)
+    assert cfg["weight"] == 40 and cfg["categories"]["edr"]["share"] == 50
     # a source given replaces its default items: what it does not list is off
-    assert cfg["categories"]["endpoint"]["sources"]["caiva_agent"]["items"] == {"av_off": {"enabled": True, "share": 100.0}}
-    assert cfg["categories"]["siem"] == CFG["categories"]["siem"] and tel.validate_config(None, CAT) == CFG
+    assert cfg["categories"]["edr"]["sources"]["defender"]["items"] == {"detections": {"enabled": True, "share": 100.0}}
+    assert cfg["categories"]["siem"] == FULL_CFG["categories"]["siem"] and tel.validate_config(None, FULL) == FULL_CFG
 
 
 def test_default_shares_add_up_to_100_inside_every_source():
@@ -194,30 +194,28 @@ def test_default_shares_add_up_to_100_inside_every_source():
         for src, sv in c["sources"].items():
             on = [e["share"] for e in sv["items"].values() if e["enabled"]]
             assert sum(on) in (0, 100), (ck, src)
-    agent = full["categories"]["endpoint"]["sources"]["caiva_agent"]["items"]
-    assert {k: e["share"] for k, e in agent.items()} == {"av_off": 33.0, "realtime_off": 25.0, "signatures_old": 13.0, "tamper_off": 8.0, "edr_stopped": 21.0}
     assert full["categories"]["edr"]["sources"]["defender"]["items"]["no_edr"] == {"enabled": False, "share": 0.0}   # optional, off
 
 
 @pytest.mark.parametrize("raw,visible", [
-    (v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"share": 60}}}}}}), None),          # a connector at 60%
-    (v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"share": 60}, "tamper_off": {"share": 41}}}}}}), None),
+    (v2(categories={"edr": {"sources": {"defender": {"items": {"detections": {"share": 60}}}}}}), None),          # a connector at 60%
+    (v2(categories={"edr": {"sources": {"defender": {"items": {"detections": {"share": 60}, "isolation": {"share": 41}}}}}}), None),
     (v2(categories={"siem": {"share": 30}, "edr": {"share": 30}}), ["siem", "edr"]),                                   # types at 60%
     (v2(categories={"siem": {"share": 60}, "edr": {"share": 30}}), ["siem", "edr", "identity"]),                      # 90 + identity's 15
 ])
 def test_shares_must_add_up_to_100(raw, visible):
     with pytest.raises(ValueError, match="add up to"):
-        tel.validate_config(raw, CAT, visible=visible)
-    tel.validate_config(raw, CAT, visible=visible, check_sums=False)    # a stored copy / a preview still loads
+        tel.validate_config(raw, FULL, visible=visible)
+    tel.validate_config(raw, FULL, visible=visible, check_sums=False)    # a stored copy / a preview still loads
 
 
 def test_shares_that_add_up_to_100_or_count_nothing_are_accepted():
-    ok = v2(categories={"siem": {"share": 60}, "edr": {"share": 40}, "endpoint": {"sources": {"caiva_agent": {"items": {
-        "av_off": {"share": 70}, "tamper_off": {"share": 30}, "realtime_off": {"enabled": False, "share": 90}}}}}})
-    cfg = tel.validate_config(ok, CAT, visible=["siem", "edr"])
+    ok = v2(categories={"siem": {"share": 60}, "edr": {"share": 40, "sources": {"defender": {"items": {
+        "detections": {"share": 70}, "isolation": {"share": 30}, "agent_health": {"enabled": False, "share": 90}}}}}})
+    cfg = tel.validate_config(ok, FULL, visible=["siem", "edr"])
     assert cfg["categories"]["siem"]["share"] == 60
-    nothing = v2(categories={"endpoint": {"sources": {"caiva_agent": {"items": {"av_off": {"enabled": False, "share": 100}}}}}})
-    tel.validate_config(nothing, CAT)                                    # nothing ticked = nothing counted, allowed
+    nothing = v2(categories={"edr": {"sources": {"defender": {"items": {"detections": {"enabled": False, "share": 100}}}}}})
+    tel.validate_config(nothing, FULL)                                   # nothing ticked = nothing counted, allowed
 
 
 def test_a_category_added_to_the_registry_later_is_picked_up(monkeypatch):
@@ -534,7 +532,7 @@ def test_put_config_is_admin_only_validated_and_audited(monkeypatch):
     s.close()
 
 
-def test_get_config_shows_only_added_connectors_and_built_in_sources_with_data(monkeypatch):
+def test_get_config_shows_only_added_connectors(monkeypatch):
     from grc.models import GRCUser
     from grc.modules.risk_posture import telemetry_router as tr
     monkeypatch.setattr(tr, "get_user_primary_tenant", lambda u, d: 1)
@@ -548,12 +546,12 @@ def test_get_config_shows_only_added_connectors_and_built_in_sources_with_data(m
                ITAsset(id=1, tenant_id=1, name="pc", asset_type="workstation", platform_properties={"defender": {"status": "discovered", "data": {}}})])
     s.commit()
     out = tr.get_config(s, s.get(GRCUser, 1))
-    assert [t["key"] for t in out["types"]] == ["edr", "endpoint"]          # no SIEM / identity / CMDB / AI / EASM section
-    edr, ep = out["types"]
-    assert [(b["key"], b["builtin"], b["connected"]) for b in edr["sources"]] == [("crowdstrike", False, False), ("defender", False, True)]
+    # only EDR: no SIEM / identity / CMDB / EASM section, and no CAIVA agent box although the PC has its antivirus read
+    assert [t["key"] for t in out["types"]] == ["edr"]
+    edr = out["types"][0]
+    assert [(b["key"], b["connected"]) for b in edr["sources"]] == [("crowdstrike", False), ("defender", True)]
     assert [c["key"] for c in edr["sources"][1]["checks"]] == ["detections", "agent_health", "isolation", "no_edr"]
-    assert [(b["key"], b["label"], b["builtin"]) for b in ep["sources"]] == [("caiva_agent", "CAIVA agent", True)]
-    assert out["config"]["categories"]["edr"]["share"] + out["config"]["categories"]["endpoint"]["share"] == 100   # rescaled for the page
+    assert out["config"]["categories"]["edr"]["share"] == 100   # rescaled for the page
     s.close()
 
 

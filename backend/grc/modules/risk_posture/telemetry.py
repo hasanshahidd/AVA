@@ -1,11 +1,11 @@
 """Connector telemetry as a risk dimension (docs/interactive/RISK-TELEMETRY.md).
 
-What connected platforms (EDR, SIEM, identity, pentest, CMDB, EASM) already STORE, and what CAIVA reads itself
-(the host agent's endpoint protection, AI discovery, the external probe), becomes risk factors on each asset and
-a capped uplift on its score.
+What connected platforms (EDR, SIEM, identity, pentest, CMDB, EASM) already STORE becomes risk factors on each
+asset and a capped uplift on its score. Only connectors the tenant added: CAIVA's own readings (agent, AI discovery,
+external probe) are not connector data and stay out of it.
 
 Every level is a share of 100%, like the main score's dimensions:
-  * a connector (or built-in source) scores 0-1 on an asset: the shares of its ticked checks and fields
+  * a connector scores 0-1 on an asset: the shares of its ticked checks and fields
     (adding up to 100) x each one's 0-1 reading;
   * a type (EDR, SIEM, ...) scores the highest of its connectors that measure the asset;
   * the asset's connector score = the type shares (adding up to 100) x type score, over ONLY the types that
@@ -80,54 +80,10 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "lifecycle":    {"label": "Retired in the CMDB but still live", "weight": 40, "kind": "attr", "source": "asset.platform_properties.cmdb.<provider>.status",
                          "points": "retired / decommissioned = full"},
     }},
-    # AI Discovery (modules/ai_inventory): an AI child reads its own item, a host the riskiest of its items.
-    "ai": {"label": "AI discovery", "weight": 20, "fresh_days": 7, "factors": {
-        "exposure":         {"label": "AI runtime exposed on the network", "weight": 23, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.exposure",
-                             "points": "non-loopback bind on an AI API port = full, loopback only = 0"},
-        "approval":         {"label": "AI tool not approved", "weight": 18, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.approval",
-                             "points": "rejected = full · unreviewed 60% · approved with conditions 30% · approved = 0"},
-        "mcp_capability":   {"label": "AI agent tools (MCP) on the host", "weight": 13, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.mcp_capability",
-                             "points": "shell / file-system MCP server = full, other MCP servers = half"},
-        "model_source":     {"label": "Locally stored models of unvetted origin", "weight": 9, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.model_source",
-                             "points": "community / hub model = full, other local models = half"},
-        "secrets_exposure": {"label": "Data leaving through AI", "weight": 13, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.secrets_exposure",
-                             "points": "unauthenticated AI API on the network = full, cloud AI app = half"},
-        "assessment":       {"label": "AI system criticality (approved assessment)", "weight": 14, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.assessment",
-                             "points": "mission-critical = full · high 75% · moderate 50% · low 25% · not assessed = not measured"},
-        "evaluation":       {"label": "LLM failed its evaluation gate", "weight": 10, "kind": "attr", "source": "asset.platform_properties.ai(_rollup).factor_scores.evaluation",
-                             "points": "bias / toxicity gate failed = full · other gate failed 60% · passed = 0 · never evaluated = not measured"},
-    }},
-    # What the CAIVA agent / credentialed scan reads on the host itself (Get-MpComputerStatus,
-    # SecurityCenter2, EDR service state): no connector needed.
-    "endpoint": {"label": "Endpoint protection (host read)", "weight": 30, "fresh_days": 14, "factors": {
-        "av_off":          {"label": "No active antivirus", "weight": 40, "kind": "attr", "source": "asset.platform_properties.defender / security_products.antivirus",
-                            "points": "no enabled antivirus = full"},
-        "realtime_off":    {"label": "Defender real-time protection off", "weight": 30, "kind": "attr", "source": "asset.platform_properties.defender.realtime_protection",
-                            "points": "off = full"},
-        "signatures_old":  {"label": "Antivirus definitions out of date", "weight": 15, "kind": "attr", "source": "asset.platform_properties.defender.signature_age_days",
-                            "points": "1 day or less = 0, rising to full at 14 days"},
-        "tamper_off":      {"label": "Defender tamper protection off", "weight": 10, "kind": "attr", "source": "asset.platform_properties.defender.tamper_protected",
-                            "points": "off = full"},
-        "edr_stopped":     {"label": "Installed EDR agent not running", "weight": 25, "kind": "attr", "source": "asset.platform_properties.security_products.edr_xdr",
-                            "points": "any installed EDR stopped = full"},
-    }},
-    # Off by default: the outside-in model already scores TLS and transport for external assets, so
-    # switching this on counts them a second time. The tenant may still choose to.
-    "easm_source": {"label": "EASM", "weight": 10, "fresh_days": 30, "enabled": False, "factors": {
-        "tls_expired": {"label": "Expired TLS certificate", "weight": 60, "kind": "attr", "source": "asset.platform_properties.external_probe.tls_expired",
-                        "points": "expired = full"},
-        "no_https":    {"label": "Live service without HTTPS", "weight": 40, "kind": "attr", "source": "asset.platform_properties.external_probe.https_available",
-                        "points": "live and no HTTPS = full"},
-    }},
+    # Off by default: the outside-in model already scores external assets, so EASM connector fields would
+    # count them a second time. The tenant may still choose to.
+    "easm_source": {"label": "EASM", "weight": 10, "fresh_days": 30, "enabled": False, "factors": {}},
 }
-# CAIVA's own readings, one built-in source (a box on the admin page, shown only when the tenant has its data) per
-# type. A built-in type's checks belong to that source; connectors of the type (EASM ones) bring only their fields.
-BUILTIN: Dict[str, Dict[str, Any]] = {
-    "endpoint":    {"key": "caiva_agent", "label": "CAIVA agent", "data_keys": ("defender", "security_products")},
-    "ai":          {"key": "caiva_ai", "label": "CAIVA AI discovery", "data_keys": ("ai", "ai_rollup")},
-    "easm_source": {"key": "caiva_easm", "label": "CAIVA external probe", "data_keys": ("external_probe",)},
-}
-_BUILTIN_BY_KEY = {b["key"]: b for b in BUILTIN.values()}
 # Categories that are not asset telemetry: vulnerability scanners are already the "vuln" dimension (no double count).
 NOT_TELEMETRY = {"ticketing", "collab", "transcribe", "vuln_scanner", "cloud", "compliance"}
 _GENERIC_FACTORS = {"alerts": {"label": "Alerts on the host", "weight": 100, "kind": "severity", "source": "events[].severity",
@@ -191,21 +147,19 @@ def provider_label(key: str) -> str:
 
 
 def source_label(src: str) -> str:
-    """Display name of a source: a built-in CAIVA source, or a connector."""
-    return _BUILTIN_BY_KEY[src]["label"] if src in _BUILTIN_BY_KEY else provider_label(src)
+    """Display name of a source (a connector)."""
+    return provider_label(src)
 
 
 def type_sources(ck: str, c: Dict[str, Any]) -> List[str]:
-    """Every source a type can have: its built-in one (if any), then each registered connector of the type."""
-    return ([BUILTIN[ck]["key"]] if ck in BUILTIN else []) + list(c.get("providers") or [])
+    """Every source a type can have: each registered connector of the type."""
+    return list(c.get("providers") or [])
 
 
 def source_items(ck: str, c: Dict[str, Any], src: str) -> Dict[str, Dict[str, Any]]:
-    """The checks and built-in-rule fields one source offers (catalog factor defs): a connector gets its own
-    fields, and the type's checks unless the type has a built-in source (then the checks are that source's)."""
-    own = BUILTIN.get(ck, {}).get("key")
-    return {fk: f for fk, f in c["factors"].items()
-            if (f.get("provider") == src if f["kind"] == "field" else (src == own if own else src not in _BUILTIN_BY_KEY))}
+    """The checks and built-in-rule fields one source offers (catalog factor defs): the type's checks and the
+    connector's own fields."""
+    return {fk: f for fk, f in c["factors"].items() if f["kind"] != "field" or f.get("provider") == src}
 
 
 def _providers_by_category() -> Dict[str, List[Dict[str, str]]]:
@@ -321,7 +275,7 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None, *
 
 def _template_field(src: str, fk: str):
     """The AssetField of a "<provider>__<field>" key of this source, or None."""
-    return field_def(src, fk[len(src) + 2:])[1] if fk.startswith(src + "__") and src not in _BUILTIN_BY_KEY else None
+    return field_def(src, fk[len(src) + 2:])[1] if fk.startswith(src + "__") else None
 
 
 def _validate_sources(ck: str, c: Dict[str, Any], raw: Any) -> Dict[str, Dict[str, Any]]:
@@ -659,7 +613,7 @@ def _score_records(kind: str, recs: List[Dict[str, Any]]) -> Tuple[float, str]:
 
 
 def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_external: bool) -> Optional[Tuple[float, str, Optional[datetime], List[str]]]:
-    """Asset-attribute factors (CMDB, EASM): (score, value, observed_at, providers) or None = not measured."""
+    """Asset-attribute factors (CMDB, EDR coverage): (score, value, observed_at, providers) or None = not measured."""
     pp = getattr(asset, "platform_properties", None)
     pp = pp if isinstance(pp, dict) else {}
     if cat_key == "cmdb":
@@ -674,42 +628,15 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
             provs = sorted(markers) or list(index.get("cmdb_providers") or [])
             return (0.0, "registered", index["cmdb_synced_at"], provs) if markers else (1.0, "no configuration item", index["cmdb_synced_at"], provs)
         return None   # "lifecycle" is read per CMDB connector: _attr_by_source
-    if cat_key == "easm_source":
-        ep = pp.get("external_probe")
-        if not isinstance(ep, dict) or not ep.get("probed_at"):
-            return None
-        at = _when(ep.get("probed_at"))
-        if fkey == "tls_expired":
-            if ep.get("tls_expired") is None and ep.get("tls_not_after") is None:
-                return None
-            return (1.0 if ep.get("tls_expired") else 0.0), ("certificate expired" if ep.get("tls_expired") else "certificate valid"), at, ["external probe"]
-        live, https = bool(ep.get("live")), bool(ep.get("https_available") or ep.get("scheme") == "https")
-        return (1.0 if live and not https else 0.0), ("live without HTTPS" if live and not https else "HTTPS" if https else "not responding"), at, ["external probe"]
-    if cat_key == "endpoint":
-        return _endpoint_factor(fkey, pp, asset)
     if cat_key == "edr" and fkey == "no_edr":
         return _no_edr_factor(asset, pp, index, is_external)
-    if cat_key == "ai":
-        blk = pp.get("ai") if isinstance(pp.get("ai"), dict) else pp.get("ai_rollup")
-        if not isinstance(blk, dict) or blk.get("status") == "removed":
-            return None
-        s = (blk.get("factor_scores") or {}).get(fkey)
-        if not isinstance(s, (int, float)) or isinstance(s, bool):
-            return None
-        who = blk.get("riskiest_key") or blk.get("key") or "AI"
-        return float(s), f"{who}: {'none' if s <= 0 else 'full' if s >= 1 else f'{s:.0%}'}", _when(blk.get("scored_at")), ["AI discovery"]
     return None
 
 
-# Windows ships the Defender for Endpoint sensor service (Sense) on every machine; stopped it means
-# "not onboarded", not "an EDR that died", so it never counts as a stopped agent.
-_BUILTIN_EDR_SERVICES = {"sense"}
-_SIG_OK_DAYS, _SIG_BAD_DAYS = 1, 14
 # platform_kind / fingerprint device_type / asset_type values that are not an EDR-able host
 _NOT_HOST_KINDS = {"database", "network", "cloud", "identity", "cluster", "network_device", "router", "switch", "firewall",
                    "wlc", "access_point", "load_balancer", "printer", "camera", "voip", "ups", "appliance", "iot", "storage"}
 _NOT_HOST_TYPES = {"application", "data", "cloud", "third_party", "software", "web", "website", "url", "webapp", "domain"}
-_SIG_UNKNOWN_DAYS = 65535  # Defender's "never updated / unknown" value
 
 
 def _host_data(pp: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
@@ -747,37 +674,6 @@ def _no_edr_factor(asset, pp: Dict[str, Any], index: Dict[str, Any], is_external
     return (0.0, f"covered: {', '.join(str(x) for x in covered)}", at, edrs) if covered else (1.0, "no EDR reports this host", at, edrs)
 
 
-def _endpoint_factor(fkey: str, pp: Dict[str, Any], asset) -> Optional[Tuple[float, str, Optional[datetime], List[str]]]:
-    """The host's own antivirus / EDR read -> (score, value, observed_at, providers), None = not read."""
-    d, sp = _host_data(pp, "defender"), _host_data(pp, "security_products")
-    if d is not None and str(d.get("engine_version") or "") in ("", "0.0.0.0")             and (d.get("signature_age_days") or 0) >= _SIG_UNKNOWN_DAYS:
-        d = None  # Get-MpComputerStatus answered with its blank placeholder: the read failed, not "Defender off"
-    at, src = getattr(asset, "last_seen_at", None), [(d or {}).get("source") or "host agent"]  # a connector fills it too
-    if fkey == "av_off":
-        if d is None and sp is None:
-            return None
-        av = [a.get("name") for a in (sp or {}).get("antivirus") or [] if isinstance(a, dict) and a.get("enabled")]
-        on = bool((d or {}).get("antivirus_enabled")) or bool(av)
-        return (0.0 if on else 1.0), (", ".join(av) or "Microsoft Defender") if on else "none enabled", at, src
-    if fkey == "edr_stopped":
-        agents = [e for e in (sp or {}).get("edr_xdr") or []
-                  if isinstance(e, dict) and str(e.get("service") or "").lower() not in _BUILTIN_EDR_SERVICES]
-        if not agents:
-            return None
-        stopped = [e.get("product") or e.get("service") for e in agents if not e.get("running")]
-        return (1.0 if stopped else 0.0), (f"stopped: {', '.join(stopped)}" if stopped else "running"), at, src
-    if d is None or not d.get("antivirus_enabled"):
-        return None  # Defender's own switches only matter while Defender is the antivirus
-    if fkey == "realtime_off" and d.get("realtime_protection") is not None:
-        return (0.0 if d["realtime_protection"] else 1.0), ("on" if d["realtime_protection"] else "off"), at, src
-    if fkey == "tamper_off" and d.get("tamper_protected") is not None:
-        return (0.0 if d["tamper_protected"] else 1.0), ("on" if d["tamper_protected"] else "off"), at, src
-    if fkey == "signatures_old" and isinstance(d.get("signature_age_days"), (int, float)):
-        days = float(d["signature_age_days"])
-        return max(0.0, min(1.0, (days - _SIG_OK_DAYS) / (_SIG_BAD_DAYS - _SIG_OK_DAYS))), f"{days:g} days old", at, src
-    return None
-
-
 def _field_factor(f: Dict[str, Any], asset, now: Optional[datetime] = None) -> Optional[Tuple[float, str, Optional[datetime]]]:
     """A connector field written on the asset -> (score, value, observed_at), or None = not measured
     (the connector does not report this asset, the field is empty, or its value is not scored).
@@ -795,7 +691,7 @@ def _field_factor(f: Dict[str, Any], asset, now: Optional[datetime] = None) -> O
 
 
 def _attr_by_source(ck: str, fk: str, asset, index: Dict[str, Any], is_external: bool) -> Dict[str, Tuple[float, str, Optional[datetime], List[str]]]:
-    """An asset-attribute check's reading per source. A built-in type's reading is its built-in source's; a
+    """An asset-attribute check's reading per source. A
     connector type's goes to every connector it names (CMDB "not registered", "no EDR"); a CMDB CI's
     lifecycle is read per CMDB connector, from that connector's own CI."""
     if ck == "cmdb" and fk == "lifecycle":
@@ -810,21 +706,19 @@ def _attr_by_source(ck: str, fk: str, asset, index: Dict[str, Any], is_external:
     got = _attr_factor(ck, fk, asset, index, is_external)
     if not got:
         return {}
-    return {BUILTIN[ck]["key"]: got} if ck in BUILTIN else {p: got for p in got[3]}
+    return {p: got for p in got[3]}
 
 
 def _asset_sources(ck: str, c: Dict[str, Any], recs: List[Dict[str, Any]], pp: Dict[str, Any], index: Dict[str, Any],
                    attrs: Dict[str, Dict[str, Any]]) -> List[str]:
-    """The sources of one type that can say something about this asset: its built-in one, the tenant's connectors
+    """The sources of one type that can say something about this asset: the tenant's connectors
     of the type, and any connector whose records, asset section or attribute reading is on the asset."""
     from grc.services.connector_asset import section_key
-    own = BUILTIN.get(ck, {}).get("key")
     srcs = {r["provider"] for r in recs}
     srcs |= {x["provider"] for x in index.get("connections") or [] if x.get("category") == ck}
     srcs |= {p for p in c.get("providers") or [] if section_key(p) in pp}
     srcs |= {src for by in attrs.values() for src in by}
-    srcs.discard(own)
-    return ([own] if own else []) + sorted(x for x in srcs if x)
+    return sorted(x for x in srcs if x)
 
 
 def _item_defs(ck: str, c: Dict[str, Any], src: str, scfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -900,7 +794,7 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                        "factor": fk, "key": f"{ck}.{src}.{fk}", "label": f["label"], "source": f["source"], "rule": f["points"],
                        "fresh_days": days, "enabled": ts > 0 and share > 0, "share": share, "type_share": ts,
                        "state": "not_measured", "score": None, "value": None, "count": None,
-                       "providers": [] if src in _BUILTIN_BY_KEY else [src], "provider_labels": [label], "connections": [],
+                       "providers": [src], "provider_labels": [label], "connections": [],
                        "last_seen": None, "telemetry_points": 0.0, "points": 0.0, "outscored_by": None}
                 if f["kind"] in ("field", "attr"):
                     got = _field_factor(f, asset, now) if f["kind"] == "field" else attrs[fk].get(src)
@@ -908,8 +802,6 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                         score, value, at = got[:3]
                         row.update(state="measured" if (at is None or at >= cutoff) else "stale", score=round(score, 4), value=value,
                                    last_seen=at.isoformat() if at else None)
-                        if src in _BUILTIN_BY_KEY and len(got) > 3:
-                            row["providers"] = list(got[3])
                 else:
                     got = _record_reading(f["kind"], [r for r in mine if r["provider"] == src], cutoff)
                     if got:

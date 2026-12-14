@@ -19,14 +19,14 @@ export type TelRule = { when: boolean } | { values: string[]; mode: 'in' | 'not_
 export type TelItemCfg = { enabled: boolean; share: number; rule?: TelRule | null };
 export type TelSourceCfg = { items: Record<string, TelItemCfg> };
 /** `share`: this type's share of the connector score (the visible types add up to 100). `sources`: per connector key
-    (a provider, or a built-in source such as caiva_agent). */
+    (a provider). */
 export type TelCategoryCfg = { share: number; fresh_days: number; sources: Record<string, TelSourceCfg> };
 /** `weight`: the most connector data can add, as a % of the gap between the main score and 100. */
 export type TelConfig = { version: number; enabled: boolean; weight: number; categories: Record<string, TelCategoryCfg> };
 export type TelCheck = { key: string; label: string; points: string; source: string; default_enabled: boolean };
-/** A box on the admin page: a connector the tenant added, or a built-in CAIVA source that has data. */
-export type TelSource = { key: string; label: string; builtin: boolean; connected: boolean | null; checks: TelCheck[] };
-export type TelType = { key: string; label: string; builtin: boolean; fresh_days: number; note: string | null; sources: TelSource[] };
+/** A box on the admin page: a connector the tenant added. */
+export type TelSource = { key: string; label: string; connected: boolean; checks: TelCheck[] };
+export type TelType = { key: string; label: string; fresh_days: number; note: string | null; sources: TelSource[] };
 export type TelCatalog = Record<string, { label: string; providers?: { provider: string; label: string }[]; factors: Record<string, { label: string; source: string; points: string }> }>;
 
 /** One factor on one asset, as GET /risk-posture/asset/{id} returns it in `telemetry.factors`. */
