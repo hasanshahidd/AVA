@@ -120,7 +120,7 @@ export default function AiGatewayPage() {
           </div>
         )}
       </OneWindow>
-      <RightSlidePanel isOpen={settings} onClose={() => setSettings(false)} width="w-full max-w-5xl"
+      <RightSlidePanel isOpen={settings} onClose={() => setSettings(false)} width="w-full max-w-2xl"
         title={<span className="inline-flex items-center gap-2"><Settings2 size={16} aria-hidden />AI gateway settings</span>}>
         <SettingsTab />
       </RightSlidePanel>

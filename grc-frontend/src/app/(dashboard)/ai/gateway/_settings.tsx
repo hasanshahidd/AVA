@@ -57,7 +57,7 @@ function Rules({ s }: { s: Settings }) {
   const h = fx.health;
   return (
     <Box title="Alerts and health rules" sub="Fixed for every tenant.">
-      <dl className="grid grid-cols-[200px_1fr] gap-x-4 gap-y-2 px-4 py-3">
+      <dl className="grid grid-cols-[130px_1fr] gap-x-4 gap-y-2.5 px-4 py-3">
         <Field k="Budget alerts">At {fx.budget_alert_thresholds.map((t) => `${t}%`).join(' and ')} of a key&apos;s budget, once per {fx.budget_period}; sent to tenant administrators and the key&apos;s owner.</Field>
         <Field k="Error-spike alert">When a key has at least {fx.error_spike.min_requests} calls on one route and {pct(fx.error_spike.error_rate, 0)} or more of them fail in {fx.error_spike.window_minutes} minutes; at most once an hour per key.</Field>
         <Field k="Route health">Down when none of the last {h.last_calls} calls succeeded; with {h.min_calls}+ calls counted, down at {pct(h.down_error_rate, 0)}+ errors and degraded at {pct(h.degraded_error_rate, 0)}+ errors or p95 above {h.p95_vs_7d_median}× the {h.baseline_days}-day median; fewer calls show as not enough traffic; over the last {h.window_minutes} minutes.</Field>
@@ -72,7 +72,7 @@ export function SettingsTab() {
   if (q.isError) return <Failed message={errText(q.error, 'view')} onRetry={() => q.refetch()} />;
   if (!q.data) return <Loading what="the gateway settings" />;
   return (
-    <div className="grid gap-3 pb-4 xl:grid-cols-2" data-ai-gateway-settings>
+    <div className="flex flex-col gap-3 pb-4" data-ai-gateway-settings>
       <Form s={q.data} /><Rules s={q.data} />
     </div>
   );
