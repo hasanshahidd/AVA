@@ -165,7 +165,7 @@ function ConnectionForm({ f, conn, providers, ro, onClose, onSaved, onWhere }: {
       footer={(
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-2">
-            {saved && !ro && (
+            {saved && !ro && conn?.source !== 'caiva' && (
               <button type="button" onClick={remove} disabled={!!busy} data-action="delete" className={btn}
                 style={{ borderColor: T.border, color: T.danger }}>
                 {busy === 'delete' ? 'Deleting…' : 'Delete'}
@@ -311,7 +311,7 @@ function TwoWays({ caiva, ro, onOwn, onCaiva }: { caiva: Conn | null; ro: boolea
         <p className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#0F172A]"><Sparkles size={15} aria-hidden className="text-[#005B96]" /> Use CAIVA&apos;s AI</p>
         <p className="text-[12.5px]" style={{ color: T.muted }}>No key to enter. Calls run on CAIVA&apos;s own OpenAI key; CAIVA pays and counts them on the <Link href="/admin/ai-usage" className={`font-semibold text-[#005B96] hover:underline ${focusRing}`}>AI usage</Link> page.</p>
         {caiva
-          ? <span className="text-[12px] font-semibold text-[#0F6E56]">On: &ldquo;{caiva.name}&rdquo; is ready for routes.</span>
+          ? <span className="text-[12px] font-semibold text-[#0F6E56]" data-caiva-on>Built in and on: the route &ldquo;caiva-chat&rdquo; uses it. Give staff a key under Keys &amp; access; nothing is spent until a key is used.</span>
           : <button type="button" disabled={ro || busy} onClick={useCaiva} data-action="use-caiva" className={`${act} text-white`} style={{ background: T.base }}>
               <Sparkles size={14} aria-hidden /> {busy ? 'Turning on…' : "Use CAIVA's AI"}</button>}
         {err && <span role="alert" className="text-[12px] font-semibold" style={{ color: T.danger }}>{err}</span>}

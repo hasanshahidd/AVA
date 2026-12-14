@@ -10,9 +10,11 @@ when made (adapters.py).
 from __future__ import annotations
 
 import ipaddress
+import logging
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from grc.modules.helpdesk_native.rca.ai import egress
@@ -30,6 +32,9 @@ TEST_PROMPT = "Reply with the word OK."
 TEST_MAX_TOKENS = 16    # 1 is too few for models that spend tokens thinking first: they refuse with "limit reached"
 TEST_TIMEOUT_S = 15.0
 _MODEL_FILE = (".gguf", ".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".onnx")
+
+
+logger = logging.getLogger(__name__)
 
 
 class NameTaken(ValueError):
@@ -235,6 +240,30 @@ def use_caiva(db: Session, tenant_id: int, user_id: Optional[int]) -> tuple:
     db.add(c)
     db.flush()
     return c, True
+
+
+CAIVA_ROUTE = "caiva-chat"
+
+
+def ensure_caiva(db: Session, tenant_id: int) -> None:
+    """CAIVA's AI is built in (owner 2026-12-14, case 1a): when the server has its key, every tenant has the account
+    and a ready route "caiva-chat" without anyone clicking. Nothing is spent until an admin gives someone a gateway
+    key. Made once (a route the admin later deletes stays deleted); commits only when it made something."""
+    from grc.config import get_openai_api_key
+    if not get_openai_api_key() or caiva_account(db, tenant_id) is not None:
+        return
+    from grc.ai_gateway.customer.models import AiGatewayRoute
+    try:
+        with db.begin_nested():
+            c, _ = use_caiva(db, tenant_id, None)
+            if not db.query(AiGatewayRoute.id).filter(AiGatewayRoute.tenant_id == tenant_id,
+                                                      AiGatewayRoute.name == CAIVA_ROUTE).first():
+                db.add(AiGatewayRoute(tenant_id=tenant_id, name=CAIVA_ROUTE, connection_id=c.id, model=CAIVA_MODELS[0],
+                                      description="CAIVA's own AI (built in): no key to enter, CAIVA pays"))
+        db.commit()
+    except (NameTaken, InvalidSettings, SQLAlchemyError) as exc:   # name taken, a race, an older DB: never breaks the page
+        db.rollback()
+        logger.warning("CAIVA's built-in AI not added for tenant %s: %s", tenant_id, exc)
 
 
 # ─── Test and model lists ────────────────────────────────────────────────────

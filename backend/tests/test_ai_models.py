@@ -412,8 +412,9 @@ def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     from grc.modules.ai_inventory.models import AiApproval
     from grc.modules.workflows.models import WfEvent
+    from grc.ai_gateway.customer.models import AiGatewayRoute
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, ITAsset,
-              AiApproval, WfEvent):
+              AiApproval, WfEvent, AiGatewayRoute):
         m.__table__.create(engine, checkfirst=True)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="Bank A", slug="bank-a", primary_contact_email=ADMIN, settings={}))
@@ -736,3 +737,23 @@ def test_calls_on_caiva_key_count_as_caiva_spend_and_bank_key_calls_do_not():
     from grc.services.ai_usage import CONNECTION_SOURCE, _billed_to
     assert _billed_to(SimpleNamespace(source="caiva")) == "explicit"
     assert _billed_to(SimpleNamespace(source="manual")) == CONNECTION_SOURCE
+
+
+def test_caiva_ai_is_built_in_with_its_route_once_and_cannot_be_deleted(db, monkeypatch):
+    """Case 1a needs no click: with the server key set, opening the providers list makes CAIVA's account and the
+    route caiva-chat once; without the key nothing is made; the built-in account cannot be deleted."""
+    from grc.ai_gateway.customer.models import AiGatewayRoute
+    monkeypatch.delenv("AI_INTEGRATIONS_OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    api = client(db)
+    assert api.get("/ai-models/connections").json()["connections"] == []           # no server key: nothing made
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-caivaServerKey000000000000000000000002")
+    conns = api.get("/ai-models/connections").json()["connections"]
+    assert [(c["name"], c["caiva_key"]) for c in conns] == [(service.CAIVA_NAME, True)]
+    routes = db.query(AiGatewayRoute).all()
+    assert [(r.name, r.connection_id, r.model) for r in routes] == [("caiva-chat", conns[0]["id"], "gpt-4o-mini")]
+    db.delete(routes[0])                                                            # an admin removes the route
+    db.commit()
+    assert len(api.get("/ai-models/connections").json()["connections"]) == 1        # made once: not again
+    assert db.query(AiGatewayRoute).count() == 0
+    assert api.delete(f"/ai-models/connections/{conns[0]['id']}").status_code == 422

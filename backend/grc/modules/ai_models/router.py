@@ -90,6 +90,7 @@ def _commit(db: Session) -> None:
 @router.get("/connections", description="The tenant's AI model connections (never a key)")
 def list_connections(db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
+    service.ensure_caiva(db, tid)   # CAIVA's AI is built in (case 1a)
     return {"connections": [service.view(c) for c in service.listed(db, tid)],
             "providers": [{"key": k, "label": v, "self_hosted": k in SELF_HOSTED, "default_url": DEFAULT_URLS.get(k)}
                           for k, v in PROVIDERS.items()],
@@ -181,6 +182,9 @@ def update_connection(conn_id: int, body: ConnectionIn, request: Request, db: Se
 def delete_connection(conn_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
     tid = _tenant(db)
     c = _one(db, tid, conn_id)
+    if c.source == service.CAIVA_SOURCE:
+        raise HTTPException(422, "CAIVA's own AI is built in and costs nothing until a gateway key uses it: "
+                                 "turn its routes off (AI gateway > Routes) to stop it.")
     _audit(request, db, user, tid, "delete", c, f"Deleted the AI model connection {c.name}", service.audited(c), None,
            bool(c.api_key_enc))
     db.delete(c)
