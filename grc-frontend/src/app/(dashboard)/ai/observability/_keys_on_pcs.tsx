@@ -27,12 +27,14 @@ type Use = {
   gateway: { days: number; calls: number; tokens: number; cost_usd: number; last_at: string | null } | null;
   direct: { service: string; service_name: string; rows: Direct[] } | null;
 };
+/** caiva = CAIVA's own server key (1A, never meant to sit on a PC); own = an account the organization added. */
+export type KeyAccount = { id: number; name: string; provider: string; kind: 'caiva' | 'own' };
 type Group = {
   fp: string; provider: string; provider_label: string; hint: string | null; bank: boolean;
-  account: { id: number; name: string; provider: string } | null; pcs: number; places: Place[]; last_seen: string | null; use?: Use;
+  account: KeyAccount | null; pcs: number; places: Place[]; last_seen: string | null; use?: Use;
 };
 type Side = { keys: number; pcs: number };
-type View = { groups: Group[]; summary: { bank_keys: Side; other_keys: Side }; can_edit: boolean };
+type View = { groups: Group[]; examples?: Group[]; summary: { bank_keys: Side; other_keys: Side }; can_edit: boolean };
 
 const MUTED_CELL = { color: T.muted };
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -51,10 +53,24 @@ function useLine(u?: Use): string {
   return parts.join(' · ') || '—';
 }
 
-function Registered({ g }: { g: Group }) {
-  return g.bank
-    ? <span className="font-semibold" style={{ color: T.success }}>Registered in CAIVA{g.account ? <span className="font-normal" style={{ color: T.ink2 }}> · {g.account.name}</span> : null}</span>
-    : <span style={{ color: '#92400E' }}>Not registered in CAIVA</span>;
+const AMBER = '#B45309';
+const LEAK = "should not sit on a PC";
+
+/** "In CAIVA" as plain text (panel subtitles, tooltips). */
+export function inCaivaText(a: Pick<KeyAccount, 'name' | 'kind'> | null): string {
+  if (!a) return 'Not in CAIVA';
+  return a.kind === 'caiva' ? `CAIVA's own key: ${LEAK}` : `Your account in CAIVA: ${a.name}`;
+}
+
+/** "In CAIVA" cell: CAIVA's own key (1A, a leak when on a PC), the organization's account, or not in CAIVA. */
+export function InCaiva({ account }: { account: Pick<KeyAccount, 'name' | 'kind'> | null }) {
+  if (!account) return <span style={{ color: '#92400E' }} title={inCaivaText(account)}>Not in CAIVA</span>;
+  if (account.kind === 'caiva') return (
+    <span className="font-semibold" style={{ color: T.ink2 }} title={inCaivaText(account)}>
+      CAIVA&apos;s own key <span style={{ color: AMBER }}>· {LEAK}</span>
+    </span>
+  );
+  return <span style={{ color: T.success }} title={inCaivaText(account)}>Your account in CAIVA: <span style={{ color: T.ink2 }}>{account.name}</span></span>;
 }
 
 function KeyRows({ groups, onOpen }: { groups: Group[]; onOpen: (g: Group) => void }) {
@@ -76,7 +92,7 @@ function KeyRows({ groups, onOpen }: { groups: Group[]; onOpen: (g: Group) => vo
                 </button>
               </td>
               <td className={`${TD} font-mono`}>••••{g.hint ?? '????'}</td>
-              <td className={`${TD} truncate`}><Registered g={g} /></td>
+              <td className={`${TD} truncate`}><InCaiva account={g.account} /></td>
               <td className={`${TD} text-right tabular-nums`}>{g.pcs}</td>
               <td className={`${TD} truncate`} title={useLine(g.use)}>{useLine(g.use)}</td>
               <td className={`${TD} tabular-nums`}>{when(g.last_seen)}</td>
@@ -173,6 +189,7 @@ function DirectUse({ g }: { g: Group }) {
 
 export function KeysOnPcsTab() {
   const [gone, setGone] = useState(false);
+  const [showExamples, setShowExamples] = useState(false);
   const q = useQuery({
     queryKey: [...KEYS_QK.sightings, gone],
     queryFn: async () => (await apiClient.get<View>('/ai-keys/sightings', { params: { include_gone: gone } })).data,
@@ -182,6 +199,7 @@ export function KeysOnPcsTab() {
   const [account, setAccount] = useState<number | null>(null);
   const d = q.data;
   const s = d?.summary;
+  const caivaOwn = d?.groups.filter((g) => g.account?.kind === 'caiva') ?? [];
   return (
     <div className="flex flex-col gap-3 pb-4" data-ai-keys-on-pcs>
       <div className="flex flex-wrap items-center gap-2">
@@ -195,8 +213,9 @@ export function KeysOnPcsTab() {
             The key never leaves the PC: only a one-way fingerprint and the last 4 characters are sent.
           </p>
           <p className="mb-2">
-            <b>Registered in CAIVA</b>: the key has the same fingerprint as a provider connection under AI gateway &gt; Providers.
-            <b> Not registered in CAIVA</b>: no provider connection in CAIVA has this key. CAIVA cannot tell whose key it is.
+            <b>CAIVA&apos;s own key</b>: the key CAIVA&apos;s own AI runs on. It belongs on the CAIVA server only, so on a PC it is a leak.
+            <b> Your account in CAIVA</b>: the key has the same fingerprint as a provider connection your organization added under AI gateway &gt; Providers.
+            <b> Not in CAIVA</b>: no provider connection in CAIVA has this key. CAIVA cannot tell whose key it is.
           </p>
           <p className="mb-2">
             Keys are used straight with the vendor, so CAIVA cannot tie a call to a key. For a registered key it shows the provider&apos;s own
@@ -214,22 +233,33 @@ export function KeysOnPcsTab() {
           <div className="grid gap-2 sm:grid-cols-2">
             <div className="flex items-center gap-3 rounded-xl border bg-white px-4 py-3" style={{ borderColor: T.border }} data-summary="registered">
               <KeyRound size={18} style={{ color: T.base }} aria-hidden />
-              <span className="text-[13px]" style={{ color: T.text }}><b>{plural(s.bank_keys.keys, 'key')}</b> registered in CAIVA, found on <b>{plural(s.bank_keys.pcs, 'PC')}</b></span>
+              <span className="text-[13px]" style={{ color: T.text }}>
+                <b>{plural(s.bank_keys.keys, 'key')}</b> in CAIVA (CAIVA&apos;s own or your accounts), found on <b>{plural(s.bank_keys.pcs, 'PC')}</b>
+                {!!caivaOwn.length && <span style={{ color: AMBER }}> · {caivaOwn.length === 1 ? "CAIVA's own key is" : `${caivaOwn.length} are CAIVA's own key`} on {plural(new Set(caivaOwn.flatMap((g) => g.places.filter((p) => !p.gone_at).map((p) => p.host_id))).size, 'PC')}: {LEAK}</span>}
+              </span>
             </div>
             <div className="flex items-center gap-3 rounded-xl border bg-white px-4 py-3" style={{ borderColor: T.border }} data-summary="not-registered">
               <ShieldQuestion size={18} style={{ color: s.other_keys.keys ? '#B45309' : T.muted }} aria-hidden />
-              <span className="text-[13px]" style={{ color: T.text }}><b>{plural(s.other_keys.keys, 'key')}</b> not registered in CAIVA, found on <b>{plural(s.other_keys.pcs, 'PC')}</b></span>
+              <span className="text-[13px]" style={{ color: T.text }}><b>{plural(s.other_keys.keys, 'key')}</b> not in CAIVA, found on <b>{plural(s.other_keys.pcs, 'PC')}</b></span>
             </div>
           </div>
           <Box title={`Keys found (${d.groups.length})`} sub="One row per key. Click a key for the PCs holding it, where, and its use.">
             {d.groups.length ? <KeyRows groups={d.groups} onOpen={setOpen} />
               : <Empty title="No AI keys found on PCs yet.">The agent looks through user folders and project folders on each drive every hour.</Empty>}
+            {!!d.examples?.length && (
+              <div className="border-t px-3 py-2 text-[12px]" style={{ borderColor: T.border, color: T.muted }} data-key-examples="">
+                Hidden as examples ({d.examples.length}): made-up keys found only in test code or ending like a placeholder (…1234, …abcd, …testing-only).{' '}
+                <button type="button" onClick={() => setShowExamples((v) => !v)} aria-expanded={showExamples}
+                  className={`font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{showExamples ? 'Hide' : 'Show'}</button>
+              </div>
+            )}
+            {showExamples && !!d.examples?.length && <KeyRows groups={d.examples} onOpen={setOpen} />}
           </Box>
         </>
       )}
       {open && (
         <RightSlidePanel isOpen onClose={() => setOpen(null)} title={`${open.provider_label} key ••••${open.hint ?? '????'}`}
-          subtitle={open.account ? `Registered in CAIVA: ${open.account.name}` : 'Not registered in CAIVA'} width="w-full max-w-3xl"
+          subtitle={inCaivaText(open.account)} width="w-full max-w-3xl"
           footer={open.account ? (
             <div className="flex justify-end">
               <button type="button" onClick={() => { setAccount(open.account!.id); setOpen(null); }} className={`rounded-md border px-3 py-1.5 text-[12.5px] font-semibold ${focusRing}`} style={{ borderColor: T.base, color: T.base }}>

@@ -448,6 +448,8 @@ def record_connection_call(conn: Any, model: Optional[str], *, usage: Optional[d
     if not ctx.tenant_slug:
         logger.debug("AI usage: model-connection call without a tenant context not recorded")
         return
+    if ctx.module_key == "ai_gateway" and _billed_to(conn) == CONNECTION_SOURCE:
+        return   # an app on the organization's own AI account (1B): its provider bills it; only the gateway's log keeps it
     module, feature, callsite = _callsite_attribution()
     tin, tout = int((usage or {}).get("input") or 0), int((usage or {}).get("output") or 0)
     try:

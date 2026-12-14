@@ -27,21 +27,21 @@ export const DENSE = '[&_td]:!py-[9px] [&_th]:!py-[10px] [&_tbody>tr:nth-child(e
 export function Th({ className = '', style, scope = 'col', ...p }: ThHTMLAttributes<HTMLTableCellElement>) {
   return (
     <th scope={scope} {...p} className={`sticky top-0 z-[1] px-3 py-2.5 uppercase tracking-[.05em] ${className}`}
-      style={{ background: T.base, color: '#fff', fontSize: 11, fontWeight: 700, borderBottom: '2px solid transparent', ...style }} />
+      style={{ background: T.subtle, color: T.ink2, fontSize: 11, fontWeight: 700, borderBottom: `1px solid ${T.border}`, ...style }} />
   );
 }
 
-/** A titled card with a solid blue header band (title + one-line explanation); `right` holds the card's controls on
+/** A titled card with a plain header (blue only for its icon) (title + one-line explanation); `right` holds the card's controls on
  *  a light toolbar under the band so buttons and selects keep their normal colours. */
 export function Box({ title, sub, children, right, icon: Icon, ...rest }: {
   title: string; sub?: ReactNode; children: ReactNode; right?: ReactNode; icon?: LucideIcon; [k: `data-${string}`]: string | undefined;
 }) {
   return (
-    <section className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-white shadow-[0_1px_3px_rgba(15,23,42,.06)]" style={{ borderColor: '#C9D9E8' }}
+    <section className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-white shadow-[0_1px_3px_rgba(15,23,42,.06)]" style={{ borderColor: T.border }}
       data-tile data-tile-title={title} {...rest}>
-      <header className="px-4 py-2.5" style={{ background: `linear-gradient(100deg, ${T.base} 0%, ${T.strong} 100%)` }}>
-        <h2 className="m-0 flex items-center gap-2 text-[14px] font-bold" style={{ color: '#fff' }}>{Icon && <Icon size={15} aria-hidden />}{title}</h2>
-        {sub && <p className="m-0 mt-0.5 text-[12px] leading-snug" style={{ color: 'rgba(255,255,255,.86)' }}>{sub}</p>}
+      <header className="border-b px-4 py-2.5" style={{ borderColor: T.border }}>
+        <h2 className="m-0 flex items-center gap-2 text-[14px] font-bold" style={{ color: T.text }}>{Icon && <Icon size={15} style={{ color: T.base }} aria-hidden />}{title}</h2>
+        {sub && <p className="m-0 mt-0.5 text-[12px] leading-snug" style={{ color: T.muted }}>{sub}</p>}
       </header>
       {right && <div className="flex flex-wrap items-center justify-end gap-2 border-b px-4 py-2" style={{ background: T.soft, borderColor: T.border }}>{right}</div>}
       <div className="min-w-0 flex-1">{children}</div>

@@ -128,7 +128,7 @@ def pc_list(db: Session, tid: int, q: Optional[str] = None, limit: int = PAGE_MA
 def _keys(db: Session, tid: int, host_id: int) -> List[Dict[str, Any]]:
     from grc.modules.ai_keys.models import AiKeySighting as K
     from grc.modules.ai_keys.service import bank_fps
-    from grc.modules.ai_keys.views import PROVIDER_LABELS, _place
+    from grc.modules.ai_keys.views import PROVIDER_LABELS, _account, _place
     fps = bank_fps(db, tid)
     rows = (db.query(K).filter(K.tenant_id == tid, K.host_asset_id == host_id)
             .order_by(K.gone_at.isnot(None), K.last_seen.desc()).all())
@@ -137,7 +137,7 @@ def _keys(db: Session, tid: int, host_id: int) -> List[Dict[str, Any]]:
         acc = fps.get(s.fp)
         place = {k: v for k, v in _place(s, {}).items() if k not in ("host_id", "host_name")}
         out.append({"provider": s.provider, "provider_label": PROVIDER_LABELS.get(s.provider, s.provider), "hint": s.hint,
-                    "fp": s.fp, "bank": acc is not None, "account": {"id": acc.id, "name": acc.name} if acc else None,
+                    "fp": s.fp, "bank": acc is not None, "account": _account(acc),
                     **place})
     return out
 

@@ -44,10 +44,12 @@ export type SourceFilter = {
 export type RealUsage = {
   gateway: { keeps_text: boolean; keys: { id: number; name: string }[]; models: string[]; apps: string[]; users: string[] };
   /** hosts: the host name the filter matches, and the PC's name in Inventory (the host name when not linked) */
-  observability: { keeps_text: boolean; hosts: { host: string; name: string }[]; apps: string[]; people: string[] };
+  observability: { keeps_text: boolean; hosts: { host: string; name: string }[]; apps: string[]; people: string[];
+    /** which PC has which app and person (App narrows by PC, Person by both) */
+    combos: { host: string | null; app: string | null; person: string | null }[] };
   max_sample: number; max_days: number;
 };
-export type Conversation = { id: number; title: string; app: string | null; host: string | null; person: string | null; at: string | null; replies: number };
+export type Conversation = { id: number; title: string; app: string | null; host: string | null; person: string | null; at: string | null; prompts: number };
 /** An AI gateway model name (e.g. caiva-chat) and the connection + model it calls. */
 export type GatewayModel = { name: string; connection_id: number; model: string };
 export type Meta = {
@@ -71,6 +73,8 @@ export type Experiment = {
   cost_usd: number | null; cost_complete: boolean; tokens_in: number | null; tokens_out: number | null;
   cancel_requested: boolean; error: string | null; guardrails: Guardrails; created_by: string | null;
   created_at: string | null; started_at: string | null; completed_at: string | null;
+  /** real usage: the models that answered (most used first), the prompts scored and (AI Observability) conversations */
+  usage: { models: string[]; prompts: number; conversations: number | null } | null;
 };
 export type FullSummary = MetricSummary & { scored: number; errors: number; not_applicable: number; passed: number; failed: number };
 export type ExperimentFull = Experiment & {
@@ -90,18 +94,31 @@ export type Result = {
   review: Review | null;
   /** real usage: where the pair came from (links back to the gateway request or the AI Observability session) */
   origin: Origin | null;
+  /** AI Observability: the prompt's number within its conversation (time order) */
+  seq?: number | null;
 };
 export type Review = { verdict: 'good' | 'bad'; reason: string | null; by: string | null; at: string | null };
 export type Origin = {
   request_id?: number; key?: string | null; session_id?: number; turn_id?: number;
   host?: string | null; app?: string | null; person?: string | null; model?: string | null; at?: string | null;
 };
-export type ResultPage = { total: number; results: Result[]; categories: string[]; origins: { host: string[]; app: string[]; person: string[] } };
-export type ResultQuery = { filter: string; category?: string; scorer?: string; host?: string; app?: string; person?: string; failed_first?: boolean; offset: number; limit: number };
+export type ResultPage = {
+  total: number; results: Result[]; categories: string[]; origins: { host: string[]; app: string[]; person: string[] };
+  /** session_id asked: that conversation's header */
+  conversation?: ConversationHead;
+};
+export type ConversationHead = {
+  session_id: number; title: string; started_at: string | null; app: string | null; host: string | null; person: string | null; prompts: number; failed: number;
+};
+/** An AI Observability test rolled up per conversation (level 2). scores: each scorer's average (null: none scored). */
+export type ConversationRow = Omit<ConversationHead, 'session_id'> & { session_id: number | null; passed: number; scores: Record<string, number | null> };
+export type ResultQuery = { filter: string; category?: string; scorer?: string; host?: string; app?: string; person?: string; failed_first?: boolean; session_id?: number; offset: number; limit: number };
 export type Estimate = {
   prompts: number; target_calls: number; judge_calls: number;
   /** real usage: what matches before the cap (any = with or without kept text; conversations: AI Observability) */
   matched: { matched: number; any: number; conversations: number | null } | null;
+  /** real usage: the most prompts one test takes, newest first */
+  cap: number | null;
   tokens: { target_in: number; target_out: number; judge_in: number; judge_out: number };
   target_usd: number | null; judge_usd: number | null; total_usd: number | null; complete: boolean; notes: string[];
 };
@@ -138,6 +155,11 @@ export const api = {
   perf: async (days: number, model?: string) =>
     (await apiClient.get<{ days: number; points: Point[] }>(`${BASE}/performance`, { params: model ? { days, model } : { days } })).data,
   exp: async (id: number) => (await apiClient.get<ExperimentFull>(`${BASE}/experiments/${id}`)).data,
+  /** An AI Observability test per conversation: failures first, then newest. */
+  testConversations: async (id: number, p: { filter: string; scorer?: string }) =>
+    (await apiClient.get<{ conversations: ConversationRow[]; total: number }>(`${BASE}/experiments/${id}/conversations`, {
+      params: p.scorer ? p : { filter: p.filter },
+    })).data,
   results: async (id: number, p: ResultQuery) =>
     (await apiClient.get<ResultPage>(`${BASE}/experiments/${id}/results`, {
       params: Object.fromEntries(Object.entries(p).filter(([, v]) => v !== '' && v != null && v !== false)),

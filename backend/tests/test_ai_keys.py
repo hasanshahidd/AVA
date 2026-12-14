@@ -29,8 +29,10 @@ from grc.modules.ai_models.models import AiModelConnection
 from grc.modules.ai_observability.models import AiObsNetUsage
 from grc.routers import agents_router as ar
 
-BANK_KEY = "sk-proj-made-up-0123456789abcdefWXYZ"      # not real keys
-PERSONAL_KEY = "sk-ant-api03-made-up-personal-9876QRST"
+# not real keys. An unregistered key ending like a placeholder (1234, abcd, qrst ...) is listed as an example, so
+# the unregistered ones here end random-looking
+BANK_KEY = "sk-proj-made-up-0123456789abcdefWXYZ"
+PERSONAL_KEY = "sk-ant-api03-made-up-personal-9876hPq7"
 NOW = datetime(2026, 12, 14, 10, 0, 0)
 
 
@@ -151,7 +153,7 @@ def test_each_key_carries_what_caiva_knows_of_its_use(db):
 
 
 def test_a_key_of_a_provider_with_no_network_service_has_no_direct_block(db):
-    store_sightings(db, 1, 10, [item("sk-other-made-up-key-0000", "OTHER_KEY", provider="other")], "agent", NOW)
+    store_sightings(db, 1, 10, [item("sk-other-made-up-key-Lm4v", "OTHER_KEY", provider="other")], "agent", NOW)
     g = views.sightings(db, 1)["groups"][0]
     assert g["use"] == {"provider_report": None, "gateway": None, "direct": None}
 
@@ -254,7 +256,7 @@ OPENAI_PAGES = {
         "has_more": False, "next_page": None},
 }
 ANTHROPIC_PAGES = {
-    "/v1/organizations/api_keys": {"data": [{"id": "apikey_1", "name": "bank", "partial_key_hint": "sk-ant-api03-R2D...QRST",
+    "/v1/organizations/api_keys": {"data": [{"id": "apikey_1", "name": "bank", "partial_key_hint": "sk-ant-api03-R2D...hPq7",
                                              "status": "active"}], "has_more": False, "first_id": "apikey_1", "last_id": "apikey_1"},
     "/v1/organizations/usage_report/messages": {"data": [{"starting_at": "2026-12-13T00:00:00Z",
                                                           "ending_at": "2026-12-14T00:00:00Z", "results": [
@@ -362,3 +364,38 @@ def test_watch_api_seals_the_usage_key_and_never_answers_it(db):
     assert db.get(AiModelConnection, 5).usage_secret() == USAGE_KEY
     assert api.get("/ai-keys/sightings").json()["summary"]["bank_keys"] == {"keys": 0, "pcs": 0}
     assert api.get("/ai-keys/accounts/99").status_code == 404
+
+
+def test_keys_found_only_in_test_code_or_ending_like_a_placeholder_are_examples():
+    from grc.modules.ai_keys.views import looks_like_example
+    # every place is test code
+    assert looks_like_example("pcKD", [r"C:\avacom\avacomm\tests\test_ai_settings.py"])
+    assert looks_like_example("a1B2", ["/home/u/app/backend/test_endpoint.py", "/home/u/app/src/foo.spec.ts"])
+    # ends like a placeholder, wherever it sits
+    assert looks_like_example("3456", ["/home/u/app/.env"])
+    assert looks_like_example("only", ["~/notes.txt"])
+    assert looks_like_example("xxxx", ["~/.bashrc"])
+    # a real-looking key in a settings file is kept, even when another copy sits in a test folder
+    assert not looks_like_example("pcKD", [r"C:\Sellbird\compliverse\.env"])
+    assert not looks_like_example("hPAA", ["/srv/app/.env", "/srv/app/tests/test_x.py"])
+    assert not looks_like_example("hPAA", ["/home/u/contest/app.py"])
+
+
+def test_caivas_own_server_key_on_a_pc_is_named_1a_and_a_customer_key_1b(db, monkeypatch):
+    server_key = "sk-proj-made-up-caiva-server-key-r8Tz"       # not a real key
+    db.add(AiModelConnection(id=7, tenant_id=1, name="CAIVA AI", provider="openai", base_url="https://api.openai.com/v1",
+                             source="caiva"))
+    db.commit()
+    store_sightings(db, 1, 10, [item(), item(server_key, "~/app/.env", "file")], "agent", NOW)
+
+    monkeypatch.delenv("AI_INTEGRATIONS_OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    by_hint = {g["hint"]: g for g in views.sightings(db, 1)["groups"]}
+    assert by_hint["r8Tz"]["account"] is None                     # no server key set: just "Not in CAIVA"
+    assert by_hint["WXYZ"]["account"]["kind"] == "own"
+
+    monkeypatch.setenv("AI_INTEGRATIONS_OPENAI_API_KEY", server_key)
+    by_hint = {g["hint"]: g for g in views.sightings(db, 1)["groups"]}
+    assert by_hint["r8Tz"]["account"] == {"id": 7, "name": "CAIVA AI", "provider": "openai", "kind": "caiva"}
+    assert by_hint["WXYZ"]["account"] == {"id": 5, "name": "OpenAI prod", "provider": "openai", "kind": "own"}
+    assert server_key not in json.dumps(views.sightings(db, 1))

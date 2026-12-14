@@ -1,11 +1,14 @@
 'use client';
 
-/** AI gateway > Providers (plan §8.21, was Administration > AI model connections): the model providers LLM
- *  evaluations and the AI gateway call (/ai-models/connections; Test = one real 1-token request). Saving a connection
+/** AI gateway > "Your own AI account" (plan §8.21, was Administration > AI model connections): the
+ *  organization's own AI provider accounts that LLM evaluations and the AI gateway call (/ai-models/connections;
+ *  Test = one real 1-token request), each with the CAIVA keys bound to it (owner 2026-12-14: a key uses one account;
+ *  its calls only ever go to that account, billed by the provider to the organization, never CAIVA's usage). CAIVA's
+ *  own model is not listed here: it has its own tab. Saving a connection
  *  makes one gateway route per model (server side), so each row lists the names apps send. Keys never come back from
  *  the server: only their last four characters; a blank key keeps the saved one. ?from_item={host_id}:{key} opens the
  *  form prefilled from an AI inventory item (the "Create model connection" button on the AI item panel). */
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, PlugZap } from 'lucide-react';
@@ -17,7 +20,8 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { HowThisWorks } from '../../helpdesk/_how';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { KeyWatch, WhereUsedPanel, useRefreshKeys } from './_key_usage';
-import { QK, getRoutes, type Route } from './_api';
+import { AccountKeys, KeyPanel, type KeyPanelState } from './_keys';
+import { QK, getKeys, getRoutes, type Route } from './_api';
 
 type Provider = { key: string; label: string; self_hosted: boolean; default_url: string | null };
 type Conn = {
@@ -209,14 +213,14 @@ function CallNames({ models, routes }: { models: string[]; routes: Route[] }) {
   return (
     <p className="rounded-md border px-3 py-2 text-[12px]" style={{ borderColor: T.border, background: '#F7FAFC', color: T.ink2 }} data-call-names>
       Apps will call these models by name: {all.map((n, i) => <span key={n}>{i ? ', ' : ''}<code className="font-mono" style={{ color: T.text }}>{n}</code></span>)}.
-      <span className="block text-[11px]" style={{ color: T.muted }}>They work as soon as you save; give a gateway key under Keys &amp; access to use them.</span>
+      <span className="block text-[11px]" style={{ color: T.muted }}>They work as soon as you save; give an app a CAIVA key for this account to use them.</span>
     </p>
   );
 }
 
 function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWhere, onMakeKey }: {
   f: Form; conn: Conn | null; providers: Provider[]; routes: Route[]; ro: boolean; onClose: () => void; onSaved: (c: Conn | null) => void; onWhere: (id: number) => void;
-  onMakeKey?: (models: string[]) => void;
+  onMakeKey?: (connectionId: number) => void;
 }) {
   const [form, setForm] = useState<Form>(f);
   const [base, setBase] = useState<Form>(f);   // as last saved: a saved key stays only for the same provider and address
@@ -335,9 +339,9 @@ function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWh
           <span>Allow private network addresses (a model server on the LAN, such as Ollama or LM Studio). Cloud metadata and link-local addresses are always refused.</span>
         </label>
         {msg && <p role="status" className="text-[12px] font-semibold" style={{ color: msg === 'Saved.' ? T.success : T.danger }}>{msg}</p>}
-        {msg === 'Saved.' && mine.length > 0 && onMakeKey && !ro && (
-          <button type="button" onClick={() => onMakeKey(mine.map((r) => r.name))} className={`${btn} self-start`} style={{ borderColor: T.base, color: T.base }} data-action="make-key">
-            Make a CAIVA key for these models →
+        {msg === 'Saved.' && form.id != null && onMakeKey && !ro && (
+          <button type="button" onClick={() => onMakeKey(form.id as number)} className={`${btn} self-start`} style={{ borderColor: T.base, color: T.base }} data-action="make-key">
+            New CAIVA key for this account →
           </button>
         )}
         {saved && (
@@ -357,14 +361,16 @@ function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWh
   );
 }
 
-/** The two ways an organization runs the gateway (owner 2026-12-14): on CAIVA's own key (one built-in account, no key entered,
- *  CAIVA's spend on the AI usage page) or on the organization's own key (an account it adds; its own spend). */
-/** The AI gateway's Providers tab: the provider accounts (key + prices) the gateway's routes, LLM evaluations and
- *  bypass detection use. Was Administration → AI model connections; its old links redirect here. */
-export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => void }) {
+/** The AI gateway's "Your own AI account" tab: the organization's own provider accounts (key + prices) the
+ *  gateway's routes, LLM evaluations and bypass detection use, each with its CAIVA keys and a button for a new one
+ *  (the key form opens here, bound to that account). Was Administration → AI model connections; its old links
+ *  redirect here. */
+export function ProvidersTab({ openRequests }: { openRequests?: (f: Record<string, string>) => void }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: KEY, queryFn: async () => (await apiClient.get<ListView>('/ai-models/connections')).data });
   const rq = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
+  const kq = useQuery({ queryKey: QK.keys, queryFn: getKeys });
+  const [keyPanel, setKeyPanel] = useState<KeyPanelState>(null);
   const routes = rq.data?.routes ?? [];
   const [fromItem, setFromItem] = useUrlState<string>('from_item', '');
   const [open, setOpen] = useState<Form | null>(null);
@@ -395,6 +401,8 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
     );
   }
   const ro = !d.can_edit;
+  const own = d.connections.filter((c) => c.source !== 'caiva');   // CAIVA's own model has its own tab
+  const keysOf = (id: number) => (kq.data?.keys ?? []).filter((k) => k.connection_id === id && k.account_kind === 'own');
   const refresh = () => { qc.invalidateQueries({ queryKey: KEY }); qc.invalidateQueries({ queryKey: ['ai-gateway'] }); refreshKeys(); };
   const removeConn = async (c: Conn) => {
     const names = routes.filter((r) => r.connection_id === c.id).map((r) => r.name);
@@ -409,14 +417,14 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
     <div className="flex min-h-0 flex-col" data-ai-models-admin>
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
         <div className="flex min-w-0 items-center gap-1">
-          <p className="text-[12.5px]" style={{ color: T.muted }}>The AI provider accounts (OpenAI, Azure OpenAI, Anthropic, a model server in the organization…) that the gateway and LLM evaluations call. Apps name the model they want (e.g. gpt-4o) and CAIVA sends the call to the account here that has it.</p>
+          <p className="text-[12.5px]" style={{ color: T.muted }}>Your organization&apos;s own AI accounts (OpenAI, Azure OpenAI, Anthropic, a model server in the organization…), with your own key. Each gets its own CAIVA keys: their calls only ever go to that account, are billed by your provider to you, and are not part of CAIVA&apos;s AI usage.</p>
           <HowThisWorks compact>
             Each connection is one model provider: OpenAI, Azure OpenAI, Anthropic, Google Gemini, Mistral, xAI, or a server
             inside the organization (Ollama, LM Studio, vLLM, Hugging Face TGI and any OpenAI-compatible API).
             <br /><br />
             <b>Model names.</b> Each model you tick becomes a name apps can send as &ldquo;model&rdquo; with their gateway key
             (the model id, or &ldquo;connection-model&rdquo; when another account already uses that name). A key can be limited to
-            some models under Keys &amp; access.
+            some models in its form.
             <br /><br />
             <b>The key.</b> Stored encrypted and never shown again: only its last four characters. Changing the provider or
             the address needs the key again, so a saved key is never sent to a new address. Every change is in the audit log, without the key.
@@ -429,8 +437,9 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
             accounts, only Azure OpenAI deployments can be connected; Amazon Bedrock, SageMaker and Google Vertex AI are
             inventoried but have no connection type yet.
             <br /><br />
-            <b>Two ways.</b> &ldquo;Use CAIVA&apos;s AI&rdquo; runs the gateway on CAIVA&apos;s own OpenAI key: no key to enter,
-            CAIVA pays and counts it on the AI usage page. &ldquo;Use our own key&rdquo; runs it on the organization&apos;s key and account.
+            <b>Two ways, one account per key.</b> CAIVA&apos;s own model (the other tab) runs on CAIVA&apos;s key: CAIVA pays and
+            counts it on the AI usage page. An account here runs on your own key: each CAIVA key made for it reaches only
+            that account, and its tokens and cost are yours (AI usage → Your own AI accounts), never CAIVA&apos;s.
             CAIVA&apos;s own features (Help Desk, pentest…) always use CAIVA&apos;s key.
           </HowThisWorks>
         </div>
@@ -440,7 +449,7 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
       </div>
       <div>
         <div className="flex flex-col gap-3 pb-4">
-          <Box title={`Connections (${d.connections.length})`} sub={ro ? 'Read only: changing these needs the admin:settings:edit permission.' : undefined} data-ai-connections=""
+          <Box title={`Your own AI accounts (${own.length})`} sub={ro ? 'Read only: changing these needs the admin:settings:edit permission.' : undefined} data-ai-connections=""
             right={!ro && (
               <button type="button" onClick={() => setOpen(blank())} data-action="add"
                 className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] font-semibold text-white ${focusRing}`} style={{ background: T.base }}>
@@ -448,14 +457,15 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
               </button>
             )}>
             <table className={`w-full table-fixed border-collapse ${DENSE}`} data-ai-models-table>
-              <colgroup><col style={{ width: '20%' }} /><col style={{ width: '12%' }} /><col style={{ width: '22%' }} /><col style={{ width: '15%' }} /><col style={{ width: '9%' }} /><col style={{ width: '11%' }} /><col style={{ width: 118 }} /></colgroup>
+              <colgroup><col style={{ width: '18%' }} /><col style={{ width: '9%' }} /><col style={{ width: '20%' }} /><col style={{ width: '14%' }} /><col style={{ width: '8%' }} /><col style={{ width: '10%' }} /><col style={{ width: 118 }} />{!ro && <col style={{ width: 148 }} />}</colgroup>
               <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
                 <th className="ix-thead px-3 py-2">Name</th><th className="ix-thead px-3 py-2">Provider</th><th className="ix-thead px-3 py-2">Address</th>
                 <th className="ix-thead px-3 py-2">Model names apps send</th><th className="ix-thead px-3 py-2">Key</th><th className="ix-thead px-3 py-2">Source</th><th className="ix-thead px-3 py-2">Where used</th>{!ro && <th className="ix-thead px-3 py-2"><span className="sr-only">Actions</span></th>}
               </tr></thead>
               <tbody>
-                {d.connections.map((c) => (
-                  <tr key={c.id} onClick={() => setOpen(fromConn(c))}
+                {own.map((c) => (
+                  <Fragment key={c.id}>
+                  <tr onClick={() => setOpen(fromConn(c))}
                     className="cursor-pointer border-b border-[#EEF1F4] hover:bg-[#F7FAFC]" data-ai-model-row={c.id}>
                     <td className={TD} style={{ overflowWrap: 'anywhere' }}>
                       <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(fromConn(c)); }} aria-label={`Open ${c.name}`}
@@ -496,8 +506,15 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
                       </td>
                     )}
                   </tr>
+                  <tr className="border-b border-[#E2E8F0]" data-account-keys-row={c.id}>
+                    <td colSpan={ro ? 7 : 8} className="px-3 pb-3 pt-1" style={{ background: '#FBFCFD' }}>
+                      <AccountKeys keys={keysOf(c.id)} canEdit={!ro && !!kq.data?.can_edit} openRequests={openRequests}
+                        onNew={() => setKeyPanel({ mode: 'new', connectionId: c.id })} onEdit={(k) => setKeyPanel({ mode: 'edit', key: k })} />
+                    </td>
+                  </tr>
+                  </Fragment>
                 ))}
-                {!d.connections.length && <tr><td colSpan={ro ? 7 : 8} className={`${TD} py-6 text-center text-[#94A3B8]`}>No model connections yet. Add one, or use &ldquo;Create model connection&rdquo; on a model server in Inventory → AI.</td></tr>}
+                {!own.length && <tr><td colSpan={ro ? 7 : 8} className={`${TD} py-6 text-center text-[#94A3B8]`}>No AI account of your own yet. Add one with your own key, or use &ldquo;Create model connection&rdquo; on a model server in Inventory → AI. CAIVA&apos;s own model needs none: see its tab.</td></tr>}
               </tbody>
             </table>
           </Box>
@@ -505,7 +522,8 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
       </div>
       {open && <ConnectionForm f={open} conn={d.connections.find((c) => c.id === open.id) ?? null} providers={d.providers} routes={routes} ro={ro}
         onClose={() => setOpen(null)} onSaved={refresh} onWhere={(id) => { setOpen(null); setWhere(id); }}
-        onMakeKey={onMakeKey && ((models) => { setOpen(null); onMakeKey(models); })} />}
+        onMakeKey={(connectionId) => { setOpen(null); setKeyPanel({ mode: 'new', connectionId }); }} />}
+      <KeyPanel panel={keyPanel} setPanel={setKeyPanel} />
       {where != null && <WhereUsedPanel connId={where} canEdit={d.can_edit} onClose={() => setWhere(null)} />}
     </div>
   );

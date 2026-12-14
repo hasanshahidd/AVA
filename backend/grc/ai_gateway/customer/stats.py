@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import String, case, cast, func, literal, or_
+from sqlalchemy import String, case, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from . import keys as K
@@ -44,6 +44,44 @@ def machine_label(ip: Optional[str], asset_name: Optional[str] = None) -> Option
 def provider_label(code: Optional[str]) -> Optional[str]:
     from grc.modules.ai_models.adapters import PROVIDERS
     return PROVIDERS.get(code, code) if code else None
+
+
+# ─── the account a call ran on (owner 2026-12-14) ────────────────────────────
+# 1A: CAIVA's own model (the built-in connection, CAIVA's key and bill). 1B: one of the organization's own AI accounts
+# (its key, billed to it by the provider). The request row's connection_id says which.
+
+def _caiva_ids(tenant_id: int):
+    from grc.modules.ai_models.models import CAIVA_SOURCE, AiModelConnection as C
+    return select(C.id).where(C.tenant_id == tenant_id, C.source == CAIVA_SOURCE)
+
+
+def account_filter(tenant_id: int, account: Optional[str]) -> list:
+    """account: "caiva" (CAIVA's own model), "own" (any of the organization's own accounts) or a connection id."""
+    if not account:
+        return []
+    if account == "caiva":
+        return [R.connection_id.in_(_caiva_ids(tenant_id))]
+    if account == "own":
+        return [R.connection_id.isnot(None), R.connection_id.notin_(_caiva_ids(tenant_id))]
+    return [R.connection_id == int(account)]
+
+
+def accounts(db: Session, tenant_id: int) -> Dict[int, Dict[str, Any]]:
+    """{connection id: kind (caiva | own), name, provider_label, label} of the tenant's AI accounts."""
+    from grc.modules.ai_models.models import CAIVA_SOURCE, AiModelConnection as C
+    out = {}
+    for c in db.query(C).filter(C.tenant_id == tenant_id).order_by(C.name):
+        caiva = c.source == CAIVA_SOURCE
+        out[c.id] = {"kind": "caiva" if caiva else "own", "name": c.name, "provider_label": provider_label(c.provider),
+                     "label": "CAIVA's own" if caiva else f"Your account: {c.name}"}
+    return out
+
+
+def key_account(k: AiGatewayKey, accts: Optional[Dict[int, Dict[str, Any]]]) -> Dict[str, Any]:
+    """A key's account: caiva | own, or "mixed" when it is not bound to one (an older key) or its account is gone."""
+    a = (accts or {}).get(k.connection_id) if k.connection_id is not None else None
+    return {"account_kind": a["kind"] if a else "mixed", "connection_id": k.connection_id,
+            "connection_name": a["name"] if a else None, "provider_label": a["provider_label"] if a else None}
 
 
 def _floor(dt: datetime, unit: str) -> datetime:
@@ -125,13 +163,18 @@ def _empty() -> Dict[str, Any]:
 
 
 def overview(db: Session, tenant_id: int, rng: str, by: Optional[str] = None, metric: str = "requests",
-             now: Optional[datetime] = None) -> Dict[str, Any]:
+             now: Optional[datetime] = None, account: Optional[str] = None) -> Dict[str, Any]:
     span, unit = RANGES[rng]
     now = now or datetime.utcnow()
     since, until = now - span, now
-    f = _window(tenant_id, since, until)
+    acc = account_filter(tenant_id, account)
+    f = _window(tenant_id, since, until) + acc
     totals = _grouped(db, f, []).get((), _empty())
-    previous = _grouped(db, _window(tenant_id, since - span, since), []).get((), _empty())
+    previous = _grouped(db, _window(tenant_id, since - span, since) + acc, []).get((), _empty())
+    # the two figures never added together for the bill: CAIVA's own model, and the organization's own accounts
+    side = case((R.connection_id.in_(_caiva_ids(tenant_id)), "caiva"), (R.connection_id.isnot(None), "own"),
+                else_="none").label("side")
+    sides = {g[0]: row for g, row in _grouped(db, f, [side]).items()}
     b = _bucket(db, unit).label("b")
     per = {_as_dt(g[0]): row for g, row in _grouped(db, f, [b]).items()}
     step = timedelta(hours=1) if unit == "hour" else timedelta(days=1)
@@ -139,15 +182,21 @@ def overview(db: Session, tenant_id: int, rng: str, by: Optional[str] = None, me
     while t <= now:
         timeline.append({"t": iso(t), **per.get(t, _empty())})
         t += step
-    dims = {"key": (R.key_id,), "model": (R.model, R.provider), "app": (R.app_tag,), "user": (R.user_ref,)}
+    dims = {"key": (R.key_id,), "model": (R.model, R.provider), "app": (R.app_tag,), "user": (R.user_ref,),
+            "account": (R.connection_id,)}
     names = dict(db.query(AiGatewayKey.id, AiGatewayKey.name).filter(AiGatewayKey.tenant_id == tenant_id).all())
-    breakdown = {name: _breakdown(db, f, cols, name, names, metric) for name, cols in dims.items()}
+    accts = accounts(db, tenant_id)
+    labels = {i: a["label"] for i, a in accts.items()}
+    breakdown = {name: _breakdown(db, f, cols, name, labels if name == "account" else names, metric)
+                 for name, cols in dims.items()}
     m = _bucket(db, "minute").label("m")
     peak = db.query(func.count(R.id)).filter(*f).group_by(m).order_by(func.count(R.id).desc()).limit(1).scalar()
     totals["rpm_avg"] = round(totals["requests"] / (span.total_seconds() / 60), 3)
     totals["rpm_peak"] = int(peak or 0)
-    rows = lambda *w, order: [request_view(r) for r in db.query(R).filter(*f, *w).order_by(order, R.id.desc()).limit(LIST_ROWS)]
+    rows = lambda *w, order: [request_view(r, accounts=accts)
+                              for r in db.query(R).filter(*f, *w).order_by(order, R.id.desc()).limit(LIST_ROWS)]
     out = {"range": rng, "bucket": unit, "from": iso(since), "to": iso(until), "totals": totals, "previous": previous,
+           "by_account": {"caiva": sides.get("caiva", _empty()), "own": sides.get("own", _empty())},
            "timeline": timeline, "breakdown": breakdown,
            "slowest": rows(R.outcome == "ok", R.latency_ms.isnot(None), order=R.latency_ms.desc().nullslast()),
            "recent_errors": rows(R.outcome == "error", order=R.created_at.desc()),
@@ -164,6 +213,8 @@ def _label(name: str, g: tuple, names: Dict[int, str]) -> Dict[str, Any]:
         return {"id": g[0], "label": g[0] or "(no model)", "provider": provider_label(g[1])}
     if name == "user":
         return {"id": g[0], "label": g[0] or NO_USER}
+    if name == "account":
+        return {"id": g[0], "label": names.get(g[0], "Removed account") if g[0] is not None else "(no account)"}
     return {"id": g[0], "label": g[0] or NO_APP}
 
 
@@ -247,8 +298,8 @@ def request_filters(tenant_id: int, *, since: Optional[datetime] = None, until: 
                     outcome: Optional[str] = None, key_id: Optional[int] = None, app_tag: Optional[str] = None,
                     route: Optional[str] = None, model: Optional[str] = None, provider: Optional[str] = None,
                     error_class: Optional[str] = None, endpoint: Optional[str] = None, guardrail: Optional[str] = None,
-                    q: Optional[str] = None, host_id: Optional[int] = None) -> list:
-    f = [R.tenant_id == tenant_id]
+                    q: Optional[str] = None, host_id: Optional[int] = None, account: Optional[str] = None) -> list:
+    f = [R.tenant_id == tenant_id] + account_filter(tenant_id, account)
     if since:
         f.append(R.created_at >= since)
     if until:
@@ -268,7 +319,9 @@ def request_filters(tenant_id: int, *, since: Optional[datetime] = None, until: 
     return f
 
 
-def request_view(r: AiGatewayRequest, full: bool = False, hosts: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
+def request_view(r: AiGatewayRequest, full: bool = False, hosts: Optional[Dict[int, str]] = None,
+                 accounts: Optional[Dict[int, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    a = (accounts or {}).get(r.connection_id) if r.connection_id is not None else None
     out = {"id": r.id, "request_id": r.request_id, "created_at": iso(r.created_at), "endpoint": r.endpoint,
            "key_id": r.key_id, "key_name": r.key_name, "app_tag": r.app_tag, "user": r.user_ref,
            "route": r.route_name, "provider": r.provider, "model": r.model, "upstream_model": r.upstream_model,
@@ -279,11 +332,14 @@ def request_view(r: AiGatewayRequest, full: bool = False, hosts: Optional[Dict[i
            "guardrail_count": len(r.guardrail_hits or []), "usage_estimated": bool(r.usage_estimated),
            "client_ip": r.client_ip,
            "host": {"id": r.host_asset_id, "name": (hosts or {}).get(r.host_asset_id)} if r.host_asset_id else None,
-           "machine": machine_label(r.client_ip, (hosts or {}).get(r.host_asset_id) if r.host_asset_id else None)}
+           "machine": machine_label(r.client_ip, (hosts or {}).get(r.host_asset_id) if r.host_asset_id else None),
+           "connection_id": r.connection_id,
+           "account": ({"kind": a["kind"], "name": a["name"], "label": a["label"]} if a
+                       else {"kind": "removed", "name": None, "label": "Removed account"} if r.connection_id else None)}
     if full:
         from .health import tokens_per_s
         total = (r.tokens_in or 0) + (r.tokens_out or 0) if r.tokens_in is not None or r.tokens_out is not None else None
-        out.update(error_message=r.error_message, connection_id=r.connection_id, guardrail_hits=r.guardrail_hits or [],
+        out.update(error_message=r.error_message, guardrail_hits=r.guardrail_hits or [],
                    finish_reason=r.finish_reason, timings=r.timings or {}, tokens_total=total,
                    tokens_per_s=tokens_per_s(r), content_deleted_by=r.content_deleted_by,
                    content_deleted_at=iso(r.content_deleted_at))
@@ -298,7 +354,8 @@ def list_requests(db: Session, f: list, page: int, page_size: int, sort: str, te
     order = (col.desc() if desc else col.asc()).nullslast()       # rows with no value last, both directions
     rows = q.order_by(order, R.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
     hosts = host_names(db, tenant_id, (r.host_asset_id for r in rows)) if tenant_id is not None else {}
-    return {"items": [request_view(r, hosts=hosts) for r in rows], "total": total, "page": page, "page_size": page_size}
+    accts = accounts(db, tenant_id) if tenant_id is not None else {}
+    return {"items": [request_view(r, hosts=hosts, accounts=accts) for r in rows], "total": total, "page": page, "page_size": page_size}
 
 
 def facets(db: Session, tenant_id: int, since: Optional[datetime]) -> Dict[str, Any]:
@@ -311,14 +368,15 @@ def facets(db: Session, tenant_id: int, since: Optional[datetime]) -> Dict[str, 
             "apps": distinct(R.app_tag) + ([NO_APP] if db.query(R.id).filter(*f, R.app_tag.is_(None)).first() else []),
             "routes": distinct(R.route_name), "models": distinct(R.model), "providers": distinct(R.provider),
             "error_classes": distinct(R.error_class),
+            "accounts": [{"id": i, "name": a["name"], "kind": a["kind"]} for i, a in accounts(db, tenant_id).items()],
             "hosts": sorted(({"id": i, "name": n} for i, n in host_names(db, tenant_id, distinct(R.host_asset_id)).items()),
                             key=lambda h: h["name"].lower())}
 
 
 # ─── keys and routes ─────────────────────────────────────────────────────────
 
-def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None,
-             refused: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None, refused: Optional[Dict[str, Any]] = None,
+             accts: Optional[Dict[int, Dict[str, Any]]] = None) -> Dict[str, Any]:
     used = used or {"requests": 0, "tokens": 0, "cost_usd": 0.0}
     return {"id": k.id, "name": k.name, "owner": k.owner, "owner_type": k.owner_type, "owner_email": k.owner_email,
             "owner_team": k.owner_team, "app_tag": k.app_tag,
@@ -327,7 +385,8 @@ def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None,
             "budget_mode": k.budget_mode, "rpm_limit": k.rpm_limit, "tpm_limit": k.tpm_limit,
             "max_concurrent": k.max_concurrent, "max_output_tokens": k.max_output_tokens,
             "expires_at": iso(k.expires_at), "revoked_at": iso(k.revoked_at), "last_used_at": iso(k.last_used_at),
-            "created_at": iso(k.created_at), "month": used, "budget": budget_state(k, used), "refused": refused}
+            "created_at": iso(k.created_at), "month": used, "budget": budget_state(k, used), "refused": refused,
+            **key_account(k, accts)}
 
 
 def keys_listed(db: Session, tenant_id: int) -> List[Dict[str, Any]]:
@@ -342,7 +401,28 @@ def keys_listed(db: Session, tenant_id: int) -> List[Dict[str, Any]]:
     for kid, n in unpriced.items():
         if kid in used:
             used[kid] = {**used[kid], "unpriced": int(n)}
-    return [key_view(k, used.get(k.id), refused.get(k.id)) for k in rows]
+    accts = accounts(db, tenant_id)
+    return [key_view(k, used.get(k.id), refused.get(k.id), accts) for k in rows]
+
+
+def own_usage(db: Session, tenant_id: int, since: datetime, until: datetime) -> Dict[str, Any]:
+    """1B: calls, tokens and cost per own AI account and per CAIVA key on it, from the gateway's request log. Billed
+    by the provider to the organization, so never part of CAIVA's AI usage. Every own account is listed, used or not."""
+    per = _grouped(db, _window(tenant_id, since, until) + account_filter(tenant_id, "own"), [R.connection_id, R.key_id])
+    names = dict(db.query(AiGatewayKey.id, AiGatewayKey.name).filter(AiGatewayKey.tenant_id == tenant_id).all())
+    out = {i: {"connection_id": i, "name": a["name"], "provider_label": a["provider_label"], "keys": []}
+           for i, a in accounts(db, tenant_id).items() if a["kind"] == "own"}
+    for (cid, kid), row in per.items():
+        acct = out.setdefault(cid, {"connection_id": cid, "name": "Removed account", "provider_label": None, "keys": []})
+        acct["keys"].append({"key_id": kid, "name": names.get(kid, f"Key {kid}") if kid is not None else "(no key)", **row})
+    fields = ("requests", "errors", "tokens_in", "tokens_out", "unpriced_requests")
+    for a in out.values():
+        a["keys"].sort(key=lambda r: (-(r["tokens_in"] + r["tokens_out"]), -r["requests"]))
+        a.update({f: sum(r[f] for r in a["keys"]) for f in fields}, cost_usd=round(sum(r["cost_usd"] for r in a["keys"]), 6))
+    items = sorted(out.values(), key=lambda a: (-(a["tokens_in"] + a["tokens_out"]), a["name"].lower()))
+    totals = {f: sum(a[f] for a in items) for f in fields}
+    return {"from": iso(since), "to": iso(until), "accounts": items,
+            "totals": {**totals, "cost_usd": round(sum(a["cost_usd"] for a in items), 6)}}
 
 
 def route_view(r: AiGatewayRoute, conn: Any = None, stats: Optional[Dict[str, Any]] = None,

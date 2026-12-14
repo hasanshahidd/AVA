@@ -12,9 +12,9 @@ import { OneWindow } from '@/components/interactive/OneWindow';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { useUrlState } from '@/lib/interactive/nav';
 import { focusRing, T } from '@/lib/interactive/tokens';
-import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Status } from './_api';
+import { ACTIVE, api, errText, KEYS, pct, score, STATUS_TONE, usd, when, type Experiment, type Meta, type Status } from './_api';
 import { Box, BTN, DENSE, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip, TD, Th, TH } from './_ui';
-import { kindLabel, SourceMark } from './_real';
+import { kindLabel, modelsText, SourceMark, sourceText } from './_real';
 import { CostLimit } from './_cost';
 
 const STATUSES: Status[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
@@ -35,15 +35,25 @@ function MetricChips({ e }: { e: Experiment }) {
   );
 }
 
-/** The per-test cost limit (organization setting): shown to every reader, changed with admin:settings:edit. */
+/** Where the answers came from: PC · app · person (or the key, or the question set), and how many. */
+function SourceCell({ e, meta }: { e: Experiment; meta?: Meta }) {
+  const s = sourceText(e, meta);
+  return (
+    <div className="flex min-w-0 items-start gap-1.5 text-[11.5px]" data-ai-eval-source="">
+      {e.data_source && <SourceMark src={e.data_source} size={16} className="mt-[1px]" />}
+      <span className="min-w-0">
+        <span className="block" style={{ color: T.text, overflowWrap: 'anywhere' }}>{s.main}</span>
+        <span className="block text-[11px]" style={{ color: T.muted }}>{s.count}</span>
+      </span>
+    </div>
+  );
+}
+
+/** The model that answered; real usage: the models the apps really used, from the answers. */
 function ModelCell({ e }: { e: Experiment }) {
   if (e.data_source) {
-    return (
-      <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: T.text }}>
-        <SourceMark src={e.data_source} size={16} />
-        <span className="truncate">{e.target.model === 'as-used' ? 'As your apps used them' : e.target.model}</span>
-      </div>
-    );
+    const m = modelsText(e);
+    return <div className="truncate font-mono text-[11.5px]" style={{ color: T.text }} title={m.title} data-ai-eval-models="">{m.text}</div>;
   }
   return (
     <div className="flex items-center gap-1.5 font-mono text-[11.5px]" style={{ overflowWrap: 'anywhere' }}>
@@ -128,13 +138,13 @@ export default function TestsPage() {
                     </select>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className={`w-full min-w-[900px] table-fixed border-collapse ${DENSE}`} data-ai-eval-table>
+                    <table className={`w-full min-w-[1080px] table-fixed border-collapse ${DENSE}`} data-ai-eval-table>
                       <colgroup>
-                        <col style={{ width: 34 }} /><col style={{ width: 210 }} /><col style={{ width: 150 }} /><col style={{ width: 100 }} />
+                        <col style={{ width: 34 }} /><col style={{ width: 190 }} /><col style={{ width: 200 }} /><col style={{ width: 140 }} /><col style={{ width: 100 }} />
                         <col style={{ width: 90 }} /><col style={{ width: 56 }} /><col /><col style={{ width: 64 }} /><col style={{ width: 112 }} />
                       </colgroup>
                       <thead><tr className="text-left">
-                        <Th className={TH}><span className="sr-only">Compare</span></Th><Th className={TH}>Test</Th><Th className={TH}>Model</Th>
+                        <Th className={TH}><span className="sr-only">Compare</span></Th><Th className={TH}>Test</Th><Th className={TH}>Source</Th><Th className={TH}>Model</Th>
                         <Th className={TH}>Status</Th><Th className={TH}>Result</Th><Th className={`${TH} text-right`}>Pass</Th><Th className={TH}>Average score</Th>
                         <Th className={`${TH} text-right`}>Cost</Th><Th className={TH}>Started</Th>
                       </tr></thead>
@@ -149,6 +159,7 @@ export default function TestsPage() {
                               <Link href={`/ai/evaluations/${e.id}`} onClick={(ev) => ev.stopPropagation()} className={`font-semibold text-[#0F172A] hover:underline ${focusRing}`} style={{ overflowWrap: 'anywhere' }}>{e.name}</Link>
                               <div className="text-[11px]" style={{ color: T.muted }}>{kindLabel(e)}{e.source === 'ci' && <span className="ml-1.5 rounded bg-[#EEF2FF] px-1 font-semibold text-[#4338CA]">CI</span>}</div>
                             </td>
+                            <td className={TD}><SourceCell e={e} meta={meta.data} /></td>
                             <td className={TD}><ModelCell e={e} /></td>
                             <td className={TD}>
                               <StatusChip s={e.status} cancelling={e.cancel_requested} />
@@ -162,7 +173,7 @@ export default function TestsPage() {
                           </tr>
                         ))}
                         {!rows.length && (
-                          <tr><td colSpan={9} className={`${TD} py-8 text-center`} style={{ color: T.muted }}>
+                          <tr><td colSpan={10} className={`${TD} py-8 text-center`} style={{ color: T.muted }}>
                             No test matches these filters.{' '}
                             <button type="button" onClick={clear} className={`inline-flex items-center gap-1 font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}><X size={12} aria-hidden />Clear the filters</button>
                           </td></tr>

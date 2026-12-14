@@ -696,11 +696,20 @@ def test_a_streamed_connection_call_is_kept_once_it_ends(service_answers, usage_
     from grc.services import ai_usage
     service_answers["handler"] = lambda r: httpx.Response(200, text=OLLAMA_STREAM,
                                                            headers={"content-type": "text/event-stream"})
-    with ai_usage.usage_scope(tenant_slug="bank-a", module_key="ai_gateway", feature_key="customer_gateway"):
+    with ai_usage.usage_scope(tenant_slug="bank-a", module_key="ai_evaluations", feature_key="llm_evaluations"):
         events = run_stream(conn("ollama"), model="qwen2:0.5b")
     assert events[-1]["type"] == "done"
     [row] = usage_rows
-    assert (row.module_key, row.total_tokens, row.status) == ("ai_gateway", 16, "success")
+    assert (row.module_key, row.total_tokens, row.status) == ("ai_evaluations", 16, "success")
+
+
+def test_a_gateway_call_on_the_banks_own_account_is_not_kept_with_caivas_usage(service_answers, usage_rows):
+    """1B (owner 2026-12-14): the bank's provider bills it; only the gateway's request log keeps it."""
+    from grc.services import ai_usage
+    service_answers["handler"] = lambda r: httpx.Response(200, json=OPENAI_ANSWER)
+    with ai_usage.usage_scope(tenant_slug="bank-a", module_key="ai_gateway", feature_key="customer_gateway"):
+        chat(conn(), MSGS, model="gpt-4o-mini")
+    assert usage_rows == []
 
 
 def test_a_connection_call_without_a_tenant_is_not_kept(service_answers, usage_rows):
@@ -757,6 +766,25 @@ def test_caiva_ai_is_built_in_with_its_route_once_and_cannot_be_deleted(db, monk
     assert len(api.get("/ai-models/connections").json()["connections"]) == 1        # made once: not again
     assert db.query(AiGatewayRoute).count() == 0
     assert api.delete(f"/ai-models/connections/{conns[0]['id']}").status_code == 422
+
+
+def test_the_built_in_account_is_renamed_caivas_own_model_once_at_start_up():
+    assert service.CAIVA_NAME == "CAIVA's own model"
+    eng = create_engine("sqlite://")
+    AiModelConnection.__table__.create(eng)
+    rows = [(1, 1, "CAIVA AI (built in)", "caiva"), (2, 2, "CAIVA AI (built in)", "caiva"),
+            (3, 2, "CAIVA's own model", "manual"), (4, 3, "CAIVA AI (built in)", "manual")]
+    with eng.begin() as c:
+        for i, t, name, src in rows:
+            c.execute(text("INSERT INTO grc_ai_model_connections (id, tenant_id, name, provider, base_url, "
+                           "allow_private_network, source, watch_usage) VALUES (:i, :t, :n, 'openai', 'u', 0, :s, 0)"),
+                      {"i": i, "t": t, "n": name, "s": src})
+    assert service.ensure_caiva_name(eng) == 1
+    assert service.ensure_caiva_name(eng) == 0                                   # a second start changes nothing
+    with eng.connect() as c:
+        got = dict(c.execute(text("SELECT id, name FROM grc_ai_model_connections")).fetchall())
+    # renamed; kept where the tenant already has a connection of that name; a manual one of the old name untouched
+    assert got == {1: "CAIVA's own model", 2: "CAIVA AI (built in)", 3: "CAIVA's own model", 4: "CAIVA AI (built in)"}
 
 
 def test_adding_a_key_makes_one_route_per_model_and_edit_and_delete_keep_them_in_step(db):

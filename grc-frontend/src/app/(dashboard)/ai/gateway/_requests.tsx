@@ -1,7 +1,8 @@
 'use client';
 
 /** Request log tab: one row per gateway call (metadata only) with the PC it came from, sorting by the When and Latency
- *  headings, search, paging and three filters (status, key, model; the rest under "More filters"). Administrators
+ *  headings, search, paging and four filters (account, status, key, model; the rest under "More filters"). The account
+ *  is CAIVA's own model or one of the organization's own AI accounts. Administrators
  *  also search prompt and reply text (within the chosen time window) and delete content or whole requests for the
  *  rows they tick. Opening a row shows its detail drawer. Status "Refused" lists calls stopped before reaching a
  *  model: wrong, revoked or expired keys and blocked PCs. */
@@ -19,8 +20,8 @@ import { RefusedTable } from './_refused';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 const PAGE_SIZE = 25;
-const FILTERS = ['outcome', 'host_id', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;
-const MAIN: readonly FilterKey[] = ['outcome', 'key_id', 'route'];
+const FILTERS = ['account', 'outcome', 'host_id', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;
+const MAIN: readonly FilterKey[] = ['account', 'outcome', 'key_id', 'route'];
 type FilterKey = (typeof FILTERS)[number];
 type Filters = Partial<Record<FilterKey | 'q' | 'content_q', string>>;
 
@@ -45,6 +46,8 @@ function Pick({ label, value, onChange, options }: {
 function pickers(f: Facets | undefined) {
   const o = (xs: string[] | undefined, lbl = (x: string) => x) => (xs ?? []).map((x) => ({ value: x, label: lbl(x) }));
   return {
+    account: [{ value: 'caiva', label: "CAIVA's own model" }, { value: 'own', label: 'All your own accounts' },
+      ...(f?.accounts ?? []).filter((a) => a.kind === 'own').map((a) => ({ value: String(a.id), label: `Your account: ${a.name}` }))],
     outcome: [{ value: 'ok', label: 'OK' }, { value: 'error', label: 'Error' }, { value: 'blocked', label: 'Blocked by a guardrail' },
       { value: 'refused', label: 'Refused (key or PC)' }],
     key_id: (f?.keys ?? []).map((k) => ({ value: String(k.id), label: k.name })),
@@ -56,7 +59,7 @@ function pickers(f: Facets | undefined) {
 }
 
 const LABEL: Record<FilterKey, string> = {
-  outcome: 'Status', host_id: 'PC / server', key_id: 'Key', app_tag: 'App', route: 'Model', model: 'Model used', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
+  account: 'Account', outcome: 'Status', host_id: 'PC / server', key_id: 'Key', app_tag: 'App', route: 'Model', model: 'Model used', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
 };
 
 export function RequestsTab({ preset, openRequest }: { preset: Record<string, string>; openRequest: (id: number) => void }) {
@@ -186,10 +189,10 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
               </Empty>
             ) : (
               <div className="overflow-x-auto">
-                <table className={`w-full min-w-[1180px] table-fixed border-collapse ${DENSE}`}>
+                <table className={`w-full min-w-[1320px] table-fixed border-collapse ${DENSE}`}>
                   <colgroup>
                     {admin && <col style={{ width: 36 }} />}
-                    <col style={{ width: 128 }} /><col /><col style={{ width: '12%' }} /><col style={{ width: 140 }} /><col style={{ width: '17%' }} /><col style={{ width: 150 }} />
+                    <col style={{ width: 128 }} /><col style={{ width: 140 }} /><col /><col style={{ width: '12%' }} /><col style={{ width: 140 }} /><col style={{ width: '17%' }} /><col style={{ width: 150 }} />
                     <col style={{ width: 92 }} /><col style={{ width: 70 }} /><col style={{ width: 84 }} /><col style={{ width: 88 }} />
                   </colgroup>
                   <thead>
@@ -200,7 +203,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                             onChange={() => setSelected((s) => { const n = new Set(s); pageIds.forEach((id) => (allOnPage ? n.delete(id) : n.add(id))); return n; })} />
                         </th>
                       )}
-                      {[['created_at', 'When'], [null, 'Key · app'], [null, 'User'], [null, 'PC / server'], [null, 'Model sent → model used'], ['status_code', 'Status'],
+                      {[['created_at', 'When'], [null, 'Account'], [null, 'Key · app'], [null, 'User'], [null, 'PC / server'], [null, 'Model sent → model used'], ['status_code', 'Status'],
                         ['tokens', 'Tokens in / out'], ['cost_usd', 'Cost'], ['latency_ms', 'Latency'], [null, 'Guardrails']].map(([k, l]) => (
                         <th key={l} className={`${TH} ${['tokens', 'cost_usd', 'latency_ms'].includes(k ?? '') ? 'text-right' : ''}`}
                           aria-sort={k && sort.replace('-', '') === k ? (sort.startsWith('-') ? 'descending' : 'ascending') : undefined}>
@@ -225,6 +228,9 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                         <td className={`${TD} tabular-nums`}>
                           <button type="button" onClick={(e) => { e.stopPropagation(); openRequest(x.id); }} aria-label={`Open request ${x.request_id}`}
                             className={`text-left hover:underline ${focusRing}`} style={{ color: T.base }}>{when(x.created_at)}</button>
+                        </td>
+                        <td className={`${TD} truncate`} title={x.account?.label} data-account={x.account?.kind ?? ''}>
+                          {x.account ? <span style={{ color: x.account.kind === 'caiva' ? T.base : T.text }}>{x.account.label}</span> : <span style={{ color: T.muted }}>—</span>}
                         </td>
                         <td className={`${TD} truncate`} title={`${x.key_name ?? ''}${x.app_tag ? ` · ${x.app_tag}` : ''}`}>
                           <span style={{ color: T.text }}>{x.key_name ?? '—'}</span>{x.app_tag && <span style={{ color: T.muted }}> · {x.app_tag}</span>}

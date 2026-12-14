@@ -14,6 +14,7 @@ import { DecisionChip, OutcomeChip, dateOnly, errText } from '@/components/ai/ui
 import { useUrlState } from '@/lib/interactive/nav';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE, Empty, Failed, Loading, SourceMark, TD, TH, btn, when } from './_ui';
+import { InCaiva, type KeyAccount } from './_keys_on_pcs';
 
 const B = '/ai-observability/pcs';
 const PAGE = 50;
@@ -23,7 +24,7 @@ type PcRow = {
   gateway: { calls: number; blocked: number; refused: number }; chats: number; last_seen: string | null;
 };
 type KeyRow = {
-  provider: string; provider_label: string; hint: string | null; fp: string; bank: boolean; account: { id: number; name: string } | null;
+  provider: string; provider_label: string; hint: string | null; fp: string; bank: boolean; account: KeyAccount | null;
   kind: 'env' | 'file'; where: string; scope: string | null; user: string | null; app: string | null; origin: 'agent' | 'agentless';
   first_seen: string | null; last_seen: string | null; gone_at: string | null;
 };
@@ -67,7 +68,7 @@ function KeysSection({ rows }: { rows: KeyRow[] }) {
               <tr key={`${k.fp}-${k.kind}-${k.where}`} className={row} style={k.gone_at ? { opacity: 0.55 } : undefined} data-pc-key={k.bank ? 'bank' : 'other'}>
                 <td className={`${TD} truncate`}><Link href="/ai/observability?tab=keys" className={link} style={{ color: T.base }} title="Open Keys on PCs">{k.provider_label}</Link></td>
                 <td className={`${TD} font-mono`}>••••{k.hint ?? '????'}</td>
-                <td className={`${TD} truncate`}>{k.account ? k.account.name : <span style={{ color: '#92400E' }}>Not registered in CAIVA</span>}</td>
+                <td className={`${TD} truncate`}><InCaiva account={k.account} /></td>
                 <td className={TD} title={k.where}>
                   <span className="block truncate font-mono text-[11.5px]">{k.where}</span>
                   <span className="text-[10.5px]" style={MUTED}>{k.kind === 'env' ? 'environment variable' : 'file'}{k.app ? ` · ${k.app}` : ''} · {ORIGIN[k.origin] ?? k.origin}</span>

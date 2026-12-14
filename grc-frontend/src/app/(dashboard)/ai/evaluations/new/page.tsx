@@ -39,47 +39,51 @@ type Pick = { conn: number | null; model: string };
 type Opt = { value: string; label: string; group: string; conn: number; model: string; same: string; typed?: boolean };
 const enc = (p: Pick) => (p.conn ? `${p.conn}::${p.model}` : '');
 
-/** One list grouped by provider, each (provider, model) once. The heading names the AI gateway model on that
- *  provider ("caiva-chat (OpenAI)") and the models sit under it ("gpt-4o-mini", "gpt-4o"); a model the gateway
- *  routes is called through the gateway's connection. A connection that lists no models takes a typed name. */
+const CAIVA_SOURCE = 'caiva';     // CAIVA's built-in connection (ai_models CAIVA_SOURCE)
+const CAIVA_GROUP = "CAIVA's own model";
+
+/** The group a connection's models sit under: CAIVA's own model (the built-in connection, CAIVA pays), or one per
+ *  provider account of the organization ("Your account: open ai (OpenAI)"). */
+const groupOf = (c: Meta['connections'][number]) =>
+  (c.source === CAIVA_SOURCE ? CAIVA_GROUP : `Your account: ${c.name} (${c.provider_label})`);
+
+/** One list in two kinds of group, matching the AI gateway's two set-ups: CAIVA's own model, then each of your
+ *  provider accounts. A gateway model name on a connection shows as "caiva-chat · gpt-4o-mini", the connection's other
+ *  models by name. A model appears once per group (it may appear under both kinds: who pays differs). A connection
+ *  that lists no models takes a typed name. */
 function modelOptions(m: Meta): Opt[] {
   const byId = new Map(m.connections.map((c) => [c.id, c]));
-  const provOf = (id: number) => byId.get(id)?.provider ?? String(id);
-  const plabel = new Map(m.connections.map((c) => [c.provider, c.provider_label]));
-  const names = new Map<string, string[]>();
-  m.gateway_models.forEach((g) => { const k = provOf(g.connection_id); names.set(k, [...(names.get(k) ?? []), g.name]); });
-  const group = (prov: string) => {
-    const label = plabel.get(prov) ?? 'AI gateway';
-    const gw = Array.from(new Set(names.get(prov) ?? []));
-    return gw.length ? `${gw.join(' / ')} (${label})` : label;
-  };
   const seen = new Set<string>();
   const out: Opt[] = [];
-  const add = (conn: number, prov: string, model: string) => {
-    const same = `${prov}|${model}`;
+  const add = (conn: number, model: string, label: string) => {
+    const c = byId.get(conn);
+    if (!c || !model) return;
+    const same = `${groupOf(c)}|${model}`;
     if (seen.has(same)) return;
     seen.add(same);
-    out.push({ value: `${conn}::${model}`, label: model, group: group(prov), conn, model, same });
+    out.push({ value: `${conn}::${model}`, label, group: groupOf(c), conn, model, same });
   };
-  m.gateway_models.forEach((g) => add(g.connection_id, provOf(g.connection_id), g.model));
+  m.gateway_models.forEach((g) => add(g.connection_id, g.model, g.name && g.name !== g.model ? `${g.name} · ${g.model}` : g.model));
   m.connections.forEach((c) => {
     if (!c.models.length) {
-      out.push({ value: `${c.id}::`, label: `Another model (type its name, ${c.name})`, group: group(c.provider), conn: c.id, model: '', same: `${c.id}|`, typed: true });
+      if (!out.some((o) => o.conn === c.id)) {
+        out.push({ value: `${c.id}::`, label: 'Another model (type its name)', group: groupOf(c), conn: c.id, model: '', same: `${c.id}|`, typed: true });
+      }
       return;
     }
-    c.models.forEach((model) => add(c.id, c.provider, model));
+    c.models.forEach((model) => add(c.id, model, model));
   });
-  // headings in first-seen order, models kept together under their heading
-  const order = Array.from(new Set(out.map((o) => o.group)));
+  // CAIVA's own model first, then the accounts in first-seen order, models kept together under their heading
+  const order = Array.from(new Set(out.map((o) => o.group))).sort((x, y) => Number(y === CAIVA_GROUP) - Number(x === CAIVA_GROUP));
   return order.flatMap((g) => out.filter((o) => o.group === g));
 }
 
-/** The option a pick shows as: its own, else the one for the same provider and model (a de-duplicated copy). */
+/** The option a pick shows as: its own, else the one for the same model in the same group (a de-duplicated copy). */
 function optionOf(opts: Opt[], m: Meta, p: Pick): Opt | undefined {
   const own = opts.find((o) => o.value === enc(p)) ?? opts.find((o) => o.typed && o.conn === p.conn);
   if (own) return own;
   const c = m.connections.find((x) => x.id === p.conn);
-  return c ? opts.find((o) => o.same === `${c.provider}|${p.model}`) : undefined;
+  return c ? opts.find((o) => o.same === `${groupOf(c)}|${p.model}`) : undefined;
 }
 
 /** The judge when none was picked: a different model from the one tested, when there is one. */
@@ -127,54 +131,100 @@ function NameField({ value, onChange }: { value: string; onChange: (v: string) =
   );
 }
 
-/** The AI Observability conversations matching the filters: all of them, or only the ones ticked. */
+const convKey = (f: SourceFilter) => ['ai-evals', 'conversations', { days: f.days ?? 7, host: f.host, app: f.app, person: f.person }] as const;
+
+/** The AI Observability conversations matching the filters, shown once a PC or app is chosen, newest first: "All N
+ *  matching" (ticked by default), or only the ones ticked (a click on a row ticks it). Search filters the titles. */
 function Conversations({ f, set }: { f: SourceFilter; set: (f: SourceFilter) => void }) {
-  const [open, setOpen] = useState(!!f.session_ids?.length);
-  const p = { days: f.days ?? 7, host: f.host, app: f.app, person: f.person };
-  const q = useQuery({ queryKey: ['ai-evals', 'conversations', p], queryFn: () => api.conversations(p), enabled: open });
+  const [search, setSearch] = useState('');
+  const shown = !!(f.host || f.app);
+  const key = convKey(f);
+  const q = useQuery({ queryKey: key, queryFn: () => api.conversations(key[2]), enabled: shown });
   const picked = f.session_ids ?? [];
   const toggle = (id: number) => {
     const next = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
     set({ ...f, session_ids: next.length ? next : undefined });
   };
+  if (!shown) {
+    return <p className="m-0 text-[12px]" style={{ color: T.muted }} data-ai-eval-conversations="">Pick a PC or an app to see its conversations and tick the ones to score. Without one, every matching conversation is scored.</p>;
+  }
+  if (q.isError) return <Failed text={errText(q.error, 'list the conversations')} retry={() => q.refetch()} />;
+  if (!q.data) return <Loading what="the conversations" />;
+  const all = q.data.sessions;
+  if (!all.length) return <p className="m-0 text-[12px]" style={{ color: T.muted }} data-ai-eval-conversations="">No conversation with kept text matches these filters in that period.</p>;
+  const needle = search.trim().toLowerCase();
+  const rows = needle ? all.filter((s) => s.title.toLowerCase().includes(needle)) : all;
+  const full = all.length >= q.data.max;
   return (
     <div className="flex flex-col gap-1.5" data-ai-eval-conversations="">
-      <div className="flex flex-wrap items-center gap-2 text-[12px] font-semibold" style={{ color: T.ink2 }}>
-        Conversations:
-        <span style={{ color: T.text }}>{picked.length ? `${picked.length} picked` : 'All matching'}</span>
-        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className={`font-semibold underline ${focusRing}`} style={{ color: T.base }}>
-          {open ? 'Hide the list' : 'Pick some'}
-        </button>
-        {picked.length > 0 && <button type="button" onClick={() => set({ ...f, session_ids: undefined })} className={`font-semibold underline ${focusRing}`} style={{ color: T.base }}>Use all matching</button>}
+      <div className="flex flex-wrap items-center gap-3 text-[12.5px]" style={{ color: T.ink2 }}>
+        <label className="flex cursor-pointer items-center gap-1.5 font-semibold" style={{ color: T.text }}>
+          <input type="checkbox" checked={!picked.length} onChange={() => set({ ...f, session_ids: undefined })} data-ai-eval-all-matching="" />
+          All {all.length}{full ? ' newest' : ''} matching
+        </label>
+        <span style={{ color: T.muted }}>{picked.length ? `${picked.length} ticked: only ${picked.length === 1 ? 'it is' : 'those are'} scored` : 'or click a conversation to score only that one'}</span>
+        <input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="Search titles" aria-label="Search conversation titles"
+          className={`${INPUT} ml-auto w-[220px] py-1 text-[12px]`} style={{ borderColor: T.border }} />
       </div>
-      {open && (q.isError ? <Failed text={errText(q.error, 'list the conversations')} retry={() => q.refetch()} />
-        : !q.data ? <Loading what="the conversations" />
-          : !q.data.sessions.length ? <p className="m-0 text-[12px]" style={{ color: T.muted }}>No conversation with kept text matches these filters in that period.</p>
-            : (
-              <ul className="m-0 max-h-[260px] list-none overflow-y-auto rounded-lg border p-0" style={{ borderColor: T.border }}>
-                {q.data.sessions.map((s) => (
-                  <li key={s.id} className="border-b last:border-b-0" style={{ borderColor: T.line }}>
-                    <label className="flex cursor-pointer items-start gap-2 px-3 py-1.5 text-[12.5px] hover:bg-[#F7FAFC]">
-                      <input type="checkbox" checked={picked.includes(s.id)} onChange={() => toggle(s.id)} className="mt-[3px]" />
-                      <span className="min-w-0 flex-1">
-                        <span className="font-semibold" style={{ color: T.text, overflowWrap: 'anywhere' }}>{s.title}</span>
-                        <span className="block text-[11.5px]" style={{ color: T.muted }}>
-                          {[s.app, s.person, when(s.at), `${s.replies} repl${s.replies === 1 ? 'y' : 'ies'}`].filter(Boolean).join(' · ')}
-                        </span>
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            ))}
+      <ul className="m-0 max-h-[300px] list-none overflow-y-auto rounded-lg border p-0" style={{ borderColor: T.border }}>
+        {rows.map((s) => {
+          const on = picked.includes(s.id);
+          return (
+            <li key={s.id} className="border-b last:border-b-0" style={{ borderColor: T.line, background: on ? '#EEF5FB' : undefined }}>
+              <label className="flex cursor-pointer items-start gap-2 px-3 py-1.5 text-[12.5px] hover:bg-[#F7FAFC]" data-ai-eval-conversation-pick={s.id}>
+                <input type="checkbox" checked={on} onChange={() => toggle(s.id)} className="mt-[3px]" />
+                <span className="min-w-0 flex-1">
+                  <span className="font-semibold" style={{ color: T.text, overflowWrap: 'anywhere' }}>{s.title}</span>
+                  <span className="block text-[11.5px]" style={{ color: T.muted }}>
+                    {[s.app, s.person, when(s.at), `${s.prompts} prompt${s.prompts === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}
+                  </span>
+                </span>
+              </label>
+            </li>
+          );
+        })}
+        {!rows.length && <li className="px-3 py-3 text-[12px]" style={{ color: T.muted }}>No title matches “{search}”.</li>}
+      </ul>
+      {full && <p className="m-0 text-[11.5px]" style={{ color: T.muted }}>Only the newest {q.data.max} are listed: pick a shorter period or a person to see older ones.</p>}
     </div>
   );
+}
+
+/** "PC FIN-LT-04 · claude-code · amna · last 1 day · 1 conversation ticked" (or "all 12 matching"): shown before Start. */
+function YouPicked({ meta, f, matching }: { meta: Meta; f: SourceFilter; matching: number | null | undefined }) {
+  const pc = f.host ? meta.real_usage.observability.hosts.find((h) => h.host === f.host)?.name ?? f.host : null;
+  const n = f.session_ids?.length ?? 0;
+  const days = f.days ?? 7;
+  const parts = [pc ? `PC ${pc}` : 'Every PC', f.app ?? 'every app', f.person ?? 'every person', `last ${days} day${days === 1 ? '' : 's'}`,
+    n ? `${n} conversation${n === 1 ? '' : 's'} ticked` : matching != null ? `all ${matching} matching` : 'all matching'];
+  return (
+    <p className="m-0 text-[12.5px]" style={{ color: T.text, overflowWrap: 'anywhere' }} data-ai-eval-you-picked="">
+      <b>You picked:</b> {parts.join(' · ')}
+    </p>
+  );
+}
+
+/** The options a filter offers, narrowed by the others: App by the PC, Person by the PC and the app. */
+function narrowed(combos: Meta['real_usage']['observability']['combos'] | undefined, all: string[], f: SourceFilter, k: 'app' | 'person'): string[] {
+  if (!combos?.length) return all;
+  const fit = combos.filter((c) => (!f.host || c.host === f.host) && (k === 'app' || !f.app || c.app === f.app));
+  return Array.from(new Set(fit.map((c) => c[k]).filter((v): v is string => !!v))).sort();
 }
 
 function RealFields({ meta, src, f, set, name }: { meta: Meta; src: RealSource; f: SourceFilter; set: (f: SourceFilter) => void; name: ReactNode }) {
   const ru = meta.real_usage;
   const str = (v: string) => v || undefined;
-  const narrow = (p: Partial<SourceFilter>) => set({ ...f, ...p, session_ids: undefined });   // the ticked list no longer applies
+  const ob = meta.real_usage.observability;
+  // the ticked list no longer applies; an app or person the new PC / app does not have is cleared
+  const narrow = (p: Partial<SourceFilter>) => {
+    const n = { ...f, ...p, session_ids: undefined };
+    const apps = narrowed(ob.combos, ob.apps, n, 'app');
+    const app = n.app && !apps.includes(n.app) ? undefined : n.app;
+    const people = narrowed(ob.combos, ob.people, { ...n, app }, 'person');
+    set({ ...n, app, person: n.person && !people.includes(n.person) ? undefined : n.person });
+  };
+  const apps = narrowed(ob.combos, ob.apps, f, 'app');
+  const people = narrowed(ob.combos, ob.people, f, 'person');
   const gw = ru.gateway;
   return (
     <div className="flex flex-col gap-3">
@@ -206,8 +256,8 @@ function RealFields({ meta, src, f, set, name }: { meta: Meta; src: RealSource; 
               {ru.observability.hosts.map((h) => <option key={h.host} value={h.host}>{h.name}</option>)}
             </Select>
           )}
-          {ru.observability.apps.length > 0 && <Select label="App" value={f.app} onChange={(v) => narrow({ app: str(v) })}>{opts('Every app', ru.observability.apps)}</Select>}
-          {ru.observability.people.length > 0 && <Select label="Person" value={f.person} onChange={(v) => narrow({ person: str(v) })}>{opts('Every person', ru.observability.people)}</Select>}
+          {ob.apps.length > 0 && <Select label="App" value={f.app} onChange={(v) => narrow({ app: str(v) })}>{opts('Every app', apps)}</Select>}
+          {ob.people.length > 0 && <Select label="Person" value={f.person} onChange={(v) => narrow({ person: str(v) })}>{opts('Every person', people)}</Select>}
         </>)}
         {name}
       </div>
@@ -328,7 +378,7 @@ export default function NewTestPage() {
   const textOff = real && !!estErr && /kept|keep/i.test(estErr);
   const sameModel = !real && f.target.conn === judge.conn && f.target.model === judge.model;
   const judgeOpt = optionOf(options, m, judge);
-  const judgeLabel = judgeOpt ? `${judgeOpt.label} · ${judgeOpt.group}` : judge.model;
+  const judgeLabel = judgeOpt ? `${judgeOpt.typed ? judge.model : judgeOpt.model} · ${judgeOpt.group}` : judge.model;
 
   const start = async () => {
     if (!body) return;
@@ -453,6 +503,7 @@ export default function NewTestPage() {
           </Box>
 
           <div className="flex flex-col gap-2 rounded-xl border bg-white px-3 py-3" style={{ borderColor: '#C9D9E8' }} data-ai-eval-estimate="">
+            {f.kind === 'observability' && <YouPicked meta={m} f={f.filt} matching={e && fresh ? e.matched?.conversations : undefined} />}
             {!body ? <p className="m-0 text-[12.5px]" style={{ color: T.muted }}>{f.kind === 'question' ? 'Type a question, pick a model, a judge model' : real ? 'Pick a judge model' : 'Pick a model, a question set, a judge model'} and at least one scorer to see the estimate.</p>
               : estErr ? (
                 <p className="m-0 flex flex-wrap items-center gap-2 text-[12.5px]" role="status" style={{ color: real ? T.warning : T.danger }} data-ai-eval-nothing="">
@@ -465,10 +516,17 @@ export default function NewTestPage() {
               ) : !e || !fresh ? <p className="m-0 text-[12.5px]" style={{ color: T.muted }}>Estimating…</p> : (
                 <p className="m-0 text-[13px]" style={{ color: T.text }} data-ai-eval-match="">
                   <b>{e.matched
-                    ? f.kind === 'observability' ? `${e.matched.conversations ?? 0} conversation(s) / ${e.matched.matched} repl${e.matched.matched === 1 ? 'y' : 'ies'} match` : `${e.matched.matched} call(s) match`
+                    ? f.kind === 'observability' ? `${e.matched.conversations ?? 0} conversation(s), ${e.matched.matched} prompt${e.matched.matched === 1 ? '' : 's'} match` : `${e.matched.matched} call(s) match`
                     : `${e.prompts} question${e.prompts === 1 ? '' : 's'}`}</b>
                   {' · '}estimated cost <b>{e.total_usd == null ? 'unknown (no price set)' : `${usd(e.total_usd)}${e.complete ? '' : '+'}`}</b>
-                  {e.matched && e.matched.matched > e.prompts && <span style={{ color: T.muted }}> · the newest {e.prompts} are scored</span>}
+                  {e.matched && e.cap != null && e.matched.matched > e.cap
+                    ? <span style={{ color: T.muted }}> · only the newest {e.cap} are scored (the most one test takes)</span>
+                    : e.matched && e.matched.matched > e.prompts && (
+                      <span style={{ color: T.muted }}> · {e.prompts} scored: {e.matched.matched - e.prompts} {e.matched.matched - e.prompts === 1 ? 'has' : 'have'} no question or no reply text kept</span>
+                    )}
+                  {f.kind === 'observability' && !f.filt.session_ids?.length && e.cap != null && (
+                    <span className="block text-[11.5px]" style={{ color: T.muted }}>All matching: every prompt of these conversations, newest first, up to {e.cap} per test.</span>
+                  )}
                   <span className="block text-[11.5px]" style={{ color: T.muted }}>The cost limit is {usd(limit)} per test; a running test stops at 1.5 times its estimate or at the limit, whichever is higher.</span>
                   {e.notes.map((n) => <span key={n} className="block text-[11.5px]" style={{ color: T.warning }}>{n}</span>)}
                 </p>

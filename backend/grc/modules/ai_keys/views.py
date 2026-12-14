@@ -4,6 +4,7 @@ is used (PCs holding it, PCs calling the provider directly, what the provider re
 fingerprint, the last 4 characters and the places."""
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -23,6 +24,19 @@ KEY_SERVICES = {"openai": "openai", "anthropic": "anthropic", "google": "google-
                 "groq": "groq", "xai": "xai", "mistral": "mistral", "huggingface": "huggingface",
                 "openrouter": "openrouter"}
 WATCH_START = datetime(2000, 1, 1)      # direct traffic: everything kept since each PC's network watch began
+# A key found only in test code, or whose last 4 read like a placeholder, is a made-up example: listed apart, not counted.
+_TEST_PATH = re.compile(r"(^|[\\/])(tests?|__tests__|spec|fixtures?|mocks?|examples?)[\\/]"
+                        r"|(^|[\\/])(test_[^\\/]*|[^\\/]*_test\.\w+|[^\\/]*\.(spec|test)\.\w+|conftest\.py)$", re.I)
+_PLACEHOLDER_ENDS = {"1234", "2345", "3456", "4567", "5678", "6789", "7890", "0000", "abcd", "bcde", "cdef", "wxyz",
+                     "qrst", "uvwx", "mnop", "xxxx", "test", "fake", "only", "tion", "mple", "here"}
+
+
+def looks_like_example(hint: Optional[str], places: List[str]) -> bool:
+    """True when every place is test code, or the key ends like a placeholder (sk-...123456, ...testing-only)."""
+    if places and all(_TEST_PATH.search(w or "") for w in places):
+        return True
+    h = (hint or "").lower()
+    return h in _PLACEHOLDER_ENDS or (len(h) == 4 and len(set(h)) == 1)
 
 
 def _iso(dt) -> Optional[str]:
@@ -42,7 +56,10 @@ def _place(s: AiKeySighting, hosts: Dict[int, str]) -> Dict[str, Any]:
 
 
 def _account(c) -> Optional[Dict[str, Any]]:
-    return {"id": c.id, "name": c.name, "provider": c.provider} if c is not None else None
+    if c is None:
+        return None
+    # caiva = CAIVA's own key (1A, never meant to sit on a PC); own = an account the organization added (1B)
+    return {"id": c.id, "name": c.name, "provider": c.provider, "kind": "caiva" if getattr(c, "source", None) == "caiva" else "own"}
 
 
 def sightings(db: Session, tenant_id: int, include_gone: bool = False) -> Dict[str, Any]:
@@ -64,10 +81,13 @@ def sightings(db: Session, tenant_id: int, include_gone: bool = False) -> Dict[s
                        "provider_label": PROVIDER_LABELS.get(group[0].provider, group[0].provider),
                        "hint": group[0].hint, "bank": acc is not None, "account": _account(acc),
                        "pcs": len({s.host_asset_id for s in current}), "places": [_place(s, hosts) for s in group],
-                       "last_seen": _iso(max((s.last_seen for s in group if s.last_seen), default=None))})
+                       "last_seen": _iso(max((s.last_seen for s in group if s.last_seen), default=None)),
+                       "example": acc is None and looks_like_example(group[0].hint, [x.where for x in group])})
     groups.sort(key=lambda g: (not g["bank"], -g["pcs"], g["provider"]))
-    _add_use(db, tenant_id, groups, fps)
-    return {"groups": groups, "summary": summary_of(groups)}
+    real = [g for g in groups if not g["example"]]
+    examples = [g for g in groups if g["example"]]
+    _add_use(db, tenant_id, real, fps)
+    return {"groups": real, "examples": examples, "summary": summary_of(real)}
 
 
 def _add_use(db: Session, tenant_id: int, groups: List[Dict[str, Any]], fps: Dict[str, Any]) -> None:

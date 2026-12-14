@@ -89,8 +89,14 @@ def checked(items: Any) -> List[Dict[str, Any]]:
 
 def bank_fps(db: Session, tenant_id: int) -> Dict[str, Any]:
     """fp -> the provider account (AI model connection) whose saved key has it."""
-    from grc.modules.ai_models.models import AiModelConnection as C
-    return {c.key_fp: c for c in db.query(C).filter(C.tenant_id == tenant_id, C.key_fp.isnot(None))}
+    from grc.config import get_openai_api_key
+    from grc.modules.ai_models.models import CAIVA_SOURCE, AiModelConnection as C
+    out = {c.key_fp: c for c in db.query(C).filter(C.tenant_id == tenant_id, C.key_fp.isnot(None))}
+    server_key = get_openai_api_key()
+    own = db.query(C).filter(C.tenant_id == tenant_id, C.source == CAIVA_SOURCE).first() if server_key else None
+    if own is not None:   # CAIVA's own key (1A) is named as such, even when an account here holds a copy of it
+        out[fingerprint(server_key)] = own
+    return out
 
 
 def _naive_utc(at: Optional[datetime]) -> datetime:

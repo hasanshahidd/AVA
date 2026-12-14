@@ -1251,19 +1251,23 @@ def test_observability_conversations_are_listed_and_ticked_ones_only_are_scored(
                          ended_at=now, model="m", has_content=True))
         db.add_all([AiObsPayload(tenant_id=ten, turn_id=tid_, role="prompt", text=f"question {tid_}"),
                     AiObsPayload(tenant_id=ten, turn_id=tid_, role="reply", text=f"reply {tid_}")])
+    db.add(AiObsTurn(id=26, tenant_id=1, session_id=12, source_id=1, trace_id="t26", started_at=now, ended_at=now,
+                     model="m", has_content=True))                            # a prompt still waiting for its reply
+    db.add(AiObsPayload(tenant_id=1, turn_id=26, role="prompt", text="question 26"))
     db.commit()
     api = client(db)
     hosts = api.get("/ai/evaluations/meta").json()["real_usage"]["observability"]["hosts"]
     assert hosts == [{"host": "pc-1", "name": "FIN-LT-04"}]                  # the PC's name in Inventory
     listed = api.get("/ai/evaluations/real-usage/sessions", params={"days": 1, "host": "pc-1"}).json()["sessions"]
-    assert {s["id"]: s["replies"] for s in listed} == {11: 2, 12: 1}
+    assert {s["id"]: s["prompts"] for s in listed} == {11: 2, 12: 2}
     assert next(s for s in listed if s["id"] == 11)["title"] == "Fix the login bug"
     assert next(s for s in listed if s["id"] == 12)["title"] == "Conversation 12"
     assert _viewer(db).get("/ai/evaluations/real-usage/sessions").status_code == 403
     body = {"judge_connection_id": 2, "judge_model": JUDGE, "data_source": "observability",
             "source_filter": {"days": 1, "session_ids": [12]}, "scorers": [{"key": "bias"}]}
     est = api.post("/ai/evaluations/experiments/estimate", json=body).json()
-    assert est["matched"] == {"matched": 1, "any": 1, "conversations": 1}
+    # every prompt of a ticked conversation is taken (cap 500); the one with no reply has nothing to score
+    assert est["matched"] == {"matched": 2, "any": 2, "conversations": 1} and est["prompts"] == 1 and est["cap"] == 500
     r = _real_start(api, "observability", {"days": 1, "session_ids": [12]})
     assert r.status_code == 201, r.text
     rows = api.get(f"/ai/evaluations/experiments/{r.json()['id']}/results").json()["results"]
@@ -1283,3 +1287,72 @@ def test_one_question_with_reference_text_can_be_checked_for_faithfulness(db):
     ok = api.post("/ai/evaluations/experiments/estimate",
                   json={**body, "items": [{"input": "What is our RTO?", "context": ["The RTO is 2 hours."]}]})
     assert ok.status_code == 200, ok.text
+
+
+def test_observability_results_roll_up_per_conversation_and_the_list_names_the_models(db, script, run_inline):
+    from grc.modules.ai_observability.models import AiObsPayload, AiObsSession, AiObsSource, AiObsTurn
+    _real_usage_tables(db)
+    now = datetime.utcnow()
+    h = lambda n: now - timedelta(hours=n)                                                  # noqa: E731
+    db.add(AiObsSource(id=1, tenant_id=1, fingerprint="a", service_name="claude-code", host_name="PC-01"))
+    db.add_all([AiObsSession(id=11, tenant_id=1, source_id=1, session_key="a", started_at=h(3), last_at=h(2),
+                             title="Middle chat", user_name="amna"),
+                AiObsSession(id=12, tenant_id=1, source_id=1, session_key="b", started_at=h(1), last_at=h(1),
+                             title="Newest chat", user_name="amna"),
+                AiObsSession(id=13, tenant_id=1, source_id=1, session_key="c", started_at=h(5), last_at=h(4),
+                             title="Oldest chat", user_name="amna")])
+    turns = ((21, 11, h(2.5), "opus"), (22, 11, h(2.2), "opus"), (23, 12, h(1), "opus"),
+             (24, 13, h(4.8), "sonnet"), (25, 13, h(4.5), "opus"))
+    for tid_, sess, at, model in turns:
+        db.add(AiObsTurn(id=tid_, tenant_id=1, session_id=sess, source_id=1, trace_id=f"t{tid_}", started_at=at,
+                         ended_at=at, model=model, has_content=True))
+        db.add_all([AiObsPayload(tenant_id=1, turn_id=tid_, role="prompt", text=f"question {tid_}"),
+                    AiObsPayload(tenant_id=1, turn_id=tid_, role="reply", text=f"reply {tid_}")])
+    db.commit()
+    api = client(db)
+    combos = api.get("/ai/evaluations/meta").json()["real_usage"]["observability"]["combos"]
+    assert combos == [{"host": "PC-01", "app": "claude-code", "person": "amna"}]
+    r = _real_start(api, "observability", {"days": 1, "host": "PC-01"})
+    assert r.status_code == 201, r.text
+    eid = r.json()["id"]
+    for row in db.query(AiEvalResult).filter(AiEvalResult.experiment_id == eid):
+        row.passed = row.item_id != "obs:25"                    # the oldest chat's second prompt failed
+    db.commit()
+    for row in db.query(AiEvalResult).filter(AiEvalResult.experiment_id == eid):
+        row.metrics = {"bias": {"status": "scored", "score": 0.9 if row.passed else 0.2, "passed": row.passed}}
+    db.commit()
+    convs = api.get(f"/ai/evaluations/experiments/{eid}/conversations").json()["conversations"]
+    assert [c["session_id"] for c in convs] == [13, 12, 11]        # with a failure first, then the newest
+    c13 = convs[0]
+    assert (c13["title"], c13["prompts"], c13["passed"], c13["failed"]) == ("Oldest chat", 2, 1, 1)
+    assert (c13["app"], c13["host"], c13["person"]) == ("claude-code", "PC-01", "amna")
+    assert c13["scores"] == {"answer_relevancy": None, "bias": 0.55} and convs[1]["scores"]["bias"] == 0.9
+    assert [c["session_id"] for c in api.get(f"/ai/evaluations/experiments/{eid}/conversations",
+                                              params={"filter": "failed"}).json()["conversations"]] == [13]
+    assert [c["session_id"] for c in api.get(f"/ai/evaluations/experiments/{eid}/conversations",
+                                              params={"scorer": "bias"}).json()["conversations"]] == [13]
+    assert api.get(f"/ai/evaluations/experiments/{eid}/conversations", params={"scorer": "nope"}).status_code == 422
+    url = f"/ai/evaluations/experiments/{eid}/results"
+    one = api.get(url, params={"session_id": 11}).json()                 # one conversation, in time order
+    assert [(x["item_id"], x["seq"]) for x in one["results"]] == [("obs:21", 1), ("obs:22", 2)]
+    assert one["conversation"]["title"] == "Middle chat" and one["conversation"]["prompts"] == 2
+    failed = api.get(url, params={"session_id": 13, "filter": "failed"}).json()   # filters keep the numbers
+    assert [(x["item_id"], x["seq"]) for x in failed["results"]] == [("obs:25", 2)]
+    viewer = _viewer(db)                                                  # titles are kept text
+    assert viewer.get(url, params={"session_id": 13}).json()["conversation"]["title"] == "Conversation 13"
+    assert viewer.get(f"/ai/evaluations/experiments/{eid}/conversations").json()["conversations"][0]["title"] == "Conversation 13"
+    db.add(AiObsSession(id=14, tenant_id=1, source_id=1, session_key="d", started_at=h(1), last_at=h(1), title="Not in the test"))
+    db.commit()
+    for who in (api, viewer):                  # a conversation outside the test tells nothing, to anyone
+        assert who.get(url, params={"session_id": 14}).status_code == 404
+    past = viewer.get(url, params={"session_id": 11, "offset": 50}).json()     # an empty page still hides the title
+    assert past["results"] == [] and past["conversation"]["title"] == "Conversation 11"
+    row = db.query(AiEvalResult).filter(AiEvalResult.experiment_id == eid, AiEvalResult.item_id == "obs:21").one()
+    row.metrics = {"bias": {"status": "scored", "score": 0.5, "passed": None}}  # no pass decided: failed for both lists
+    db.commit()
+    assert [c["session_id"] for c in api.get(f"/ai/evaluations/experiments/{eid}/conversations",
+                                              params={"scorer": "bias"}).json()["conversations"]] == [13, 11]
+    assert {x["item_id"] for x in api.get(url, params={"scorer": "bias"}).json()["results"]} == {"obs:25", "obs:21"}
+    listed = next(x for x in api.get("/ai/evaluations/experiments").json()["experiments"] if x["id"] == eid)
+    assert listed["usage"] == {"models": ["opus", "sonnet"], "prompts": 5, "conversations": 3}
+    assert api.get(f"/ai/evaluations/experiments/{eid}").json()["usage"]["conversations"] == 3

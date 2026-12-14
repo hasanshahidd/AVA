@@ -217,8 +217,24 @@ def update(db: Session, c: AiModelConnection, fields: Dict[str, Any], api_key: O
     return bool(key) or (had and not keep)
 
 
-CAIVA_NAME = "CAIVA AI (built in)"
+CAIVA_NAME = "CAIVA's own model"
+OLD_CAIVA_NAMES = ("CAIVA AI (built in)",)   # what the built-in account was called before (owner 2026-12-14)
 CAIVA_MODELS = ["gpt-4o-mini", "gpt-4o"]
+
+
+def ensure_caiva_name(engine) -> int:
+    """Start-up data fix (per tenant engine, idempotent): the built-in account still under an old name is renamed
+    CAIVA_NAME, unless the tenant already has a connection of that name. Returns the rows renamed."""
+    from sqlalchemy import bindparam, inspect as sa_inspect, text
+    table = AiModelConnection.__tablename__
+    if not sa_inspect(engine).has_table(table):
+        return 0
+    with engine.begin() as conn:
+        return conn.execute(text(
+            f"UPDATE {table} SET name = :new WHERE source = :src AND name IN :old AND NOT EXISTS "
+            f"(SELECT 1 FROM {table} o WHERE o.tenant_id = {table}.tenant_id AND o.name = :new)"
+        ).bindparams(bindparam("old", expanding=True)),
+            {"new": CAIVA_NAME, "src": CAIVA_SOURCE, "old": list(OLD_CAIVA_NAMES)}).rowcount or 0
 
 
 def caiva_account(db: Session, tenant_id: int) -> Optional[AiModelConnection]:

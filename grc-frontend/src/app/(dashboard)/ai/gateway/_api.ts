@@ -6,7 +6,7 @@ import type { HealthRow, HealthStatus, HealthThresholds } from '@/components/ai/
 export type { HealthRow, HealthStatus, HealthThresholds };
 
 export type Range = '24h' | '7d' | '30d';
-export type SplitBy = 'key' | 'model' | 'app' | 'user';
+export type SplitBy = 'key' | 'model' | 'app' | 'user' | 'account';
 export type Metric = 'requests' | 'tokens' | 'cost';
 export type GroupBy = SplitBy | 'host';
 
@@ -16,6 +16,8 @@ export type { Breakdown, Point, Totals };
 export type Overview = {
   range: Range; bucket: 'hour' | 'day'; from: string; to: string; totals: Totals; previous: Totals; timeline: Point[];
   breakdown: Record<SplitBy, Breakdown[]>; by_host: HostRow[];
+  /** never added together for a bill: calls on CAIVA's own model and on the organization's own accounts */
+  by_account: { caiva: Totals; own: Totals };
   split?: { by: SplitBy; metric: 'requests' | 'tokens' | 'cost_usd'; groups: string[]; timeline: Record<string, number | string>[] };
 };
 
@@ -38,19 +40,23 @@ export type RequestRow = {
   client_ip: string | null; host: { id: number; name: string | null } | null;
   /** the asset's name, "CAIVA server", "Unknown machine", or null when no address was recorded */
   machine: string | null;
+  /** the AI account the call ran on (null: refused before a model was chosen) */
+  connection_id: number | null; account: { kind: AccountKind | 'removed'; name: string | null; label: string } | null;
 };
+/** 1A: CAIVA's own model (CAIVA's key and bill). 1B: one of the organization's own AI accounts (its key, its bill). */
+export type AccountKind = 'caiva' | 'own';
 export const STEPS = [
   ['input_guardrails', 'Input guardrails'], ['upstream_sent', 'Sent to the provider'], ['first_token', 'First token'],
   ['last_token', 'Last token'], ['output_guardrails', 'Output guardrails'], ['returned', 'Returned to the app'],
 ] as const;
 export type Step = (typeof STEPS)[number][0];
 export type RequestDetail = RequestRow & {
-  error_message: string | null; connection_id: number | null; guardrail_hits: Hit[]; finish_reason: string | null;
+  error_message: string | null; guardrail_hits: Hit[]; finish_reason: string | null;
   timings: Partial<Record<Step, number>>; tokens_total: number | null; tokens_per_s: number | null;
   content_deleted_by: string | null; content_deleted_at: string | null;
   content_status: 'available' | 'restricted' | 'deleted' | 'not_captured'; content: Content | null;
 };
-export type Facets = { keys: { id: number; name: string }[]; apps: string[]; routes: string[]; models: string[]; providers: string[]; error_classes: string[]; hosts: { id: number; name: string }[] };
+export type Facets = { accounts?: { id: number; name: string; kind: AccountKind }[]; keys: { id: number; name: string }[]; apps: string[]; routes: string[]; models: string[]; providers: string[]; error_classes: string[]; hosts: { id: number; name: string }[] };
 export type RequestPage = {
   items: RequestRow[]; total: number; page: number; page_size: number; facets: Facets | null; capture: boolean; can_read_content: boolean;
 };
@@ -66,6 +72,8 @@ export type GatewayKey = {
   month: { requests: number; tokens: number; cost_usd: number; unpriced?: number }; budget: Budget;
   /** refused calls with this key (revoked, expired, or from a blocked PC) over the last `days` days */
   refused: { count: number; days: number; last_at: string | null; last_from: string | null } | null;
+  /** the one account its calls go to; "mixed": an older key not bound to one (it can reach both: pick one) */
+  account_kind: AccountKind | 'mixed'; connection_id: number | null; connection_name: string | null; provider_label: string | null;
 };
 
 export type RefusalReason = 'invalid_key' | 'unknown_key' | 'key_revoked' | 'key_expired' | 'pc_blocked';
@@ -85,7 +93,7 @@ export type BlockedPc = {
 export type KeyBody = {
   name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_team: string | null; app_tag: string | null; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null; expires_at: string | null;
-  max_concurrent: number | null; max_output_tokens: number | null; capture: boolean;
+  max_concurrent: number | null; max_output_tokens: number | null; capture: boolean; connection_id: number | null;
 };
 
 export type Owner = { name: string; email: string | null; team: string | null; owner_type: OwnerType };
@@ -135,7 +143,17 @@ export const QK = {
   request: (id: number) => ['ai-gateway', 'request', id] as const,
   refusals: (p: Record<string, unknown>) => ['ai-gateway', 'refusals', p] as const,
   blocked: ['ai-gateway', 'blocked-pcs'] as const,
+  ownUsage: (r: Range) => ['ai-gateway', 'own-usage', r] as const,
 };
+
+/** Your own AI accounts: calls, tokens and cost per account and per CAIVA key on it, from the request log. */
+export type UsageFigures = { requests: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number; unpriced_requests: number };
+export type OwnUsage = {
+  range: Range; from: string; to: string; totals: UsageFigures;
+  accounts: (UsageFigures & { connection_id: number; name: string; provider_label: string | null;
+    keys: (UsageFigures & { key_id: number | null; name: string })[] })[];
+};
+export const getOwnUsage = async (range: Range) => (await apiClient.get<OwnUsage>('/ai-gateway/own-usage', { params: { range } })).data;
 
 export const getOverview = async (range: Range, by: SplitBy, metric: Metric) =>
   (await apiClient.get<Overview>('/ai-gateway/overview', { params: { range, by, metric } })).data;
@@ -188,6 +206,6 @@ export const ERROR_LABEL: Record<string, string> = {
   upstream_network: 'Provider unreachable', upstream_refused: 'Address refused', upstream_upstream: 'Provider error',
   upstream_bad_response: 'Bad provider answer', upstream_unsupported: 'Not supported',
   concurrency_limited: 'Too many in flight', answer_too_large: 'Answer too large', internal_error: 'Gateway error',
-  pc_blocked: 'PC blocked',
+  pc_blocked: 'PC blocked', route_other_account: 'Model on another account',
 };
 export const errorLabel = (c?: string | null) => (c ? ERROR_LABEL[c] ?? c : '');

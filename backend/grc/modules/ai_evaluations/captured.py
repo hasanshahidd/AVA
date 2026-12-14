@@ -163,7 +163,8 @@ def count(db: Session, tid: int, f: Dict[str, Any]) -> Dict[str, Any]:
 
 def sessions(db: Session, tid: int, f: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The conversations an AI Observability real-usage test can tick: those in the period matching PC, app and person
-    (session_ids ignored) with kept text, newest first, at most MAX_SESSIONS: {id, title, app, host, at, replies}."""
+    (session_ids ignored) with kept text, newest first, at most MAX_SESSIONS: {id, title, app, host, person, at,
+    prompts (the prompts with kept text in the period)}."""
     from sqlalchemy import func
     from grc.modules.ai_observability.models import AiObsSession as S, AiObsSource as Src
     q, T = _observability_query(db, tid, {**f, "session_ids": None}, True)
@@ -181,7 +182,7 @@ def sessions(db: Session, tid: int, f: Dict[str, Any]) -> List[Dict[str, Any]]:
         out.append({"id": sid, "title": (s.title or "").strip()[:120] or f"Conversation {sid}",
                     "app": (src.agent_name or src.service_name) if src else None,
                     "host": src.host_name if src else None, "person": s.user_name,
-                    "at": last.isoformat() + "Z" if last else None, "replies": int(n)})
+                    "at": last.isoformat() + "Z" if last else None, "prompts": int(n)})
     return out
 
 
@@ -266,6 +267,11 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
     for s in sources:
         if s.host_name:
             hosts[s.host_name] = assets.get(s.host_asset_id) or hosts.get(s.host_name) or s.host_name
+    # which PC has which app and person, so the New test form narrows App by PC and Person by both
+    combos = [{"host": h, "app": a, "person": p} for h, a, p in
+              db.query(AiObsSource.host_name, AiObsSource.service_name, AiObsSession.user_name)
+              .join(AiObsSession, AiObsSession.source_id == AiObsSource.id)
+              .filter(AiObsSource.tenant_id == tid, AiObsSession.tenant_id == tid).distinct().limit(MAX_OPTIONS * 5)]
     people = [p for (p,) in db.query(AiObsSession.user_name).filter(
         AiObsSession.tenant_id == tid, AiObsSession.user_name.isnot(None)).distinct().limit(MAX_OPTIONS) if p]
     return {
@@ -276,6 +282,6 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
         "observability": {"keeps_text": obs_keys.settings_of(tenant)["capture_text"],
                           "hosts": [{"host": h, "name": n} for h, n in sorted(hosts.items(), key=lambda x: x[1].lower())],
                           "apps": sorted({s.service_name for s in sources if s.service_name}),
-                          "people": sorted(people)},
+                          "people": sorted(people), "combos": combos},
         "max_sample": MAX_SAMPLE, "max_days": MAX_DAYS,
     }
