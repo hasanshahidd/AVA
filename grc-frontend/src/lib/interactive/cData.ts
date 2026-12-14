@@ -67,13 +67,14 @@ export const loadPentest = cached(async (): Promise<{ runs: PentestRunRow[]; fin
   const runs = list.map((r, i): PentestRunRow => {
     const name = r.primary_target || r.source || `Run ${r.run_id}`;
     const stage = runStage(r.phase, r.status), active = r.status === 'running' && r.phase !== 'done', age = days(r.created_at);
-    const confirmed = new Set<number>(((per[i].x?.exploits ?? []) as any[]).filter((e) => e.confirmed).map((e) => e.finding_id));
+    // the exploits API sends finding_id as text ("1418"), the findings list as a number: compare as text
+    const confirmed = new Set<string>(((per[i].x?.exploits ?? []) as any[]).filter((e) => e.confirmed).map((e) => String(e.finding_id)));
     const fs = ((per[i].f?.findings ?? []) as any[]).map((v): PentestFindingRow => ({
       key: `${r.run_id}:${v.finding_id}`, run_id: r.run_id, run_name: name, finding_id: v.finding_id, asset_id: v.asset_id ?? null,
       host: v.host || v.affected_host || v.external_target || '', lane: v.lane ?? null, severity: sev(v.severity), title: v.title ?? '(finding)',
       cve_id: v.cve_id ?? null, cvss: v.cvss ?? null, port: v.port ?? null, exploit_status: v.exploit_status || 'not-exploitable',
       exploitable: !!v.exploitable, armed: !!(v.exploitable && v.tool_available), tool: v.assigned_tool ?? null, source: v.source ?? null,
-      category: v.category ?? null, kev: !!v.kev, public_exploit: !!v.public_exploit, occurrences: v.occurrences ?? 1, exploited: confirmed.has(v.finding_id),
+      category: v.category ?? null, kev: !!v.kev, public_exploit: !!v.public_exploit, occurrences: v.occurrences ?? 1, exploited: confirmed.has(String(v.finding_id)),
       stage, target: name, launched: r.source, status: r.status, active, age_days: age,
     }));
     findings.push(...fs);
