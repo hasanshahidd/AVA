@@ -1,7 +1,6 @@
 """AI usage as connector data (risk_posture/ai_usage.py + telemetry "ai_usage"): the per-PC readings from the AI keys,
 AI observability and AI gateway tables, the PC's connector score, and option A (owner 2026-12-14): while AI usage
 counts, AI-made vulnerability findings (source "*:ai") leave the vuln dimension. sqlite, no network."""
-from datetime import date
 from types import SimpleNamespace
 
 from grc.modules.ai_observability.models import AiObsNetUsage, AiObsRuleHit
@@ -16,7 +15,7 @@ def _more(db):
         AiObsRuleHit(tenant_id=1, rule="unscanned", severity="low", source_id=2, host_asset_id=10, retired=True, created_at=AGO),
         AiObsRuleHit(tenant_id=1, rule="ai_service", severity="medium", source_id=2, subject="DeepSeek", created_at=AGO),
         # a script on PC-IDLE calling OpenAI directly (the tenant has an OpenAI connection): around the gateway
-        AiObsNetUsage(tenant_id=1, host_asset_id=12, day=date.today(), service="openai", user_name="", process="python.exe",
+        AiObsNetUsage(tenant_id=1, host_asset_id=12, day=AGO.date(), service="openai", user_name="", process="python.exe",
                       match="dns", origin="agent", first_seen=AGO, last_seen=AGO, minutes=3, connections=4),
     ])
     db.commit()
