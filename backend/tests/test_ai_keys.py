@@ -128,6 +128,14 @@ def test_validation_lets_hashes_and_guids_in_paths_pass(db):
         store_sightings(db, 1, 10, [item()] * 501, "agent", NOW)
 
 
+def test_validation_lets_project_paths_with_key_like_words_pass(db):
+    # the agent's sweep reports full paths: a key prefix inside a word is a folder name, not a key
+    where = r"C:\liztek\task-manager-app\risk-assessment-tool\.env"
+    assert store_sightings(db, 1, 10, [item(where=where, kind="file", scope="machine", user=None)], "agent", NOW)["stored"] == 1
+    with pytest.raises(InvalidSightings):
+        store_sightings(db, 1, 10, [item(where=r"C:\x\sk-proj-abcdefghijklmnop\.env", kind="file")], "agent", NOW)
+
+
 def _agent_api(db):
     app = FastAPI()
     app.include_router(ar.router)

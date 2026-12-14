@@ -26,8 +26,8 @@ MAX_USER = 128
 MAX_APP = 80
 _FP = re.compile(r"^[0-9a-f]{32}$")
 # a key itself in a text field: a known key prefix, or a long run mixing upper case, lower case and digits (hex
-# hashes and GUIDs in paths, one case only, pass)
-_PREFIXED = re.compile(r"(sk-|sk_|gsk_|xai-|hf_|AIza|pk-|rk-)[A-Za-z0-9_\-]{12,}")
+# hashes and GUIDs in paths, one case only, pass). A prefix inside a word ("task-manager-app") is not a key.
+_PREFIXED = re.compile(r"(?<![A-Za-z0-9])(sk-|sk_|gsk_|xai-|hf_|AIza|pk-|rk-)[A-Za-z0-9_\-]{12,}")
 _RUN = re.compile(r"[A-Za-z0-9_\-]{32,}")
 
 

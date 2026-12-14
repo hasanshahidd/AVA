@@ -3,12 +3,49 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+// keysIrregularOK: Go marks a OneDrive (cloud) file as irregular even when it is on the disk; keysCloudOnly decides.
+const keysIrregularOK = fs.ModeIrregular
+
+// keysCloudOnly: a file or folder whose data is not on this PC (OneDrive Files On-Demand and the like): reading it
+// would download it, so the sweep leaves it alone.
+func keysCloudOnly(d fs.DirEntry) bool {
+	const offline, recallOnOpen, recallOnDataAccess = 0x1000, 0x40000, 0x400000
+	info, err := d.Info()
+	if err != nil {
+		return true
+	}
+	a, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	return ok && a.FileAttributes&(offline|recallOnOpen|recallOnDataAccess) != 0
+}
+
+// keysFixedDrives: the root of every fixed (local disk) drive, e.g. C:\ and D:\.
+func keysFixedDrives() []string {
+	mask, err := windows.GetLogicalDrives()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for i := 0; i < 26; i++ {
+		if mask&(1<<uint(i)) == 0 {
+			continue
+		}
+		root := string(rune('A'+i)) + `:\`
+		if p, err := windows.UTF16PtrFromString(root); err == nil && windows.GetDriveType(p) == windows.DRIVE_FIXED {
+			out = append(out, root)
+		}
+	}
+	return out
+}
 
 // aiWinProfiles: every profile folder Windows lists (ProfileList), so a profile on another drive or a moved
 // Users folder is read too. The service accounts' profiles (under the Windows folder) are left out.

@@ -621,7 +621,7 @@ func report(apiToken string) error {
 		return fmt.Errorf("report failed (%d): %s", code, string(rb))
 	}
 	// AI provider keys on this PC (fingerprints only), with each hourly report
-	keysRun(apiToken)
+	keysStart(apiToken)
 
 	appsRun(apiToken)    // then read every no-login product on the list just sent
 	detailsRun(apiToken) // and every program in depth (at most every 6 hours)
@@ -1180,6 +1180,9 @@ func runAgent(stop <-chan struct{}) {
 			fmt.Fprintln(os.Stderr, "AI usage:", err)
 		}
 		usageRunning.Store(false)
+		for keysRunning.Load() { // the keys read the report started
+			time.Sleep(time.Second)
+		}
 		return
 	}
 	// side by side, none waits for another: a first CIS scan (minutes) must not hold back the AI history

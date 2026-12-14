@@ -1,9 +1,10 @@
 package main
 
-// AI provider API keys on this PC: environment variables and a FIXED list of AI tool config files per user, read
-// with the rules in ai_keys_rules.json (the agentless reader builds its scripts from the same file). Only a
-// fingerprint (first 32 hex of SHA-256) and the last 4 characters ever leave the PC. Pushed with each hourly report
-// as the full current set for this host (POST /api/agents/ai-keys).
+// AI provider API keys on this PC: environment variables, a FIXED list of AI tool config files per user, and a
+// bounded sweep of the homes and fixed drives (ai_keys_sweep.go), read with the rules in ai_keys_rules.json (the
+// agentless reader builds its scripts from the same file). Only a fingerprint (first 32 hex of SHA-256) and the last
+// 4 characters ever leave the PC. Pushed with each hourly report, in the background, as the full current set for
+// this host (POST /api/agents/ai-keys).
 
 import (
 	"crypto/sha256"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"avaagent/collectors"
@@ -41,6 +43,7 @@ type keysRules struct {
 	MinDistinct int                   `json:"min_distinct"`
 	MaxBytes    int64                 `json:"max_bytes"`
 	Files       map[string][]keysFile `json:"files"`
+	Sweep       keysSweepRules        `json:"sweep"`
 	UnixEnv     struct {
 		Machine string   `json:"machine"`
 		User    []string `json:"user"`
@@ -295,7 +298,28 @@ func keysCollect() []keyItem {
 	} else {
 		env = keysUnixEnv(keysR.UnixEnv.Machine, homes)
 	}
-	return keysScan(goos, homes, env)
+	sw := keysR.Sweep
+	items := append(keysScan(goos, homes, env), keysSweep(keysSweepRoots(goos, homes), keysFixedPaths(goos, homes),
+		sw.MaxFiles, sw.MaxDepth, time.Duration(sw.MaxSeconds)*time.Second)...)
+	items = keysDedupe(items)
+	if len(items) > keysMaxItems { // shortcut: past the server's cap the rest (by kind, path) is left out
+		items = items[:keysMaxItems]
+	}
+	return items
+}
+
+// keysRunning: one keys read at a time; the hourly report starts it in the background (the sweep takes up to
+// max_seconds) so the heartbeat never waits on it.
+var keysRunning atomic.Bool
+
+func keysStart(apiToken string) {
+	if !keysRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer keysRunning.Store(false)
+		keysRun(apiToken)
+	}()
 }
 
 // keysRun pushes the full current set; skipped (like the AI sweep) while AI discovery is off for the tenant.
