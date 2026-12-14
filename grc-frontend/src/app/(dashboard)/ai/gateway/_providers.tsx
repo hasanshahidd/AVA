@@ -459,7 +459,8 @@ export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => 
                     className="cursor-pointer border-b border-[#EEF1F4] hover:bg-[#F7FAFC]" data-ai-model-row={c.id}>
                     <td className={TD} style={{ overflowWrap: 'anywhere' }}>
                       <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(fromConn(c)); }} aria-label={`Open ${c.name}`}
-                        className={`cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-[#0F172A] hover:text-[#005B96] hover:underline ${focusRing}`}>{c.name}</button>
+                        className={`cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-[#0F172A] hover:text-[#005B96] hover:underline ${focusRing}`}>{c.source === 'caiva' ? "CAIVA's own model" : c.name}</button>
+                      {c.source === 'caiva' && <span className="block text-[11px] font-normal text-[#64748B]">no key of yours needed</span>}
                     </td>
                     <td className={TD}>{c.provider_label}</td>
                     <td className={`${TD} font-mono text-[11.5px]`} style={{ overflowWrap: 'anywhere' }}>{c.base_url}{c.allow_private_network && <span className="ml-1 font-sans text-[10.5px] text-[#9A6410]">private network</span>}</td>

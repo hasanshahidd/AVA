@@ -13,6 +13,7 @@ import { OneWindow } from '@/components/interactive/OneWindow';
 import { focusRing, T } from '@/lib/interactive/tokens';
 import { api, errText, KEYS, usd, type ExperimentBody, type Kind, type Meta, type RealSource, type Scorer, type SourceFilter } from '../_api';
 import { Box, BTN, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY } from '../_ui';
+import { CostLimit } from '../_cost';
 import { SOURCE_SETTINGS, SourceMark } from '../_real';
 
 const KINDS: { kind: Kind; title: string; text: string }[] = [
@@ -209,7 +210,7 @@ export default function NewTestPage() {
   return (
     <div className="flex min-h-0 flex-col" data-ai-eval-new>
       <EvalHeader title="New test" sub="Pick what to test, then what to check."
-        actions={<Link href="/ai/evaluations" className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</Link>} />
+        actions={<><CostLimit meta={m} /><Link href="/ai/evaluations" className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Cancel</Link></>} />
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-3 pb-4">
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="What to test" data-ai-eval-kind={f.kind}>
