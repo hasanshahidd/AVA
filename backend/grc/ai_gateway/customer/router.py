@@ -501,6 +501,22 @@ def revoke_key(key_id: int, request: Request, db: Session = Depends(get_db), use
     return stats.key_view(k, accts=stats.accounts(db, tid))
 
 
+@router.delete("/keys/{key_id}", description="Delete a revoked key from the list (its calls stay in the request log)")
+def delete_key(key_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    from .models import AiGatewayKeyUsage, AiGatewayReservation
+    tid = _tenant(db)
+    k = _key(db, tid, key_id)
+    if k.revoked_at is None:   # a live key is revoked first, so no app loses it by a slip
+        raise HTTPException(409, "Revoke the key before deleting it.")
+    for M in (AiGatewayKeyUsage, AiGatewayReservation):
+        db.query(M).filter(M.key_id == k.id).delete(synchronize_session=False)
+    _audit(request, db, user, tid, "delete", "ai_gateway_key", k.id, k.name, f"Deleted the AI gateway key {k.name}",
+           before=_audited(k))
+    db.delete(k)
+    db.commit()
+    return {"deleted": key_id}
+
+
 # ─── routes ──────────────────────────────────────────────────────────────────
 
 class RouteIn(BaseModel):

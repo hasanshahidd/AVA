@@ -6,8 +6,9 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
-import { Columns2, FlaskConical, Plus, Search, X } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Columns2, FlaskConical, Plus, Search, Trash2, X } from 'lucide-react';
+import { ConfirmHost, confirmDialog } from '../../helpdesk/_confirm';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { useUrlState } from '@/lib/interactive/nav';
@@ -70,6 +71,8 @@ export default function TestsPage() {
   const [qText, setQText] = useState('');
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<number[]>([]);
+  const [delErr, setDelErr] = useState<string | null>(null);
+  const qc = useQueryClient();
   const meta = useQuery({ queryKey: KEYS.meta, queryFn: api.meta });
   const list = useQuery({
     queryKey: [...KEYS.list, status, gate, model, query],
@@ -84,6 +87,15 @@ export default function TestsPage() {
   const none = !askedForResults && !!list.data && total === 0 && !status && !gate && !model && !query && !!meta.data?.can_edit;
   useEffect(() => { if (none) router.replace('/ai/evaluations/new'); }, [none, router]);
   const toggle = (id: number) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= 6 ? p : [...p, id]));
+  const removePicked = async () => {
+    const n = picked.length;
+    if (!(await confirmDialog({ title: n === 1 ? 'Delete this test?' : `Delete ${n} tests?`, danger: true, confirmLabel: 'Delete',
+      message: `${n === 1 ? 'The ticked test' : `The ${n} ticked tests`} and every answer and score are deleted.` }))) return;
+    setDelErr(null);
+    const failed = (await Promise.allSettled(picked.map((id) => api.remove(id)))).filter((r) => r.status === 'rejected');
+    if (failed.length) setDelErr(errText((failed[0] as PromiseRejectedResult).reason, `delete ${failed.length} of the tests`));
+    setPicked([]); qc.invalidateQueries({ queryKey: KEYS.list });
+  };
   const clear = () => { setStatus(null); setGate(null); setModel(null); setQText(''); setQuery(''); };
   const newTest = (
     <button type="button" disabled={!canEdit} onClick={() => router.push('/ai/evaluations/new')} className={PRIMARY} style={{ background: T.base }}
@@ -103,11 +115,17 @@ export default function TestsPage() {
                 <Columns2 size={14} aria-hidden /> Compare {picked.length}
               </Link>
             )}
+            {canEdit && picked.length >= 1 && (
+              <button type="button" onClick={removePicked} className={BTN} style={{ borderColor: T.border, color: T.danger }} data-action="delete-picked">
+                <Trash2 size={14} aria-hidden /> Delete {picked.length}
+              </button>
+            )}
             {newTest}
           </>
         )} />
       <OneWindow className="pr-1">
         <div className="flex flex-col gap-3 pb-4">
+          {delErr && <Failed text={delErr} />}
           {list.isError ? <Failed text={errText(list.error, 'view LLM evaluations')} retry={() => list.refetch()} />
             : list.isLoading ? <Loading what="the tests" />
               : !total ? (
@@ -118,7 +136,7 @@ export default function TestsPage() {
                 </div>
               ) : (
                 <Box title={`Results (${total})`} icon={FlaskConical} data-ai-eval-list=""
-                  sub={picked.length === 1 ? 'Tick one more test to compare.' : 'Click a test for its answers and scores. Tick two or more to compare them.'}>
+                  sub={picked.length === 1 ? 'Tick one more test to compare, or delete the ticked one.' : 'Click a test for its answers and scores. Tick tests to compare (two or more) or delete them.'}>
                   <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: T.border, background: T.subtle }}>
                     <form role="search" onSubmit={(e) => { e.preventDefault(); setQuery(qText.trim()); }} className="relative min-w-[180px] flex-1">
                       <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: T.faint }} aria-hidden />
@@ -152,7 +170,7 @@ export default function TestsPage() {
                         {rows.map((e) => (
                           <tr key={e.id} className="cursor-pointer border-b border-[#EEF1F4]" data-ai-eval-row={e.id} onClick={() => router.push(`/ai/evaluations/${e.id}`)}>
                             <td className={TD} onClick={(ev) => ev.stopPropagation()}>
-                              <input type="checkbox" checked={picked.includes(e.id)} onChange={() => toggle(e.id)} aria-label={`Compare ${e.name}`}
+                              <input type="checkbox" checked={picked.includes(e.id)} onChange={() => toggle(e.id)} aria-label={`Tick ${e.name}`}
                                 disabled={!picked.includes(e.id) && picked.length >= 6} />
                             </td>
                             <td className={TD}>
@@ -185,6 +203,7 @@ export default function TestsPage() {
               )}
         </div>
       </OneWindow>
+      <ConfirmHost />
     </div>
   );
 }

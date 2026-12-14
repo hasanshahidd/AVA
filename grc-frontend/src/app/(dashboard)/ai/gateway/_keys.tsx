@@ -25,6 +25,25 @@ const EMPTY: KeyBody = {
   name: '', owner: null, owner_type: null, owner_email: null, owner_team: null, app_tag: null, allowed_routes: null, budget_tokens: null, budget_usd: null, budget_mode: 'block',
   rpm_limit: null, tpm_limit: null, max_concurrent: null, max_output_tokens: null, expires_at: null, capture: true, connection_id: null,
 };
+/** The first key of an account just added (owner: "Save and get key"): every model of the account, no limits yet. */
+export async function firstKeyFor(connectionId: number, name: string): Promise<string> {
+  return (await apiClient.post<{ key: string }>('/ai-gateway/keys', { ...EMPTY, name, connection_id: connectionId })).data.key;
+}
+
+/** Delete a revoked key from the list, after a confirm; its past calls stay in Activity. */
+function useDeleteKey() {
+  const qc = useQueryClient();
+  const m = useMutation({
+    mutationFn: async (k: GatewayKey) => (await apiClient.delete(`/ai-gateway/keys/${k.id}`)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: QK.keys }),
+  });
+  const ask = async (k: GatewayKey) => {
+    if (await confirmDialog({ title: 'Delete key', danger: true, confirmLabel: 'Delete key',
+      message: `Delete the revoked key "${k.name}" from the list? Its past calls stay in Activity.` })) m.mutate(k);
+  };
+  return { ask, m };
+}
+
 const bodyOf = (k: GatewayKey): KeyBody => ({
   name: k.name, owner: k.owner, owner_type: k.owner_type, owner_email: k.owner_email, owner_team: k.owner_team, app_tag: k.app_tag,
   allowed_routes: k.allowed_routes, budget_tokens: k.budget_tokens, budget_usd: k.budget_usd, budget_mode: k.budget_mode,
@@ -195,7 +214,7 @@ export function KeyPanel({ panel, setPanel }: { panel: KeyPanelState; setPanel: 
   return (
     <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width={panel?.mode === 'created' || panel?.mode === 'issued' ? 'w-full max-w-2xl' : 'w-full max-w-xl'}
       title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created'
-        : panel?.mode === 'bulk' ? 'Issue keys for several people' : panel?.mode === 'issued' ? `${panel.keys.length} keys issued` : 'New CAIVA key'}</span>}
+        : panel?.mode === 'bulk' ? 'Issue keys for several people' : panel?.mode === 'issued' ? `${panel.keys.length} keys issued` : 'New key'}</span>}
       subtitle={panel?.mode === 'edit' ? `${panel.key.prefix}…${panel.key.last4}` : undefined}>
       {panel?.mode === 'created' ? <OneTimeKey value={panel.value} connectionId={panel.connectionId} onDone={() => setPanel(null)} />
         : panel?.mode === 'issued' ? <IssuedList keys={panel.keys} connectionId={panel.connectionId} onDone={() => setPanel(null)} />
@@ -214,19 +233,21 @@ export function AccountKeys({ keys, canEdit, onNew, onEdit, openRequests }: {
   keys: GatewayKey[]; canEdit: boolean; onNew: () => void; onEdit: (k: GatewayKey) => void; openRequests?: (f: Record<string, string>) => void;
 }) {
   const live = keys.filter((k) => k.status !== 'revoked');
+  const del = useDeleteKey();
   return (
     <div className="flex flex-col gap-1.5" data-account-keys>
+      {del.m.isError && <Failed message={errText(del.m.error, 'delete')} />}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>CAIVA keys for this account ({live.length})</span>
-        {canEdit && <button type="button" className={`${btn} inline-flex items-center gap-1`} style={{ borderColor: T.base, color: T.base, background: '#fff' }} onClick={onNew} data-action="new-account-key">
-          <Plus size={13} aria-hidden /> New CAIVA key for this account</button>}
+        <span className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>Key for this account</span>
+        {canEdit && !live.length && <button type="button" className={`${btn} inline-flex items-center gap-1`} style={{ borderColor: T.base, color: T.base, background: '#fff' }} onClick={onNew} data-action="new-account-key">
+          <Plus size={13} aria-hidden /> Get a key</button>}
       </div>
-      {!live.length ? <p className="m-0 text-[12px]" style={{ color: T.muted }}>No key yet: apps need a CAIVA key to call this account through the gateway.</p> : (
+      {!keys.length ? <p className="m-0 text-[12px]" style={{ color: T.muted }}>No key yet. Apps use a key from here; your provider key stays in CAIVA.</p> : (
         <table className={`w-full table-fixed border-collapse ${DENSE}`}>
           <colgroup><col /><col /><col style={{ width: 150 }} /><col style={{ width: 180 }} />{canEdit && <col style={{ width: 70 }} />}</colgroup>
           <thead><tr><th className={TH}>Key</th><th className={TH}>Owner</th><th className={TH}>Last used</th><th className={TH}>Budget this month</th>{canEdit && <th className={TH}><span className="sr-only">Actions</span></th>}</tr></thead>
           <tbody>
-            {live.map((k) => (
+            {keys.map((k) => (
               <tr key={k.id} className="border-b border-[#EEF1F4] last:border-0" data-account-key={k.id}>
                 <td className={`${TD} truncate`} title={k.name}>
                   {openRequests ? <button type="button" onClick={() => openRequests({ key_id: String(k.id) })} className={`max-w-full truncate text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{k.name}</button>
@@ -239,7 +260,9 @@ export function AccountKeys({ keys, canEdit, onNew, onEdit, openRequests }: {
                   <UsageBar value={k.budget.pct} title={budgetText(k) || 'Budget used'} />
                   <span className="block truncate text-[10.5px]" style={{ color: T.muted }}>{budgetText(k) || <>{compact(k.month.tokens)} tokens · <CostTotal cost={k.month.cost_usd} unpriced={k.month.unpriced} /></>}</span>
                 </td>
-                {canEdit && <td className={`${TD} text-right`}><button type="button" className={btn} style={{ borderColor: T.border, color: T.ink2 }} onClick={() => onEdit(k)} aria-label={`Edit ${k.name}`}>Edit</button></td>}
+                {canEdit && <td className={`${TD} text-right`}>{k.status === 'revoked'
+                  ? <button type="button" className={btn} style={{ borderColor: '#FECACA', color: T.danger }} disabled={del.m.isPending} onClick={() => del.ask(k)} aria-label={`Delete ${k.name}`}>Delete</button>
+                  : <button type="button" className={btn} style={{ borderColor: T.border, color: T.ink2 }} onClick={() => onEdit(k)} aria-label={`Edit ${k.name}`}>Edit</button>}</td>}
               </tr>
             ))}
           </tbody>
@@ -259,6 +282,7 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
     mutationFn: async (k: GatewayKey) => (await apiClient.post(`/ai-gateway/keys/${k.id}/revoke`)).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.keys }),
   });
+  const del = useDeleteKey();
   const askRevoke = async (k: GatewayKey) => {
     if (await confirmDialog({ title: 'Revoke key', danger: true, confirmLabel: 'Revoke key',
       message: `Revoke "${k.name}" (${k.prefix}…${k.last4})? Apps using it are refused at once. This cannot be undone.` })) revoke.mutate(k);
@@ -274,6 +298,7 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
   return (
     <div className="flex flex-col gap-3 pb-4" data-ai-gateway-keys>
       {revoke.isError && <Failed message={errText(revoke.error)} />}
+      {del.m.isError && <Failed message={errText(del.m.error, 'delete')} />}
       {routes.data && !caiva && (
         <p className="m-0 rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: '#92400E' }}>
           CAIVA&apos;s own model is not set up on this server (it needs CAIVA&apos;s AI key). Use your own AI account on the next tab.
@@ -363,7 +388,9 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
                     </td>
                     {canEdit && (
                       <td className={`${TD} text-right`}>
-                        {k.status !== 'revoked' && (
+                        {k.status === 'revoked' ? (
+                          <button type="button" className={btn} style={{ borderColor: '#FECACA', color: T.danger }} disabled={del.m.isPending} onClick={() => del.ask(k)} aria-label={`Delete ${k.name}`}>Delete</button>
+                        ) : (
                           <span className="inline-flex gap-1.5">
                             <button type="button" className={btn} style={{ borderColor: T.border, color: T.ink2 }} onClick={() => setPanel({ mode: 'edit', key: k })} aria-label={`Edit ${k.name}`}>Edit</button>
                             <button type="button" className={btn} style={{ borderColor: '#FECACA', color: T.danger }} disabled={revoke.isPending} onClick={() => askRevoke(k)} aria-label={`Revoke ${k.name}`}>Revoke</button>

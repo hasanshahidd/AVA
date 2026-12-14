@@ -224,6 +224,15 @@ def test_revoked_expired_unknown_and_other_tenant_keys_are_refused(env):
     assert env["seen"] == []                                 # nothing reached the provider
 
 
+def test_only_a_revoked_key_can_be_deleted(env):
+    k = setup_gateway(env)
+    assert api(env).delete(f"/ai-gateway/keys/{k['id']}").status_code == 409      # live: revoke first
+    api(env).post(f"/ai-gateway/keys/{k['id']}/revoke")
+    assert api(env).delete(f"/ai-gateway/keys/{k['id']}").json() == {"deleted": k["id"]}
+    assert all(x["id"] != k["id"] for x in api(env).get("/ai-gateway/keys").json()["keys"])
+    assert api(env).delete(f"/ai-gateway/keys/{k['id']}").status_code == 404
+
+
 def test_key_route_allow_list_and_models_endpoint(env):
     k = setup_gateway(env, key_extra={"allowed_routes": ["chat-default"]})
     cid = connect(env, name="second")

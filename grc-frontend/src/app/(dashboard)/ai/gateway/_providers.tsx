@@ -20,7 +20,7 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { HowThisWorks } from '../../helpdesk/_how';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { KeyWatch, WhereUsedPanel, useRefreshKeys } from './_key_usage';
-import { AccountKeys, KeyPanel, type KeyPanelState } from './_keys';
+import { AccountKeys, KeyPanel, firstKeyFor, type KeyPanelState } from './_keys';
 import { QK, getKeys, getRoutes, type Route } from './_api';
 
 type Provider = { key: string; label: string; self_hosted: boolean; default_url: string | null };
@@ -213,14 +213,14 @@ function CallNames({ models, routes }: { models: string[]; routes: Route[] }) {
   return (
     <p className="rounded-md border px-3 py-2 text-[12px]" style={{ borderColor: T.border, background: '#F7FAFC', color: T.ink2 }} data-call-names>
       Apps will call these models by name: {all.map((n, i) => <span key={n}>{i ? ', ' : ''}<code className="font-mono" style={{ color: T.text }}>{n}</code></span>)}.
-      <span className="block text-[11px]" style={{ color: T.muted }}>They work as soon as you save; give an app a CAIVA key for this account to use them.</span>
+      <span className="block text-[11px]" style={{ color: T.muted }}>Apps reach them with a key of this account; the provider key itself stays in CAIVA.</span>
     </p>
   );
 }
 
-function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWhere, onMakeKey }: {
+function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWhere, onKey }: {
   f: Form; conn: Conn | null; providers: Provider[]; routes: Route[]; ro: boolean; onClose: () => void; onSaved: (c: Conn | null) => void; onWhere: (id: number) => void;
-  onMakeKey?: (connectionId: number) => void;
+  onKey?: (connectionId: number, key: string) => void;   // a new account: saved, then its first key shown
 }) {
   const [form, setForm] = useState<Form>(f);
   const [base, setBase] = useState<Form>(f);   // as last saved: a saved key stays only for the same provider and address
@@ -236,6 +236,10 @@ function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWh
       const c = saved ? (await apiClient.put<Conn>(`/ai-models/connections/${form.id}`, body(form))).data
         : (await apiClient.post<Conn>('/ai-models/connections', body(form))).data;
       setForm(fromConn(c)); setBase(fromConn(c)); onSaved(c); setMsg('Saved.');
+      if (!saved && onKey) {
+        try { onKey(c.id, await firstKeyFor(c.id, c.name)); }
+        catch (e) { setMsg(`Saved, but the key could not be made: ${errText(e)}. Use "Get a key" under the account.`); }
+      }
     } catch (e) { setMsg(errText(e)); } finally { setBusy(''); }
   };
   const runTest = async () => {
@@ -289,7 +293,7 @@ function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWh
             <button type="button" onClick={onClose} className={btn} style={{ borderColor: T.border, color: T.ink2 }}>Close</button>
             <button type="button" disabled={ro || !!busy} onClick={save} data-action="save"
               className="rounded-md px-3.5 py-1.5 text-[12.5px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50" style={{ background: T.base }}>
-              {busy === 'save' ? 'Saving…' : 'Save'}
+              {busy === 'save' ? 'Saving…' : !saved && onKey ? 'Save and get key' : 'Save'}
             </button>
           </div>
         </div>
@@ -339,11 +343,6 @@ function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWh
           <span>Allow private network addresses (a model server on the LAN, such as Ollama or LM Studio). Cloud metadata and link-local addresses are always refused.</span>
         </label>
         {msg && <p role="status" className="text-[12px] font-semibold" style={{ color: msg === 'Saved.' ? T.success : T.danger }}>{msg}</p>}
-        {msg === 'Saved.' && form.id != null && onMakeKey && !ro && (
-          <button type="button" onClick={() => onMakeKey(form.id as number)} className={`${btn} self-start`} style={{ borderColor: T.base, color: T.base }} data-action="make-key">
-            New CAIVA key for this account →
-          </button>
-        )}
         {saved && (
           <div className="flex flex-col gap-2 border-t pt-3" style={{ borderColor: T.border }}>
             <button type="button" onClick={runTest} disabled={ro || !!busy} data-action="test" className={`${btn} inline-flex items-center gap-1.5 self-start`} style={{ borderColor: T.base, color: T.base }}>
@@ -522,7 +521,7 @@ export function ProvidersTab({ openRequests }: { openRequests?: (f: Record<strin
       </div>
       {open && <ConnectionForm f={open} conn={d.connections.find((c) => c.id === open.id) ?? null} providers={d.providers} routes={routes} ro={ro}
         onClose={() => setOpen(null)} onSaved={refresh} onWhere={(id) => { setOpen(null); setWhere(id); }}
-        onMakeKey={(connectionId) => { setOpen(null); setKeyPanel({ mode: 'new', connectionId }); }} />}
+        onKey={(connectionId, value) => { setOpen(null); kq.refetch(); setKeyPanel({ mode: 'created', value, connectionId }); }} />}
       <KeyPanel panel={keyPanel} setPanel={setKeyPanel} />
       {where != null && <WhereUsedPanel connId={where} canEdit={d.can_edit} onClose={() => setWhere(null)} />}
     </div>
