@@ -142,7 +142,7 @@ def test_detail_sections(db):
     assert d["host"] == {"id": 10, "name": "PC-ALICE", "ip": "10.0.0.10", "in_inventory": True}
     # (a) keys: the bank's first, matched; the personal key shown as gone
     bank, gone = d["keys"]
-    assert bank["account"] == {"id": 5, "name": "OpenAI prod"} and bank["hint"] == "WXYZ" and bank["gone_at"] is None
+    assert bank["account"] == {"id": 5, "name": "OpenAI prod", "provider": "openai", "kind": "own"} and bank["hint"] == "WXYZ" and bank["gone_at"] is None
     assert gone["account"] is None and gone["gone_at"] and gone["where"] == "ANTHROPIC_API_KEY"
     # (b) traffic: program -> service
     (row,) = d["traffic"]["rows"]
