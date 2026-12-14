@@ -564,7 +564,8 @@ def test_get_config_lists_every_connector_and_only_connected_ones_count(monkeypa
     # every connector of the registry is listed (91), also those that put nothing on an asset: no bar for them
     from grc.modules.connectors.registry import list_providers
     boxes = {b["key"]: b for t in out["types"] for b in t["sources"]}
-    assert set(boxes) == {p.provider for p in list_providers() if not p.internal and p.category}
+    assert set(boxes) == {p.provider for p in list_providers() if not p.internal and p.category} | {"caiva_ai"}
+    assert boxes["caiva_ai"]["builtin"] and [t["group"] for t in out["types"] if t["key"] == "ai_usage"] == ["internal"]
     assert boxes["zendesk"].get("scores") is False and boxes["fireflies"].get("scores") is False and "scores" not in boxes["defender"]
     s.add_all([IntegrationConnection(tenant_id=1, integration_type="defender", category="edr", connection_name="mde", console_url="https://fixture.invalid",
                                      is_active=True, status="connected"),

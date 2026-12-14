@@ -27,7 +27,8 @@ export type TelConfig = { version: number; enabled: boolean; weight: number; ext
 export type TelCheck = { key: string; label: string; points: string; source: string; default_enabled: boolean };
 /** A box on the admin page: every connector of a type; only a connected one can be opened and set. */
 /** scores false = the connector puts nothing on an asset (transcription, a ticketing tool without asset fields): listed, never a bar */
-export type TelSource = { key: string; label: string; added: boolean; connected: boolean; checks: TelCheck[]; scores?: false };
+/** builtin = CAIVA's own reading (AI usage), not a connector to add */
+export type TelSource = { key: string; label: string; added: boolean; connected: boolean; checks: TelCheck[]; scores?: false; builtin?: boolean };
 /** `group`: the assets the type's connectors score: "external" = websites (EASM), "internal" = the rest. */
 export type TelGroup = 'internal' | 'external';
 export type TelType = { key: string; label: string; group: TelGroup; fresh_days: number; sources: TelSource[]; scores?: false };

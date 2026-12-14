@@ -146,7 +146,6 @@ export default function RiskPostureWorkspace() {
   const R: Filters = { rollup: '1' };
   const rolled = useMemo(() => applyRiskFilters(allAssets, merge(pf.filters, { rollup: '1' })), [allAssets, pf.filters]);
   const summary = q.data?.summary;
-  const sweep = q.data?.sweep_hosts ?? [];
   const weights = q.data?.weights ?? {};
 
   const D = useMemo(() => {
@@ -202,7 +201,6 @@ export default function RiskPostureWorkspace() {
   // differ when external domains fold subdomains in, so label the host figure to
   // keep "6 assets" and a 12-host list from reading like a contradiction.
   const hosts = n({});
-  const hostNote = hosts !== total ? ` (${nfmt(hosts)} hosts)` : '';
 
   // Risk Posture scores managed inventory hosts = the register's default basis; side / criticality mean the same there.
   const inventoryHref = registerUrl('/assets', {
@@ -262,20 +260,8 @@ export default function RiskPostureWorkspace() {
   const concentration = applyRiskFilters(allAssets, merge(pf.filters, search.filters), search.q || undefined, search.matchOn) as AssetRow[];   // empty box: the page search (?pf.q) applies
   return (
     <Shell>
-      {/* ── Hero strip — the only full-width element ── */}
-      <section className={`flex flex-wrap items-center gap-x-6 gap-y-3 rounded-[14px] border border-[#E2E5EC] bg-white px-4 py-3 ${CARD_SHADOW}`} style={{ borderLeft: `3px solid ${T.base}` }}>
-        <div className="min-w-0 flex-1 basis-[320px]">
-          <Eyebrow>Executive summary</Eyebrow>
-          <p className="m-0 mt-0.5 text-[13.5px] leading-[1.5]">
-            {avg == null ? (
-              <>No asset has a risk score yet — connect telemetry or run a scan to measure posture across <N f={R} v={total} label="All managed assets" /> assets{hostNote}.</>
-            ) : (
-              <>Mean asset risk is <Drill entity="riskAssets" filters={{ ...R, scored: '1' }} label="Scored assets behind the mean risk" title="Scored assets, highest risk first" variant="text" as="span" className="font-semibold text-[#0F172A]">{avg}</Drill>/100 (<BandWord k={avgBand} />) across <N f={R} v={total} label="All managed assets" /> assets{hostNote} — <N f={{ ...R, band: 'severe' }} v={severe} label="Severe assets" /> severe, <N f={{ ...R, band: 'elevated' }} v={elevated} label="Elevated assets" /> elevated.
-                {' '}External <N f={{ ...R, side: 'external' }} v={extCount} label="External assets" /> avg <Drill entity="riskAssets" filters={{ ...R, side: 'external', scored: '1' }} label="External scored assets behind this average" variant="text" as="span" className="font-semibold text-[#0F172A]">{D.extAvg ?? '—'}</Drill> · internal <N f={{ ...R, side: 'internal' }} v={intCount} label="Internal assets" /> avg <Drill entity="riskAssets" filters={{ ...R, side: 'internal', scored: '1' }} label="Internal scored assets behind this average" variant="text" as="span" className="font-semibold text-[#0F172A]">{D.intAvg ?? '—'}</Drill>.
-                {sweep.length > 0 && <>{' '}<Drill entity="assets" scope="none" filters={{ id: sweep.map((a) => a.id).join(',') }} count={sweep.length} label="Sweep-only hosts (scored, outside this roll-up)" variant="text" as="span" className="font-semibold text-[#0F172A]">{nfmt(sweep.length)}</Drill> sweep-only {sweep.length === 1 ? 'host is' : 'hosts are'} scored on {sweep.length === 1 ? 'its' : 'their'} own page ({sweep.map((a) => `${a.name} ${a.score ?? '—'}`).join(', ')}) but not counted here: never logged into, so not managed inventory.</>}</>
-            )}
-          </p>
-        </div>
+      {/* page toolbar (the owner dropped the executive-summary sentence, 2026-12-14) */}
+      <section className="flex flex-wrap items-center justify-end gap-x-6 gap-y-3">
         <div className="flex items-center gap-3 text-[11.5px] text-[#64748B]">
           <span>Scored <N f={{ ...R, scored: '1' }} v={scoredCount} label="Scored assets" /> of <N f={R} v={total} label="All managed assets" /> · live</span>
           {/* cross-page: the same hosts in the Inventory register, the page filters carried as ?f.* (a filter the register cannot apply shows there as "not applied") */}

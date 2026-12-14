@@ -83,7 +83,34 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     }},
     # EASM connectors score external assets (websites) only: see group_of.
     "easm_source": {"label": "EASM", "weight": 10, "fresh_days": 30, "factors": {}},
+    # CAIVA's AI governance on each PC (ai_usage.py), one built-in source. While it counts, AI-made vulnerability
+    # findings (source "*:ai") leave the vuln dimension so a signal is not counted twice (ai_counts).
+    "ai_usage": {"label": "AI usage", "weight": 15, "fresh_days": 30, "factors": {
+        "approval":           {"label": "AI tools not approved", "weight": 15, "kind": "attr", "source": "asset.platform_properties.ai_rollup.factor_scores.approval",
+                               "points": "rejected tool = full · not yet reviewed 60%"},
+        "keys":               {"label": "AI provider keys on the PC", "weight": 15, "kind": "attr", "source": "AI keys found on the PC (grc_ai_key_sightings)",
+                               "points": "a key the bank registered in CAIVA = full · any other key 80%"},
+        "data_leak":          {"label": "Sensitive data sent to AI in prompts", "weight": 15, "kind": "attr", "source": "AI observability rule hits: data leak (30 days)",
+                               "points": "secret = full · personal data 70%"},
+        "risky_tool":         {"label": "Risky AI tool or command runs", "weight": 10, "kind": "attr", "source": "AI observability rule hits: risky tool (30 days)",
+                               "points": "any = 80%"},
+        "exposure":           {"label": "AI programs listening on the network", "weight": 10, "kind": "attr", "source": "asset.platform_properties.ai_rollup.factor_scores.exposure",
+                               "points": "no login = full · with login 50%"},
+        "mcp_capability":     {"label": "AI agent tools (MCP) with shell or file access", "weight": 10, "kind": "attr", "source": "asset.platform_properties.ai_rollup.factor_scores.mcp_capability",
+                               "points": "shell / file access = full · other MCP tools 50%"},
+        "gateway_bypass":     {"label": "AI traffic going around the CAIVA gateway", "weight": 10, "kind": "attr", "source": "AI gateway: going around the gateway (30 days)",
+                               "points": "a program (not a browser) calling an AI provider directly = 70%"},
+        "unapproved_service": {"label": "AI services contacted that are not approved", "weight": 5, "kind": "attr", "source": "AI observability rule hits: AI service (30 days)",
+                               "points": "any = 60%"},
+        "gateway_blocks":     {"label": "Gateway blocks and refused keys", "weight": 5, "kind": "attr", "source": "AI gateway requests and refusals (30 days)",
+                               "points": "blocked / redacted calls, revoked or expired keys still used = 50%"},
+        "unscanned":          {"label": "AI content not scanned", "weight": 5, "kind": "attr", "source": "AI observability rule hits: not scanned (30 days)",
+                               "points": "any = 30%"},
+    }},
 }
+# CAIVA's own readings: one built-in source per type (no connector to add).
+BUILTIN: Dict[str, Dict[str, str]] = {"ai_usage": {"key": "caiva_ai", "label": "CAIVA AI governance"}}
+_BUILTIN_LABEL = {b["key"]: b["label"] for b in BUILTIN.values()}
 # Categories that are not asset telemetry: vulnerability scanners are already the "vuln" dimension (no double count).
 NOT_TELEMETRY = {"ticketing", "collab", "transcribe", "vuln_scanner", "cloud", "compliance"}
 _GENERIC_FACTORS = {"alerts": {"label": "Alerts on the host", "weight": 100, "kind": "severity", "source": "events[].severity",
@@ -155,13 +182,13 @@ def provider_label(key: str) -> str:
 
 
 def source_label(src: str) -> str:
-    """Display name of a source (a connector)."""
-    return provider_label(src)
+    """Display name of a source: a built-in CAIVA source, or a connector."""
+    return _BUILTIN_LABEL.get(src) or provider_label(src)
 
 
 def type_sources(ck: str, c: Dict[str, Any]) -> List[str]:
-    """Every source a type can have: each registered connector of the type."""
-    return list(c.get("providers") or [])
+    """Every source a type can have: its built-in CAIVA source (if any), then each registered connector of the type."""
+    return ([BUILTIN[ck]["key"]] if ck in BUILTIN else []) + list(c.get("providers") or [])
 
 
 def source_items(ck: str, c: Dict[str, Any], src: str) -> Dict[str, Dict[str, Any]]:
@@ -415,6 +442,18 @@ def convert_old(raw: Dict[str, Any], cat: Dict[str, Dict[str, Any]]) -> Dict[str
     return out
 
 
+def ai_counts(cfg: Dict[str, Any]) -> bool:
+    """Whether AI usage adds to internal assets' scores. While it does, AI-made vulnerability findings stay out of the
+    vuln dimension (owner's option A, 2026-12-14): each AI signal counts once, here."""
+    if not cfg.get("enabled") or float(cfg.get("weight") or 0) <= 0:
+        return False
+    s = (((cfg.get("categories") or {}).get("ai_usage") or {}).get("sources") or {}).get(BUILTIN["ai_usage"]["key"])
+    if not isinstance(s, dict):
+        return True   # never saved: the default counts
+    return float(s.get("share", 0)) > 0 and any(isinstance(e, dict) and e.get("enabled") and float(e.get("share") or 0) > 0
+                                               for e in (s.get("items") or {}).values())
+
+
 def resolve_config(db, tenant_id: int) -> Dict[str, Any]:
     """This tenant's connector-data settings: Tenant.settings['risk_telemetry'] over the defaults (the same
     per-tenant settings store the room-scan criticality weights use). An old-shape config is converted; a stored
@@ -594,7 +633,9 @@ def load_index(db, tenant_id: int, now: Optional[datetime] = None) -> Dict[str, 
         if hit:
             by_asset.setdefault(hit[0], []).append(rec)
     cmdb = [c for c in conns if (c.category or "").lower() == "cmdb"]
+    from .ai_usage import read as read_ai
     index = {
+        "ai": read_ai(db, tenant_id, now),
         "now": now, "records": records, "by_asset": by_asset,
         "connections": [{"id": c.id, "name": c.connection_name, "provider": c.integration_type, "category": (c.category or "").lower(),
                          "status": c.status, "is_active": bool(c.is_active), "last_sync_at": c.last_sync_at} for c in conns],
@@ -658,6 +699,10 @@ def _attr_factor(cat_key: str, fkey: str, asset, index: Dict[str, Any], is_exter
         return None   # "lifecycle" is read per CMDB connector: _attr_by_source
     if cat_key == "edr" and fkey == "no_edr":
         return _no_edr_factor(asset, pp, index, is_external)
+    if cat_key == "ai_usage" and not is_external:
+        from .ai_usage import ROLLUP_KEYS, rollup_reading
+        got = rollup_reading(pp, fkey) if fkey in ROLLUP_KEYS else (index.get("ai") or {}).get(asset.id, {}).get(fkey)
+        return (*got, [BUILTIN["ai_usage"]["key"]]) if got else None
     return None
 
 

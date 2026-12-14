@@ -584,6 +584,15 @@ def _cis_gap(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     }
 
 
+def _counted_links(db: Session, tenant_id: int, links: list) -> list:
+    """The findings the vuln dimension counts: all of them, except AI-made ones (source "*:ai") while AI usage counts
+    in connector data, which scores those signals itself (owner's option A, 2026-12-14)."""
+    from .telemetry import ai_counts, resolve_config
+    if not links or not ai_counts(resolve_config(db, tenant_id)):
+        return links
+    return [v for v in links if not str(getattr(v, "source", None) or "").endswith(":ai")]
+
+
 def _vuln_score(
     db: Session, tenant_id: int, asset_id: int,
     *, persist: bool = True,
@@ -614,6 +623,7 @@ def _vuln_score(
         )
         .all()
     )
+    links = _counted_links(db, tenant_id, links)
     if not links:
         return {
             "score": 0.0, "known": False,

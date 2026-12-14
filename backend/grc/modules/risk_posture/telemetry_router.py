@@ -58,6 +58,11 @@ def _present(db: Session, tenant_id: int, cat: Optional[Dict[str, Any]]):
             continue
         mine = added.setdefault(meta.category, {})
         mine[p] = mine.get(p, False) or bool(active and status == "connected")
+    for ck, b in tel.BUILTIN.items():   # CAIVA's own source: "connected" once any PC has its data
+        if cat is not None and ck in cat:
+            from .ai_usage import has_data, read
+            if has_data(db, tenant_id, read(db, tenant_id)):
+                added.setdefault(ck, {})[b["key"]] = True
     return added
 
 
@@ -83,11 +88,16 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     migrated = isinstance(stored, dict) and ("version" not in stored or any(
         isinstance(c, dict) and "share" in c for c in (stored.get("categories") or {}).values()))
     defaults = tel.with_connector_shares_100(tel.default_config(cat), visible)
-    cfg = defaults if stored is None else tel.with_connector_shares_100(tel.resolve_config(db, tenant_id), visible) if migrated \
+    # a config saved before a built-in source existed gets its connected bars rescaled to 100 with it (scores do not change)
+    new_builtin = isinstance(stored, dict) and any(
+        not ((((stored.get("categories") or {}).get(ck) or {}).get("sources") or {}).get(b["key"])) and added.get(ck, {}).get(b["key"])
+        for ck, b in tel.BUILTIN.items())
+    cfg = defaults if stored is None else tel.with_connector_shares_100(tel.resolve_config(db, tenant_id), visible) if migrated or new_builtin \
         else tel.resolve_config(db, tenant_id)
 
     def box(ck: str, src: str) -> Dict[str, Any]:
         return {"key": src, "label": tel.source_label(src), "added": src in added.get(ck, {}), "connected": bool(added.get(ck, {}).get(src)),
+                "builtin": src in tel.BUILTIN.get(ck, {}).values(),
                 "checks": [{"key": fk, "label": f["label"], "points": f["points"], "source": f["source"],
                             "default_enabled": bool(f.get("enabled", True))}
                            for fk, f in tel.source_items(ck, cat[ck], src).items() if f["kind"] != "field"]}

@@ -10,7 +10,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Boxes, ChevronDown, ChevronRight, Cpu, Fingerprint, Globe, MessageSquare, Mic, Plug, ShieldAlert, Ticket, Users } from 'lucide-react';
+import { Activity, Bot, Boxes, ChevronDown, ChevronRight, Cpu, Fingerprint, Globe, MessageSquare, Mic, Plug, ShieldAlert, Ticket, Users } from 'lucide-react';
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
 import { telemetryApi, type TelConfig, type TelGroup, type TelSource, type TelType } from '@/lib/interactive/telemetry';
 import { Box } from '../../ai-guardrails/_box';
@@ -23,7 +23,7 @@ type Props = { cfg: TelConfig; setCfg: (c: TelConfig) => void; defaults: TelConf
 
 const ICON: Record<string, typeof Cpu> = {
   edr: Cpu, siem: Activity, identity: Fingerprint, pentest: ShieldAlert, cmdb: Boxes,
-  easm_source: Globe, collab: MessageSquare, ticketing: Ticket, directory: Users, transcribe: Mic,
+  easm_source: Globe, collab: MessageSquare, ticketing: Ticket, directory: Users, transcribe: Mic, ai_usage: Bot,
 };
 
 function SourceBox({ ty, s, cfg, setCfg, editable, active, onOpen }:
@@ -47,7 +47,9 @@ function SourceBox({ ty, s, cfg, setCfg, editable, active, onOpen }:
       </button>
       {s.scores === false ? (
         <p className="m-0 text-[10.5px] text-slate-500">Puts no data on assets, so it can&apos;t change a score.</p>
-      ) : s.connected ? null : (
+      ) : s.connected ? null : s.builtin ? (
+        <p className="m-0 text-[10.5px] text-slate-500">CAIVA&apos;s own reading: it counts once AI governance finds AI on a PC.</p>
+      ) : (
         <Link href="/admin/connectors" className="text-[10.5px] font-medium text-[#005B96] hover:underline">Connect it first to use it: open Connectors →</Link>
       )}
       {s.scores === false ? null : <div className="flex items-center gap-2">
