@@ -43,6 +43,14 @@ export default function RiskScoringPage() {
   // connector data: the visible types and every connector's ticked shares must add up to 100
   const telIssues = cfg && cq.data ? telProblems(cfg, cq.data.types) : [];
 
+  // closing or reloading the tab with unsaved changes asks first
+  useEffect(() => {
+    if (!changes) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [changes]);
+
   const discard = () => {
     if (savedMain) setMain(savedMain);
     if (cq.data) setCfg(cq.data.config);
@@ -75,7 +83,7 @@ export default function RiskScoringPage() {
 
   return (
     <div className="flex min-h-0 flex-col gap-3 pb-6" data-risk-scoring-admin>
-      <header className="sticky top-0 z-20 -mx-1 flex flex-wrap items-end justify-between gap-3 border-b bg-white/95 px-1 pb-3 pt-1 backdrop-blur" style={{ borderColor: T.border }}>
+      <header className="sticky -top-4 z-20 -mx-1 -mt-4 flex flex-wrap items-end justify-between gap-3 border-b bg-white/95 px-1 pb-3 pt-5 backdrop-blur lg:-top-5 lg:-mt-5 lg:pt-6" style={{ borderColor: T.border }}>
         <div className="min-w-0">
           <nav aria-label="Breadcrumb" className="text-[11.5px]" style={{ color: T.muted }}>
             <Link href="/admin" className="hover:underline">Administration</Link> <span aria-hidden>›</span> Risk scoring

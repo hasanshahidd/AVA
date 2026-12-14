@@ -8,6 +8,7 @@
  * ?addField=<provider>:<key> opens that connector and ticks that field (the "Use in Risk Posture" link on an asset).
  */
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Activity, Boxes, ChevronDown, ChevronRight, Cpu, Fingerprint, Globe, MessageSquare, Plug, ShieldAlert, Ticket, Users } from 'lucide-react';
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
@@ -40,9 +41,12 @@ function SourceBox({ ty, s, cfg, setCfg, editable, active, onOpen }:
               <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">Connected</span>
               <GroupChip group={ty.group} />
             </span>
-            : <span className="text-[10.5px] text-slate-400">{s.added ? 'Added, not connected' : 'Not connected'} · connect it first to open it</span>}
+            : <span className="text-[10.5px] text-slate-400">{s.added ? 'Added, not connected' : 'Not connected'}</span>}
         </span>
       </button>
+      {s.connected ? null : (
+        <Link href="/admin/connectors" className="text-[10.5px] font-medium text-[#005B96] hover:underline">Connect it first to use it: open Connectors →</Link>
+      )}
       <div className="flex items-center gap-2">
         <input type="range" min="0" max="100" step="1" value={share} disabled={!editable || !s.connected} aria-label={`${s.label} share, percent`}
           onChange={(e) => setCfg(withShare(cfg, ty.key, s.key, Number(e.target.value)))}
