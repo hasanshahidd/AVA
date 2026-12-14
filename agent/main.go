@@ -37,6 +37,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"avaagent/collectors"
@@ -89,7 +90,7 @@ func loadConfig() {
 	}
 	// Proxy (optional): a corporate outbound proxy, e.g. "http://proxy.bank.local:8080".
 	var c struct{ URL, Tenant, Enroll, Proxy string }
-	if err := json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &c); err != nil {   // a PowerShell 5.1 UTF-8 BOM
+	if err := json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &c); err != nil { // a PowerShell 5.1 UTF-8 BOM
 		fmt.Fprintf(os.Stderr, "config.json is not valid JSON, so its URL/tenant/enrollment token are NOT used: %v\n", err)
 		return
 	}
@@ -109,7 +110,7 @@ func setenvIfEmpty(k, v string) {
 // system roots (no InsecureSkipVerify anywhere). We pin an explicit TLS 1.2 floor
 // so the agent never negotiates a weak protocol — a bank-grade requirement.
 var httpc = &http.Client{
-	Timeout:   180 * time.Second, // generous for multi-MB datastream downloads
+	Timeout: 180 * time.Second, // generous for multi-MB datastream downloads
 	// Banks often force outbound traffic through a web proxy: honour HTTPS_PROXY / NO_PROXY
 	// (env, or "Proxy" in config.json). Read at first request, after loadConfig has run.
 	Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}},
@@ -622,7 +623,7 @@ func report(apiToken string) error {
 	// AI provider keys on this PC (fingerprints only), with each hourly report
 	keysRun(apiToken)
 
-	appsRun(apiToken) // then read every no-login product on the list just sent
+	appsRun(apiToken)    // then read every no-login product on the list just sent
 	detailsRun(apiToken) // and every program in depth (at most every 6 hours)
 	return nil
 }
@@ -884,6 +885,25 @@ func runOscap(apiToken, datastream, profile string) map[string]string {
 
 // cisRun pulls this agent's pending CIS rules, runs the benchmark locally with
 // oscap, and posts verdicts back. Linux only for now (Windows CIS is WinRM-based).
+var cisRunning atomic.Bool
+
+// cisStart runs cisRun in the background unless one is still running, so a long scan never delays the AI reads,
+// the heartbeat or the next pickup.
+func cisStart(apiToken string) {
+	if !cisRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer cisRunning.Store(false)
+		defer func() {
+			if r := recover(); r != nil {
+				fmt.Fprintln(os.Stderr, "CIS run: panic:", r)
+			}
+		}()
+		cisRun(apiToken)
+	}()
+}
+
 func cisRun(apiToken string) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return
@@ -1150,8 +1170,8 @@ func runAgent(stop <-chan struct{}) {
 	} else {
 		fmt.Println("reported inventory OK")
 	}
-	cisRun(st.APIToken) // run any pending CIS rules now
 	if os.Getenv("AVA_ONCE") == "1" {
+		cisRun(st.APIToken) // run any pending CIS rules now
 		// cisRun may have started a read a user asked for: wait for it, never read the same files twice at once
 		for !usageRunning.CompareAndSwap(false, true) {
 			time.Sleep(time.Second)
@@ -1162,8 +1182,10 @@ func runAgent(stop <-chan struct{}) {
 		usageRunning.Store(false)
 		return
 	}
+	// side by side, none waits for another: a first CIS scan (minutes) must not hold back the AI history
 	usageStart(st.APIToken) // AI programs' session files: then every minute (new chats), in the background
 	netStart(st.APIToken)   // AI network watch: which program talks to which AI service, every minute, in the background
+	cisStart(st.APIToken)   // pending CIS rules, in the background
 	// Two cadences: a tight scan-pickup poll so a "Rescan" click starts within
 	// ~15s (agents are behind NAT — often a link-local IP — so the server can't
 	// push; the agent must pull), and a 5-min heartbeat for liveness + the hourly
@@ -1179,7 +1201,7 @@ func runAgent(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-scanTick.C:
-			cisRun(st.APIToken) // also starts an AI history read at once when a user asked for older days
+			cisStart(st.APIToken) // also starts an AI history read at once when a user asked for older days
 			if ticks++; ticks%4 == 0 {
 				usageStart(st.APIToken) // new chats every minute (only what was added since the last read)
 			}
@@ -1218,7 +1240,7 @@ type swReq struct {
 func swLocalConfig(key string) collectors.Config {
 	var c collectors.Config
 	if b, err := os.ReadFile(filepath.Join(filepath.Dir(statePath())+"-"+key, "local.json")); err == nil {
-		_ = json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &c)   // Notepad / PowerShell 5.1 write a BOM
+		_ = json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &c) // Notepad / PowerShell 5.1 write a BOM
 	}
 	return c
 }
