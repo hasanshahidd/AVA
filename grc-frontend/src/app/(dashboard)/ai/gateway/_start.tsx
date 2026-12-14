@@ -11,7 +11,7 @@ import { QK, getKeys, getRoutes, type GatewayKey } from './_api';
 type Step = { done: boolean; title: string; text: string; action?: ReactNode };
 
 /** A key that may use one of these routes (no list = every route). */
-const keyFor = (keys: GatewayKey[], routes: string[]) =>
+const keyFor = (keys: GatewayKey[], routes: string[]) => routes.length > 0 &&
   keys.some((k) => k.status === 'active' && (!k.allowed_routes || k.allowed_routes.some((r) => routes.includes(r))));
 
 function Case({ icon, title, sub, steps, data, connect }: {

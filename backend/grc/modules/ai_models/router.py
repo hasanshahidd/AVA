@@ -164,8 +164,11 @@ def update_connection(conn_id: int, body: ConnectionIn, request: Request, db: Se
     try:
         changed = service.update(db, c, body.fields(), body.api_key)
         # a route for each model added in this edit (not CAIVA's built-in one, whose route is caiva-chat); a removed
-        # model keeps its route (keys may be limited to it) and a route someone deleted is not brought back
+        # model keeps its route (keys may be limited to it) and a route someone deleted is not brought back. A
+        # connection with no route at all (saved before routes were made with it) gets one for every model.
         added = [m for m in (c.models or []) if m not in ((before or {}).get("models") or [])]
+        if not service.has_routes(db, c):
+            added = list(c.models or [])
         made = service.add_routes(db, c, added, user.id) if c.source != service.CAIVA_SOURCE else []
     except service.NameTaken as exc:
         db.rollback()

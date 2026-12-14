@@ -262,6 +262,12 @@ def _route_name(model: str, conn_name: str, taken: set) -> str:
     return name
 
 
+def has_routes(db: Session, c: AiModelConnection) -> bool:
+    from grc.ai_gateway.customer.models import AiGatewayRoute
+    return db.query(AiGatewayRoute.id).filter(AiGatewayRoute.tenant_id == c.tenant_id,
+                                              AiGatewayRoute.connection_id == c.id).first() is not None
+
+
 def add_routes(db: Session, c: AiModelConnection, models: List[str], user_id: Optional[int]) -> List[str]:
     """One enabled gateway route per model that has none on this connection yet ("Add your own key" makes the
     routes too, owner 2026-12-14). Never commits. Returns the names made."""

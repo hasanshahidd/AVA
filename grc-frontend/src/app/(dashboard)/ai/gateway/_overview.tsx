@@ -158,14 +158,14 @@ type StartView = 'start' | 'traffic';
 /** The Start tab opens on the two ways to start; the traffic charts and tables sit one click away. */
 const START_VIEWS = [{ value: 'start', label: 'Get started' }, { value: 'traffic', label: 'Traffic' }] as const;
 
-export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, openRequests, goProviders, goKeys }: {
-  range: Range; setRange: (r: Range) => void; by: SplitBy; setBy: (b: SplitBy) => void; metric: Metric; setMetric: (m: Metric) => void;
+export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, openRequests, goProviders, goKeys, trafficOnly }: {
+  trafficOnly?: boolean; range: Range; setRange: (r: Range) => void; by: SplitBy; setBy: (b: SplitBy) => void; metric: Metric; setMetric: (m: Metric) => void;
   openRequests: (f: Record<string, string>) => void; goProviders: () => void; goKeys: () => void;
 }) {
-  const [view, setView] = useState<StartView>('start');
+  const [view, setView] = useState<StartView>(trafficOnly ? 'traffic' : 'start');
   const q = useQuery({ queryKey: QK.overview(range, by, metric), queryFn: () => getOverview(range, by, metric), refetchInterval: 60_000 });
   const d = q.data;
-  const switcher = <Segmented label="Start page view" value={view} options={START_VIEWS} onChange={setView} />;
+  const switcher = trafficOnly ? null : <Segmented label="Start page view" value={view} options={START_VIEWS} onChange={setView} />;
   if (view === 'start') {
     return (
       <div className="flex flex-col gap-3 pb-4" data-ai-gateway-overview data-view="start">
