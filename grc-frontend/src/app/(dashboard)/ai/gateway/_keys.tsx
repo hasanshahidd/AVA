@@ -14,7 +14,6 @@ import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, errText, getKeys, getRoutes, type GatewayKey, type Issued, type KeyBody, type OwnerType } from './_api';
 import { BulkForm, Issued as IssuedList, OWNER_TYPES } from './_bulk';
-import { BlockedPcs } from './_blocked';
 import { CostTotal, money } from './_parts';
 import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from '@/components/ai/ui';
 
@@ -239,7 +238,6 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
           </div>
         )}
       </Box>
-      <BlockedPcs openRefused={() => openRequests({ outcome: 'refused', range: '30d' })} />
       <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width="w-full max-w-xl"
         title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created'
           : panel?.mode === 'bulk' ? 'Issue keys for several people' : panel?.mode === 'issued' ? `${panel.keys.length} keys issued` : 'New key'}</span>}

@@ -154,12 +154,26 @@ function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; 
   );
 }
 
+type StartView = 'start' | 'traffic';
+/** The Start tab opens on the two ways to start; the traffic charts and tables sit one click away. */
+const START_VIEWS = [{ value: 'start', label: 'Get started' }, { value: 'traffic', label: 'Traffic' }] as const;
+
 export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, openRequests, goProviders, goKeys, openConnect }: {
   range: Range; setRange: (r: Range) => void; by: SplitBy; setBy: (b: SplitBy) => void; metric: Metric; setMetric: (m: Metric) => void;
   openRequests: (f: Record<string, string>) => void; goProviders: () => void; goKeys: () => void; openConnect: () => void;
 }) {
+  const [view, setView] = useState<StartView>('start');
   const q = useQuery({ queryKey: QK.overview(range, by, metric), queryFn: () => getOverview(range, by, metric), refetchInterval: 60_000 });
   const d = q.data;
+  const switcher = <Segmented label="Start page view" value={view} options={START_VIEWS} onChange={setView} />;
+  if (view === 'start') {
+    return (
+      <div className="flex flex-col gap-3 pb-4" data-ai-gateway-overview data-view="start">
+        <div>{switcher}</div>
+        <StartCases goProviders={goProviders} goKeys={goKeys} openConnect={openConnect} />
+      </div>
+    );
+  }
   const controls = (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2" data-overview-controls>
       <Labeled text="Period"><Segmented label="Time range" value={range} options={RANGES} onChange={setRange} /></Labeled>
@@ -167,14 +181,14 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
       <Labeled text="Split by"><Segmented label="Split the chart by" value={by} options={SPLITS} onChange={setBy} /></Labeled>
     </div>
   );
-  if (q.isError) return <div className="flex flex-col gap-3">{controls}<Failed message={errText(q.error, 'view')} onRetry={() => q.refetch()} /></div>;
-  if (!d) return <div className="flex flex-col gap-3">{controls}<Loading what="the gateway overview" /></div>;
+  if (q.isError) return <div className="flex flex-col gap-3"><div>{switcher}</div>{controls}<Failed message={errText(q.error, 'view')} onRetry={() => q.refetch()} /></div>;
+  if (!d) return <div className="flex flex-col gap-3"><div>{switcher}</div>{controls}<Loading what="the gateway overview" /></div>;
   const none = d.totals.requests === 0 && d.previous.requests === 0;
   const metricName = METRICS.find((m) => m.value === metric)?.label ?? 'Requests';
   const splitName = SPLITS.find((s) => s.value === by)?.label.toLowerCase() ?? 'model';
   return (
-    <div className="flex flex-col gap-3 pb-4" data-ai-gateway-overview>
-      <StartCases goProviders={goProviders} goKeys={goKeys} openConnect={openConnect} />
+    <div className="flex flex-col gap-3 pb-4" data-ai-gateway-overview data-view="traffic">
+      <div>{switcher}</div>
       <HealthStrip openRequests={openRequests} />
       <>
           {controls}
