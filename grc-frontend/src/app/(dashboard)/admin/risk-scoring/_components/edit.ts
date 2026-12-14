@@ -14,7 +14,8 @@ export const sourceCfg = (cfg: TelConfig, ck: string, src: string): TelSourceCfg
 export const sourceTotal = (cfg: TelConfig, ck: string, src: string) =>
   total(Object.values(sourceCfg(cfg, ck, src).items).filter((e) => e.enabled).map((e) => e.share));
 const scoring = (types: TelType[]) =>
-  types.filter((t) => t.scores !== false).flatMap((t) => t.sources.filter((s) => s.connected && s.scores !== false).map((s) => ({ t, s })));
+  // AI governance is its own block with its own parent bar, not one of the connector bars
+  types.filter((t) => t.scores !== false && t.key !== 'ai_usage').flatMap((t) => t.sources.filter((s) => s.connected && s.scores !== false).map((s) => ({ t, s })));
 /** Level 1: the bars of the connected connectors (one bar each, whatever asset it reports). */
 export const barsTotal = (cfg: TelConfig, types: TelType[]) => total(scoring(types).map(({ t, s }) => sourceCfg(cfg, t.key, s.key).share));
 export const anyConnected = (types: TelType[]) => scoring(types).length > 0;

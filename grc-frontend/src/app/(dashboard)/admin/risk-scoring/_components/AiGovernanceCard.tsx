@@ -1,15 +1,15 @@
 'use client';
 
 /**
- * CAIVA AI governance on PCs, as its own card next to EASM: every AI check with its share (off ones greyed), its one
- * connector-data bar, and Edit (the same popup as a connector: ConnectorDetail). ?ai=1 opens the popup.
+ * CAIVA AI governance on PCs, as its own row: its parent bar (cfg.ai_weight) in the header, every AI check with its
+ * share (off ones greyed), and Edit (the same popup as a connector: ConnectorDetail). ?ai=1 opens the popup.
  */
 import { useEffect, useState } from 'react';
 import type { TelConfig, TelType } from '@/lib/interactive/telemetry';
 import { AnimatedModal } from '@/components/ui/AnimatedModal';
 import ConnectorDetail from './ConnectorDetail';
-import { ParamCard } from './MainScore';
-import { sourceCfg, withShare } from './edit';
+import { ParamCard, ParentBar } from './MainScore';
+import { sourceCfg } from './edit';
 
 export const AI_TYPE = 'ai_usage';
 export const AI_SRC = 'caiva_ai';
@@ -27,21 +27,13 @@ export default function AiGovernanceCard({ cfg, setCfg, types, editable }: { cfg
   const sc = sourceCfg(cfg, ty.key, s.key);
   const items = s.checks.map((c) => ({ key: c.key, label: c.label, pct: sc.items[c.key]?.share ?? 0, off: !sc.items[c.key]?.enabled }));
   const ticked = items.filter((i) => !i.off).length;
-  const bar = (
-    <label className="flex items-center gap-2 text-[11.5px] text-slate-600">
-      <span className="whitespace-nowrap">Share of connector data</span>
-      <input type="range" min="0" max="100" step="1" value={sc.share} disabled={!editable} aria-label="CAIVA AI governance share of connector data, percent"
-        onChange={(e) => setCfg(withShare(cfg, ty.key, s.key, Number(e.target.value)))} style={{ accentColor: '#005B96' }}
-        className="h-1 w-full cursor-pointer disabled:cursor-not-allowed" />
-      <span className="w-[34px] text-right font-semibold tabular-nums text-[#005B96]">{sc.share.toFixed(0)}%</span>
-    </label>
-  );
   return (
     <>
-      <ParamCard data-ai-governance-card="" title="AI governance on PCs"
+      <ParamCard data-ai-governance-card="" title="AI governance on PCs" wide
+        parent={<ParentBar label="AI governance" value={cfg.ai_weight} disabled={!editable} onChange={(v) => setCfg({ ...cfg, ai_weight: v })} />}
         sub={`CAIVA's own reading of AI use · ${ticked} of ${items.length} checks on${s.connected ? '' : ' · counts once AI is found on a PC'}`}
         items={items} total={items.filter((i) => !i.off).reduce((n, i) => n + i.pct, 0)} onEdit={() => setOpen(true)}
-        editLabel={editable ? 'Edit' : 'View'} extra={bar} />
+        editLabel={editable ? 'Edit' : 'View'} />
       <AnimatedModal isOpen={open} onClose={() => setOpen(false)} size="3xl" title="AI governance on PCs" subtitle="CAIVA AI governance · counts on every PC it reports"
         footer={
           <div className="flex items-center justify-between gap-3">

@@ -54,9 +54,11 @@ def test_a_pc_gets_its_ai_usage_score_and_a_website_never_does():
 def test_ai_findings_leave_the_vuln_measure_only_while_ai_usage_counts():
     cfg = tel.default_config()
     assert tel.ai_counts(cfg)
-    assert not tel.ai_counts({**cfg, "enabled": False}) and not tel.ai_counts({**cfg, "weight": 0})
+    # AI governance has its own bar: switching connector data off or to 0 does not touch it
+    assert tel.ai_counts({**cfg, "enabled": False}) and tel.ai_counts({**cfg, "weight": 0}) and not tel.ai_counts({**cfg, "ai_weight": 0})
+    src = cfg["categories"]["ai_usage"]["sources"]["caiva_ai"]
     off = {**cfg, "categories": {**cfg["categories"], "ai_usage": {"fresh_days": 30, "sources": {"caiva_ai": {
-        **cfg["categories"]["ai_usage"]["sources"]["caiva_ai"], "share": 0}}}}}
+        **src, "items": {k: {**e, "enabled": False} for k, e in src["items"].items()}}}}}}
     assert not tel.ai_counts(off)
     assert tel.ai_counts({**cfg, "categories": {}})     # never saved: the default counts
 
@@ -68,5 +70,26 @@ def test_vuln_measure_skips_ai_findings_only_while_ai_usage_counts(monkeypatch):
     cfg = tel.default_config()
     monkeypatch.setattr(tel, "resolve_config", lambda db, tid: cfg)
     assert service._counted_links(None, 1, [ai, gw, scan, *kept]) == [scan, *kept]
-    cfg = {**cfg, "enabled": False}
+    cfg = {**cfg, "ai_weight": 0}
     assert service._counted_links(None, 1, [ai, scan]) == [ai, scan]
+
+
+def test_ai_governance_and_connector_data_each_count_by_their_own_bar():
+    """final = main + (100 - main) x (C x connector + A x AI) / (M + C + A), only blocks with data on the asset."""
+    cat = tel.catalog()
+    cfg = tel.validate_config({"version": 2, "internal_weight": 60, "weight": 20, "ai_weight": 20}, cat, check_sums=False)
+    from tests.test_risk_telemetry import _idx, _rec
+    pc = SimpleNamespace(id=10, name="pc", platform_properties={"ai_rollup": {"factor_scores": {"approval": 1.0}}})
+    index = _idx({10: [_rec("siem", id="E1", severity="critical"), _rec("siem", id="E2", severity="critical")]}, ai={})
+    t = tel.asset_telemetry(pc, index, cfg, cat=cat)
+    ai = cfg["categories"]["ai_usage"]["sources"]["caiva_ai"]["items"]["approval"]["share"] / 100
+    assert (t["connector_score"], t["ai_score"]) == (1.0, round(ai, 4))
+    assert t["rate"] == round((20 * 1.0 + 20 * ai) / 100, 4)
+    assert abs(sum(f["telemetry_points"] for f in t["factors"]) - t["rate"] * 100) < 0.05
+    out = tel.apply_uplift({"score": 50.0, "contributions": {}}, t, cfg)
+    assert out["score"] == round(50 + 50 * t["rate"], 1)
+    # AI only (no connector data on the asset): the connector bar leaves the divisor, AI gets 20 / (60 + 20)
+    only_ai = tel.asset_telemetry(pc, {**index, "by_asset": {}}, cfg, cat=cat)
+    assert only_ai["rate"] == round(20 * ai / 80, 4)
+    # AI bar 0: AI governance adds nothing
+    assert tel.asset_telemetry(pc, {**index, "by_asset": {}}, {**cfg, "ai_weight": 0}, cat=cat)["rate"] == 0

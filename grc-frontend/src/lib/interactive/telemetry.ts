@@ -23,7 +23,8 @@ export type TelSourceCfg = { share: number; items: Record<string, TelItemCfg> };
 export type TelCategoryCfg = { fresh_days: number; sources: Record<string, TelSourceCfg> };
 /** `weight`: the most connector data can add, as a % of the gap between the main score and 100. */
 /** weight = how much connector data can add to an internal asset (% of the gap to 100); external_weight = the same for websites */
-export type TelConfig = { version: number; enabled: boolean; weight: number; categories: Record<string, TelCategoryCfg> };
+/** The four parent bars: internal_weight (Internal assets), easm_weight (EASM websites), weight (Connector data), ai_weight (AI governance). */
+export type TelConfig = { version: number; enabled: boolean; weight: number; internal_weight: number; easm_weight: number; ai_weight: number; categories: Record<string, TelCategoryCfg> };
 export type TelCheck = { key: string; label: string; points: string; source: string; default_enabled: boolean };
 /** A box on the admin page: every connector of a type; only a connected one can be opened and set. */
 /** scores false = the connector puts nothing on an asset (transcription, a ticketing tool without asset fields): listed, never a bar */

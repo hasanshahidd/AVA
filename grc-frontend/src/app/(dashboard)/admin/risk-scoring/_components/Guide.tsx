@@ -19,32 +19,40 @@ function Body() {
   useEffect(() => { ref.current?.closest('[role="dialog"]')?.querySelector<HTMLElement>('button[aria-label="Close panel"]')?.focus(); }, []);
   return (
     <div ref={ref} className="space-y-4" data-risk-guide="">
-      <Part title="The main score">
-        <p>Every asset gets a score from 0 to 100. Higher means more risk.</p>
-        <p>Internal assets are scored on 5 areas (CIS gaps, open vulnerabilities, CIA criticality, control gaps, linked risks). Websites are scored on 4 (hygiene, exploitability, internet exposure, business impact). The sliders set how much each area counts. Each side must add up to 100%.</p>
-      </Part>
-      <Part title="What connector data adds">
-        <p>Your connected tools (EDR, SIEM, identity, CMDB and others) report on assets. When they find something bad, the score goes up. Connector data never lowers a score.</p>
+      <Part title="Four blocks, each with a weight">
+        <p>Every asset gets a score from 0 to 100. Higher means more risk. It is made from four blocks. Each block has a <b>Weight</b> bar in its card header (how much the block counts) and its own parts inside (which add up to 100%).</p>
+        <ul className="list-disc space-y-0.5 pl-4">
+          <li><b>Internal assets</b> (servers, PCs): the main score from 5 areas: CIS gaps, open vulnerabilities, CIA criticality, control gaps, linked risks.</li>
+          <li><b>EASM (websites)</b>: the main score from 4 areas: hygiene, exploitability, internet exposure, business impact.</li>
+          <li><b>AI governance on PCs</b>: CAIVA&apos;s own reading of AI use on a PC, from its 10 checks.</li>
+          <li><b>Connector data</b>: what your connected tools (EDR, SIEM, identity, CMDB and others) report, one bar per connector.</li>
+        </ul>
+        <p>An asset is either internal or a website, so it uses the Internal or the EASM block, never both.</p>
       </Part>
       <Part title="The formula">
-        <p className="rounded bg-slate-50 px-2 py-1.5 font-medium text-slate-800">Final = main + (100 − main) × connector score × X%</p>
-        <p>X% is the &quot;can add up to&quot; slider. Example: main score 50, connector score 40, X = 30% → 50 + 50 × 40% × 30% = <b>56</b>.</p>
+        <p className="rounded bg-slate-50 px-2 py-1.5 font-medium text-slate-800">Final = main + (100 − main) × (C × connector score + A × AI score) ÷ (M + C + A)</p>
+        <p>M is the Internal assets or EASM weight (whichever the asset is), C the Connector data weight, A the AI governance weight. A block with no data on the asset is left out of the sum, so it never waters the score down.</p>
+        <p>The main score is what the asset already scores. Connector data and AI governance can only add to it, never lower it.</p>
       </Part>
-      <Part title="Which assets a connector counts on">
-        <p>Internal assets and websites are all assets in IT Assets. A connector is linked to the assets it reports, so it counts on exactly those assets, whatever kind they are. It has one bar.</p>
+      <Part title="Examples (weights: Internal 80, Connector 20, AI 20)">
+        <p><b>Server</b> with main 50 and connector score 40%, no AI data: 50 + 50 × (20 × 40%) ÷ (80 + 20) = <b>54</b>.</p>
+        <p><b>PC</b> with main 50, connector score 40%, AI score 30%: 50 + 50 × (20 × 40% + 20 × 30%) ÷ 120 = <b>55.8</b>.</p>
+        <p><b>Asset with no connector or AI data</b>: final = main, unchanged.</p>
       </Part>
-      <Part title="Bars and shares">
-        <p><b>Bars:</b> each connected connector has one bar. The bars add up to 100%. A bigger bar means that connector counts more. On an asset only the connectors that report it count, so a connector that does not see an asset never waters its score down.</p>
-        <p><b>Shares:</b> click a connector to tick the checks and fields it should judge. Their shares add up to 100% inside that connector.</p>
+      <Part title="Inside each block">
+        <p><b>Main score areas:</b> Edit on the Internal or EASM card sets how much each area counts. They add up to 100%.</p>
+        <p><b>AI checks:</b> Edit on the AI governance card ticks the checks that count and their shares (adding up to 100%).</p>
+        <p><b>Connector bars:</b> each connected connector has one bar; the bars add up to 100%. A connector counts on exactly the assets it reports, internal or website. On an asset only the connectors that report it count.</p>
+        <p><b>Connector checks and fields:</b> click a connector to tick what it should judge. Their shares add up to 100% inside that connector.</p>
       </Part>
-      <Part title="AI governance">
-        <p>CAIVA&apos;s own reading of AI use on PCs. Use &quot;Edit AI checks&quot; to choose which of its checks count. It only counts on internal assets.</p>
+      <Part title="Where the scores show">
+        <p>The same scores are used everywhere: Final scores here, the Risk Posture page and each asset&apos;s page in IT Assets. Save, and they all update.</p>
       </Part>
       <Part title="Sync schedule">
         <p>How often CAIVA pulls fresh data from each connector, so scores use recent findings.</p>
       </Part>
       <Part title="Saving">
-        <p>Nothing changes until you press Save. Discard puts everything back. Every saved change is written to the audit log. The Final scores tab shows what your unsaved changes would do.</p>
+        <p>Nothing changes until you press Save. Discard puts everything back. Every saved change is written to the audit log. The Final scores tab shows what your unsaved changes would do before you save.</p>
       </Part>
     </div>
   );

@@ -4,14 +4,18 @@ What connected platforms (EDR, SIEM, identity, pentest, CMDB, EASM) already STOR
 asset and a capped uplift on its score. Only connectors the tenant added: CAIVA's own readings (agent, AI discovery,
 external probe) are not connector data and stay out of it.
 
-Every level is a share of 100%, like the main score's dimensions:
+Four blocks, each with a parent bar (owner 2026-12-14): Internal assets M (main score of servers / PCs), EASM
+websites M (main score of websites), Connector data C, CAIVA AI governance A. Inside each block the parts add up to
+100%, like the main score's dimensions:
   * a connector scores 0-1 on an asset: the shares of its ticked checks and fields (adding up to 100) x each
-    one's 0-1 reading;
+    one's 0-1 reading; AI governance scores 0-1 the same way from its ten checks;
   * every connector has ONE share (its bar); the connected connectors' bars add up to 100. A connector counts on
     whatever asset it reports, internal or website: it is linked to the asset, not to a kind of asset;
   * the asset's connector score = sum(connector share x connector score) / sum(connector share), over ONLY the
     connectors that report this asset: a connector that does not see it never waters it down;
-  * final = main score + (100 - main score) x connector score x the tenant's "up to X%".
+  * final = main + (100 - main) x (C x connector score + A x AI score) / (M + C + A), where M is the bar of the
+    asset's kind and C / A count only when that block has data on the asset. With M 80 and C 20 a server scores
+    exactly as with the earlier "up to 20%"; data only ever adds risk.
 
 Rules this module keeps:
   * Read-only consumer. It never touches providers, adapters, the registry or sync code. It reads by
@@ -40,7 +44,10 @@ MAX_HISTORY_ROWS = 2000    # shortcut: newest sync runs read per request; add a 
 BAD_AGENT = {"missing", "stale", "offline", "inactive", "disconnected", "unhealthy", "not_installed", "uninstalled"}
 RETIRED = {"retired", "decommissioned", "disposed", "end_of_life", "eol"}
 DIMENSION_LABEL = "Connector telemetry"
-DEFAULT_DIMENSION_WEIGHT = 20.0   # X: % of the gap to 100 connector data adds at connector score 100; chosen so typical PCs score about as before
+DEFAULT_DIMENSION_WEIGHT = 20.0   # C: the Connector data bar; with the main bar at 80 it adds up to 20% of the gap to 100
+DEFAULT_MAIN_WEIGHT = 80.0        # M: the Internal assets bar and the EASM websites bar
+DEFAULT_AI_WEIGHT = 20.0          # A: the AI governance bar (on its own it adds up to 20% of the gap, as when it was a connector)
+AI_CATEGORY = "ai_usage"
 OLD_DIMENSION_WEIGHT = 30.0       # the default before shares: a saved old-shape weight is scaled by DEFAULT / OLD
 CONFIG_VERSION = 2                # a stored config without "version" is the old independent-strengths shape
 SHARE_TOLERANCE = 0.5             # shares "add up to 100" within this, like the main score's totals
@@ -237,6 +244,7 @@ def default_config(cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str,
     cat = cat or catalog()
     return {
         "version": CONFIG_VERSION, "enabled": True, "weight": DEFAULT_DIMENSION_WEIGHT,
+        "internal_weight": DEFAULT_MAIN_WEIGHT, "easm_weight": DEFAULT_MAIN_WEIGHT, "ai_weight": DEFAULT_AI_WEIGHT,
         "categories": {
             ck: {"fresh_days": int(c["fresh_days"]), "sources": {src: default_source(ck, c, src) for src in type_sources(ck, c)}}
             for ck, c in cat.items()
@@ -248,7 +256,7 @@ def with_connector_shares_100(cfg: Dict[str, Any], connected: Iterable[Tuple[str
     """A copy with the connected connectors' shares rescaled to whole numbers adding up to 100. Scores do not
     change: each asset is rescaled over its own reporting connectors anyway. All-zero shares stay zero."""
     cats = {ck: {**c, "sources": dict(c["sources"])} for ck, c in cfg["categories"].items()}
-    mine = [(ck, src) for ck, src in connected if src in cats.get(ck, {}).get("sources", {})]
+    mine = [(ck, src) for ck, src in connected if ck != AI_CATEGORY and src in cats.get(ck, {}).get("sources", {})]
     shares = _to_100({(ck, src): float(cats[ck]["sources"][src]["share"]) for ck, src in mine})
     for (ck, src), v in shares.items():
         cats[ck]["sources"][src] = {**cats[ck]["sources"][src], "share": v}
@@ -276,8 +284,8 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None, *
                 raise ValueError(f"version must be {CONFIG_VERSION}")
         elif k == "enabled":
             cfg["enabled"] = _flag(v, "enabled")
-        elif k == "weight":
-            cfg["weight"] = _num(v, 0, 100, "weight")
+        elif k in ("weight", "internal_weight", "easm_weight", "ai_weight"):
+            cfg[k] = _num(v, 0, 100, k)
         elif k == "external_weight":
             _num(v, 0, 100, "external_weight")   # a separate % for websites, saved briefly on 2026-12-14: one % now
         elif k == "categories":
@@ -370,7 +378,7 @@ def _check_sums(cfg: Dict[str, Any], cat: Dict[str, Dict[str, Any]], visible: Op
             tot = sum(float(e["share"]) for e in sv["items"].values() if e["enabled"])
             if tot > 0 and abs(tot - 100.0) > SHARE_TOLERANCE:
                 raise ValueError(f"{cat[ck]['label']} › {source_label(src)}: the ticked shares add up to {tot:g}%, not 100%")
-    shown = [(ck, src) for ck, src in (visible or []) if src in (cfg["categories"].get(ck) or {}).get("sources", {})]
+    shown = [(ck, src) for ck, src in (visible or []) if ck != AI_CATEGORY and src in (cfg["categories"].get(ck) or {}).get("sources", {})]
     mine = [cfg["categories"][ck]["sources"][src]["share"] for ck, src in shown]
     tot = sum(float(v) for v in mine)
     if mine and tot > 0 and abs(tot - 100.0) > SHARE_TOLERANCE:
@@ -436,12 +444,12 @@ AI_RESCORED_SOURCES = frozenset({"agent:ai", "agentless:ai", "probe:ai", "netflo
 def ai_counts(cfg: Dict[str, Any]) -> bool:
     """Whether AI usage adds to internal assets' scores. While it does, the AI findings it re-scores stay out of the
     vuln dimension (owner's option A, 2026-12-14): each AI signal counts once, here."""
-    if not cfg.get("enabled") or float(cfg.get("weight") or 0) <= 0:
+    if float(cfg.get("ai_weight", DEFAULT_AI_WEIGHT) or 0) <= 0:
         return False
-    s = (((cfg.get("categories") or {}).get("ai_usage") or {}).get("sources") or {}).get(BUILTIN["ai_usage"]["key"])
+    s = (((cfg.get("categories") or {}).get(AI_CATEGORY) or {}).get("sources") or {}).get(BUILTIN[AI_CATEGORY]["key"])
     if not isinstance(s, dict):
         return True   # never saved: the default counts
-    return float(s.get("share", 0)) > 0 and any(isinstance(e, dict) and e.get("enabled") and float(e.get("share") or 0) > 0
+    return any(isinstance(e, dict) and e.get("enabled") and float(e.get("share") or 0) > 0
                                                for e in (s.get("items") or {}).values())
 
 
@@ -824,11 +832,13 @@ def _record_reading(kind: str, mine: List[Dict[str, Any]], cutoff: datetime) -> 
 def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_external: bool = False,
                     cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Every check / field of every connector on one asset, with its state (measured | stale | not_measured), and
-    the asset's connector score 0-1 (module docstring):
-        connector score = sum(share x reading) / the connector's ticked total (100 on a saved config)
-        score           = sum(connector share x connector score) / sum(connector share), over the connectors that
-                          report this asset (internal or website alike)
-    `telemetry_points` split score x 100 over the measured rows (they add up to it)."""
+    its scores 0-1 (module docstring):
+        a connector's score = sum(share x reading) / the connector's ticked total (100 on a saved config)
+        connector_score     = sum(connector share x connector score) / sum(connector share), over the connectors
+                              that report this asset (internal or website alike); AI governance is its own block
+        rate                = (C x connector_score + A x ai_score) / (M + C + A), each block only with data here:
+                              the part of the gap to 100 the asset's score gains (apply_uplift)
+    `telemetry_points` split rate x 100 over the measured rows (they add up to it)."""
     cat = cat or catalog()
     now: datetime = index["now"]
     recs = index["by_asset"].get(asset.id, [])
@@ -840,7 +850,7 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                  if "connections" in index else None)
     factors: List[Dict[str, Any]] = []
     by_category: Dict[str, str] = {}
-    groups: List[Tuple[float, str, List[Dict[str, Any]], float]] = []   # (connector share, connector, rows, ticked total)
+    groups: List[Tuple[float, str, List[Dict[str, Any]], float, str]] = []   # (connector share, connector, rows, ticked total, type)
     for ck, c in cat.items():
         ccfg = cfg["categories"].get(ck) or {"fresh_days": c["fresh_days"], "sources": {}}
         days = int(ccfg["fresh_days"])
@@ -881,22 +891,36 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                     cat_state = row["state"]
                 rows.append(row)
             factors.extend(rows)
-            groups.append((ws, src, rows, total))
+            groups.append((ws, src, rows, total, ck))
         by_category[ck] = cat_state
 
-    measuring: List[Tuple[float, float, List[Dict[str, Any]], float]] = []   # (connector share, connector score, live rows, total)
-    for ws, _src, rows, total in groups:
-        live = [r for r in rows if r["enabled"] and r["state"] == "measured"]
-        if live and total > 0:
-            measuring.append((ws, min(1.0, sum(r["share"] * r["score"] for r in live) / total), live, total))
-    den = sum(m[0] for m in measuring)
-    score = sum(ws * sc for ws, sc, _l, _t in measuring) / den if den else 0.0
-    for ws, _sc, live, total in measuring:
-        for r in live:
-            r["telemetry_points"] = round(100.0 * ws / den * r["share"] * r["score"] / total, 2)
+    def block(gs):   # -> (0-1 score, measuring connectors, their share total)
+        meas = []
+        for ws, _src, rows, total, _ck in gs:
+            live = [r for r in rows if r["enabled"] and r["state"] == "measured"]
+            if live and total > 0:
+                meas.append((ws, min(1.0, sum(r["share"] * r["score"] for r in live) / total), live, total))
+        den = sum(m[0] for m in meas)
+        return (sum(ws * sc for ws, sc, _l, _t in meas) / den if den else 0.0), meas, den
+
+    conn_score, conn_meas, conn_den = block([g for g in groups if g[4] != AI_CATEGORY])
+    # AI governance is one source: its own block, whatever share an older config gave it among the connectors
+    ai_score, ai_meas, ai_den = block([(1.0, *g[1:]) for g in groups if g[4] == AI_CATEGORY])
+    main_w = float(cfg.get("easm_weight" if is_external else "internal_weight", DEFAULT_MAIN_WEIGHT))
+    used = [(w, s, meas, den) for w, s, meas, den in (
+        (float(cfg["weight"]) if cfg.get("enabled") else 0.0, conn_score, conn_meas, conn_den),
+        (float(cfg.get("ai_weight", DEFAULT_AI_WEIGHT)), ai_score, ai_meas, ai_den)) if w > 0 and den > 0]
+    all_w = main_w + sum(u[0] for u in used)
+    rate = sum(w * s for w, s, _m, _d in used) / all_w if all_w > 0 else 0.0
+    score = sum(w * s for w, s, _m, _d in used) / sum(u[0] for u in used) if used else 0.0
+    for w, _s, meas, den in used:
+        for ws, _sc, live, total in meas:
+            for r in live:
+                r["telemetry_points"] = round(100.0 * w / all_w * ws / den * r["share"] * r["score"] / total, 2)
     states = set(by_category.values())
     return {
-        "score": round(score, 4), "known": bool(measuring), "external": bool(is_external),
+        "score": round(score, 4), "rate": round(rate, 4), "connector_score": round(conn_score, 4), "ai_score": round(ai_score, 4),
+        "main_weight": main_w, "known": bool(conn_meas or ai_meas), "external": bool(is_external),
         "state": "measured" if "measured" in states else "stale" if "stale" in states else "not_measured",
         "by_category": by_category, "factors": factors,
     }
@@ -907,9 +931,9 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
 def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Add the telemetry uplift to a compute_asset_risk() result (internal or outside-in model).
 
-        score = base + uplift,   uplift = (100 - base) x connector score x (X / 100)
+        score = base + uplift,   uplift = (100 - base) x rate
 
-    (connector score: see asset_telemetry; X = cfg["weight"].) Connector data only ever ADDS risk on top of the
+    (rate: see asset_telemetry, from the four bars.) Connector data and AI governance only ever ADD risk on top of the
     existing composite: it takes part of the gap left to 100, so the result is capped at 100. The base
     dimensions, their weights, contributions and data quality are returned untouched; the uplift is
     reported as `contributions['telemetry']` and split per factor (`factors[].points`, which sum to it).
@@ -923,20 +947,20 @@ def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional
 def apply_uplift(res: Dict[str, Any], tel: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Pure: a base score result + one asset's telemetry -> the result with the uplift (see with_telemetry)."""
     from .service import _band_for
-    share = float(cfg["weight"]) / 100.0
-    out = {**res, "telemetry": {**tel, "enabled": bool(cfg["enabled"]), "weight": share, "label": DIMENSION_LABEL,
+    rate = float(tel.get("rate") or 0.0)
+    out = {**res, "telemetry": {**tel, "enabled": bool(cfg["enabled"]), "weight": float(cfg["weight"]) / 100.0, "label": DIMENSION_LABEL,
                                 "counted": False, "base_score": res.get("score"), "uplift": 0.0}}
-    if not cfg["enabled"] or share <= 0 or tel["score"] <= 0:
+    if rate <= 0:
         return out
     base = float(res["score"]) if res.get("score") is not None else 0.0   # an unscored asset with adverse telemetry starts from 0
     headroom = max(0.0, 100.0 - base)
-    uplift = round(headroom * tel["score"] * share, 1)
+    uplift = round(headroom * rate, 1)
     if uplift <= 0:
         return out
     # split the (rounded) uplift across the factors in proportion to their part of the score; the largest absorbs the rounding
     parts = [f for f in tel["factors"] if f["telemetry_points"] > 0]
     for f in parts:
-        f["points"] = round(uplift * f["telemetry_points"] / (tel["score"] * 100.0), 1)
+        f["points"] = round(uplift * f["telemetry_points"] / (rate * 100.0), 1)
     top = max(parts, key=lambda f: f["telemetry_points"])
     top["points"] = round(top["points"] + uplift - sum(f["points"] for f in parts), 1)
     score = round(min(100.0, base + uplift), 1)

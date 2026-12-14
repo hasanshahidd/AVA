@@ -352,7 +352,8 @@ def test_telemetry_adds_an_uplift_and_explains_it(db):
     assert BASE["score"] == 50.0 and "telemetry" not in BASE["contributions"]                  # the base result is not mutated
     for cfg in (tel.validate_config(v2(weight=0)), tel.validate_config(v2(enabled=False))):  # X = 0 / off: unchanged
         assert {k: v for k, v in tel.with_telemetry(db, 1, asset, BASE, cfg).items() if k != "telemetry"} == BASE
-    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config(v2(weight=60)))["score"] == 80.0
+    # connector bar 60 next to the main bar 80: connector data takes 60 / 140 of the gap = 50 + 50 x 1.0 x 60/140
+    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config(v2(weight=60)))["score"] == 71.4
 
 
 def test_factor_points_sum_to_the_uplift(db):
@@ -435,22 +436,23 @@ def test_adverse_telemetry_never_lowers_the_score_and_never_passes_100():
     assert raised > 30                           # the property is not vacuous
 
 
-def test_full_telemetry_at_full_weight_reaches_exactly_100():
+def test_full_telemetry_with_the_main_bar_at_0_reaches_exactly_100():
     recs = [_rec("siem", id=str(i), severity="critical") for i in range(3)]
-    cfg = tel.validate_config(v2(weight=100), CAT)
+    cfg = tel.validate_config(v2(weight=100, internal_weight=0), CAT)
     out = tel.apply_uplift(BASE, tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT), cfg)
     assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"]) == (100.0, "severe", 50.0)
 
 
-@pytest.mark.parametrize("base,conn,x,want", [(50.0, 1.0, 20, 60.0), (50.0, 0.5, 20, 55.0), (80.0, 0.5, 40, 84.0), (0.0, 0.25, 100, 25.0), (100.0, 1.0, 100, 100.0)])
-def test_the_uplift_is_the_gap_times_the_connector_score_times_x(base, conn, x, want):
-    """final = main + (100 - main) x connector score x X%."""
+@pytest.mark.parametrize("base,conn,main,x,want", [(50.0, 1.0, 80, 20, 60.0), (50.0, 0.5, 80, 20, 55.0), (80.0, 0.5, 60, 40, 84.0),
+                                                   (0.0, 0.25, 0, 100, 25.0), (100.0, 1.0, 0, 100, 100.0), (50.0, 1.0, 80, 80, 75.0)])
+def test_the_uplift_is_the_gap_times_the_connector_score_times_its_bar_share(base, conn, main, x, want):
+    """final = main + (100 - main) x connector score x C / (M + C)."""
     recs = [_rec("siem", id="a", severity="critical")] * int(conn * 2)   # each critical = 0.5 of the SIEM alerts check
     if conn == 0.25:
         recs = [_rec("siem", id="a", severity="high")]
-    cfg = tel.validate_config(v2(weight=x), CAT)
+    cfg = tel.validate_config(v2(weight=x, internal_weight=main), CAT)
     t = tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT)
-    assert t["score"] == conn
+    assert t["score"] == conn and t["connector_score"] == conn
     assert tel.apply_uplift({**BASE, "score": base}, t, cfg)["score"] == want
 
 
@@ -508,7 +510,7 @@ def test_every_connector_that_reports_the_asset_counts_by_its_bar():
     # CrowdStrike 0.6 x 1.0, Defender 0.6 x 0.1, Splunk 0.5, each by its bar (default: the type weight 30 / 30 / 20)
     assert t["score"] == round((30 * 0.6 + 30 * 0.06 + 20 * 0.5) / 80, 4)
     assert cs["telemetry_points"] > 0 and de["telemetry_points"] > 0 and cs["connector_share"] == 30
-    assert round(sum(f["telemetry_points"] for f in t["factors"]), 1) == round(t["score"] * 100, 1)
+    assert abs(sum(f["telemetry_points"] for f in t["factors"]) - t["rate"] * 100) < 0.05
     worse = recs + [_rec("edr", id="d2", provider="defender", severity="high")]
     assert tel.asset_telemetry(ASSET, _idx({1: worse}), CFG, cat=CAT)["score"] > t["score"]
 

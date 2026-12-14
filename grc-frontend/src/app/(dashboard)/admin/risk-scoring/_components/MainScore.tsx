@@ -52,6 +52,19 @@ function Slider({ label, color, value, disabled, onChange }: { label: string; co
   );
 }
 
+/** A block's parent bar, in its card header: how much the block counts next to the others (Guide: the formula). */
+export function ParentBar({ label, value, disabled, onChange }: { label: string; value: number; disabled: boolean; onChange: (v: number) => void }) {
+  return (
+    <label className="flex shrink-0 items-center gap-2 rounded-md bg-[#EFF5FA] px-2 py-1 text-[11.5px] font-semibold text-[#005B96]"
+      title="How much this block counts in the final score next to the other blocks. See Guide for the formula." data-parent-bar={label}>
+      <span>Weight</span>
+      <input type="range" min="0" max="100" step="1" value={value} disabled={disabled} aria-label={`${label} weight in the final score, percent`}
+        onChange={(e) => onChange(Number(e.target.value))} style={{ accentColor: '#005B96' }} className="h-1 w-[120px] cursor-pointer disabled:cursor-not-allowed" />
+      <span className="w-[34px] text-right tabular-nums">{value.toFixed(0)}%</span>
+    </label>
+  );
+}
+
 /** A small running total: green at 100%, red otherwise. `zeroOk`: 0% is allowed too (nothing counted), shown grey. */
 export function MiniTotal({ label, total, zeroOk = false }: { label: string; total: number; zeroOk?: boolean }) {
   const ok = isHundred(total);
@@ -78,8 +91,9 @@ export function Total({ label, total, zeroOk = false }: { label: string; total: 
 }
 
 /** One asset kind's main score as a card: every area with its %, the total, and Edit (a popup with the sliders and presets). */
-export function MainCard({ group, main, setMain, data, canEdit }:
-  { group: 'internal' | 'external'; main: Main; setMain: (m: Main) => void; data: WeightsResponse; canEdit: boolean }) {
+export function MainCard({ group, main, setMain, data, canEdit, parent, setParent, parentEditable }:
+  { group: 'internal' | 'external'; main: Main; setMain: (m: Main) => void; data: WeightsResponse; canEdit: boolean;
+    parent: number; setParent: (v: number) => void; parentEditable: boolean }) {
   const [open, setOpen] = useState(false);
   const internal = group === 'internal';
   const vals: Record<string, number> = internal ? main.w : main.ew;
@@ -98,8 +112,9 @@ export function MainCard({ group, main, setMain, data, canEdit }:
   const items = Object.keys(labels).map((k) => ({ key: k, label: labels[k], pct: vals[k], color: colors[k] }));
   return (
     <>
-      <ParamCard data-main-group={group} wide={internal}
+      <ParamCard data-main-group={group}
         title={internal ? 'Internal assets' : 'EASM (websites)'}
+        parent={<ParentBar label={internal ? 'Internal assets' : 'EASM'} value={parent} disabled={!parentEditable} onChange={setParent} />}
         sub={internal ? `Servers, PCs and other internal assets · ${items.length} areas · preset: ${main.preset}` : `Websites found by EASM · ${items.length} areas · preset: ${main.preset}`}
         items={items} total={sum(vals)} onEdit={() => setOpen(true)} editLabel={canEdit ? 'Edit' : 'View'} />
       <AnimatedModal isOpen={open} onClose={() => setOpen(false)} size="xl" title={internal ? 'Internal assets: main score' : 'EASM (websites): main score'}
@@ -133,8 +148,9 @@ export function MainCard({ group, main, setMain, data, canEdit }:
 export type ParamItem = { key: string; label: string; pct: number; color?: string; off?: boolean };
 
 /** The card shape every scoring block uses: title, every parameter with its %, a total, an Edit button and optional extra row. */
-export function ParamCard({ title, sub, items, total, onEdit, editLabel = 'Edit', extra, wide = false, ...rest }:
-  { title: string; sub: string; items: ParamItem[]; total?: number; onEdit: () => void; editLabel?: string; extra?: React.ReactNode; wide?: boolean } & Record<`data-${string}`, string>) {
+export function ParamCard({ title, sub, items, total, onEdit, editLabel = 'Edit', extra, wide = false, parent, ...rest }:
+  { title: string; sub: string; items: ParamItem[]; total?: number; onEdit: () => void; editLabel?: string; extra?: React.ReactNode; wide?: boolean;
+    parent?: React.ReactNode } & Record<`data-${string}`, string>) {
   return (
     <section {...rest} className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white">
       <header className="flex items-start gap-3 border-b border-slate-100 px-4 py-2.5">
@@ -142,10 +158,11 @@ export function ParamCard({ title, sub, items, total, onEdit, editLabel = 'Edit'
           <h3 className="text-[13.5px] font-semibold text-slate-900">{title}</h3>
           <p className="text-[11.5px] text-slate-500">{sub}</p>
         </div>
-        {total !== undefined ? <MiniTotal label="Total" total={total} zeroOk /> : null}
+        {parent}
+        {total !== undefined ? <MiniTotal label="Parts" total={total} zeroOk /> : null}
         <button type="button" onClick={onEdit} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11.5px] font-semibold text-slate-700 hover:bg-slate-50">{editLabel}</button>
       </header>
-      <ul className={`m-0 grid list-none gap-x-6 gap-y-1.5 px-4 py-2.5 ${wide ? 'sm:grid-cols-2 lg:grid-cols-5' : 'sm:grid-cols-2'}`}>
+      <ul className={`m-0 grid list-none gap-x-6 gap-y-1.5 px-4 py-2.5 ${wide ? 'sm:grid-cols-2 lg:grid-cols-3' : 'sm:grid-cols-2'}`}>
         {items.map((it) => (
           <li key={it.key} className={`min-w-0 ${it.off ? 'opacity-50' : ''}`} data-param={it.key}>
             <div className="flex items-baseline justify-between gap-2 text-[12px]">

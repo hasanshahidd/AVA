@@ -16,7 +16,7 @@ import { telemetryApi, type TelConfig, type TelSource, type TelType } from '@/li
 import { Box } from '../../ai-guardrails/_box';
 import { AnimatedModal } from '@/components/ui/AnimatedModal';
 import ConnectorDetail from './ConnectorDetail';
-import { MiniTotal } from './MainScore';
+import { MiniTotal, ParentBar } from './MainScore';
 import { anyConnected, barsTotal, sourceCfg, withShare, withTicks } from './edit';
 
 type Props = { cfg: TelConfig; setCfg: (c: TelConfig) => void; defaults: TelConfig; types: TelType[]; editable: boolean };
@@ -64,18 +64,6 @@ function SourceCard({ ty, s, cfg, setCfg, editable, active, onOpen }:
   );
 }
 
-/** "Can add up to X%": the most connector data adds, as a share of the gap to 100. */
-function MaxSlider({ label, value, disabled, onChange }: { label: string; value: number; disabled: boolean; onChange: (v: number) => void }) {
-  return (
-    <label className="flex items-center gap-2 text-[12px] text-slate-700">
-      <span className="whitespace-nowrap">{label}</span>
-      <input type="range" min="0" max="100" step="1" value={value} disabled={disabled} aria-label={`${label}, percent of the gap to 100`}
-        onChange={(e) => onChange(Number(e.target.value))} style={{ accentColor: '#005B96' }} className="h-1 w-[110px] cursor-pointer disabled:cursor-not-allowed" />
-      <span className="w-[34px] font-semibold tabular-nums text-[#005B96]">{value.toFixed(0)}%</span>
-    </label>
-  );
-}
-
 export default function ConnectorData({ cfg, setCfg, defaults, types, editable }: Props) {
   const reset = () => setCfg({ ...cfg, weight: defaults.weight, categories: defaults.categories });
   const fieldsQ = useQuery({ queryKey: ['risk-telemetry.fields'], queryFn: telemetryApi.fields });
@@ -111,14 +99,17 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
 
   return (
     <Box title="Connector data" sub="What your connected tools find on an asset can raise its score" data-risk-connector-data=""
-      right={editable ? <button type="button" onClick={reset} title="Puts the bars, ticked fields and 'can add up to' % back to CAIVA's defaults. Nothing changes until you press Save."
-        className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50">Reset to defaults</button> : undefined}>
+      right={
+        <span className="flex items-center gap-2">
+          <ParentBar label="Connector data" value={cfg.weight} disabled={!editable || !cfg.enabled} onChange={(v) => setCfg({ ...cfg, weight: v })} />
+          {editable ? <button type="button" onClick={reset} title="Puts the connector bars, ticked fields and this weight back to CAIVA's defaults. Nothing changes until you press Save."
+            className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50">Reset to defaults</button> : null}
+        </span>}>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-slate-200 px-4 py-2.5">
         <label className="flex items-center gap-2 text-[12.5px] font-semibold text-slate-800">
           <input type="checkbox" checked={cfg.enabled} disabled={!editable} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} />
           Count connector data
         </label>
-        <MaxSlider label="Can add up to" value={cfg.weight} disabled={!editable || !cfg.enabled} onChange={(v) => setCfg({ ...cfg, weight: v })} />
         <span className="ml-auto flex flex-wrap items-center gap-2" data-tel-totals="">{totals}</span>
       </div>
 

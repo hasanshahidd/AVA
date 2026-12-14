@@ -152,12 +152,14 @@ export default function RiskScoringPage() {
               </nav>
               {tab === 'scoring' ? (
                 <>
-                  {/* row 1: internal assets; row 2: AI governance + EASM; row 3: connector data */}
-                  <MainCard group="internal" main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} />
+                  {/* row 1: internal assets + EASM; row 2: AI governance; row 3: connector data. Each has its parent bar. */}
                   <div className="grid gap-3 lg:grid-cols-2">
-                    <AiGovernanceCard cfg={cfg} setCfg={setCfg} types={cq.data!.types} editable={editable} />
-                    <MainCard group="external" main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} />
+                    <MainCard group="internal" main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit}
+                      parent={cfg.internal_weight} setParent={(v) => setCfg({ ...cfg, internal_weight: v })} parentEditable={editable} />
+                    <MainCard group="external" main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit}
+                      parent={cfg.easm_weight} setParent={(v) => setCfg({ ...cfg, easm_weight: v })} parentEditable={editable} />
                   </div>
+                  <AiGovernanceCard cfg={cfg} setCfg={setCfg} types={cq.data!.types} editable={editable} />
                   <ConnectorData cfg={cfg} setCfg={setCfg} defaults={cq.data!.defaults} types={cq.data!.types} editable={editable} />
                 </>
               ) : tab === 'sync' ? <SyncSchedule /> : <FinalScores cfg={cfg} dirty={telChanges > 0} />}

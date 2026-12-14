@@ -89,12 +89,9 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     migrated = isinstance(stored, dict) and (stored.get("version") != tel.CONFIG_VERSION or any(
         isinstance(c, dict) and "share" in c for c in (stored.get("categories") or {}).values()))
     defaults = tel.with_connector_shares_100(tel.default_config(cat), visible)
-    # a config saved before a built-in source existed gets its connected bars rescaled to 100 with it (scores do not change)
-    new_builtin = isinstance(stored, dict) and any(
-        not ((((stored.get("categories") or {}).get(ck) or {}).get("sources") or {}).get(b["key"])) and added.get(ck, {}).get(b["key"])
-        for ck, b in tel.BUILTIN.items())
-    cfg = defaults if stored is None else tel.with_connector_shares_100(tel.resolve_config(db, tenant_id), visible) if migrated or new_builtin \
-        else tel.resolve_config(db, tenant_id)
+    # always shown with the connected bars at 100 (scores do not change): AI governance left the connector bars
+    # on 2026-12-14, so a config saved before that needs its connector bars rescaled without it
+    cfg = defaults if stored is None else tel.with_connector_shares_100(tel.resolve_config(db, tenant_id), visible)
 
     def box(ck: str, src: str) -> Dict[str, Any]:
         return {"key": src, "label": tel.source_label(src), "added": src in added.get(ck, {}), "connected": bool(added.get(ck, {}).get(src)),
