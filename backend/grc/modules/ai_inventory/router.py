@@ -230,6 +230,15 @@ def by_host(asset_id: int, db: Session = Depends(get_db), user: GRCUser = Depend
     return {"host_asset_id": asset_id, "rows": _rows(db, hosts), "rollup": pp.get("ai_rollup")}
 
 
+@router.get("/tools")
+def list_tools(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """One row per AI tool people use (or an SDK in code) across the estate: the bank-wide decision, the PCs with their
+    own decision, usage, and a rules-based suggestion with its reasons (recommend.py)."""
+    from .recommend import tools
+    tid = _tenant(db, user)
+    return {"tools": tools(db, tid, _rows(db, hosts_with_ai(db, tid), tracked_ids=False))}
+
+
 @router.get("/catalogue")
 def catalogue(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     return {**get_catalogue(), "enabled": ai_discovery_enabled(db, _tenant(db, user))}

@@ -225,7 +225,7 @@ const LINUX_GROUPS: { title: string; keys: string[] }[] = [
   { title: 'Accounts', keys: ['users'] },
 ];
 
-const HIDDEN = new Set(['fingerprint', 'discovery_classification']);
+const HIDDEN = new Set(['fingerprint', 'discovery_classification', 'update_history']);   // update_history: shown in the patches window
 export const isLinux = (asset: any) => (asset?.os_family || '').toLowerCase().startsWith('linux');
 
 /** platform_properties -> the design's `deep` groups, grouped per kind. */

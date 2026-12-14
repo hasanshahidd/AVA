@@ -101,6 +101,7 @@ const TABS = [
   { href: '/ai/evaluations', label: 'Experiments' },
   { href: '/ai/evaluations/datasets', label: 'Datasets' },
   { href: '/ai/evaluations/scorers', label: 'Scorers' },
+  { href: '/ai/evaluations/review', label: 'Human review' },
 ];
 
 export function EvalHeader({ title, sub, actions, how }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; how?: ReactNode }) {

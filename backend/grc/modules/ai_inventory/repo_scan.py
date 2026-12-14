@@ -421,7 +421,7 @@ def sdk_vid_pattern(asset_id: Any) -> str:
 
 def sdk_finding_rows(asset_id: Any, target: str, item: Dict[str, Any]) -> List[Dict[str, Any]]:
     """UNAPPROVED-AI-SDK for one stored repo item (approval already stamped on it by the ingest)."""
-    from .findings import approval_status
+    from .findings import approval_status, rejection_reason
     if item.get("status") == "removed" or item.get("category") in NOT_SDK_CATEGORIES \
             or "repo" not in (item.get("sources") or {}):
         return []
@@ -435,7 +435,8 @@ def sdk_finding_rows(asset_id: Any, target: str, item: Dict[str, Any]) -> List[D
     return [repo_row(asset_id, target, url, "SDK", item["key"],
                      f"{'Rejected' if status == 'rejected' else 'Unapproved'} AI SDK in code: {name}",
                      "medium" if status == "rejected" else "low", item.get("repo_path"),
-                     f"The repository uses {name}{where}; its approval is {state}.",
+                     f"The repository uses {name}{where}; its approval is {state}"
+                     f"{f' — reason: {rejection_reason(item)}' if rejection_reason(item) else ''}.",
                      "Review the SDK in AI inventory: approve it (with conditions if needed) or remove it from the code.")]
 
 

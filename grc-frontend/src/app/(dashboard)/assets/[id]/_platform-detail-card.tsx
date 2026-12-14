@@ -374,7 +374,7 @@ function orderSections(kind: string, keys: string[]): string[] {
 // Internal discovery metadata / sections that duplicate the main asset cards
 // (identity ≈ the Network & Platform + Hardware cards) — hidden from the deep
 // card to cut noise and the "repeated fields" the operator flagged.
-const HIDDEN_SECTIONS = new Set(['fingerprint', 'discovery_classification', 'identity']);
+const HIDDEN_SECTIONS = new Set(['fingerprint', 'discovery_classification', 'identity', 'update_history']);
 
 // Server deep sections grouped by domain so the card reads as structured
 // clusters instead of one long list. Keys not in any group fall to "Other".

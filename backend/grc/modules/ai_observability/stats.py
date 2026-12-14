@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from .models import AiObsMetricPoint, AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
@@ -34,6 +34,7 @@ _COST = ("cost.usage", "cost_usage")
 _TOKENS = ("token.usage", "token_usage")
 _CLI_SESSIONS = ("session.count", "session_count")
 LOOP_RUN = 3                      # the same tool this many times in a row within a turn = a loop
+LOOP_TURNS_SHOWN = 10              # turn numbers listed per agent (loop_turn_count is the true count)
 MAX_MERGE = 10_000                # sessions read to merge one page with the gateway's
 _NOT_ERRORS = ("rate_limited", "concurrency_limited")
 DEFAULT_STREAM = "default"        # a source sent without a stream-name header is on the default stream
@@ -99,7 +100,18 @@ def sync_view(s: AiObsSource) -> Dict[str, Any]:
             if s.want_since else None}
 
 
-def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:
+def source_approval(s: AiObsSource, amap=None) -> Dict[str, Any]:
+    """The AI inventory decision for the source's app on its PC: approvals are kept in one place (AI Observability >
+    AI tools); the source row's own approval columns are no longer read or written."""
+    from sqlalchemy.orm import object_session
+    from grc.modules.ai_inventory.approval import approval_for
+    ref = s.ai_item_ref or ""
+    key = s.catalogue_key or (ref.partition(":")[2] if ref and not ref.startswith("otel:") else f"otel:{s.service_name}")
+    return approval_for(object_session(s), s.tenant_id, key, s.host_asset_id, _map=amap)
+
+
+def source_view(s: AiObsSource, host=None, suggested=None, amap=None) -> Dict[str, Any]:
+    decision = source_approval(s, amap)
     return {"id": s.id, "label": source_label(s), "service_name": s.service_name, "service_version": s.service_version,
             "agent_name": s.agent_name, "host_name": s.host_name, "host_ip": s.host_ip, "stream": s.stream,
             "catalogue_key": s.catalogue_key, "host_asset_id": s.host_asset_id, "key_id": s.key_id,
@@ -110,7 +122,7 @@ def source_view(s: AiObsSource, host=None, suggested=None) -> Dict[str, Any]:
             "ai_item_ref": s.ai_item_ref,
             "registered": bool(s.host_asset_id and s.ai_item_ref and not s.ai_item_ref.startswith("otel:")),
             "texts_unscanned": s.texts_unscanned or 0, "unscanned_at": iso(s.unscanned_at),
-            "approval": s.approval, "approval_by": s.approval_by, "approval_at": iso(s.approval_at),
+            "approval": decision["status"], "approval_by": decision["decided_by"], "approval_at": decision["decided_at"],
             "budget_usd": s.budget_usd, "models": list(s.models_seen or []), "has_traces": bool(s.has_traces),
             "first_seen": iso(s.first_seen), "last_seen": iso(s.last_seen), "sync": sync_view(s)}
 
@@ -130,6 +142,29 @@ def _span_agents(db: Session, tid: int) -> Dict[int, List[str]]:
     return out
 
 
+PC_OFFLINE = timedelta(minutes=15)   # agents check in every minute: past this the PC is off or cut off
+
+
+def _pc_states(db: Session, tid: int, host_ids: set) -> Dict[int, Dict[str, Any]]:
+    """Per PC with an agent: online / offline (no check-in for 15 min) / removed (every agent on it revoked)."""
+    from grc.models import ComplianceAgent
+    if not host_ids:
+        return {}
+    by: Dict[int, list] = {}
+    for a in db.query(ComplianceAgent).filter(ComplianceAgent.tenant_id == tid, ComplianceAgent.asset_id.in_(host_ids)):
+        by.setdefault(a.asset_id, []).append(a)
+    now, out = datetime.utcnow(), {}
+    for hid, ags in by.items():
+        live = [a for a in ags if a.status != "revoked"]
+        if not live:
+            last = max((a.revoked_at for a in ags if a.revoked_at), default=None)
+            out[hid] = {"state": "removed", "at": iso(last)}
+            continue
+        seen = max((a.last_heartbeat_at for a in live if a.last_heartbeat_at), default=None)
+        out[hid] = {"state": "online" if seen and now - seen < PC_OFFLINE else "offline", "at": iso(seen)}
+    return out
+
+
 def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
     from grc.models import ITAsset
     rows = sources(db, tid)
@@ -138,9 +173,20 @@ def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
     month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     spent = effective(db, tid, month, None)
     agents = _span_agents(db, tid)
+    pcs = _pc_states(db, tid, {s.host_asset_id for s in rows if s.host_asset_id and s.sync_origin == "agent"})
+    from grc.modules.ai_inventory.approval import approval_map
+    amap = approval_map(db, tid)
     out = []
     for s in rows:
-        v = source_view(s, hosts.get(s.host_asset_id), hosts.get(s.suggested_host_id))
+        v = source_view(s, hosts.get(s.host_asset_id), hosts.get(s.suggested_host_id), amap)
+        if v.get("sync") is not None and s.sync_origin == "agent" and s.host_asset_id in pcs:
+            v["sync"]["pc"] = pcs[s.host_asset_id]
+        elif v.get("sync") is not None and s.sync_origin == "agentless" and s.want_since is not None:
+            # agentless: the PC's asset is gone, or the last read of the asked-for days could not go on (and why)
+            if s.host_asset_id and s.host_asset_id not in hosts:
+                v["sync"]["pc"] = {"state": "removed", "at": None, "note": "the PC was removed from the inventory"}
+            elif s.want_error:
+                v["sync"]["pc"] = {"state": "offline", "at": iso(s.synced_at), "note": s.want_error}
         v["month_cost_usd"], v["month_tokens"] = spent.get(s.id, (0.0, 0))
         v["agents"] = sorted(agents.get(s.id, []))
         out.append(v)
@@ -166,8 +212,11 @@ def scope_ids(db: Session, tid: int, source_id: Optional[int], stream: Optional[
 
 
 def _scoped(q, tid: int, since: datetime, sids: Optional[List[int]], agent: Optional[str]):
-    """Limit a query on turns to the sources and to the turns in which the sub-agent ran a step."""
+    """Limit a query on turns to the sources and to the turns in which the sub-agent ran a step (never the turns left on
+    a row that is not a chat of its own: a copy's lines the chat holds too, an app's own job)."""
     T, S = AiObsTurn, AiObsSpan
+    q = q.filter(T.session_id.notin_(select(AiObsSession.id).where(AiObsSession.tenant_id == tid,
+                                                                   AiObsSession.merged_into.isnot(None))))
     if sids is not None:
         q = q.filter(T.source_id.in_(sids or [-1]))
     if agent:   # a turn's steps start at or after the turn, so the span time bound uses the span index
@@ -212,13 +261,16 @@ def turn_sums(db: Session, tid: int, since: datetime, until: Optional[datetime],
     T = AiObsTurn
     q = (db.query(T.source_id, func.count(T.id), func.coalesce(func.sum(case((T.status == "error", 1), else_=0)), 0),
                   func.coalesce(func.sum(T.cost_usd), 0.0), func.coalesce(func.sum(T.tokens_in), 0),
-                  func.coalesce(func.sum(T.tokens_out), 0), func.coalesce(func.sum(T.cache_read), 0))
+                  func.coalesce(func.sum(T.tokens_out), 0), func.coalesce(func.sum(T.cache_read), 0),
+                  func.coalesce(func.sum(T.cache_write), 0), func.coalesce(func.sum(T.failed_steps), 0),
+                  func.coalesce(func.sum(T.tool_calls), 0))
          .filter(T.tenant_id == tid, T.started_at >= since))
     if until is not None:
         q = q.filter(T.started_at < until)
     q = _scoped(q, tid, since, sids, agent)
     return {r[0]: {"turns": int(r[1]), "errors": int(r[2]), "cost": float(r[3] or 0), "in": int(r[4]), "out": int(r[5]),
-                   "cache_read": int(r[6])} for r in q.group_by(T.source_id).all()}
+                   "cache_read": int(r[6]), "cache_write": int(r[7]), "failed_steps": int(r[8]), "tool_calls": int(r[9])}
+            for r in q.group_by(T.source_id).all()}
 
 
 def metric_use(sums: Dict[int, Dict[str, Any]], mets: Dict[Any, Dict[str, float]]) -> Dict[int, set]:
@@ -292,7 +344,7 @@ def _turn_rows(db: Session, tid: int, since: datetime, until: datetime, sids: Op
 def _span_rows(db: Session, tid: int, since: datetime, until: datetime, sids: Optional[List[int]], agent: Optional[str]):
     S, T = AiObsSpan, AiObsTurn
     q = (db.query(S.kind, S.model, S.duration_ms, S.tokens_in, S.tokens_out, S.cost_usd, S.status, S.agent_name,
-                  S.started_at, S.tool_name, T.source_id, S.turn_id)
+                  S.started_at, S.tool_name, T.source_id, S.turn_id, S.cache_read, S.cache_write)
          .join(T, T.id == S.turn_id).filter(S.tenant_id == tid, S.started_at >= since, S.started_at < until))
     return _scoped(q, tid, since, sids, agent).order_by(S.started_at.desc()).limit(ROW_CAP).all()
 
@@ -326,16 +378,38 @@ def _totals(db: Session, tid: int, since: datetime, until: datetime, sids: Optio
     lat = [t.duration_ms for t in turns] + [r.latency_ms for r in gw if r.latency_ms is not None]
     eff = _combine(sums, mets, use)
     tok = {k: sum((mets[s][k] if "tokens" in use.get(s, ()) else t.get(k, 0)) for s, t in sums.items())
-           + sum(mets[s][k] for s in use if s not in sums and "tokens" in use[s]) for k in ("in", "out", "cache_read")}
+           + sum(mets[s][k] for s in use if s not in sums and "tokens" in use[s])
+           for k in ("in", "out", "cache_read", "cache_write")}
     return {"traces": n, "errors": errs, "error_rate": round(errs / n, 4) if n else 0.0, "p50_ms": pct(lat, 0.5),
             "p95_ms": pct(lat, 0.95),
             "cost_usd": round(sum(c for c, _ in eff.values()) + sum(r.cost_usd or 0 for r in gw), 6),
             "tokens": sum(t for _, t in eff.values()) + sum((r.tokens_in or 0) + (r.tokens_out or 0) for r in gw),
             "tokens_in": tok["in"] + sum(r.tokens_in or 0 for r in gw),
             "tokens_out": tok["out"] + sum(r.tokens_out or 0 for r in gw), "cache_read": int(tok["cache_read"]),
+            # tokens_in is fresh input only; input read from / written to the prompt cache is counted apart
+            "cache_write": int(tok["cache_write"]),
+            "failed_steps": sum(t.get("failed_steps", 0) for t in sums.values()),     # tool steps; not errors
+            # the Dashboard's names: answers (model calls) that failed vs tool steps that failed; calls with no price
+            "answer_errors": errs, "answer_error_rate": round(errs / n, 4) if n else 0.0,
+            "tool_steps": sum(t.get("tool_calls", 0) for t in sums.values()),
+            "tool_step_errors": sum(t.get("failed_steps", 0) for t in sums.values()),
+            "unpriced_calls": _unpriced(db, tid, since, until, sids, agent) + sum(1 for r in gw if r.cost_usd is None
+                                                                               and (r.tokens_in or r.tokens_out)),
+            # sources that sent something in this range (not every source ever seen)
+            "sources_active": len(set(sums) | {s for s, m in mets.items() if any(m.values())}) + (1 if gw else 0),
             "sessions": int(sq.scalar() or 0) + len({gw_session_id(r) for r in gw}),
             "active_time_s": round(active, 1) if active is not None else None,
             "cli_sessions": _metric_total(mets, "cli_sessions")}
+
+
+def _unpriced(db: Session, tid: int, since: datetime, until: datetime, sids: Optional[List[int]],
+              agent: Optional[str]) -> int:
+    """Model calls in the window that used tokens but have no price (no list price and none set by the tenant)."""
+    S, T = AiObsSpan, AiObsTurn
+    q = (db.query(func.count(S.id)).join(T, T.id == S.turn_id)
+         .filter(S.tenant_id == tid, S.kind == "chat", S.cost_usd.is_(None), S.started_at >= since, S.started_at < until,
+                 or_(S.tokens_in > 0, S.tokens_out > 0)))
+    return int(_scoped(q, tid, since, sids, agent).scalar() or 0)
 
 
 def insights(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
@@ -481,15 +555,19 @@ def _latency_by_model(spans, gw) -> List[Dict[str, Any]]:
 
 
 def _by_model(spans, gw, use, db, tid, since, until) -> List[Dict[str, Any]]:
-    by: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"spans": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "errors": 0})
+    by: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"spans": 0, "tokens_in": 0, "tokens_out": 0, "cache_read": 0,
+                                                         "cache_write": 0, "cost_usd": 0.0, "errors": 0, "unpriced": 0})
     for s in spans:
         if s.kind == "chat" and s.model:
             d = by[s.model]
             d["spans"] += 1
             d["tokens_in"] += s.tokens_in or 0
             d["tokens_out"] += s.tokens_out or 0
+            d["cache_read"] += s.cache_read or 0
+            d["cache_write"] += s.cache_write or 0
             d["cost_usd"] += s.cost_usd or 0
             d["errors"] += s.status == "error"
+            d["unpriced"] += s.cost_usd is None and bool(s.tokens_in or s.tokens_out)   # calls with no list price
     for r in gw:
         m = r.upstream_model or r.model
         if m:
@@ -557,7 +635,7 @@ def data_health(db: Session, turns, spans, srcs: Dict[int, AiObsSource]) -> List
         {"key": "host", "label": "Sources not matched to an asset", "pct": share(
             sum(1 for sid in used if srcs.get(sid) and not srcs[sid].host_asset_id), len(used)),
          "hint": "Send host.name (or host.ip) as a resource attribute. A host found that way is only suggested: confirm it "
-                 "under Rules & findings > Sources, or list it in the ingest key's Allowed hosts to link automatically."},
+                 "under Administration → AI guardrails → PC usage rules, or list it in the ingest key's Allowed hosts to link automatically."},
     ]
 
 
@@ -594,9 +672,11 @@ def session_row(s: AiObsSession, src: Optional[AiObsSource], m: Optional[Dict[st
         cost, from_metrics = round(m["cost"], 6), True
     return {"id": str(s.id), "kind": "telemetry", "source_id": s.source_id, "source": source_label(src) if src else None,
             "host_name": src.host_name if src else None, "host_asset_id": src.host_asset_id if src else None,
-            "ai_item_ref": src.ai_item_ref if src else None, "user": s.user_hash, "session_key": s.session_key,
+            # who: the account's salted hash (telemetry), else the PC user whose files hold it (agent / agentless)
+            "ai_item_ref": src.ai_item_ref if src else None, "user": s.user_hash or s.user_name,
+            "user_kind": "hash" if s.user_hash else "pc_user" if s.user_name else None, "session_key": s.session_key,
             "catalogue_key": src.catalogue_key if src else None,
-            "turns": s.turns, "errors": s.errors, "duration_ms": s.duration_ms, "tokens_in": tin, "tokens_out": tout,
+            "turns": s.turns, "errors": s.errors, "failed_steps": s.failed_steps or 0, "duration_ms": s.duration_ms, "tokens_in": tin, "tokens_out": tout,
             "cost_usd": cost, "from_metrics": from_metrics, "status": "error" if s.errors else "ok",
             "rule_hits": s.rule_hits, "started_at": iso(s.started_at), "last_activity": iso(s.last_at),
             "first_message": None, "prompt_length": None, "content_deleted": bool(s.content_deleted_at),
@@ -638,10 +718,18 @@ _SORTS = {"last_activity": lambda r: r["last_activity"] or "", "cost": lambda r:
 
 def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_id: Optional[int], status: Optional[str],
                   include_gateway: bool, page: int, page_size: int, sort: str, with_text: bool,
-                  stream: Optional[str] = None, agent: Optional[str] = None, host_id: Optional[int] = None) -> Dict[str, Any]:
+                  stream: Optional[str] = None, agent: Optional[str] = None, host_id: Optional[int] = None,
+                  since_at: Optional[datetime] = None, until_at: Optional[datetime] = None) -> Dict[str, Any]:
+    """since_at / until_at (custom dates) override the range: sessions active at some point between them."""
     since, until, _ = window(rng)
+    since, until = since_at or since, until_at or until
     S = AiObsSession
-    qry = db.query(S).filter(S.tenant_id == tid, S.last_at >= since)
+    # rows that are not a chat of their own (a copy filed under its chat, an app's own job) and rows with no turn at all
+    # (a file of only titles / settings) are not listed
+    qry = db.query(S).filter(S.tenant_id == tid, S.last_at >= since, S.merged_into.is_(None),
+                             exists().where(AiObsTurn.session_id == S.id))
+    if until_at is not None:
+        qry = qry.filter(S.started_at <= until_at)
     sids = scope_ids(db, tid, source_id, stream, host_id)
     if sids is not None:
         qry = qry.filter(S.source_id.in_(sids or [-1]))
@@ -656,7 +744,7 @@ def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_i
     needle = (q or "").strip().lower()
     if needle:
         hit_src = [sid for sid, s in srcs.items() if needle in " ".join(filter(None, (s.service_name, s.host_name, s.agent_name))).lower()]
-        conds = [S.user_hash == needle, S.session_key.ilike(f"%{needle[:100]}%"), S.source_id.in_(hit_src or [-1])]
+        conds = [S.user_hash == needle, func.lower(S.user_name) == needle, S.session_key.ilike(f"%{needle[:100]}%"), S.source_id.in_(hit_src or [-1])]
         if with_text:
             P, T = AiObsPayload, AiObsTurn
             like = "%" + needle[:200].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -714,7 +802,7 @@ def turn_view(t: AiObsTurn, idx: int) -> Dict[str, Any]:
     return {"id": t.id, "idx": idx, "trace_id": t.trace_id, "started_at": iso(t.started_at), "duration_ms": t.duration_ms,
             "model": t.model, "spans": t.spans, "tool_calls": t.tool_calls, "tokens_in": t.tokens_in, "tokens_out": t.tokens_out,
             "cache_read": t.cache_read, "cache_write": t.cache_write, "cost_usd": t.cost_usd, "status": t.status,
-            "errors": t.errors, "rule_hits": t.rule_hits, "has_content": bool(t.has_content),
+            "errors": t.errors, "failed_steps": t.failed_steps or 0, "rule_hits": t.rule_hits, "has_content": bool(t.has_content),
             "prompt_length": t.prompt_length, "first_token_ms": t.first_token_ms, "by_person": t.by_person is not False,
             "review_status": t.review_status, "review": t.review, "evaluation": t.evaluation}
 
@@ -731,6 +819,7 @@ def _cards(turns: List[Dict[str, Any]], s_cost, tin, tout, cache_read, cache_wri
     base = tin + cache_read
     return {"turns": sum(1 for t in turns if t.get("by_person", True)), "errors": sum(1 for t in turns if t["status"] == "error"),
             "error_rate": round(sum(1 for t in turns if t["status"] == "error") / n, 4) if n else 0.0,
+            "failed_steps": sum(t.get("failed_steps") or 0 for t in turns),
             "duration_avg_ms": round(sum(durs) / n) if n else None, "duration_max_ms": max(durs) if durs else None,
             "duration_total_ms": sum(durs), "cost_usd": s_cost, "tokens_in": tin, "tokens_out": tout,
             "cache_read": cache_read, "cache_write": cache_write,
@@ -762,7 +851,8 @@ def session_detail(db: Session, tid: int, s: AiObsSession, can_read_content: boo
     row = session_row(s, src, m)
     cards = _cards(turns, row["cost_usd"], row["tokens_in"], row["tokens_out"],
                    s.cache_read or (int(m["cache_read"]) if m else 0), s.cache_write or (int(m["cache_write"]) if m else 0))
-    hits = (db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == tid, AiObsRuleHit.session_id == s.id)
+    hits = (db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == tid, AiObsRuleHit.session_id == s.id,
+                                          AiObsRuleHit.superseded.is_(False))
             .order_by(AiObsRuleHit.created_at).all())
     return {"session": row, "source": source_view(src, host) if src else None, "cards": cards,
             "ribbon": [{"turn_id": t["id"], "idx": t["idx"], "cost_usd": t["cost_usd"], "duration_ms": t["duration_ms"],
@@ -888,8 +978,14 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
                     ai_item_ref=s.ai_item_ref if s else None, host_asset_id=s.host_asset_id if s else None,
                     host_name=s.host_name if s else None)
         idx = {r.span_id: r for r in turn_spans}
+        started: set = set()
         for r in turn_spans:
             owner = _owner(r, idx, root, s.service_name if s else None)
+            if owner == root and r.agent_name and r.kind != "invoke_agent" and not (s and r.agent_name == s.service_name):
+                owner = f"agent:{r.agent_name}"     # a sub-agent's step without an invoke_agent span (session files)
+                if owner not in started:
+                    started.add(owner)
+                    edge(root, node(owner, "subagent", r.agent_name), False, 0)
             err = r.status == "error"
             if (r.kind == "invoke_agent" and r.agent_name and f"agent:{r.agent_name}" != owner
                     and not (owner == root and s and r.agent_name == s.service_name)):
@@ -927,6 +1023,7 @@ def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None, 
             a = agents.setdefault(owner, {"id": owner, "label": label, "source_id": sid, "turns": 0, "tool_calls": 0,
                                           "kind": "subagent" if owner.startswith("agent:") else "agent",
                                           "tool_errors": 0, "model_calls": 0, "loops": 0, "loop_turns": [],
+                                          "loop_turn_count": 0,
                                           "tools": Counter(), "failures": Counter(), "max_tools_in_turn": 0})
             a["turns"] += 1
             tools = [r for r in rs if r.kind == "execute_tool"]
@@ -942,7 +1039,8 @@ def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None, 
                 if run == LOOP_RUN:
                     a["loops"] += 1
                     looped = True
-            if looped and len(a["loop_turns"]) < 10:
+            a["loop_turn_count"] += looped           # the true count; loop_turns lists the first LOOP_TURNS_SHOWN
+            if looped and len(a["loop_turns"]) < LOOP_TURNS_SHOWN:
                 a["loop_turns"].append(turn_id)
             for r in rs:
                 if r.status == "error":
@@ -981,7 +1079,7 @@ def discovery(db: Session, tid: int, rng: str, source_id: Optional[int] = None, 
     for t in rows:
         why = []
         if t.status == "error":
-            why.append({"kind": "error", "label": f"{t.errors} failed step(s)"})
+            why.append({"kind": "error", "label": f"{t.errors} failed answer(s)"})
         if t.duration_ms >= slow:
             why.append({"kind": "slow", "label": f"slower than {slow // 1000} s"})
         if pricey is not None and (t.cost_usd or 0) >= pricey:

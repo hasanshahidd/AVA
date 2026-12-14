@@ -436,6 +436,13 @@ def evaluate_windows_result(check_definition: Dict[str, Any], out: str, rc: int,
     shell = (check_definition.get("shell") or "powershell").lower()
     expect = check_definition.get("expect") or {}
     ok, detail = _evaluate(out, rc, expect)
+    cmd_l = (command or "").lower()
+    # A service that does not exist cannot run: CIS section 5 reads "Disabled or Not Installed".
+    # `Get-Service -ErrorAction SilentlyContinue` prints nothing for a missing service (live: PNRPAutoReg).
+    service_absent = ("get-service" in cmd_l and "silentlycontinue" in cmd_l and not (out or "").strip()
+                      and "disabled" in str(expect.get("value", "")).lower())
+    if service_absent:
+        ok, detail = True, "service not installed on this host (CIS: Disabled or Not Installed)"
 
     # ── Never infer COMPLIANCE from an absence of evidence ───────────────
     # Several expectation kinds pass on empty output by construction:
@@ -465,8 +472,7 @@ def evaluate_windows_result(check_definition: Dict[str, Any], out: str, rc: int,
     # this protects against). Confirmed against a live Windows 11 host:
     # NullSessionShares (2.3.10.11) and DODownloadMode (18.10.17.1) are
     # compliant-by-absence and must read as PASS, not error.
-    cmd_l = (command or "").lower()
-    is_graceful_registry_read = (
+    is_graceful_registry_read = service_absent or (
         "get-itemproperty" in cmd_l and "silentlycontinue" in cmd_l
     )
     # The check could not read what it checks (not elevated / access denied): no evidence either way, never a fail.

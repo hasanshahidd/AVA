@@ -1,21 +1,27 @@
 'use client';
 
-/** Request log tab: one row per gateway call (metadata only), filters, search, paging, sorting. Administrators
+/** Request log tab: one row per gateway call (metadata only) with the PC it came from, filters, search, paging,
+ *  sorting, and quick views (newest, slowest, errors only). Administrators
  *  also search prompt and reply text (within the chosen time window) and delete content or whole requests,
- *  for the selected rows or everything the filters match. Opening a row shows its detail drawer. */
+ *  for the selected rows or everything the filters match. Opening a row shows its detail drawer. The "Refused" view
+ *  (status filter or quick view) lists calls stopped before a route: wrong, revoked or expired keys and blocked PCs. */
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Search, Trash2, X } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
-import { QK, deleteRequests, errText, errorLabel, getRequests, type DeleteLevel, type Facets, type Range, type RequestRow } from './_api';
+import { QK, deleteRequests, errText, errorLabel, getKeys, getRequests, type DeleteLevel, type Facets, type Range, type RequestRow } from './_api';
 import { RANGES } from './_overview';
-import { DecisionChip, Empty, Failed, Loading, OutcomeChip, Segmented, TD, TH, btn, compact, input, ms, usd, when } from '@/components/ai/ui';
+import { DecisionChip, Empty, Failed, Loading, OutcomeChip, Segmented, TD, TH, btn, compact, input, ms, when } from '@/components/ai/ui';
+import { Cost, Machine } from './_parts';
+import { RefusedTable } from './_refused';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 const PAGE_SIZE = 25;
-const FILTERS = ['outcome', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;
+const FILTERS = ['outcome', 'host_id', 'key_id', 'app_tag', 'route', 'model', 'error_class', 'guardrail', 'endpoint'] as const;
+const VIEWS = [{ value: 'newest', label: 'Newest' }, { value: 'slow', label: 'Slowest' }, { value: 'errors', label: 'Errors' }, { value: 'refused', label: 'Refused' }] as const;
+type View = (typeof VIEWS)[number]['value'];
 type FilterKey = (typeof FILTERS)[number];
 type Filters = Partial<Record<FilterKey | 'q' | 'content_q', string>>;
 
@@ -40,8 +46,10 @@ function Pick({ label, value, onChange, options }: {
 function pickers(f: Facets | undefined) {
   const o = (xs: string[] | undefined, lbl = (x: string) => x) => (xs ?? []).map((x) => ({ value: x, label: lbl(x) }));
   return {
-    outcome: [{ value: 'ok', label: 'OK' }, { value: 'error', label: 'Error' }, { value: 'blocked', label: 'Blocked' }],
+    outcome: [{ value: 'ok', label: 'OK' }, { value: 'error', label: 'Error' }, { value: 'blocked', label: 'Blocked by a guardrail' },
+      { value: 'refused', label: 'Refused (key or PC)' }],
     key_id: (f?.keys ?? []).map((k) => ({ value: String(k.id), label: k.name })),
+    host_id: (f?.hosts ?? []).map((h) => ({ value: String(h.id), label: h.name })),
     app_tag: o(f?.apps), route: o(f?.routes), model: o(f?.models), error_class: o(f?.error_classes, errorLabel),
     guardrail: ['allowed', 'warned', 'redacted', 'blocked', 'observed'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
     endpoint: [{ value: 'chat', label: 'Chat' }, { value: 'embeddings', label: 'Embeddings' }, { value: 'models', label: 'Models list' }],
@@ -49,7 +57,7 @@ function pickers(f: Facets | undefined) {
 }
 
 const LABEL: Record<FilterKey, string> = {
-  outcome: 'Status', key_id: 'Key', app_tag: 'App', route: 'Route', model: 'Model', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
+  outcome: 'Status', host_id: 'PC / server', key_id: 'Key', app_tag: 'App', route: 'Route', model: 'Model', error_class: 'Error', guardrail: 'Guardrail', endpoint: 'Endpoint',
 };
 
 export function RequestsTab({ preset, openRequest }: { preset: Record<string, string>; openRequest: (id: number) => void }) {
@@ -65,7 +73,13 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
   const q = useDebounced(text.trim());
   const cq = useDebounced(contentText.trim());
   const [paging, setPaging] = useState({ base: '', page: 1 });
-  const [sort, setSort] = useState('-created_at');
+  const [sort, setSort] = useState(preset.sort === '-latency_ms' ? '-latency_ms' : '-created_at');
+  const view: View = filters.outcome === 'refused' ? 'refused' : filters.outcome === 'error' ? 'errors' : sort === '-latency_ms' ? 'slow' : 'newest';
+  const setView = (v: View) => {
+    setSort(v === 'slow' ? '-latency_ms' : '-created_at');
+    setFilters((f) => ({ ...f, outcome: v === 'errors' ? 'error' : v === 'refused' ? 'refused' : f.outcome === 'error' || f.outcome === 'refused' ? undefined : f.outcome }));
+  };
+  const refusedView = filters.outcome === 'refused';
   const [selected, setSelected] = useState<Set<number>>(new Set());
 
   const base = useMemo(() => {
@@ -81,13 +95,15 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
   const setPage = (f: (p: number) => number) => setPaging({ base: baseKey, page: f(page) });
   useEffect(() => { setSelected(new Set()); }, [baseKey]);
   const params = { ...base, page, page_size: PAGE_SIZE, sort };
-  const r = useQuery({ queryKey: QK.requests(params), queryFn: () => getRequests(params), placeholderData: keepPreviousData, refetchInterval: 60_000 });
+  const r = useQuery({ queryKey: QK.requests(params), queryFn: () => getRequests(params), placeholderData: keepPreviousData, refetchInterval: 60_000, enabled: !refusedView });
   const d = r.data;
   const admin = !!d?.can_read_content;
   // The server sends the filter choices with page 1 only; keep the last ones while paging.
   const [facets, setFacets] = useState<Facets | undefined>();
   useEffect(() => { if (d?.facets) setFacets(d.facets); }, [d?.facets]);
-  const opts = pickers(facets);
+  // Opened straight on Refused, no request page (and so no facets) has loaded: the key choices come from the key list.
+  const keyList = useQuery({ queryKey: QK.keys, queryFn: getKeys, enabled: refusedView && !facets });
+  const opts = pickers(facets ?? (keyList.data && { keys: keyList.data.keys.map((k) => ({ id: k.id, name: k.name })), apps: [], routes: [], models: [], providers: [], error_classes: [], hosts: [] }));
   const pages = d ? Math.max(1, Math.ceil(d.total / PAGE_SIZE)) : 1;
   const active = FILTERS.filter((k) => filters[k]).length + (q ? 1 : 0) + (cq ? 1 : 0);
 
@@ -117,10 +133,11 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
     <div className="flex flex-col gap-3 pb-4" data-ai-gateway-requests>
       <div className="flex flex-wrap items-center gap-2">
         <Segmented label="Time range" value={range} options={RANGES} onChange={setRange} />
+        <Segmented label="Quick view" value={view} options={VIEWS} onChange={setView} />
         <label className="relative">
-          <span className="sr-only">Search request id, user, key or route</span>
+          <span className="sr-only">Search request id, user, key, route or address</span>
           <Search size={14} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" style={{ color: T.muted }} aria-hidden />
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Request id, user, key, route" maxLength={100}
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Request id, user, key, route, IP" maxLength={100}
             className={`${input} ${focusRing} w-[210px] py-1 pl-7 text-[12.5px]`} style={{ borderColor: T.border }} />
         </label>
         {admin && (
@@ -131,7 +148,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
               className={`${input} ${focusRing} w-[220px] py-1 pl-7 text-[12.5px]`} style={{ borderColor: contentText ? T.base : T.border }} />
           </label>
         )}
-        {FILTERS.map((k) => (
+        {FILTERS.filter((k) => !refusedView || k === 'outcome' || k === 'key_id').map((k) => (
           <Pick key={k} label={LABEL[k]} value={filters[k]} options={opts[k]} onChange={(v) => setFilters((f) => ({ ...f, [k]: v || undefined }))} />
         ))}
         {active > 0 && (
@@ -142,6 +159,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
         )}
       </div>
 
+      {refusedView ? <RefusedTable range={range} keyId={filters.key_id} q={q || undefined} /> : (<>
       {admin && d && d.total > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: T.border, background: T.soft }} data-bulk>
           <span style={{ color: T.ink2 }}>
@@ -173,10 +191,10 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
               </Empty>
             ) : (
               <div className="overflow-x-auto">
-                <table className={`w-full min-w-[1040px] table-fixed border-collapse ${DENSE}`}>
+                <table className={`w-full min-w-[1180px] table-fixed border-collapse ${DENSE}`}>
                   <colgroup>
                     {admin && <col style={{ width: 36 }} />}
-                    <col style={{ width: 128 }} /><col /><col style={{ width: '14%' }} /><col style={{ width: '17%' }} /><col style={{ width: 150 }} />
+                    <col style={{ width: 128 }} /><col /><col style={{ width: '12%' }} /><col style={{ width: 140 }} /><col style={{ width: '17%' }} /><col style={{ width: 150 }} />
                     <col style={{ width: 92 }} /><col style={{ width: 70 }} /><col style={{ width: 84 }} /><col style={{ width: 88 }} />
                   </colgroup>
                   <thead>
@@ -187,7 +205,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                             onChange={() => setSelected((s) => { const n = new Set(s); pageIds.forEach((id) => (allOnPage ? n.delete(id) : n.add(id))); return n; })} />
                         </th>
                       )}
-                      {[['created_at', 'When'], [null, 'Key · app'], [null, 'User'], [null, 'Route → model'], ['status_code', 'Status'],
+                      {[['created_at', 'When'], [null, 'Key · app'], [null, 'User'], [null, 'PC / server'], [null, 'Route → model'], ['status_code', 'Status'],
                         ['tokens', 'Tokens in / out'], ['cost_usd', 'Cost'], ['latency_ms', 'Latency'], [null, 'Guardrails']].map(([k, l]) => (
                         <th key={l} className={`${TH} ${['tokens', 'cost_usd', 'latency_ms'].includes(k ?? '') ? 'text-right' : ''}`}
                           aria-sort={k && sort.replace('-', '') === k ? (sort.startsWith('-') ? 'descending' : 'ascending') : undefined}>
@@ -217,6 +235,9 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                           <span style={{ color: T.text }}>{x.key_name ?? '—'}</span>{x.app_tag && <span style={{ color: T.muted }}> · {x.app_tag}</span>}
                         </td>
                         <td className={`${TD} truncate`} title={x.user ?? undefined}>{x.user ?? <span style={{ color: T.muted }}>—</span>}</td>
+                        <td className={`${TD} truncate`} title={[x.machine, x.client_ip].filter(Boolean).join(' · ') || undefined}>
+                          <Machine machine={x.machine} ip={x.client_ip} host={x.host} />
+                        </td>
                         <td className={`${TD} truncate`} title={`${x.route ?? ''} → ${x.model ?? ''}`}>
                           {x.model && <BrandLogo kind="model" id={x.model} name={x.model} size={14} decorative className="mr-1.5 align-[-3px]" />}
                           {x.route ?? '—'}{x.model && <span style={{ color: T.muted }}> → {x.model}</span>}
@@ -228,7 +249,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                           </span>
                         </td>
                         <td className={`${TD} text-right tabular-nums`}>{x.tokens_in == null ? '—' : `${compact(x.tokens_in)} / ${compact(x.tokens_out)}`}</td>
-                        <td className={`${TD} text-right tabular-nums`}>{usd(x.cost_usd)}</td>
+                        <td className={`${TD} text-right tabular-nums`}><Cost cost={x.cost_usd} basis={x.cost_basis} tokens={x.tokens_in} /></td>
                         <td className={`${TD} text-right tabular-nums`} title={x.ttft_ms != null ? `First token after ${ms(x.ttft_ms)}` : undefined}>{ms(x.latency_ms)}</td>
                         <td className={TD}><DecisionChip decision={x.guardrail_decision} /></td>
                       </tr>
@@ -247,6 +268,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
           </div>
         )}
       </Box>
+      </>)}
     </div>
   );
 }

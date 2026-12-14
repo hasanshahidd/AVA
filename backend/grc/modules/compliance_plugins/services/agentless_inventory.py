@@ -705,6 +705,19 @@ $out.windows_update = S {
   @{ hotfix_count = $hf.Count; last_hotfix = "$($last.HotFixID)"; last_installed = "$($last.InstalledOn)"; days_since_last_patch = $daysSince; recent_hotfixes = $recent; installed_hotfixes = $all }
 }
 
+# Windows' own update history (names the KBs Get-HotFix only numbers; also .NET, Defender,
+# MSRT, driver updates and FAILED installs) + which servicing package each KB is (CBS).
+$out.update_history = S {
+  $q = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+  $n = [Math]::Min($q.GetTotalHistoryCount(), 200)
+  $pk = @{}
+  Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Package_for_*' } | ForEach-Object {
+    $m = [regex]::Match("$((Get-ItemProperty $_.PSPath).InstallLocation)", 'KB\d{6,8}')
+    if ($m.Success) { $pk[$m.Value] = (($_.PSChildName -split '~')[0]) -replace '^Package_for_', '' }
+  }
+  @{ packages = $pk; history = @($q.QueryHistory(0, $n) | ForEach-Object { @{ kb = [regex]::Match("$($_.Title)", 'KB\d{6,8}').Value; title = "$($_.Title)"; date = $_.Date.ToString('yyyy-MM-dd'); op = [int]$_.Operation; result = [int]$_.ResultCode; url = "$($_.SupportUrl)" } }) }
+}
+
 $out.shares = S {
   @(Get-CimInstance Win32_Share -ErrorAction Stop | ForEach-Object { @{
     name        = "$($_.Name)"

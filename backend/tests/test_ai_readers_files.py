@@ -91,7 +91,11 @@ def test_vscode_legacy_json_fields():
     t = _k(recs, "turn")[0]
     assert t.turn == "request_a" and t.data == {"name": "GitHub Copilot Chat", "model": "model-a"}
     assert [r.data["text"] for r in _k(recs, "text", role="prompt")] == ["add a test"]
-    assert [r.data["text"] for r in _k(recs, "text", role="reply")] == ["done now"]   # thinking left out
+    assert [r.data["text"] for r in _k(recs, "text", role="reply")] == ["done now"]   # thinking shown apart
+    th = _k(recs, "text", role="thinking")
+    assert [r.data["text"] for r in th] == ["hidden"] and th[0].ts == RF._at(T0 + 1000)   # timed by its tool round
+    assert "thinking" not in _slim("vscode-copilot-chat", [VS_LEGACY])[0]["requests"][0]["result"]["metadata"].get(
+        "toolCallRounds", [{}])[0]                                   # the rounds' copy (with its encrypted twin): not sent
     end = _k(recs, "end")[0].data
     assert (end["duration_ms"], end["first_token_ms"], end["aborted"]) == (4000, 900, False)
     chat = _k(recs, "span", kind="chat")[0].data
@@ -228,6 +232,7 @@ def test_gemini_jsonl_last_line_per_id_wins():
     assert len(chat) == 1 and chat[0].turn == "u1"
     assert (chat[0].data["tokens_in"], chat[0].data["cache_read"], chat[0].data["tokens_out"]) == (72, 30, 25)
     assert [r.data["text"] for r in _k(recs, "text", role="reply")] == ["full answer"]
+    assert [r.data["text"] for r in _k(recs, "text", role="thinking")] == ["**s**\nd"]      # its thoughts
     assert _k(recs, "span", kind="execute_tool")[0].data["target"] == {"file": "a.py"}
     assert _k(recs, "text", role="tool_output")[0].data["text"] == "not found"
 
@@ -281,7 +286,7 @@ def test_jan_messages_with_thread_model():
     lines = [{"id": "m1", "thread_id": "t1", "role": "user", "created_at": T0, "completed_at": T0,
               "content": [{"type": "text", "text": {"value": "hello", "annotations": []}}]},
              {"id": "m2", "thread_id": "t1", "role": "assistant", "created_at": 1796896801, "completed_at": 1796896803,
-              "status": "ready", "content": [{"type": "text", "text": {"value": "hi there", "annotations": []}},
+              "status": "ready", "content": [{"type": "text", "text": {"value": "<think>plan</think>hi there", "annotations": []}},
                                              {"type": "tool_call", "tool_call_id": "tc", "tool_name": "fetch",
                                               "input": {"url": "https://example.org/a"}, "output": "ok"}],
               "metadata": {"usage": {"inputTokens": 12, "outputTokens": 3}}}]
@@ -291,6 +296,8 @@ def test_jan_messages_with_thread_model():
     assert (chat["model"], chat["provider"], chat["tokens_in"], chat["tokens_out"]) == ("llama-x", "llamacpp", 12, 3)
     assert (chat["end"] - chat["start"]).total_seconds() == 2                   # seconds and ms both read
     assert _k(recs, "span", kind="execute_tool")[0].data["target"] == {"web": "example.org"}
+    said = [(r.data["role"], r.data["text"]) for r in recs if r.kind == "text" and r.data["role"] in ("thinking", "reply")]
+    assert said == [("thinking", "plan"), ("reply", "hi there")]       # inline reasoning shown as thinking
 
 
 # ─── 7. Kiro ─────────────────────────────────────────────────────────────────
@@ -455,7 +462,8 @@ def test_lmstudio_conversation():
     chat = _k(recs, "span", kind="chat")[0].data
     assert (chat["tokens_in"], chat["tokens_out"], (chat["end"] - chat["start"]).total_seconds()) == (100, 30, 2.0)
     assert _k(recs, "end")[0].data["first_token_ms"] == 250
-    assert [r.data["text"] for r in _k(recs, "text", role="reply")] == ["answer"]  # thinking left out
+    assert [r.data["text"] for r in _k(recs, "text", role="reply")] == ["answer"]
+    assert [r.data["text"] for r in _k(recs, "text", role="thinking")] == ["hmm"]   # the thinking step, shown apart
     assert _k(recs, "span", kind="execute_tool")[0].data["target"] == {"web": "a.test"}
     assert [r.data["status"] for r in recs if r.kind == "span" and "kind" not in r.data] == ["error"]
 
@@ -703,7 +711,8 @@ def test_gemini_notices_late_tool_results_and_sub_agent_lines():
     assert '"output": "a.py"' in _k(recs, "text", role="tool_output")[0].data["text"]
     sub = RF.parse_gemini([GM_META, GM_USER, GM_REPLY2], "/h/.gemini/tmp/proj/chats/parent-uuid/agent-7.jsonl")
     assert {(r.data["role"], r.data.get("agent")) for r in _k(sub, "text")} == {
-        ("prompt", "agent-7"), ("reply", "agent-7"), ("tool_input", "agent-7"), ("tool_output", "agent-7")}
+        ("prompt", "agent-7"), ("thinking", "agent-7"), ("reply", "agent-7"), ("tool_input", "agent-7"),
+        ("tool_output", "agent-7")}
     assert not _k(sub, "turn")
 
 
@@ -840,3 +849,28 @@ def test_cursor_prompt_times_and_app_notes():
     assert t["previous answer"][1] < sent                                       # before the chunk's first prompt
     assert t["<mcp_meta_tools>list</mcp_meta_tools>"][0] == "event"
     assert [r.turn for r in _k(recs, "turn")] == ["aaaa1111:1"]
+
+
+def test_thinking_from_gemini_parts_qwen_copilot_cli_and_cline():
+    gm = {**GM_REPLY, "content": [{"text": "weighing it", "thought": True}, {"text": "answer"}]}
+    recs = RF.parse_gemini(_slim("gemini-cli", [GM_META, GM_USER, gm]), GM_PATH)
+    assert [(r.data["role"], r.data["text"]) for r in recs if r.kind == "text" and r.data["role"] != "prompt"] == \
+        [("thinking", "weighing it"), ("reply", "answer")]
+    assert [r.data["text"] for r in _k(RF.parse_qwen(_slim("qwen-code", QW), "/h/.qwen/projects/w/chats/q1.jsonl"),
+                                         "text", role="thinking")] == ["think"]
+    cp = CP[:2] + [_cp("assistant.message", 3, 9, messageId="m9", content="ok", interactionId="i1",
+                       reasoningText="check the folder first", reasoningOpaque="ENC")]
+    sent = _slim("copilot-cli", cp)
+    assert "reasoningOpaque" not in sent[-1]["data"]                           # the encrypted reasoning stays out
+    assert [r.data["text"] for r in _k(RF.parse_copilot_cli(sent, "/h/.copilot/session-state/s1/events.jsonl"),
+                                         "text", role="thinking")] == ["check the folder first"]
+    cl = [_ui(0, "say", "task", "build it"), _ui(50, "say", "reasoning", "read the file first"),
+          _ui(90, "say", "text", "on it", reasoning="short plan")]
+    recs = RF.PARSERS["cline"](_slim("cline", cl), "/h/gs/saoudrizwan.claude-dev/tasks/1700/ui_messages.json")
+    assert [r.data["text"] for r in _k(recs, "text", role="thinking")] == ["read the file first", "short plan"]
+    doc = {"version": 1, "sessionId": "s9", "messages": [
+        {"id": "m1", "role": "user", "ts": T0, "content": [{"type": "text", "text": "go"}]},
+        {"id": "m2", "role": "assistant", "ts": T0 + 2000, "content": [{"type": "thinking", "thinking": "plan"},
+                                                                        {"type": "text", "text": "ok"}]}]}
+    assert [r.data["text"] for r in _k(RF.PARSERS["cline"]([doc], "/h/.cline/data/sessions/s9/s9.messages.json"),
+                                         "text", role="thinking")] == ["plan"]

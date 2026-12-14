@@ -50,6 +50,11 @@ PRICES: Dict[str, Dict[str, _P]] = {
         "claude-fable-5-2": _p(8.00, 40.00, _ANTHROPIC), "claude-opus-5-5": _p(4.00, 20.00, _ANTHROPIC),
         "claude-sonnet-5-5": _p(2.00, 10.00, _ANTHROPIC),
         "claude-haiku-5-5": _p(0.10, 0.50, _ANTHROPIC, (100_000, 0.50, 2.50)),
+        "claude-fable-5-1": _p(10.00, 50.00, _ANTHROPIC), "claude-fable-5": _p(10.00, 50.00, _ANTHROPIC),
+        "claude-mythos-5-2": _p(8.00, 40.00, _ANTHROPIC), "claude-mythos-5-1": _p(10.00, 50.00, _ANTHROPIC),
+        "claude-opus-5": _p(5.00, 25.00, _ANTHROPIC), "claude-opus-4-8": _p(5.00, 25.00, _ANTHROPIC),
+        "claude-opus-4-7": _p(5.00, 25.00, _ANTHROPIC), "claude-opus-4-6": _p(5.00, 25.00, _ANTHROPIC),
+        "claude-sonnet-5": _p(2.00, 10.00, _ANTHROPIC), "claude-sonnet-4-6": _p(3.00, 15.00, _ANTHROPIC),
         "claude-opus-4-5": _p(5.00, 25.00, _ANTHROPIC), "claude-opus-4-1": _p(15.00, 75.00, _ANTHROPIC),
         "claude-opus-4": _p(15.00, 75.00, _ANTHROPIC), "claude-sonnet-4-5": _p(3.00, 15.00, _ANTHROPIC),
         "claude-sonnet-4": _p(3.00, 15.00, _ANTHROPIC), "claude-haiku-4-5": _p(1.00, 5.00, _ANTHROPIC),
@@ -88,14 +93,27 @@ def price(provider: str, model: Optional[str], overrides: Optional[Dict[str, _P]
     return {**found, "set_by": "list"} if found else None
 
 
+def call_price(provider: str, model: Optional[str], overrides: Optional[Dict[str, _P]] = None,
+               raw_model: Optional[str] = None, by_name: bool = False) -> Optional[_P]:
+    """The price a call is charged at: the answering model's, else the asked-for model's. ``by_name``: when the
+    provider has no price for it (an OpenAI-compatible server, Ollama or Azure serving a known model), the list price
+    of a model with that exact id under any provider ("set_by": "list"); used by the customer gateway, which shows
+    such a cost as "at list price"."""
+    p = (price(provider, raw_model, overrides) if raw_model else None) or price(provider, model, overrides)
+    if p is None and by_name:
+        p = next((hit for m in (raw_model, model) for prov in PRICES if (hit := price(prov, m))), None)
+    return p
+
+
 def cost_usd(provider: str, model: Optional[str], usage: Optional[Dict[str, Optional[int]]],
-             overrides: Optional[Dict[str, _P]] = None, raw_model: Optional[str] = None) -> Optional[float]:
+             overrides: Optional[Dict[str, _P]] = None, raw_model: Optional[str] = None,
+             by_name: bool = False) -> Optional[float]:
     """USD for one call, or None when the price or the token counts are not known. ``raw_model``: the model the
     service said answered (priced first; Azure answers with the real model behind a deployment)."""
     u = usage or {}
     if u.get("input") is None or u.get("output") is None:
         return None
-    p = (price(provider, raw_model, overrides) if raw_model else None) or price(provider, model, overrides)
+    p = call_price(provider, model, overrides, raw_model, by_name)
     if p is None:
         return None
     inp, out = p["input"], p["output"]

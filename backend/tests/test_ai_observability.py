@@ -521,9 +521,21 @@ def test_unregistered_source_is_an_ai_item_with_an_approval(env):
         assert len(rows) == 1 and rows[0]["needs_approval"] and rows[0]["approval"]["status"] == "unreviewed"
         return src.id
     sid = q(env, check)
+    # one approval store: the source's own setter is gone, and its old column is not read
     r = env["client"].put(f"/ai-observability/sources/{sid}", json={"approval": "approved"})
-    assert r.status_code == 200, r.text
-    assert q(env, lambda db: link.inventory_rows(db, 1)[0]["approval"]["status"]) == "approved"
+    assert r.status_code == 410 and "AI tools" in r.text
+
+    def decide(db):
+        from grc.modules.ai_inventory.models import AiApproval
+        db.query(AiObsSource).one().approval = "approved"              # a value stored before: ignored now
+        db.add(AiApproval(tenant_id=1, catalogue_key="otel:acme-support-bot", asset_id=None, status="rejected"))
+        db.commit()
+    q(env, decide)
+    assert q(env, lambda db: link.inventory_rows(db, 1)[0]["approval"]["status"]) == "rejected"
+    src, = env["client"].get("/ai-observability/sources").json()["sources"]
+    assert src["approval"] == "rejected"
+    r = env["client"].put(f"/ai-observability/sources/{sid}", json={"budget_usd": 50})
+    assert r.status_code == 200 and r.json()["budget_usd"] == 50 and r.json()["approval"] == "rejected"
 
 
 # ─── governance rules → findings ─────────────────────────────────────────────
@@ -570,6 +582,15 @@ def test_data_leak(env):
     assert ev["rows"][0]["finding_id"] == v[0].id and SECRET not in json.dumps(ev)
     csv = env["client"].get("/ai-observability/evidence?format=csv")
     assert csv.status_code == 200 and "data_leak" in csv.text
+
+
+def test_data_leak_names_cnic_and_iban(env):
+    """A chat holding a CNIC and an IBAN (made-up numbers) is flagged with those labels, not as a card number."""
+    key = new_key(env, allowed_hosts=["ws01"])
+    ok(post(env, "traces", trace(prompt="CNIC 35202-1234567-1, IBAN PK36SCBL0000001123456702"), key))
+    (hit,) = hits(env, "data_leak")
+    assert "2 personal-data item(s): CNIC, IBAN" in hit.detail and "card" not in hit.detail
+    assert "35202-1234567-1" not in hit.detail and "PK36SCBL" not in hit.detail
 
 
 def test_budget_once_per_source_per_month(env):
@@ -1713,3 +1734,646 @@ def test_a_claude_code_chat_reads_back_in_order_with_mid_turn_messages_and_its_s
         assert db.query(AiObsSession).count() == 0
     finally:
         db.close()
+
+
+def test_a_sessions_background_tasks_start_finish_and_run_on_and_its_thinking_shows(env):
+    import json as _json
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from grc.modules.ai_observability import local_usage as LU
+    sk = "11111111-2222-3333-4444-666666666666"
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=10)
+
+    def at(sec):
+        return (t0 + timedelta(seconds=sec)).isoformat() + "Z"
+
+    def ln(**kw):
+        return {"sessionId": sk, **kw}
+
+    def notice(uuid, pid, sec, body):
+        return ln(type="user", uuid=uuid, promptId=pid, timestamp=at(sec), origin={"kind": "task-notification"},
+                  message={"role": "user", "content": f"<task-notification>\n{body}\n</task-notification>"})
+
+    def result(uuid, tid, sec, text, **kw):
+        return ln(type="user", uuid=uuid, promptId="p1", timestamp=at(sec), **kw,
+                  message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]})
+    main = [
+        ln(type="user", uuid="u1", promptId="p1", timestamp=at(0), origin={"kind": "human"},
+           message={"role": "user", "content": "test and review"}),
+        ln(type="assistant", uuid="m1", timestamp=at(2), message={"id": "msg_1", "model": "claude-x", "content": [
+            {"type": "thinking", "thinking": "run tests in the background"},
+            {"type": "tool_use", "id": "toolu_B", "name": "Bash",
+             "input": {"command": "npm test", "description": "run tests", "run_in_background": True}},
+            {"type": "tool_use", "id": "toolu_A", "name": "Agent",
+             "input": {"description": "review", "prompt": "look", "run_in_background": True}},
+            {"type": "tool_use", "id": "toolu_C", "name": "Bash", "input": {"command": "sleep 999", "run_in_background": True}}]}),
+        result("r1", "toolu_B", 3, "Command running in background with ID: b123abc. Output is being written to: x"),
+        result("r2", "toolu_A", 3, "Async agent launched", toolUseResult={"agentId": "a123456789"}),
+        result("r3", "toolu_C", 3, "Command running in background with ID: c999zzz. Output is being written to: y"),
+        notice("n1", "p2", 60, "<task-id>b123abc</task-id>\n<tool-use-id>toolu_B</tool-use-id>\n<status>completed</status>\n"
+                               "<summary>tests passed</summary>"),
+        notice("n2", "p3", 120, "<task-id>a123456789</task-id>\n<status>failed</status>"),     # no tool-use-id: by task id
+    ]
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=78, host_name="pc78", name="pc78", ip_address="10.0.0.78", tenant_id=1)
+    payload = {"files": [{"key": "claude-code", "user": "u", "path": "C:/Users/u/.claude/projects/p/s.jsonl", "lines": main}]}
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")
+        sid = db.query(AiObsSession).filter(AiObsSession.session_key == sk).one().id
+    finally:
+        db.close()
+    page = env["client"].get(f"/ai-observability/sessions/{sid}/conversation").json()
+    assert ("thinking", "run tests in the background") in [(i["role"], i["text"]) for i in page["turns"][0]["items"]]
+    tasks = {t["id"]: t for t in env["client"].get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]}
+    assert set(tasks) == {"toolu_A", "toolu_B", "toolu_C"}
+    b, a, c = tasks["toolu_B"], tasks["toolu_A"], tasks["toolu_C"]
+    assert (b["kind"], b["name"], b["title"], b["status"], b["summary"]) == ("command", "Bash", "run tests", "done", "tests passed")
+    assert (b["started_turn_idx"], b["finished_turn_idx"], b["duration_ms"]) == (1, 2, 58000)
+    assert b["ended_at"] and b["agent_id"] is None
+    assert (a["kind"], a["agent_id"], a["status"], a["finished_turn_idx"], a["title"]) == ("agent", "a123456789", "failed", 3, "review")
+    assert (c["status"], c["ended_at"], c["finished_turn_idx"], c["title"]) == ("running", None, None, "sleep 999")
+    assert c["duration_ms"] >= 9 * 60 * 1000
+    detail = env["client"].get(f"/ai-observability/sessions/{sid}").json()
+    assert (detail["background"], detail["tool_calls"], detail["files"]) == (3, 3, 0)
+
+
+def test_codex_long_running_commands_and_background_flags_of_other_apps(env):
+    import json as _json
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from grc.modules.ai_observability import local_usage as LU
+    from grc.modules.ai_observability.router import _BG_FLAG
+    assert _BG_FLAG.search('{"command":"npm run dev","isBackground":true}')                 # Copilot Chat
+    assert _BG_FLAG.search('{\n "command": "npm start",\n "is_background": true\n}')       # Gemini CLI
+    assert not _BG_FLAG.search('{"command":"ls","isBackground":false}')
+    sid_ = "0199aaaa-bbbb-cccc-dddd-ffffffffffff"
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=5)
+
+    def cx(sec, typ, **p):
+        return {"timestamp": (t0 + timedelta(seconds=sec)).isoformat() + "Z", "type": typ, "payload": p}
+    lines = [cx(0, "session_meta", id=sid_, cwd="/w"), cx(1, "turn_context", turn_id="t1", model="gpt-x"),
+             cx(1, "event_msg", type="user_message", turn_id="t1", message="build it"),
+             cx(2, "response_item", type="custom_tool_call", name="exec", call_id="call_A", input="tools.shell_command({command:'make'})"),
+             cx(3, "response_item", type="custom_tool_call_output", call_id="call_A", output="Script running with cell ID 1\nWall time 10 seconds"),
+             cx(4, "response_item", type="custom_tool_call", name="exec", call_id="call_B", input="tools.shell_command({command:'serve'})"),
+             cx(5, "response_item", type="custom_tool_call_output", call_id="call_B", output="Script running with cell ID 2\nWall time 10 seconds"),
+             cx(6, "response_item", type="function_call", name="wait", call_id="call_W1", arguments='{"cell_id":"1","yield_time_ms":10000}'),
+             cx(7, "response_item", type="function_call_output", call_id="call_W1", output="Script running with cell ID 1"),
+             cx(30, "response_item", type="function_call", name="wait", call_id="call_W2", arguments='{"cell_id":"1","yield_time_ms":10000}'),
+             cx(40, "response_item", type="function_call_output", call_id="call_W2",
+                output=[{"type": "input_text", "text": "Script completed\nWall time 0.4 seconds"},
+                        {"type": "input_text", "text": "Exit code: 2\nOutput:\nerror"}])]
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=79, host_name="pc79", name="pc79", ip_address="10.0.0.79", tenant_id=1)
+    payload = {"files": [{"key": "codex", "user": "u", "path": f"C:/Users/u/.codex/sessions/2026/12/13/rollout-x-{sid_}.jsonl",
+                          "lines": lines}]}
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")
+        sid = db.query(AiObsSession).filter(AiObsSession.session_key == sid_).one().id
+    finally:
+        db.close()
+    tasks = {t["id"]: t for t in env["client"].get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]}
+    assert set(tasks) == {"call_A", "call_B"}                     # the wait calls are no jobs of their own
+    a, b = tasks["call_A"], tasks["call_B"]
+    assert (a["kind"], a["name"], a["status"], a["duration_ms"]) == ("command", "exec", "failed", 38000)   # exit code 2
+    assert (b["status"], b["ended_at"]) == ("running", None)
+
+
+def _cc_push(env, host, files):
+    import json as _json
+    from grc.modules.ai_observability import local_usage as LU
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, host, _json.loads(_json.dumps({"files": files})), "agent")
+    finally:
+        db.close()
+
+
+def _cc_chat(sk, t0, prompts):
+    """A Claude Code chat: per prompt id, a person's prompt and a reply with one tool call."""
+    from datetime import timedelta
+    out = []
+    for i, pid in enumerate(prompts):
+        at = lambda s: (t0 + timedelta(minutes=i, seconds=s)).isoformat() + "Z"     # noqa: E731
+        out += [{"sessionId": sk, "type": "user", "uuid": f"u-{pid}", "promptId": pid, "timestamp": at(0), "cwd": "/w",
+                 "origin": {"kind": "human"}, "message": {"role": "user", "content": f"do {pid}"}},
+                {"sessionId": sk, "type": "assistant", "uuid": f"a-{pid}", "timestamp": at(5), "cwd": "/w",
+                 "message": {"id": f"msg-{pid}", "model": "claude-x", "content": [
+                     {"type": "text", "text": f"done {pid}"},
+                     {"type": "tool_use", "id": f"toolu-{pid}", "name": "Bash", "input": {"command": "ls"}}]}}]
+    return out
+
+
+def test_one_chat_is_one_session_copies_app_jobs_and_empty_files_are_not_sessions(env):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    chat, fork, job, empty = ("11111111-0000-0000-0000-00000000000" + c for c in "1234")
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=30)
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=81, host_name="pc81", name="pc81", ip_address="10.0.0.81", tenant_id=1)
+    base = "C:/Users/u/.claude/projects/p/"
+    lines = _cc_chat(chat, t0, ["p1", "p2"]) + [{"type": "ai-title", "sessionId": chat, "aiTitle": "Fix the page"}]
+    # the app copies the chat's lines into a new session's file (resume / fork): same ids, the new session id;
+    # its copy starts mid-turn (no prompt), then a line of its own arrives in a later read
+    copy = [{**ln, "sessionId": fork} for ln in lines[1:]]
+    later = [{**ln, "sessionId": fork} for ln in _cc_chat(fork, t0 + timedelta(minutes=10), ["p3"])]
+    summary = [{"sessionId": job, "type": "user", "uuid": "j1", "promptId": "j1", "timestamp": t0.isoformat() + "Z",
+                "message": {"role": "user", "content": "Below is a conversation log from a Claude Code coding session.\n..."}},
+               {"sessionId": job, "type": "assistant", "uuid": "j2", "timestamp": t0.isoformat() + "Z",
+                "message": {"id": "msg-j", "model": "claude-x", "content": [{"type": "text", "text": "Summary"}]}}]
+    titles = [{"type": "ai-title", "sessionId": empty, "aiTitle": "Fix the page"},
+              {"sessionId": empty, "type": "attachment", "uuid": "e1", "timestamp": t0.isoformat() + "Z", "cwd": "/w",
+               "attachment": {"type": "hook_success"}}]
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": base + f"{chat}.jsonl", "lines": lines},
+                         {"key": "claude-code", "user": "u", "path": base + f"{fork}.jsonl", "lines": copy},
+                         {"key": "claude-code", "user": "u", "path": base + f"{job}.jsonl", "lines": summary},
+                         {"key": "claude-code", "user": "u", "path": base + f"{empty}.jsonl", "lines": titles}])
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": base + f"{fork}.jsonl", "lines": later}])
+    c = env["client"]
+    rows = c.get("/ai-observability/sessions?range=24h&gateway=false").json()["rows"]
+    assert [(r["session_key"], r["turns"]) for r in rows] == [(chat, 3)]
+    sid = rows[0]["id"]
+    page = c.get(f"/ai-observability/sessions/{sid}/conversation").json()
+    texts = [i["text"] for t in page["turns"] for i in t["items"] if i["role"] in ("prompt", "reply")]
+    assert texts == ["do p1", "done p1", "do p2", "done p2", "do p3", "done p3"]       # each line once
+    db = env["dbs"]["acme"]()
+    try:
+        alias = db.query(AiObsSession).filter(AiObsSession.session_key == fork).one()
+        assert alias.merged_into == int(sid) and db.query(AiObsTurn).filter(AiObsTurn.session_id == alias.id).count() == 0
+        assert db.query(AiObsSession).filter(AiObsSession.session_key.in_((job, empty))).count() == 0
+    finally:
+        db.close()
+    assert c.get(f"/ai-observability/sessions/{alias.id}").json()["session"]["session_key"] == chat   # opens the chat
+    # sent again (and re-read): nothing doubles
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": base + f"{fork}.jsonl", "lines": copy + later}])
+    assert [(r["session_key"], r["turns"]) for r in
+            c.get("/ai-observability/sessions?range=24h&gateway=false").json()["rows"]] == [(chat, 3)]
+
+
+def test_two_stored_rows_of_one_chat_merge_reversibly_and_an_app_job_stored_before_is_hidden(env):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    old, new, job = ("22222222-0000-0000-0000-00000000000" + c for c in "123")
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=30)
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=82, host_name="pc82", name="pc82", ip_address="10.0.0.82", tenant_id=1)
+    base = "C:/Users/u/.claude/projects/p/"
+    first = _cc_chat(old, t0, ["p1"])
+    cont = _cc_chat(new, t0 + timedelta(minutes=5), ["p2", "p3"])
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": base + f"{old}.jsonl", "lines": first},
+                         {"key": "claude-code", "user": "u", "path": base + f"{new}.jsonl", "lines": cont}])
+    db = env["dbs"]["acme"]()
+    try:   # an app job stored by an older reader: a row of its own, with one turn begun by no person
+        s = AiObsSession(tenant_id=1, source_id=db.query(AiObsSession).first().source_id, session_key=job,
+                         started_at=t0, last_at=t0, turns=0)
+        db.add(s)
+        db.flush()
+        db.add(AiObsTurn(tenant_id=1, session_id=s.id, source_id=s.source_id, trace_id="claude:j1", started_at=t0,
+                         ended_at=t0, by_person=False))
+        db.commit()
+    finally:
+        db.close()
+    c = env["client"]
+    assert len(c.get("/ai-observability/sessions?range=24h&gateway=false").json()["rows"]) == 3
+    # the resumed chat's file is read again: it starts with copies of the first file's lines
+    copy = [{**ln, "sessionId": new} for ln in first]
+    summary = [{"sessionId": job, "type": "user", "uuid": "j1", "promptId": "j1", "timestamp": t0.isoformat() + "Z",
+                "message": {"role": "user", "content": "Below is a conversation log from a Claude Code coding session."}}]
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": base + f"{new}.jsonl", "lines": copy + cont},
+                         {"key": "claude-code", "user": "u", "path": base + f"{job}.jsonl", "lines": summary}])
+    rows = c.get("/ai-observability/sessions?range=24h&gateway=false").json()["rows"]
+    assert [(r["session_key"], r["turns"]) for r in rows] == [(new, 3)]
+    db = env["dbs"]["acme"]()
+    try:
+        child = db.query(AiObsSession).filter(AiObsSession.session_key == old).one()
+        assert child.merged_into == int(rows[0]["id"]) and len(child.activity["moved_turns"]) == 1   # how to undo it
+        assert db.query(AiObsSession).filter(AiObsSession.session_key == job).one().merged_into == 0
+    finally:
+        db.close()
+
+
+def test_background_tasks_listed_with_text_capture_off_and_linked_to_their_call_and_notice(env):
+    import json as _json
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from grc.modules.ai_observability import local_usage as LU
+    sk = "33333333-0000-0000-0000-000000000001"
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=10)
+
+    def at(sec):
+        return (t0 + timedelta(seconds=sec)).isoformat() + "Z"
+
+    def notice(uuid, pid, sec, body):
+        return {"sessionId": sk, "type": "user", "uuid": uuid, "promptId": pid, "timestamp": at(sec),
+                "origin": {"kind": "task-notification"},
+                "message": {"role": "user", "content": f"<task-notification>\n{body}\n</task-notification>"}}
+
+    def result(uuid, tid, sec, text, **kw):
+        return {"sessionId": sk, "type": "user", "uuid": uuid, "promptId": "p1", "timestamp": at(sec), **kw,
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]}}
+    lines = [
+        {"sessionId": sk, "type": "user", "uuid": "u1", "promptId": "p1", "timestamp": at(0), "origin": {"kind": "human"},
+         "message": {"role": "user", "content": "test it"}},
+        {"sessionId": sk, "type": "assistant", "uuid": "m1", "timestamp": at(2), "message": {
+            "id": "msg_1", "model": "claude-x", "content": [
+                {"type": "tool_use", "id": "toolu_B", "name": "Bash",
+                 "input": {"command": "npm test", "description": "run tests", "run_in_background": True}},
+                {"type": "tool_use", "id": "toolu_C", "name": "Bash", "input": {"command": "serve", "run_in_background": True}},
+                {"type": "tool_use", "id": "toolu_F", "name": "Agent", "input": {"description": "look", "prompt": "look"}}]}},
+        result("r1", "toolu_B", 3, "Command running in background with ID: b1."),
+        result("r2", "toolu_C", 3, "Command running in background with ID: c1."),
+        result("r3", "toolu_F", 20, "found nothing", toolUseResult={"agentId": "a1"}),
+        notice("n1", "p2", 60, "<task-id>b1</task-id>\n<tool-use-id>toolu_B</tool-use-id>\n<status>failed</status>\n"
+                               "<summary>2 tests failed</summary>"),
+    ]
+    host = SimpleNamespace(id=83, host_name="pc83", name="pc83", ip_address="10.0.0.83", tenant_id=1)
+    payload = {"files": [{"key": "claude-code", "user": "u", "path": f"C:/Users/u/.claude/projects/p/{sk}.jsonl",
+                          "lines": lines}]}
+    for capture in (False, True):
+        settings(env, capture_text=capture)
+        db = env["dbs"]["acme"]()
+        try:
+            LU.store_push(db, 1, host, _json.loads(_json.dumps(payload)), "agent")
+            sid = db.query(AiObsSession).filter(AiObsSession.session_key == sk).one().id
+        finally:
+            db.close()
+        tasks = {t["id"]: t for t in env["client"].get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]}
+        assert set(tasks) == {"toolu_B", "toolu_C", "toolu_F"}
+        b, c, f = tasks["toolu_B"], tasks["toolu_C"], tasks["toolu_F"]
+        assert (b["status"], b["duration_ms"], b["finished_turn_idx"], b["started_span_id"]) == ("failed", 58000, 2, "toolu_B")
+        assert (c["status"], c["ended_at"]) == ("running", None)
+        assert (f["kind"], f["status"], f["duration_ms"], f["finished_turn_idx"]) == ("agent", "done", 18000, 1)
+        if not capture:      # stored without text: start, end, status and kind only
+            assert all(t["title"] is None and t["summary"] is None and t["finished_item_id"] is None for t in tasks.values())
+    # with text: the finish notice's chat item and the sub-agent's result item, as the conversation lists them
+    page = env["client"].get(f"/ai-observability/sessions/{sid}/conversation").json()
+    items = {(i["role"], (i["text"] or "")[:19]): i["id"] for t in page["turns"] for i in t["items"]}
+    assert (b["title"], b["summary"]) == ("run tests", "2 tests failed")
+    assert b["finished_item_id"] == items[("event", "<task-notification>")]
+    assert f["finished_item_id"] == items[("tool_output", "found nothing")]
+
+
+def test_sessions_list_custom_dates(env):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    now = datetime.utcnow().replace(microsecond=0)
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=84, host_name="pc84", name="pc84", ip_address="10.0.0.84", tenant_id=1)
+    base = "C:/Users/u/.claude/projects/p/"
+    a, b = "44444444-0000-0000-0000-000000000001", "44444444-0000-0000-0000-000000000002"
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": base + f"{a}.jsonl",
+                          "lines": _cc_chat(a, now - timedelta(days=5), ["p1"])},
+                         {"key": "claude-code", "user": "u", "path": base + f"{b}.jsonl",
+                          "lines": _cc_chat(b, now - timedelta(hours=2), ["q1"])}])
+    c = env["client"]
+
+    def keys(q):
+        return [r["session_key"] for r in c.get(f"/ai-observability/sessions?gateway=false&{q}").json()["rows"]]
+    iso = lambda d: d.isoformat() + "Z"                     # noqa: E731
+    assert keys("range=24h") == [b]
+    assert keys(f"range=7d&since={iso(now - timedelta(days=6))}&until={iso(now - timedelta(days=4))}") == [a]
+    assert sorted(keys(f"range=24h&since={iso(now - timedelta(days=6))}")) == sorted([a, b])   # overrides the range
+    assert c.get(f"/ai-observability/sessions?since={iso(now)}&until={iso(now - timedelta(days=1))}").status_code == 422
+    assert c.get("/ai-observability/sessions?since=yesterday").status_code == 422
+
+
+def _parity_lines(t0):
+    """One sample PC history: a chat with a background task (finished, failed), a sub-agent, a failed command, a model
+    call that failed, a real key pasted twice, a path and an e-mail (not leaks); a resumed copy of it; an app job."""
+    from datetime import timedelta
+    chat, fork, job = ("55555555-0000-0000-0000-00000000000" + c for c in "123")
+
+    def at(sec):
+        return (t0 + timedelta(seconds=sec)).isoformat() + "Z"
+    key = "sk-ant-api03-" + "Q7x" * 12
+
+    def user(uuid, pid, sec, content, **kw):
+        return {"sessionId": chat, "type": "user", "uuid": uuid, "promptId": pid, "timestamp": at(sec), "cwd": "/w",
+                "message": {"role": "user", "content": content}, **kw}
+
+    def result(uuid, tid, sec, text, err=False):
+        return user(uuid, "p1", sec, [{"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": err}])
+    lines = [
+        user("u1", "p1", 0, f"deploy with key {key}, logs in C:\\Users\\u\\Desktop\\project\\backend\\grc\\modules\\x.py, "
+                            "mail me at someone@example.com", origin={"kind": "human"}),
+        {"sessionId": chat, "type": "assistant", "uuid": "m1", "timestamp": at(2), "cwd": "/w", "message": {
+            "id": "msg_1", "model": "claude-opus-4-8", "usage": {"input_tokens": 10, "output_tokens": 20,
+                                                                "cache_read_input_tokens": 1000,
+                                                                "cache_creation_input_tokens": 100},
+            "content": [{"type": "tool_use", "id": "toolu_B", "name": "Bash",
+                         "input": {"command": "npm test", "description": "run tests", "run_in_background": True}},
+                        {"type": "tool_use", "id": "toolu_X", "name": "Bash", "input": {"command": "false"}},
+                        {"type": "tool_use", "id": "toolu_F", "name": "Agent", "input": {"description": "look", "prompt": "look"}},
+                        {"type": "tool_use", "id": "toolu_G", "name": "Agent", "input": {"description": "dig", "prompt": "dig"}}]}},
+        result("r1", "toolu_B", 3, "Command running in background with ID: b1."),
+        result("r2", "toolu_X", 4, "Exit code 1", err=True),
+        {**result("r5", "toolu_G", 7, "Async agent launched successfully.\nagentId: ag1"),
+         "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "ag1"}},
+        result("r3", "toolu_F", 20, "found nothing"),
+        user("u2", "p2", 30, f"again: {key}", origin={"kind": "human"}),
+        {"sessionId": chat, "type": "assistant", "uuid": "m2", "timestamp": at(31), "cwd": "/w", "isApiErrorMessage": True,
+         "message": {"id": "msg_2", "model": "claude-opus-4-8", "content": [{"type": "text", "text": "API Error: 529 overloaded"}]}},
+        user("n1", "p3", 60, "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>toolu_B</tool-use-id>\n"
+                             "<status>failed</status>\n<summary>2 tests failed</summary>\n</task-notification>",
+             origin={"kind": "task-notification"}),
+        user("n2", "p4", 90, "<task-notification>\n<task-id>ag1</task-id>\n<tool-use-id>toolu_G</tool-use-id>\n"
+                             "<status>completed</status>\n<summary>Agent \"dig\" finished</summary>\n</task-notification>",
+             origin={"kind": "task-notification"}),
+        {"type": "ai-title", "sessionId": chat, "aiTitle": "Deploy the app"},
+    ]
+    files = {chat: lines, fork: [{**ln, "sessionId": fork} for ln in lines[:5]],
+             job: [{"sessionId": job, "type": "user", "uuid": "j1", "promptId": "j1", "timestamp": at(0),
+                    "message": {"role": "user", "content": "Below is a conversation log from a Claude Code coding session."}}]}
+    return {f"/home/u/.claude/projects/p/{k}.jsonl": v for k, v in files.items()}
+
+
+def _parity_view(env, host_id):
+    """What one host's history became: sessions, turns, background tasks and rule hits, without ids."""
+    c = env["client"]
+    db = env["dbs"]["acme"]()
+    try:
+        src = [s.id for s in db.query(AiObsSource).filter(AiObsSource.host_asset_id == host_id)] or \
+              [s.id for s in db.query(AiObsSource) if (s.host_name or "") == f"pc{host_id}"]
+        hits = sorted((h.rule, h.subject, h.detail) for h in db.query(AiObsRuleHit).filter(AiObsRuleHit.source_id.in_(src)))
+        turns = sorted((t.trace_id.split(":", 1)[1], t.status, t.errors, t.failed_steps, t.tokens_in, t.cache_read,
+                        t.cache_write, round(t.cost_usd or 0, 8)) for t in db.query(AiObsTurn).filter(AiObsTurn.source_id.in_(src)))
+    finally:
+        db.close()
+    rows = [r for r in c.get("/ai-observability/sessions?range=24h&gateway=false").json()["rows"] if r["source_id"] in src]
+    view = {"hits": hits, "turns": turns, "sessions": []}
+    for r in rows:
+        bg = c.get(f"/ai-observability/sessions/{r['id']}/background").json()["tasks"]
+        view["sessions"].append((r["session_key"], r["turns"], r["errors"], r["failed_steps"], r["status"], r["user"],
+                                 r["title"], sorted((t["id"], t["kind"], t["status"], t["title"], t["summary"],
+                                                     t["duration_ms"]) for t in bg)))
+    return view
+
+
+def test_agent_and_agentless_reads_of_one_history_give_the_same_result(env, monkeypatch):
+    """Owner rule: agent and agentless may read differently but must store the same. The same files go through the
+    agent's push and through the agentless reader (SSH stubbed); sessions, turns, background tasks and rule hits match."""
+    import json as _json
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from grc.modules.ai_observability import local_usage as LU
+    from grc.modules.compliance_plugins.services import ai_usage_agentless as A
+    settings(env, capture_text=True)
+    files = _parity_lines(datetime.utcnow().replace(microsecond=0) - timedelta(minutes=20))
+    spec_src = LU.USAGE_SOURCES["claude-code"]
+    cap = LU.STRING_CAP_TEXT
+    # the agent: the kept, slimmed lines of each file (what its reader sends), in one push
+    agent = SimpleNamespace(id=91, host_name="pc91", name="pc91", ip_address="10.0.0.91", tenant_id=1)
+    db = env["dbs"]["acme"]()
+    try:
+        LU.store_push(db, 1, agent, {"files": [
+            {"key": "claude-code", "user": "u", "path": p,
+             "lines": [LU.slim(o, LU._source_spec("claude-code", spec_src), cap) for o in ls
+                       if LU.kept(o, LU._source_spec("claude-code", spec_src))]}
+            for p, ls in files.items()]}, "agent")
+    finally:
+        db.close()
+    # agentless: the same files' bytes, read over a stubbed SSH by the real reader
+    data = {p: ("\n".join(_json.dumps(o) for o in ls) + "\n").encode() for p, ls in files.items()}
+
+    class Remote:
+        windows = False
+
+        def __init__(self, *_a):
+            pass
+
+        def run(self, *_a, **_k):
+            return ""
+
+        def read(self, reqs):
+            return [data[p][o:o + n] for p, o, n in reqs]
+    store = {}
+    monkeypatch.setattr(A, "_Remote", Remote)
+    monkeypatch.setattr(A, "parse_listing", lambda *_a: [
+        {"key": "claude-code", "user": "u", "path": p, "size": len(b), "mtime": time.time(), "wal": False,
+         "wal_size": 0, "wal_mtime": 0.0} for p, b in data.items()])
+    monkeypatch.setattr(A, "_positions", lambda _db, _t, _h, by_key: {k: dict(store.get(k, {})) for k in by_key})
+    monkeypatch.setattr(A, "_save_positions", lambda _db, _t, _h, pos: store.update(_json.loads(_json.dumps(pos))))
+    agentless = SimpleNamespace(id=92, host_name="pc92", name="pc92", ip_address="10.0.0.92", tenant_id=1)
+    db = env["dbs"]["acme"]()
+    try:
+        A.collect_usage(db, agentless, {}, "linux")
+    finally:
+        db.close()
+    a, b = _parity_view(env, 91), _parity_view(env, 92)
+    assert a == b
+    # and what they agree on is right: one chat of 2 prompts; the failed command and the failed background task are
+    # failed steps, the overloaded answer the one error; the key once (not the path, not the e-mail)
+    (key_, turns, errors, failed, status, user, title, bg), = a["sessions"]
+    assert (turns, errors, failed, status, user, title) == (2, 1, 2, "error", "u", "Deploy the app")
+    assert [h[:2] for h in a["hits"]] == [("data_leak", "secret")] and "API key" in a["hits"][0][2]
+    assert ("toolu_B", "command", "failed", "run tests", "2 tests failed", 58000) in bg
+    assert ("toolu_G", "agent", "done", "dig", 'Agent "dig" finished', 88000) in bg     # ends with its notice, not its launch
+    assert any(t[4:7] == (10, 1000, 100) and t[7] > 0 for t in a["turns"])       # cache split kept; opus-4-8 priced
+
+
+def test_leak_check_counts_real_secrets_not_paths_code_or_placeholders():
+    from grc.modules.ai_observability import leaks
+    real = {"export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLQ": "AWS key", 'password = "Hunter2!x9"': "password or key",
+            "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789": "API key",
+            "postgresql://ava:S3cretPass@localhost:5432/db": "password in a URL",
+            "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0" * 2: "private key"}
+    for text, kind in real.items():
+        assert list(leaks.secrets(text).values()) == [kind], text
+    for text in (r"C:\Users\HP\OneDrive\Desktop\CyberAssurance\backend\grc\modules\ai_observability\x.py",
+                 "def f(db: Session = Depends(get_db)): q.delete(synchronize_session=False); key_id = row.key_id",
+                 'password = "${DB_PASSWORD}"', "password = os.environ['PW']", 'password: "changeme123"',
+                 "postgresql://user:password@host/db", "commit 4f4f2a6a1b2c3d4e5f60718293a4b5c6d7e8f901"):
+        assert leaks.secrets(text) == {}, text
+    assert len(leaks.secrets("AKIAIOSFODNN7EXAMPLQ and again AKIAIOSFODNN7EXAMPLQ")) == 1     # one value, once
+
+
+def test_old_leak_hits_step_aside_and_counts_split_when_the_columns_appear(tmp_path):
+    from sqlalchemy import create_engine, text
+    from grc.modules.ai_observability import schema
+    eng = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    with eng.begin() as c:
+        c.execute(text("CREATE TABLE grc_ai_obs_sources (id INTEGER PRIMARY KEY, host_asset_id INTEGER, ai_item_ref TEXT)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_sessions (id INTEGER PRIMARY KEY, errors INTEGER, rule_hits INTEGER)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_turns (id INTEGER PRIMARY KEY, session_id INTEGER, status VARCHAR(8), "
+                       "errors INTEGER, rule_hits INTEGER)"))
+        c.execute(text("CREATE TABLE grc_ai_obs_spans (id INTEGER PRIMARY KEY, tenant_id INTEGER, started_at TIMESTAMP, "
+                       "turn_id INTEGER, kind VARCHAR(16), status VARCHAR(8))"))
+        c.execute(text("CREATE TABLE grc_ai_obs_rule_hits (id INTEGER PRIMARY KEY, session_id INTEGER, turn_id INTEGER, "
+                       "rule VARCHAR(24))"))
+        c.execute(text("INSERT INTO grc_ai_obs_sessions VALUES (1, 3, 2)"))
+        c.execute(text("INSERT INTO grc_ai_obs_turns VALUES (1, 1, 'error', 2, 2), (2, 1, 'error', 1, 0)"))
+        c.execute(text("INSERT INTO grc_ai_obs_spans VALUES (1, 1, NULL, 1, 'execute_tool', 'error'), "
+                       "(2, 1, NULL, 1, 'other', 'error'), (3, 1, NULL, 2, 'chat', 'error')"))
+        c.execute(text("INSERT INTO grc_ai_obs_rule_hits VALUES (1, 1, 1, 'data_leak'), (2, 1, 1, 'risky_tool')"))
+    schema.ensure(eng)
+    with eng.begin() as c:
+        turns = c.execute(text("SELECT id, status, errors, failed_steps, rule_hits FROM grc_ai_obs_turns ORDER BY id")).all()
+        sess = c.execute(text("SELECT errors, failed_steps, rule_hits FROM grc_ai_obs_sessions")).one()
+        hits = c.execute(text("SELECT rule, superseded FROM grc_ai_obs_rule_hits ORDER BY id")).all()
+    assert [tuple(t) for t in turns] == [(1, "ok", 0, 2, 1), (2, "error", 1, 0, 0)]     # failed tool steps are no errors
+    assert tuple(sess) == (1, 2, 1)
+    assert [(r, bool(s)) for r, s in hits] == [("data_leak", True), ("risky_tool", False)]   # kept, hidden, reversible
+
+
+def test_insights_count_only_sources_that_sent_in_range_and_cache_tokens_apart_and_loops_truly(env):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from grc.modules.ai_observability import stats as ST
+    now = datetime.utcnow().replace(microsecond=0)
+    settings(env, capture_text=True)
+    base = "C:/Users/u/.claude/projects/p/"
+    old, new = "66666666-0000-0000-0000-000000000001", "66666666-0000-0000-0000-000000000002"
+    _cc_push(env, SimpleNamespace(id=95, host_name="pc95", name="pc95", ip_address="10.0.0.95", tenant_id=1),
+             [{"key": "claude-code", "user": "u", "path": base + f"{old}.jsonl", "lines": _cc_chat(old, now - timedelta(days=5), ["o1"])}])
+    lines = []
+    for i in range(ST.LOOP_TURNS_SHOWN + 2):           # every turn runs the same tool three times: a loop each
+        pid, t = f"q{i}", now - timedelta(minutes=60 - i)
+        lines += [{"sessionId": new, "type": "user", "uuid": f"u{i}", "promptId": pid, "timestamp": t.isoformat() + "Z",
+                   "origin": {"kind": "human"}, "message": {"role": "user", "content": "go"}},
+                  {"sessionId": new, "type": "assistant", "uuid": f"a{i}", "timestamp": (t + timedelta(seconds=5)).isoformat() + "Z",
+                   "message": {"id": f"m{i}", "model": "claude-opus-4-8",
+                               "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 10,
+                                         "cache_creation_input_tokens": 5},
+                               "content": [{"type": "tool_use", "id": f"t{i}{k}", "name": "Bash", "input": {"command": "ls"}}
+                                           for k in range(3)]}}]
+    _cc_push(env, SimpleNamespace(id=96, host_name="pc96", name="pc96", ip_address="10.0.0.96", tenant_id=1),
+             [{"key": "claude-code", "user": "u", "path": base + f"{new}.jsonl", "lines": lines}])
+    c = env["client"]
+    tot = c.get("/ai-observability/insights?range=24h").json()["totals"]
+    assert tot["sources_active"] == 1                                   # the PC that sent nothing today is not counted
+    n = ST.LOOP_TURNS_SHOWN + 2
+    assert (tot["tokens_in"], tot["cache_read"], tot["cache_write"]) == (n, 10 * n, 5 * n)
+    assert (tot["tool_steps"], tot["tool_step_errors"], tot["answer_errors"], tot["answer_error_rate"],
+            tot["unpriced_calls"]) == (3 * n, 0, 0, 0.0, 0)
+    by = {m["model"]: m for m in c.get("/ai-observability/insights?range=24h").json()["by_model"]}
+    assert by["claude-opus-4-8"]["unpriced"] == 0 and by["claude-opus-4-8"]["cost_usd"] > 0
+    agents = c.get("/ai-observability/behaviour?range=24h").json()["agents"]
+    a = next(x for x in agents if x["loops"])
+    assert (a["loops"], a["loop_turn_count"], len(a["loop_turns"])) == (n, n, ST.LOOP_TURNS_SHOWN)
+
+
+def test_an_app_job_stored_before_whose_file_is_gone_is_hidden_at_start(env):
+    from datetime import datetime
+    from grc.modules.ai_observability import schema
+    now = datetime.utcnow()
+    db = env["dbs"]["acme"]()
+    try:
+        src = AiObsSource(tenant_id=1, fingerprint="f-job", service_name="claude-code", first_seen=now, last_seen=now)
+        db.add(src)
+        db.flush()
+        ids = []
+        for key, prompt in (("job", "Below is a conversation log from a Claude Code coding session. Summarise"),
+                            ("auto", "a scheduled check")):
+            s = AiObsSession(tenant_id=1, source_id=src.id, session_key=key, started_at=now, last_at=now, turns=0)
+            db.add(s)
+            db.flush()
+            t = AiObsTurn(tenant_id=1, session_id=s.id, source_id=src.id, trace_id=f"x:{key}", started_at=now,
+                          ended_at=now, by_person=False)
+            db.add(t)
+            db.flush()
+            db.add(AiObsPayload(tenant_id=1, turn_id=t.id, span_id="l1", role="prompt", text=prompt))
+            ids.append(s.id)
+        db.commit()
+        schema.ensure(db.get_bind())
+        db.expire_all()
+        assert [db.get(AiObsSession, i).merged_into for i in ids] == [0, None]     # only the app's job
+    finally:
+        db.close()
+
+
+def test_a_background_sub_agent_runs_until_its_notice_not_its_launch(env):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    sk = "77777777-0000-0000-0000-000000000001"
+    t0 = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=5)
+    at = lambda sec: (t0 + timedelta(seconds=sec)).isoformat() + "Z"          # noqa: E731
+    settings(env, capture_text=True)
+    host = SimpleNamespace(id=97, host_name="pc97", name="pc97", ip_address="10.0.0.97", tenant_id=1)
+    path = f"C:/Users/u/.claude/projects/p/{sk}.jsonl"
+    launch = [{"sessionId": sk, "type": "user", "uuid": "u1", "promptId": "p1", "timestamp": at(0), "origin": {"kind": "human"},
+               "message": {"role": "user", "content": "research it"}},
+              {"sessionId": sk, "type": "assistant", "uuid": "a1", "timestamp": at(2), "message": {
+                  "id": "m1", "model": "claude-x", "content": [
+                      {"type": "tool_use", "id": "toolu_S", "name": "Agent", "input": {"description": "dig", "prompt": "dig"}}]}},
+              {"sessionId": sk, "type": "user", "uuid": "r1", "promptId": "p1", "timestamp": at(7),
+               "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "ag9"},
+               "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_S",
+                                                        "content": "Async agent launched successfully.\nagentId: ag9"}]}}]
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": path, "lines": launch}])
+    c = env["client"]
+    sid = c.get("/ai-observability/sessions?range=24h&gateway=false").json()["rows"][0]["id"]
+    task, = c.get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]
+    assert (task["status"], task["ended_at"]) == ("running", None)                 # not "done" 5 s after launch
+    assert c.get(f"/ai-observability/sessions/{sid}/calls/toolu_S").json()["run"]["status"] == "running"
+    notice = {"sessionId": sk, "type": "user", "uuid": "n1", "promptId": "p2", "timestamp": at(200),
+              "origin": {"kind": "task-notification"}, "message": {"role": "user", "content":
+              "<task-notification>\n<task-id>ag9</task-id>\n<tool-use-id>toolu_S</tool-use-id>\n<status>completed</status>\n"
+              "<summary>done digging</summary>\n</task-notification>"}}
+    _cc_push(env, host, [{"key": "claude-code", "user": "u", "path": path, "lines": [notice]}])
+    task, = c.get(f"/ai-observability/sessions/{sid}/background").json()["tasks"]
+    assert (task["status"], task["duration_ms"], task["summary"]) == ("done", 198000, "done digging")
+    run = c.get(f"/ai-observability/sessions/{sid}/calls/toolu_S").json()["run"]
+    assert (run["status"], run["duration_ms"]) == ("done", 198000)
+
+
+def test_summary_counts_apps_people_pcs_hits_and_open_findings(env):
+    from datetime import datetime, timedelta
+    now = datetime.utcnow()
+
+    def seed(db):
+        a = AiObsSource(tenant_id=1, fingerprint="f-a", service_name="Claude Code", catalogue_key="claude-code",
+                        host_asset_id=7, host_name="HP-PC")
+        b = AiObsSource(tenant_id=1, fingerprint="f-b", service_name="ChatGPT", catalogue_key="chatgpt",
+                        host_asset_id=8, host_name="ws02")
+        db.add_all([a, b])
+        db.flush()
+        s1 = AiObsSession(tenant_id=1, source_id=a.id, session_key="k1", started_at=now, last_at=now, user_name="ali")
+        s2 = AiObsSession(tenant_id=1, source_id=b.id, session_key="k2", started_at=now, last_at=now, user_name="ali")
+        s3 = AiObsSession(tenant_id=1, source_id=b.id, session_key="k3", started_at=now, last_at=now)
+        old = AiObsSession(tenant_id=1, source_id=a.id, session_key="k0", started_at=now - timedelta(days=10),
+                           last_at=now - timedelta(days=10), user_name="sara")
+        db.add_all([s1, s2, s3, old])
+        db.flush()
+
+        def turn(s, src, n, at, cost):
+            db.add(AiObsTurn(tenant_id=1, session_id=s.id, source_id=src.id, trace_id=f"t{s.id}-{n}", started_at=at,
+                             ended_at=at, tokens_in=10, tokens_out=90, cost_usd=cost, model="claude-opus-5-5"))
+        turn(s1, a, 1, now - timedelta(hours=1), 1.5)
+        turn(s1, a, 2, now - timedelta(hours=2), None)
+        turn(s2, b, 1, now - timedelta(hours=1), 0.5)
+        turn(s3, b, 1, now - timedelta(hours=1), 0.25)
+        turn(old, a, 1, now - timedelta(days=10), 4.0)          # previous 7 days, not this range
+        db.add_all([AiObsRuleHit(tenant_id=1, rule="data_leak", severity="high", source_id=a.id, session_id=s1.id,
+                                 host_asset_id=7, vuln_id="AGENT-AI-7-x", created_at=now),
+                    AiObsRuleHit(tenant_id=1, rule="data_leak", severity="high", source_id=a.id, session_id=s1.id,
+                                 host_asset_id=7, vuln_id="AGENT-AI-7-x", created_at=now),
+                    AiObsRuleHit(tenant_id=1, rule="risky_tool", severity="medium", source_id=b.id, session_id=s2.id,
+                                 vuln_id="AGENT-AI-8-y", created_at=now)])
+        db.add_all([Vulnerability(tenant_id=1, vuln_id="AGENT-AI-7-x", title="Personal data sent to AI", severity="high", status="open"),
+                    Vulnerability(tenant_id=1, vuln_id="AGENT-AI-8-y", title="Risky tool", severity="medium", status="resolved")])
+        db.commit()
+    q(env, seed)
+
+    r = env["client"].get("/ai-observability/summary?range=7d")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    t = d["totals"]
+    assert (t["sessions"], t["people"], t["pcs"], t["apps"], t["turns"]) == (3, 1, 2, 2, 4)
+    assert t["tokens"] == 400 and abs(t["cost_usd"] - 2.25) < 1e-9 and t["unpriced_turns"] == 1 and t["rule_hits"] == 3
+    assert d["sessions_without_person"] == 1 and d["people_total"] == 1
+    assert d["people"][0]["person"] == "ali" and d["people"][0]["apps"] == 2 and d["people"][0]["rule_hits"] == 3
+    apps = {x["key"]: x for x in d["apps"]}
+    assert apps["claude-code"]["name"] == "Claude Code" and apps["claude-code"]["rule_hits"] == 2
+    assert apps["chatgpt"]["sessions"] == 2 and apps["chatgpt"]["people"] == 1
+    assert {p["host_asset_id"]: p["host_name"] for p in d["pcs"]} == {7: "HP-PC", 8: "ws02"}
+    assert {(x["rule"], x["count"]) for x in d["rules"]} == {("data_leak", 2), ("risky_tool", 1)}
+    assert sum(x["turns"] for x in d["days"]) == 4 and sum(x["rule_hits"] for x in d["days"]) == 3
+    assert d["previous"]["turns"] == 1 and d["previous"]["people"] == 1 and d["previous"]["cost_usd"] == 4.0
+    assert d["open_findings"] == {"total": 1, "by_rule": {"data_leak": 1}}       # the resolved one is not open
+    assert d["models"] == [{"model": "claude-opus-5-5", "turns": 4, "tokens": 400, "cost_usd": 2.25, "unpriced_turns": 1}]
+
+    use(env, "beta", 1)                                                         # another tenant sees none of it
+    e = env["client"].get("/ai-observability/summary?range=7d").json()
+    assert e["totals"]["turns"] == 0 and e["open_findings"]["total"] == 0 and e["apps"] == []

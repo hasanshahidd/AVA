@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -142,23 +143,47 @@ def _build_command(host: Optional[str], creds: Dict[str, Any],
     ]
 
 
-def _remote_sudo_ok(host: str, creds: Dict[str, Any],
-                    ssh_opts: list[str], use_sshpass: bool,
-                    env: Dict[str, str]) -> bool:
-    """True if the SSH user has passwordless sudo on the target. Uses `sudo -n`
-    so a user without it fails fast (never hangs on a password prompt over the
-    non-tty ssh), in which case the scan just runs unprivileged."""
+def _ssh_base(host: str, creds: Dict[str, Any], ssh_opts: list[str]) -> list[str]:
     user = creds.get("ssh_username") or "root"
     port = str(creds.get("ssh_port") or 22)
-    cmd = ["ssh", *ssh_opts, "-o", "ConnectTimeout=10",
-           "-p", port, f"{user}@{host}", "sudo", "-n", "true"]
+    return ["ssh", *ssh_opts, "-o", "ConnectTimeout=10", "-p", port, f"{user}@{host}"]
+
+
+# "full": passwordless sudo for anything (oscap-ssh --sudo runs `sudo sh -c ...`).
+# "oscap": passwordless sudo for oscap ONLY — the usual locked-down sudoers line
+# for a scan account; oscap-ssh --sudo can't use it, so _oscap_only_sudo_command does.
+_SUDO_PROBE = ("sudo -n true 2>/dev/null && echo full || "
+               "{ sudo -n oscap --version >/dev/null 2>&1 && echo oscap; }")
+
+
+def _remote_sudo_mode(host: str, creds: Dict[str, Any],
+                      ssh_opts: list[str], use_sshpass: bool,
+                      env: Dict[str, str]) -> str:
+    """'full' / 'oscap' / '' — how much passwordless sudo the SSH user has on the
+    target. `sudo -n` fails fast (never hangs on a password prompt over the
+    non-tty ssh); with neither the scan runs unprivileged (root-only rules = error)."""
+    cmd = [*_ssh_base(host, creds, ssh_opts), _SUDO_PROBE]
     if use_sshpass:
         cmd = ["sshpass", "-e", *cmd]
     try:
-        return subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=25, env=env).returncode == 0
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=25, env=env).stdout
     except Exception:  # noqa: BLE001
-        return False
+        return ""
+    words = out.split()
+    return words[-1] if words and words[-1] in ("full", "oscap") else ""
+
+
+def _oscap_only_sudo_command(host: str, creds: Dict[str, Any],
+                             ssh_opts: list[str], profile: str) -> list[str]:
+    """One ssh session: datastream in on stdin, `sudo -n oscap` as root, results XML out on
+    stdout, temp dir removed. Same evaluation as the agent (which runs oscap as root)."""
+    script = (
+        'd=$(mktemp -d) || exit 1; cat > "$d/ds.xml"; '
+        f'sudo -n oscap xccdf eval --profile {shlex.quote(profile)} --results "$d/r.xml" "$d/ds.xml" '
+        '>/dev/null 2>"$d/err"; rc=$?; [ -s "$d/r.xml" ] && cat "$d/r.xml"; '
+        'cat "$d/err" >&2; rm -rf "$d"; exit $rc'
+    )
+    return [*_ssh_base(host, creds, ssh_opts), script]
 
 
 def _run_oscap(host: Optional[str], creds: Dict[str, Any],
@@ -172,6 +197,7 @@ def _run_oscap(host: Optional[str], creds: Dict[str, Any],
     try:
         env = dict(os.environ)
         remote_sudo = False
+        sudo_mode = ""
         use_sshpass = False
         if not _is_local_target(host):
             # oscap-ssh shells out to system ssh/scp. Trust-on-first-use
@@ -190,13 +216,24 @@ def _run_oscap(host: Optional[str], creds: Dict[str, Any],
             use_sshpass = bool(pw and not creds.get("ssh_private_key"))
             if use_sshpass:
                 env["SSHPASS"] = pw
-            remote_sudo = _remote_sudo_ok(host, creds, ssh_opts, use_sshpass, env)
-        cmd = _build_command(host, creds, datastream, profile, results_path, remote_sudo)
+            sudo_mode = _remote_sudo_mode(host, creds, ssh_opts, use_sshpass, env)
+            remote_sudo = sudo_mode == "full"
+        if sudo_mode == "oscap":
+            cmd = _oscap_only_sudo_command(host, creds, ssh_opts, profile)
+        else:
+            cmd = _build_command(host, creds, datastream, profile, results_path, remote_sudo)
         if use_sshpass:
             cmd = ["sshpass", "-e", *cmd]
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=900, env=env,
-        )
+        if sudo_mode == "oscap":
+            with open(datastream, "rb") as src, open(results_path, "wb") as dst:
+                raw = subprocess.run(cmd, stdin=src, stdout=dst, stderr=subprocess.PIPE,
+                                     timeout=900, env=env)
+            proc = subprocess.CompletedProcess(cmd, raw.returncode, "",
+                                               raw.stderr.decode("utf-8", "replace"))
+        else:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=900, env=env,
+            )
         if proc.returncode not in _OK_EXIT:
             if not _is_local_target(host) and _oscap_missing(
                     proc.returncode, f"{proc.stderr or ''}\n{proc.stdout or ''}"):

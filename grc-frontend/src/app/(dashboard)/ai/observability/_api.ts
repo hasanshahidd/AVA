@@ -16,7 +16,9 @@ export type SyncProgress = { origin: 'agent' | 'agentless' | null; at: string | 
   ahead?: number | null;
   /** older days a user asked for: their size and what is left to read (null until the PC measured them); asked_at / asked_by:
    *  who confirmed it and when; sent_at: when the PC got the request (null: not picked up yet) */
-  range?: { since: string; total: number | null; left: number | null; asked_at?: string | null; asked_by?: string | null; sent_at?: string | null } | null };
+  range?: { since: string; total: number | null; left: number | null; asked_at?: string | null; asked_by?: string | null; sent_at?: string | null } | null;
+  /** agent PCs: online, offline (no check-in for 15 min, at = last check-in) or removed (its agent revoked, at = when) */
+  pc?: { state: 'online' | 'offline' | 'removed'; at: string | null } };
 /** A source sent without a stream-name header is on this stream. */
 export const DEFAULT_STREAM = 'default';
 
@@ -56,6 +58,22 @@ export type Insights = {
   by_source: { source_id: number | null; label: string; host_name: string | null; ai_item_ref: string | null; host_asset_id: number | null; traces: number; errors: number; cost_usd: number; tokens: number }[];
   health: { key: string; label: string; pct: number | null; hint: string }[];
   sources: Source[]; gateway_included: boolean;
+};
+
+/** GET /summary (the AI Overview): usage from turns and the rule hits in the range; counts of distinct sessions,
+ *  people (the PC account, else the app's hashed user), PCs and apps. Gateway traffic is not in it. */
+export type UsageCounts = { sessions: number; people: number; pcs: number; apps: number; turns: number; tokens: number;
+  cost_usd: number; unpriced_turns: number; rule_hits: number; last_day: string | null };
+export type UsageSummary = {
+  range: Range; from: string; to: string; totals: UsageCounts; previous: UsageCounts;
+  apps: (UsageCounts & { key: string; name: string })[];
+  people: (UsageCounts & { person: string })[]; people_total: number; sessions_without_person: number;
+  pcs: (UsageCounts & { host_asset_id: number; host_name: string | null })[]; pcs_total: number;
+  rules: { rule: RuleKey; severity: string; count: number }[];
+  days: { day: string; turns: number; tokens: number; cost_usd: number; rule_hits: number;
+    by_app: Record<string, { turns: number; tokens: number; cost_usd: number }> }[];
+  models: { model: string | null; turns: number; tokens: number; cost_usd: number; unpriced_turns: number }[];
+  open_findings: { total: number; by_rule: Partial<Record<RuleKey, number>> };
 };
 
 export type SessionRow = {
@@ -108,7 +126,7 @@ export type LocalUsageParams = { key?: string; since?: string; until?: string; h
  * agent: on a sub-agent's own lines, that sub-agent's id; on the parent's Agent/Task tool_output, the id it started (look it up in ChatPage.agents).
  * A 'prompt' after the AI already worked in the same turn was typed by the person while the AI was working.
  * 'event': not typed by a person (a background task's notice, another session's or a sub-agent's message, a system notice). */
-export type ChatItem = { id: number; role: 'prompt' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
+export type ChatItem = { id: number; role: 'prompt' | 'thinking' | 'reply' | 'tool_input' | 'tool_output' | 'event'; text: string; truncated: boolean;
   secrets_masked: number; pii_masked: boolean; span_id: string | null; tool: string | null; tool_status: 'ok' | 'error' | null; tool_ms: number | null;
   at?: string | null; agent?: string | null };
 /** A sub-agent's own timeline: the task it was given (first 'prompt'), its steps and its final report (last 'reply'). */
@@ -117,7 +135,9 @@ export type SubAgent = { id: string; items: ChatItem[] };
 export type ChatTurn = { id: number; idx: number; /** the person's prompt number; null: begun by a background task or another session */
   prompt_no?: number | null; by_person?: boolean; started_at: string | null; ended_at: string | null; duration_ms: number; first_token_ms: number | null;
   model: string | null; tokens_in: number; tokens_out: number; cache_read: number; cache_write: number; cost_usd: number | null; status: 'ok' | 'error';
-  errors: number; rule_hits: number; tool_calls: number; tools_used: { name: string; count: number }[]; items: ChatItem[] };
+  errors: number; rule_hits: number; tool_calls: number; tools_used: { name: string; count: number }[]; items: ChatItem[];
+  /** time the AI spent thinking before it answered (when the app's file shows it) */
+  thinking_ms?: number | null };
 export type ChatPage = { total: number; turns_in_session: number; offset: number; can_read_content: boolean; content_deleted: boolean; turns: ChatTurn[];
   /** the sub-agents the shown turns started, by id */
   agents?: Record<string, SubAgent> };
@@ -145,7 +165,7 @@ export type Turn = {
   id: number | string; idx: number; trace_id: string | null; started_at: string | null; duration_ms: number; model: string | null;
   spans: number; tool_calls: number; tokens_in: number | null; tokens_out: number | null; cache_read: number | null;
   cache_write: number | null; cost_usd: number | null; status: 'ok' | 'error'; errors: number; rule_hits: number;
-  has_content: boolean; prompt_length?: number | null; review_status: 'queued' | 'reviewed' | null;
+  has_content: boolean; prompt_length?: number | null; /** false: begun by a background task or another session */ by_person?: boolean; review_status: 'queued' | 'reviewed' | null;
   review: { label?: string | null; score?: number | null; scores?: Record<string, ScoreValue> | null; note?: string | null; by?: string; at?: string } | null;
   evaluation: Evaluation | null; steps?: Step[]; gateway_request_id?: number;
 };
@@ -157,6 +177,16 @@ export type RuleHit = {
   source?: string | null; host_name?: string | null;
 };
 /** Rule hits summed per rule and severity: on which prompts (session numbers) and the findings (vuln ids) raised. */
+/** A job the AI started in the background (a command or a sub-agent): when it began and ended, and the turns where it
+ *  began and where its finish notice arrived. title is null for people who don't read the text. */
+export type BackgroundTask = { id: string; kind: 'command' | 'agent'; name: string; title: string | null; started_at: string | null;
+  ended_at: string | null; duration_ms: number | null; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
+  started_turn_idx: number | null; finished_turn_idx: number | null; agent_id: string | null;
+  /** what the finish notice said about the result (administrators) */
+  summary?: string | null;
+  /** the tool call that launched it (its span id; older servers: the task id is that span id) and the chat line of its
+   *  finish notice */
+  started_span_id?: string | null; finished_item_id?: number | null };
 export type RuleHitGroup = { rule: RuleKey; severity: string; count: number; turns: number[]; findings: string[]; first_at: string | null; detail: string };
 export type SessionDetail = {
   session: SessionRow; source: Source | null; can_read_content: boolean; turns: Turn[]; rule_hits: RuleHit[]; rule_hit_groups?: RuleHitGroup[];
@@ -232,6 +262,7 @@ export const QK = {
   chat: (id: string, p: ChatParams) => ['ai-obs', 'chat', id, p] as const,
   chatFeed: (id: string, p: Omit<ChatParams, 'offset'> & { start: number | null }) => ['ai-obs', 'chat-feed', id, p] as const,
   call: (id: string, callId: string) => ['ai-obs', 'call', id, callId] as const,
+  background: (id: string) => ['ai-obs', 'background', id] as const,
   graph: (r: Range, f: Filters) => ['ai-obs', 'graph', r, f] as const,
   behaviour: (r: Range, f: Filters) => ['ai-obs', 'behaviour', r, f] as const,
   sources: ['ai-obs', 'sources'] as const,
@@ -248,6 +279,8 @@ export const QK = {
 
 const get = async <T>(path: string, params?: Record<string, unknown>) => (await apiClient.get<T>(`${B}${path}`, { params })).data;
 export const getInsights = (range: Range, f: Filters) => get<Insights>('/insights', { range, ...f });
+export const getSummary = (range: Range) => get<UsageSummary>('/summary', { range });
+export const summaryKey = (r: Range) => ['ai-obs', 'summary', r] as const;
 export const getSessions = (p: Record<string, unknown>) => get<SessionPage>('/sessions', p);
 export const getSession = (id: string) => get<SessionDetail>(`/sessions/${encodeURIComponent(id)}`);
 export const getContent = (turnId: number | string) => get<TurnContent>(`/turns/${turnId}/content`);
@@ -255,6 +288,22 @@ export const getLocalUsage = (hostId: number, p: LocalUsageParams) => get<LocalU
 export const CHAT_PAGE = 20;
 export const getChat = (sessionId: string, p: ChatParams) =>
   get<ChatPage>(`/sessions/${encodeURIComponent(sessionId)}/conversation`, { limit: CHAT_PAGE, ...p });
+/** A task title some readers stored as the launch call's raw input ('{"description": "Audit…", …}'): its description. */
+export const plainTitle = (title: string | null): string | null => {
+  if (!title?.trimStart().startsWith('{')) return title;
+  try {
+    const o = JSON.parse(title) as Record<string, unknown>;
+    const d = o.description ?? o.title ?? o.name;
+    return typeof d === 'string' && d.trim() ? d : null;
+  } catch {
+    // a cut-off JSON title: its description by pattern, else none (shown as "title hidden")
+    return /"description"\s*:\s*"([^"]+)"/.exec(title)?.[1] ?? null;
+  }
+};
+export const getBackground = async (sessionId: string) => {
+  const r = await get<{ tasks: BackgroundTask[] }>(`/sessions/${encodeURIComponent(sessionId)}/background`);
+  return { ...r, tasks: r.tasks.map((t) => ({ ...t, title: plainTitle(t.title) })) };
+};
 export const getCall = (sessionId: string, callId: string) =>
   get<ChatCall>(`/sessions/${encodeURIComponent(sessionId)}/calls/${encodeURIComponent(callId)}`);
 /** Deletes one chat line's captured text for good (a re-read never brings it back); 404: already gone. Administrators. */
@@ -265,6 +314,8 @@ export type ReadOlderPc = { host_id: number; host_name: string | null; origin: '
 /** After the user confirms: the PCs (all, one host, or one source) read their AI history back to since. Administrators. */
 export const readOlder = async (body: { since: string; host_id?: number; source_id?: number }) =>
   (await apiClient.post<{ since: string; pcs: ReadOlderPc[] }>(`${B}/read-older`, body)).data;
+export const stopReadOlder = async (body: { host_id?: number; source_id?: number }) =>
+  (await apiClient.post<{ stopped: number }>(`${B}/read-older/stop`, body)).data;
 export const getGraph = (range: Range, f: Filters) => get<Graph>('/graph', { range, ...f });
 export const getBehaviour = (range: Range, f: Filters) =>
   get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, ...f });

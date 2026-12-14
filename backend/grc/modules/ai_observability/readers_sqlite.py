@@ -216,7 +216,7 @@ _OLLAMA_TURN = """(SELECT CAST(u.created_at AS TEXT) FROM messages u WHERE u.cha
 _OLLAMA_CUR = f"({_ms_sql('m.updated_at')} * 1000 + m.id % 1000)"
 _OLLAMA_CALLER = "(SELECT max(a.id) FROM messages a WHERE a.chat_id = m.chat_id AND a.role = 'assistant' AND a.id < m.id)"
 _OLLAMA_Q = f"""
-SELECT 'msg' AS row, m.chat_id, m.role, m.content, m.model_name,
+SELECT 'msg' AS row, m.chat_id, m.role, m.content, m.thinking, m.model_name,
   CAST(m.created_at AS TEXT) AS created_at, CAST(m.updated_at AS TEXT) AS updated_at,
   CAST(m.thinking_time_start AS TEXT) AS thinking_start, {_OLLAMA_TURN},
   CASE WHEN m.role = 'tool' THEN (SELECT CAST(a.created_at AS TEXT) FROM messages a WHERE a.id = {_OLLAMA_CALLER}) END AS call_at,
@@ -254,6 +254,7 @@ def parse_ollama(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         elif role == "assistant":
             start = _when(o.get("thinking_start")) or _when(o.get("turn_at"))
             r.chat(sk, end, turn, mid, start=start, model=o.get("model_name"), provider="ollama")
+            r.say(sk, end, turn, _k(mid, "th"), "thinking", o.get("thinking"), mid)
             r.reply(sk, end, turn, mid, o.get("content"), mid)
         elif role == "tool" and _s(o.get("call_at")):
             r.tool_end(sk, ts, turn, _k(_k(sk, "a", o["call_at"]), "t", o.get("call_n")), output=o.get("content"))

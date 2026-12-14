@@ -1,10 +1,9 @@
-"""Celery tasks for platform backups (see service.py).
+"""Celery tasks for per-bank backups (see service.py).
 
 Wired in grc/celery_app.py: `include` + beat "platform-backup-daily-tick" (every 15 min, `parsing` queue,
-so it runs in ava-scheduler). The tick queues one backup a day at CAIVA_BACKUP_HOUR_UTC; a day missed
-while the server was down catches up at the next tick. The backup runs on the scheduler worker (one
-task at a time), so other `parsing` jobs wait a few minutes while it runs, at night. "Back up now" in Administration queues
-run_platform_backup directly.
+so it runs in ava-scheduler). The tick queues one backup a day PER BANK at CAIVA_BACKUP_HOUR_UTC, each bank
+in its own archive; a day missed while the server was down catches up at the next tick. "Back up now" in
+Administration queues run_platform_backup directly for the signed-in bank.
 """
 from __future__ import annotations
 
@@ -19,24 +18,28 @@ logger = logging.getLogger(__name__)
 
 @celery_app.task(name="grc.modules.platform_backup.tasks.run_platform_backup", queue="parsing",
                  soft_time_limit=55 * 60, time_limit=60 * 60)
-def run_platform_backup(backup_id: str) -> dict:
-    st = service.run_backup(backup_id)
-    return {"id": backup_id, "status": st.get("status")}
+def run_platform_backup(tenant: str, backup_id: str = "") -> dict:
+    if not backup_id:   # an old one-argument message queued before per-bank backups: nothing to run
+        return {"id": tenant, "status": "skipped"}
+    st = service.run_backup(tenant, backup_id)
+    return {"tenant": tenant, "id": backup_id, "status": st.get("status")}
 
 
 @celery_app.task(name="grc.modules.platform_backup.tasks.platform_backup_daily_tick", queue="parsing")
 def platform_backup_daily_tick() -> dict:
-    if not service.daily_due():
-        return {"started": False}
-    try:
-        st = service.start_backup(trigger="daily", by="Daily schedule")
-    except service.AlreadyRunning:
-        return {"started": False, "reason": "already running"}
-    try:
-        run_platform_backup.apply_async(args=[st["id"]], queue="parsing")
-    except Exception:  # noqa: BLE001
-        logger.exception("platform backup: could not queue the daily backup")
-        service.release_lock(st["id"])
-        service._update(st, status="failed", step="Failed", error="Could not reach the background worker.")
-        return {"started": False, "reason": "queue unavailable"}
-    return {"started": True, "id": st["id"]}
+    started = []
+    for tenant in service.active_tenants():
+        if not service.daily_due(tenant):
+            continue
+        try:
+            st = service.start_backup(tenant, trigger="daily", by="Daily schedule")
+        except service.AlreadyRunning:
+            continue
+        try:
+            run_platform_backup.apply_async(args=[tenant, st["id"]], queue="parsing")
+            started.append(tenant)
+        except Exception:  # noqa: BLE001
+            logger.exception("tenant backup: could not queue the daily backup of %s", tenant)
+            service.release_lock(tenant, st["id"])
+            service._update(st, status="failed", step="Failed", error="Could not reach the background worker.")
+    return {"started": started}

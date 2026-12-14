@@ -790,3 +790,137 @@ def test_old_lines_slim_keeps_only_what_the_reader_uses_of_attachments_and_origi
     out = LU.slim(o, CC, CAP)
     assert out["attachment"] == {"type": "queued_command", "prompt": "p", "origin": {"kind": "peer", "name": "N"}}
     assert LU.kept(o, CC) and not LU.kept(_cc(type="queue-operation"), CC)
+
+
+def test_store_push_overlapping_resend_is_stored_again(monkeypatch):
+    """A push that loses a unique-key race to an overlapping resend is rolled back and stored once more."""
+    from sqlalchemy.exc import IntegrityError
+    from grc.modules.ai_observability import local_usage as LU
+
+    calls = []
+
+    def once(db, tid, host, payload, origin):
+        calls.append(origin)
+        if len(calls) == 1:
+            raise IntegrityError("INSERT", {}, Exception("uq_ai_obs_span"))
+        return {"stored": 1}
+
+    class _Db:
+        rolled = 0
+
+        def rollback(self):
+            self.rolled += 1
+
+    db = _Db()
+    monkeypatch.setattr(LU, "_store_push_once", once)
+    assert LU.store_push(db, 1, None, {"files": []}, "agent") == {"stored": 1}
+    assert calls == ["agent", "agent"] and db.rolled == 1
+
+
+def test_chat_shows_a_line_stored_twice_once():
+    """An answer kept before the line keys changed (no time) and again on the re-read (with its time) shows once."""
+    from datetime import datetime
+    from types import SimpleNamespace as N
+    from grc.modules.ai_observability.router import in_order
+
+    at = datetime(2026, 12, 12, 17, 21)
+    old = N(id=1, turn_id=54, role="reply", text="Theek hai", at=None)
+    new = N(id=2, turn_id=54, role="reply", text="Theek hai", at=at)
+    other = N(id=3, turn_id=54, role="tool_output", text="(no output)", at=None)
+    assert [p.id for p in in_order([old, new, other])] == [2, 3]
+    # two identical untimed lines with no timed copy are both real and both stay
+    assert [p.id for p in in_order([old, N(id=4, turn_id=54, role="reply", text="Theek hai", at=None)])] == [1, 4]
+
+
+def test_older_days_with_no_files_count_as_read_once_the_pc_has_the_request():
+    """An app with nothing in the asked-for days sends no size: after the PC got the request, that means 0 left."""
+    from datetime import datetime
+    from types import SimpleNamespace as N
+    from grc.modules.ai_observability.local_usage import _progress
+
+    now = datetime(2026, 12, 13, 20, 0)
+    src = N(want_since=datetime(2026, 12, 6), want_sent_at=None, sync_range=None, sync_range_left=None,
+            sync_total=0, sync_done=0, sync_files=0, sync_ahead=None, synced_at=None, sync_origin=None)
+    push = {"progress": {"ollama": {"total": 10, "done": 10, "files": 1, "ahead": 0}}}
+    _progress({"ollama": src}, push, "agent", now)
+    assert src.sync_range is None                      # this push delivers the request: not measured yet
+    src.want_sent_at = now
+    _progress({"ollama": src}, push, "agent", now)
+    assert (src.sync_range, src.sync_range_left) == (0, 0)
+
+
+def test_stop_older_days_clears_the_request():
+    from datetime import datetime
+    from types import SimpleNamespace as N
+    from grc.modules.ai_observability import local_usage as LU
+
+    s = N(want_since=datetime(2026, 12, 6), want_at=datetime(2026, 12, 13), want_by="x", want_sent_at=None,
+          want_error="no saved scan login", sync_range=5, sync_range_left=5)
+
+    class Q:
+        def filter(self, *a):
+            return self
+
+        def all(self):
+            return [s]
+
+    assert LU.cancel_range(N(query=lambda *_: Q()), 1, host_id=7) == 1
+    assert (s.want_since, s.want_error, s.sync_range, s.sync_range_left) == (None, None, None, None)
+
+
+def test_claude_code_thinking_is_kept_in_order_and_a_signature_only_block_is_skipped():
+    lines = [LU.slim(o, CC, CAP) for o in CC_LINES if LU.kept(o, CC)]
+    recs = LU.parse_claude_code(lines, "/home/bob/.claude/projects/p/s.jsonl")
+    said = [(r.data["role"], r.data["text"]) for r in recs if r.kind == "text" and r.data.get("span_id") == "msg_1"]
+    assert said == [("thinking", "hmm"), ("reply", "listing now")]           # as written, before the answer
+    th = _kinds(recs, "text", role="thinking")[0]
+    assert th.data["at"] == th.ts and th.data["agent"] is None
+    empty = _cc(type="assistant", uuid="a9", message={"id": "msg_9", "content": [
+        {"type": "thinking", "thinking": "", "signature": "SIG"}, {"type": "text", "text": "ok"}]})
+    side = _cc(type="assistant", uuid="a8", isSidechain=True, agentId="a123456789", message={"id": "msg_8", "content": [
+        {"type": "thinking", "thinking": "sub plan"}]})
+    got = [(r.data["role"], r.data["text"], r.data["agent"]) for r in LU.parse_claude_code([empty, side], "p")
+           if r.kind == "text"]
+    assert got == [("reply", "ok", None), ("thinking", "sub plan", "a123456789")]
+
+
+def test_codex_reasoning_summary_is_thinking():
+    lines = CX_LINES + [_cx("response_item", "2026-12-10T10:00:03Z", type="reasoning", id="rs_1", turn_id="t1",
+                            summary=[{"type": "summary_text", "text": "**Planning** the fix"}], encrypted_content="ENC"),
+                        _cx("response_item", "2026-12-10T10:00:03Z", type="reasoning", id="rs_2", summary=[])]
+    recs = LU.parse_codex([LU.slim(o, CX, CAP) for o in lines if LU.kept(o, CX)], CX_PATH)
+    assert [(r.data["text"], r.turn) for r in _kinds(recs, "text", role="thinking")] == [("**Planning** the fix", "t1")]
+
+
+def test_task_notice_fields():
+    n = LU.task_notice("<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>toolu_B</tool-use-id>\n"
+                       "<status>completed</status>\n<summary>tests passed</summary>\n</task-notification>")
+    assert n == {"task-id": "b1", "tool-use-id": "toolu_B", "status": "completed", "summary": "tests passed"}
+    assert LU.task_notice("please fix") is None
+
+
+def test_thinking_reread_asks_each_pc_once_for_its_history_again():
+    from types import SimpleNamespace as N
+    assert LU.READ_REV == 4 and {"claude-code", "codex"} <= set(LU.REREAD_KEYS)
+    srcs = {k: N(read_rev=2) for k in LU.REREAD_KEYS}
+    fps = {__import__("hashlib").sha256(f"local|7|{k}".encode()).hexdigest(): s for k, s in srcs.items()}
+    asked = []
+
+    class Q:
+        def __init__(self):
+            self.fp = None
+
+        def filter(self, *conds):
+            for c in conds:                       # AiObsSource.fingerprint == fp
+                v = getattr(getattr(c, "right", None), "value", None)
+                if isinstance(v, str) and len(v) == 64:
+                    self.fp = v
+            return self
+
+        def first(self):
+            return fps.get(self.fp)
+
+    db = N(query=lambda *_: Q(), commit=lambda: asked.append(1))
+    assert sorted(LU.reread_keys(db, 1, 7)) == sorted(LU.REREAD_KEYS) and asked
+    assert LU.reread_keys(db, 1, 7) == []                                    # once only
+    assert all(s.read_rev == LU.READ_REV for s in srcs.values())

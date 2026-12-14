@@ -8,11 +8,11 @@ import apiClient, { assetsApi } from '@/lib/api';
 import { utc } from '@/lib/interactive/tokens';
 
 export type AiApprovalStatus = 'approved' | 'approved_with_conditions' | 'rejected' | 'unreviewed';
-export type AiSource = 'agent' | 'agentless' | 'probe' | 'netflow' | 'identity' | 'repo' | 'cloud' | 'inventory' | 'gateway';
+export type AiSource = 'agent' | 'agentless' | 'probe' | 'netflow' | 'identity' | 'repo' | 'cloud' | 'inventory' | 'gateway' | 'otel';
 export const SOURCE_LABEL: Record<AiSource, string> = {
   agent: 'Agent', agentless: 'Agentless scan', probe: 'Network probe', netflow: 'Network traffic',
   identity: 'Identity provider', repo: 'Code repository', cloud: 'Cloud account',
-  inventory: "Host's installed software", gateway: 'AI gateway',
+  inventory: "Host's installed software", gateway: 'AI gateway', otel: "The app's own usage data",
 };
 /** What each collector is, for the "Seen by" tooltips. */
 export const SOURCE_HELP: Record<AiSource, string> = {
@@ -25,6 +25,7 @@ export const SOURCE_HELP: Record<AiSource, string> = {
   cloud: 'The cloud account connector read it.',
   inventory: "Matched in the host's installed-software list.",
   gateway: 'A route of the CAIVA AI gateway: calls to it go through the gateway and its guardrails.',
+  otel: 'The app sent its own usage data (OpenTelemetry) to AI Observability from this host.',
 };
 /** One cloud AI resource (§8.13). A null setting was not measured (no permission, or the API does not say). */
 export type AiCloudResource = {
@@ -94,7 +95,7 @@ export type AiFactor = 'exposure' | 'approval' | 'mcp_capability' | 'model_sourc
 /** Mirrors backend ai_inventory/service.py FACTOR_WEIGHTS (sum 100). */
 export const FACTORS: { key: AiFactor; label: string; weight: number; help: string }[] = [
   { key: 'exposure', label: 'Network exposure', weight: 23, help: 'Its API listens on a network interface other machines can reach (or a cloud resource allows public access).' },
-  { key: 'approval', label: 'Approval', weight: 18, help: 'Rejected scores highest, then not reviewed, then approved with conditions; approved scores 0.' },
+  { key: 'approval', label: 'Approval', weight: 18, help: 'Rejected scores full, not reviewed 60%; approved (with or without conditions) adds nothing.' },
   { key: 'mcp_capability', label: 'MCP agent tools', weight: 13, help: 'MCP servers let the AI run tools. A shell or file-system server scores highest.' },
   { key: 'model_source', label: 'Model source', weight: 9, help: 'Models pulled from a public hub or community source score higher than curated library models.' },
   { key: 'secrets_exposure', label: 'Data exposure', weight: 13, help: 'An unauthenticated API on the network (models and prompts readable by anyone), or prompts that leave the estate to a cloud service.' },
@@ -264,6 +265,21 @@ export const saveAiSettings = async (body: Partial<AiSettings>) => (await apiCli
 export async function setAiApproval(body: { catalogue_key: string; status: AiApprovalStatus; conditions?: string | null; asset_id?: number | null }) {
   return (await apiClient.post('/ai-inventory/approvals', body)).data;
 }
+
+/** One AI tool across the estate (GET /ai-inventory/tools): the bank-wide decision, PCs with their own decision,
+ *  usage, and a rules-based suggestion with its reasons (backend recommend.py). */
+export type AiToolSuggestion = { suggested: Exclude<AiApprovalStatus, 'unreviewed'>; points: number; reasons: string[]; conditions: string | null };
+export type AiTool = {
+  key: string; name: string; category: string; category_label: string; provider: string | null; deployment: string | null;
+  known: boolean; hosts: number; users: number; exposed_hosts: number; shell_hosts: number; rule_hits: number; sdk: boolean;
+  decision: AiApprovalDetail; recommendation: AiToolSuggestion;
+  exceptions: { host_asset_id: number; host_name: string; status: AiApprovalStatus; conditions: string | null }[];
+  host_list: { host_asset_id: number; host_name: string | null }[];
+};
+export const aiToolsKey = ['ai-inventory', 'tools'] as const;
+export const aiTools = async () => (await apiClient.get<{ tools: AiTool[] }>('/ai-inventory/tools')).data.tools;
+/** Where a tool is approved or rejected: AI Observability > AI tools, on that tool's row. */
+export const reviewHref = (key: string) => `/ai/observability?tab=tools&tool=${encodeURIComponent(key)}`;
 
 /* ─── code repositories (§8.15) ─────────────────────────────────────────── */
 

@@ -1,17 +1,20 @@
 'use client';
 
-/** Rules & findings: the four governance rules (model allow-list, risky tools on production / PCI / internet-facing
- *  hosts, secrets or personal data in prompts, monthly budget), the sources with their approval and budget, and the
- *  rule hits as evidence with their findings, a Help Desk ticket action and a CSV download (metadata only). */
-import { useEffect, useState } from 'react';
+/** PC usage rules (flag only): the rule settings (model allow-list, risky tools on production / PCI / internet-facing
+ *  hosts, secrets or personal data in prompts, monthly budget, allowed AI services) and the sources with their approval
+ *  and budget, both shown in Administration > AI guardrails; and Policy hits, the rule hits on the Observability
+ *  dashboard (repeats of a rule in one session are one row) with their findings, a Help Desk ticket action and a CSV
+ *  download (metadata only). */
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, Ticket } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { alertDialog } from '../../helpdesk/_confirm';
-import { QK, RULE_LABEL, confirmHost, errText, getEvidence, getSettings, getSources, putSettings, putSource, ticketFor, type RuleKey, type Rules, type Source } from './_api';
-import { Box, DENSE, Empty, Failed, ItemLinks, Loading, Segmented, SevChip, SourceMark, TD, TH, btn, input, primary, usd, when } from './_ui';
+import { QK, RULE_LABEL, confirmHost, errText, getSettings, getSources, putSettings, putSource, ticketFor, type Filters, type Range, type RuleHit, type RuleKey, type Rules, type Source } from './_api';
+import { APPROVAL_LABEL, aiTools, aiToolsKey, reviewHref, type AiApprovalStatus } from '../../assets/_ai/aiApi';
+import { Box, DENSE, Empty, Failed, ItemLinks, Loading, SevChip, SourceMark, TD, TH, btn, input, primary, usd, when } from './_ui';
 
 const lines = (v: string) => v.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
 
@@ -23,7 +26,7 @@ function Toggle({ on, set, label, disabled }: { on: boolean; set: (v: boolean) =
   );
 }
 
-function RulesForm() {
+export function RulesForm() {
   const qc = useQueryClient();
   const s = useQuery({ queryKey: QK.settings, queryFn: getSettings });
   const [r, setR] = useState<Rules | null>(null);
@@ -92,7 +95,7 @@ function RulesForm() {
   );
 }
 
-function SourceRow({ s, canEdit }: { s: Source; canEdit: boolean }) {
+function SourceRow({ s, canEdit, decided }: { s: Source; canEdit: boolean; decided?: AiApprovalStatus }) {
   const qc = useQueryClient();
   const [budget, setBudget] = useState(s.budget_usd == null ? '' : String(s.budget_usd));
   const save = useMutation({
@@ -128,12 +131,10 @@ function SourceRow({ s, canEdit }: { s: Source; canEdit: boolean }) {
       </td>
       <td className={`${TD} max-w-[220px] truncate`} title={s.models.join(', ')}>{s.models.join(', ') || '—'}</td>
       <td className={TD}>
-        {s.registered ? <span className="text-[11.5px]" style={{ color: T.muted }}>In AI inventory</span> : canEdit ? (
-          <select value={s.approval ?? 'unreviewed'} onChange={(e) => save.mutate({ approval: e.target.value })} className={`rounded-md border bg-white px-1.5 py-0.5 text-[12px] ${focusRing}`}
-            style={{ borderColor: T.border }} aria-label={`Approval of ${s.label}`}>
-            <option value="unreviewed">Not reviewed</option><option value="approved">Approved</option><option value="rejected">Rejected</option>
-          </select>
-        ) : <span className="text-[12px]">{s.approval ?? 'unreviewed'}</span>}
+        {/* one place to decide: AI Observability > AI tools (ai_inventory approvals); here it is only shown */}
+        <span className="block text-[12px]">{APPROVAL_LABEL[decided ?? s.approval ?? 'unreviewed']}</span>
+        <Link href={s.catalogue_key ? reviewHref(s.catalogue_key) : '/ai/observability?tab=tools'} className="text-[11.5px] font-semibold hover:underline"
+          style={{ color: T.base }} data-obs-source-decide>Decide in AI Observability → AI tools</Link>
       </td>
       <td className={`${TD} text-right tabular-nums`}>{usd(s.month_cost_usd)}</td>
       <td className={TD}>
@@ -150,46 +151,65 @@ function SourceRow({ s, canEdit }: { s: Source; canEdit: boolean }) {
   );
 }
 
-const RULE_OPTIONS = [{ value: '', label: 'All' }, ...(Object.keys(RULE_LABEL) as RuleKey[]).map((k) => ({ value: k, label: RULE_LABEL[k] }))] as const;
-const EV_RANGES = [{ value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }, { value: '', label: 'All kept' }] as const;
+const RULE_OPTIONS = [{ value: '', label: 'All rules' }, ...(Object.keys(RULE_LABEL) as RuleKey[]).map((k) => ({ value: k, label: RULE_LABEL[k] }))] as const;
+type Evidence = { rows: RuleHit[]; total: number; by_rule: Record<string, number>; can_edit: boolean };
+/** Hits of one rule in one session: one row (count, first and last time, the finding if any). Hits outside a session stay single. */
+type HitGroup = { key: string; last: RuleHit; first_at: string; count: number; finding: RuleHit | undefined };
 
-function Evidence() {
+export function groupHits(rows: RuleHit[]): HitGroup[] {
+  const m = new Map<string, HitGroup>();
+  rows.forEach((h) => {
+    const k = h.session_id ? `${h.rule}|${h.session_id}` : `hit${h.id}`;
+    const g = m.get(k);
+    m.set(k, g ? {
+      ...g, count: g.count + 1, first_at: h.created_at < g.first_at ? h.created_at : g.first_at,
+      last: h.created_at > g.last.created_at ? h : g.last, finding: g.finding ?? (h.finding_id ? h : undefined),
+    } : { key: k, last: h, first_at: h.created_at, count: 1, finding: h.finding_id ? h : undefined });
+  });
+  return Array.from(m.values());
+}
+
+export function PolicyHits({ range, filters }: { range: Range; filters: Filters }) {
   const qc = useQueryClient();
   const [rule, setRule] = useState<string>('');
-  const [range, setRange] = useState<string>('30d');
-  const q = useQuery({ queryKey: QK.evidence(range, rule), queryFn: () => getEvidence(range, rule) });
+  const params = { range, rule: rule || undefined, host_id: filters.host_id, source_id: filters.source_id };
+  const q = useQuery({ queryKey: ['ai-obs', 'evidence', params], queryFn: async () => (await apiClient.get<Evidence>('/ai-observability/evidence', { params })).data });
+  const groups = useMemo(() => groupHits(q.data?.rows ?? []), [q.data]);
   const ticket = useMutation({
     mutationFn: (id: number) => ticketFor(id),
     onSuccess: async (r) => { qc.invalidateQueries({ queryKey: ['ai-obs', 'evidence'] }); await alertDialog(r?.created === false ? 'This finding already has a Help Desk ticket.' : 'Help Desk ticket created.', 'Help Desk'); },
     onError: (e) => alertDialog(errText(e, 'create a ticket for')),
   });
   const download = async () => {
-    const r = await apiClient.get('/ai-observability/evidence', { params: { range: range || undefined, rule: rule || undefined, format: 'csv' }, responseType: 'blob' });
+    const r = await apiClient.get('/ai-observability/evidence', { params: { ...params, format: 'csv' }, responseType: 'blob' });
     const url = URL.createObjectURL(r.data as Blob);
     const a = Object.assign(document.createElement('a'), { href: url, download: 'ai-observability-evidence.csv' });
     a.click();
     URL.revokeObjectURL(url);
   };
+  const link = 'font-semibold hover:underline';
   return (
-    <Box title="Rule hits and findings" sub="Metadata only: never the prompt or reply text. Also in Reports as the AI observability evidence dataset."
+    <Box title="Policy hits" data-obs-policy-hits=""
+      sub={`What the PC usage rules flagged (flag only, nothing is blocked). Repeats of a rule in one session are one row.${q.data ? ` ${q.data.total.toLocaleString()} hit${q.data.total === 1 ? '' : 's'}.` : ''}`}
       right={<div className="flex flex-wrap items-center gap-2">
         <select value={rule} onChange={(e) => setRule(e.target.value)} className={`rounded-md border bg-white px-2 py-1 text-[12.5px] ${focusRing}`} style={{ borderColor: T.border }} aria-label="Rule">
           {RULE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
-        <Segmented label="Range" value={range} options={EV_RANGES} onChange={setRange} />
         <button type="button" className={btn} style={{ borderColor: T.border }} onClick={() => download().catch(() => alertDialog('Could not download the evidence.'))}>
           <Download size={13} className="mr-1 inline" aria-hidden />CSV</button>
+        <Link href="/admin/ai-guardrails#pc-usage-rules" className={`${btn} ${focusRing}`} style={{ borderColor: T.border, color: T.ink2 }}>Rules</Link>
       </div>}>
-      {q.isLoading ? <Loading what="the evidence" /> : q.isError || !q.data ? <Failed message="Could not load the evidence." onRetry={() => q.refetch()} /> : q.data.rows.length === 0 ? (
-        <Empty title="No rule hits">Nothing your rules disallow was seen in this range.</Empty>
+      {q.isLoading ? <Loading what="the policy hits" /> : q.isError || !q.data ? <Failed message="Could not load the policy hits." onRetry={() => q.refetch()} /> : groups.length === 0 ? (
+        <Empty title="No policy hits in this range">Nothing your PC usage rules flag was seen.</Empty>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="max-h-[440px] overflow-auto">
           <table className={`w-full ${DENSE}`}>
-            <thead><tr><th className={TH}>When</th><th className={TH}>Rule</th><th className={TH}>Severity</th><th className={TH}>Source</th><th className={TH}>Detail</th><th className={TH}>Finding</th><th className={TH} /></tr></thead>
-            <tbody>{q.data.rows.map((h) => (
-              <tr key={h.id} className="border-t" style={{ borderColor: T.line }}>
+            <thead><tr><th className={TH}>Last seen</th><th className={TH}>Rule</th><th className={TH}>Severity</th><th className={TH}>Where</th><th className={TH}>Detail</th>
+              <th className={`${TH} text-right`}>Times</th><th className={TH}>Finding</th><th className={TH} /></tr></thead>
+            <tbody>{groups.map(({ key, last: h, first_at, count, finding }) => (
+              <tr key={key} className="border-t" style={{ borderColor: T.line }} data-obs-hit-group={count}>
                 <td className={`${TD} whitespace-nowrap`}>{when(h.created_at)}</td>
-                <td className={`${TD} font-semibold`}>{RULE_LABEL[h.rule]}</td>
+                <td className={`${TD} font-semibold`}>{RULE_LABEL[h.rule] ?? h.rule}</td>
                 <td className={TD}><SevChip severity={h.severity} /></td>
                 <td className={TD}>
                   <span className="block font-semibold">{h.source ?? '—'}</span>
@@ -197,13 +217,14 @@ function Evidence() {
                 </td>
                 <td className={`${TD} max-w-[380px]`}>
                   {h.detail}
-                  {h.session_id && <Link href={`/ai/observability/sessions/${h.session_id}`} className="ml-1 font-semibold hover:underline" style={{ color: T.base }}>Session</Link>}
+                  {h.session_id && <Link href={`/ai/observability/sessions/${h.session_id}`} className={`ml-1 ${link}`} style={{ color: T.base }}>Session</Link>}
                 </td>
-                <td className={TD}>{h.finding_id
-                  ? <Link href={`/vulnerabilities/${h.finding_id}`} className="font-semibold hover:underline" style={{ color: T.base }}>{h.finding_status ?? 'open'}</Link>
+                <td className={`${TD} text-right tabular-nums`} title={count > 1 ? `First ${when(first_at)}` : undefined}>{count.toLocaleString()}</td>
+                <td className={TD}>{finding?.finding_id
+                  ? <Link href={`/vulnerabilities/${finding.finding_id}`} className={link} style={{ color: T.base }}>{finding.finding_status ?? 'open'}</Link>
                   : <span style={{ color: T.faint }} title="Findings are raised on the host or AI item; this source is not matched to an asset">no host</span>}</td>
-                <td className={`${TD} text-right`}>{h.finding_id && q.data.can_edit && (
-                  <button type="button" className={btn} style={{ borderColor: T.border }} disabled={ticket.isPending} onClick={() => ticket.mutate(h.finding_id as number)}>
+                <td className={`${TD} text-right`}>{finding?.finding_id && q.data.can_edit && (
+                  <button type="button" className={btn} style={{ borderColor: T.border }} disabled={ticket.isPending} onClick={() => ticket.mutate(finding.finding_id as number)}>
                     <Ticket size={13} className="mr-1 inline" aria-hidden />Ticket</button>)}</td>
               </tr>))}</tbody>
           </table>
@@ -213,25 +234,25 @@ function Evidence() {
   );
 }
 
-export function RulesTab() {
+/** Every app sending usage data, with its approval, its own monthly budget and its host link. */
+export function SourcesBox() {
   const src = useQuery({ queryKey: QK.sources, queryFn: getSources });
+  // the bank-wide decision per app, from the one approval store (ai_inventory), shown read-only
+  const tools = useQuery({ queryKey: aiToolsKey, queryFn: aiTools });
+  const decided = useMemo(() => new Map((tools.data ?? []).map((t) => [t.key, t.decision.status])), [tools.data]);
   return (
-    <div className="flex flex-col gap-3">
-      <Box title="Governance rules" sub="What is allowed. A hit raises a finding on the AI item and its host, like every other AI finding."><RulesForm /></Box>
-      <Evidence />
-      <Box title="Sources" sub="Every tool or app sending telemetry. Unregistered ones are AI items waiting for approval.">
-        {src.isLoading ? <Loading what="the sources" /> : src.isError || !src.data ? <Failed message="Could not load the sources." onRetry={() => src.refetch()} /> : src.data.sources.length === 0 ? (
-          <Empty title="No sources yet">A source appears with its first export batch.</Empty>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className={`w-full ${DENSE}`}>
-              <thead><tr><th className={TH}>Source</th><th className={TH}>AI item and host</th><th className={TH}>Models</th><th className={TH}>Approval</th>
-                <th className={`${TH} text-right`}>This month</th><th className={TH}>Budget / month</th><th className={TH}>Last seen</th></tr></thead>
-              <tbody>{src.data.sources.map((s) => <SourceRow key={s.id} s={s} canEdit={src.data.can_edit} />)}</tbody>
-            </table>
-          </div>
-        )}
-      </Box>
-    </div>
+    <Box title="Apps and their budgets" sub="Every AI app sending usage data. Approve or reject an app in AI Observability > AI tools; an app's own budget beats the rule default.">
+      {src.isLoading ? <Loading what="the sources" /> : src.isError || !src.data ? <Failed message="Could not load the sources." onRetry={() => src.refetch()} /> : src.data.sources.length === 0 ? (
+        <Empty title="No apps yet">An app appears with its first usage data.</Empty>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className={`w-full ${DENSE}`}>
+            <thead><tr><th className={TH}>Source</th><th className={TH}>AI item and host</th><th className={TH}>Models</th><th className={TH}>Approval</th>
+              <th className={`${TH} text-right`}>This month</th><th className={TH}>Budget / month</th><th className={TH}>Last seen</th></tr></thead>
+            <tbody>{src.data.sources.map((s) => <SourceRow key={s.id} s={s} canEdit={src.data.can_edit} decided={s.catalogue_key ? decided.get(s.catalogue_key) : undefined} />)}</tbody>
+          </table>
+        </div>
+      )}
+    </Box>
   );
 }

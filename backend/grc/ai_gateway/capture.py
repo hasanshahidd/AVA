@@ -292,6 +292,11 @@ def ensure_columns(engine) -> None:
     """Add the call-log columns to an existing grc_ai_guardrail_events (create_all only makes new tables), on any
     dialect. Skipped when present: even a no-op ADD COLUMN takes an exclusive lock."""
     from sqlalchemy import inspect as sa_inspect, text
+    from .customer.models import ensure_columns as ensure_gateway_columns
+    try:      # the customer gateway's later columns ride on this per-tenant start-up hook
+        ensure_gateway_columns(engine)
+    except Exception:  # noqa: BLE001 - one table's ALTER failing must not skip the other's
+        logger.exception("AI gateway: could not add the newer request-log / key columns")
     inspector = sa_inspect(engine)
     table = AIGuardrailEvent.__tablename__
     if not inspector.has_table(table):

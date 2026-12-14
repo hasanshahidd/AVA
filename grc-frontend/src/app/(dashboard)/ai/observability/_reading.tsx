@@ -5,20 +5,20 @@
  *  empty. Private. */
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, X } from 'lucide-react';
+import { CheckCircle2, Clock, Loader2, X, XCircle } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { DEFAULT_STREAM, QK, getSources, type Filters, type Source, type SyncProgress } from './_api';
-import { Empty, SourceMark } from './_ui';
+import { Empty, SourceMark, shortWhen } from './_ui';
 
 const MAX_ROWS = 4;                       // more programs reading than this: one summary line
-const READING_LINE = "The last 24 hours are read on their own; older days only when someone asks for them (Read back to…). New chats arrive every minute.";
+const READING_LINE = "CAIVA copies each AI app's chats from the PC: new chats every minute and the last 24 hours on its own. Older days are copied only after someone asks for them (Date range, Custom dates).";
 
 export const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 export const pctText = (p: number) => `${p.toFixed(p < 10 ? 1 : 0)}%`;
 const READY_BELOW = 1e6;                  // a live session is always a little ahead: under this the last 24 h count as read
 /** Agents >= 1.4.4 read the last 24 hours, then only the older days a user picks: reading = either is unfinished.
  *  Older agents read the whole history: reading = under 100%. */
-export const syncReading = (y?: SyncProgress | null) => !!y && (y.ahead != null
+export const syncReading = (y?: SyncProgress | null) => !!y && y.pc?.state !== 'removed' && y.pc?.state !== 'offline' && (y.ahead != null
   ? y.ahead >= READY_BELOW || (!!y.range && (y.range.left == null || y.range.left > 0))
   : y.total > 0 && (y.percent ?? 0) < 100);
 export const isReading = (s: Source) => syncReading(s.sync);
@@ -29,12 +29,12 @@ export const hostOf = (s: Source) => s.host_asset_name || s.host_name || 'this P
 /** The last 24 hours (and anything new) are read: only older history is left. False when not known. */
 export const recentReady = (s: Source) => s.sync?.ahead != null && s.sync.ahead < READY_BELOW;
 
-/** "Last 24 h ✓ read" / "Last 24 h: 310 MB left" (nothing for an agent that does not report it). */
+/** "Last 24 h: up to date" / "Last 24 h: still copying, 310 MB to go" (nothing for an agent that does not report it). */
 export function RecentState({ s }: { s: Source }) {
   if (s.sync?.ahead == null) return null;
   return recentReady(s)
-    ? <span className="font-semibold" style={{ color: T.success }}>Last 24 h ✓ read</span>
-    : <span className="font-semibold" style={{ color: T.base }}>Last 24 h: {gb(s.sync.ahead)} left</span>;
+    ? <span className="font-semibold" style={{ color: T.success }}>Last 24 h: up to date</span>
+    : <span className="font-semibold" style={{ color: T.base }}>Last 24 h: still copying, {gb(s.sync.ahead)} to go</span>;
 }
 
 /** The sources a tab's PC / Source / Stream filters keep. */
@@ -76,11 +76,11 @@ function RowParts({ s }: { s: Source }) {
   return (<>
     <RecentState s={s} />
     {y.range && (y.range.left == null || y.range.left > 0) && (<>
-      <span style={{ color: T.muted }}>· since {shortDay(y.range.since)}:</span>
-      {rp == null ? <span style={{ color: T.muted }}>measuring…</span> : (<>
+      <span style={{ color: T.muted }}>· older days back to {shortDay(y.range.since)} (asked):</span>
+      {rp == null ? <span style={{ color: T.muted }}>waiting for the PC to say how much there is</span> : (<>
         <Bar percent={rp} label={`${s.label} on ${hostOf(s)}, since ${shortDay(y.range.since)}: ${Math.round(rp)}% read`} />
         <span className="font-semibold tabular-nums" style={{ color: T.text }}>{pctText(rp)}</span>
-        <span className="tabular-nums" style={{ color: T.muted }}>{gb((y.range.total ?? 0) - (y.range.left ?? 0))} of {gb(y.range.total ?? 0)}</span>
+        <span className="tabular-nums" style={{ color: T.muted }}>copied, {gb((y.range.total ?? 0) - (y.range.left ?? 0))} of {gb(y.range.total ?? 0)}</span>
       </>)}
     </>)}
   </>);
@@ -191,3 +191,34 @@ export function StillReading({ note }: { note: ReadingNote }) {
     </div>
   );
 }
+
+/** What of this app CAIVA has copied from the PC, in one line: who copies it and how often, the last 24 hours, and the
+ *  older days (copied only when someone asks for them, with "Read back to…" in the line below this one). */
+export function Coverage({ source }: { source: Source }) {
+  const y = source.sync;
+  if (!y) return null;
+  const host = hostOf(source);
+  const by = y.origin === 'agentless' ? 'the agentless scan, at each scan' : 'the CAIVA agent, every minute';
+  const pc = y.pc?.state;
+  const r = y.range;
+  const olderDone = !!r && r.total != null && (r.left ?? 0) <= 0;
+  const recent = y.ahead == null
+    ? <span>whole history {y.percent != null ? `${Math.round(y.percent)}% copied` : 'being measured'}</span>
+    : recentReady(source)
+      ? <span className="inline-flex items-center gap-1" style={{ color: T.success }}><CheckCircle2 size={12} aria-hidden />last 24 h copied</span>
+      : pc === 'removed' || pc === 'offline' ? <span>last 24 h: {gb(y.ahead)} not copied yet</span>
+        : <span className="inline-flex items-center gap-1" style={{ color: T.base }}><Loader2 size={12} className="animate-spin" aria-hidden />last 24 h: {gb(y.ahead)} still to copy</span>;
+  const older = y.ahead == null ? null : olderDone ? `older days copied back to ${shortWhen(r?.since)}`
+    : r ? `older days back to ${shortWhen(r.since)} asked for (see below)` : 'older days: not copied unless asked for (pick Custom dates)';
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px]" style={{ color: T.ink2 }} data-session-coverage>
+      {pc === 'removed' ? <XCircle size={13} aria-hidden style={{ color: T.danger }} /> : pc === 'offline' ? <Clock size={13} aria-hidden style={{ color: T.muted }} /> : null}
+      <span><b style={{ color: T.text }}>{host}</b>: copied by {by}</span>
+      {y.at && <span style={{ color: T.muted }}>(last {shortWhen(y.at)})</span>}
+      {pc === 'removed' && <b style={{ color: T.danger }}>· its agent was removed: nothing new is copied</b>}
+      {pc === 'offline' && <span>· the PC is off or offline{y.pc?.at ? ` since ${shortWhen(y.pc.at)}` : ''}</span>}
+      <span>·</span>{recent}{older && <span>· {older}</span>}
+    </p>
+  );
+}
+

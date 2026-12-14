@@ -281,6 +281,33 @@ def usage(db: Session, tenant_id: int, host_id: Optional[int], since: Optional[d
     return out
 
 
+def direct_use(db: Session, tenant_id: int, services: List[str], since: datetime, until: datetime,
+               limit: int = PAGE) -> List[Dict[str, Any]]:
+    """Read only (the AI gateway's "going around the gateway" view): one row per (host, service, user, program) that
+    reached one of these services in the range, newest first, with the host's name and address."""
+    from grc.models import ITAsset
+    N = AiObsNetUsage
+    if not services:
+        return []
+    cols = (N.host_asset_id, N.service, N.user_name, N.process)
+    rows = (db.query(*cols, func.min(N.first_seen), func.max(N.last_seen), func.sum(N.minutes), func.sum(N.connections),
+                     func.max(N.process_path), func.min(N.origin))
+            .filter(N.tenant_id == tenant_id, N.service.in_(services), N.last_seen >= since, N.first_seen <= until,
+                    N.day >= since.date(), N.day <= until.date())
+            .group_by(*cols).order_by(func.max(N.last_seen).desc()).limit(limit).all())
+    hosts = {a.id: a for a in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id,
+                                                        ITAsset.id.in_(list({r[0] for r in rows}) or [-1]))}
+    out = []
+    for h, s, u, p, first, last, mins, conns, path, origin in rows:
+        a = hosts.get(h)
+        out.append({"host_id": h, "host_name": (a.host_name or a.name or a.ip_address) if a is not None else None,
+                    "host_ip": a.ip_address if a is not None else None, "service": s,
+                    "service_name": AI_SERVICES.get(s, {}).get("name", s), "user": u or None, "process": p or None,
+                    "process_path": path, "first_seen": first, "last_seen": last, "minutes": int(mins or 0),
+                    "connections": int(conns or 0), "origin": origin})
+    return out
+
+
 def purge(db: Session, tenant_id: int, cut: datetime) -> int:
     """Rows older than the telemetry retention (retention.purge). Never commits."""
     return db.query(AiObsNetUsage).filter(AiObsNetUsage.tenant_id == tenant_id, AiObsNetUsage.last_seen < cut).delete(

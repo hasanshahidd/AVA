@@ -1,9 +1,9 @@
 'use client';
 
-/** Review & discovery (plan §8.27 O6): turns worth a look (errors, slow, expensive, rule hits, failed online
- *  evaluation), named review queues (each with its score configs, an optional dataset reviewed turns go to and an
- *  hourly auto-feed from Discovery), "add to an evaluation dataset" (needs captured text), the online evaluation
- *  quality over time, and the eval jobs that score new turns with the LLM Evaluations scorers within a daily cost cap. */
+/** Human review (LLM Evaluations > Human review, plan §8.27 O6): turns worth a look (errors, slow, expensive, rule hits,
+ *  failed online evaluation), named review queues (each with its score configs, an optional dataset reviewed turns go to
+ *  and an hourly auto-feed), "add to an evaluation dataset" (needs captured text), and, once a scoring job exists, the
+ *  online evaluation quality over time and the jobs that score new turns with a judge within a daily cost cap. */
 import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -310,7 +310,7 @@ function Jobs() {
     <Box title="Online evaluation jobs" sub="Same scorers and judge path as LLM Evaluations, run on live turns"
       right={q.data?.can_edit ? <button type="button" className={primary} style={{ background: T.base }} onClick={() => setEdit({ job: null, n: Date.now() })}><Plus size={14} aria-hidden /> New job</button> : undefined}>
       {q.isLoading ? <Loading what="the eval jobs" /> : q.isError || !q.data ? <Failed message="Could not load the eval jobs." onRetry={() => q.refetch()} /> : q.data.jobs.length === 0 ? (
-        <Empty title="No eval jobs">Turn on text capture in Connect &amp; keys, then score a share of new turns each hour against your quality scorers.</Empty>
+        <Empty title="No eval jobs">Pick a judge model and scorers to score a share of new answers every hour.</Empty>
       ) : (
         <table className={`w-full ${DENSE}`}>
           <thead><tr><th className={TH}>Job</th><th className={TH}>Judge</th><th className={TH}>Scorers</th><th className={`${TH} text-right`}>Spent today</th><th className={TH}>Last run</th><th className={TH} /></tr></thead>
@@ -338,20 +338,43 @@ function Jobs() {
   );
 }
 
+/** Live scoring needs a judge (an AI model connection) and a scoring job: until a job exists only this note shows,
+ *  naming what is missing, instead of an empty quality chart and job table. */
+function ScoringOff() {
+  const q = useQuery({ queryKey: QK.jobs, queryFn: getJobs });
+  const [open, setOpen] = useState(0);
+  if (q.isLoading || q.isError || !q.data) return null;
+  const noJudge = q.data.connections.length === 0;
+  const link = 'font-semibold hover:underline';
+  return (
+    <Box title="Automatic scoring is off" sub="An AI judge can score a share of new answers every hour, within a daily cost cap" data-obs-scoring-off="">
+      <p className="px-4 py-3 text-[12.5px]" style={{ color: T.ink2 }}>
+        {noJudge ? <>No judge is set up: connect a model to act as the judge in{' '}
+          <Link href="/admin/ai-models" className={link} style={{ color: T.base }}>AI Model Connections</Link>, then create a scoring job here.</>
+          : <>No scoring job yet: pick a judge model and the <Link href="/ai/evaluations/scorers" className={link} style={{ color: T.base }}>scorers</Link> to use.</>}
+        {' '}Only answers whose text was kept can be scored.
+        {!noJudge && q.data.can_edit && <button type="button" className={`${primary} ml-2`} style={{ background: T.base }} onClick={() => setOpen(Date.now())}>
+          <Plus size={14} aria-hidden /> Set up scoring</button>}
+      </p>
+      {open > 0 && <JobPanel key={open} job={null} open onClose={() => setOpen(0)} />}
+    </Box>
+  );
+}
+
 export function ReviewTab({ range, filters }: { range: Range; filters: Filters }) {
   const [turn, setTurn] = useState<Turn | null>(null);
   const [queueId, setQueueId] = useState<number | null>(null);
   const [kind, setKind] = useState<FeedKind | ''>('');
   const disc = useRef<HTMLDivElement>(null);
   const queues = useQuery({ queryKey: QK.queues, queryFn: getQueues });
+  const jobs = useQuery({ queryKey: QK.jobs, queryFn: getJobs });
   const queue = queues.data?.queues.find((x) => x.id === queueId) ?? queues.data?.queues[0];
   const showFailing = () => { setKind('evaluation'); disc.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
   return (
     <div className="flex flex-col gap-3">
       <div ref={disc} className="scroll-mt-2"><Discovery range={range} filters={filters} kind={kind} setKind={setKind} queue={queue} toDataset={setTurn} /></div>
       <Queue queueId={queueId} setQueueId={setQueueId} toDataset={setTurn} />
-      <QualityTrend showFailing={showFailing} />
-      <Jobs />
+      {jobs.data?.jobs.length ? <><QualityTrend showFailing={showFailing} /><Jobs /></> : <ScoringOff />}
       <DatasetPanel turn={turn} onClose={() => setTurn(null)} />
     </div>
   );

@@ -14,15 +14,17 @@ import logging
 import re
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import ingest, link, rules
-from .models import AiObsPayload, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
+from .models import AiObsPayload, AiObsRuleHit, AiObsSession, AiObsSource, AiObsSpan, AiObsTurn
 from .stats import sync_view
 
 logger = logging.getLogger(__name__)
@@ -42,7 +44,7 @@ USAGE_SOURCES: Dict[str, Dict[str, Any]] = {
                     "keep": {"type": ["user", "assistant", "attachment", "custom-title", "ai-title", "cost-state", "pr-link"]},
                     "recent_field": "timestamp",     # each line stands alone: the last RECENT_FIRST days are read first
                     "pick": ["type", "uuid", "promptId", "timestamp", "sessionId", "isSidechain", "isMeta", "agentId",
-                             "origin.kind", "origin.name", "toolUseResult.agentId", "attachment.type", "attachment.prompt",
+                             "origin.kind", "origin.name", "toolUseResult.agentId", "toolUseResult.isAsync", "attachment.type", "attachment.prompt",
                              "attachment.commandMode", "attachment.origin.kind", "attachment.origin.name",
                              "customTitle", "aiTitle", "totalCostUSD", "totalLinesAdded", "totalLinesRemoved",
                              "totalAPIDuration", "prUrl", "prNumber", "prRepository",
@@ -75,6 +77,14 @@ TEXT_BUDGET = 8_000_000          # characters scanned per push (the agent sends 
 LIVE_WINDOW = timedelta(minutes=10)
 ACTIVITY_KEEP = 200                 # files / commands / websites kept per session (most used)
 ORIGINS = ("agent", "agentless")
+# a call asked to run on in the background: Claude Code run_in_background, Gemini CLI is_background, Copilot isBackground
+BG_FLAGS = ("run_in_background", "is_background", "isBackground")
+BG_SUFFIX = " (background)"                         # on the step's name: kept with text capture off too
+_LINE_META = ("cwd", "version", "branch")
+SUB_BY_TIME = ("claude-code", "claude-cowork", "cursor-agent")   # lines filed by their time, whatever the reading order
+COPY_FORMATS = ("claude-code", "claude-cowork")   # copies keep their lines' ids (prompt, message and call ids are unique)
+COPY_SAMPLE = 200                                   # ids per session per chunk looked up in other chats
+COPY_WINDOW = timedelta(hours=1)                    # a copied step is looked for this close to its line's time
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 # Claude Code lines that are not a person's prompt: tool output, slash-command echo, interruptions, injected notes
 _NOT_PROMPT = ("<local-command-", "[Request interrupted", "<system-reminder>", "Caveat: The messages below")
@@ -83,6 +93,10 @@ _NOT_TYPED = ("<task-notification", "<cross-session-message", "<artifact-content
               "Another Claude session sent a message",
               # the Claude app's own jobs run as a chat (a summary of a session for the next one)
               "Below is a conversation log from a Claude Code coding session")
+# a whole file that is the Claude app's own job (its only prompt is this): not a chat, nothing of it is recorded
+_PII_TAG = re.compile(r"<(?:CNIC|IBAN|CREDIT_CARD|US_SSN)>")     # personal data a stored (masked) text had
+_APP_JOB = "Below is a conversation log from a Claude Code coding session"
+_NOTICE_TAG = re.compile(r"<(task-id|tool-use-id|status|summary)>(.*?)</\1>", re.S)
 _REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)\s*", re.S)   # notes the app adds, not the user's words
 
 
@@ -294,6 +308,26 @@ def _started_agent(o: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
     return m.group(1) if m else None
 
 
+ASYNC_LAUNCH = "Async agent launched"     # how the result of an Agent call run in the background begins
+
+
+def _launched_async(o: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    r = o.get("toolUseResult")
+    return (isinstance(r, dict) and r.get("isAsync") is True) or \
+        _blocks_text(b.get("content")).lstrip().startswith(ASYNC_LAUNCH)
+
+
+def task_notice(text: str) -> Optional[Dict[str, str]]:
+    """A background task's finish notice (<task-notification>): its task-id, tool-use-id, status and summary."""
+    if "<task-notification>" not in (text or ""):
+        return None
+    body = text.split("<task-notification>", 1)[1].split("</task-notification>", 1)[0]
+    found: Dict[str, str] = {}
+    for k, v in _NOTICE_TAG.findall(body):
+        found.setdefault(k, v.strip())
+    return found or None
+
+
 def _typed(text: str, origin_kind: Optional[str]) -> bool:
     no_person = text.lstrip().startswith(_NOT_TYPED)
     return origin_kind == "human" and not no_person if origin_kind else not no_person
@@ -308,8 +342,11 @@ def _cc_user(o, m, sk, ts, line_id, agent) -> List[Rec]:
         tid = str(b.get("tool_use_id") or "")
         if not tid:
             continue
-        out.append(Rec("span", sk, ts, None, {"span_id": _sid(tid), "end": ts, "result": True,
-                                               "status": "error" if b.get("is_error") else None}))
+        if _launched_async(o, b):      # a sub-agent started in the background: it ends with its finish notice, not here
+            out.append(Rec("span", sk, ts, None, {"span_id": _sid(tid), "result": True, "target": {"background": True}}))
+        else:
+            out.append(Rec("span", sk, ts, None, {"span_id": _sid(tid), "end": ts, "result": True,
+                                                   "status": "error" if b.get("is_error") else None}))
         started = None if agent else _started_agent(o, b)
         out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{tid}"), "role": "tool_output", "result": True,
                                                "text": _blocks_text(b.get("content")), "span_id": _sid(tid), "at": ts,
@@ -326,7 +363,19 @@ def _cc_user(o, m, sk, ts, line_id, agent) -> List[Rec]:
     out.append(Rec("turn", sk, ts, pid, {"name": "Claude Code"}))
     # a background task's notice or another session's message: shown apart, not counted as a prompt
     out.append(Rec("text", sk, ts, pid, {"line": _sid(line_id), "role": "prompt" if typed else "event", "text": text, "at": ts}))
-    return out
+    return out + _notice_step(text, sk, ts, pid, line_id)
+
+
+def _notice_step(text: str, sk: str, ts: datetime, turn: Optional[str], line_id: str) -> List[Rec]:
+    """A background task's finish notice as a step of its own (no text: kept with text capture off too): "task <status>",
+    its parent the call that started the task."""
+    n = task_notice(text)
+    if not n or not n.get("tool-use-id"):
+        return []                       # older notices name only the task id: matched through the call's text
+    status = (n.get("status") or "unknown").lower()[:40]
+    return [Rec("span", sk, ts, turn, {"span_id": _sid(f"notice:{line_id}"), "parent_span_id": _sid(n["tool-use-id"]),
+                                       "kind": "other", "name": f"task {status}", "start": ts, "end": ts,
+                                       "status": "error" if status == "failed" else None})]
 
 
 def _cc_queued(a, sk, ts, line_id, agent) -> List[Rec]:
@@ -343,7 +392,7 @@ def _cc_queued(a, sk, ts, line_id, agent) -> List[Rec]:
         kind = "task-notification"
     role = "prompt" if _typed(text, kind) else "event"
     return [Rec("text", sk, ts, None, {"line": _sid(f"q:{line_id}"), "role": role, "text": text, "at": ts, "agent": agent,
-                                       "queued": True})]
+                                       "queued": True})] + ([] if agent else _notice_step(text, sk, ts, None, f"q:{line_id}"))
 
 
 def _cc_assistant(o, m, sk, ts, prev_ts, line_id, side, agent) -> List[Rec]:
@@ -359,9 +408,11 @@ def _cc_assistant(o, m, sk, ts, prev_ts, line_id, side, agent) -> List[Rec]:
     for b in m.get("content") or []:
         if not isinstance(b, dict):
             continue
-        if b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].strip():
-            out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{len(out)}"), "role": "reply", "text": b["text"],
-                                                  "span_id": mid, "at": ts, "agent": agent}))
+        if b.get("type") in ("text", "thinking") and isinstance(b.get(b["type"]), str) and b[b["type"]].strip():
+            # thinking: the model's reasoning before it answers (some versions keep only a signature: nothing to show)
+            out.append(Rec("text", sk, ts, None, {"line": _sid(f"{line_id}:{len(out)}"),
+                                                  "role": "reply" if b["type"] == "text" else "thinking",
+                                                  "text": b[b["type"]], "span_id": mid, "at": ts, "agent": agent}))
         elif b.get("type") == "tool_use" and b.get("id"):
             tid = _sid(b["id"])
             out.append(Rec("span", sk, ts, None, {
@@ -375,6 +426,7 @@ def _cc_assistant(o, m, sk, ts, prev_ts, line_id, side, agent) -> List[Rec]:
 
 def parse_claude_code(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
     out: List[Rec] = []
+    firsts: Dict[str, str] = {}          # each session's first prompt in this chunk
     prev_ts: Optional[datetime] = None
     for o in lines:
         sk, ts = o.get("sessionId"), _ts(o.get("timestamp"))
@@ -398,10 +450,14 @@ def parse_claude_code(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         agent = _sub_agent(o) if side else None          # a sub-agent's own line: shown inside the step that started it
         meta = {k: v for k, v in (("cwd", o.get("cwd")), ("version", o.get("version")), ("branch", o.get("gitBranch")))
                 if isinstance(v, str) and v}
-        if meta and not side:
-            out.append(Rec("session", sk, ts, data=meta))
+        if meta and not side:       # no time: details of a chat its turns make; lines with nothing else make no chat
+            out.append(Rec("session", sk, None, data={**meta, "at": ts}))
         m = o.get("message") if isinstance(o.get("message"), dict) else {}
         kind, line_id = o.get("type"), str(o.get("uuid") or "")
+        if kind == "user" and not side and not o.get("isMeta") and sk not in firsts:
+            first = _blocks_text(m.get("content")).lstrip()
+            if first and not first.startswith(("[image]",) + _NOT_PROMPT):
+                firsts[sk] = first
         if kind == "user" and not o.get("isCompactSummary") and (not o.get("isMeta") or _origin_kind(o) in _NOTICE_KINDS):
             out.extend(_cc_user(o, m, sk, ts, line_id, agent))
         elif kind == "attachment" and isinstance(o.get("attachment"), dict):
@@ -409,7 +465,10 @@ def parse_claude_code(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
         elif kind == "assistant" and m.get("id"):
             out.extend(_cc_assistant(o, m, sk, ts, prev_ts, line_id, side, agent))
         prev_ts = ts
-    return out
+    # a chunk that begins with the app's own job: the store leaves it out unless the chat holds a person's prompts
+    # (shortcut: a job file is written in a few seconds, so its prompt and reply come in one chunk; a reply read on its
+    # own later would make a chat with no prompt, which is not listed)
+    return out + [Rec("session", sk, None, data={"app_job": True}) for sk, t in firsts.items() if t.startswith(_APP_JOB)]
 
 
 # ─── Codex (~/.codex/sessions/YYYY/MM/DD/rollout-...-<session uuid>.jsonl) ─────────────────────────────────
@@ -466,6 +525,11 @@ def parse_codex(lines: List[Dict[str, Any]], path: str) -> List[Rec]:
             if text.strip():
                 out.append(Rec("text", sk, ts, turn, {"line": _sid(str(p.get("id") or f"a:{o.get('timestamp')}:{i}")),
                                                       "role": "reply", "text": text}))
+        elif typ == "response_item" and ptyp == "reasoning":
+            text = _blocks_text(p.get("summary"), ("summary_text",))      # the summary Codex shows (the rest is encrypted)
+            if text.strip():
+                out.append(Rec("text", sk, ts, turn, {"line": _sid(str(p.get("id") or f"r:{o.get('timestamp')}:{i}")),
+                                                      "role": "thinking", "text": text}))
         elif typ == "response_item" and ptyp in ("function_call", "custom_tool_call", "local_shell_call") and p.get("call_id"):
             cid = _sid(p["call_id"])
             args = p.get("arguments") if "arguments" in p else p.get("input")
@@ -546,6 +610,8 @@ def tool_target(name: Any, args: Any) -> Dict[str, Any]:
             prog = _program(cmd)
             if prog:
                 out["command"] = prog
+        if any(args.get(k) is True for k in BG_FLAGS):
+            out["background"] = True
         url = args.get("url")
         if isinstance(url, str) and "://" in url:
             out["web"] = url.split("://", 1)[1].split("/", 1)[0].split("@")[-1][:200]
@@ -614,6 +680,7 @@ class _Store:
         self.titled: set = set()                                                # session ids whose title was looked at
         self.last: Dict[int, datetime] = {}                                     # turn id -> latest line seen
         self.activity: Dict[int, Dict[str, Counter]] = {}                       # session id -> bucket -> counts
+        self.fresh: Dict[str, datetime] = {}                                    # session key -> earliest new prompt turn
 
     def title(self, raw: str) -> Optional[str]:
         """A chat's name as shown: its first line, masked like its text, kept only when text capture is on."""
@@ -642,7 +709,12 @@ class _Store:
     def _timeline(self, s: AiObsSession, sk: str) -> List[Tuple[datetime, int, AiObsTurn]]:
         if sk not in self.timeline:
             rows = self.db.query(AiObsTurn).filter(AiObsTurn.tenant_id == self.b.tid, AiObsTurn.session_id == s.id).all()
-            self.timeline[sk] = sorted(((t.started_at, t.id, t) for t in rows), key=lambda r: (r[0], r[1]))
+            # a turn begins at its prompt (its root step's start): its started_at moves earlier when a step that began
+            # before the prompt (a sub-agent's model call) is filed in it
+            begin = dict(self.db.query(AiObsSpan.turn_id, func.min(AiObsSpan.started_at)).filter(
+                AiObsSpan.turn_id.in_([t.id for t in rows]), AiObsSpan.kind == "invoke_agent").group_by(AiObsSpan.turn_id)) \
+                if rows else {}
+            self.timeline[sk] = sorted(((begin.get(t.id) or t.started_at, t.id, t) for t in rows), key=lambda r: (r[0], r[1]))
             for t in rows:
                 self.b.turns.setdefault((self.src.id, t.trace_id), t)
         return self.timeline[sk]
@@ -669,6 +741,8 @@ class _Store:
             self.by_key[(sk, trace)] = t
             if all(r[2] is not t for r in line):
                 bisect.insort(line, (t.started_at, t.id, t), key=lambda r: (r[0], r[1]))
+                if not key.startswith("start:"):
+                    self.fresh[sk] = min(self.fresh.get(sk, t.started_at), t.started_at)
             root = self.span(t, {"span_id": _sid(f"turn:{key}"), "kind": "invoke_agent", "name": name or self.f["key"],
                                  "start": ts, "end": ts})
             root.agent_name = None
@@ -710,6 +784,8 @@ class _Store:
             self.b.span_ids.setdefault(t.id, set()).add(sid)
         elif start is not None and start < sp.started_at:
             sp.started_at = start
+        if (d.get("target") or {}).get("background") and not sp.name.endswith(BG_SUFFIX):
+            sp.name = sp.name[:200 - len(BG_SUFFIX)] + BG_SUFFIX     # stored before the flag was kept: a re-read adds it
         self.spans[(t.session_id, sid)] = sp
         self.b.__dict__.setdefault("usage_spans", {})[(t.session_id, sid)] = sp
         if end is not None:
@@ -790,14 +866,36 @@ class _Store:
                 old.at = at
             if old.agent is None and agent:
                 old.agent = agent[:40]
+            if old.secrets_masked or _PII_TAG.search(old.text or ""):    # read again: the strict leak check sees it
+                self._leak_step(t, d, line, role, raw, store=False)
             return
+        self._leak_step(t, d, line, role, raw, store=True, at=at, agent=agent)
+
+    def _leak_step(self, t: AiObsTurn, d: Dict[str, Any], line: str, role: str, raw: str, store: bool,
+                   at: Optional[datetime] = None, agent: Optional[str] = None) -> None:
+        """Scan one text: store it masked (store, with capture on) and hand what the leak rule counts to the rules."""
+        b = self.b
         if b.text_left <= 0:
             b.counts["texts_unscanned"] += 1
             b.unscanned[t.source_id] += 1
             return
         cap = TOOL_TEXT_CAP if role.startswith("tool") else b.text_left
-        masked, cut, n, pii = ingest.scan_text(raw, b.cfg["pii_mask"], min(cap, b.text_left))
+        kinds, found = Counter(), {}
+        masked, cut, n, pii = ingest.scan_text(raw, b.cfg["pii_mask"], min(cap, b.text_left), kinds, found)
         b.text_left -= min(len(raw), ingest.TEXT_CAP, b.text_left)
+        if not store:
+            if found:
+                b.new_spans.append((self._text_step(d, line, role), t, {"secrets": n, "pii": pii, "kinds": kinds,
+                                                                        "found": found}))
+            return
+        if b.cfg["capture_text"] and at is not None:
+            # the same line stored before the line keys changed (no time then): give it this key and time, never a copy
+            legacy = self.db.query(AiObsPayload).filter(AiObsPayload.turn_id == t.id, AiObsPayload.role == role,
+                                                        AiObsPayload.at.is_(None), AiObsPayload.text == masked).first()
+            if legacy is not None:
+                legacy.span_id, legacy.at = line, at
+                legacy.agent = legacy.agent or (agent[:40] if agent else None)
+                return
         if b.cfg["capture_text"]:
             self.db.add(AiObsPayload(tenant_id=b.tid, turn_id=t.id, span_id=line, role=role, text=masked, truncated=cut,
                                      secrets_masked=n, pii_masked=b.cfg["pii_mask"], at=at, agent=agent[:40] if agent else None))
@@ -805,20 +903,290 @@ class _Store:
         if n or pii:
             b.leaks[t.id]["secrets"] += n
             b.leaks[t.id]["pii"] += pii
-            step = SimpleNamespace(kind="text", name=f"{role.replace('_', ' ')} text", span_id=d.get("span_id") or line,
-                                   model=None, tool_name=None, status="ok")
-            b.new_spans.append((step, t, {"secrets": n, "pii": pii}))
+            b.new_spans.append((self._text_step(d, line, role), t, {"secrets": n, "pii": pii, "kinds": kinds, "found": found}))
+
+    @staticmethod
+    def _text_step(d: Dict[str, Any], line: str, role: str) -> SimpleNamespace:
+        return SimpleNamespace(kind="text", name=f"{role.replace('_', ' ')} text", span_id=d.get("span_id") or line,
+                               model=None, tool_name=None, status="ok")
+
+    # one chat per conversation: a copy of a chat's file (a resumed or forked session) is filed under the chat
+    def _row(self, sk: str) -> Optional[AiObsSession]:
+        s = self.b.sessions.get((self.src.id, sk[:128]))
+        if s is None:
+            s = (self.db.query(AiObsSession).filter(AiObsSession.tenant_id == self.b.tid, AiObsSession.source_id == self.src.id,
+                                                    AiObsSession.session_key == sk[:128]).first())
+        return s
+
+    def _root(self, s: Optional[AiObsSession]) -> Optional[AiObsSession]:
+        """The chat a row is part of (the row itself when it is one); None: not a chat, or its chat was deleted."""
+        for _ in range(8):
+            if s is None or s.merged_into is None:
+                return s
+            if s.merged_into == 0:
+                return None
+            s = self.db.get(AiObsSession, s.merged_into)
+        return None
+
+    def _shared(self, rs: List[Rec], own: Optional[AiObsSession]) -> Optional[AiObsSession]:
+        """Another chat of this source that already holds some of these lines: the same prompt id, or the same model
+        message / tool call id (the app keeps them when it copies lines into a new session's file)."""
+        T, S, tid = AiObsTurn, AiObsSpan, self.b.tid
+        not_own = [T.session_id != own.id] if own is not None else []
+        found: Counter = Counter()
+        traces = sorted({f"{self.f['key'][:6]}:{r.turn}"[:64] for r in rs if r.kind == "turn" and r.turn})[:COPY_SAMPLE]
+        if traces:
+            found.update(sid for (sid,) in self.db.query(T.session_id).filter(
+                T.tenant_id == tid, T.source_id == self.src.id, T.trace_id.in_(traces), *not_own))
+        steps = [r for r in rs if r.kind == "span" and r.ts and r.data.get("kind") in ("chat", "execute_tool")][:COPY_SAMPLE]
+        if steps:   # bounded by time: the span time index, never a scan of every step
+            lo, hi = min(r.ts for r in steps) - COPY_WINDOW, max(r.ts for r in steps) + COPY_WINDOW
+            found.update(sid for (sid,) in self.db.query(T.session_id).join(S, S.turn_id == T.id).filter(
+                S.tenant_id == tid, S.started_at >= lo, S.started_at <= hi,
+                S.span_id.in_({r.data["span_id"] for r in steps}), T.source_id == self.src.id, *not_own))
+        for sid, _ in found.most_common():
+            root = self._root(self.db.get(AiObsSession, sid))
+            if root is not None and (own is None or root.id != own.id):
+                return root
+        return None
+
+    def _alias(self, sk: str, chat: AiObsSession, rs: List[Rec]) -> None:
+        """A row for the copy's own id that points at its chat: the file's later lines are filed there too."""
+        at = min((r.ts for r in rs if r.ts), default=datetime.utcnow())
+        row = AiObsSession(tenant_id=self.b.tid, source_id=self.src.id, session_key=sk[:128], started_at=at, last_at=at,
+                           merged_into=chat.id, origin=self.origin, user_name=self.f.get("user"),
+                           file_path=(self.f.get("path") or "")[:500] or None)
+        self.db.add(row)
+        self.db.flush()
+        self.b.sessions[(self.src.id, sk[:128])] = row
+
+    def _merge(self, child: AiObsSession, parent: AiObsSession) -> None:
+        """Two stored rows of one chat: the smaller one's turns move to the other. Reversible: the moved turn ids stay
+        on the row (activity.moved_turns); moving them back and clearing merged_into undoes it."""
+        moved = []
+        for t in self.db.query(AiObsTurn).filter(AiObsTurn.tenant_id == self.b.tid, AiObsTurn.session_id == child.id):
+            if ":start:" not in t.trace_id:      # lines before the copy's first prompt: copies of the chat's own lines
+                t.session_id = parent.id
+                moved.append(t.id)
+                self.b.dirty_turns.add(t.id)
+        if moved:
+            self.db.query(AiObsRuleHit).filter(AiObsRuleHit.tenant_id == self.b.tid, AiObsRuleHit.turn_id.in_(moved)) \
+                .update({"session_id": parent.id}, synchronize_session=False)
+        self.db.query(AiObsSession).filter(AiObsSession.tenant_id == self.b.tid, AiObsSession.merged_into == child.id) \
+            .update({"merged_into": parent.id}, synchronize_session=False)
+        child.merged_into = parent.id
+        child.activity = {**(child.activity or {}), "moved_turns": [*((child.activity or {}).get("moved_turns") or []), *moved]}
+        parent.title = parent.title or child.title
+        self.timeline.pop(child.session_key, None)
+        self.timeline.pop(parent.session_key, None)
+        self.db.flush()
+        ingest.refresh_session(self.db, child)
+        ingest.refresh_session(self.db, parent)
+
+    def _file_under_chats(self, recs: List[Rec]) -> List[Rec]:
+        """Each record under the chat it belongs to: a copy's under its chat; none of an app's own job."""
+        if USAGE_SOURCES.get(self.f["key"], {}).get("format") not in COPY_FORMATS:
+            return recs
+        by: Dict[str, List[Rec]] = defaultdict(list)
+        for r in recs:
+            by[r.session].append(r)
+        keys: Dict[str, Optional[str]] = {}
+        for sk, rs in by.items():
+            own = self._row(sk)
+            if any(r.kind == "session" and r.data.get("app_job") for r in rs) and not (own is not None and own.turns):
+                if own is not None and own.merged_into is None:
+                    own.merged_into = 0           # stored before jobs were told apart: kept, no longer listed
+                keys[sk] = None
+                continue
+            if own is not None and own.merged_into is not None:
+                root = self._root(own)
+                keys[sk] = root.session_key if root is not None else None
+                continue
+            other = self._shared(rs, own)
+            if other is None:
+                continue
+            if own is None:
+                self._alias(sk, other, rs)
+                keys[sk] = other.session_key
+                continue
+            # the smaller row (fewer prompts; the later one on a tie) is the copy
+            child, parent = sorted((own, other), key=lambda s: (s.turns or 0, -s.started_at.timestamp()))
+            self._merge(child, parent)
+            if child is own:
+                keys[sk] = parent.session_key
+        return [r if r.session not in keys else replace(r, session=keys[r.session])
+                for r in recs if keys.get(r.session, r.session) is not None]
+
+    # reading order and chunk size never change the result (the agent reads the newest file first in 2 MB pieces,
+    # the agentless scan 1 MB of each file in turn)
+    def _resume(self, recs: List[Rec]) -> List[Rec]:
+        """A piece of a file whose lines carry no time of their own (Cursor transcripts: a Rec("session") with
+        data["resume"] = {"steps": the file's step id prefix, "at": the stand-in time used}) goes on at the time of that
+        file's steps stored before it, as it would read in one piece."""
+        out = recs
+        for r in [r for r in recs if r.kind == "session" and isinstance(r.data.get("resume"), dict)]:
+            s, old = self._row(r.session), r.data["resume"].get("at")
+            if s is None or old is None:
+                continue
+            prev = (self.db.query(func.max(AiObsSpan.started_at)).join(AiObsTurn, AiObsTurn.id == AiObsSpan.turn_id)
+                    .filter(AiObsTurn.session_id == s.id, AiObsSpan.span_id.like(r.data["resume"]["steps"] + "%")).scalar())
+            if prev is None or prev == old:
+                continue
+            swap = lambda v: prev if v == old else v                                  # noqa: E731
+            out = [x if x.session != r.session else
+                   replace(x, ts=swap(x.ts), data={k: swap(v) for k, v in x.data.items()}) for x in out]
+        return [x for x in out if not (x.kind == "session" and "resume" in x.data)]
+
+    def _settle(self) -> None:
+        """Lines with no prompt id of their own (Claude Code's replies and steps; Cursor's sub-agent lines) are filed
+        under the latest turn begun at or before them. One stored before that turn's prompt was read (the agent reads a
+        file's last day first; a sub-agent's file may come before its parent's) moves to it, and a
+        lines-before-the-first-prompt turn left empty goes."""
+        fmt = USAGE_SOURCES.get(self.f["key"], {}).get("format")
+        if fmt not in SUB_BY_TIME:
+            return
+        for sk, line in self.timeline.items():
+            # only chats this chunk gave a new prompt turn, or lines filed before the first prompt (no cost otherwise)
+            starts = [r[0] for r in line if ":start:" in r[2].trace_id and r[2].id in self.last] + \
+                ([self.fresh[sk]] if sk in self.fresh else [])
+            real = [(r[0], r[2]) for r in line if ":start:" not in r[2].trace_id]
+            if starts and real:
+                self._settle_chat(line, real, min(starts) - ingest.IDLE_GAP, every=fmt in COPY_FORMATS)
+
+    def _settle_chat(self, line, real, since: datetime, every: bool) -> None:
+        """every: all lines placed by time move (Claude Code); else only sub-agent lines (Cursor keys its own)."""
+        at = [x[0] for x in real]
+        home = lambda ts: real[bisect.bisect_right(at, ts) - 1][1] if ts is not None and ts >= at[0] else None  # noqa: E731
+        by_id = {r[2].id: r[2] for r in line}
+        moved: Dict[str, AiObsTurn] = {}
+        touched: set = set()
+        S, P = AiObsSpan, AiObsPayload
+        q = self.db.query(S).filter(S.turn_id.in_(list(by_id)), S.started_at >= since)
+        q = q.filter(S.kind.in_(("chat", "execute_tool"))) if every else q.filter(S.agent_name == "sub-agent")
+        spans = q.all()
+        held = {(sp.turn_id, sp.span_id) for sp in spans}   # each turn's steps: a step moves in at most once
+        for sp in spans:
+            end = sp.started_at + timedelta(milliseconds=sp.duration_ms or 0)
+            t = home(end if sp.kind == "chat" else sp.started_at)        # the line's own time: a call's end, a tool's start
+            if t is None or t.id == sp.turn_id:
+                continue
+            touched |= {sp.turn_id, t.id}
+            moved[sp.span_id] = t
+            if (t.id, sp.span_id) in held or self.db.query(S.id).filter(
+                    S.turn_id == t.id, S.span_id == sp.span_id).first() is not None:
+                self.db.delete(sp)                   # the same step already there (a copy read earlier)
+            else:
+                held.discard((sp.turn_id, sp.span_id))
+                held.add((t.id, sp.span_id))
+                sp.turn_id = t.id
+        step_turn = dict(self.db.query(S.span_id, S.turn_id).filter(S.turn_id.in_(list(by_id))))
+        for p in self.db.query(P).filter(P.turn_id.in_(list(by_id)), P.at >= since):
+            own = p.agent and not p.agent.startswith("@")
+            if p.span_id in moved:
+                t = moved[p.span_id]                 # a step's text, a call's result: with the step
+            elif p.role.startswith("tool"):          # a call's input / result: with its call (read before it, too)
+                t = by_id.get(step_turn.get(p.span_id))
+            elif not (own or every):
+                continue                             # Cursor's own lines keep their turn
+            elif every and not own and p.role in ("prompt", "event") and p.at == by_id[p.turn_id].started_at:
+                continue                             # the line that began its turn
+            else:
+                t = home(p.at)
+            if t is None or t.id == p.turn_id:
+                continue
+            touched |= {p.turn_id, t.id}
+            moved.setdefault(p.span_id, t)
+            if (t.id, p.span_id, p.role) in self.texts or self.db.query(P.id).filter(
+                    P.turn_id == t.id, P.span_id == p.span_id, P.role == p.role).first() is not None:
+                self.db.delete(p)                    # the same line already there (a copy read earlier)
+            else:
+                p.turn_id = t.id
+                self.texts.add((t.id, p.span_id, p.role))
+        if not touched:
+            return
+        for h in self.db.query(AiObsRuleHit).filter(AiObsRuleHit.turn_id.in_(list(touched)),
+                                                    AiObsRuleHit.span_id.in_(list(moved))):
+            old, new = by_id.get(h.turn_id), moved[h.span_id]
+            if old is not None and old is not new:
+                old.rule_hits, new.rule_hits = max(0, (old.rule_hits or 0) - 1), (new.rule_hits or 0) + 1
+                h.turn_id = new.id
+        # this push's own rule checks (run after the chunk) see each step in its new turn
+        self.b.new_spans = [(x, moved.get(getattr(x, "span_id", None), t) if t.id in touched else t, *rest)
+                            for x, t, *rest in self.b.new_spans]
+        self.db.flush()
+        for tid in touched:
+            self._fit_root(by_id[tid])
+
+    def _fit_root(self, t: AiObsTurn) -> None:
+        """A turn whose lines moved: it lasts until its latest stored line; a lines-before-the-first-prompt turn left
+        with nothing goes."""
+        rows = self.db.query(AiObsSpan).filter(AiObsSpan.turn_id == t.id).all()
+        root = next((x for x in rows if x.kind == "invoke_agent"), None)
+        steps = [x for x in rows if x is not root]
+        last_text = self.db.query(func.max(AiObsPayload.at)).filter(AiObsPayload.turn_id == t.id).scalar()
+        if ":start:" in t.trace_id and not steps and last_text is None and not t.rule_hits:
+            cache = self.b.__dict__.get("usage_spans", {})
+            for k in [k for k, v in {**cache, **self.spans}.items() if v in rows]:
+                cache.pop(k, None)
+                self.spans.pop(k, None)
+            for x in rows:
+                self.db.delete(x)
+            for sk, line in self.timeline.items():
+                line[:] = [r for r in line if r[2] is not t]
+            for k in [k for k, v in self.b.turns.items() if v is t]:
+                del self.b.turns[k]
+            self.b.new_spans = [x for x in self.b.new_spans if x[1] is not t]
+            self.b.dirty_turns.discard(t.id)
+            self.last.pop(t.id, None)
+            self.db.delete(t)
+            self.db.flush()
+            return
+        self.b.dirty_turns.add(t.id)
+        if root is None:
+            return
+        ends = [x.started_at + timedelta(milliseconds=x.duration_ms or 0) for x in steps] + ([last_text] if last_text else [])
+        root.duration_ms = min(max(0, int((max(ends) - root.started_at).total_seconds() * 1000)), MAX_MS) if ends else 0
+
+    @staticmethod
+    def _line_meta(s: AiObsSession, m: Dict[str, Any]) -> None:
+        """Details read off timed lines, kept whatever order the file is read in: the folder of the chat's first line,
+        the version and branch of its latest. Those that do not win are dropped from m."""
+        seen = m.pop("at", None)
+        if not seen:
+            return
+        kept = dict((s.activity or {}).get("meta_at") or {})
+        for k, cur in (("cwd", s.project), ("version", s.app_version), ("branch", s.git_branch)):
+            if k not in seen:
+                continue
+            old = datetime.fromisoformat(kept[k]) if isinstance(kept.get(k), str) else None
+            if k == "cwd":
+                wins = cur is None or (old is not None and seen[k] < old)   # a chat stored before: keeps its folder
+            else:
+                wins = old is None or seen[k] >= old
+            if wins:
+                kept[k] = seen[k].isoformat()
+                if k == "cwd":
+                    s.project = None                 # set from m below
+            else:
+                m.pop(k, None)
+        s.activity = {**(s.activity or {}), "meta_at": kept}
 
     # one chunk
     def apply(self, recs: Iterable[Rec]) -> None:
-        recs = list(recs)
+        recs = self._resume(self._file_under_chats(list(recs)))
         meta: Dict[str, Dict[str, Any]] = defaultdict(dict)
         for r in recs:
             if r.kind == "session":
                 d = dict(r.data)
                 if d.get("pr"):                      # several pull requests in one chunk: keep them all
                     meta[r.session].setdefault("prs", []).append(d.pop("pr"))
-                meta[r.session].update(d)
+                when, m = d.pop("at", None), meta[r.session]
+                for k in _LINE_META if isinstance(when, datetime) else ():
+                    if k in d:                       # a line's details: the earliest folder, the latest version / branch
+                        v, seen = d.pop(k), m.setdefault("at", {})
+                        if k not in seen or (when < seen[k] if k == "cwd" else when >= seen[k]):
+                            m[k], seen[k] = v, when
+                m.update(d)
         for r in recs:
             if r.ts is None:
                 continue
@@ -842,7 +1210,9 @@ class _Store:
                 continue
             else:
                 t = self.turn(r.session, r.turn, r.ts)
-                if t is not None and r.data.get("result") and r.data.get("span_id"):
+                # a result, or a step's text: with its step (a copy of a sub-agent file read later, when other turns
+                # exist, must not store the step's text a second time in another turn)
+                if t is not None and r.data.get("span_id") and (r.data.get("result") or r.kind == "text"):
                     t = self.call_turn(t, r.data["span_id"])
             if t is None:
                 continue
@@ -869,6 +1239,7 @@ class _Store:
             root = self.db.query(AiObsSpan).filter(AiObsSpan.turn_id == t_id, AiObsSpan.kind == "invoke_agent").first()
             if root is not None and last > root.started_at:
                 root.duration_ms = min(max(root.duration_ms or 0, int((last - root.started_at).total_seconds() * 1000)), MAX_MS)
+        self._settle()
         for sk, m in meta.items():
             s = self.b.sessions.get((self.src.id, sk[:128]))
             if s is None and (m.get("title") or m.get("reported") or m.get("prs")):
@@ -876,6 +1247,7 @@ class _Store:
                                                        AiObsSession.source_id == self.src.id,
                                                        AiObsSession.session_key == sk[:128]).first()
             if s is not None:
+                self._line_meta(s, m)
                 s.git_branch = m["branch"][:200] if m.get("branch") else s.git_branch
                 s.project = s.project or (m.get("cwd") or "")[:500] or None
                 s.app_version = m.get("version", s.app_version)[:64] if m.get("version") else s.app_version
@@ -921,12 +1293,28 @@ def _progress(srcs: Dict[str, AiObsSource], payload: Dict[str, Any], origin: str
         src.sync_ahead = _int(p.get("ahead")) if "ahead" in p else None
         if "range" in p:                            # the asked-for days (agents >= 1.4.5 / agentless)
             src.sync_range, src.sync_range_left = _int(p.get("range")), _int(p.get("range_left"))
+        elif "ahead" in p and src.want_since is not None and src.want_sent_at is not None:
+            # the PC already had the request and sends no size: none of this program's files are in those days
+            src.sync_range = src.sync_range_left = 0
         src.synced_at, src.sync_origin = now, origin
+        if origin == "agentless":
+            src.want_error = None                   # this read went through
 
 
 def store_push(db: Session, tenant_id: int, host, payload: Any, origin: str = "agent") -> Dict[str, Any]:
     """Store one push of session-file lines for `host`. Raises on any failure (nothing committed), so the sender keeps
-    its read position and sends the chunk again."""
+    its read position and sends the chunk again. A push that overlaps another carrying the same lines (a resend while
+    the first is still being stored, e.g. after the sender's timeout on a slow link) loses the race on a unique key:
+    it is stored once more from the start, when the lines the other one committed are skipped as already held."""
+    try:
+        return _store_push_once(db, tenant_id, host, payload, origin)
+    except IntegrityError:
+        db.rollback()
+        logger.info("AI usage push for host %s overlapped another; storing it again", getattr(host, "id", None))
+        return _store_push_once(db, tenant_id, host, payload, origin)
+
+
+def _store_push_once(db: Session, tenant_id: int, host, payload: Any, origin: str) -> Dict[str, Any]:
     if origin not in ORIGINS:
         raise ValueError("origin")
     now = datetime.utcnow()
@@ -976,6 +1364,7 @@ def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int
             done.append(s)                           # nothing older left on the PC: already all read
         elif s.want_since is None or since < s.want_since:
             s.want_since, s.want_at, s.want_by, s.want_sent_at = since, now, who[:200], None
+            s.want_error = None
             s.sync_range = s.sync_range_left = None  # unknown until the next read measures the new range
             asked.append(s)
         else:
@@ -991,6 +1380,9 @@ def _note_wish(db: Session, srcs, since: datetime, now: datetime, tenant_id: int
             db.commit()
         else:
             note = "No saved login covers this PC, so the next scan reads these days."
+            for s in asked:
+                s.want_error = "no saved scan login covers this PC: add one, or the days are read at its next scan"
+            db.commit()
     elif asked:
         note = "Its agent gets the request at its next check-in (about every minute)."
     names = lambda xs: sorted({USAGE_SOURCES.get(k, {}).get("name", k) for k in (_key_of(s) for s in xs) if k})
@@ -1030,10 +1422,42 @@ def ask_range(db: Session, tenant_id: int, since: datetime, host_id: Optional[in
     return out
 
 
+def note_read_error(db: Session, tenant_id: int, host_id: int, reason: str) -> None:
+    """An agentless read of a PC whose older days were asked for failed: say why on its request (never raises)."""
+    try:
+        for s in db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.host_asset_id == host_id,
+                                              AiObsSource.want_since.isnot(None), AiObsSource.sync_origin == "agentless"):
+            s.want_error = reason[:200]
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.info("AI usage: read error not noted for host %s", host_id, exc_info=True)
+
+
+def cancel_range(db: Session, tenant_id: int, host_id: Optional[int] = None, source_id: Optional[int] = None) -> int:
+    """A user stopped a request for older days: the PCs stop reading them at their next check-in (what was read
+    stays). Returns how many programs had a request."""
+    q = db.query(AiObsSource).filter(AiObsSource.tenant_id == tenant_id, AiObsSource.want_since.isnot(None))
+    if host_id:
+        q = q.filter(AiObsSource.host_asset_id == host_id)
+    if source_id:
+        q = q.filter(AiObsSource.id == source_id)
+    n = 0
+    for s in q.all():
+        s.want_since = s.want_at = s.want_by = s.want_sent_at = s.want_error = None
+        s.sync_range = s.sync_range_left = None
+        n += 1
+    return n
+
+
 # Raised when a program's reading rules change so that history already read holds less than a new read would
-# (2: Claude Code messages that arrived while the AI worked, notices, sub-agents' own lines, line times).
-READ_REV = 2
-REREAD_KEYS = ("claude-code",)
+# (2: Claude Code messages that arrived while the AI worked, notices, sub-agents' own lines, line times;
+# 3: the model's thinking, in every reader that has it as plain text; 4: a chat's copies filed under the chat, the app's
+# own jobs left out, background calls and their finish notices kept as steps).
+READ_REV = 4
+REREAD_KEYS = ("claude-code", "claude-cowork", "codex", "trae-cli", "lmstudio", "jan", "vscode-copilot-chat", "copilot-cli",
+               "gemini-cli", "gemini-cli-legacy", "qwen-code", "tabnine-cli", "tabnine-cli-legacy", "cline", "roo-code",
+               "kilo-code-tasks", "auggie-cli", "cherry-studio", "ollama")
 
 
 def reread_keys(db: Session, tenant_id: int, host_id: int) -> List[str]:
@@ -1143,9 +1567,11 @@ def whole_lines(data: bytes, src: Dict[str, Any], cap: int) -> Optional[List[Dic
         docs = doc if isinstance(doc, list) else [doc]
     except ValueError:
         docs = []
-        for raw in text.splitlines():
+        # "\n" only, as the agent: splitlines() would also cut at a raw U+0085 / U+2028 inside a JSON string (VS Code
+        # writes them unescaped), dropping that line here but not on the agent
+        for raw in text.split("\n"):
             try:
-                docs.append(json.loads(raw))
+                docs.append(json.loads(raw.rstrip("\r")))
             except ValueError:
                 continue
         if not docs:

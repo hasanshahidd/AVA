@@ -90,6 +90,7 @@ class AiObsSource(Base):
     want_at = Column(DateTime, nullable=True)                # when a user confirmed that request
     want_by = Column(String(200), nullable=True)             # who confirmed it
     want_sent_at = Column(DateTime, nullable=True)           # when the PC got it (agent reply / agentless read began)
+    want_error = Column(String(200), nullable=True)          # why an agentless read of those days cannot go on (None: fine)
     want_since = Column(DateTime, nullable=True)             # a user asked for history back to here: read it next
     unscanned_at = Column(DateTime, nullable=True)                  # the last time that happened
     first_seen = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -109,7 +110,8 @@ class AiObsSession(Base):
     started_at = Column(DateTime, nullable=False)
     last_at = Column(DateTime, nullable=False)
     turns = Column(Integer, nullable=False, default=0)
-    errors = Column(Integer, nullable=False, default=0)
+    errors = Column(Integer, nullable=False, default=0)            # failed answers (sum of the turns')
+    failed_steps = Column(Integer, nullable=False, default=0)     # tool steps that failed
     duration_ms = Column(BigInteger, nullable=False, default=0)   # sum of the turns' durations
     tokens_in = Column(BigInteger, nullable=False, default=0)
     tokens_out = Column(BigInteger, nullable=False, default=0)
@@ -127,6 +129,9 @@ class AiObsSession(Base):
     git_branch = Column(String(200), nullable=True)
     title = Column(String(300), nullable=True)               # the chat's name in the app (or its first prompt), masked
     activity = Column(JSON, nullable=True)      # {tools, mcp, files, commands, web, subagents: {name: count}} (local usage)               # agent | agentless (None = telemetry)
+    # not a chat of its own: > 0 the chat it is part of (a resumed / forked copy of that chat's file; its later lines are
+    # filed there), 0 not a chat at all (the app's own job, e.g. a summary of a session); such rows are not listed
+    merged_into = Column(Integer, nullable=True)
 
     __table_args__ = (UniqueConstraint("tenant_id", "source_id", "session_key", name="uq_ai_obs_session_key"),
                       Index("ix_ai_obs_session_time", "tenant_id", "last_at"))
@@ -152,7 +157,8 @@ class AiObsTurn(Base):
     cache_write = Column(BigInteger, nullable=False, default=0)
     cost_usd = Column(Float, nullable=True)
     status = Column(String(8), nullable=False, default="ok")     # ok | error
-    errors = Column(Integer, nullable=False, default=0)
+    errors = Column(Integer, nullable=False, default=0)            # failed answers: a model call or the turn itself (API error, crash)
+    failed_steps = Column(Integer, nullable=False, default=0)     # tool steps that failed (a command exiting 1): not an error
     rule_hits = Column(Integer, nullable=False, default=0)
     has_content = Column(Boolean, nullable=False, default=False)
     prompt_length = Column(Integer, nullable=True)               # characters of the user prompt (sent even with text off)
@@ -249,6 +255,9 @@ class AiObsRuleHit(Base):
     host_unconfirmed = Column(Boolean, nullable=False, default=False)   # on a suggested host: no finding until confirmed
     judged_host_id = Column(Integer, nullable=True)          # risky_tool: the host whose sensitivity was judged
     retired = Column(Boolean, nullable=False, default=False)  # the sweep can never write its finding (host gone / other)
+    # counted by the older, wider data-leak check (any masked text: paths, "session = ..."): kept, not listed or counted;
+    # set false to list it again
+    superseded = Column(Boolean, nullable=False, default=False)
     ai_item_ref = Column(String(200), nullable=True)
     subject = Column(String(200), nullable=True)             # the model, the tool, "secret" / "personal data", the month
     detail = Column(String(500), nullable=True)              # names and counts only, never captured text

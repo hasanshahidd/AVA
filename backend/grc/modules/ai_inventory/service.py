@@ -38,7 +38,7 @@ ASSESSMENT_SCORE = {"mission_critical": 1.0, "high": 0.75, "moderate": 0.5, "low
 # The latest LLM evaluation of each model on the item (ai_evaluations): a failed gate on bias / toxicity is high
 EVALUATION_SCORE = {"high": 1.0, "medium": 0.6}
 MAX_EVALUATIONS = 50   # models per item
-APPROVAL_SCORE = {"approved": 0.0, "approved_with_conditions": 0.3, "unreviewed": 0.6, "rejected": 1.0}
+APPROVAL_SCORE = {"approved": 0.0, "approved_with_conditions": 0.0, "unreviewed": 0.6, "rejected": 1.0}
 # Local runtimes that serve their API with no authentication by default: exposed = anyone can use / pull / delete.
 _NO_AUTH = {"ollama", "lmstudio", "localai", "llama-cpp", "vllm", "text-generation-webui", "comfyui", "gpt4all", "jan"}
 _CHANGE_SOURCE = {"agent": "agent", "agentless": "scan", "probe": "discovery", "netflow": "connector",
@@ -542,6 +542,18 @@ def _weighted(fs: Dict[str, float]) -> float:
     return sum(FACTOR_WEIGHTS[k] * v for k, v in fs.items())
 
 
+def approval_note(items: List[Dict[str, Any]]) -> Optional[str]:
+    """What the approval factor says on Risk Posture: every rejected tool with its reason, else the unreviewed ones."""
+    from .findings import approval_status, rejection_reason
+    scored = [i for i in items if "approval" in (i.get("factor_scores") or {})]
+    rejected = [i for i in scored if approval_status(i) == "rejected"]
+    if rejected:
+        return "; ".join(f"AI tool rejected: {i.get('name') or i['key']}"
+                         + (f" — reason: {rejection_reason(i)}" if rejection_reason(i) else "") for i in rejected)
+    unreviewed = [i.get("name") or i["key"] for i in scored if approval_status(i) == "unreviewed"]
+    return f"AI tool not reviewed: {', '.join(unreviewed)}" if unreviewed else None
+
+
 def _rollup(items: List[Dict[str, Any]], iso: str) -> Dict[str, Any]:
     present = [i for i in items if i.get("status") != "removed"]
     fs: Dict[str, float] = {}
@@ -549,7 +561,8 @@ def _rollup(items: List[Dict[str, Any]], iso: str) -> Dict[str, Any]:
         for k, v in (i.get("factor_scores") or {}).items():
             fs[k] = max(fs.get(k, 0.0), v)
     top = max(present, key=lambda i: _weighted(i.get("factor_scores") or {}), default=None)
-    return {"factor_scores": fs, "riskiest_key": top["key"] if top else None, "items": len(present),
+    note = approval_note(present)
+    return {"factor_scores": fs, "factor_notes": {"approval": note} if note else {}, "riskiest_key": top["key"] if top else None, "items": len(present),
             "exposed": sum(1 for i in present if i.get("exposed")), "scored_at": iso}
 
 
@@ -565,6 +578,8 @@ def _score(items: List[Dict[str, Any]], tenant_id: int, host_id: int, amap, iso:
         else:
             it.pop("first_exposed_at", None)
         it["factor_scores"] = factor_scores(it) if it.get("status") != "removed" else {}
+        note = approval_note([it])
+        it["factor_notes"] = {"approval": note} if note else {}   # a tracked child's own Risk Posture reads this
         it["scored_at"] = iso
 
 

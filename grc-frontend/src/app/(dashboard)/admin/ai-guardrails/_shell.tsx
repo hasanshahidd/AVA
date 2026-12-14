@@ -7,6 +7,7 @@ import { OneWindow } from '@/components/interactive/OneWindow';
 import { T } from '@/lib/interactive/tokens';
 import { GuardSettingsTab } from './_settings';
 import { GuardActivityTab } from './_activity';
+import { PcUsageRules } from './_pc_rules';
 
 const TABS = [
   { key: 'settings', label: 'Settings', href: '/admin/ai-guardrails' },
@@ -36,7 +37,12 @@ export default function GuardrailsShell({ tab }: { tab: 'settings' | 'activity' 
         </nav>
       </div>
       <OneWindow className="pr-1">
-        {tab === 'settings' ? <GuardSettingsTab /> : <GuardActivityTab />}
+        {tab === 'settings' ? (<>
+          <h2 className="pb-2 text-[16px] font-bold" style={{ color: T.text }}>Guardrails
+            <span className="ml-2 text-[12.5px] font-semibold" style={{ color: T.muted }}>block / mask, for CAIVA&apos;s AI features and calls through the CAIVA AI gateway</span></h2>
+          <GuardSettingsTab />
+          <PcUsageRules />
+        </>) : <GuardActivityTab />}
       </OneWindow>
     </div>
   );

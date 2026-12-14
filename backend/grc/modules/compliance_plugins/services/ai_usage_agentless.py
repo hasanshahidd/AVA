@@ -224,7 +224,8 @@ def complete_lines(chunk: bytes) -> Tuple[List[bytes], int]:
     end = chunk.rfind(b"\n")
     if end < 0:
         return [], 0
-    return chunk[:end + 1].splitlines(), end + 1
+    # "\n" only, as the agent (bytes.splitlines would also cut at a lone "\r" in a text line)
+    return [x.rstrip(b"\r") for x in chunk[:end].split(b"\n")], end + 1
 
 
 # ─── transport ───────────────────────────────────────────────────────────────
@@ -699,9 +700,11 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
             if (out.get("read_bytes") or 0) < SCAN_BYTES:
                 break
         return out
-    except Exception:  # noqa: BLE001 - the next rescan continues from the last stored position
+    except Exception as e:  # noqa: BLE001 - the next rescan continues from the last stored position
         db.rollback()
         logger.warning("AI usage (agentless) failed for host %s", host_id, exc_info=True)
+        from grc.modules.ai_observability.local_usage import note_read_error
+        note_read_error(db, tenant_id, host_id, f"could not read the PC ({type(e).__name__}); it is tried again at its next scan")
         return None
     finally:
         db.close()

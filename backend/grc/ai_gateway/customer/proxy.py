@@ -9,8 +9,9 @@ Guardrails use the same engine as CAIVA's own AI calls under the feature key ``c
   observe mode (logged as "observed", nothing changed).
 
 Async parts run on the event loop; every database or blocking step runs in a worker thread with its own session.
-Every call that names a known key ends in one log row, whatever fails (an unexpected error is logged as
-internal_error). The key is checked before the body is parsed.
+Every call with an active key ends in one log row, whatever fails (an unexpected error is logged as internal_error).
+The key and the calling PC are checked before the body is parsed; a refused key or a blocked PC is counted in the
+refusals table instead (one row per PC, key prefix and reason per minute: refusals.py), never a request row.
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ from .. import gateway, rails
 from ..catalog import GUARDRAIL_BY_KEY, GUARDRAILS
 from ..gateway import GuardrailBlocked
 from ..settings import applies
-from . import content
+from . import callers, content, refusals
 from . import keys as K
 from .limits import budget_state, check_rate, count_usage, in_flight, month_usage, settle_tokens
 from .models import AiGatewayKey, AiGatewayRequest, AiGatewayReservation, AiGatewayRoute
@@ -115,6 +116,7 @@ class Caller:
     user_ref: Optional[str]
     endpoint: str
     capture: bool = True        # the key's own capture switch (the tenant's is read when the row is written)
+    client_ip: Optional[str] = None   # the calling PC or server (callers.client_ip)
 
 
 @dataclass
@@ -292,33 +294,37 @@ def _auth_error(code: str = "invalid_api_key", message: str = "Invalid API key."
     return GatewayError(401, code, message, kind="authentication_error", error_class=code)
 
 
+_REFUSED = {"unknown_key": (401, "invalid_api_key", "Invalid API key.", "authentication_error"),
+            "key_revoked": (401, "key_revoked", "This gateway key was revoked.", "authentication_error"),
+            "key_expired": (401, "key_expired", "This gateway key has expired.", "authentication_error"),
+            "pc_blocked": (403, "pc_blocked", "An administrator stopped gateway access from this PC.", "permission_error")}
+
+
 def authenticate(authorization: Optional[str], request_slug: Optional[str], endpoint: str, rid: str,
-                 user_ref: Optional[str]) -> Caller:
-    """The caller behind a presented key. Raises GatewayError (with .caller once the key is known, so the refusal
-    is logged against it; a revoked or expired key's body is never stored)."""
+                 user_ref: Optional[str], client_ip: Optional[str] = None) -> Caller:
+    """The caller behind a presented key. A missing, malformed, unknown, revoked or expired key, or a blocked PC, is
+    counted as a refusal (refusals.record; never the key, never the body) and raises GatewayError."""
     raw = K.bearer(authorization)
-    if raw is None:
-        raise _auth_error(message="Send the gateway key as 'Authorization: Bearer cvk_...'.")
     slug = K.slug_of(raw)
     if slug is None or (request_slug and request_slug != slug):
-        raise _auth_error()
+        refusals.record_for(request_slug, "invalid_key", client_ip, raw, endpoint)
+        raise _auth_error() if raw else _auth_error(message="Send the gateway key as 'Authorization: Bearer cvk_...'.")
     db = K.open_session(slug)
     if db is None:
         raise _auth_error()
     try:
         k = K.find(db, raw)
-        if k is None:
-            raise _auth_error()
-        caller = Caller(rid=rid, slug=slug, tenant_id=k.tenant_id, key_id=k.id, key_name=k.name, app_tag=k.app_tag,
-                        tpm_limit=k.tpm_limit, user_ref=(user_ref or None) and user_ref[:200], endpoint=endpoint,
-                        capture=k.capture is not False)
-        st = K.state(k)
-        if st != "active":
-            caller.capture = False
-            e = _auth_error(f"key_{st}", f"This gateway key was {st}.")
-            e.caller = caller
-            raise e
-        return caller
+        tenant_id = k.tenant_id if k is not None else K.tenant_row(db).id
+        st = K.state(k) if k is not None else None
+        reason = ("pc_blocked" if refusals.is_blocked(db, slug, tenant_id, client_ip)
+                  else "unknown_key" if k is None else None if st == "active" else f"key_{st}")
+        if reason:
+            refusals.record(db, slug, tenant_id, reason, client_ip, refusals.prefix_of(raw), k.id if k else None, endpoint)
+            status, code, message, kind = _REFUSED[reason]
+            raise GatewayError(status, code, message, kind=kind, error_class=code)
+        return Caller(rid=rid, slug=slug, tenant_id=k.tenant_id, key_id=k.id, key_name=k.name, app_tag=k.app_tag,
+                      tpm_limit=k.tpm_limit, user_ref=(user_ref or None) and user_ref[:200], endpoint=endpoint,
+                      capture=k.capture is not False, client_ip=client_ip)
     finally:
         db.close()
 
@@ -381,7 +387,7 @@ def _admit(db, c: Caller, route_name: str, embeddings: bool, prompt_tokens: int,
         raise _with_target(GatewayError(429, "rate_limit_exceeded", "This key is over its per-minute limit.",
                                         kind="rate_limit_error", retry_after=wait, error_class="rate_limited"), target)
     usd = pricing.cost_usd(conn.provider, route.model, {"input": prompt_tokens, "output": out or 0},
-                           pricing.tenant_overrides(db, k.tenant_id)) or 0.0
+                           pricing.tenant_overrides(db, k.tenant_id), by_name=True) or 0.0
     resv = AiGatewayReservation(tenant_id=k.tenant_id, key_id=k.id, request_id=c.rid, tokens=est, cost_usd=usd,
                                 window=window, created_at=now)
     db.add(resv)
@@ -539,30 +545,35 @@ def finalize(c: Optional[Caller], t: Optional[Target], rec: Rec) -> None:
     """Write the request's log row (and its captured prompt and reply), add it to the key's month counter, release
     its reservation, settle its tokens for the rate limit, run the alert checks. Runs after the answer went out.
     Never raises."""
-    if c is None:            # an unknown key: there is no tenant to log it under
+    if c is None:            # a refused key: counted by refusals.record, not logged here
         return
     db = None
     try:
         db = K.open_session(c.slug)
         if db is None:
             return
+        host_id = callers.host_of(db, c.slug, c.tenant_id, c.client_ip)    # first: it may roll the session back
         now = datetime.utcnow()
         _estimate(rec)
         tenant = K.tenant_row(db)
-        cost = None
+        cost = basis = None
         if t is not None and rec.tokens_in is not None:
+            overrides = pricing.tenant_overrides(db, c.tenant_id)
             cost = pricing.cost_usd(t.provider, t.model, {"input": rec.tokens_in, "output": rec.tokens_out or 0},
-                                    pricing.tenant_overrides(db, c.tenant_id), raw_model=rec.upstream_model)
+                                    overrides, raw_model=rec.upstream_model, by_name=True)
+            if cost is not None:
+                basis = pricing.call_price(t.provider, t.model, overrides, rec.upstream_model, by_name=True)["set_by"]
         cfg = K.settings_of(tenant)
         row = AiGatewayRequest(
             tenant_id=c.tenant_id, request_id=c.rid, created_at=now, endpoint=rec.endpoint, key_id=c.key_id,
-            key_name=c.key_name, app_tag=c.app_tag, user_ref=c.user_ref,
+            key_name=c.key_name, app_tag=c.app_tag, user_ref=c.user_ref, client_ip=c.client_ip, host_asset_id=host_id,
             route_name=t.route_name if t else (rec.route_name or None) and rec.route_name[:100],
             connection_id=t.connection_id if t else None, provider=t.provider if t else None,
             model=t.model if t else None, upstream_model=(rec.upstream_model or None) and rec.upstream_model[:200],
             stream=rec.stream, status_code=rec.status_code, outcome=rec.outcome, error_class=rec.error_class,
             error_message=rec.error_message, tokens_in=rec.tokens_in, tokens_out=rec.tokens_out,
-            usage_estimated=rec.usage_estimated, cost_usd=cost, latency_ms=rec.latency_ms, ttft_ms=rec.ttft_ms,
+            usage_estimated=rec.usage_estimated, cost_usd=cost, cost_basis=basis, latency_ms=rec.latency_ms,
+            ttft_ms=rec.ttft_ms,
             guardrail_mode=rec.guardrail_mode, guardrail_decision=decision(rec.hits) if rec.guardrail_mode else None,
             guardrail_hits=rec.hits or None, finish_reason=rec.finish_reason, timings=_timeline(rec.marks))
         db.add(row)
@@ -625,11 +636,13 @@ def _user_of(caller: Caller, user: Optional[str]) -> None:
         caller.user_ref = user[:200]
 
 
-async def models(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str]):
+async def models(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str],
+                 client_ip: Optional[str] = None):
     rid, started, rec = new_rid(), time.monotonic(), Rec("models")
     caller = None
     try:
-        caller = await run_in_threadpool(authenticate, authorization, request_slug, "models", rid, user_ref)
+        caller = await run_in_threadpool(authenticate, authorization, request_slug, "models", rid, user_ref,
+                                         client_ip)
         data = await run_in_threadpool(_allowed_routes, caller)
     except GatewayError as e:
         return _failed(e, caller, None, rec, rid, started)
@@ -650,11 +663,13 @@ def _allowed_routes(c: Caller) -> List[dict]:
         db.close()
 
 
-async def embeddings(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str], raw: bytes):
+async def embeddings(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str], raw: bytes,
+                     client_ip: Optional[str] = None):
     rid, started, rec = new_rid(), time.monotonic(), Rec("embeddings")
     caller = target = None
     try:
-        caller = await run_in_threadpool(authenticate, authorization, request_slug, "embeddings", rid, user_ref)
+        caller = await run_in_threadpool(authenticate, authorization, request_slug, "embeddings", rid, user_ref,
+                                         client_ip)
         body = parse_json(raw)
         rec.route_name = _route_of(body)
         parsed = parse_embeddings(body)
@@ -696,12 +711,14 @@ async def embeddings(authorization: Optional[str], request_slug: Optional[str], 
                  caller, target, rec, started)
 
 
-async def chat(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str], raw: bytes):
+async def chat(authorization: Optional[str], request_slug: Optional[str], user_ref: Optional[str], raw: bytes,
+               client_ip: Optional[str] = None):
     rid, started, rec = new_rid(), time.monotonic(), Rec("chat")
     created = int(time.time())
     caller = target = None
     try:
-        caller = await run_in_threadpool(authenticate, authorization, request_slug, "chat/completions", rid, user_ref)
+        caller = await run_in_threadpool(authenticate, authorization, request_slug, "chat/completions", rid,
+                                         user_ref, client_ip)
         body = parse_json(raw)
         rec.route_name = _route_of(body)
         parsed = parse_chat(body)

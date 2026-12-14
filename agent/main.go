@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.4.6"
+const agentVersion = "1.4.7"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -1149,9 +1149,14 @@ func runAgent(stop <-chan struct{}) {
 	}
 	cisRun(st.APIToken) // run any pending CIS rules now
 	if os.Getenv("AVA_ONCE") == "1" {
+		// cisRun may have started a read a user asked for: wait for it, never read the same files twice at once
+		for !usageRunning.CompareAndSwap(false, true) {
+			time.Sleep(time.Second)
+		}
 		if _, err := usageRun(st.APIToken, time.Now().Add(usageRunBudget)); err != nil {
 			fmt.Fprintln(os.Stderr, "AI usage:", err)
 		}
+		usageRunning.Store(false)
 		return
 	}
 	usageStart(st.APIToken) // AI programs' session files: then every minute (new chats), in the background

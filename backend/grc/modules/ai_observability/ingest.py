@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -51,6 +51,7 @@ OVERFLOW_EVENT = "ai.otel_source_overflow"
 COST_METRICS = ("cost.usage", "cost_usage")
 LEAK_PII = ["EMAIL_ADDRESS", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "PK_CNIC"]
 KINDS = ("invoke_agent", "chat", "execute_tool", "other")
+ANSWER_KINDS = ("invoke_agent", "chat")      # a failed one of these is a failed answer (an error)
 _CHAT_OPS = {"chat", "text_completion", "generate_content", "completion"}
 _TEXT_ATTRS = {
     "gen_ai.prompt": "prompt", "gen_ai.input.messages": "prompt", "gen_ai.system_instructions": "prompt",
@@ -162,19 +163,30 @@ def _as_text(v: Any) -> Optional[str]:
         return None
 
 
-def scan_text(text: str, pii_mask: bool, cap: int = TEXT_CAP) -> Tuple[str, bool, int, int]:
+def scan_text(text: str, pii_mask: bool, cap: int = TEXT_CAP, kinds: Optional[Counter] = None,
+              found: Optional[Dict[str, Tuple[str, str]]] = None) -> Tuple[str, bool, int, int]:
     """(masked text, truncated, secrets masked, personal-data hits). Secrets always masked; personal data
-    replaced only with pii_mask. Detector failures leave the secret rules' result (never the raw text)."""
+    replaced only with pii_mask. Detector failures leave the secret rules' result (never the raw text).
+    kinds: counts each personal-data kind found ("CNIC", "IBAN", "card number"...), for the rule hit's text.
+    found: {value digest: ("secret" | "pii", kind)} of what the data-leak rule counts (leaks.py: real secrets and
+    real personal data only; masking stays wider)."""
     from grc.ai_gateway.masking import mask_secrets
+    from . import leaks
     cap = min(cap, TEXT_CAP)
     cut = len(text) > cap
     text = text[:cap]
     masked, n = mask_secrets(text)
+    if found is not None and n:          # only a text the mask touched can hold one
+        found.update({d: ("secret", k) for d, k in leaks.secrets(text).items()})
     pii = 0
     try:
         from grc.ai_gateway import detectors
         hits = detectors.find(masked, LEAK_PII)
         pii = len(hits)
+        if kinds is not None:
+            kinds.update(detectors.readable(h.entity) for h in hits)
+        if found is not None:
+            found.update({d: ("pii", k) for d, k in leaks.personal(masked, hits, detectors.readable).items()})
         if hits and pii_mask:
             masked = detectors.redact(masked, hits)
     except Exception:  # noqa: BLE001 - personal-data detection is best effort; secrets are already masked
@@ -399,13 +411,13 @@ class Batch:
         seen.add(f["span_id"])
         sp = AiObsSpan(tenant_id=self.tid, turn_id=t.id, **f)
         db.add(sp)
-        leak = {"secrets": 0, "pii": 0}
+        leak = {"secrets": 0, "pii": 0, "kinds": Counter(), "found": {}}
         for role, raw in texts[:MAX_TEXTS_PER_SPAN]:
             if self.text_left <= 0:
                 self.counts["texts_unscanned"] += 1          # past the batch budget: counted, never scanned or kept
                 self.unscanned[t.source_id] += 1
                 continue
-            masked, cut, n, pii = scan_text(raw, self.cfg["pii_mask"], self.text_left)
+            masked, cut, n, pii = scan_text(raw, self.cfg["pii_mask"], self.text_left, leak["kinds"], leak["found"])
             self.text_left -= min(len(raw), TEXT_CAP, self.text_left)
             leak["secrets"] += n
             leak["pii"] += pii
@@ -735,7 +747,10 @@ def refresh_turn(db: Session, t: AiObsTurn) -> None:
     t.cache_write = sum(r.cache_write or 0 for r in usage)
     costs = [r.cost_usd for r in usage if r.cost_usd is not None]
     t.cost_usd = round(sum(costs), 8) if costs else None
-    t.errors = sum(1 for r in rows if r.status == "error")
+    # an error is a failed answer (a model call or the turn itself: API error, crash); a failed tool step (a command
+    # exiting 1) is the AI's work going on, counted apart
+    t.errors = sum(1 for r in rows if r.status == "error" and r.kind in ANSWER_KINDS)
+    t.failed_steps = sum(1 for r in rows if r.status == "error" and r.kind not in ANSWER_KINDS)
     t.status = "error" if t.errors else "ok"
     by_model: Dict[str, int] = defaultdict(int)
     for r in rows:
@@ -750,14 +765,15 @@ def refresh_session(db: Session, s: AiObsSession) -> None:
     r = (db.query(func.count(T.id).filter(T.by_person.isnot(False)), func.min(T.started_at), func.max(T.ended_at), func.coalesce(func.sum(T.duration_ms), 0),
                   func.coalesce(func.sum(T.tokens_in), 0), func.coalesce(func.sum(T.tokens_out), 0),
                   func.coalesce(func.sum(T.cache_read), 0), func.coalesce(func.sum(T.cache_write), 0), func.sum(T.cost_usd),
-                  func.coalesce(func.sum(T.errors), 0), func.coalesce(func.sum(T.rule_hits), 0))
+                  func.coalesce(func.sum(T.errors), 0), func.coalesce(func.sum(T.rule_hits), 0),
+                  func.coalesce(func.sum(T.failed_steps), 0))
          .filter(T.session_id == s.id).one())
     s.turns, s.duration_ms, s.tokens_in, s.tokens_out = int(r[0]), int(r[3]), int(r[4]), int(r[5])
     if r[1] is not None:
         s.started_at, s.last_at = r[1], r[2]
     s.cache_read, s.cache_write = int(r[6]), int(r[7])
     s.cost_usd = round(float(r[8]), 8) if r[8] is not None else None
-    s.errors, s.rule_hits = int(r[9]), int(r[10])
+    s.errors, s.rule_hits, s.failed_steps = int(r[9]), int(r[10]), int(r[11])
 
 
 def _add_counters(b: Batch) -> None:
