@@ -1371,5 +1371,11 @@ def test_gateway_model_filter_narrows_to_the_picked_keys_account(db):
                 AiGatewayKey(tenant_id=1, name="narrow", key_hash="h3", key_prefix="cvk_t.cccc", key_last4="0e3f",
                              connection_id=2, allowed_routes=["gpt-4.1"])])
     db.commit()
+    own = db.query(AiGatewayKey).filter(AiGatewayKey.name == "own").one()
+    for outcome in ("error", "ok"):            # "own" tried CAIVA's model (refused): not offered; its gpt-4.1 call answered
+        r = _gw_call(db, f"k{outcome}", "hi", "hello", outcome=outcome, route="caiva-chat" if outcome == "error" else "gpt-4.1",
+                     payload=False)
+        r.key_id = own.id
+    db.commit()
     keys = {k["name"]: k["models"] for k in client(db).get("/ai/evaluations/meta").json()["real_usage"]["gateway"]["keys"]}
     assert keys == {"own": ["gpt-4.1", "gpt-5-mini"], "bot": ["caiva-chat"], "narrow": ["gpt-4.1"]}

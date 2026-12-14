@@ -261,12 +261,12 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
     routes = db.query(AiGatewayRoute.name, AiGatewayRoute.connection_id).filter(AiGatewayRoute.tenant_id == tid).all()
     models = set(seen(R.route_name)) | {n for n, _ in routes}
     used: Dict[int, set] = {}
-    for kid, name in (db.query(R.key_id, R.route_name).filter(R.tenant_id == tid, R.created_at >= since,
+    for kid, name in (db.query(R.key_id, R.route_name).filter(R.tenant_id == tid, R.created_at >= since, R.outcome == "ok",
                                                              R.key_id.isnot(None), R.route_name.isnot(None)).distinct()):
         used.setdefault(kid, set()).add(name)
 
     def key_models(k) -> List[str]:
-        """The models one key can call (its account's, within its allowed list) and the ones it did call: the Model
+        """The models one key can call (its account's, within its allowed list) and the ones that answered it (a refused try is not one): the Model
         filter narrows to these once the key is picked, so CAIVA's own model and an own account never mix."""
         names = {n for n, c in routes if k.connection_id is None or c == k.connection_id}
         if k.allowed_routes:
