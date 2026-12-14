@@ -5,11 +5,12 @@ asset and a capped uplift on its score. Only connectors the tenant added: CAIVA'
 external probe) are not connector data and stay out of it.
 
 Every level is a share of 100%, like the main score's dimensions:
-  * a connector scores 0-1 on an asset: the shares of its ticked checks and fields
-    (adding up to 100) x each one's 0-1 reading;
-  * a type (EDR, SIEM, ...) scores the highest of its connectors that measure the asset;
-  * the asset's connector score = the type shares (adding up to 100) x type score, over ONLY the types that
-    measure this asset, rescaled so their shares add up to 100: a type with no data never waters it down;
+  * a connector scores 0-1 on an asset: the shares of its ticked checks and fields (adding up to 100) x each
+    one's 0-1 reading;
+  * every connector has its own share (its bar). Two groups, each adding up to 100 over the connected connectors:
+    EASM connectors score external assets (websites) only, every other connector internal assets only;
+  * the asset's connector score = sum(connector share x connector score) / sum(connector share), over ONLY the
+    connectors that report this asset: a connector that does not see it never waters it down;
   * final = main score + (100 - main score) x connector score x the tenant's "up to X%".
 
 Rules this module keeps:
@@ -80,9 +81,8 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "lifecycle":    {"label": "Retired in the CMDB but still live", "weight": 40, "kind": "attr", "source": "asset.platform_properties.cmdb.<provider>.status",
                          "points": "retired / decommissioned = full"},
     }},
-    # Off by default: the outside-in model already scores external assets, so EASM connector fields would
-    # count them a second time. The tenant may still choose to.
-    "easm_source": {"label": "EASM", "weight": 10, "fresh_days": 30, "enabled": False, "factors": {}},
+    # EASM connectors score external assets (websites) only: see group_of.
+    "easm_source": {"label": "EASM", "weight": 10, "fresh_days": 30, "factors": {}},
 }
 # Categories that are not asset telemetry: vulnerability scanners are already the "vuln" dimension (no double count).
 NOT_TELEMETRY = {"ticketing", "collab", "transcribe", "vuln_scanner", "cloud", "compliance"}
@@ -101,6 +101,14 @@ def _rule_words(fdef) -> str:
     if fdef.type == "number":
         return f"{rule.get('lo')} = 0 → {rule.get('hi')} = full weight"
     return " · ".join(f"{k} {round(float(v) * 100)}%" for k, v in rule.items())
+
+
+EXTERNAL_TYPES = {"easm_source"}
+
+
+def group_of(ck: str) -> str:
+    """Which assets a connector type scores: "external" (websites, EASM) or "internal" (everything else)."""
+    return "external" if ck in EXTERNAL_TYPES else "internal"
 
 
 def field_factor_key(provider: str, key: str) -> str:
@@ -197,38 +205,44 @@ def _to_100(weights: Dict[str, float]) -> Dict[str, float]:
 
 
 def default_source(ck: str, c: Dict[str, Any], src: str) -> Dict[str, Any]:
-    """A source's items with the catalog's relative weights turned into shares of 100 (off-by-default ones at 0)."""
+    """A connector's share (its type's catalog weight; the page rescales the connected ones to 100) and its items,
+    the catalog's relative weights turned into shares of 100 (off-by-default ones at 0)."""
     items = source_items(ck, c, src)
     shares = _to_100({fk: float(f["weight"]) for fk, f in items.items() if f.get("enabled", True)})
-    return {"items": {fk: {"enabled": fk in shares, "share": shares.get(fk, 0.0)} for fk in items}}
+    return {"share": float(c["weight"]), "items": {fk: {"enabled": fk in shares, "share": shares.get(fk, 0.0)} for fk in items}}
 
 
 def default_config(cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Type shares are the catalog's relative weights (the page shows them rescaled over the visible types)."""
+    """Connector shares are their type's catalog weight (the page shows them rescaled over the connected ones)."""
     cat = cat or catalog()
     return {
         "version": CONFIG_VERSION, "enabled": True, "weight": DEFAULT_DIMENSION_WEIGHT,
         "categories": {
-            ck: {"share": float(c["weight"]) if c.get("enabled", True) else 0.0, "fresh_days": int(c["fresh_days"]),
-                 "sources": {src: default_source(ck, c, src) for src in type_sources(ck, c)}}
+            ck: {"fresh_days": int(c["fresh_days"]), "sources": {src: default_source(ck, c, src) for src in type_sources(ck, c)}}
             for ck, c in cat.items()
         },
     }
 
 
-def with_type_shares_100(cfg: Dict[str, Any], visible: Iterable[str]) -> Dict[str, Any]:
-    """A copy with the visible types' shares rescaled to whole numbers adding up to 100 (scores do not change:
-    each asset is rescaled over its own measuring types anyway). All-zero shares stay zero."""
-    visible = [ck for ck in visible if ck in cfg["categories"]]
-    shares = _to_100({ck: float(cfg["categories"][ck]["share"]) for ck in visible})
-    return {**cfg, "categories": {ck: ({**c, "share": shares[ck]} if ck in shares else c) for ck, c in cfg["categories"].items()}}
+def with_connector_shares_100(cfg: Dict[str, Any], connected: Iterable[Tuple[str, str]]) -> Dict[str, Any]:
+    """A copy with the connected connectors' shares rescaled to whole numbers adding up to 100 in each group
+    (internal / external). Scores do not change: each asset is rescaled over its own reporting connectors anyway.
+    All-zero shares stay zero."""
+    cats = {ck: {**c, "sources": dict(c["sources"])} for ck, c in cfg["categories"].items()}
+    for group in ("internal", "external"):
+        mine = [(ck, src) for ck, src in connected if group_of(ck) == group and src in cats.get(ck, {}).get("sources", {})]
+        shares = _to_100({(ck, src): float(cats[ck]["sources"][src]["share"]) for ck, src in mine})
+        for (ck, src), v in shares.items():
+            cats[ck]["sources"][src] = {**cats[ck]["sources"][src], "share": v}
+    return {**cfg, "categories": cats}
 
 
 def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None, *,
-                    visible: Optional[Iterable[str]] = None, check_sums: bool = True) -> Dict[str, Any]:
+                    visible: Optional[Iterable[Tuple[str, str]]] = None, check_sums: bool = True) -> Dict[str, Any]:
     """Merge a (partial) config over the defaults. Unknown keys and out-of-range values raise ValueError, and with
-    `check_sums` so do shares that do not add up to 100 (every source; with `visible`, the types the tenant sees).
-    A source given in `raw` replaces its default items: an item it does not list is off.
+    `check_sums` so do shares that do not add up to 100 (inside every connector; with `visible`, the connected
+    connectors of each group). A source's `items` given in `raw` replace its default items: one not listed is off.
+    A type `share` (configs saved before connector shares) becomes the share of each of its connectors.
     A config without "version" is the old shape and is converted first (convert_old)."""
     cat = cat or catalog()
     cfg = default_config(cat)
@@ -255,13 +269,17 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None, *
                 if not isinstance(cv, dict):
                     raise ValueError(f"category '{ck}' must be an object")
                 tgt = cfg["categories"][ck]
+                if "share" in cv:   # the old type share: every connector of the type starts from it
+                    old = _num(cv["share"], 0, 100, f"{ck}.share")
+                    tgt["sources"] = {src: {**sv, "share": old} for src, sv in tgt["sources"].items()}
                 for ak, av in cv.items():
                     if ak == "share":
-                        tgt["share"] = _num(av, 0, 100, f"{ck}.share")
+                        continue
                     elif ak == "fresh_days":
                         tgt["fresh_days"] = int(_num(av, 1, MAX_LOOKBACK_DAYS, f"{ck}.fresh_days"))
                     elif ak == "sources":
-                        tgt["sources"].update(_validate_sources(ck, cat[ck], av))
+                        for src, sv in _validate_sources(ck, cat[ck], av).items():
+                            tgt["sources"][src] = {**tgt["sources"].get(src, default_source(ck, cat[ck], src)), **sv}
                     else:
                         raise ValueError(f"unknown key '{ck}.{ak}'")
         else:
@@ -290,13 +308,17 @@ def _validate_sources(ck: str, c: Dict[str, Any], raw: Any) -> Dict[str, Dict[st
         if not isinstance(sv, dict):
             raise ValueError(f"'{what}' must be an object")
         for xk in sv:
-            if xk != "items":
+            if xk not in ("items", "share"):
                 raise ValueError(f"unknown key '{what}.{xk}'")
-        items = sv.get("items", {})
-        if not isinstance(items, dict):
-            raise ValueError(f"{what}.items must be an object")
-        offered = source_items(ck, c, src)
-        out[str(src)] = {"items": {str(fk): _validate_item(str(src), offered, str(fk), e, f"{what}.items.{fk}") for fk, e in items.items()}}
+        out[str(src)] = {}
+        if "share" in sv:
+            out[str(src)]["share"] = _num(sv["share"], 0, 100, f"{what}.share")
+        if "items" in sv:
+            items = sv["items"]
+            if not isinstance(items, dict):
+                raise ValueError(f"{what}.items must be an object")
+            offered = source_items(ck, c, src)
+            out[str(src)]["items"] = {str(fk): _validate_item(str(src), offered, str(fk), e, f"{what}.items.{fk}") for fk, e in items.items()}
     return out
 
 
@@ -322,17 +344,18 @@ def _validate_item(src: str, offered: Dict[str, Dict[str, Any]], fk: str, raw: A
     return entry
 
 
-def _check_sums(cfg: Dict[str, Any], cat: Dict[str, Dict[str, Any]], visible: Optional[Iterable[str]]) -> None:
+def _check_sums(cfg: Dict[str, Any], cat: Dict[str, Dict[str, Any]], visible: Optional[Iterable[Tuple[str, str]]]) -> None:
     for ck, c in cfg["categories"].items():
         for src, sv in c["sources"].items():
             tot = sum(float(e["share"]) for e in sv["items"].values() if e["enabled"])
             if tot > 0 and abs(tot - 100.0) > SHARE_TOLERANCE:
                 raise ValueError(f"{cat[ck]['label']} › {source_label(src)}: the ticked shares add up to {tot:g}%, not 100%")
-    shown = [ck for ck in (visible or []) if ck in cfg["categories"]]
-    if shown:
-        tot = sum(float(cfg["categories"][ck]["share"]) for ck in shown)
-        if abs(tot - 100.0) > SHARE_TOLERANCE:
-            raise ValueError(f"the connector types' shares add up to {tot:g}%, not 100%")
+    shown = [(ck, src) for ck, src in (visible or []) if src in (cfg["categories"].get(ck) or {}).get("sources", {})]
+    for group, what in (("internal", "internal assets"), ("external", "external assets (EASM)")):
+        mine = [cfg["categories"][ck]["sources"][src]["share"] for ck, src in shown if group_of(ck) == group]
+        tot = sum(float(v) for v in mine)
+        if mine and tot > 0 and abs(tot - 100.0) > SHARE_TOLERANCE:
+            raise ValueError(f"the connectors for {what} add up to {tot:g}%, not 100%")
 
 
 _NO_RULE = object()   # convert_old: an item that carries no "rule" key (a check, or a built-in-rule field)
@@ -754,12 +777,12 @@ def _record_reading(kind: str, mine: List[Dict[str, Any]], cutoff: datetime) -> 
 
 def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_external: bool = False,
                     cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Every check / field of every source on one asset, with its state (measured | stale | not_measured), and the
-    asset's connector score 0-1 (module docstring):
-        source score = sum(share x reading) / the source's ticked total (100 on a saved config)
-        type score   = the highest source score among the type's sources that measure the asset
-        score        = sum(type share x type score) / sum(type share), over the types that measure the asset
-    `telemetry_points` split score x 100 over the rows of each type's highest source (they add up to it)."""
+    """Every check / field of every connector on one asset, with its state (measured | stale | not_measured), and
+    the asset's connector score 0-1 (module docstring):
+        connector score = sum(share x reading) / the connector's ticked total (100 on a saved config)
+        score           = sum(connector share x connector score) / sum(connector share), over the connectors of
+                          the asset's group (EASM for external assets, the rest for internal) that measure it
+    `telemetry_points` split score x 100 over the measured rows (they add up to it)."""
     cat = cat or catalog()
     now: datetime = index["now"]
     recs = index["by_asset"].get(asset.id, [])
@@ -771,16 +794,21 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                  if "connections" in index else None)
     factors: List[Dict[str, Any]] = []
     by_category: Dict[str, str] = {}
-    groups: List[Tuple[str, float, str, List[Dict[str, Any]], float]] = []   # (type, type share, source, rows, ticked total)
+    groups: List[Tuple[float, str, List[Dict[str, Any]], float]] = []   # (connector share, connector, rows, ticked total)
+    mine_group = "external" if is_external else "internal"
     for ck, c in cat.items():
-        ccfg = cfg["categories"].get(ck) or {"share": float(c["weight"]), "fresh_days": c["fresh_days"], "sources": {}}
-        ts, days = float(ccfg["share"]), int(ccfg["fresh_days"])
+        if group_of(ck) != mine_group:
+            by_category[ck] = "not_measured"   # EASM connectors never score a PC, the others never a website
+            continue
+        ccfg = cfg["categories"].get(ck) or {"fresh_days": c["fresh_days"], "sources": {}}
+        days = int(ccfg["fresh_days"])
         cutoff = now - timedelta(days=days)
         mine = [r for r in recs if r["category"] == ck]
         attrs = {fk: _attr_by_source(ck, fk, asset, index, is_external) for fk, f in c["factors"].items() if f["kind"] == "attr"}
         cat_state = "not_measured"
         for src in _asset_sources(ck, c, mine, pp, index, attrs):
             scfg = (ccfg.get("sources") or {}).get(src) or default_source(ck, c, src)
+            ws = float(scfg.get("share", c["weight"]))
             label = source_label(src)
             rows: List[Dict[str, Any]] = []
             total = 0.0
@@ -792,10 +820,10 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                     continue   # a connector's fields count only on the assets it reports, and only while it is connected
                 row = {"category": ck, "category_label": c["label"], "connector": src, "connector_label": label,
                        "factor": fk, "key": f"{ck}.{src}.{fk}", "label": f["label"], "source": f["source"], "rule": f["points"],
-                       "fresh_days": days, "enabled": ts > 0 and share > 0, "share": share, "type_share": ts,
+                       "fresh_days": days, "enabled": ws > 0 and share > 0, "share": share, "connector_share": ws,
                        "state": "not_measured", "score": None, "value": None, "count": None,
                        "providers": [src], "provider_labels": [label], "connections": [],
-                       "last_seen": None, "telemetry_points": 0.0, "points": 0.0, "outscored_by": None}
+                       "last_seen": None, "telemetry_points": 0.0, "points": 0.0}
                 if f["kind"] in ("field", "attr"):
                     got = _field_factor(f, asset, now) if f["kind"] == "field" else attrs[fk].get(src)
                     if got:
@@ -811,31 +839,22 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                     cat_state = row["state"]
                 rows.append(row)
             factors.extend(rows)
-            groups.append((ck, ts, src, rows, total))
+            groups.append((ws, src, rows, total))
         by_category[ck] = cat_state
 
-    best: Dict[str, Tuple[str, float, List[Dict[str, Any]], float, float]] = {}   # type -> (source, score, live rows, total, type share)
-    measuring: Dict[str, List[Tuple[str, List[Dict[str, Any]]]]] = {}
-    for ck, ts, src, rows, total in groups:
+    measuring: List[Tuple[float, float, List[Dict[str, Any]], float]] = []   # (connector share, connector score, live rows, total)
+    for ws, _src, rows, total in groups:
         live = [r for r in rows if r["enabled"] and r["state"] == "measured"]
-        if not live or total <= 0:
-            continue
-        s = min(1.0, sum(r["share"] * r["score"] for r in live) / total)
-        measuring.setdefault(ck, []).append((src, rows))
-        if ck not in best or s > best[ck][1]:
-            best[ck] = (src, s, live, total, ts)
-    den = sum(b[4] for b in best.values())
-    score = sum(b[4] * b[1] for b in best.values()) / den if den else 0.0
-    for ck, (src, _s, live, total, ts) in best.items():
+        if live and total > 0:
+            measuring.append((ws, min(1.0, sum(r["share"] * r["score"] for r in live) / total), live, total))
+    den = sum(m[0] for m in measuring)
+    score = sum(ws * sc for ws, sc, _l, _t in measuring) / den if den else 0.0
+    for ws, _sc, live, total in measuring:
         for r in live:
-            r["telemetry_points"] = round(100.0 * ts / den * r["share"] * r["score"] / total, 2)
-        for other, rows in measuring[ck]:
-            if other != src:
-                for r in rows:
-                    r["outscored_by"] = source_label(src)
+            r["telemetry_points"] = round(100.0 * ws / den * r["share"] * r["score"] / total, 2)
     states = set(by_category.values())
     return {
-        "score": round(score, 4), "known": bool(best),
+        "score": round(score, 4), "known": bool(measuring),
         "state": "measured" if "measured" in states else "stale" if "stale" in states else "not_measured",
         "by_category": by_category, "factors": factors,
     }
@@ -955,7 +974,7 @@ def tenant_summary(db, tenant_id: int, owner_id: Optional[int] = None, cfg: Opti
         conns = [x for x in index["connections"] if x["category"] == ck]
         recs = [r for r in all_records if r["category"] == ck]
         categories.append({
-            "key": ck, "label": c["label"], "enabled": float(cfg["categories"][ck]["share"]) > 0, "share": cfg["categories"][ck]["share"],
+            "key": ck, "label": c["label"], "enabled": any(float(sv.get("share", 0)) > 0 for sv in cfg["categories"][ck]["sources"].values()),
             "fresh_days": cfg["categories"][ck]["fresh_days"], "providers": providers.get(ck, []),
             "connections": [{**x, "last_sync_at": _iso(x["last_sync_at"])} for x in conns],
             "records": len(recs), "records_matched": sum(1 for r in recs if r.get("asset_id") in ids),

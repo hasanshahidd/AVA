@@ -2,7 +2,7 @@
 they carry its `erm:risks:view` gate). Saving is Administrator-only, the same rule as PUT /weights."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -45,9 +45,6 @@ def get_summary(db: Session = Depends(get_db), current_user: GRCUser = Depends(r
     return tel.tenant_summary(db, tenant_id, owner_id=_owner_scope(db, current_user, tenant_id))
 
 
-EASM_NOTE = "External assets are already scored by the outside-in model: a share here counts them a second time."
-
-
 def _present(db: Session, tenant_id: int, cat: Dict[str, Any]):
     """What the admin page shows: {type: {provider: connected}} for the connectors this tenant ADDED (any status)."""
     from grc.models import IntegrationConnection
@@ -63,35 +60,41 @@ def _present(db: Session, tenant_id: int, cat: Dict[str, Any]):
     return added
 
 
-def _visible(added: Dict[str, Any], cat: Dict[str, Any]) -> List[str]:
-    return [ck for ck in cat if ck in added]
+def _visible(added: Dict[str, Any], cat: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """The connected connectors (type, provider): only their bars can be set, and per group they add up to 100."""
+    return [(ck, p) for ck in cat for p, on in sorted(added.get(ck, {}).items()) if on]
 
 
 @router.get("/config")
 def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
-    """The settings and what the admin page shows: one type per connector type the tenant added a connector of,
-    each with its boxes (`sources`) and every box's built-in checks. A tenant
-    that never saved, or saved the old shape, gets its visible types' shares rescaled to add up to 100."""
+    """The settings and what the admin page shows: every connector type with ALL its connectors (`sources`): each
+    says whether the tenant added it and whether it is connected (only connected ones can be set), plus its built-in
+    checks. A tenant that never saved, or saved type shares (the old shapes), gets its connected connectors' shares
+    rescaled to add up to 100 in each group (internal / external)."""
     tenant_id = get_user_primary_tenant(current_user, db)
     cat = tel.catalog()
     added = _present(db, tenant_id, cat)
     visible = _visible(added, cat)
     stored = _stored(db, tenant_id)
-    migrated = isinstance(stored, dict) and "version" not in stored
-    defaults = tel.with_type_shares_100(tel.default_config(cat), visible)
-    cfg = defaults if stored is None else tel.with_type_shares_100(tel.resolve_config(db, tenant_id), visible) if migrated \
+    migrated = isinstance(stored, dict) and ("version" not in stored or any(
+        isinstance(c, dict) and "share" in c for c in (stored.get("categories") or {}).values()))
+    defaults = tel.with_connector_shares_100(tel.default_config(cat), visible)
+    cfg = defaults if stored is None else tel.with_connector_shares_100(tel.resolve_config(db, tenant_id), visible) if migrated \
         else tel.resolve_config(db, tenant_id)
 
-    def box(ck: str, src: str, connected: bool) -> Dict[str, Any]:
-        return {"key": src, "label": tel.source_label(src), "connected": connected,
+    def box(ck: str, src: str) -> Dict[str, Any]:
+        return {"key": src, "label": tel.source_label(src), "added": src in added.get(ck, {}), "connected": bool(added.get(ck, {}).get(src)),
                 "checks": [{"key": fk, "label": f["label"], "points": f["points"], "source": f["source"],
                             "default_enabled": bool(f.get("enabled", True))}
                            for fk, f in tel.source_items(ck, cat[ck], src).items() if f["kind"] != "field"]}
     types = []
-    for ck in visible:
-        boxes = [box(ck, p, on) for p, on in sorted(added.get(ck, {}).items(), key=lambda kv: tel.source_label(kv[0]).lower())]
-        types.append({"key": ck, "label": cat[ck]["label"], "fresh_days": int(cat[ck]["fresh_days"]),
-                      "note": EASM_NOTE if ck == "easm_source" else None, "sources": boxes})
+    for ck, c in cat.items():
+        srcs = tel.type_sources(ck, c)
+        if not srcs:
+            continue
+        # connected first, then added, then the rest; by name inside each
+        boxes = sorted((box(ck, p) for p in srcs), key=lambda b: (not b["connected"], not b["added"], b["label"].lower()))
+        types.append({"key": ck, "label": c["label"], "group": tel.group_of(ck), "fresh_days": int(c["fresh_days"]), "sources": boxes})
     return {"config": cfg, "defaults": defaults, "is_custom": stored is not None, "migrated": migrated,
             "can_edit": _is_admin(db, current_user), "types": types}
 
@@ -179,7 +182,7 @@ class ConfigBody(BaseModel):
 @router.put("/config")
 def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     """Save this tenant's connector-data settings. Administrator only; unknown keys, out-of-range values and shares
-    that do not add up to 100 (each connector, and the types this tenant sees) are rejected; audited."""
+    that do not add up to 100 (inside each connector, and the connected connectors of each group) are rejected; audited."""
     tenant_id = get_user_primary_tenant(current_user, db)
     if not _is_admin(db, current_user):
         raise HTTPException(403, "Only Tenant Administrators can change risk weights.")
@@ -239,8 +242,8 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
         new = tel.with_telemetry(db, tenant_id, a, base, proposed)
         pts = lambda r: (r.get("contributions") or {}).get("telemetry", 0.0) if r["telemetry"]["counted"] else None  # noqa: E731
         # the proposed score's counted factors, for the per-connector breakdown
-        counted = [{k: f[k] for k in ("key", "label", "category_label", "connector_label", "provider_labels", "value", "score", "share", "type_share", "points")}
-                   for f in new["telemetry"]["factors"] if f["enabled"] and f["state"] == "measured" and not f["outscored_by"]]
+        counted = [{k: f[k] for k in ("key", "label", "category_label", "connector_label", "provider_labels", "value", "score", "share", "connector_share", "points")}
+                   for f in new["telemetry"]["factors"] if f["enabled"] and f["state"] == "measured"]
         rows.append({
             "id": a.id, "name": a.name, "base_score": base.get("score"), "telemetry_state": cur["telemetry"]["state"],
             "current": {"score": cur.get("score"), "band": (cur.get("band") or {}).get("label"), "telemetry_points": pts(cur)},

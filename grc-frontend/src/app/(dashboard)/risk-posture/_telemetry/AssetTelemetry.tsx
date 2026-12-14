@@ -44,7 +44,6 @@ function Row({ f, label, assetId, name }: { f: TelFactor; label: string; assetId
       </span>
       <span style={{ flex: '0 0 96px', textAlign: 'right', whiteSpace: 'nowrap' }}>
         {off ? <span style={{ fontSize: 10.5, color: FAINT }}>switched off</span>
-          : f.outscored_by && !stale ? <span title={`Only the highest-scoring ${f.category_label} connector counts on an asset`} style={{ fontSize: 10, color: FAINT }}>{f.outscored_by} counts</span>
           : stale ? <span title={`Older than the ${f.fresh_days}-day freshness window: shown, not counted`} style={{ fontSize: 10, fontWeight: 700, padding: '1px 7px', borderRadius: 5, background: TEL_STATE.stale.bg, color: TEL_STATE.stale.ink }}>STALE · not counted</span>
             : <b style={{ fontSize: 12, color: f.points > 0 ? INK : FAINT, fontVariantNumeric: 'tabular-nums' }}>+{f.points}<span style={{ fontWeight: 400, fontSize: 9.5, color: FAINT }}> pts</span></b>}
       </span>

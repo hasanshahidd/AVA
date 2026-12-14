@@ -107,16 +107,18 @@ not a telemetry factor, so they cannot be counted twice.
   **off** (tenant switched the factor or its category off).
 - **Every level is a share of 100%.** Two levels, each with a running total on the settings page; Save is
   blocked unless each total is exactly 100 (a connector may also count nothing: total 0).
-  - Level 1, types: each type the tenant added a connector of gets a share; they add up to 100.
+  - Level 1, connectors: every connector has its own bar. The CONNECTED connectors' bars add up to 100, in two
+    separate groups: EASM connectors (they score external assets, i.e. websites, only) and every other connector
+    (internal assets only). A connector that is not connected is shown greyed out and cannot be set or opened.
   - Level 2, inside one connector: its built-in checks plus the template fields ticked for it add up to 100.
 
   `connector score = sum(item share x item score) / ticked total` (0-1)
-  `type score = max over that type's connectors that measure the asset` (two EDRs never double count)
-  `telemetry score = sum(type share x type score) / sum(type share)` over **only the types that measure this asset**
+  `telemetry score = sum(connector bar x connector score) / sum(connector bar)` over **only the connectors of
+  the asset's group that report this asset**
 
-  So an asset seen by one type alone is not watered down by the other types' shares: a confirmed exploit
+  So an asset seen by one connector alone is not watered down by the other connectors' bars: a confirmed exploit
   counts in full on a host only the pentest tool reports (owner rule: it must not look smaller because SIEM
-  was given more share). Property test over 400 random cases.
+  was given more share).
 - **Telemetry is an uplift on top of the existing composite, never an average with it** (owner rule: adverse
   telemetry must never make an asset look less risky):
 

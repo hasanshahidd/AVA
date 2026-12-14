@@ -25,7 +25,6 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
   const setShare = (key: string, v: string) => setCfg(withItem(cfg, ck, s.key, key, { share: clamp(v, 0, 100) }));
   const flds = fields?.fields ?? [];
   const total = sourceTotal(cfg, ck, s.key);
-  const status = s.connected ? 'Connected' : 'Not connected: its data stops counting';
 
   return (
     <div data-connector-detail={s.key} className="mt-3 rounded-xl border border-[var(--color-base)] bg-white">
@@ -33,8 +32,12 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
         <div className="min-w-0 flex-1">
           <h3 className="text-[15px] font-bold text-slate-900">{s.label}</h3>
           <p className="mt-0.5 text-[11.5px] text-slate-500">
-            {ty.label} · <span className={s.connected ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'}>{status}</span>
+            {ty.label} · <span className="font-semibold text-emerald-700">Connected</span>
             {fields ? <> · reports {fields.assets_reported ?? '—'} device{fields.assets_reported === 1 ? '' : 's'}</> : null}
+          </p>
+          <p className="mt-1 max-w-[680px] text-[11px] leading-[1.45] text-slate-600">
+            <b>How it counts:</b> the ticked checks and fields below add up to 100% and give {s.label} a score of 0–100 on each
+            asset it reports. Its bar sets how much that score counts next to the other connectors that report the same asset.
           </p>
         </div>
         <div className="w-[300px] max-w-full">

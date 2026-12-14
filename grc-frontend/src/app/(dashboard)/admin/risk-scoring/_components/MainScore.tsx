@@ -88,26 +88,22 @@ export default function MainScore({ main, setMain, data, canEdit }: { main: Main
             </button>
           ))}
         </div>
-        <div className="grid gap-6 md:grid-cols-2">
-          <div>
-            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Internal / agent-scanned assets</div>
+        <div className="grid items-stretch gap-4 md:grid-cols-2">
+          <div className="flex flex-col rounded-lg border border-slate-200 p-3">
+            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Internal assets · 5 dimensions</div>
             {(Object.keys(DIM_LABEL) as (keyof Internal)[]).map((dim) => (
               <Slider key={dim} label={DIM_LABEL[dim]} color={DIM_COLOR[dim]} value={main.w[dim]} disabled={!canEdit}
                 onChange={(v) => setMain({ ...main, w: { ...main.w, [dim]: v }, preset: 'Custom' })} />
             ))}
-            <Total label="Internal total" total={sum(main.w)} />
+            <div className="mt-auto"><Total label="Internal total" total={sum(main.w)} /></div>
           </div>
-          <div>
-            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">External (EASM) assets</div>
+          <div className="flex flex-col rounded-lg border border-slate-200 p-3">
+            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">External (EASM) assets · 4 dimensions</div>
             {(Object.keys(EASM_LABEL) as (keyof External)[]).map((dim) => (
               <Slider key={dim} label={EASM_LABEL[dim]} color={EASM_COLOR[dim]} value={main.ew[dim]} disabled={!canEdit}
                 onChange={(v) => setMain({ ...main, ew: { ...main.ew, [dim]: v }, preset: 'Custom' })} />
             ))}
-            <Total label="External total" total={sum(main.ew)} />
-            <p className="mt-2 text-[11px] text-slate-400">
-              External assets are scored by the outside-in model, so they use these four dimensions instead of the internal five.
-              (The subdomain-exposure rollup keeps a fixed structural weight.)
-            </p>
+            <div className="mt-auto"><Total label="External total" total={sum(main.ew)} /></div>
           </div>
         </div>
       </div>

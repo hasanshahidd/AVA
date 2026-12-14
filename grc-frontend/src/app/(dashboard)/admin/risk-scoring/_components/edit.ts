@@ -1,4 +1,4 @@
-/** Pure helpers for editing the connector data config: shares at both levels, each must add up to 100. */
+/** Pure helpers for editing the connector data config: connector bars (per group) and the shares inside a connector, each adding up to 100. */
 import type { TelConfig, TelField, TelItemCfg, TelSourceCfg, TelType } from '@/lib/interactive/telemetry';
 
 export const num = 'w-[58px] rounded border border-slate-300 px-1.5 py-0.5 text-right text-[11.5px] tabular-nums disabled:bg-slate-50 disabled:text-slate-400';
@@ -9,20 +9,26 @@ export const DEFAULT_TICK_SHARE = 10;
 export const isHundred = (t: number) => Math.abs(t - 100) < 0.5;
 const total = (vals: number[]) => Math.round(vals.reduce((s, v) => s + v, 0) * 100) / 100;
 
-export const sourceCfg = (cfg: TelConfig, ck: string, src: string): TelSourceCfg => cfg.categories[ck]?.sources?.[src] ?? { items: {} };
+export const sourceCfg = (cfg: TelConfig, ck: string, src: string): TelSourceCfg => cfg.categories[ck]?.sources?.[src] ?? { share: 0, items: {} };
 /** Level 2: the ticked shares of one connector. */
 export const sourceTotal = (cfg: TelConfig, ck: string, src: string) =>
   total(Object.values(sourceCfg(cfg, ck, src).items).filter((e) => e.enabled).map((e) => e.share));
-/** Level 1: the shares of the types on the page. */
-export const typeTotal = (cfg: TelConfig, types: TelType[]) => total(types.map((t) => cfg.categories[t.key]?.share ?? 0));
+export const GROUP_LABEL = { internal: 'internal assets', external: 'external assets (EASM)' } as const;
+/** Level 1: the bars of the connected connectors of one group. */
+export const groupTotal = (cfg: TelConfig, types: TelType[], group: TelType['group']) =>
+  total(types.filter((t) => t.group === group).flatMap((t) => t.sources.filter((s) => s.connected).map((s) => sourceCfg(cfg, t.key, s.key).share)));
+export const groupConnected = (types: TelType[], group: TelType['group']) =>
+  types.some((t) => t.group === group && t.sources.some((s) => s.connected));
 
-/** What blocks Save: level 1 must be 100; a connector must be 100 unless nothing in it is counted (0). */
+/** What blocks Save: each group's connected bars must be 100 (or all 0); a connector must be 100 unless nothing in it is counted (0). */
 export function telProblems(cfg: TelConfig, types: TelType[]): string[] {
   const out: string[] = [];
-  const t = typeTotal(cfg, types);
-  if (types.length && !isHundred(t)) out.push(`Connector types add up to ${t}%, not 100%`);
+  for (const g of ['internal', 'external'] as const) {
+    const t = groupTotal(cfg, types, g);
+    if (groupConnected(types, g) && t > 0 && !isHundred(t)) out.push(`Connectors for ${GROUP_LABEL[g]} add up to ${t}%, not 100%`);
+  }
   for (const ty of types) {
-    for (const s of ty.sources) {
+    for (const s of ty.sources.filter((x) => x.connected)) {
       const st = sourceTotal(cfg, ty.key, s.key);
       if (st > 0 && !isHundred(st)) out.push(`${ty.label} › ${s.label} adds up to ${st}%, not 100%`);
     }
@@ -30,15 +36,17 @@ export function telProblems(cfg: TelConfig, types: TelType[]): string[] {
   return out;
 }
 
-export function withType(cfg: TelConfig, ck: string, patch: Partial<{ share: number; fresh_days: number }>): TelConfig {
-  return { ...cfg, categories: { ...cfg.categories, [ck]: { ...cfg.categories[ck], ...patch } } };
+/** One connector's bar. */
+export function withShare(cfg: TelConfig, ck: string, src: string, share: number): TelConfig {
+  const cc = cfg.categories[ck];
+  return { ...cfg, categories: { ...cfg.categories, [ck]: { ...cc, sources: { ...cc.sources, [src]: { ...sourceCfg(cfg, ck, src), share } } } } };
 }
 
 function withItems(cfg: TelConfig, ck: string, src: string, edit: (items: Record<string, TelItemCfg>) => void): TelConfig {
   const cc = cfg.categories[ck];
   const items = { ...sourceCfg(cfg, ck, src).items };
   edit(items);
-  return { ...cfg, categories: { ...cfg.categories, [ck]: { ...cc, sources: { ...cc.sources, [src]: { items } } } } };
+  return { ...cfg, categories: { ...cfg.categories, [ck]: { ...cc, sources: { ...cc.sources, [src]: { ...sourceCfg(cfg, ck, src), items } } } } };
 }
 
 /** One check or field changed; a newly ticked one with no share gets DEFAULT_TICK_SHARE. */

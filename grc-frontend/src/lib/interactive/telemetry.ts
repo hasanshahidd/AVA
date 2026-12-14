@@ -17,16 +17,17 @@ export type TelRule = { when: boolean } | { values: string[]; mode: 'in' | 'not_
 /** One check or field of one connector: ticked or not, its share of that connector (the ticked shares add up to 100),
     and for a field without a built-in rule the admin's own `rule` (no rule = not counted yet). */
 export type TelItemCfg = { enabled: boolean; share: number; rule?: TelRule | null };
-export type TelSourceCfg = { items: Record<string, TelItemCfg> };
-/** `share`: this type's share of the connector score (the visible types add up to 100). `sources`: per connector key
-    (a provider). */
-export type TelCategoryCfg = { share: number; fresh_days: number; sources: Record<string, TelSourceCfg> };
+/** `share`: this connector's bar (the connected connectors of a group add up to 100). */
+export type TelSourceCfg = { share: number; items: Record<string, TelItemCfg> };
+/** `sources`: per connector key (a provider). */
+export type TelCategoryCfg = { fresh_days: number; sources: Record<string, TelSourceCfg> };
 /** `weight`: the most connector data can add, as a % of the gap between the main score and 100. */
 export type TelConfig = { version: number; enabled: boolean; weight: number; categories: Record<string, TelCategoryCfg> };
 export type TelCheck = { key: string; label: string; points: string; source: string; default_enabled: boolean };
-/** A box on the admin page: a connector the tenant added. */
-export type TelSource = { key: string; label: string; connected: boolean; checks: TelCheck[] };
-export type TelType = { key: string; label: string; fresh_days: number; note: string | null; sources: TelSource[] };
+/** A box on the admin page: every connector of a type; only a connected one can be opened and set. */
+export type TelSource = { key: string; label: string; added: boolean; connected: boolean; checks: TelCheck[] };
+/** `group`: the assets the type's connectors score: "external" = websites (EASM), "internal" = the rest. */
+export type TelType = { key: string; label: string; group: 'internal' | 'external'; fresh_days: number; sources: TelSource[] };
 export type TelCatalog = Record<string, { label: string; providers?: { provider: string; label: string }[]; factors: Record<string, { label: string; source: string; points: string }> }>;
 
 /** One factor on one asset, as GET /risk-posture/asset/{id} returns it in `telemetry.factors`. */
@@ -34,10 +35,8 @@ export type TelFactor = {
   key: string; category: string; category_label: string; factor: string; label: string; source: string; rule: string;
   fresh_days: number; enabled: boolean; state: TelState; score: number | null; value: string | null; count: number | null;
   providers: string[]; provider_labels: string[]; connections: string[]; last_seen: string | null; telemetry_points: number; points: number;
-  /** the connector (or built-in source) this row belongs to, its share inside that connector and the type's share */
-  connector: string; connector_label: string; share: number; type_share: number;
-  /** set when another connector of the same type scored this asset higher (only the highest counts) */
-  outscored_by: string | null;
+  /** the connector this row belongs to, its share inside that connector and the connector's own share (its bar) */
+  connector: string; connector_label: string; share: number; connector_share: number;
 };
 export type AssetTelemetryData = {
   score: number; known: boolean; state: TelState; by_category: Record<string, TelState>; factors: TelFactor[];
@@ -69,7 +68,7 @@ export type TelSummary = {
 /** GET /risk-posture/telemetry/fields: every connector the tenant added, with all its template fields. */
 export type TelField = { key: string; label: string; type: string; builtin_rule: boolean; factor: string; rule_words: string | null; weight: number; seen_values: string[]; assets_with_value?: number };
 export type TelFieldProvider = { provider: string; label: string; category: string; connected: boolean; fields: TelField[]; assets_reported?: number; category_label?: string };
-export type TelCountedFactor = Pick<TelFactor, 'key' | 'label' | 'category_label' | 'connector_label' | 'provider_labels' | 'value' | 'score' | 'points' | 'share' | 'type_share'>;
+export type TelCountedFactor = Pick<TelFactor, 'key' | 'label' | 'category_label' | 'connector_label' | 'provider_labels' | 'value' | 'score' | 'points' | 'share' | 'connector_share'>;
 
 /** Factors grouped by the connector (or source) they come from, with each group's subtotal in points. */
 export function groupByConnector<T extends Pick<TelFactor, 'label' | 'category_label' | 'provider_labels' | 'points'>>(factors: T[]) {
