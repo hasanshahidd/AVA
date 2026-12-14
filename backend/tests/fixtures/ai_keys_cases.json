@@ -1,0 +1,397 @@
+{
+ "_doc": "Shared by agent/ai_keys_test.go and backend/tests/test_ai_keys_agentless.py: ${name} in homes/env is keys[name][0]+keys[name][1] (split so no secret scanner sees a whole fake key). Both must give exactly expect (sorted by kind, where, fp, scope, user).",
+ "keys": {
+  "openai_proj": [
+   "sk-proj-",
+   "W5im_SviheKIda8g51XOw_Abf5v-XLMXDKENiuOW0G0UJbK4qO4nIeR2O6PBeKQifdQE4cJYfjpU6n2TKhE3nQdauc8DVLPo42SHQaK9F64h4DDEzxUSme5h"
+  ],
+  "openai_svc": [
+   "sk-svcacct-",
+   "Rd3mRf406qfa8_AsPa9T4TZeCYRjd6RZvj2DLtk_SasACR6SpM-pgej6tiB8pcn8Bke7S_wJKX4wHaSp0AoAS8SXvrkrQjmwOHPD"
+  ],
+  "openai_plain": [
+   "sk-",
+   "qaadQIWEnOgpcttWwXgREYZTCsPIhCsjMZzF0ro3ROsYgUfA"
+  ],
+  "anthropic": [
+   "sk-ant-api03-",
+   "Ma-D9vrUw2wfNB-BIEaSxx7OXozHMge6FAf7fzvRVO4rIjIqK-vVF8hyIJ3zJlyumkAw0dEJd7x1eEsCfJHiuYKB34hu83a"
+  ],
+  "anthropic2": [
+   "sk-ant-api03-",
+   "tASiZoIodqbgz0raMLWBZ-pv_CNbDJlSZAx0MIMNKdwE7wCtSM0bPqUyWmCvi01Ya-8fnwJfqUSZ5u4ZkwL5C4k_ExOHowx"
+  ],
+  "anthropic_admin": [
+   "sk-ant-admin01-",
+   "S66a0aZ5P23uqPElPAi8NJPGlsPwf6fGVdey3xrZuYgyk9rdIJL1-I3TUrkOYNL5eCIfEAGZ9q5t2pcUJG5gD0aBPVGw2C6"
+  ],
+  "oauth": [
+   "sk-ant-oat01-",
+   "XASBcSKtqlKlvJreZYgB_yt8CoVNdLSirBCTL4O6tn0GLhQ92U0Tt7DqOq4KzM20jXZxyWrGXBvxudVWaTiJqYts524j1n8"
+  ],
+  "openrouter": [
+   "sk-or-v1-",
+   "vfxw4qojag0wkar6hc1wvdg6efl2c2phhcatqlzsacwgivurmg5edzt5ig30cwgx"
+  ],
+  "google": [
+   "AIza",
+   "Jef_5-ClxQJtOA5HbVS5kMoRjriaBb47e-o"
+  ],
+  "groq": [
+   "gsk_",
+   "dwzitFVcWj77Ft2DnIto6ym91AC2KMiIUhABEiYCiUxU9nTs4Q5O"
+  ],
+  "xai": [
+   "xai-",
+   "bDkLgTUKktuYZaLhhqWVvKAidyF6rReJamFnqwL3Sz8djEpMbTGQKSIMmlR8xhFE8tvbbZRyWYQXfT8V"
+  ],
+  "hf": [
+   "hf_",
+   "jbVk65ok1saZtAodaZXYm4wIq0Cd8RMigI"
+  ],
+  "mistral": [
+   "",
+   "RzRewpO1mV41k5JwUsH1P7iTUpgI2bia"
+  ],
+  "azure": [
+   "",
+   "4ufdxsf6vwpn8nhsvqrcyhvar1pmbx5t"
+  ]
+ },
+ "cases": [
+  {
+   "name": "windows: registry env + fixed files of two users",
+   "os": "windows",
+   "homes": {
+    "alice": {
+     ".codex/auth.json": "{\n  \"OPENAI_API_KEY\": \"${openai_proj}\"\n}\n",
+     "AppData/Roaming/Code/User/settings.json": "{\"ext.anthropic.apiKey\": \"${anthropic}\", \"gemini.key\":\"${google}\"}",
+     ".claude.json": "{\"primaryApiKey\": \"${anthropic2}\", \"projects\": {\"x\": {\"history\": [{\"display\": \"use ${groq} please\"}]}}}",
+     ".env": "MISTRAL_API_KEY=${mistral}\r\nAZURE_OPENAI_API_KEY='${azure}'\r\nOPENAI_API_KEY=sk-...\r\nHF_TOKEN=hf_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\nOPENAI_API_KEY=sk-your-openai-key-goes-here-now\r\nCLAUDE_CODE_OAUTH_TOKEN=${oauth}\r\n",
+     ".aider.conf.yml": "openai-api-key: ${openai_proj}\n",
+     ".continue/config.yaml": "models:\n  - apiKey: ${openrouter}\n  - apiKey: \"${xai}\"\n# ${hf}\n",
+     ".bashrc": "export OPENAI_API_KEY=${openai_plain}\n",
+     "Documents/keys.txt": "${openai_plain}\n"
+    },
+    "bob": {
+     ".codex/auth.json": "{\"OPENAI_API_KEY\":\"${openai_proj}\"}",
+     "AppData/Roaming/Cursor/User/settings.json": "{\"k\": \"${anthropic_admin}\"}",
+     ".config/openai": ""
+    }
+   },
+   "env": [
+    {
+     "scope": "machine",
+     "user": "",
+     "name": "OPENAI_API_KEY",
+     "value": "${openai_svc}"
+    },
+    {
+     "scope": "machine",
+     "user": "",
+     "name": "GROQ_API_KEY",
+     "value": "\"${groq}\""
+    },
+    {
+     "scope": "machine",
+     "user": "",
+     "name": "Path",
+     "value": "C:\\Windows\\system32;C:\\Program Files\\Some_Long_Folder_Name_Here"
+    },
+    {
+     "scope": "user",
+     "user": "alice",
+     "name": "OPENAI_API_KEY",
+     "value": "${openai_svc}"
+    },
+    {
+     "scope": "user",
+     "user": "alice",
+     "name": "MISTRAL_API_KEY",
+     "value": "${openai_plain}"
+    },
+    {
+     "scope": "user",
+     "user": "bob",
+     "name": "AZURE_OPENAI_API_KEY",
+     "value": " ${azure} "
+    }
+   ],
+   "expect": [
+    {
+     "provider": "azure_openai",
+     "fp": "5599a7eb7c9b3d5f45e13c1f419ef183",
+     "hint": "bx5t",
+     "kind": "env",
+     "where": "AZURE_OPENAI_API_KEY",
+     "scope": "user",
+     "user": "bob",
+     "app": null
+    },
+    {
+     "provider": "groq",
+     "fp": "424ee3ba66460a9f40d63e000e4c917f",
+     "hint": "4Q5O",
+     "kind": "env",
+     "where": "GROQ_API_KEY",
+     "scope": "machine",
+     "user": null,
+     "app": null
+    },
+    {
+     "provider": "openai",
+     "fp": "5a31fb22ffed44b3b67622d8f07b020a",
+     "hint": "gUfA",
+     "kind": "env",
+     "where": "MISTRAL_API_KEY",
+     "scope": "user",
+     "user": "alice",
+     "app": null
+    },
+    {
+     "provider": "openai",
+     "fp": "89b1e3b1612bbf622cde412f97866714",
+     "hint": "OHPD",
+     "kind": "env",
+     "where": "OPENAI_API_KEY",
+     "scope": "machine",
+     "user": null,
+     "app": null
+    },
+    {
+     "provider": "openai",
+     "fp": "83467453c71fd14dec758663585cdbdc",
+     "hint": "me5h",
+     "kind": "file",
+     "where": "~/.aider.conf.yml",
+     "scope": "user",
+     "user": "alice",
+     "app": "aider"
+    },
+    {
+     "provider": "anthropic",
+     "fp": "248834a632d55a867021e9d77cf8b279",
+     "hint": "Howx",
+     "kind": "file",
+     "where": "~/.claude.json",
+     "scope": "user",
+     "user": "alice",
+     "app": "claude_code"
+    },
+    {
+     "provider": "openai",
+     "fp": "83467453c71fd14dec758663585cdbdc",
+     "hint": "me5h",
+     "kind": "file",
+     "where": "~/.codex/auth.json",
+     "scope": "user",
+     "user": "alice",
+     "app": "codex"
+    },
+    {
+     "provider": "openrouter",
+     "fp": "1fcea16848f8aff798167c65f5fd2d4d",
+     "hint": "cwgx",
+     "kind": "file",
+     "where": "~/.continue/config.yaml",
+     "scope": "user",
+     "user": "alice",
+     "app": "continue"
+    },
+    {
+     "provider": "huggingface",
+     "fp": "3ac962f6b9a7b22ad76398277282b387",
+     "hint": "MigI",
+     "kind": "file",
+     "where": "~/.continue/config.yaml",
+     "scope": "user",
+     "user": "alice",
+     "app": "continue"
+    },
+    {
+     "provider": "xai",
+     "fp": "3d1be4027f65edb867be8d68b615e70a",
+     "hint": "fT8V",
+     "kind": "file",
+     "where": "~/.continue/config.yaml",
+     "scope": "user",
+     "user": "alice",
+     "app": "continue"
+    },
+    {
+     "provider": "azure_openai",
+     "fp": "5599a7eb7c9b3d5f45e13c1f419ef183",
+     "hint": "bx5t",
+     "kind": "file",
+     "where": "~/.env",
+     "scope": "user",
+     "user": "alice",
+     "app": null
+    },
+    {
+     "provider": "mistral",
+     "fp": "72e10e06eefc5f2404ca3ac2c3a3d899",
+     "hint": "2bia",
+     "kind": "file",
+     "where": "~/.env",
+     "scope": "user",
+     "user": "alice",
+     "app": null
+    },
+    {
+     "provider": "google",
+     "fp": "27c7ffd678414580a511f51cbe80bbc9",
+     "hint": "7e-o",
+     "kind": "file",
+     "where": "~/AppData/Roaming/Code/User/settings.json",
+     "scope": "user",
+     "user": "alice",
+     "app": "vscode"
+    },
+    {
+     "provider": "anthropic",
+     "fp": "ff94c1077d0f4f3741eff2f3e0b788d0",
+     "hint": "u83a",
+     "kind": "file",
+     "where": "~/AppData/Roaming/Code/User/settings.json",
+     "scope": "user",
+     "user": "alice",
+     "app": "vscode"
+    },
+    {
+     "provider": "anthropic",
+     "fp": "6a3145af6e45648a6dbad8b0c70da700",
+     "hint": "w2C6",
+     "kind": "file",
+     "where": "~/AppData/Roaming/Cursor/User/settings.json",
+     "scope": "user",
+     "user": "bob",
+     "app": "cursor"
+    }
+   ]
+  },
+  {
+   "name": "linux: /etc/environment + shell export lines + fixed files",
+   "os": "linux",
+   "homes": {
+    "alice": {
+     ".bashrc": "export OPENAI_API_KEY=\"${openai_proj}\"\nOPENAI_API_KEY=${openai_plain}\n  export MISTRAL_API_KEY='${mistral}'\n",
+     ".zshrc": "export ANTHROPIC_API_KEY=${anthropic}\n",
+     ".config/Code/User/settings.json": "{\"g\": \"${google}\"}",
+     "AppData/Roaming/Code/User/settings.json": "{\"g\": \"${groq}\"}"
+    },
+    "carol": {
+     ".profile": "# keys\nexport ANTHROPIC_API_KEY=${anthropic}\n",
+     ".config/openai": "${openai_svc}\n",
+     ".config/shell_gpt/.sgptrc": "OPENAI_API_KEY=${openai_svc}\n"
+    }
+   },
+   "etc_environment": "PATH=\"/usr/local/sbin:/usr/local/bin\"\nHF_TOKEN=\"${hf}\"\nexport XAI_API_KEY=${xai}\n# OPENAI_API_KEY=${openai_plain}\n",
+   "expect": [
+    {
+     "provider": "anthropic",
+     "fp": "ff94c1077d0f4f3741eff2f3e0b788d0",
+     "hint": "u83a",
+     "kind": "env",
+     "where": "ANTHROPIC_API_KEY",
+     "scope": "user",
+     "user": "alice",
+     "app": null
+    },
+    {
+     "provider": "huggingface",
+     "fp": "3ac962f6b9a7b22ad76398277282b387",
+     "hint": "MigI",
+     "kind": "env",
+     "where": "HF_TOKEN",
+     "scope": "machine",
+     "user": null,
+     "app": null
+    },
+    {
+     "provider": "mistral",
+     "fp": "72e10e06eefc5f2404ca3ac2c3a3d899",
+     "hint": "2bia",
+     "kind": "env",
+     "where": "MISTRAL_API_KEY",
+     "scope": "user",
+     "user": "alice",
+     "app": null
+    },
+    {
+     "provider": "openai",
+     "fp": "83467453c71fd14dec758663585cdbdc",
+     "hint": "me5h",
+     "kind": "env",
+     "where": "OPENAI_API_KEY",
+     "scope": "user",
+     "user": "alice",
+     "app": null
+    },
+    {
+     "provider": "xai",
+     "fp": "3d1be4027f65edb867be8d68b615e70a",
+     "hint": "fT8V",
+     "kind": "env",
+     "where": "XAI_API_KEY",
+     "scope": "machine",
+     "user": null,
+     "app": null
+    },
+    {
+     "provider": "google",
+     "fp": "27c7ffd678414580a511f51cbe80bbc9",
+     "hint": "7e-o",
+     "kind": "file",
+     "where": "~/.config/Code/User/settings.json",
+     "scope": "user",
+     "user": "alice",
+     "app": "vscode"
+    },
+    {
+     "provider": "openai",
+     "fp": "89b1e3b1612bbf622cde412f97866714",
+     "hint": "OHPD",
+     "kind": "file",
+     "where": "~/.config/openai",
+     "scope": "user",
+     "user": "carol",
+     "app": null
+    },
+    {
+     "provider": "openai",
+     "fp": "89b1e3b1612bbf622cde412f97866714",
+     "hint": "OHPD",
+     "kind": "file",
+     "where": "~/.config/shell_gpt/.sgptrc",
+     "scope": "user",
+     "user": "carol",
+     "app": "shell_gpt"
+    }
+   ]
+  },
+  {
+   "name": "darwin: Library/Application Support settings",
+   "os": "darwin",
+   "homes": {
+    "dave": {
+     "Library/Application Support/Windsurf/User/settings.json": "{\"k\":\"${anthropic}\"}",
+     ".config/Windsurf/User/settings.json": "{\"k\":\"${google}\"}"
+    }
+   },
+   "etc_environment": "",
+   "expect": [
+    {
+     "provider": "anthropic",
+     "fp": "ff94c1077d0f4f3741eff2f3e0b788d0",
+     "hint": "u83a",
+     "kind": "file",
+     "where": "~/Library/Application Support/Windsurf/User/settings.json",
+     "scope": "user",
+     "user": "dave",
+     "app": "windsurf"
+    }
+   ]
+  }
+ ]
+}

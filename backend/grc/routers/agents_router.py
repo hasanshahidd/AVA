@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.4.7"
+AGENT_VERSION = "1.4.8"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -1034,6 +1034,51 @@ def _store_ai_net(db: Session, agent, body: Dict[str, Any]) -> Dict[str, Any]:
     if host is None or host.tenant_id != agent.tenant_id:
         raise HTTPException(409, "report the host first")
     return {"ok": True, **store_push(db, agent.tenant_id, host, body, "agent")}
+
+
+AI_KEYS_MAX_BODY = 1 << 20        # 500 items of short fields is well under 1 MB
+
+
+@router.post("/ai-keys")
+async def agent_ai_keys(request: Request, authorization: Optional[str] = Header(default=None),
+                        db: Session = Depends(get_db)):
+    """AI provider keys found on the agent's host: {"scanned_at", "items": [...]}, the full current set (places not
+    reported any more are marked gone). Only a fingerprint and the last 4 characters of each key; never the key."""
+    from starlette.concurrency import run_in_threadpool
+    agent = await run_in_threadpool(_agent_by_api_token, db, authorization)
+    raw = bytearray()
+    async for part in request.stream():
+        raw += part
+        if len(raw) > AI_KEYS_MAX_BODY:
+            raise HTTPException(413, "push too large")
+    try:
+        body = json.loads(bytes(raw))
+    except ValueError:
+        raise HTTPException(400, "not JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "expected an object")
+    return await run_in_threadpool(_store_ai_keys, db, agent, body)
+
+
+def _store_ai_keys(db: Session, agent, body: Dict[str, Any]) -> Dict[str, Any]:
+    from grc.modules.ai_inventory.service import ai_discovery_enabled
+    from grc.modules.ai_keys.service import InvalidSightings, store_sightings
+    if not ai_discovery_enabled(db, agent.tenant_id):
+        raise HTTPException(409, "AI discovery is off for this tenant")
+    host = db.get(ITAsset, agent.asset_id) if agent.asset_id else None
+    if host is None or host.tenant_id != agent.tenant_id:
+        raise HTTPException(409, "report the host first")
+    scanned_at = None
+    if body.get("scanned_at") is not None:
+        try:
+            scanned_at = datetime.fromisoformat(str(body["scanned_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(422, "scanned_at is an ISO 8601 time")
+    try:
+        return {"ok": True, **store_sightings(db, agent.tenant_id, host.id, body.get("items"), "agent", scanned_at)}
+    except InvalidSightings as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc))
 
 
 @router.get("/collect-script/{os_family}", response_class=PlainTextResponse)

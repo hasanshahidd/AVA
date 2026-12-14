@@ -1,17 +1,17 @@
 'use client';
 
-/** The AI Overview's usage parts: what needs attention, usage over time per app, rule hits and the findings they
+/** The AI Overview's usage parts: usage over time per app, rule hits and the findings they
  *  raised, the top apps / people / PCs and models by spend. Data: GET /ai-observability/summary (one range; every
  *  usage number on the page comes from it, so they agree), plus the overview's inventory for approval badges. */
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { AlertOctagon, AlertTriangle, ArrowRight, CheckCircle2, Info, type LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { focusRing } from '@/lib/interactive/tokens';
 import { compact, usd } from '../../assets/_ai/AiActivity';
 import type { AiApprovalStatus } from '../../assets/_ai/aiApi';
-import { RULE_LABEL, type RuleKey, type UsageSummary } from '../observability/_api';
+import { RULE_LABEL, type RuleKey } from '../observability/_api';
+import type { UsageSummary } from './_summary';
 import { LINK, MUTED, PanelEmpty } from './_parts';
 
 export type Metric = 'turns' | 'tokens' | 'cost_usd';
@@ -34,51 +34,6 @@ export function fillDays(s: UsageSummary): UsageSummary['days'] {
     out.push(have.get(day) ?? { day, turns: 0, tokens: 0, cost_usd: 0, rule_hits: 0, by_app: {} });
   }
   return out;
-}
-
-// ─── needs your attention ───────────────────────────────────────────────────
-
-export type Tone = 'critical' | 'serious' | 'warning' | 'info';
-export type AttentionItem = { key: string; tone: Tone; text: ReactNode; detail?: ReactNode; href: string; action: string };
-const TONE: Record<Tone, { icon: LucideIcon; ink: string; bg: string; label: string }> = {
-  critical: { icon: AlertOctagon, ink: '#B23A3A', bg: '#FBEAEA', label: 'Critical' },
-  serious: { icon: AlertTriangle, ink: '#A4511F', bg: '#FCEEE4', label: 'Serious' },
-  warning: { icon: AlertTriangle, ink: '#9A6410', bg: '#FDF4E3', label: 'Warning' },
-  info: { icon: Info, ink: '#2E63A8', bg: '#E9F1FB', label: 'To set up' },
-};
-const ORDER: Tone[] = ['critical', 'serious', 'warning', 'info'];
-
-export function Attention({ items }: { items: AttentionItem[] }) {
-  const sorted = [...items].sort((a, b) => ORDER.indexOf(a.tone) - ORDER.indexOf(b.tone));
-  return (
-    <section aria-labelledby="ai-attention" className="rounded-[13px] border border-[#E2E5EC] bg-white px-3 py-2" data-ai-attention>
-      <h2 id="ai-attention" className="m-0 pb-1 text-[12px] font-bold uppercase tracking-[.05em] text-[#334155]">Needs your attention</h2>
-      {!sorted.length ? (
-        <p className="m-0 flex items-center gap-1.5 py-1 text-[12.5px] text-[#1F7A54]"><CheckCircle2 className="h-4 w-4" aria-hidden />Nothing needs you now.</p>
-      ) : (
-        <ul className="m-0 grid list-none gap-1 p-0 lg:grid-cols-2">
-          {sorted.map((i) => {
-            const t = TONE[i.tone];
-            const I = t.icon;
-            return (
-              <li key={i.key} data-ai-attention-item={i.key}>
-                <Link href={i.href} className={`group flex items-center gap-2 rounded-[9px] border border-transparent px-2 py-1.5 no-underline hover:border-[#D5DBE3] ${focusRing}`} style={{ background: t.bg }}>
-                  <I className="h-4 w-4 shrink-0" style={{ color: t.ink }} aria-hidden />
-                  <span className="sr-only">{t.label}:</span>
-                  <span className="min-w-0 flex-1 text-[12.5px] leading-snug text-[#0F172A]">
-                    {i.text}{i.detail && <span className="block text-[11px] text-[#475569]">{i.detail}</span>}
-                  </span>
-                  <span className="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] font-semibold" style={{ color: t.ink }}>
-                    {i.action}<ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden />
-                  </span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
 }
 
 // ─── usage over time ────────────────────────────────────────────────────────

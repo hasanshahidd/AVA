@@ -39,7 +39,8 @@ export function RecentState({ s }: { s: Source }) {
 
 /** The sources a tab's PC / Source / Stream filters keep. */
 export const inScope = (s: Source, f: Filters) =>
-  (!f.host_id || s.host_asset_id === f.host_id) && (!f.source_id || s.id === f.source_id) && (!f.stream || (s.stream ?? DEFAULT_STREAM) === f.stream);
+  (!f.host_id || s.host_asset_id === f.host_id) && (!f.source_id || s.id === f.source_id) && (!f.stream || (s.stream ?? DEFAULT_STREAM) === f.stream)
+  && (!f.app || (s.catalogue_key ?? s.label) === f.app) && (!f.model || s.models.includes(f.model));
 
 /** The /sources list; while a history is being read it refreshes every 10 s, else every minute. */
 export function useSources() {

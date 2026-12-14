@@ -33,14 +33,15 @@ import {
   aiItem, aiItemKey, aiOverview, aiOverviewKey, catLabel, fmtWhen, isGatewayRow, registerHref, SOURCE_LABEL,
   type AiApprovalStatus, type AiOverview, type AiOverviewItem, type AiSource,
 } from '../../assets/_ai/aiApi';
-import { getSettings, getSummary, QK, RULE_LABEL, summaryKey, type Range, type RuleKey, type UsageSummary } from '../observability/_api';
-import { getBypass } from '../gateway/_api';
+import { getSettings, QK, RULE_LABEL, type Range, type RuleKey } from '../observability/_api';
+import { getBypass, type Bypass } from '../gateway/_api';
+import { getSummary, summaryKey, type UsageSummary } from './_summary';
+import { Attention, AttentionDrawer, type AttentionItem } from './_attention';
 import {
   Bars, Delta, EvaluationsPanel, EventsList, GatewayPanel, HostsTable, Kpi, LINK, Panel, PanelEmpty, Spark, TrendChart, trendSince, ViewAll,
 } from './_parts';
 import {
-  ApprovalBadge, appMark, Attention, METRIC_LABEL, ModelsPanel, RulesPanel, seriesOf, TopList, UsageChart,
-  type AttentionItem, type Metric,
+  ApprovalBadge, appMark, METRIC_LABEL, ModelsPanel, RulesPanel, seriesOf, TopList, UsageChart, type Metric,
 } from './_usage';
 
 const HOSTS_SHOWN = 8;
@@ -100,38 +101,51 @@ function ItemDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   );
 }
 
-/** What needs someone now, from every source on the page; a control that matters and is off is one of them. */
-function attentionItems(d: AiOverview, s: UsageSummary | undefined, masking: boolean | null, bypassPcs: number, rangeLabel: string): AttentionItem[] {
+const names = (xs: (string | null | undefined)[], most = 3) => {
+  const u = Array.from(new Set(xs.filter((x): x is string => !!x)));
+  return u.slice(0, most).join(', ') + (u.length > most ? ` and ${u.length - most} more` : '');
+};
+
+/** What needs someone now, from every source on the page; a control that matters and is off is one of them.
+ *  Every tile: a title line and one detail line (the tiles are the same height); it opens its drawer (_attention). */
+function attentionItems(d: AiOverview, s: UsageSummary | undefined, masking: boolean | null, bypass: Bypass | undefined, rangeLabel: string): AttentionItem[] {
   const k = d.kpis;
   const out: AttentionItem[] = [];
   const open = s?.open_findings;
   const leaks = open?.by_rule.data_leak ?? 0;
   if (leaks) {
     const hits = s?.rules.filter((r) => r.rule === 'data_leak').reduce((n, r) => n + r.count, 0) ?? 0;
-    out.push({ key: 'data-leak', tone: 'critical', href: '/ai/observability?tab=rules', action: 'Review',
+    out.push({ key: 'data-leak', where: 'AI Observability > Rules', tone: 'critical', href: '/ai/observability?tab=rules', action: 'Review', label: 'Secret or personal data sent to an AI app',
       text: <><b>{plural(leaks, 'open finding')}</b>: secret or personal data sent to an AI app</>,
-      detail: hits ? `${compact(hits)} hits ${rangeLabel}` : undefined });
+      detail: hits ? `${compact(hits)} hits ${rangeLabel}` : 'No new hit in this period; the findings are still open' });
   }
   const otherOpen = Object.entries(open?.by_rule ?? {}).filter(([r, n]) => r !== 'data_leak' && n) as [RuleKey, number][];
   if (otherOpen.length) {
-    out.push({ key: 'rule-findings', tone: 'serious', href: '/ai/observability?tab=rules', action: 'Review',
+    out.push({ key: 'rule-findings', where: 'AI Observability > Rules', tone: 'serious', href: '/ai/observability?tab=rules', action: 'Review', label: 'Open findings from other AI usage rules',
       text: <><b>{plural(otherOpen.reduce((n, [, c]) => n + c, 0), 'open finding')}</b> from other AI usage rules</>,
       detail: otherOpen.map(([r, n]) => `${RULE_LABEL[r] ?? r}: ${n}`).join(' · ') });
   }
-  if (k.exposed) out.push({ key: 'exposed', tone: 'serious', href: registerHref({ exposed: '1' }), action: 'See them',
-    text: <><b>{plural(k.exposed, 'AI item')}</b> answer on the network: other machines can call them</> });
-  if (masking === false) out.push({ key: 'masking', tone: 'serious', href: '/ai/observability?tab=rules', action: 'Turn on',
-    text: <>Chat text is kept <b>without masking</b> personal data and secrets</> });
-  if (k.unapproved) out.push({ key: 'unapproved', tone: 'warning', href: registerHref({ unapproved: '1' }), action: 'Decide',
-    text: <><b>{plural(k.unapproved, 'AI tool')}</b> not approved (rejected or not reviewed yet)</> });
-  if (d.evaluations?.fail) out.push({ key: 'eval-fail', tone: 'warning', href: '/ai/evaluations?gate=fail', action: 'Open',
-    text: <><b>{plural(d.evaluations.fail, 'model')}</b> failed their latest evaluation gate</> });
-  if (bypassPcs) out.push({ key: 'bypass', tone: 'warning', href: '/ai/gateway?tab=bypass', action: 'See them',
-    text: <><b>{plural(bypassPcs, 'PC')}</b> call AI providers around the gateway (last 7 days)</> });
-  if (d.governance && d.gateway && !d.gateway.routes.length) out.push({ key: 'gateway', tone: 'info', href: '/ai/gateway?tab=routes', action: 'Set up',
-    text: <>AI gateway not set up: staff reach AI providers with their own keys, outside CAIVA&apos;s guardrails</> });
-  if (s && !s.totals.turns && !s.apps.length) out.push({ key: 'usage', tone: 'info', href: '/ai/observability?tab=onboarding', action: 'Set up',
-    text: <>No AI usage read yet: connect the CAIVA agent or an app&apos;s telemetry to see who uses AI and how</> });
+  const exposed = d.items.filter((i) => i.exposed);
+  if (k.exposed) out.push({ key: 'exposed', where: 'the AI register', tone: 'serious', href: registerHref({ exposed: '1' }), action: 'See them', label: 'AI servers answering on the network',
+    text: <><b>{plural(k.exposed, 'AI item')}</b> answer on the network</>, detail: `Other machines can call them: ${names(exposed.map((i) => i.name))}` });
+  if (masking === false) out.push({ key: 'masking', where: 'AI Observability > Rules', tone: 'serious', href: '/ai/observability?tab=rules', action: 'Turn on', label: 'Chat text kept without masking',
+    text: <>Chat text is kept <b>without masking</b></>, detail: 'Personal data in captured chats stays readable' });
+  const unapproved = d.items.filter((i) => i.unapproved);
+  const rejected = unapproved.filter((i) => i.approval === 'rejected').length;
+  if (k.unapproved) out.push({ key: 'unapproved', where: 'AI Observability > AI tools', tone: 'warning', href: '/ai/observability?tab=tools', action: 'Decide', label: 'AI tools not approved',
+    text: <><b>{plural(k.unapproved, 'AI tool')}</b> not approved (rejected or not reviewed yet)</>,
+    detail: `${rejected.toLocaleString()} rejected · ${(unapproved.length - rejected).toLocaleString()} not reviewed: ${names(unapproved.map((i) => i.name), 2)}` });
+  if (d.evaluations?.fail) out.push({ key: 'eval-fail', where: 'LLM evaluations', tone: 'warning', href: '/ai/evaluations?gate=fail', action: 'Open', label: 'Models that failed their evaluation gate',
+    text: <><b>{plural(d.evaluations.fail, 'model')}</b> failed their latest evaluation gate</>,
+    detail: names((d.evaluations.recent ?? []).filter((x) => x.gate === 'fail').map((x) => x.model)) || 'See the latest runs' });
+  const bypassPcs = new Set((bypass?.rows ?? []).map((r) => r.host_id)).size;
+  if (bypassPcs) out.push({ key: 'bypass', where: 'AI gateway > Bypassing the gateway', tone: 'warning', href: '/ai/gateway?tab=bypass', action: 'See them', label: 'PCs calling AI providers around the gateway',
+    text: <><b>{plural(bypassPcs, 'PC')}</b> call AI providers around the gateway (last 7 days)</>,
+    detail: `${names(bypass!.rows.map((r) => r.service_name))} · ${plural(bypass!.programs, 'program')}` });
+  if (d.governance && d.gateway && !d.gateway.routes.length) out.push({ key: 'gateway', where: 'AI gateway > Routes', tone: 'info', href: '/ai/gateway?tab=routes', action: 'Set up', label: 'Set up the AI gateway',
+    text: <><b>AI gateway</b> not set up</>, detail: <>Staff reach AI providers with their own keys, outside CAIVA&apos;s guardrails</> });
+  if (s && !s.totals.turns && !s.apps.length) out.push({ key: 'usage', where: 'AI Observability > Connect', tone: 'info', href: '/ai/observability?tab=onboarding', action: 'Set up', label: 'Connect AI usage',
+    text: <><b>No AI usage</b> read yet</>, detail: <>Connect the CAIVA agent or an app&apos;s telemetry to see who uses AI and how</> });
   return out;
 }
 
@@ -148,6 +162,7 @@ export default function AiOverviewPage() {
   const settings = useQuery({ queryKey: QK.settings, queryFn: getSettings, enabled: gov, staleTime: 300_000, retry: false });
   const bypass = useQuery({ queryKey: ['ai-gateway', 'bypass', '7d'], queryFn: () => getBypass('7d'), enabled: gov, staleTime: 300_000, retry: false });
   const [pick, setPick] = useUrlState<string>('ai.pick', '');
+  const [attn, setAttn] = useUrlState<string>('attn', '');
   const [allHosts, setAllHosts] = useState(false);
   const router = useRouter();
   const [installed, setInstalled] = useUrlState<InstalledTab>('installed', 'trend', INSTALLED_TABS.map((t) => t.value), 'replace');
@@ -215,8 +230,8 @@ export default function AiOverviewPage() {
   const ev = d.evaluations ?? null;
   const gw = d.gateway ?? null;
   const masking = settings.data ? (settings.data.capture_text ? settings.data.pii_mask : true) : null;
-  const bypassPcs = new Set((bypass.data?.rows ?? []).map((r) => r.host_id)).size;
-  const attention = attentionItems(d, s, masking, bypassPcs, rangeLabel);
+  const attention = attentionItems(d, s, masking, bypass.data, rangeLabel);
+  const attnItem = attention.find((i) => i.key === attn);
   const used = !!s && (s.totals.turns > 0 || s.totals.rule_hits > 0);
   const days = s ? s.days : [];
   const series = s ? seriesOf(s) : null;
@@ -241,7 +256,7 @@ export default function AiOverviewPage() {
           </div>
         ) : (
           <div className="flex flex-col gap-3 pb-3 pt-0.5">
-            {(gov ? !sq.isLoading : true) && <Attention items={attention} />}
+            {(gov ? !sq.isLoading : true) && <Attention items={attention} onOpen={setAttn} />}
 
             <section aria-label="Headline figures" className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6" style={{ gridAutoRows: '1fr' }} data-ai-kpis>
               <Kpi n={k.tools.toLocaleString()} label="AI apps" icon={Sparkles} href={registerHref()}
@@ -416,6 +431,7 @@ export default function AiOverviewPage() {
           <EventsList events={d.events} onOpen={(id) => { setAllEvents(false); setPick(id); }} known={(id) => items.has(id)} />
         </RightSlidePanel>
       )}
+      {attnItem && <AttentionDrawer item={attnItem} d={d} bypass={bypass.data} onClose={() => setAttn(null)} onOpenItem={(id) => { setAttn(null); setPick(id); }} />}
       {pick && <ItemDrawer id={pick} onClose={() => setPick(null)} />}
     </div>
   );

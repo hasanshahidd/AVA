@@ -165,7 +165,7 @@ function CostLimit({ meta }: { meta?: Meta }) {
 }
 
 const FIRST_STEPS: { icon: typeof PlugZap; title: string; text: string; href: string; link: string }[] = [
-  { icon: PlugZap, title: 'Connect a model', text: 'Add the AI service you want to test (and one to act as judge) under Administration → AI model connections.', href: '/admin/ai-models', link: 'AI model connections' },
+  { icon: PlugZap, title: 'Connect a model', text: 'Add the AI service you want to test (and one to act as judge) under AI gateway → Providers.', href: '/ai/gateway?tab=providers', link: 'AI provider accounts' },
   { icon: BookOpen, title: 'Pick the exam', text: 'A dataset holds the exam questions. Start with the built-in CAIVA baseline, or write your own.', href: '/ai/evaluations/datasets', link: 'See the datasets' },
   { icon: Gavel, title: 'Choose a judge and start', text: 'A second model marks every answer with the scorers you tick. Results and a pass / fail gate appear here.', href: '/ai/evaluations/scorers', link: 'See the scorers' },
 ];

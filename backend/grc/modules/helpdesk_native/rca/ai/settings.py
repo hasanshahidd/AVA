@@ -192,7 +192,9 @@ def from_configuration(configuration: dict | None) -> AISettings | None:
 
 
 def load(tenant_id: str) -> AISettings | None:
-    return from_configuration(get_tenant_config(tenant_id))
+    """None: the Help Desk uses CAIVA's own AI (the server's key), like every other CAIVA feature. Settings a tenant
+    saved on the old Administration → AI provider page stay stored but are no longer read (owner, 2026-12-14)."""
+    return None
 
 
 def stored_masks(tenant_id: str) -> tuple[str, ...]:

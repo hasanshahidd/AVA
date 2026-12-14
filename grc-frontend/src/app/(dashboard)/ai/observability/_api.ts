@@ -8,8 +8,14 @@ export const RANGES = [{ value: '15m', label: '15 min' }, { value: '1h', label: 
   { value: '3d', label: '3 days' }, { value: '7d', label: '7 days' }, { value: '14d', label: '14 days' }, { value: '30d', label: '30 days' },
   { value: '60d', label: '2 months' }, { value: '90d', label: '3 months' }] as const;
 export const RANGE_KEYS: Range[] = RANGES.map((r) => r.value);
-/** The PC / Source / Stream / Sub-agent filters of the monitoring tabs (unset = all). host_id = the PC's asset id. */
-export type Filters = { host_id?: number; source_id?: number; stream?: string; agent?: string };
+/** The PC / App / Model / Source / Stream / Sub-agent filters of the monitoring tabs (unset = all). host_id = the PC's
+ *  asset id; app = the app's catalogue key (else its name) on any PC; model = the apps that called that model. */
+export type Filters = { host_id?: number; source_id?: number; stream?: string; agent?: string; app?: string; model?: string };
+/** A PC the PC filter found (GET /filter-options/pcs): apps = its AI sources. */
+export type PcHit = { host_id: number; name: string; ip: string | null; apps: number };
+/** The App and Model filters (one PC's, or the estate's), how many PCs there are, and the picked PC. */
+export type FilterOptions = { apps: { key: string; label: string; sources: number; pcs: number }[]; models: { model: string; sources: number }[];
+  pcs_total: number; pc: PcHit | null };
 /** How far a program's history on its PC has been read (bytes); percent null = size not known yet. */
 export type SyncProgress = { origin: 'agent' | 'agentless' | null; at: string | null; files: number | null; done: number; total: number; percent: number | null;
   /** bytes of new / last-24-hour history not read yet (null: an agent older than 1.4.4) */
@@ -266,6 +272,8 @@ export const QK = {
   graph: (r: Range, f: Filters) => ['ai-obs', 'graph', r, f] as const,
   behaviour: (r: Range, f: Filters) => ['ai-obs', 'behaviour', r, f] as const,
   sources: ['ai-obs', 'sources'] as const,
+  filterOptions: (hostId: number | null, stream: string) => ['ai-obs', 'filter-options', hostId, stream] as const,
+  pcs: (text: string, stream: string) => ['ai-obs', 'filter-pcs', text, stream] as const,
   settings: ['ai-obs', 'settings'] as const,
   evidence: (r: string, rule: string) => ['ai-obs', 'evidence', r, rule] as const,
   keys: ['ai-obs', 'keys'] as const,
@@ -320,6 +328,10 @@ export const getGraph = (range: Range, f: Filters) => get<Graph>('/graph', { ran
 export const getBehaviour = (range: Range, f: Filters) =>
   get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, ...f });
 export const getSources = () => get<{ sources: Source[]; can_edit: boolean }>('/sources');
+export const getFilterOptions = (hostId: number | null, stream: string) =>
+  get<FilterOptions>('/filter-options', { host_id: hostId ?? undefined, stream: stream || undefined });
+export const searchPcs = (text: string, stream: string) =>
+  get<{ total: number; rows: PcHit[] }>('/filter-options/pcs', { q: text || undefined, stream: stream || undefined });
 export const getSettings = () => get<Settings>('/settings');
 export const getEvidence = (range: string, rule: string) =>
   get<{ rows: RuleHit[]; total: number; by_rule: Record<string, number>; can_edit: boolean }>('/evidence', { range: range || undefined, rule: rule || undefined });

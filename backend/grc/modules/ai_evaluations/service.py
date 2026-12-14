@@ -604,7 +604,7 @@ def estimate(db: Session, tid: int, checked: Dict[str, Any]) -> Dict[str, Any]:
     j_usd = _usd(j.provider, checked["judge_model"], j_in, j_out, over)
     priced = ([] if cap else [(t_usd, t.provider, checked["target_model"])]) + [(j_usd, j.provider, checked["judge_model"])]
     notes = [f"No price is known for {m} ({conn_service.PROVIDERS.get(p, p)}): its calls are not in the total. "
-             "Set a price under Administration → AI model connections." for usd, p, m in priced if usd is None]
+             "Set a price under Administration → AI provider accounts." for usd, p, m in priced if usd is None]
     known = [x for x in (t_usd, j_usd) if x is not None]
     return {"prompts": len(items), "target_calls": 0 if cap else len(items), "judge_calls": j_calls,
             "tokens": {"target_in": t_in, "target_out": t_out, "judge_in": j_in, "judge_out": j_out},

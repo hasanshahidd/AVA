@@ -13,7 +13,7 @@ import zlib
 from datetime import datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import func, desc
+from sqlalchemy import desc, func, or_
 
 from ..models import (
     AIUsageEvent,
@@ -56,7 +56,7 @@ _MODULE_LABELS = {
     "unclassified": "Unclassified",
     "ai_evaluations": "LLM Evaluations",
     "ai_gateway": "AI Gateway",
-    "ai_models": "AI model connections",
+    "ai_models": "AI provider accounts",
     "ai_observability": "AI Observability",
 }
 
@@ -346,6 +346,7 @@ def build_overview(db, range_key: str, now: Optional[datetime] = None) -> dict:
             "over": projection > quota,
         },
         "series": series,
+        "gateway": _gateway_use(db, start, now),
         "consumers": consumers,
         "active_user_count": active_users,
     }
@@ -355,6 +356,31 @@ def build_overview(db, range_key: str, now: Optional[datetime] = None) -> dict:
 # Query helpers
 # ---------------------------------------------------------------------------
 
+GATEWAY = "ai_gateway"
+
+
+def _window(start, end) -> tuple:
+    """CAIVA's own features in [start, end): the bank's apps calling through the AI gateway are kept apart
+    (owner 2026-12-14): on CAIVA's key they are their own block (_gateway_use), on the bank's key not CAIVA's bill."""
+    return (AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end,
+            or_(AIUsageEvent.module_key.is_(None), AIUsageEvent.module_key != GATEWAY))
+
+
+def _gateway_use(db, start, end) -> dict:
+    """The bank's apps on CAIVA's key through the AI gateway: tokens, calls, cost (model price list) and per key."""
+    from .ai_usage import CONNECTION_SOURCE
+    q = (db.query(AIUsageEvent.actor_username, func.coalesce(func.sum(AIUsageEvent.total_tokens), 0),
+                  func.count(AIUsageEvent.id), func.coalesce(func.sum(AIUsageEvent.estimated_cost), 0))
+         .filter(AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end,
+                 AIUsageEvent.module_key == GATEWAY, AIUsageEvent.attribution_source != CONNECTION_SOURCE)
+         .group_by(AIUsageEvent.actor_username))
+    keys = sorted(({"key": (r[0] or "gateway key").removeprefix("gateway key ").strip() or "gateway key",
+                    "tokens": int(r[1] or 0), "calls": int(r[2] or 0), "cost": round(float(r[3] or 0), 6)}
+                   for r in q.all()), key=lambda k: k["tokens"], reverse=True)
+    return {"tokens": sum(k["tokens"] for k in keys), "calls": sum(k["calls"] for k in keys),
+            "cost": round(sum(k["cost"] for k in keys), 6), "keys": keys[:10]}
+
+
 def _totals(db, start, end):
     row = (
         db.query(
@@ -362,7 +388,7 @@ def _totals(db, start, end):
             func.count(AIUsageEvent.id),
             func.count(func.distinct(AIUsageEvent.actor_username)),
         )
-        .filter(AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end)
+        .filter(*_window(start, end))
         .one()
     )
     return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
@@ -373,7 +399,7 @@ def _connection_spend(db, start, end, cols) -> dict:
     from .ai_usage import CONNECTION_SOURCE
     q = (db.query(*cols, func.coalesce(func.sum(AIUsageEvent.total_tokens), 0),
                   func.coalesce(func.sum(AIUsageEvent.estimated_cost), 0))
-         .filter(AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end,
+         .filter(*_window(start, end),
                  AIUsageEvent.attribution_source == CONNECTION_SOURCE)
          .group_by(*cols))
     return {(tuple(r[:-2]) if len(cols) > 1 else r[0]): (int(r[-2] or 0), float(r[-1] or 0)) for r in q.all()}
@@ -382,7 +408,7 @@ def _connection_spend(db, start, end, cols) -> dict:
 def _grouped(db, start, end, cols):
     q = (
         db.query(*cols, func.coalesce(func.sum(AIUsageEvent.total_tokens), 0))
-        .filter(AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end)
+        .filter(*_window(start, end))
         .group_by(*cols)
     )
     return [tuple(r[:-1]) + (int(r[-1] or 0),) if len(cols) > 1 else (r[0], int(r[1] or 0)) for r in q.all()]
@@ -396,7 +422,7 @@ def _series(db, start, end, granularity):
     day_col = func.date(AIUsageEvent.occurred_at)
     rows = (
         db.query(day_col, AIUsageEvent.module_key, func.coalesce(func.sum(AIUsageEvent.total_tokens), 0))
-        .filter(AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end)
+        .filter(*_window(start, end))
         .group_by(day_col, AIUsageEvent.module_key)
         .all()
     )
@@ -427,7 +453,7 @@ def _hourly_series(db, start, end):
     """
     rows = (
         db.query(AIUsageEvent.occurred_at, AIUsageEvent.module_key, AIUsageEvent.total_tokens)
-        .filter(AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end)
+        .filter(*_window(start, end))
         .all()
     )
     start_hour = start.replace(minute=0, second=0, microsecond=0)
@@ -452,7 +478,7 @@ def _top_consumers(db, start, end, limit: int = 5):
             AIUsageEvent.actor_username,
             func.coalesce(func.sum(AIUsageEvent.total_tokens), 0),
         )
-        .filter(AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end)
+        .filter(*_window(start, end))
         .group_by(AIUsageEvent.actor_user_id, AIUsageEvent.actor_username)
         .order_by(desc(func.sum(AIUsageEvent.total_tokens)))
         .all()

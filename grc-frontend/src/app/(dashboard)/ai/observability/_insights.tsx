@@ -5,7 +5,7 @@
  *  percentiles by model, spend and tokens by model and by source, and the data-health checks. Tokens and cost come
  *  from the spans, or from the source's metrics when its spans carry none. Policy hits (the PC usage rules' hits) close
  *  the page. */
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from 'recharts';
@@ -36,6 +36,9 @@ function hm(s: number): string {
  *  failed answers apart from failed tool steps. Missing: the older fields are used, worded for what they mean. */
 type Totals2 = Totals & { sources_active?: number; unpriced_calls?: number; cache_write?: number;
   answer_errors?: number; answer_error_rate?: number; tool_steps?: number; tool_step_errors?: number };
+
+/** More tiles than this in one row leaves each too narrow for its label: they take two rows. */
+const ONE_ROW = 8;
 
 function kpis(d: Insights): Kpi[] {
   const t: Totals2 = d.totals;
@@ -184,7 +187,9 @@ export function InsightsTab({ range, filters, openSessions, goConnect }: { range
   const tiles = kpis(d);
   return (
     <div className="flex flex-col gap-3" data-obs-insights>
-      <div className={`grid grid-cols-2 gap-2 ${tiles.length > 7 ? 'sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9' : 'sm:grid-cols-4 xl:grid-cols-7'}`}>
+      {/* equal columns, no holes: up to ONE_ROW tiles in one row from 2xl, else two even rows; two columns on a phone */}
+      <div className="grid grid-cols-2 gap-2 sm:[grid-template-columns:repeat(var(--half),minmax(0,1fr))] 2xl:[grid-template-columns:repeat(var(--n),minmax(0,1fr))]"
+        style={{ '--n': tiles.length <= ONE_ROW ? tiles.length : Math.ceil(tiles.length / 2), '--half': Math.ceil(tiles.length / 2) } as CSSProperties} data-obs-kpis>
         {tiles.map((k) => <KpiTile key={k.label} k={k} pending={!!note} />)}
       </div>
       <div className="grid gap-3 xl:grid-cols-2">

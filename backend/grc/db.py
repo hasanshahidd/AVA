@@ -693,6 +693,11 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_ai_observability_schema(engine)
         except Exception:
             logger.exception("AI observability schema ensure failed for slug=%s", slug)
+        try:
+            from .modules.ai_keys.schema import ensure as _ensure_ai_keys_schema
+            _ensure_ai_keys_schema(engine)
+        except Exception:
+            logger.exception("AI keys schema ensure failed for slug=%s", slug)
         # Ava: compliance schema self-heal removed with the compliance module.
         try:
             from .modules.identity.schema_migrations import (

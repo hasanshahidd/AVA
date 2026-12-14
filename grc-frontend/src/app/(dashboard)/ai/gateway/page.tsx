@@ -4,7 +4,8 @@
  *  "Health now" and a By PC view), the request log (with each call's PC, and its prompt and reply for
  *  administrators), gateway keys, routes, settings, programs going around the gateway, and the "Connect your app"
  *  help panel in the header. */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Network, Plug } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { OneWindow } from '@/components/interactive/OneWindow';
@@ -20,15 +21,21 @@ import { RequestDrawer } from './_detail';
 import { KeysTab } from './_keys';
 import { RoutesTab } from './_routes';
 import { SettingsTab } from './_settings';
+import { ProvidersTab } from './_providers';
 
 const TABS = [
   { key: 'overview', label: 'Overview' }, { key: 'requests', label: 'Request log' }, { key: 'keys', label: 'Keys & access' },
-  { key: 'routes', label: 'Routes' }, { key: 'settings', label: 'Settings' }, { key: 'bypass', label: 'Bypassing the gateway' },
+  { key: 'routes', label: 'Routes' }, { key: 'providers', label: 'Providers' }, { key: 'settings', label: 'Settings' }, { key: 'bypass', label: 'Bypassing the gateway' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
+/** Old ?tab= values of tabs that moved to another page. Keys on PCs is AI Observability's: it needs no gateway. */
+const MOVED: Record<string, string> = { pckeys: '/ai/observability?tab=keys' };
 
 export default function AiGatewayPage() {
+  const router = useRouter();
+  const rawTab = useSearchParams()?.get('tab') ?? '';
+  useEffect(() => { if (MOVED[rawTab]) router.replace(MOVED[rawTab]); }, [rawTab, router]);
   const [tab, setTab] = useUrlState<Tab>('tab', 'overview', TAB_KEYS);
   const [range, setRange] = useUrlState<Range>('range', '24h', ['24h', '7d', '30d'], 'replace');
   const [by, setBy] = useUrlState<SplitBy>('by', 'model', ['model', 'key', 'app', 'user'], 'replace');
@@ -78,6 +85,7 @@ export default function AiGatewayPage() {
         {tab === 'requests' && <RequestsTab key={preset.n} preset={preset.f} openRequest={(id) => setReq(String(id))} />}
         {tab === 'keys' && <KeysTab openRequests={openRequests} />}
         {tab === 'routes' && <RoutesTab />}
+        {tab === 'providers' && <ProvidersTab />}
         {tab === 'settings' && <SettingsTab />}
         {tab === 'bypass' && <BypassTab goRoutes={() => setTab('routes')} />}
       </OneWindow>

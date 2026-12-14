@@ -74,11 +74,16 @@ SUPERSEDE_LEAKS = (
 )
 
 # the Claude app's own summary jobs stored before they were told apart, whose files are gone (no re-read reaches them):
-# no prompt of a person and its prompt is the job's. Not listed (merged_into = 0); set it back to NULL to list one again
-HIDE_APP_JOBS = ("UPDATE grc_ai_obs_sessions SET merged_into = 0 WHERE merged_into IS NULL AND turns = 0 AND EXISTS ("
+# its prompt is the job's and it holds no other prompt (a job whose model call failed made one turn of its own).
+# Not listed (merged_into = 0); set it back to NULL to list one again
+_JOB_TEXT = "'Below is a conversation log from a Claude Code coding session%'"
+HIDE_APP_JOBS = ("UPDATE grc_ai_obs_sessions SET merged_into = 0 WHERE merged_into IS NULL AND EXISTS ("
                  "SELECT 1 FROM grc_ai_obs_turns t JOIN grc_ai_obs_payloads p ON p.turn_id = t.id "
                  "WHERE t.session_id = grc_ai_obs_sessions.id AND p.role = 'prompt' "
-                 "AND p.text LIKE 'Below is a conversation log from a Claude Code coding session%')")
+                 f"AND p.text LIKE {_JOB_TEXT}) AND NOT EXISTS ("
+                 "SELECT 1 FROM grc_ai_obs_turns t WHERE t.session_id = grc_ai_obs_sessions.id AND (t.by_person = TRUE "
+                 "OR EXISTS (SELECT 1 FROM grc_ai_obs_payloads p WHERE p.turn_id = t.id AND p.role = 'prompt' "
+                 f"AND p.text NOT LIKE {_JOB_TEXT})))")
 
 
 @contextmanager

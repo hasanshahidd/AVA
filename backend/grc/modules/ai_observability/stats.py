@@ -195,20 +195,85 @@ def sources_listed(db: Session, tid: int) -> List[Dict[str, Any]]:
 
 # ─── filters: source, stream, sub-agent ──────────────────────────────────────
 
+# An app across PCs: its AI catalogue key, else (an OpenTelemetry app) its agent or service name.
+APP_KEY = func.coalesce(AiObsSource.catalogue_key, AiObsSource.agent_name, AiObsSource.service_name)
+PC_SEARCH_LIMIT = 20
+
+
 def scope_ids(db: Session, tid: int, source_id: Optional[int], stream: Optional[str],
-              host_id: Optional[int] = None) -> Optional[List[int]]:
+              host_id: Optional[int] = None, app: Optional[str] = None, model: Optional[str] = None) -> Optional[List[int]]:
     """The source ids a view is limited to (None = every source). A source without a stream is on "default";
-    host_id = the sources on that inventory asset (PC)."""
-    if not source_id and not stream and not host_id:
+    host_id = the sources on that inventory asset (PC); app = the sources of that app (APP_KEY) on any PC;
+    model = the sources that have called that model (their models_seen): a whole app's sessions, not only its turns
+    on that model, so a session's cost and steps are never split."""
+    if not source_id and not stream and not host_id and not app and not model:
         return None
-    q = db.query(AiObsSource.id).filter(AiObsSource.tenant_id == tid)
+    q = db.query(AiObsSource.id, AiObsSource.models_seen).filter(AiObsSource.tenant_id == tid)
     if source_id:
         q = q.filter(AiObsSource.id == source_id)
     if host_id:
         q = q.filter(AiObsSource.host_asset_id == host_id)
     if stream:
         q = q.filter(func.coalesce(AiObsSource.stream, DEFAULT_STREAM) == stream)
-    return [r[0] for r in q]
+    if app:
+        q = q.filter(APP_KEY == app)
+    # shortcut: models_seen is JSON (no portable "contains" in SQL), so it is matched here; fine for tens of thousands of sources
+    return [i for i, seen in q if not model or model in (seen or [])]
+
+
+def filter_options(db: Session, tid: int, host_id: Optional[int] = None, stream: Optional[str] = None) -> Dict[str, Any]:
+    """The page's App and Model filters (on one PC, or across the estate), how many PCs the PC search covers, and the
+    picked PC's name. Grouped in SQL by app; models are read off the sources' models_seen."""
+    S = AiObsSource
+    q = db.query(S).filter(S.tenant_id == tid)
+    if stream:
+        q = q.filter(func.coalesce(S.stream, DEFAULT_STREAM) == stream)
+    pcs_total = q.with_entities(func.count(func.distinct(S.host_asset_id))).scalar() or 0
+    if host_id:
+        q = q.filter(S.host_asset_id == host_id)
+    apps: Dict[str, Dict[str, Any]] = {}
+    models: Counter = Counter()
+    for key, agent_name, service, seen, hid in q.with_entities(APP_KEY, S.agent_name, S.service_name, S.models_seen,
+                                                               S.host_asset_id):
+        a = apps.setdefault(key, {"key": key, "labels": Counter(), "sources": 0, "pcs": set()})
+        a["labels"][agent_name or service] += 1
+        a["sources"] += 1
+        if hid:
+            a["pcs"].add(hid)
+        models.update(set(seen or []))
+    out = [{"key": a["key"], "label": a["labels"].most_common(1)[0][0], "sources": a["sources"], "pcs": len(a["pcs"])}
+           for a in apps.values()]
+    pc = pc_search(db, tid, None, 1, stream, host_id)["rows"] if host_id else []
+    return {"apps": sorted(out, key=lambda a: (-a["sources"], a["label"].lower())),
+            "models": [{"model": m, "sources": n} for m, n in sorted(models.items(), key=lambda kv: (-kv[1], kv[0]))],
+            "pcs_total": pcs_total, "pc": pc[0] if pc else None}
+
+
+def pc_search(db: Session, tid: int, text: Optional[str], limit: int = PC_SEARCH_LIMIT, stream: Optional[str] = None,
+              host_id: Optional[int] = None) -> Dict[str, Any]:
+    """PCs (inventory assets with AI sources) whose name or IP holds text: at most limit, by name, with their app
+    count; total = every match. host_id = that one PC."""
+    from sqlalchemy import and_
+    from grc.models import ITAsset as A
+    S = AiObsSource
+    conds = [S.tenant_id == tid, S.host_asset_id.isnot(None)]
+    if stream:
+        conds.append(func.coalesce(S.stream, DEFAULT_STREAM) == stream)
+    if host_id:
+        conds.append(S.host_asset_id == host_id)
+    if text and text.strip():
+        like = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        conds.append(or_(*(c.ilike(like, escape="\\") for c in (A.host_name, A.name, A.ip_address, S.host_name, S.host_ip))))
+    on = and_(A.id == S.host_asset_id, A.tenant_id == tid)
+    match = select(S.host_asset_id).outerjoin(A, on).where(*conds).distinct()
+    total = db.query(func.count()).select_from(match.subquery()).scalar() or 0
+    name = func.coalesce(A.host_name, A.name, func.max(S.host_name))
+    rows = (db.query(S.host_asset_id, name, A.ip_address, func.max(S.host_ip), func.count(S.id))
+            .outerjoin(A, on).filter(S.tenant_id == tid, S.host_asset_id.in_(match))
+            .group_by(S.host_asset_id, A.host_name, A.name, A.ip_address)
+            .order_by(func.lower(name), S.host_asset_id).limit(limit).all())
+    return {"total": total, "rows": [{"host_id": hid, "name": n or f"PC {hid}", "ip": ip or sip, "apps": apps}
+                                     for hid, n, ip, sip, apps in rows]}
 
 
 def _scoped(q, tid: int, since: datetime, sids: Optional[List[int]], agent: Optional[str]):
@@ -414,10 +479,10 @@ def _unpriced(db: Session, tid: int, since: datetime, until: datetime, sids: Opt
 
 def insights(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
              now: Optional[datetime] = None, stream: Optional[str] = None, agent: Optional[str] = None,
-             host_id: Optional[int] = None) -> Dict[str, Any]:
+             host_id: Optional[int] = None, app: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
     since, until, unit = window(rng, now)
     prev_since = since - (until - since)
-    sids = scope_ids(db, tid, source_id, stream, host_id)
+    sids = scope_ids(db, tid, source_id, stream, host_id, app, model)
     gw_on = include_gateway and sids is None and not agent      # the gateway has no stream and no sub-agents
     turns = _turn_rows(db, tid, since, until, sids, agent)
     spans = _span_rows(db, tid, since, until, sids, agent)
@@ -719,7 +784,8 @@ _SORTS = {"last_activity": lambda r: r["last_activity"] or "", "cost": lambda r:
 def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_id: Optional[int], status: Optional[str],
                   include_gateway: bool, page: int, page_size: int, sort: str, with_text: bool,
                   stream: Optional[str] = None, agent: Optional[str] = None, host_id: Optional[int] = None,
-                  since_at: Optional[datetime] = None, until_at: Optional[datetime] = None) -> Dict[str, Any]:
+                  since_at: Optional[datetime] = None, until_at: Optional[datetime] = None,
+                  app: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
     """since_at / until_at (custom dates) override the range: sessions active at some point between them."""
     since, until, _ = window(rng)
     since, until = since_at or since, until_at or until
@@ -730,7 +796,7 @@ def sessions_list(db: Session, tid: int, *, rng: str, q: Optional[str], source_i
                              exists().where(AiObsTurn.session_id == S.id))
     if until_at is not None:
         qry = qry.filter(S.started_at <= until_at)
-    sids = scope_ids(db, tid, source_id, stream, host_id)
+    sids = scope_ids(db, tid, source_id, stream, host_id, app, model)
     if sids is not None:
         qry = qry.filter(S.source_id.in_(sids or [-1]))
     if agent:   # sessions in which the sub-agent ran a step in the window
@@ -951,9 +1017,10 @@ def _owner(r, idx: Dict[str, Any], root: str, alias: Optional[str] = None) -> st
 
 
 def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, include_gateway: bool = True,
-          stream: Optional[str] = None, agent: Optional[str] = None, host_id: Optional[int] = None) -> Dict[str, Any]:
+          stream: Optional[str] = None, agent: Optional[str] = None, host_id: Optional[int] = None,
+          app: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
     since, until, _ = window(rng)
-    sids = scope_ids(db, tid, source_id, stream, host_id)
+    sids = scope_ids(db, tid, source_id, stream, host_id, app, model)
     srcs = {s.id: s for s in sources(db, tid)}
     nodes: Dict[str, Dict[str, Any]] = {}
     edges: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -1005,11 +1072,12 @@ def graph(db: Session, tid: int, rng: str, source_id: Optional[int] = None, incl
 
 
 def behaviour(db: Session, tid: int, rng: str, source_id: Optional[int] = None, stream: Optional[str] = None,
-              agent: Optional[str] = None, host_id: Optional[int] = None) -> Dict[str, Any]:
+              agent: Optional[str] = None, host_id: Optional[int] = None, app: Optional[str] = None,
+              model: Optional[str] = None) -> Dict[str, Any]:
     since, until, _ = window(rng)
     srcs = {s.id: s for s in sources(db, tid)}
     agents: Dict[str, Dict[str, Any]] = {}
-    sids = scope_ids(db, tid, source_id, stream, host_id)
+    sids = scope_ids(db, tid, source_id, stream, host_id, app, model)
     for turn_id, spans in _spans_with_turns(db, tid, since, until, sids, agent).items():
         sid = spans[0].source_id
         s = srcs.get(sid)

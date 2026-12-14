@@ -28,7 +28,7 @@ export function KpiTile({ k, pending }: { k: Kpi; pending?: boolean }) {
   const good = d == null || d === 0 || k.goodUp == null ? null : (d > 0) === k.goodUp;
   return (
     <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border bg-white px-3 py-2" style={{ borderColor: T.border }} data-kpi={k.label} title={k.hint}>
-      <span className="truncate text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{k.label}</span>
+      <span className="text-[11px] font-semibold uppercase leading-tight tracking-[.04em]" style={{ color: T.muted }}>{k.label}</span>
       <span className="truncate text-[19px] font-bold leading-tight tabular-nums" style={{ color: k.bad ? T.danger : T.text }}>{k.value}</span>
       {k.sub ? (
         <span className="line-clamp-2 text-[11px] leading-snug tabular-nums" style={{ color: T.muted }} title={k.sub}>{k.sub}</span>

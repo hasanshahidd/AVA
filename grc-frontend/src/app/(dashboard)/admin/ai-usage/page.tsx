@@ -3,6 +3,7 @@
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { AiCalls, type CallsDrill } from './_calls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { T, focusRing } from '@/lib/interactive/tokens';
@@ -543,10 +544,38 @@ function TokenUsage() {
               </Card>
             </div>
 
+            {data.gateway && (
+              <div style={{ marginTop: 12 }} data-usage-gateway>
+                <Card>
+                  <div style={{ padding: '13px 20px 4px', display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ fontSize: 14.5, fontWeight: 600 }}>Your apps on CAIVA&apos;s key</div>
+                      <div style={{ fontSize: 11.5, color: C.faint, marginTop: 2 }}>Your staff&apos;s own apps calling through the AI gateway with &ldquo;Use CAIVA&apos;s AI&rdquo;. Kept apart from CAIVA&apos;s features above and outside their quota; calls on your own provider key are not CAIVA&apos;s bill and show only in the gateway&apos;s Request log.</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 18, fontFamily: MONO, fontSize: 12.5 }}>
+                      <span>{fmtTokens(data.gateway.tokens)} tokens</span><span>{fmtFull(data.gateway.calls)} calls</span><span>{money(data.gateway.cost)}</span>
+                    </div>
+                  </div>
+                  <div style={{ padding: '4px 20px 10px' }}>
+                    {data.gateway.keys.length === 0 ? (
+                      <div style={{ padding: '14px 0', color: C.faint, fontSize: 12.5 }}>No gateway calls on CAIVA&apos;s key in this period. Turn it on in <Link href="/ai/gateway?tab=providers" style={{ color: '#005B96', fontWeight: 600 }}>AI Gateway → Providers</Link>.</div>
+                    ) : data.gateway.keys.map((k, i) => (
+                      <div key={k.key + i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 0', borderBottom: i < data.gateway!.keys.length - 1 ? `1px solid ${C.rowBorder}` : 'none', fontSize: 13 }}>
+                        <span style={{ flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{k.key}</span>
+                        <span style={{ fontFamily: MONO, fontSize: 12.5, width: 90, textAlign: 'right' }}>{fmtTokens(k.tokens)}</span>
+                        <span style={{ fontFamily: MONO, fontSize: 12.5, width: 70, textAlign: 'right' }}>{fmtFull(k.calls)}</span>
+                        <span style={{ fontFamily: MONO, fontSize: 12.5, width: 80, textAlign: 'right' }}>{money(k.cost)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              </div>
+            )}
+
             {drillOpen && <AiCalls drill={drillOpen} onClose={() => dr.clear()} />}
 
             <div style={{ marginTop: 12, fontSize: 11.5, color: C.disabled, textAlign: 'center' }}>
-              Token counts are captured per provider call · cost estimated at the configured blended rate, except LLM evaluations, the AI gateway and connection tests, which run on your own AI model connections and show their price-list cost (they do not use the monthly quota) · trends compare against the immediately preceding window.
+              Token counts are captured per provider call · cost estimated at the configured blended rate, except LLM evaluations and connection tests on your own AI provider accounts, which show their price-list cost (they do not use the monthly quota) · AI gateway calls are not in these totals: on CAIVA's key they are the block above, on your own key they are in the gateway's Request log · trends compare against the immediately preceding window.
             </div>
           </div></>
         )}

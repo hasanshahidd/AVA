@@ -248,3 +248,33 @@ def test_connection_calls_show_their_real_cost_and_stay_out_of_caivas_quota_and_
     monkeypatch.setattr("grc.db.open_tenant_session", lambda slug: sessionmaker(bind=engine)())
     totals = gateway.usage_totals("bank-a")
     assert totals["tokens_month"] == 1_000_000 and totals["calls_today"] == 1
+
+
+def test_gateway_calls_on_caivas_key_are_their_own_block_and_bank_key_calls_are_not_caivas_bill():
+    from datetime import datetime, timedelta
+    from decimal import Decimal
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from grc.models import AIModuleBudget, AITokenBudgetConfig, AIUsageEvent
+    from grc.services import ai_usage_report
+
+    engine = create_engine("sqlite://")
+    for m in (AIUsageEvent, AITokenBudgetConfig, AIModuleBudget):
+        m.__table__.create(engine)
+    db = sessionmaker(bind=engine)()
+    now = datetime.utcnow()
+    then = now - timedelta(minutes=1)
+    db.add_all([
+        AIUsageEvent(module_key="helpdesk", feature_key="rca", total_tokens=1_000, occurred_at=then),
+        AIUsageEvent(module_key="ai_gateway", feature_key="gateway", total_tokens=300, estimated_cost=Decimal("0.01"),
+                     attribution_source="explicit", actor_username="gateway key Shakoor laptop", occurred_at=then),
+        AIUsageEvent(module_key="ai_gateway", feature_key="gateway", total_tokens=700, estimated_cost=Decimal("0.02"),
+                     attribution_source=ai_usage.CONNECTION_SOURCE, actor_username="gateway key bank app", occurred_at=then)])
+    db.commit()
+
+    out = ai_usage_report.build_overview(db, "24h", now=now)
+    assert [m["module_key"] for m in out["modules"]] == ["helpdesk"]          # CAIVA's features only
+    assert out["summary"]["total_tokens"] == 1_000 and out["quota"]["cycle_used"] == 1_000
+    gw = out["gateway"]
+    assert gw["tokens"] == 300 and gw["calls"] == 1 and gw["cost"] == pytest.approx(0.01)   # bank-key call left out
+    assert gw["keys"] == [{"key": "Shakoor laptop", "tokens": 300, "calls": 1, "cost": 0.01}]

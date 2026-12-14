@@ -147,3 +147,64 @@ def test_delete_purges_every_module_and_detaches_shared_rows(monkeypatch):
         notes = {c.reference_ticket_id: c.content for c in db.query(HDTicketComment)}
         assert set(notes) == {on_ci_id, auto_id} and "PC-01" in notes[on_ci_id] and "cancelled" in notes[auto_id]
         assert db.get(ITAsset, other_id) is not None
+
+
+_FILL = {"integer": 0, "bigint": 0, "smallint": 0, "boolean": False, "double precision": 0.0, "real": 0.0,
+         "numeric": 0, "json": "[]", "jsonb": "[]", "date": date.today(), "timestamp without time zone": datetime.utcnow()}
+
+
+def _row(db, table, **vals):
+    """INSERT a row with `vals`; any other required column without a default gets a plain filler value."""
+    req = db.execute(text("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = :t "
+                          "AND is_nullable = 'NO' AND column_default IS NULL"), {"t": table}).all()
+    row = {c: _FILL.get(t, "x") for c, t in req if c not in vals}
+    row.update(vals)
+    cols = ", ".join(f'"{c}"' for c in row)
+    casts = ", ".join(f"CAST(:{c} AS JSON)" if isinstance(v, (list, dict)) else f":{c}" for c, v in row.items())
+    import json
+    db.execute(text(f"INSERT INTO {table} ({cols}) VALUES ({casts})"),
+               {c: json.dumps(v) if isinstance(v, (list, dict)) else v for c, v in row.items()})
+
+
+def test_delete_takes_software_children_keys_gateway_lines_notes_and_ids_in_shared_lists(monkeypatch):
+    """The rest of 'everything linked': programs promoted from the PC, its AI key sightings and gateway calls,
+    its notes; shared records keep living without its id, and a scope never widens to 'every asset'."""
+    import json
+    from grc.models import ITAsset, Tenant
+    with scratch_session(full_schema=True) as db:
+        db.execute(text("CREATE TABLE IF NOT EXISTS grc_license_assignments (asset_id integer)"))
+        db.add(Tenant(id=1, name="t1", slug="t1"))
+        db.flush()
+        pc = ITAsset(tenant_id=1, name="PC-01", asset_type="infrastructure", status="active")
+        other = ITAsset(tenant_id=1, name="PC-02", asset_type="infrastructure", status="active")
+        db.add_all([pc, other])
+        db.flush()
+        app = ITAsset(tenant_id=1, name="7-Zip", asset_type="software", status="active", asset_role="application",
+                      parent_asset_id=pc.id)
+        db.add(app)
+        db.flush()
+        pc_id, other_id, app_id = pc.id, other.id, app.id
+        for aid in (pc_id, other_id):
+            _row(db, "grc_entity_notes", tenant_id=1, entity_type="asset", entity_id=aid, body="n")
+            _row(db, "grc_ai_key_sightings", tenant_id=1, host_asset_id=aid, fp=f"{aid:032d}", provider="openai",
+                 kind="file", origin="agent")
+            _row(db, "grc_ai_gateway_requests", tenant_id=1, host_asset_id=aid, request_id=f"r{aid}")
+        _row(db, "grc_policy_exceptions", tenant_id=1, linked_asset_ids=[pc_id, other_id])
+        _row(db, "grc_net_maintenance", tenant_id=1, asset_ids=[pc_id])
+        db.commit()
+
+        monkeypatch.setattr(assets_router, "get_user_tenants", lambda user, db: [1])
+        assets_router.delete_asset(pc_id, db=db, current_user=None)
+        db.expire_all()
+
+        assert db.get(ITAsset, pc_id) is None and db.get(ITAsset, app_id) is None   # the program went with it
+        assert db.get(ITAsset, other_id) is not None
+        for table, col in (("grc_entity_notes", "entity_id"), ("grc_ai_key_sightings", "host_asset_id"),
+                           ("grc_ai_gateway_requests", "host_asset_id")):
+            assert _count(db, table, f"{col} = {pc_id}") == 0, table
+            assert _count(db, table, f"{col} = {other_id}") == 1, table
+        linked = db.execute(text("SELECT linked_asset_ids FROM grc_policy_exceptions")).scalar()
+        assert [int(x) for x in (json.loads(linked) if isinstance(linked, str) else linked)] == [other_id]
+        # an emptied maintenance scope would mean "the whole network": it keeps the (now matching nothing) id
+        scope = db.execute(text("SELECT asset_ids FROM grc_net_maintenance")).scalar()
+        assert (json.loads(scope) if isinstance(scope, str) else scope) == [pc_id]

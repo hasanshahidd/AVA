@@ -6,11 +6,13 @@
  *  as quiet gray lines, in the order it happened. The newest prompt is on top; older ones load as you scroll down.
  *  Search and filters come from the page's toolbar and are applied on the server (GET /sessions/{id}/conversation, each
  *  page read audited). Works for any AI app: missing parts show less, never break it. */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAxiosError } from 'axios';
 import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp } from 'lucide-react';
-import { T, focusRing } from '@/lib/interactive/tokens';
+import {
+  CalendarClock, ChevronDown, ChevronUp, Coins, Cpu, Hash, ScrollText, Timer, Zap, type LucideIcon,
+} from 'lucide-react';
+import { T, alpha, focusRing } from '@/lib/interactive/tokens';
 import {
   CHAT_PAGE, QK, deleteChatItem, errText, getBackground, type ChatItem, type ChatPage, type ChatTurn, type SessionActivity, type SubAgent,
 } from '../../_api';
@@ -18,7 +20,7 @@ import { Box, Empty, Failed, Loading, btn, compact, shortWhen, usd } from '../..
 import { ChatContext, DeleteContext, DetailContext, bgIndex, type ChatDetail } from './_detail_ctx';
 import { ChatDrawer } from './_drawer';
 import { useChatFeed, windowOf, withoutItems, type ChatFilter } from './_feed';
-import { PersonPrompt, Timeline, isNotice } from './_timeline';
+import { PersonPrompt, Timeline, isNotice, logCounts } from './_timeline';
 import type { Shown } from './_toolbar';
 import { dur, friendlyTool } from './_tool_step';
 
@@ -62,10 +64,21 @@ export function blocksOf(turns: ChatTurn[]): ChatBlock[] {
   return blocks;
 }
 
-const pill = 'inline-flex items-center rounded-full px-1.5 py-[1px] text-[10.5px] font-semibold';
 const sum = (ts: ChatTurn[], f: (t: ChatTurn) => number | null | undefined) => ts.reduce((n, t) => n + (f(t) ?? 0), 0);
 
-/** The block's numbers in one gray line: when, model, answered in, first reply, tokens, cost, rule hits, errors. */
+/** One small blue box for one number of the prompt; the tooltip carries the full detail. */
+function Chip({ icon: Icon, title, children }: { icon?: LucideIcon; title: string; children: ReactNode }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-[1px] text-[11px] font-semibold"
+      style={{ color: T.base, background: T.soft, borderColor: alpha(T.base, 0.18) }} title={title}>
+      {Icon && <Icon size={11} aria-hidden />}{children}
+    </span>
+  );
+}
+const pill = 'inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-[1px] text-[10.5px] font-semibold';
+
+/** The block's numbers on one row of small blue boxes: prompt number, when, model, answered in, first reply, tokens,
+ *  cost; rule hits and errors keep their red marks. */
 function StatsLine({ b, no }: { b: ChatBlock; no: number | null }) {
   const ts = b.turns;
   const t0 = b.head ?? ts[0];
@@ -74,22 +87,41 @@ function StatsLine({ b, no }: { b: ChatBlock; no: number | null }) {
   const errors = sum(ts, (t) => (t.status === 'error' ? Math.max(1, t.errors) : 0));
   const folded = ts.length - (b.head ? 1 : 0);
   const tin = sum(ts, (t) => t.tokens_in), tout = sum(ts, (t) => t.tokens_out), cached = sum(ts, (t) => t.cache_read);
+  const took = dur(sum(ts, (t) => t.duration_ms));
   return (
-    <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] tabular-nums" style={{ color: T.muted }} data-chat-stats>
-      <span className="font-semibold" style={{ color: T.ink2 }}>{b.head ? `Prompt ${no ?? b.head.prompt_no ?? b.head.idx}` : 'Continued'}</span>
-      {t0?.started_at && <span>{shortWhen(t0.started_at)}</span>}
-      {t0?.model && <span className="font-mono">{t0.model}</span>}
-      <span title={`Time the AI was busy on this prompt${folded ? `, with the ${folded} turn${folded > 1 ? 's' : ''} it went on with by itself` : ''}; pauses over 15 minutes are not counted`}>
-        answered in {dur(sum(ts, (t) => t.duration_ms))}</span>
-      {b.head?.first_token_ms ? <span title="From the prompt to the AI's first words">first reply {dur(b.head.first_token_ms)}</span> : null}
-      <span title={`${tin.toLocaleString()} new prompt tokens · ${tout.toLocaleString()} written by the AI · ${cached.toLocaleString()} read from the prompt cache`}>
-        {compact(tin)} in · {compact(tout)} out{cached ? ` · ${compact(cached)} cached` : ''}</span>
-      <span title="At the vendor's list price">{costs.length ? usd(costs.reduce((a, c) => a + c, 0)) : usd(null)}</span>
+    <p className="m-0 flex min-w-0 flex-nowrap items-center gap-1 overflow-hidden tabular-nums" data-chat-stats>
+      <Chip title={b.head ? "The prompt's number in this session" : 'Lines the AI went on with after an earlier prompt'}>
+        {b.head ? `Prompt ${no ?? b.head.prompt_no ?? b.head.idx}` : 'Continued'}</Chip>
+      {t0?.started_at && <Chip icon={CalendarClock} title={`Sent ${shortWhen(t0.started_at)}`}>{shortWhen(t0.started_at)}</Chip>}
+      {t0?.model && <Chip icon={Cpu} title={`Model: ${t0.model}`}>{t0.model.replace(/^claude-/, '')}</Chip>}
+      <Chip icon={Timer}
+        title={`Answered in ${took}: the time the AI was busy on this prompt${folded ? `, with the ${folded} turn${folded > 1 ? 's' : ''} it went on with by itself` : ''}; pauses over 15 minutes are not counted`}>
+        {took}</Chip>
+      {b.head?.first_token_ms ? <Chip icon={Zap} title={`First reply after ${dur(b.head.first_token_ms)}: from the prompt to the AI's first words`}>{dur(b.head.first_token_ms)}</Chip> : null}
+      <Chip icon={Hash}
+        title={`Tokens: ${tin.toLocaleString()} new prompt tokens in · ${tout.toLocaleString()} written by the AI · ${cached.toLocaleString()} read from the prompt cache`}>
+        {compact(tin)} in · {compact(tout)} out{cached ? ` · ${compact(cached)} cached` : ''}</Chip>
+      <Chip icon={Coins} title="Cost at the vendor's list price">{costs.length ? usd(costs.reduce((a, c) => a + c, 0)) : usd(null)}</Chip>
       {hits > 0 && <span className={pill} style={{ color: T.danger, background: '#FEF2F2' }}
         title="Rules this prompt, its answer or a tool step broke; masked and raised as a finding">{hits} rule hit{hits > 1 ? 's' : ''}</span>}
       {errors > 0 && <span className={pill} style={{ color: '#9A3412', background: '#FFF1E7' }} title="A step failed: a tool error or a stopped answer">
         {errors > 1 ? `${errors} errors` : 'error'}</span>}
     </p>
+  );
+}
+
+/** Under the answer: "Show logs · 23 steps · 2 failed" (failed in red, so a hidden failure still shows). */
+function LogsPill({ open, steps, failed, onClick }: { open: boolean; steps: number; failed: number; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} aria-expanded={open} data-chat-logs-toggle
+      className={`inline-flex w-fit items-center gap-1 rounded-full border px-2.5 py-[2px] text-[11.5px] font-semibold hover:bg-[#F1F4F6] ${focusRing}`}
+      style={{ borderColor: failed ? alpha(T.danger, 0.35) : T.border, color: T.ink2, background: '#fff' }}>
+      <ScrollText size={12} aria-hidden />
+      {open ? 'Hide logs' : 'Show logs'}
+      <span style={{ color: T.muted }}>· {steps} step{steps === 1 ? '' : 's'}</span>
+      {failed > 0 && <span style={{ color: T.danger }}>· {failed} failed</span>}
+      {open ? <ChevronUp size={12} aria-hidden /> : <ChevronDown size={12} aria-hidden />}
+    </button>
   );
 }
 
@@ -106,19 +138,26 @@ function ToolsUsed({ turns, canRead }: { turns: ChatTurn[]; canRead: boolean }) 
   );
 }
 
-function BlockView({ b, no, agents, showAll, canRead, earlier }: {
-  b: ChatBlock; no: number | null; agents: Record<string, SubAgent>; showAll: boolean; canRead: boolean; earlier: boolean;
+function BlockView({ b, no, agents, shown, canRead, earlier }: {
+  b: ChatBlock; no: number | null; agents: Record<string, SubAgent>; shown: Shown; canRead: boolean; earlier: boolean;
 }) {
   const id = b.head ? `prompt-${b.head.idx}` : undefined;
   const hasText = b.prompt || b.items.length;
+  const pageLogs = shown.logs || shown.expand;
+  // this prompt's own choice, until the page-level one changes
+  const [own, setOwn] = useState<boolean | null>(null);
+  useEffect(() => setOwn(null), [pageLogs]);
+  const logs = own ?? pageLogs;
+  const counts = useMemo(() => logCounts(b.items), [b.items]);
   return (
-    <section id={id} tabIndex={-1} className="flex scroll-mt-2 flex-col gap-2.5 border-t px-4 py-3 outline-none first:border-t-0" style={{ borderColor: T.line }}
+    <section id={id} tabIndex={-1} className="flex scroll-mt-2 flex-col gap-2.5 border-t px-3 py-3 outline-none first:border-t-0 sm:px-4" style={{ borderColor: T.line }}
       data-chat-turn={b.head?.idx ?? b.turns[0]?.idx} data-chat-block aria-label={b.head ? `Prompt ${no ?? b.head.idx}` : 'Continued from an earlier prompt'}>
       <StatsLine b={b} no={no} />
       {!b.head && <p className="m-0 text-[12px]" style={{ color: T.faint }}>{earlier ? 'The prompt these lines follow is older: scroll down to load it.' : 'The AI began this without a prompt.'}</p>}
       {b.prompt && <PersonPrompt it={b.prompt} />}
       {b.head && !b.prompt && b.head.items.length === 0 && <p className="m-0 text-[12px]" style={{ color: T.faint }}>The prompt&apos;s text was not kept.</p>}
-      {b.items.length > 0 && <Timeline items={b.items} agents={agents} showAll={showAll} anchors={b.anchors} />}
+      {b.items.length > 0 && <Timeline items={b.items} agents={agents} showAll={shown.expand} anchors={b.anchors} logs={logs} />}
+      {counts.steps > 0 && <LogsPill open={logs} steps={counts.steps} failed={counts.failed} onClick={() => setOwn(!logs)} />}
       {!hasText && <ToolsUsed turns={b.turns} canRead={canRead} />}
     </section>
   );
@@ -245,10 +284,10 @@ export function ChatView({ sid, f, shown, canSearch, target, onTargetShown, onJu
                 )}
                 <DeleteContext.Provider value={w.canRead ? remove : null}>
                   <DetailContext.Provider value={setDetail}>
-                    <div className="mx-auto w-full max-w-[860px]" data-chat-column>
+                    <div className="w-full" data-chat-column>
                       {blocks.map((b) => (
                         <BlockView key={b.key} b={b} no={b.head ? b.head.prompt_no ?? promptOf(b.head.idx) : null} agents={w.agents}
-                          showAll={shown.expand} canRead={w.canRead} earlier={w.from > 1} />
+                          shown={shown} canRead={w.canRead} earlier={w.from > 1} />
                       ))}
                     </div>
                   </DetailContext.Provider>

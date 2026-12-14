@@ -62,7 +62,10 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 def overview(range: Literal["24h", "7d", "30d"] = "24h", by: Optional[Literal["key", "model", "app", "user"]] = None,
              metric: Literal["requests", "tokens", "cost"] = "requests", db: Session = Depends(get_db),
              user=Depends(require_view)):
-    return stats.overview(db, _tenant(db), range, by, metric)
+    from grc.modules.ai_models.service import ensure_caiva
+    tid = _tenant(db)
+    ensure_caiva(db, tid)   # CAIVA's AI is built in (case 1a): ready from the gateway's first page
+    return stats.overview(db, tid, range, by, metric)
 
 
 def _since(rng: Optional[str], start: Optional[datetime]) -> Optional[datetime]:
@@ -365,7 +368,9 @@ def _key(db: Session, tid: int, key_id: int) -> AiGatewayKey:
 
 @router.get("/keys")
 def list_keys(db: Session = Depends(get_db), user=Depends(require_view)):
+    from grc.modules.ai_models.service import ensure_caiva
     tid = _tenant(db)
+    ensure_caiva(db, tid)   # so the first key can already be given the built-in route
     return {"keys": stats.keys_listed(db, tid), "can_edit": check_permission(user, db, EDIT)}
 
 
@@ -480,7 +485,7 @@ def _route_fields(body: RouteIn, db: Session, tid: int) -> dict:
     if not model or any(ch.isspace() for ch in model):
         raise HTTPException(422, "Enter the model name (no spaces).")
     if get_connection(db, tid, body.connection_id) is None:
-        raise HTTPException(422, "Choose one of your AI model connections.")
+        raise HTTPException(422, "Choose one of your AI provider accounts.")
     return {"name": name, "connection_id": body.connection_id, "model": model,
             "description": (body.description or "").strip() or None, "max_output_tokens": body.max_output_tokens,
             "enabled": body.enabled}
@@ -508,8 +513,9 @@ def _route_out(db: Session, tid: int, route_id: int) -> dict:
 @router.get("/routes")
 def list_routes(db: Session = Depends(get_db), user=Depends(require_view)):
     from grc.modules.ai_models.adapters import PROVIDERS
-    from grc.modules.ai_models.service import listed
+    from grc.modules.ai_models.service import ensure_caiva, listed
     tid = _tenant(db)
+    ensure_caiva(db, tid)   # CAIVA's AI is built in (case 1a): its route is there before anyone adds one
     return {"routes": stats.routes_listed(db, tid), "can_edit": check_permission(user, db, EDIT),
             "connections": [{"id": c.id, "name": c.name, "provider": c.provider,
                              "provider_label": PROVIDERS.get(c.provider, c.provider), "models": list(c.models or [])}

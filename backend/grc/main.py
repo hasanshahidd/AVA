@@ -285,6 +285,8 @@ app.include_router(ai_repo_webhook_router)
 app.include_router(ai_saas_router)
 from .modules.ai_models.router import router as ai_models_router  # noqa: E402 - AI model connections (evaluations, gateway)
 app.include_router(ai_models_router)
+from .modules.ai_keys.router import router as ai_keys_router  # noqa: E402 - AI keys found on PCs + provider usage
+app.include_router(ai_keys_router)
 from .modules.ai_evaluations.router import router as ai_evaluations_router  # noqa: E402 - LLM evaluations (§8.22)
 app.include_router(ai_evaluations_router)
 from .modules.ai_observability.router import router as ai_observability_router  # noqa: E402 - AI observability (§8.27)
@@ -342,8 +344,6 @@ from .ai_gateway.customer.router import router as ai_gateway_admin_router  # noq
 app.include_router(ai_gateway_admin_router)
 from .ai_gateway.customer.router_v1 import router as ai_gateway_v1_router  # noqa: E402 - customer AI gateway: OpenAI-compatible API (virtual keys)
 app.include_router(ai_gateway_v1_router)
-from .modules.helpdesk_native.ai_provider import router as ai_provider_router  # noqa: E402 - r16 Administration → AI provider
-app.include_router(ai_provider_router)
 if "pytest" not in sys.modules:
     # load Presidio + NeMo in the background now (this app is mounted, so startup events do not fire here)
     from .ai_gateway.detectors import warm_up as _ai_gateway_warm_up  # noqa: E402

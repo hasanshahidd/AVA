@@ -1619,6 +1619,37 @@ def test_host_filter_limits_every_scoped_view_to_that_pcs_sources(env):
         assert c.get(f"/ai-observability/evidence?host_id={hid}").status_code == 200
 
 
+def test_app_and_model_filters_and_the_pc_search_scale_past_one_list(env):
+    key = new_key(env, allowed_hosts=["ws01"])
+    h = host(env)
+    ok(post(env, "traces", trace(host="ws01", session="cc"), key))
+    ok(post(env, "traces", trace(service="my-bot", host="ws02", session="bot", model="gpt-4o"), key))
+    c = env["client"]
+    srcs = ok(c.get("/ai-observability/sources")).json()["sources"]
+    app_of = {s["service_name"]: s["catalogue_key"] or s["label"] for s in srcs}
+    opts = ok(c.get("/ai-observability/filter-options")).json()
+    assert {a["key"] for a in opts["apps"]} == set(app_of.values())
+    assert {m["model"] for m in opts["models"]} == {MODEL, "gpt-4o"}
+    assert opts["pcs_total"] == 1 and opts["pc"] is None
+    for params, keys in ((f"app={app_of['my-bot']}", ["bot"]), (f"app={app_of['claude-code']}", ["cc"]),
+                         ("model=gpt-4o", ["bot"]), (f"model={MODEL}", ["cc"]), ("model=nope", []),
+                         (f"app={app_of['claude-code']}&model=gpt-4o", [])):
+        assert ok(c.get(f"/ai-observability/insights?range=24h&{params}")).json()["totals"]["traces"] == len(keys)
+        assert [r["session_key"] for r in ok(c.get(f"/ai-observability/sessions?range=24h&{params}")).json()["rows"]] == keys
+        roots = [x for x in ok(c.get(f"/ai-observability/graph?range=24h&{params}")).json()["nodes"] if x["kind"] == "agent"]
+        assert len(roots) == len(keys)
+        ok(c.get(f"/ai-observability/behaviour?range=24h&{params}"))
+    # one PC: only its apps and models, and its name for the picker
+    one = ok(c.get(f"/ai-observability/filter-options?host_id={h.id}")).json()
+    assert [a["key"] for a in one["apps"]] == [app_of["claude-code"]] and [m["model"] for m in one["models"]] == [MODEL]
+    assert one["pc"] == {"host_id": h.id, "name": "ws01", "ip": "10.0.0.5", "apps": 1}
+    # the PC search: by name or IP, capped, LIKE wildcards taken literally
+    for text, n in (("WS0", 1), ("10.0.0", 1), ("zzz", 0), ("%", 0), ("_", 0), ("", 1)):
+        out = ok(c.get("/ai-observability/filter-options/pcs", params={"q": text})).json()
+        assert out["total"] == n and [r["host_id"] for r in out["rows"]] == [h.id] * n
+    assert c.get("/ai-observability/filter-options/pcs?limit=51").status_code == 422
+
+
 def test_sources_carry_their_read_progress(env):
     key = new_key(env)
     ok(post(env, "traces", trace(), key))
@@ -2264,9 +2295,11 @@ def test_an_app_job_stored_before_whose_file_is_gone_is_hidden_at_start(env):
         db.add(src)
         db.flush()
         ids = []
-        for key, prompt in (("job", "Below is a conversation log from a Claude Code coding session. Summarise"),
-                            ("auto", "a scheduled check")):
-            s = AiObsSession(tenant_id=1, source_id=src.id, session_key=key, started_at=now, last_at=now, turns=0)
+        for key, prompt, turns in (("job", "Below is a conversation log from a Claude Code coding session. Summarise", 0),
+                                   # a job whose model call failed ("Not logged in") made a turn of its own
+                                   ("failed-job", "Below is a conversation log from a Claude Code coding session.", 1),
+                                   ("auto", "a scheduled check", 1)):
+            s = AiObsSession(tenant_id=1, source_id=src.id, session_key=key, started_at=now, last_at=now, turns=turns)
             db.add(s)
             db.flush()
             t = AiObsTurn(tenant_id=1, session_id=s.id, source_id=src.id, trace_id=f"x:{key}", started_at=now,
@@ -2278,7 +2311,7 @@ def test_an_app_job_stored_before_whose_file_is_gone_is_hidden_at_start(env):
         db.commit()
         schema.ensure(db.get_bind())
         db.expire_all()
-        assert [db.get(AiObsSession, i).merged_into for i in ids] == [0, None]     # only the app's job
+        assert [db.get(AiObsSession, i).merged_into for i in ids] == [0, 0, None]     # only the app's jobs
     finally:
         db.close()
 

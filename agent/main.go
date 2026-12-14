@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.4.7"
+const agentVersion = "1.4.8"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -619,6 +619,9 @@ func report(apiToken string) error {
 	if code != 200 {
 		return fmt.Errorf("report failed (%d): %s", code, string(rb))
 	}
+	// AI provider keys on this PC (fingerprints only), with each hourly report
+	keysRun(apiToken)
+
 	appsRun(apiToken) // then read every no-login product on the list just sent
 	detailsRun(apiToken) // and every program in depth (at most every 6 hours)
 	return nil

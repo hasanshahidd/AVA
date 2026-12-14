@@ -9,7 +9,7 @@
 import { useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, FileText, Image as ImageIcon } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import type { BackgroundTask, ChatItem, SubAgent } from '../../_api';
 import { shortWhen } from '../../_ui';
@@ -92,17 +92,48 @@ const typed = (text: string): string => {
   return args ? `${name} ${args}` : name;
 };
 
+/** Readers keep only an attachment's place in the prompt: a line "[image]" (never its bytes) or "[file] <path>". */
+const ATTACH = /^\s*\[(image|file)\]\s*(.*)$/i;
+export function splitAttachments(text: string): { files: { image: boolean; name: string }[]; rest: string } {
+  const lines = text.split('\n');
+  const files = lines.flatMap((l) => {
+    const m = ATTACH.exec(l);
+    return m ? [{ image: m[1].toLowerCase() === 'image', name: m[2].trim() }] : [];
+  });
+  return { files, rest: lines.filter((l) => !ATTACH.test(l)).join('\n').trim() };
+}
+
+function Attachment({ image, name }: { image: boolean; name: string }) {
+  const Icon = image ? ImageIcon : FileText;
+  return (
+    <div className="flex min-w-0 items-center gap-2.5 rounded-xl border bg-white px-3 py-2" style={{ borderColor: T.border }} data-chat="attachment">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg" style={{ background: T.soft, color: T.base }}><Icon size={16} aria-hidden /></span>
+      <span className="min-w-0">
+        <span className="block text-[12.5px] font-semibold" style={{ color: T.text }}>{image ? 'Image attached' : 'File attached'}</span>
+        <span className="block text-[11px] [overflow-wrap:anywhere]" style={{ color: T.muted }}>
+          {image ? `${name ? `${name} · ` : ''}The picture itself is not copied, only its place in the chat.` : name || 'Only its place in the chat was kept.'}
+        </span>
+      </span>
+    </div>
+  );
+}
+
 /** A person's prompt, right-aligned; `during`: sent while the AI was working (shown at that point). */
 export function PersonPrompt({ it, during }: { it: ChatItem; during?: boolean }) {
+  const { files, rest } = splitAttachments(typed(it.text));
   return (
     <div className="flex flex-col items-end gap-0.5" data-chat-during={during || undefined}>
       {during && <p className="m-0 text-[11px]" style={{ color: T.muted }}>Sent while the AI was working{it.at ? ` · ${shortWhen(it.at)}` : ''}</p>}
-      <Deletable ids={[it.id]} what="message" className="max-w-[85%]">
-        <div className="min-w-0 max-w-full rounded-2xl px-3.5 py-2 text-[13.5px] leading-relaxed" style={{ background: '#EEF1F5', color: T.text }} data-chat="prompt">
-          <span className="sr-only">User: </span>
-          <FoldText text={typed(it.text)} render={plain} />
-          <Note it={it} />
-        </div>
+      <Deletable ids={[it.id]} what="message" className="flex max-w-[75%] flex-col items-end gap-1.5">
+        {files.map((x, i) => <Attachment key={i} image={x.image} name={x.name} />)}
+        {(rest || !files.length) && (
+          <div className="min-w-0 max-w-full rounded-2xl px-3.5 py-2 text-[13.5px] leading-relaxed" style={{ background: '#EEF1F5', color: T.text }} data-chat="prompt">
+            <span className="sr-only">User: </span>
+            <FoldText text={rest} render={plain} />
+            <Note it={it} />
+          </div>
+        )}
+        {!rest && files.length > 0 && <Note it={it} />}
       </Deletable>
     </div>
   );
@@ -353,6 +384,7 @@ function CallLine({ c, agents }: { c: ToolCall; agents: Record<string, SubAgent>
 /** The app's own words when it starts something in the background (not a result). */
 export const isLaunchNotice = (text?: string | null) => !!text && /^\s*(Async agent launched|Command running in background|Background (task|command) started)/i.test(text);
 
+/** The AI's words (one answer line). */
 function Reply({ it }: { it: ChatItem }) {
   return (
     <Deletable ids={[it.id]} what="answer">
@@ -364,31 +396,66 @@ function Reply({ it }: { it: ChatItem }) {
   );
 }
 
+/** Answers that follow one another on screen: one left-aligned bubble beside a small avatar. */
+function ReplyBubble({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 items-start gap-2" data-chat="reply">
+      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full" style={{ background: T.base, color: '#fff' }} title="The AI">
+        <Bot size={13} aria-hidden />
+      </span>
+      <div className="flex min-w-0 max-w-[75%] flex-col gap-2.5 rounded-2xl rounded-tl-md border bg-white px-3.5 py-2" style={{ borderColor: T.border }}>
+        <span className="sr-only">AI: </span>{children}
+      </div>
+    </div>
+  );
+}
+
 /** A later message a sub-agent got (its first task shows at the top of its panel). */
 function AgentMessage({ it }: { it: ChatItem }) {
   return <GrayLine data="agent-task">Message it received: {clip(oneLine(it.text), 200)}</GrayLine>;
 }
 
+/** Log lines: everything that is not the conversation (steps, sub-agents, background tasks, notices). */
+const isLog = (p: Piece) => p.kind === 'run' || p.kind === 'call' || p.kind === 'event';
+
+/** What the logs of these lines hold: steps (tool calls, thoughts, notices) and how many of the calls failed. */
+export function logCounts(items: ChatItem[]): { steps: number; failed: number } {
+  const log = entriesOf(items, false).filter((e) => e.kind === 'tool' || e.kind === 'thinking' || e.kind === 'event');
+  return { steps: log.length, failed: log.filter((e) => e.kind === 'tool' && failedCall(e.call)).length };
+}
+
 /** The timeline after a prompt (or of a sub-agent when `nested`). `anchors`: chat line id -> the turn that starts there
  *  (a jump target). `worked`: the AI already worked before these lines (a prompt here was sent while it worked).
- *  `showAll` opens every run. */
-export function Timeline({ items, agents, showAll, nested = false, anchors, worked = false }: {
-  items: ChatItem[]; agents: Record<string, SubAgent>; showAll: boolean; nested?: boolean; anchors?: Map<number, number>; worked?: boolean;
+ *  `showAll` opens every run. `logs` false: only the conversation (prompts and answers); log lines keep their jump
+ *  targets. */
+export function Timeline({ items, agents, showAll, nested = false, anchors, worked = false, logs = true }: {
+  items: ChatItem[]; agents: Record<string, SubAgent>; showAll: boolean; nested?: boolean; anchors?: Map<number, number>; worked?: boolean; logs?: boolean;
 }) {
   const { bg } = useChat();
-  const pieces = piecesOf(entriesOf(items, worked), bg.bySpan, anchors);
+  // hidden log lines stay only for their jump targets
+  const pieces = piecesOf(entriesOf(items, worked), bg.bySpan, anchors).filter((p) => logs || !isLog(p) || p.anchors.length);
+  const shown = (p: Piece) => logs || !isLog(p);
+  // rows: answers that follow one another on screen (hidden lines between them too) share one bubble
+  const rows = pieces.reduce<Piece[][]>((out, p) => {
+    const last = out[out.length - 1];
+    const joins = !nested && last?.[0].kind === 'reply' && (p.kind === 'reply' || !shown(p));
+    return joins ? [...out.slice(0, -1), [...last, p]] : [...out, [p]];
+  }, []);
+  const marks = (p: Piece) => p.anchors.map((a) => <span key={a} id={`prompt-${a}`} data-chat-anchor={a} className="block h-0 scroll-mt-16" />);
+  const one = (p: Piece) => (!shown(p) ? null : p.kind === 'run' ? <Run steps={p.steps} showAll={showAll} />
+    : p.kind === 'call' ? <CallLine c={p.call} agents={agents} />
+      : p.kind === 'reply' ? <Reply it={p.item} />
+        : p.kind === 'event' ? <NoticeLine it={p.item} />
+          : nested ? <AgentMessage it={p.item} /> : <PersonPrompt it={p.item} during={p.during} />);
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
-      {pieces.map((p, i) => (
-        <div key={i} className="min-w-0">
-          {p.anchors.map((a) => <span key={a} id={`prompt-${a}`} data-chat-anchor={a} className="block h-0 scroll-mt-16" />)}
-          {p.kind === 'run' ? <Run steps={p.steps} showAll={showAll} />
-            : p.kind === 'call' ? <CallLine c={p.call} agents={agents} />
-              : p.kind === 'reply' ? <Reply it={p.item} />
-                : p.kind === 'event' ? <NoticeLine it={p.item} />
-                  : nested ? <AgentMessage it={p.item} /> : <PersonPrompt it={p.item} during={p.during} />}
+      {rows.map((r, i) => (!nested && r[0].kind === 'reply' ? (
+        <ReplyBubble key={i}>{r.map((p, k) => (shown(p) || p.anchors.length ? <div key={k} className="min-w-0">{marks(p)}{one(p)}</div> : null))}</ReplyBubble>
+      ) : (
+        <div key={i} className="min-w-0" data-chat-log={isLog(r[0]) || undefined}>
+          {marks(r[0])}{one(r[0])}
         </div>
-      ))}
+      )))}
     </div>
   );
 }

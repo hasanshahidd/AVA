@@ -4,14 +4,14 @@
  *  Filter button (errors, rule hits, every step open). A session always shows its whole chat; the time range, and what
  *  of the app is copied from the PC, are on the Sessions list. Private. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Filter, Search } from 'lucide-react';
+import { Filter, ScrollText, Search } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { Segmented } from '../../_ui';
 import type { ChatFilter } from './_feed';
 
 export type View = 'chat' | 'steps' | 'tools';
-/** expand: every run of steps open. */
-export type Shown = { expand: boolean };
+/** expand: every run of steps open; logs: every prompt's log lines shown (steps, sub-agents, background tasks, notices). */
+export type Shown = { expand: boolean; logs: boolean };
 
 function Choice({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
   return (
@@ -60,7 +60,7 @@ function FilterMenu({ f, set, shown, setShown, chat }: { f: ChatFilter; set: (p:
             </>
           )}
           {on > 0 && (
-            <button type="button" onClick={() => { set({ only: undefined }); setShown({ expand: false }); }}
+            <button type="button" onClick={() => { set({ only: undefined }); setShown({ ...shown, expand: false }); }}
               className={`mt-1 w-full rounded-md px-2 py-1 text-left text-[12px] font-semibold hover:bg-[#F1F4F6] ${focusRing}`} style={{ color: T.base }}>
               Clear filters
             </button>
@@ -90,7 +90,15 @@ export function SessionToolbar({ views, view, setView, f, setF, canSearch, shown
             className={`h-[28px] w-[190px] rounded-md border bg-white pl-7 pr-2 text-[12px] ${focusRing}`} style={{ borderColor: T.border, color: T.text }} />
         </form>
       )}
-      {timed && <span className="ml-auto"><FilterMenu f={f} set={set} shown={shown} setShown={setShown} chat={view === 'chat'} /></span>}
+      {view === 'chat' && (
+        <button type="button" onClick={() => setShown({ ...shown, logs: !shown.logs })} aria-pressed={shown.logs} data-chat-all-logs
+          title="Logs: every step, sub-agent, background task and app notice between a prompt and its answer"
+          className={`ml-auto inline-flex h-[28px] items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-semibold ${focusRing}`}
+          style={shown.logs ? { borderColor: T.base, background: T.soft, color: T.base } : { borderColor: T.border, background: '#fff', color: T.ink2 }}>
+          <ScrollText size={13} aria-hidden />{shown.logs ? 'Hide all logs' : 'Show all logs'}
+        </button>
+      )}
+      {timed && <span className={view === 'chat' ? '' : 'ml-auto'}><FilterMenu f={f} set={set} shown={shown} setShown={setShown} chat={view === 'chat'} /></span>}
       {!timed && <span className="text-[12px]" style={{ color: T.muted }}>The whole session: which tools the AI used, its costliest and slowest prompts, and what it touched.</span>}
     </div>
   );

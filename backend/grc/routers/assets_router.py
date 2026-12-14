@@ -800,6 +800,18 @@ def _purge_asset_references(db: Session, asset: "ITAsset") -> None:
             flag_modified(parent, "detected_software_json")
 
 
+def remove_asset(db: Session, asset: "ITAsset", _depth: int = 0) -> None:
+    """Delete an asset and everything about it (owner rule): its software child assets (programs promoted from
+    it) first, then its data in every module (asset_purge), the link rows, then the row. Caller commits."""
+    if _depth < 3:   # a promoted program has no children of its own; the cap only guards a bad parent loop
+        for child in db.query(ITAsset).filter(ITAsset.tenant_id == asset.tenant_id, ITAsset.parent_asset_id == asset.id,
+                                              ITAsset.asset_role == "application", ITAsset.id != asset.id).all():
+            remove_asset(db, child, _depth + 1)
+    asset_purge.purge_asset_data(db, asset)   # reads the vuln links first, so before _purge_asset_references
+    _purge_asset_references(db, asset)
+    db.delete(asset)
+
+
 @router.post("/bulk-delete")
 def bulk_delete_assets(
     payload: _BulkDeletePayload,
@@ -819,10 +831,13 @@ def bulk_delete_assets(
         .all()
     )
     try:
+        gone = set()
         for asset in assets:
-            asset_purge.purge_asset_data(db, asset)   # its data in every module (reads vuln links first)
-            _purge_asset_references(db, asset)   # same cleanup as single delete — no orphans
-            db.delete(asset)
+            if asset.id not in gone:   # a selected program may already have gone with its host
+                gone |= {a.id for a in db.query(ITAsset.id).filter(ITAsset.parent_asset_id == asset.id,
+                                                                    ITAsset.asset_role == "application")}
+                remove_asset(db, asset)
+            gone.add(asset.id)
         db.commit()
     except Exception as exc:  # noqa: BLE001
         db.rollback()
@@ -2110,9 +2125,7 @@ def delete_asset(
     # Detach/purge every reference and revert the discovery footprint via the
     # shared helper (identical to what bulk delete uses), then delete the row.
     try:
-        asset_purge.purge_asset_data(db, asset)   # AI usage, own findings, net/pentest data, HD notes
-        _purge_asset_references(db, asset)
-        db.delete(asset)
+        remove_asset(db, asset)   # software children, AI usage, own findings, net/pentest data, HD notes, links
         db.commit()
     except Exception as exc:  # noqa: BLE001
         db.rollback()

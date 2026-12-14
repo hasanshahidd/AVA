@@ -9,12 +9,12 @@ import { Btn, FormError, Note, Section, Toggle, hdCall } from "../_admin";
 import { HowThisWorks } from "../_how";
 import Link from "next/link";
 
-/** r15 (owner): provider, model and API key are platform settings, kept in Administration; this page only switches features. */
+/** The Help Desk uses CAIVA's own AI (the server's key), like every feature; this page only switches features. */
 export function AiProviderLine() {
   return (
     <p className="m-0 rounded-lg border border-[#E2E5EC] bg-[#F8FAFC] px-3 py-2 text-[12.5px] text-[#334155]">
-      Provider and keys are set in{" "}
-      <Link href="/admin/ai-provider" className="font-semibold text-[#005B96] hover:underline">Administration → AI provider</Link>.
+      These features use CAIVA&apos;s own AI, the same as every other CAIVA feature. What they spent shows in{" "}
+      <Link href="/admin/ai-usage" className="font-semibold text-[#005B96] hover:underline">Administration → CAIVA&apos;s own AI usage</Link>.
     </p>
   );
 }

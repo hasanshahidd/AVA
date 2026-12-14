@@ -163,7 +163,7 @@ export const blockPc = async (body: { client_ip?: string | null; host_id?: numbe
 export const unblockPc = async (id: number) => (await apiClient.delete(`/ai-gateway/blocked-pcs/${id}`)).data;
 
 /** Where a tenant sets its own model prices (the "Model prices" box). */
-export const PRICES_HREF = '/admin/ai-models';
+export const PRICES_HREF = '/ai/gateway?tab=providers';
 
 export type DeleteLevel = 'content' | 'request';
 export const deleteRequest = async (id: number, level: DeleteLevel) =>

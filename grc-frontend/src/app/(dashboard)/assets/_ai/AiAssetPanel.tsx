@@ -451,8 +451,8 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
           <div className="flex flex-wrap items-center gap-2 pt-1" data-ai-actions>
             <AiTrack r={r} canTrack={canTrack} onTracked={onTracked} />
             {r.model_connection && canConnect && (
-              <Link href={`/admin/ai-models?from_item=${encodeURIComponent(r.id)}`} data-ai-create-connection={r.id}
-                title="Opens Administration → AI model connections filled in from this server, for LLM evaluations and the AI gateway"
+              <Link href={`/ai/gateway?tab=providers&from_item=${encodeURIComponent(r.id)}`} data-ai-create-connection={r.id}
+                title="Opens AI gateway → Providers filled in from this server, for LLM evaluations and the AI gateway"
                 className="inline-flex items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#9cc0dd] bg-white px-2.5 py-[4px] text-[12px] font-semibold text-[#005B96] hover:bg-[#EFF5FA] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]">
                 <PlugZap className="h-3.5 w-3.5" aria-hidden />Create model connection
               </Link>
