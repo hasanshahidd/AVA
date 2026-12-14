@@ -272,6 +272,7 @@ export const QK = {
   graph: (r: Range, f: Filters) => ['ai-obs', 'graph', r, f] as const,
   behaviour: (r: Range, f: Filters) => ['ai-obs', 'behaviour', r, f] as const,
   sources: ['ai-obs', 'sources'] as const,
+  waitingPcs: ['ai-obs', 'waiting-pcs'] as const,
   filterOptions: (hostId: number | null, stream: string) => ['ai-obs', 'filter-options', hostId, stream] as const,
   pcs: (text: string, stream: string) => ['ai-obs', 'filter-pcs', text, stream] as const,
   settings: ['ai-obs', 'settings'] as const,
@@ -328,6 +329,9 @@ export const getGraph = (range: Range, f: Filters) => get<Graph>('/graph', { ran
 export const getBehaviour = (range: Range, f: Filters) =>
   get<{ range: Range; agents: AgentBehaviour[] }>('/behaviour', { range, ...f });
 export const getSources = () => get<{ sources: Source[]; can_edit: boolean }>('/sources');
+/** PCs whose new agent checks in but has sent no AI history yet. */
+export type WaitingPc = { host_id: number; name: string; installed_at: string | null; agent_version: string | null };
+export const getWaitingPcs = () => get<{ pcs: WaitingPc[] }>('/waiting-pcs');
 export const getFilterOptions = (hostId: number | null, stream: string) =>
   get<FilterOptions>('/filter-options', { host_id: hostId ?? undefined, stream: stream || undefined });
 export const searchPcs = (text: string, stream: string) =>

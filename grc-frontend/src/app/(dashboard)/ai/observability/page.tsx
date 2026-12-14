@@ -18,7 +18,7 @@ import { ConfirmHost } from '../../helpdesk/_confirm';
 import { btn } from '@/components/ai/ui';
 import { DEFAULT_STREAM, RANGE_KEYS, type Filters, type Range } from './_api';
 import { DateRange, coverRange, type Custom } from './_range';
-import { ReadingBanner, inScope, isReading, useSources } from './_reading';
+import { ReadingChip, WaitingBanner, inScope, useSources } from './_reading';
 import { SELECT, ScopeFilters } from './_scope';
 import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';
@@ -80,7 +80,7 @@ export default function AiObservabilityPage() {
   const all = useMemo(() => sources.data?.sources ?? [], [sources.data]);
   const streams = useMemo(() => Array.from(new Set(all.map((s) => s.stream ?? DEFAULT_STREAM))).sort(), [all]);
   // the "still reading" banner follows the filters on the tabs that have them, else shows every PC
-  const reading = all.filter((s) => isReading(s) && (!scoped || inScope(s, filters)));
+  const reading = all.filter((s) => !scoped || inScope(s, filters));
   // the page refreshes itself every minute (while it is visible); Refresh does it now; the button says when it last did
   useEffect(() => {
     const t = setInterval(() => { if (document.visibilityState === 'visible') qc.invalidateQueries({ queryKey: ['ai-obs'] }); }, AUTO_REFRESH_MS);
@@ -114,6 +114,7 @@ export default function AiObservabilityPage() {
           className={`inline-flex items-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-[12.5px] font-semibold ${focusRing}`} style={{ borderColor: T.border, color: T.base }}>
           <Settings2 size={14} aria-hidden /> Settings
         </button>
+        <ReadingChip rows={reading} />
         </div>
       </div>
       {scoped && (
@@ -142,7 +143,7 @@ export default function AiObservabilityPage() {
           </button>
         </div>
       )}
-      <ReadingBanner rows={reading} />
+      <WaitingBanner />
       <OneWindow className="pr-1">
         {tab === 'dashboard' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={openSettings} />}
         {tab === 'sessions' && <SessionsTab range={range} custom={custom} asked={picked} filters={filters} goConnect={openSettings} />}

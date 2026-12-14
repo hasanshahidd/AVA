@@ -88,7 +88,7 @@ export function SessionsTab({ range, custom, asked, filters, goConnect }: { rang
   const filtersOn = (status ? 1 : 0) + (sort !== '-last_activity' ? 1 : 0);
   return (
     <div className="flex flex-col gap-2">
-    <OlderDays since={since} targets={targets} hostId={filters.host_id} sourceId={filters.source_id} autoAsk={asked && !!custom} />
+    <OlderDays since={since} targets={targets} hostId={filters.host_id} sourceId={filters.source_id} autoAsk={asked} />
     {scope.length > 0 && (
       <details className="rounded-lg border bg-white px-3 py-1.5 text-[12px]" style={{ borderColor: T.border, color: T.ink2 }} data-obs-coverage>
         <summary className={`cursor-pointer font-semibold ${focusRing}`} style={{ color: T.ink2 }}>What CAIVA has copied from the PCs ({scope.length} app{scope.length === 1 ? '' : 's'})</summary>

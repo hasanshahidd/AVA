@@ -3,15 +3,13 @@
 /** "Still reading this PC's AI history": the CAIVA agent (or the agentless scan) reads each AI program's history on a
  *  PC in parts, the last 24 hours first. While any part is unread, every tab shows how far it is instead of looking
  *  empty. Private. */
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { CheckCircle2, Clock, Loader2, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Loader2, XCircle } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
-import { DEFAULT_STREAM, QK, getSources, type Filters, type Source, type SyncProgress } from './_api';
+import { DEFAULT_STREAM, QK, getSources, getWaitingPcs, type Filters, type Source, type SyncProgress } from './_api';
 import { Empty, SourceMark, shortWhen } from './_ui';
 
-const MAX_ROWS = 4;                       // more programs reading than this: one summary line
-const READING_LINE = "CAIVA copies each AI app's chats from the PC: new chats every minute and the last 24 hours on its own. Older days are copied only after someone asks for them (Date range, Custom dates).";
 
 export const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 export const pctText = (p: number) => `${p.toFixed(p < 10 ? 1 : 0)}%`;
@@ -96,73 +94,64 @@ export function Bar({ percent, label, width = 120 }: { percent: number; label: s
   );
 }
 
-const HIDDEN_KEY = 'ai-obs-reading-hidden';
-/** What is being read: each program with work left, and the older days asked of it (a new range = a new part). */
-const readingParts = (rows: Source[]) => rows.map((s) => `${s.id}${s.sync?.range ? `@${s.sync.range.since}` : ''}`);
-
-/** The parts the user closed the banner on (this tab only); it stays closed while nothing new starts reading. */
-function useHiddenParts(): [string[], (parts: string[]) => void] {
-  const [hidden, setHidden] = useState<string[]>([]);
-  useEffect(() => {
-    try { setHidden(JSON.parse(sessionStorage.getItem(HIDDEN_KEY) ?? '[]') as string[]); } catch { /* storage blocked or bad value: the banner shows */ }
-  }, []);
-  const hide = (parts: string[]) => {
-    try { sessionStorage.setItem(HIDDEN_KEY, JSON.stringify(parts)); } catch { /* storage blocked: hidden until reload */ }
-    setHidden(parts);
-  };
-  return [hidden, hide];
-}
-
-/** The banner above every tab: one row per PC and program still being read (one summary line past MAX_ROWS). */
-export function ReadingBanner({ rows }: { rows: Source[] }) {
-  const [open, setOpen] = useState(false);
-  const [hidden, hide] = useHiddenParts();
-  const parts = readingParts(rows);
-  if (!rows.length || parts.every((x) => hidden.includes(x))) return null;
-  const all = overall(rows);
-  const pcs = new Set(rows.map(hostOf)).size;
-  const many = rows.length > MAX_ROWS;
+/** PCs whose new agent checks in but has sent no AI history yet: "waiting", never a blank page. */
+export function WaitingBanner() {
+  const q = useQuery({ queryKey: QK.waitingPcs, queryFn: getWaitingPcs, refetchInterval: 15_000 });
+  const pcs = q.data?.pcs ?? [];
+  if (!pcs.length) return null;
   return (
-    <section role="status" aria-live="polite" className="relative mb-3 rounded-xl border py-2 pl-3 pr-9" style={{ borderColor: T.border, background: T.soft }} data-obs-reading={rows.length}>
-      <button type="button" onClick={() => hide(parts)} aria-label="Hide reading progress" title="Hide until something new starts reading"
-        className={`absolute right-2 top-1.5 flex h-6 w-6 items-center justify-center rounded-md hover:bg-white ${focusRing}`} style={{ color: T.muted }} data-obs-reading-close>
-        <X size={14} aria-hidden />
-      </button>
+    <section role="status" aria-live="polite" className="mb-3 rounded-xl border px-3 py-2" style={{ borderColor: T.border, background: T.soft }} data-obs-waiting={pcs.length}>
       <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]" style={{ color: T.ink2 }}>
         <Loader2 size={14} className="animate-spin" style={{ color: T.base }} aria-hidden />
-        {many ? (
-          <>
-            <b style={{ color: T.text }}>Reading the AI history of {rows.length} programs on {pcs} PC{pcs === 1 ? '' : 's'}{all.total ? `: ${pctText(all.percent)}` : ''}</b>
-            {all.total > 0 && <Bar percent={all.percent} label={`AI history read: ${Math.round(all.percent)}%`} />}
-            {all.total > 0 && <span className="tabular-nums" style={{ color: T.muted }}>{gb(all.done)} of {gb(all.total)}</span>}
-            {rows.some((s) => s.sync?.ahead != null) && (
-              <span className="font-semibold" style={{ color: rows.every(recentReady) ? T.success : T.base }}>
-                · last 24 h read on {rows.filter(recentReady).length} of {rows.length}
-              </span>)}
-            <button type="button" className={`ml-1 font-semibold hover:underline ${focusRing}`} style={{ color: T.base }} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-              {open ? 'Hide each' : 'Show each'}
-            </button>
-          </>
-        ) : <span>{READING_LINE}</span>}
+        <b style={{ color: T.text }}>Waiting for the first AI read from {pcs.length === 1 ? pcs[0].name : `${pcs.length} PCs`}</b>
+        <span style={{ color: T.muted }}>
+          {pcs.length === 1 && pcs[0].installed_at ? `Agent installed ${shortWhen(pcs[0].installed_at)}. ` : ''}
+          The last 24 hours of chats come first, then older history. This page updates by itself.
+        </span>
       </p>
-      {many && <p className="m-0 mt-0.5 pl-[22px] text-[11.5px]" style={{ color: T.muted }}>{READING_LINE}</p>}
-      {(!many || open) && (
-        <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0">
-          {rows.map((s) => {
-            return (
-              <li key={s.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]" data-obs-reading-row={s.id}>
-                <SourceMark catalogueKey={s.catalogue_key} name={s.label} size={16} />
-                <span className="font-semibold" style={{ color: T.text }}>{hostOf(s)}</span>
-                <span style={{ color: T.ink2 }}>{s.label}</span>
-                <RowParts s={s} />
-              </li>
-            );
-          })}
-        </ul>
+      {pcs.length > 1 && (
+        <p className="m-0 mt-1 text-[11.5px]" style={{ color: T.muted }}>
+          {pcs.map((p) => `${p.name}${p.installed_at ? ` (installed ${shortWhen(p.installed_at)})` : ''}`).join(' · ')}
+        </p>
       )}
     </section>
   );
 }
+
+/** The last 24 hours, small, at the end of the tab row: a green tick when every app's last 24 h is copied, else a
+ *  spinner with the real bytes still to copy (no made-up bar: the PC reports what is left, not a total). It opens a
+ *  short list with each app. Nothing for a tenant with no agent-read apps. */
+export function ReadingChip({ rows }: { rows: Source[] }) {
+  const [open, setOpen] = useState(false);
+  const tracked = rows.filter((s) => s.sync?.ahead != null && s.sync.pc?.state !== 'removed');
+  if (!tracked.length) return null;
+  const busy = tracked.filter((s) => !recentReady(s) && s.sync?.pc?.state !== 'offline');
+  const left = busy.reduce((n, s) => n + (s.sync?.ahead ?? 0), 0);
+  return (
+    <div className="relative" data-obs-reading-chip={busy.length ? 'copying' : 'ready'}>
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="true"
+        title={busy.length ? 'Copying the last 24 hours from the PCs' : 'Every app\'s last 24 hours are copied'}
+        className={`inline-flex items-center gap-1.5 rounded-md border bg-white px-2.5 py-1.5 text-[12px] font-semibold ${focusRing}`} style={{ borderColor: T.border, color: busy.length ? T.base : T.success }}>
+        {busy.length ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <CheckCircle2 size={13} aria-hidden />}
+        Last 24 h{busy.length ? <span className="font-normal tabular-nums" style={{ color: T.ink2 }}>· {gb(left)} to go</span> : <span className="font-normal" style={{ color: T.ink2 }}>· up to date</span>}
+      </button>
+      {open && (
+        <div role="status" className="absolute right-0 top-full z-30 mt-1 w-[360px] rounded-lg border bg-white p-2.5 text-[12px] shadow-lg" style={{ borderColor: T.border, color: T.ink2 }} data-obs-reading-list>
+          <p className="m-0 mb-1.5" style={{ color: T.muted }}>New chats are copied every minute; the last 24 hours come first after an agent is installed.</p>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {tracked.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center gap-x-1.5">
+                <SourceMark catalogueKey={s.catalogue_key} name={s.label} size={14} />
+                <b style={{ color: T.text }}>{s.label}</b><span style={{ color: T.muted }}>on {hostOf(s)}</span><RowParts s={s} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 
 export type ReadingNote = { title: string; body: string; percent: number };
 

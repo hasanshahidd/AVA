@@ -145,6 +145,31 @@ def _span_agents(db: Session, tid: int) -> Dict[int, List[str]]:
 PC_OFFLINE = timedelta(minutes=15)   # agents check in every minute: past this the PC is off or cut off
 
 
+FIRST_READ_WINDOW = timedelta(hours=24)
+
+
+def waiting_pcs(db: Session, tid: int, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """PCs whose agent was installed in the last 24 h and is checking in, but none of their AI history is here yet:
+    the page says "waiting for the first AI read" instead of staying blank.
+    shortcut: a PC with no AI program at all also shows for its first 24 h; past that it drops off."""
+    from grc.models import ComplianceAgent, ITAsset
+    now = now or datetime.utcnow()
+    have = select(AiObsSource.host_asset_id).where(AiObsSource.tenant_id == tid, AiObsSource.host_asset_id.isnot(None))
+    rows = (db.query(ComplianceAgent, ITAsset.name)
+            .join(ITAsset, ITAsset.id == ComplianceAgent.asset_id)
+            .filter(ComplianceAgent.tenant_id == tid, ComplianceAgent.status == "active",
+                    func.coalesce(ComplianceAgent.enrolled_at, ComplianceAgent.created_at) >= now - FIRST_READ_WINDOW,
+                    ComplianceAgent.last_heartbeat_at >= now - PC_OFFLINE, ComplianceAgent.asset_id.notin_(have))
+            .order_by(ComplianceAgent.created_at.desc()).all())
+    seen: Dict[int, Dict[str, Any]] = {}
+    for a, name in rows:
+        if a.asset_id not in seen:
+            when = a.enrolled_at or a.created_at
+            seen[a.asset_id] = {"host_id": a.asset_id, "name": name or a.hostname, "installed_at": when.isoformat() + "Z" if when else None,
+                                "agent_version": a.agent_version}
+    return list(seen.values())
+
+
 def _pc_states(db: Session, tid: int, host_ids: set) -> Dict[int, Dict[str, Any]]:
     """Per PC with an agent: online / offline (no check-in for 15 min) / removed (every agent on it revoked)."""
     from grc.models import ComplianceAgent

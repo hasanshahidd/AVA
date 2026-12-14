@@ -1,18 +1,17 @@
 'use client';
 
 /** Older days on a PC are read only when a user confirms. For a range older than the last 24 hours: a bar when some
- *  PC has history it has not copied back that far ("Older days on HP-PC aren't copied yet. Copy back to 6 Dec, 09:00…"),
- *  a confirm dialog that asks the PCs (POST /read-older) and shows what each was asked, then one status line per PC
+ *  PC has history it has not copied back that far, picking it in the date picker asks the PCs (POST /read-older), then
+ *  one status line per PC
  *  from its programs' sync.range: asked when and by whom, picked up by the PC or not yet, how much is read. Private. */
 import { useEffect, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Clock, History, Loader2, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Loader2, XCircle } from 'lucide-react';
 import { T, focusRing, utc } from '@/lib/interactive/tokens';
-import { errText, readOlder, stopReadOlder, type Range, type ReadOlderPc, type SyncProgress } from './_api';
-import { Modal } from './_dialog';
+import { errText, readOlder, stopReadOlder, type Range, type SyncProgress } from './_api';
 import { gb } from './_reading';
-import { btn, dayTime, shortWhen } from './_ui';
+import { dayTime, shortWhen } from './_ui';
 
 /** One program on one PC whose history may hold the range. */
 export type OlderTarget = { app: string; host: string; hostId?: number | null; sync?: SyncProgress | null };
@@ -22,6 +21,7 @@ export const RANGE_MS: Record<Range, number> = { '15m': 9e5, '1h': 36e5, '24h': 
 /** Where a page range starts (ISO), as the server reads it: now minus the range. */
 export const rangeSince = (r: Range) => new Date(Date.now() - RANGE_MS[r]).toISOString();
 const SLACK_MS = 60_000;
+const OLDER_SLACK_MS = 5 * 60_000;
 const ms = (iso?: string | null) => utc(iso)?.getTime() ?? NaN;
 
 /** It has history it has not read, and no request already reaches back to `since`. */
@@ -83,79 +83,33 @@ function StatusLine({ s }: { s: Status }) {
   );
 }
 
-const who = (hosts: string[]) => (hosts.length === 1 ? hosts[0] : hosts.length === 2 ? `${hosts[0]} and ${hosts[1]}` : `${hosts[0]} and ${hosts.length - 1} more PCs`);
-
-function Result({ pcs }: { pcs: ReadOlderPc[] }) {
-  if (!pcs.length) return <p className="m-0">No PC needed asking: these days are already read.</p>;
-  return (
-    <ul className="m-0 flex list-none flex-col gap-2 p-0" data-obs-older-result>
-      {pcs.map((p) => (
-        <li key={p.host_id} className="rounded-md border px-2.5 py-1.5" style={{ borderColor: T.border }}>
-          <b style={{ color: T.text }}>{p.host_name ?? `PC ${p.host_id}`}</b> <span style={{ color: T.muted }}>({p.origin === 'agentless' ? 'agentless' : 'agent'})</span>
-          {p.apps.length > 0 && <p className="m-0">Asked to read: {p.apps.join(', ')}</p>}
-          {p.all_read.length > 0 && <p className="m-0" style={{ color: T.muted }}>Already fully read: {p.all_read.join(', ')}</p>}
-          {p.note && <p className="m-0" style={{ color: T.muted }}>{p.note}</p>}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function AskDialog({ since, unread, hostId, sourceId, onClose }: { since: string; unread: OlderTarget[]; hostId?: number; sourceId?: number; onClose: () => void }) {
-  const qc = useQueryClient();
-  const ask = useMutation({ mutationFn: () => readOlder({ since, host_id: hostId, source_id: sourceId }), onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-obs'] }) });
-  const hosts = Array.from(new Set(unread.map((t) => t.host)));
-  const agentless = hosts.length === 1 && unread.every((t) => t.sync?.origin === 'agentless');
-  const subject = hosts.length > 1 ? 'their CAIVA agents and agentless scans' : agentless ? `CAIVA's agentless scan of ${hosts[0]}` : 'the CAIVA agent';
-  const denied = isAxiosError(ask.error) && ask.error.response?.status === 403;
-  const primary = `${btn} !py-1.5`;
-  return (
-    <Modal title={ask.isSuccess ? 'Asked to copy older days' : 'Copy older days?'} onClose={onClose}
-      footer={ask.isSuccess ? <button type="button" className={primary} style={{ borderColor: T.border }} onClick={onClose} data-autofocus>Close</button> : (
-        <>
-          <button type="button" className={primary} style={{ borderColor: T.border }} onClick={onClose}>Cancel</button>
-          <button type="button" className={primary} style={{ borderColor: T.base, background: T.base, color: '#fff' }} disabled={ask.isPending} onClick={() => ask.mutate()} data-autofocus>
-            {ask.isPending ? 'Asking…' : 'Copy'}
-          </button>
-        </>
-      )}>
-      {ask.isSuccess ? <Result pcs={ask.data.pcs} /> : (
-        <>
-          <p className="m-0">Older days on <b style={{ color: T.text }}>{who(hosts)}</b> aren&apos;t copied yet. Ask <b style={{ color: T.text }}>{subject}</b> to copy back to <b style={{ color: T.text }}>{dayTime(since)}</b>?</p>
-          <p className="m-0 mt-2">{hosts.length > 1 ? 'Agent PCs pick it up at their next check-in (about a minute when the PC is on); agentless PCs are read now with their saved login.' : agentless ? 'The agentless scan reads the PC now with its saved login.' : 'The agent picks it up at its next check-in (about a minute when the PC is on).'} The progress shows above the sessions as it copies, and it can be stopped.</p>
-          {ask.isError && <p role="alert" className="m-0 mt-2 font-semibold" style={{ color: T.danger }}>
-            {denied ? 'Only administrators can ask PCs to read older days.' : errText(ask.error)}</p>}
-        </>
-      )}
-    </Modal>
-  );
-}
-
-/** The bar and status lines for a range starting at `since` (nothing for the last 24 hours, which are always read).
- *  `autoAsk`: a range the user just picked: when it reaches past what is copied, the ask pops up at once. */
+/** The status lines for a range starting at `since` (nothing for the last 24 hours, which are always read).
+ *  `autoAsk`: the user picked this range in the date picker: when it reaches past what is copied, the PCs are asked
+ *  at once (no extra bar or dialog), and only the real progress of that copy shows here. */
 export function OlderDays({ since, targets, hostId, sourceId, autoAsk = false }: { since?: string; targets: OlderTarget[]; hostId?: number; sourceId?: number; autoAsk?: boolean }) {
-  const [asking, setAsking] = useState(false);
-  const older = !!since && ms(since) < Date.now() - DAY_MS;
+  const qc = useQueryClient();
+  const ask = useMutation({ mutationFn: (from: string) => readOlder({ since: from, host_id: hostId, source_id: sourceId }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-obs'] }) });
+  const [askedFor, setAskedFor] = useState<string | null>(null);
+  // a range counts as older only when it starts well before the last 24 hours (the 24 h range itself never does)
+  const older = !!since && ms(since) < Date.now() - DAY_MS - OLDER_SLACK_MS;
   const unread = older && since ? targets.filter((t) => needsAsk(t, since)) : [];
-  const ask = autoAsk && unread.length > 0;
-  useEffect(() => { if (ask) setAsking(true); }, [ask, since]);
+  const want = autoAsk && unread.length > 0 && since !== askedFor ? since : null;
+  useEffect(() => {
+    if (!want) return;
+    setAskedFor(want);
+    ask.mutate(want);
+  }, [want]); // eslint-disable-line react-hooks/exhaustive-deps -- once per picked range
   if (!older || !since) return null;
   const status = statusOf(targets);
-  if (!unread.length && !status.length && !asking) return null;
+  const denied = isAxiosError(ask.error) && ask.error.response?.status === 403;
+  if (!status.length && !ask.isPending && !ask.isError) return null;
   return (
     <div className="flex flex-col gap-1 rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: T.border, background: T.soft, color: T.ink2 }} data-obs-older>
-      {unread.length > 0 && (
-        <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <History size={14} aria-hidden style={{ color: T.base }} />
-          <span>Older days on <b style={{ color: T.text }}>{who(Array.from(new Set(unread.map((t) => t.host))))}</b> aren&apos;t copied yet, so this range may be missing sessions.</span>
-          <button type="button" onClick={() => setAsking(true)} aria-haspopup="dialog"
-            className={`rounded-md border bg-white px-2 py-[2px] font-semibold hover:bg-[#F1F4F6] ${focusRing}`} style={{ borderColor: T.base, color: T.base }} data-obs-older-ask>
-            Copy back to {dayTime(since)}…
-          </button>
-        </p>
-      )}
+      {ask.isPending && <p className="m-0 flex items-center gap-1.5"><Loader2 size={13} className="animate-spin" aria-hidden style={{ color: T.base }} />Asking the PCs to copy back to {dayTime(since)}…</p>}
+      {ask.isError && <p role="alert" className="m-0 font-semibold" style={{ color: T.danger }}>
+        {denied ? 'Only administrators can ask PCs for older days, so this range shows what is already copied.' : errText(ask.error)}</p>}
       <div role="status" aria-live="polite" className="flex flex-col gap-0.5">{status.map((s) => <StatusLine key={s.host} s={s} />)}</div>
-      {asking && <AskDialog since={since} unread={unread} hostId={hostId} sourceId={sourceId} onClose={() => setAsking(false)} />}
     </div>
   );
 }

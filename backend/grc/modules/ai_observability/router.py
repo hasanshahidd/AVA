@@ -674,6 +674,11 @@ def list_sources(db: Session = Depends(get_db), user=Depends(require_view)):
     return {"sources": stats.sources_listed(db, _tenant(db)), "can_edit": check_permission(user, db, EDIT)}
 
 
+@router.get("/waiting-pcs", description="PCs whose new agent checks in but has not sent any AI history yet")
+def list_waiting_pcs(db: Session = Depends(get_db), user=Depends(require_view)):
+    return {"pcs": stats.waiting_pcs(db, _tenant(db))}
+
+
 class SourceIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     approval: Optional[Literal["approved", "rejected", "unreviewed"]] = None
