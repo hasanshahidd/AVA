@@ -70,7 +70,8 @@ def _markdown(e: Dict[str, Any], rows: List[Dict[str, Any]], now: datetime) -> s
                 if e.get("data_source") else f"{t['model']} via {t['connection'] or 'a deleted connection'} ({t['provider']})"],
                ["Judge model", f"{j['model']} via {j['connection'] or 'a deleted connection'} ({j['provider']})"],
                ["Prompts", f"{e['source_label']} ({e['total']} calls)"] if e.get("data_source")
-               else ["Dataset", f"{d['name']} version {d['version']} ({e['total']} prompts)"],
+               else ["Question set", "one question typed in"] if e.get("kind") == "question"
+               else ["Question set", f"{d['name']} version {d['version']} ({e['total']} prompts)"],
                ["System prompt", _excerpt(e.get("system_prompt")) or "none (per-prompt system prompts only)"],
                ["Started / finished", f"{e['started_at'] or '—'} / {e['completed_at'] or '—'}"],
                ["Prompts done / errors", f"{e['done']} / {e['errors']}"],

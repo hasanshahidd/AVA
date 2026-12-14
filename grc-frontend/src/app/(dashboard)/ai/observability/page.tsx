@@ -96,7 +96,7 @@ export default function AiObservabilityPage() {
             <Activity size={20} style={{ color: T.base }} aria-hidden /> AI Observability
           </h1>
           <p className="mt-0.5 text-[12.5px]" style={{ color: T.muted }}>
-            What your AI agents and LLM apps did, step by step, from their own telemetry and the AI gateway, and whether it was allowed.
+            What the AI apps on your PCs did, step by step, and whether it was allowed. Calls through the AI gateway are under AI gateway → Activity.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -123,7 +123,6 @@ export default function AiObservabilityPage() {
             onCustom={(since, until) => { setFrom(since); setTo(until ?? null); setPicked(true); }} />
 
           <ScopeFilters hostId={hostId} sourceId={sourceId} app={app} model={model} stream={stream} sources={all}
-            gatewayHint={!stream && !hostId && !sourceId && !model}
             set={{ host: setHost, source: setSrc, app: setApp, model: setModel }} />
           {(streams.length > 1 || stream) && (
             <label className={FILTER_LABEL} style={{ color: T.ink2 }}>

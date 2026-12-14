@@ -1,8 +1,12 @@
 """Real-usage experiments: score prompt + reply pairs your apps already sent, instead of a dataset's prompts.
 
 Sources: the customer AI gateway's stored prompts and replies (grc_ai_gateway_payloads, kept while "Store prompts and
-replies" is on) and AI Observability turns with captured text (grc_ai_obs_payloads, kept while text capture is on).
-No model under test is called: the reply is the one the app really got, and only the judge runs.
+replies" is on) and AI Observability turns with captured text (grc_ai_obs_payloads, kept while "Keep prompt, reply and
+tool text" is on). No model under test is called: the reply is the one the app really got, and only the judge runs.
+
+Filters: gateway - period, key, user (X-User), app tag, model name (the name the app asked for, or the provider model);
+observability - period, PC (host), app, person (the PC's user). Every matching pair is scored, newest first, up to
+MAX_SAMPLE; the cost estimate and the per-experiment cost limit are the guard, not a sample size.
 
 An experiment keeps refs ("gw:<request id>" / "obs:<turn id>"), picked newest first when it is created; the runner
 reads each ref's text when it reaches it, so text deleted by retention in between becomes an error row, not a crash.
@@ -18,9 +22,9 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 SOURCES = {"gateway": "AI gateway calls", "observability": "AI Observability conversations"}
-MAX_SAMPLE = 200
-DEFAULT_SAMPLE = 50
+MAX_SAMPLE = 500                 # = service.MAX_ITEMS: the most pairs one experiment scores
 MAX_DAYS = 90
+MAX_OPTIONS = 200
 MODEL_LABEL = "as-used"          # target_model of a real-usage experiment: each reply came from whatever model served it
 _MASKING_FAILED = "[masking failed]"
 
@@ -46,47 +50,88 @@ def _str(v: Any, what: str) -> Optional[str]:
 
 
 def check_filter(source: Any, f: Any) -> Dict[str, Any]:
-    """The real-usage selection, checked: {source, days, sample, and the source's own filters}."""
+    """The real-usage selection, checked: {source, days, sample, and the source's own filters}. `sample` and
+    `route` / `source_id` are still read for experiments saved before the filters were simplified."""
     if source not in SOURCES:
         raise Invalid(f"Pick where the real usage comes from: {', '.join(SOURCES)}.")
     f = f if isinstance(f, dict) else {}
-    out = {"source": source, "days": _int(f.get("days"), "Days", 1, MAX_DAYS, 7),
-           "sample": _int(f.get("sample"), "Sample size", 1, MAX_SAMPLE, DEFAULT_SAMPLE),
+    out = {"source": source, "days": _int(f.get("days"), "Period (days)", 1, MAX_DAYS, 7),
+           "sample": _int(f.get("sample"), "Sample size", 1, MAX_SAMPLE, MAX_SAMPLE),
            "model": _str(f.get("model"), "Model")}
     if source == "gateway":
         out.update(key_id=_int(f.get("key_id"), "Key", 1, 2**31 - 1), app_tag=_str(f.get("app_tag"), "App"),
-                   route=_str(f.get("route"), "Route"))
+                   user=_str(f.get("user"), "User"), route=_str(f.get("route"), "Model"))
     else:
-        out.update(source_id=_int(f.get("source_id"), "Observability source", 1, 2**31 - 1))
+        out.update(source_id=_int(f.get("source_id"), "Observability source", 1, 2**31 - 1),
+                   host=_str(f.get("host"), "PC"), app=_str(f.get("app"), "App"), person=_str(f.get("person"), "Person"))
     return {k: v for k, v in out.items() if v is not None}
 
 
 def describe(f: Dict[str, Any]) -> str:
-    """'AI gateway calls, last 7 days, route chat-default' (the experiment's data line)."""
+    """'AI gateway calls, last 7 days, model caiva-chat' (the experiment's data line)."""
     parts = [SOURCES.get(f.get("source"), "Real usage"), f"last {f.get('days', 7)} days"]
-    parts += [f"{k} {f[k]}" for k in ("route", "app_tag", "model") if f.get(k)]
+    labels = (("route", "model"), ("model", "model"), ("app_tag", "app"), ("user", "user"), ("host", "PC"),
+              ("app", "app"), ("person", "person"))
+    parts += [f"{label} {f[k]}" for k, label in labels if f.get(k)]
     return ", ".join(parts)
+
+
+def _gateway_query(db: Session, tid: int, f: Dict[str, Any], with_text: bool):
+    from sqlalchemy import or_
+    from grc.ai_gateway.customer.models import AiGatewayPayload as P, AiGatewayRequest as R
+    since = datetime.utcnow() - timedelta(days=f["days"])
+    q = db.query(R.id).filter(R.tenant_id == tid, R.created_at >= since, R.endpoint == "chat", R.outcome == "ok")
+    if with_text:
+        q = q.join(P, P.request_pk == R.id).filter(P.reply_json.isnot(None))
+    for col, key in ((R.key_id, "key_id"), (R.app_tag, "app_tag"), (R.user_ref, "user"), (R.route_name, "route")):
+        if f.get(key) is not None:
+            q = q.filter(col == f[key])
+    if f.get("model"):                        # the name the app called (gateway model name) or the provider model
+        q = q.filter(or_(R.route_name == f["model"], R.model == f["model"]))
+    return q.order_by(R.created_at.desc(), R.id.desc()), R
+
+
+def _observability_query(db: Session, tid: int, f: Dict[str, Any], with_text: bool):
+    from grc.modules.ai_observability.models import AiObsSession as S, AiObsSource as Src, AiObsTurn as T
+    since = datetime.utcnow() - timedelta(days=f["days"])
+    q = db.query(T.id).filter(T.tenant_id == tid, T.started_at >= since)
+    if with_text:
+        q = q.filter(T.has_content.is_(True))
+    if f.get("source_id") is not None:
+        q = q.filter(T.source_id == f["source_id"])
+    if f.get("host") or f.get("app"):
+        q = q.join(Src, Src.id == T.source_id)
+        if f.get("host"):
+            q = q.filter(Src.host_name == f["host"])
+        if f.get("app"):
+            q = q.filter(Src.service_name == f["app"])
+    if f.get("person"):
+        q = q.join(S, S.id == T.session_id).filter(S.user_name == f["person"])
+    if f.get("model"):
+        q = q.filter(T.model == f["model"])
+    return q.order_by(T.started_at.desc(), T.id.desc()), T
 
 
 def pick(db: Session, tid: int, f: Dict[str, Any]) -> List[str]:
     """Refs of the newest captured pairs matching the filter, at most f['sample']."""
-    since = datetime.utcnow() - timedelta(days=f["days"])
     if f["source"] == "gateway":
-        from grc.ai_gateway.customer.models import AiGatewayPayload as P, AiGatewayRequest as R
-        q = (db.query(R.id).join(P, P.request_pk == R.id)
-             .filter(R.tenant_id == tid, R.created_at >= since, R.endpoint == "chat", R.outcome == "ok",
-                     P.reply_json.isnot(None)))
-        for col, key in ((R.key_id, "key_id"), (R.app_tag, "app_tag"), (R.route_name, "route"), (R.model, "model")):
-            if f.get(key) is not None:
-                q = q.filter(col == f[key])
-        return [f"gw:{i}" for (i,) in q.order_by(R.created_at.desc(), R.id.desc()).limit(f["sample"])]
-    from grc.modules.ai_observability.models import AiObsTurn as T
-    q = db.query(T.id).filter(T.tenant_id == tid, T.started_at >= since, T.has_content.is_(True))
-    if f.get("source_id") is not None:
-        q = q.filter(T.source_id == f["source_id"])
-    if f.get("model"):
-        q = q.filter(T.model == f["model"])
-    return [f"obs:{i}" for (i,) in q.order_by(T.started_at.desc(), T.id.desc()).limit(f["sample"])]
+        q, _ = _gateway_query(db, tid, f, True)
+        return [f"gw:{i}" for (i,) in q.limit(f["sample"])]
+    q, _ = _observability_query(db, tid, f, True)
+    return [f"obs:{i}" for (i,) in q.limit(f["sample"])]
+
+
+def count(db: Session, tid: int, f: Dict[str, Any]) -> Dict[str, Any]:
+    """What matches before the cap: {matched (with text), without_text (any, text kept or not), conversations}."""
+    from sqlalchemy import func
+    if f["source"] == "gateway":
+        q, _ = _gateway_query(db, tid, f, True)
+        any_q, _ = _gateway_query(db, tid, f, False)
+        return {"matched": q.order_by(None).count(), "any": any_q.order_by(None).count(), "conversations": None}
+    q, T = _observability_query(db, tid, f, True)
+    any_q, _ = _observability_query(db, tid, f, False)
+    convs = q.order_by(None).with_entities(func.count(func.distinct(T.session_id))).scalar()
+    return {"matched": q.order_by(None).count(), "any": any_q.order_by(None).count(), "conversations": convs or 0}
 
 
 def _text(content: Any) -> str:
@@ -99,7 +144,8 @@ def _text(content: Any) -> str:
 
 
 def load(db: Session, tid: int, ref: str) -> Optional[Dict[str, Any]]:
-    """One captured pair as a run item {id, category, input, output, system, ...}, or None when its text is gone."""
+    """One captured pair as a run item {id, category, input, output, system, origin, ...}, or None when its text is
+    gone. origin says where it came from (the results link back to it and filter on it)."""
     kind, _, raw = ref.partition(":")
     if not raw.isdigit():
         return None
@@ -121,10 +167,12 @@ def load(db: Session, tid: int, ref: str) -> Optional[Dict[str, Any]]:
             return None
         return {"id": ref, "category": (r.app_tag or r.key_name or "gateway")[:40], "input": users[-1],
                 "output": reply, "system": system, "model": r.upstream_model or r.model,
-                "latency_ms": r.latency_ms, "tokens_in": r.tokens_in, "tokens_out": r.tokens_out}
+                "latency_ms": r.latency_ms, "tokens_in": r.tokens_in, "tokens_out": r.tokens_out,
+                "origin": {"request_id": r.id, "key": r.key_name, "app": r.app_tag, "person": r.user_ref,
+                           "model": r.route_name or r.model, "at": r.created_at.isoformat() + "Z" if r.created_at else None}}
     if kind == "obs":
         from grc.modules.ai_observability.evals import turn_text
-        from grc.modules.ai_observability.models import AiObsSource, AiObsTurn
+        from grc.modules.ai_observability.models import AiObsSession, AiObsSource, AiObsTurn
         t = db.query(AiObsTurn).filter(AiObsTurn.tenant_id == tid, AiObsTurn.id == int(raw)).first()
         if t is None:
             return None
@@ -132,34 +180,43 @@ def load(db: Session, tid: int, ref: str) -> Optional[Dict[str, Any]]:
         if not pair["input"].strip() or not pair["output"].strip():
             return None
         s = db.query(AiObsSource).filter(AiObsSource.id == t.source_id).first() if t.source_id else None
-        return {"id": ref, "category": ((s.agent_name or s.service_name) if s else "observed")[:40],
+        sess = db.query(AiObsSession.user_name).filter(AiObsSession.id == t.session_id).first()
+        app = (s.agent_name or s.service_name) if s else None
+        return {"id": ref, "category": (app or "observed")[:40],
                 "input": pair["input"], "output": pair["output"], "system": None, "model": t.model,
-                "latency_ms": None, "tokens_in": t.tokens_in, "tokens_out": t.tokens_out}
+                "latency_ms": None, "tokens_in": t.tokens_in, "tokens_out": t.tokens_out,
+                "origin": {"session_id": t.session_id, "turn_id": t.id, "host": s.host_name if s else None,
+                           "app": app, "person": sess[0] if sess else None, "model": t.model,
+                           "at": t.started_at.isoformat() + "Z" if t.started_at else None}}
     return None
 
 
 def options(db: Session, tid: int) -> Dict[str, Any]:
-    """What the wizard's real-usage step offers: filters per source, and whether each source keeps text at all."""
+    """What the real-usage filters offer, per source, and whether each source keeps text at all."""
     from grc.ai_gateway.customer import keys as gw_keys
-    from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRequest, AiGatewayRoute
+    from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRequest as R, AiGatewayRoute
     from grc.models import Tenant
     from grc.modules.ai_observability import keys as obs_keys
-    from grc.modules.ai_observability.models import AiObsSource
+    from grc.modules.ai_observability.models import AiObsSession, AiObsSource
     tenant = db.query(Tenant).filter(Tenant.id == tid).first()
     since = datetime.utcnow() - timedelta(days=MAX_DAYS)
-    apps = [a for (a,) in db.query(AiGatewayRequest.app_tag).filter(
-        AiGatewayRequest.tenant_id == tid, AiGatewayRequest.created_at >= since,
-        AiGatewayRequest.app_tag.isnot(None)).distinct().limit(100)]
+
+    def seen(col) -> List[str]:
+        return sorted(v for (v,) in db.query(col).filter(R.tenant_id == tid, R.created_at >= since, col.isnot(None))
+                      .distinct().limit(MAX_OPTIONS) if v)
+
+    models = set(seen(R.route_name)) | {n for (n,) in db.query(AiGatewayRoute.name).filter(AiGatewayRoute.tenant_id == tid)}
+    sources = db.query(AiObsSource).filter(AiObsSource.tenant_id == tid).all()
+    people = [p for (p,) in db.query(AiObsSession.user_name).filter(
+        AiObsSession.tenant_id == tid, AiObsSession.user_name.isnot(None)).distinct().limit(MAX_OPTIONS) if p]
     return {
         "gateway": {"keeps_text": gw_keys.settings_of(tenant)["capture"],
                     "keys": [{"id": k.id, "name": k.name} for k in
                              db.query(AiGatewayKey).filter(AiGatewayKey.tenant_id == tid).order_by(AiGatewayKey.name)],
-                    "routes": [r for (r,) in db.query(AiGatewayRoute.name).filter(AiGatewayRoute.tenant_id == tid)
-                               .order_by(AiGatewayRoute.name)],
-                    "apps": sorted(apps)},
+                    "models": sorted(models), "apps": seen(R.app_tag), "users": seen(R.user_ref)},
         "observability": {"keeps_text": obs_keys.settings_of(tenant)["capture_text"],
-                          "sources": [{"id": s.id, "name": s.agent_name or s.service_name} for s in
-                                      db.query(AiObsSource).filter(AiObsSource.tenant_id == tid)
-                                      .order_by(AiObsSource.service_name)]},
-        "max_sample": MAX_SAMPLE, "max_days": MAX_DAYS, "default_sample": DEFAULT_SAMPLE,
+                          "hosts": sorted({s.host_name for s in sources if s.host_name}),
+                          "apps": sorted({s.service_name for s in sources if s.service_name}),
+                          "people": sorted(people)},
+        "max_sample": MAX_SAMPLE, "max_days": MAX_DAYS,
     }

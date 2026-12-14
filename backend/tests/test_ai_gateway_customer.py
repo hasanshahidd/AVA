@@ -467,6 +467,28 @@ def test_error_spike_alerts_once_an_hour(env):
     assert len(spikes) == 1
 
 
+
+ALERTS = {"budget_pcts": [50, 100], "spike_min_calls": 5, "spike_error_pct": 50, "spike_window_min": 15,
+          "health_degraded_pct": 10, "health_down_pct": 40}
+
+
+def test_an_organization_sets_its_own_alert_and_health_rules(env):
+    s = api(env).get("/ai-gateway/settings").json()
+    assert s["alerts"] == s["alert_defaults"] and s["alerts"]["spike_min_calls"] == 20
+    r = api(env).put("/ai-gateway/settings/alerts", json=ALERTS)
+    assert r.status_code == 200 and r.json()["alerts"] == ALERTS
+    for bad in ({"budget_pcts": []}, {"spike_error_pct": 0}, {"health_degraded_pct": 50}, {"spike_min_calls": "x"}):
+        assert api(env).put("/ai-gateway/settings/alerts", json={**ALERTS, **bad}).status_code == 422
+    assert api(env).get("/ai-gateway/settings").json()["alerts"] == ALERTS          # a refused change keeps the rules
+    k = setup_gateway(env)                                                          # 5 failed calls now raise the alert
+    env["handler"] = lambda r: httpx.Response(503, json={"error": {"message": "overloaded"}})
+    client = sdk(env, k["key"])
+    for _ in range(5):
+        with pytest.raises(Exception):
+            client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
+    assert len([a for a in env["alerts"] if a.startswith("AI gateway errors")]) == 1
+    assert api(env).get("/ai-gateway/health").json()["thresholds"]["down_error_rate"] == 0.4
+
 # ─── tenant isolation, permissions ───────────────────────────────────────────
 
 def test_tenants_never_see_each_others_keys_routes_or_requests(env):

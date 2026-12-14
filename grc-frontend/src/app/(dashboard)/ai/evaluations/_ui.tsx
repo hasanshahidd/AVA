@@ -98,10 +98,9 @@ export function CatChip({ c, count }: { c?: string | null; count?: number }) {
 const CHIP = 'inline-flex items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[10.5px] font-semibold';
 
 const TABS = [
-  { href: '/ai/evaluations', label: 'Experiments' },
-  { href: '/ai/evaluations/datasets', label: 'Datasets' },
+  { href: '/ai/evaluations', label: 'Tests' },
+  { href: '/ai/evaluations/datasets', label: 'Question sets' },
   { href: '/ai/evaluations/scorers', label: 'Scorers' },
-  { href: '/ai/evaluations/review', label: 'Human review' },
 ];
 
 export function EvalHeader({ title, sub, actions, how }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; how?: ReactNode }) {
@@ -152,7 +151,7 @@ export function Chip({ children, ink, bg, title }: { children: ReactNode; ink: s
 export function Progress({ done, total }: { done: number; total: number }) {
   const p = total ? Math.round((done / total) * 100) : 0;
   return (
-    <div className="flex items-center gap-2" aria-label={`${done} of ${total} prompts`}>
+    <div className="flex items-center gap-2" aria-label={`${done} of ${total} answers scored`}>
       <div className="h-1.5 w-full min-w-[60px] overflow-hidden rounded-full" style={{ background: T.track }}>
         <div className="h-full rounded-full" style={{ width: `${p}%`, background: T.base }} />
       </div>

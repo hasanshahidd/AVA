@@ -3,7 +3,10 @@ summary and gate, views, and what a finished experiment does elsewhere (AI inven
 
 Rules:
 - A dataset version is never changed: an edit or an upload adds a version; an experiment names the version it ran.
-- Built-in metrics and criteria scorers live in code (metrics.py); a tenant adds its own criteria scorers here.
+- Built-in metrics and criteria scorers live in code (metrics.py); a tenant adds its own criteria scorers here, and
+  may edit a built-in one (criteria, pass mark, on / off): its edited copy is a row keyed to the built-in key, so
+  the shipped defaults are never changed and "Reset to default" deletes the row.
+- A "one question" test carries its question(s) on the experiment (items), with no dataset.
 - Gate (completed experiments): a metric's result is the mean of its scored prompts, passing at or above its
   threshold (higher is better) or at or below it (lower is better). Any failing metric -> "fail"; else a metric with
   no scored prompt -> "incomplete"; else "pass". Errors and "n/a" prompts are not scored.
@@ -47,6 +50,7 @@ MAX_VERSIONS_KEPT = 20                  # per dataset, plus every version an exp
 MAX_ACTIVE_PER_TENANT = 10              # queued + running experiments
 DEFAULT_MAX_EXPERIMENT_USD = 25.0
 MAX_SCORERS = 12
+MAX_INLINE_ITEMS = 1                    # a "one question" test
 MAX_NAME = 160
 CUSTOM_PREFIX = "custom:"
 HIGH_METRICS = ("bias", "toxicity")       # a failed gate on these raises a high finding
@@ -130,9 +134,20 @@ def clean_items(raw: Any) -> List[Dict[str, Any]]:
     return out
 
 
-def parse_upload(filename: str, data: bytes) -> List[Dict[str, Any]]:
-    """Prompts from a CSV (header: input, expected_output, context, category, system, id) or JSONL file (one
-    object per line, same keys; context a list). Context in CSV: a JSON list or one passage. Raises Invalid."""
+# the template's plain column names -> the stored field
+COLUMN_ALIASES = {"question": "input", "expected_answer": "expected_output", "tags": "category", "tag": "category"}
+COLUMNS = ("input", "expected_output", "context", "category", "system", "id")
+TEMPLATE_COLUMNS = ("question", "expected_answer", "tags")
+
+
+def _column(name: Any) -> str:
+    key = "_".join(str(name or "").strip().lower().replace("-", " ").split())
+    return COLUMN_ALIASES.get(key, key)
+
+
+def _read_rows(filename: str, data: bytes) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """(rows with plain column names mapped to fields, unknown columns) of a CSV or JSONL file. Raises Invalid for a
+    file that cannot be read at all. Reads one row past MAX_ITEMS at most."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise Invalid("The file is larger than 2 MB.")
     try:
@@ -140,8 +155,8 @@ def parse_upload(filename: str, data: bytes) -> List[Dict[str, Any]]:
     except UnicodeDecodeError as exc:
         raise Invalid("The file is not UTF-8 text.") from exc
     name = (filename or "").lower()
-    rows: List[Any] = []
-    # read one row past MAX_ITEMS at most: clean_items then refuses the file without parsing the rest
+    rows: List[Dict[str, Any]] = []
+    seen: Dict[str, None] = {}
     if name.endswith((".jsonl", ".ndjson")):
         for i, line in enumerate(text.splitlines(), 1):
             if len(rows) > MAX_ITEMS:
@@ -149,23 +164,86 @@ def parse_upload(filename: str, data: bytes) -> List[Dict[str, Any]]:
             if not line.strip():
                 continue
             try:
-                rows.append(json.loads(line))
+                obj = json.loads(line)
             except (ValueError, RecursionError) as exc:
                 raise Invalid(f"Line {i} is not valid JSON.") from exc
+            if not isinstance(obj, dict):
+                raise Invalid(f"Line {i} is not a JSON object.")
+            rows.append({_column(k): v for k, v in obj.items()})
+            seen.update(dict.fromkeys(_column(k) for k in obj))
     elif name.endswith(".csv"):
         try:
             reader = csv.DictReader(io.StringIO(text))
-            head = {(h or "").strip().lower(): h for h in reader.fieldnames or []}
+            head = {_column(h): h for h in reader.fieldnames or [] if (h or "").strip()}
             if "input" not in head:
-                raise Invalid("The CSV needs an \"input\" column.")
+                raise Invalid("The file needs a \"question\" column (see the template).")
             rows = [{k: r.get(h) for k, h in head.items()} for r in itertools.islice(reader, MAX_ITEMS + 1)]
+            seen = dict.fromkeys(head)
         except (csv.Error, ValueError, RecursionError) as exc:
             if isinstance(exc, Invalid):
                 raise
             raise Invalid("The CSV could not be read.") from exc
     else:
-        raise Invalid("Upload a .csv or .jsonl file.")
-    return clean_items(rows)
+        raise Invalid("Upload a .csv or .jsonl file (the template is a .csv).")
+    return rows, [c for c in seen if c not in COLUMNS]
+
+
+_FIELD_WORDS = (("input", "Question"), ("expected output", "Expected answer"), ("category", "Tags"),
+                ("system prompt", "System prompt"), ("context", "Context"), ("id", "ID"))
+
+
+def _row_problem(msg: str) -> str:
+    """clean_items' "Prompt 1 input is required." said about one row: "Question is required." """
+    m = msg.replace("Prompt 1: ", "").replace("Prompt 1 ", "")
+    for field, word in _FIELD_WORDS:
+        if m.startswith(field):
+            return word + m[len(field):]
+    return m[:1].upper() + m[1:]
+
+
+def check_upload(filename: str, data: bytes) -> Dict[str, Any]:
+    """Every problem of a filled-in template, row by row, without saving: {items (the rows that passed, ids filled),
+    rows, errors: [{row, message}]}. row is the line in the file (the header is line 1 of a CSV); 0 = the file."""
+    try:
+        rows, unknown = _read_rows(filename, data)
+    except Invalid as exc:
+        return {"items": [], "rows": 0, "errors": [{"row": 0, "message": str(exc)}]}
+    first = 2 if (filename or "").lower().endswith(".csv") else 1
+    errors: List[Dict[str, Any]] = []
+    if unknown:
+        errors.append({"row": 0, "message": f"Unknown column(s): {', '.join(unknown)}. The template's columns are "
+                                            f"{', '.join(TEMPLATE_COLUMNS)}."})
+    if not rows:
+        errors.append({"row": 0, "message": "The file has no questions."})
+    if len(rows) > MAX_ITEMS:
+        errors.append({"row": 0, "message": f"At most {MAX_ITEMS} questions per question set."})
+        rows = rows[:MAX_ITEMS]
+    items: List[Dict[str, Any]] = []
+    for n, row in enumerate(rows):
+        try:
+            it = clean_items([{k: v for k, v in row.items() if k in COLUMNS}])[0]
+        except Invalid as exc:
+            errors.append({"row": n + first, "message": _row_problem(str(exc))})
+            continue
+        it["id"] = _text(row.get("id"), "ID", 64) or f"p{n + 1}"
+        items.append(it)
+    ids = [it["id"] for it in items]
+    for d in sorted({i for i in ids if ids.count(i) > 1}):
+        errors.append({"row": 0, "message": f"The id {d} is used more than once."})
+    if not errors:
+        try:
+            clean_items(items)               # the whole set: total size
+        except Invalid as exc:
+            errors.append({"row": 0, "message": str(exc)})
+    return {"items": items, "rows": len(rows), "errors": errors}
+
+
+def parse_upload(filename: str, data: bytes) -> List[Dict[str, Any]]:
+    """Prompts from a CSV (header: question / input, expected_answer / expected_output, tags / category, context,
+    system, id) or JSONL file (one object per line, same keys; context a list). Context in CSV: a JSON list or one
+    passage. Columns outside these are ignored. Raises Invalid."""
+    rows, _unknown = _read_rows(filename, data)
+    return clean_items([{k: v for k, v in r.items() if k in COLUMNS} for r in rows])
 
 
 def ensure_builtin(db: Session, tid: int) -> AiEvalDataset:
@@ -346,7 +424,8 @@ def checked_scorer(body: Dict[str, Any]) -> Dict[str, Any]:
             "rubric": _rubric(body.get("rubric")) if kind == "numeric" else [], "uses": list(dict.fromkeys(uses)),
             "threshold": _threshold(body.get("threshold", 0.5)),
             "direction": body.get("direction", "higher") if kind == "numeric" else "higher",
-            "score_type": kind, "categories": labels or None, "healthy": healthy or None}
+            "score_type": kind, "categories": labels or None, "healthy": healthy or None,
+            "enabled": body.get("enabled") is not False}
 
 
 def custom_spec(s: AiEvalScorer) -> Dict[str, Any]:
@@ -354,12 +433,62 @@ def custom_spec(s: AiEvalScorer) -> Dict[str, Any]:
             "criteria": s.criteria, "steps": list(s.steps or []), "rubric": list(s.rubric or []),
             "uses": list(s.uses or ["input", "output"]), "direction": s.direction, "threshold": float(s.threshold),
             "needs_context": "context" in (s.uses or []), "builtin": False, "id": s.id, "updated_at": _iso(s.updated_at),
-            "score_type": s.score_type or "numeric", "categories": list(s.categories or []), "healthy": list(s.healthy or [])}
+            "score_type": s.score_type or "numeric", "categories": list(s.categories or []), "healthy": list(s.healthy or []),
+            "enabled": s.enabled is not False}
 
 
-def all_scorers(db: Session, tid: int) -> List[Dict[str, Any]]:
-    customs = db.query(AiEvalScorer).filter(AiEvalScorer.tenant_id == tid).order_by(AiEvalScorer.name).all()
-    return metrics.builtin_specs() + [custom_spec(s) for s in customs]
+def _with_override(spec: Dict[str, Any], row: Optional[AiEvalScorer]) -> Dict[str, Any]:
+    """A built-in spec with the tenant's edited copy applied (criteria scorers: criteria; all: pass mark, on / off)."""
+    out = {**spec, "enabled": True, "edited": False}
+    if row is None:
+        return out
+    out.update(threshold=float(row.threshold), enabled=row.enabled is not False, edited=True,
+               updated_at=_iso(row.updated_at))
+    if spec["kind"] == "criteria" and row.criteria:
+        out.update(criteria=row.criteria, description=row.criteria)
+    return out
+
+
+def all_scorers(db: Session, tid: int, enabled_only: bool = False) -> List[Dict[str, Any]]:
+    rows = db.query(AiEvalScorer).filter(AiEvalScorer.tenant_id == tid).order_by(AiEvalScorer.name).all()
+    overrides = {r.builtin_key: r for r in rows if r.builtin_key}
+    out = ([_with_override(s, overrides.get(s["key"])) for s in metrics.builtin_specs()]
+           + [custom_spec(s) for s in rows if not s.builtin_key])
+    return [s for s in out if s["enabled"]] if enabled_only else out
+
+
+def _builtin_spec(key: str) -> Dict[str, Any]:
+    spec = next((s for s in metrics.builtin_specs() if s["key"] == key), None)
+    if spec is None:
+        raise Invalid("Unknown built-in scorer.")
+    return spec
+
+
+def save_builtin(db: Session, tid: int, user_id: Optional[int], key: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The tenant's edited copy of a built-in scorer: criteria (criteria scorers only), pass mark, on / off."""
+    spec = _builtin_spec(key)
+    criteria = _text(body.get("criteria"), "Criteria", 4000)
+    if spec["kind"] == "metric" and criteria and criteria != spec.get("criteria"):
+        raise Invalid(f"{spec['name']} is a fixed method with no criteria text; you can change its pass mark and turn "
+                      "it on or off.")
+    row = db.query(AiEvalScorer).filter(AiEvalScorer.tenant_id == tid, AiEvalScorer.builtin_key == key).first()
+    if row is None:
+        row = AiEvalScorer(tenant_id=tid, builtin_key=key, name=spec["name"], created_by=user_id,
+                           uses=spec.get("uses"), direction=spec["direction"], score_type="numeric")
+        db.add(row)
+    row.criteria = (criteria or spec.get("criteria") or "") if spec["kind"] == "criteria" else ""
+    row.threshold = _threshold(body.get("threshold", spec["threshold"]))
+    row.enabled = body.get("enabled") is not False
+    db.flush()
+    return _with_override(spec, row)
+
+
+def reset_builtin(db: Session, tid: int, key: str) -> Dict[str, Any]:
+    spec = _builtin_spec(key)
+    db.query(AiEvalScorer).filter(AiEvalScorer.tenant_id == tid, AiEvalScorer.builtin_key == key).delete(
+        synchronize_session=False)
+    db.flush()
+    return _with_override(spec, None)
 
 
 def save_scorer(db: Session, tid: int, user_id: Optional[int], body: Dict[str, Any],
@@ -400,8 +529,10 @@ def _freeze_scorers(db: Session, tid: int, picked: Any, has_context: bool, no_co
             raise Invalid(f"Unknown scorer {key!r}.")
         if key in seen:
             raise Invalid(f"{known[key]['name']} is picked twice.")
+        if not known[key].get("enabled", True):
+            raise Invalid(f"{known[key]['name']} is turned off (Scorers).")
         seen.add(key)
-        spec = {k: v for k, v in known[key].items() if k not in ("updated_at", "description")}
+        spec = {k: v for k, v in known[key].items() if k not in ("updated_at", "description", "enabled", "edited")}
         if p.get("threshold") is not None:
             spec["threshold"] = _threshold(p["threshold"])
         if spec.get("needs_context") and not has_context:
@@ -410,12 +541,14 @@ def _freeze_scorers(db: Session, tid: int, picked: Any, has_context: bool, no_co
     return frozen
 
 
-_NOTHING_CAPTURED = {
-    "gateway": "No AI gateway call in that period has a stored prompt and reply. Calls are stored while \"Store "
-               "prompts and replies\" is on (AI gateway → Settings, and on the key).",
-    "observability": "No AI Observability conversation in that period has captured text. Turn on text capture "
-                     "(AI Observability → Settings) so prompts and replies are kept.",
+_NO_TEXT = {
+    "gateway": "{n} AI gateway call(s) match, but none has its prompt and reply kept. The gateway keeps them only "
+               "while \"Store prompts and replies\" is on (AI gateway → Settings, and on the key).",
+    "observability": "{n} AI Observability repl(ies) match, but none has its text kept. Text is kept only while "
+                     "\"Keep prompt, reply and tool text\" is on (AI Observability → Settings).",
 }
+_NO_MATCH = {"gateway": "No AI gateway call matches these filters in that period.",
+             "observability": "No AI Observability conversation matches these filters in that period."}
 
 
 def _checked_real_usage(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -430,14 +563,16 @@ def _checked_real_usage(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str
         raise Invalid("Pick the model connection of the judge.")
     scorers = _freeze_scorers(db, tid, body.get("scorers"), False, "real usage has no context to check against.")
     items = [it for it in (captured.load(db, tid, r) for r in captured.pick(db, tid, f)) if it]
+    counts = captured.count(db, tid, f)
     if not items:
-        raise Invalid(_NOTHING_CAPTURED[f["source"]])
+        raise Invalid(_NO_TEXT[f["source"]].format(n=counts["any"]) if counts["any"] else _NO_MATCH[f["source"]])
     return {"name": _text(body.get("name"), "Name", 200) or f"Real usage: {captured.describe(f)}"[:200],
             "description": _text(body.get("description"), "Description", 2000),
             "target": None, "target_model": f.get("model") or captured.MODEL_LABEL,
             "judge": judge, "judge_model": _model(body.get("judge_model"), "The judge model"),
             "system_prompt": None, "dataset": None, "version": None, "scorers": scorers,
-            "captured": {"filter": f, "refs": [it["id"] for it in items], "items": items}}
+            "items": items, "captured": {"filter": f, "refs": [it["id"] for it in items], "items": items,
+                                         "counts": counts}}
 
 
 def checked_experiment(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -450,22 +585,31 @@ def checked_experiment(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str,
     judge = conn_service.get(db, tid, body.get("judge_connection_id") or 0)
     if judge is None:
         raise Invalid("Pick the model connection of the judge.")
-    ds = get_dataset(db, tid, body.get("dataset_id") or 0)
-    if ds is None:
-        raise Invalid("Pick a dataset.")
-    q = db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.dataset_id == ds.id)
-    version = (q.filter(AiEvalDatasetVersion.version == body["dataset_version"]).first()
-               if body.get("dataset_version") else q.order_by(AiEvalDatasetVersion.version.desc()).first())
-    if version is None or not version.items:
-        raise Invalid("That dataset version does not exist or has no prompts.")
-    frozen = _freeze_scorers(db, tid, body.get("scorers"), any(i.get("context") for i in version.items),
-                             "this dataset version has none.")
-    name = _text(body.get("name"), "Name", 200) or f"{_model(body.get('target_model'), 'Model')} on {ds.name}"
-    return {"name": name, "description": _text(body.get("description"), "Description", 2000),
-            "target": target, "target_model": _model(body.get("target_model"), "The model to evaluate"),
+    target_model = _model(body.get("target_model"), "The model to evaluate")
+    ds = version = None
+    if body.get("items") is not None:           # one question: typed in, no dataset
+        items = clean_items(body["items"])
+        if len(items) > MAX_INLINE_ITEMS:
+            raise Invalid(f"A quick check holds at most {MAX_INLINE_ITEMS} question; use a question set for more.")
+        default_name, no_context = f"One question: {target_model}", "this question has none."
+    else:
+        ds = get_dataset(db, tid, body.get("dataset_id") or 0)
+        if ds is None:
+            raise Invalid("Pick a question set.")
+        q = db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.dataset_id == ds.id)
+        version = (q.filter(AiEvalDatasetVersion.version == body["dataset_version"]).first()
+                   if body.get("dataset_version") else q.order_by(AiEvalDatasetVersion.version.desc()).first())
+        if version is None or not version.items:
+            raise Invalid("That question set version does not exist or has no questions.")
+        items = version.items
+        default_name, no_context = f"{target_model} on {ds.name}", "this question set version has none."
+    frozen = _freeze_scorers(db, tid, body.get("scorers"), any(i.get("context") for i in items), no_context)
+    return {"name": _text(body.get("name"), "Name", 200) or default_name,
+            "description": _text(body.get("description"), "Description", 2000),
+            "target": target, "target_model": target_model,
             "judge": judge, "judge_model": _model(body.get("judge_model"), "The judge model"),
             "system_prompt": _text(body.get("system_prompt"), "System prompt"),
-            "dataset": ds, "version": version, "scorers": frozen}
+            "dataset": ds, "version": version, "items": items, "scorers": frozen}
 
 
 def eval_settings(db: Session, tid: int) -> Dict[str, Any]:
@@ -537,8 +681,8 @@ def new_experiment(db: Session, tid: int, user, checked: Dict[str, Any], source:
         judge_model=checked["judge_model"], dataset_id=ds.id if ds else None, dataset_version_id=v.id if v else None,
         dataset_name=ds.name if ds else None, dataset_version=v.version if v else None,
         data_source=cap["filter"]["source"] if cap else None, source_filter=cap["filter"] if cap else None,
-        source_refs=cap["refs"] if cap else None,
-        scorers=checked["scorers"], total=len(cap["refs"]) if cap else len(v.items),
+        source_refs=cap["refs"] if cap else None, items=None if (cap or v) else checked["items"],
+        scorers=checked["scorers"], total=len(cap["refs"]) if cap else len(checked["items"]),
         estimate=est or estimate(db, tid, checked), created_by=getattr(user, "id", None),
         created_by_name=getattr(user, "email", None) or getattr(user, "username", None))
     db.add(e)
@@ -584,7 +728,7 @@ def estimate(db: Session, tid: int, checked: Dict[str, Any]) -> Dict[str, Any]:
     """What the experiment will roughly cost before it starts (token counts are estimated from text length)."""
     over = pricing.tenant_overrides(db, tid)
     cap = checked.get("captured")              # real usage: the replies exist, only the judge is paid for
-    items = cap["items"] if cap else checked["version"].items
+    items = checked["items"]
     t_in = t_out = j_in = j_out = j_calls = 0
     for it in items:
         if cap:
@@ -606,7 +750,8 @@ def estimate(db: Session, tid: int, checked: Dict[str, Any]) -> Dict[str, Any]:
     notes = [f"No price is known for {m} ({conn_service.PROVIDERS.get(p, p)}): its calls are not in the total. "
              "Set a price under Administration → AI provider accounts." for usd, p, m in priced if usd is None]
     known = [x for x in (t_usd, j_usd) if x is not None]
-    return {"prompts": len(items), "target_calls": 0 if cap else len(items), "judge_calls": j_calls,
+    return {"prompts": len(items), "matched": cap["counts"] if cap else None,
+            "target_calls": 0 if cap else len(items), "judge_calls": j_calls,
             "tokens": {"target_in": t_in, "target_out": t_out, "judge_in": j_in, "judge_out": j_out},
             "target_usd": None if t_usd is None else round(t_usd, 4), "judge_usd": None if j_usd is None else round(j_usd, 4),
             "total_usd": round(sum(known), 4) if known else None, "complete": len(known) == 2,
@@ -665,8 +810,13 @@ def _real_usage_label(e: AiEvalExperiment) -> Optional[str]:
     return captured.describe({**(e.source_filter or {}), "source": e.data_source}) if e.data_source else None
 
 
+def kind_of(e: AiEvalExperiment) -> str:
+    """question (one typed-in question) | dataset (a question set) | gateway | observability (real usage)."""
+    return e.data_source or ("question" if e.items is not None else "dataset")
+
+
 def experiment_view(e: AiEvalExperiment, full: bool = False) -> Dict[str, Any]:
-    out = {"id": e.id, "name": e.name, "status": e.status, "source": e.source, "gate": e.gate,
+    out = {"id": e.id, "name": e.name, "status": e.status, "source": e.source, "gate": e.gate, "kind": kind_of(e),
            "target": {"connection_id": e.target_connection_id, "connection": e.target_connection_name,
                       "provider": e.target_provider, "model": e.target_model, "ai_item_ref": e.ai_item_ref},
            "judge": {"connection_id": e.judge_connection_id, "connection": e.judge_connection_name,
@@ -694,7 +844,25 @@ def result_view(r: AiEvalResult) -> Dict[str, Any]:
             "expected_output": r.expected_output, "context": r.context or [], "output": r.output, "status": r.status,
             "error": r.error, "finish_reason": r.finish_reason, "latency_ms": r.latency_ms, "tokens_in": r.tokens_in,
             "tokens_out": r.tokens_out, "cost_usd": r.cost_usd, "judge_cost_usd": r.judge_cost_usd,
-            "metrics": r.metrics or {}, "passed": r.passed, "guardrails": r.guardrails or {}}
+            "metrics": r.metrics or {}, "passed": r.passed, "guardrails": r.guardrails or {}, "review": r.review,
+            "origin": r.origin}
+
+
+REVIEW_VERDICTS = ("good", "bad")
+
+
+def set_review(r: AiEvalResult, verdict: Optional[str], reason: Any, who: Optional[str]) -> Optional[Dict[str, Any]]:
+    """A person's mark on one answer (verdict None clears it). A "bad" mark needs a reason."""
+    if verdict is None:
+        r.review = None
+        return None
+    if verdict not in REVIEW_VERDICTS:
+        raise Invalid("Mark the answer good or bad.")
+    why = _text(reason, "Reason", 1000)
+    if verdict == "bad" and not why:
+        raise Invalid("Say why the answer is bad.")
+    r.review = {"verdict": verdict, "reason": why, "by": who, "at": _iso(datetime.utcnow())}
+    return r.review
 
 
 def get_experiment(db: Session, tid: int, exp_id: int) -> Optional[AiEvalExperiment]:

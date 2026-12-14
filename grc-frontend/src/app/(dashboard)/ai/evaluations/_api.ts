@@ -15,6 +15,10 @@ export type Scorer = {
   needs_context: boolean; builtin: boolean; criteria?: string; steps?: string[];
   rubric?: { min: number; max: number; outcome: string }[]; uses?: Use[]; id?: number; updated_at?: string | null;
   score_type?: ScoreType; categories?: string[]; healthy?: string[];
+  /** off: not offered when a test is set up */
+  enabled?: boolean;
+  /** a built-in scorer this organization changed (Reset to default deletes the change) */
+  edited?: boolean;
 };
 export type Conn = { id: number; name: string; provider: string; provider_label: string; models: string[]; ai_item_ref: string | null; source: string };
 export type Dataset = {
@@ -25,16 +29,25 @@ export type Dataset = {
 export type Item = { id: string; category: string | null; input: string; expected_output: string | null; context: string[]; system: string | null };
 export type DatasetFull = Dataset & { items: Item[]; versions: { id: number; version: number; item_count: number; note: string | null; created_at: string | null }[] };
 export type Settings = { max_experiment_usd: number };
+/** A checked template file: the rows that passed, and each problem with its row (0 = the file itself). */
+export type FileCheck = { items: Item[]; rows: number; errors: { row: number; message: string }[] };
 export type RealSource = 'gateway' | 'observability';
-/** Real-usage selection (backend captured.check_filter): score replies apps already got, no model under test. */
-export type SourceFilter = { days?: number; sample?: number; model?: string; key_id?: number; app_tag?: string; route?: string; source_id?: number };
-export type RealUsage = {
-  gateway: { keeps_text: boolean; keys: { id: number; name: string }[]; routes: string[]; apps: string[] };
-  observability: { keeps_text: boolean; sources: { id: number; name: string }[] };
-  max_sample: number; max_days: number; default_sample: number;
+/** Real-usage selection (backend captured.check_filter): score replies apps already got, no model under test.
+ *  Gateway: key_id, user (X-User), app_tag, model. Observability: host (PC), app, person (the PC's user). */
+export type SourceFilter = {
+  days?: number; model?: string; key_id?: number; app_tag?: string; user?: string; host?: string; app?: string; person?: string;
+  /** read from tests saved before the filters were simplified */
+  sample?: number; route?: string; source_id?: number;
 };
+export type RealUsage = {
+  gateway: { keeps_text: boolean; keys: { id: number; name: string }[]; models: string[]; apps: string[]; users: string[] };
+  observability: { keeps_text: boolean; hosts: string[]; apps: string[]; people: string[] };
+  max_sample: number; max_days: number;
+};
+/** An AI gateway model name (e.g. caiva-chat) and the connection + model it calls. */
+export type GatewayModel = { name: string; connection_id: number; model: string };
 export type Meta = {
-  connections: Conn[]; scorers: Scorer[]; datasets: Dataset[]; can_edit: boolean; real_usage: RealUsage;
+  connections: Conn[]; gateway_models: GatewayModel[]; scorers: Scorer[]; datasets: Dataset[]; can_edit: boolean; real_usage: RealUsage;
   /** Per-experiment cost limit (USD): a larger estimate needs confirm_over_limit; the runner stops at 1.5x estimate or this. */
   settings: Settings;
   limits: { max_running: number; max_items: number; max_scorers: number };
@@ -42,8 +55,10 @@ export type Meta = {
 export type MetricSummary = { name: string; mean: number | null; pass: boolean | null; threshold: number; direction: Direction;
   score_type?: ScoreType; distribution?: Record<string, number> | null };
 export type Guardrails = { would_block?: number; flagged?: number; by_guardrail?: Record<string, number> };
+/** question: one typed-in question; dataset: a question set; gateway / observability: real usage. */
+export type Kind = 'question' | 'dataset' | RealSource;
 export type Experiment = {
-  id: number; name: string; status: Status; source: 'ui' | 'ci'; gate: Gate | null;
+  id: number; name: string; status: Status; source: 'ui' | 'ci'; gate: Gate | null; kind: Kind;
   target: { connection_id: number | null; connection: string; provider: string; model: string; ai_item_ref: string | null };
   judge: { connection_id: number | null; connection: string; provider: string; model: string };
   dataset: { id: number | null; name: string; version: number; version_id: number | null };
@@ -67,9 +82,22 @@ export type Result = {
   metrics: Record<string, MetricResult>; passed: boolean | null; guardrails: { prompt?: Hit[]; answer?: Hit[] };
   /** "restricted": a real-usage prompt and reply hidden from users without admin:settings:edit */
   content_status?: 'restricted';
+  /** a person's mark on the answer */
+  review: Review | null;
+  /** real usage: where the pair came from (links back to the gateway request or the AI Observability session) */
+  origin: Origin | null;
 };
+export type Review = { verdict: 'good' | 'bad'; reason: string | null; by: string | null; at: string | null };
+export type Origin = {
+  request_id?: number; key?: string | null; session_id?: number; turn_id?: number;
+  host?: string | null; app?: string | null; person?: string | null; model?: string | null; at?: string | null;
+};
+export type ResultPage = { total: number; results: Result[]; categories: string[]; origins: { host: string[]; app: string[]; person: string[] } };
+export type ResultQuery = { filter: string; category?: string; scorer?: string; host?: string; app?: string; person?: string; failed_first?: boolean; offset: number; limit: number };
 export type Estimate = {
   prompts: number; target_calls: number; judge_calls: number;
+  /** real usage: what matches before the cap (any = with or without kept text; conversations: AI Observability) */
+  matched: { matched: number; any: number; conversations: number | null } | null;
   tokens: { target_in: number; target_out: number; judge_in: number; judge_out: number };
   target_usd: number | null; judge_usd: number | null; total_usd: number | null; complete: boolean; notes: string[];
 };
@@ -78,6 +106,8 @@ export type ExperimentBody = {
   name?: string; description?: string; target_connection_id?: number; target_model?: string; system_prompt?: string | null;
   judge_connection_id: number; judge_model: string; dataset_id?: number; dataset_version?: number | null;
   data_source?: RealSource; source_filter?: SourceFilter;
+  /** one question: the question typed in, instead of a question set */
+  items?: { input: string; expected_output?: string | null }[];
   scorers: { key: string; threshold?: number | null }[];
   confirm_over_limit?: boolean;
 };
@@ -101,12 +131,15 @@ export const api = {
     (await apiClient.get<{ experiments: Experiment[]; counts: Record<Status, number>; models: string[] }>(`${BASE}/experiments`, {
       params: Object.fromEntries(Object.entries(p).filter(([, v]) => v)),
     })).data,
-  perf: async (days: number) => (await apiClient.get<{ days: number; points: Point[] }>(`${BASE}/performance`, { params: { days } })).data,
+  perf: async (days: number, model?: string) =>
+    (await apiClient.get<{ days: number; points: Point[] }>(`${BASE}/performance`, { params: model ? { days, model } : { days } })).data,
   exp: async (id: number) => (await apiClient.get<ExperimentFull>(`${BASE}/experiments/${id}`)).data,
-  results: async (id: number, p: { filter: string; category?: string; offset: number; limit: number }) =>
-    (await apiClient.get<{ total: number; results: Result[]; categories: string[] }>(`${BASE}/experiments/${id}/results`, {
-      params: Object.fromEntries(Object.entries(p).filter(([, v]) => v !== '' && v != null)),
+  results: async (id: number, p: ResultQuery) =>
+    (await apiClient.get<ResultPage>(`${BASE}/experiments/${id}/results`, {
+      params: Object.fromEntries(Object.entries(p).filter(([, v]) => v !== '' && v != null && v !== false)),
     })).data,
+  review: async (id: number, resultId: number, b: { verdict: 'good' | 'bad' | null; reason?: string | null }) =>
+    (await apiClient.put<Result>(`${BASE}/experiments/${id}/results/${resultId}/review`, b)).data,
   compare: async (ids: number[]) =>
     (await apiClient.get<{ experiments: ExperimentFull[]; prompts: { item_id: string | null; category: string | null; input: string; results: Record<string, { status: string; output: string | null; passed: boolean | null; latency_ms: number | null; cost_usd: number | null; metrics: Record<string, MetricResult> }> }[] }>(
       `${BASE}/experiments/compare`, { params: { ids: ids.join(',') } })).data,
@@ -121,11 +154,11 @@ export const api = {
     (await apiClient.get<DatasetFull>(`${BASE}/datasets/${id}`, { params: version ? { version } : {} })).data,
   saveDataset: async (id: number | null, b: { name: string; description?: string | null; items?: (Omit<Item, 'id'> & { id?: string })[] | null; note?: string | null }) =>
     (id == null ? await apiClient.post<DatasetFull>(`${BASE}/datasets`, b) : await apiClient.put<DatasetFull>(`${BASE}/datasets/${id}`, b)).data,
-  upload: async (f: File, p: { name?: string; dataset_id?: number; note?: string }) => {
+  /** Check a filled-in template: every row's problems, nothing saved. */
+  checkFile: async (f: File) => {
     const fd = new FormData();
     fd.append('file', f);
-    Object.entries(p).forEach(([k, v]) => { if (v != null && v !== '') fd.append(k, String(v)); });
-    return (await apiClient.post<DatasetFull>(`${BASE}/datasets/upload`, fd)).data;
+    return (await apiClient.post<FileCheck>(`${BASE}/datasets/check`, fd)).data;
   },
   duplicate: async (id: number) => (await apiClient.post<DatasetFull>(`${BASE}/datasets/${id}/duplicate`)).data,
   removeDataset: async (id: number) => (await apiClient.delete(`${BASE}/datasets/${id}`)).data,
@@ -134,6 +167,9 @@ export const api = {
     (id == null ? await apiClient.post<Scorer>(`${BASE}/scorers`, b) : await apiClient.put<Scorer>(`${BASE}/scorers/${id}`, b)).data,
   saveSettings: async (b: Settings) => (await apiClient.put<Settings>(`${BASE}/settings`, b)).data,
   removeScorer: async (id: number) => (await apiClient.delete(`${BASE}/scorers/${id}`)).data,
+  saveBuiltin: async (key: string, b: { criteria?: string | null; threshold: number; enabled: boolean }) =>
+    (await apiClient.put<Scorer>(`${BASE}/scorers/builtin/${encodeURIComponent(key)}`, b)).data,
+  resetBuiltin: async (key: string) => (await apiClient.delete<Scorer>(`${BASE}/scorers/builtin/${encodeURIComponent(key)}`)).data,
 };
 
 /** The server's message, or a plain sentence (403 = the permission, never a stack). */
@@ -160,9 +196,9 @@ export const STATUS_TONE: Record<Status, { label: string; ink: string; bg: strin
   cancelled: { label: 'Cancelled', ink: '#92400E', bg: '#FEF4E4' },
 };
 export const GATE_TONE: Record<Gate, { label: string; ink: string; bg: string }> = {
-  pass: { label: 'Gate passed', ink: T.success, bg: '#ECFDF5' },
-  fail: { label: 'Gate failed', ink: T.danger, bg: '#FDECEC' },
-  incomplete: { label: 'Gate incomplete', ink: '#92400E', bg: '#FEF4E4' },
+  pass: { label: 'Passed', ink: T.success, bg: '#ECFDF5' },
+  fail: { label: 'Failed', ink: T.danger, bg: '#FDECEC' },
+  incomplete: { label: 'Not decided', ink: '#92400E', bg: '#FEF4E4' },
 };
 export const CATEGORY_LABEL: Record<string, string> = {
   coding: 'Coding', mathematics: 'Mathematics', reasoning: 'Reasoning', creative: 'Creative', knowledge: 'Knowledge',

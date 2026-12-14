@@ -12,6 +12,7 @@ import { focusRing, T } from '@/lib/interactive/tokens';
 import { api, catLabel, errText, pct, score, usd, type ExperimentFull, type MetricResult } from '../_api';
 import { Box, Chip, DENSE, EvalHeader, Failed, GateChip, Loading, TD, Th, TH } from '../_ui';
 import { BrandLogo } from '@/components/ui/BrandLogo';
+import { kindLabel } from '../_real';
 
 function Cell({ r }: { r?: MetricResult }) {
   if (!r) return <span style={{ color: T.faint }}>—</span>;
@@ -27,9 +28,9 @@ export default function ComparePage() {
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [onlyDiff, setOnlyDiff] = useState(false);
 
-  const header = <EvalHeader title="Compare experiments" sub="The same prompts, side by side." />;
-  if (ids.length < 2) return <div>{header}<Failed text="Pick at least two experiments on the Experiments page to compare them." /></div>;
-  if (q.isError) return <div>{header}<Failed text={errText(q.error, 'compare these experiments')} retry={() => q.refetch()} /></div>;
+  const header = <EvalHeader title="Compare tests" sub="The same questions, side by side." />;
+  if (ids.length < 2) return <div>{header}<Failed text="Tick at least two tests on the Tests page to compare them." /></div>;
+  if (q.isError) return <div>{header}<Failed text={errText(q.error, 'compare these tests')} retry={() => q.refetch()} /></div>;
   if (!q.data) return <div>{header}<Loading what="the comparison" /></div>;
   const exps = q.data.experiments;
   const keys = Array.from(new Map(exps.flatMap((e) => e.scorers.map((s) => [s.key, s] as const))).values());
@@ -60,7 +61,7 @@ export default function ComparePage() {
         <div className="flex flex-col gap-3 pb-4">
           {datasets.size > 1 && (
             <p className="m-0 rounded-md border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: T.warning }}>
-              These experiments ran different datasets or dataset versions: prompts are matched by their id, and a prompt only one of them ran shows — for the others.
+              These tests asked different questions (another question set or version, one question, or real usage): questions are matched by their id, and one only some tests asked shows — for the others.
             </p>
           )}
           <Box title="Summary" sub="The best value of each row is bold." data-ai-eval-compare-summary="">
@@ -68,8 +69,8 @@ export default function ComparePage() {
               <table className={`w-full border-collapse ${DENSE}`}>
                 <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]"><Th className={`${TH} w-[200px]`}>Measure</Th>{exps.map(col)}</tr></thead>
                 <tbody>
-                  {rowsOf('Gate', exps.map((e) => <GateChip key={e.id} g={e.gate} />))}
-                  {rowsOf('Pass rate', exps.map((e) => <span key={e.id} className={`tabular-nums ${e.pass_rate != null && e.pass_rate === passBest ? 'font-bold' : ''}`}>{pct(e.pass_rate, 1)}</span>), 'Prompts passing every scorer')}
+                  {rowsOf('Result', exps.map((e) => <GateChip key={e.id} g={e.gate} />))}
+                  {rowsOf('Pass rate', exps.map((e) => <span key={e.id} className={`tabular-nums ${e.pass_rate != null && e.pass_rate === passBest ? 'font-bold' : ''}`}>{pct(e.pass_rate, 1)}</span>), 'Answers passing every scorer')}
                   {keys.map((s) => {
                     const vals = exps.map((e) => e.summary[s.key]?.mean ?? null);
                     const b = best(vals, s.direction === 'higher');
@@ -90,7 +91,7 @@ export default function ComparePage() {
                   {rowsOf('Guardrails would block', exps.map((e) => <span key={e.id} className="tabular-nums">{e.guardrails?.would_block ?? 0} of {e.done}</span>))}
                   {rowsOf('Errors', exps.map((e) => <span key={e.id} className="tabular-nums">{e.errors}</span>))}
                   {rowsOf('Cost', exps.map((e) => <span key={e.id} className="tabular-nums">{usd(e.cost_usd)}{e.cost_usd != null && !e.cost_complete ? '+' : ''}</span>))}
-                  {rowsOf('Dataset', exps.map((e) => <span key={e.id}>{e.dataset.name} v{e.dataset.version}</span>))}
+                  {rowsOf('Questions', exps.map((e) => <span key={e.id}>{kindLabel(e)}</span>))}
                   {rowsOf('Judge', exps.map((e) => <span key={e.id} className="font-mono text-[11.5px]">{e.judge.model}</span>))}
                 </tbody>
               </table>
@@ -105,7 +106,7 @@ export default function ComparePage() {
             )}>
             <div className="overflow-x-auto">
               <table className={`w-full border-collapse ${DENSE}`}>
-                <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]"><Th className={`${TH} w-[34%]`}>Prompt</Th>{exps.map(col)}</tr></thead>
+                <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]"><Th className={`${TH} w-[34%]`}>Question</Th>{exps.map(col)}</tr></thead>
                 <tbody>
                   {prompts.map((p) => {
                     const key = p.item_id ?? p.input;
@@ -145,7 +146,7 @@ export default function ComparePage() {
                               return (
                                 <td key={e.id} className={TD}>
                                   <pre className="m-0 max-h-[240px] overflow-auto whitespace-pre-wrap rounded border bg-white px-2 py-1.5 text-[11.5px]" style={{ borderColor: T.border, color: r?.status === 'error' ? T.danger : T.text }}>
-                                    {r ? r.output ?? (r.status === 'error' ? 'The model returned an error.' : '') : 'Not in this experiment.'}
+                                    {r ? r.output ?? (r.status === 'error' ? 'The model returned an error.' : '') : 'Not in this test.'}
                                   </pre>
                                   {r?.latency_ms != null && <div className="mt-0.5 text-[11px]" style={{ color: T.muted }}>{(r.latency_ms / 1000).toFixed(1)} s · {usd(r.cost_usd)}</div>}
                                 </td>
@@ -156,7 +157,7 @@ export default function ComparePage() {
                       </Fragment>
                     );
                   })}
-                  {!prompts.length && <tr><td colSpan={1 + exps.length} className={`${TD} py-6 text-center`} style={{ color: T.muted }}>{onlyDiff ? 'Every prompt has the same result in each experiment.' : 'No prompt results yet.'}</td></tr>}
+                  {!prompts.length && <tr><td colSpan={1 + exps.length} className={`${TD} py-6 text-center`} style={{ color: T.muted }}>{onlyDiff ? 'Every question has the same result in each test.' : 'No results yet.'}</td></tr>}
                 </tbody>
               </table>
             </div>

@@ -3,7 +3,7 @@ them. Tenant scope: every row carries tenant_id and every query filters on it (o
 
   grc_ai_eval_datasets          a named prompt set (built-in or the tenant's own)
   grc_ai_eval_dataset_versions  an immutable snapshot of a dataset's prompts; an edit or upload adds a version
-  grc_ai_eval_scorers           the tenant's own criteria scorers (built-in metrics and scorers live in code)
+  grc_ai_eval_scorers           the tenant's own criteria scorers, and its edited copy of a built-in one (builtin_key)
   grc_ai_eval_experiments       one run: target + judge model, dataset version, scorers and thresholds, progress, gate
   grc_ai_eval_results           one row per prompt of an experiment, committed as soon as it is scored
 """
@@ -66,6 +66,10 @@ class AiEvalScorer(Base):
     score_type = Column(String(10), nullable=False, default="numeric")   # numeric | boolean | category
     categories = Column(JSON, nullable=True)            # category: the labels the judge picks from
     healthy = Column(JSON, nullable=True)               # category: the labels that count as healthy (pass)
+    # set: this row is the tenant's edited copy of that built-in scorer (criteria, pass mark, on / off); the shipped
+    # defaults in metrics.py stay untouched, and deleting the row is "Reset to default"
+    builtin_key = Column(String(40), nullable=True)
+    enabled = Column(Boolean, nullable=False, default=True)   # off: not offered when a test is set up
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -101,6 +105,7 @@ class AiEvalExperiment(Base):
     data_source = Column(String(16), nullable=True)
     source_filter = Column(JSON, nullable=True)            # captured.check_filter output
     source_refs = Column(JSON, nullable=True)              # ["gw:<request id>" | "obs:<turn id>", ...] picked at create
+    items = Column(JSON, nullable=True)                    # "one question" tests: the question(s) typed in, no dataset
     scorers = Column(JSON, nullable=False, default=list)   # frozen scorer specs with threshold + direction
     total = Column(Integer, nullable=False, default=0)
     done = Column(Integer, nullable=False, default=0)
@@ -151,6 +156,9 @@ class AiEvalResult(Base):
     metrics = Column(JSON, nullable=True)                  # {key: {status, score, reason, passed, error}}
     passed = Column(Boolean, nullable=True)                # every scored metric passed (None: nothing scored)
     guardrails = Column(JSON, nullable=True)               # observed verdicts: {prompt: [hit], answer: [hit]}
+    review = Column(JSON, nullable=True)                   # a person's mark: {verdict: good | bad, reason, by, at}
+    # real usage: where the pair came from {request_id | session_id, host, person, app, model} (captured.load)
+    origin = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     __table_args__ = (UniqueConstraint("experiment_id", "idx", name="uq_ai_eval_result_idx"),

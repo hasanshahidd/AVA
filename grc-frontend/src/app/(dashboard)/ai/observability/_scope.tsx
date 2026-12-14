@@ -80,8 +80,8 @@ function PcPicker({ picked, total, stream, onPick }: { picked: PcHit | null; tot
   );
 }
 
-export function ScopeFilters({ hostId, sourceId, app, model, stream, gatewayHint, sources, set }: {
-  hostId: number | null; sourceId: number | null; app: string; model: string; stream: string; gatewayHint: boolean;
+export function ScopeFilters({ hostId, sourceId, app, model, stream, sources, set }: {
+  hostId: number | null; sourceId: number | null; app: string; model: string; stream: string;
   /** only to name an old ?source= link's app; the filters never list sources */
   sources: Source[];
   set: { host: (v: string | null) => void; source: (v: string | null) => void; app: (v: string | null) => void; model: (v: string | null) => void };
@@ -90,7 +90,6 @@ export function ScopeFilters({ hostId, sourceId, app, model, stream, gatewayHint
   const apps = o.data?.apps ?? [];
   const models = o.data?.models ?? [];
   const src = sourceId ? sources.find((s) => s.id === sourceId) : null;
-  const all = gatewayHint ? ', and the AI gateway' : '';
   return (
     <>
       <PcPicker picked={hostId ? o.data?.pc ?? { host_id: hostId, name: `PC ${hostId}`, ip: null, apps: 0 } : null} total={o.data?.pcs_total ?? 0} stream={stream}
@@ -98,7 +97,7 @@ export function ScopeFilters({ hostId, sourceId, app, model, stream, gatewayHint
       <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
         <span className="sr-only">App</span>
         <select value={app} onChange={(e) => set.app(e.target.value || null)} className={SELECT} style={{ borderColor: T.border }} data-obs-app-filter>
-          <option value="">All apps{all}</option>
+          <option value="">All apps</option>
           {app && !apps.some((a) => a.key === app) && <option value={app}>{app}</option>}
           {apps.map((a) => <option key={a.key} value={a.key}>{a.label}{hostId ? '' : ` (${a.pcs.toLocaleString()} PC${a.pcs === 1 ? '' : 's'})`}</option>)}
         </select>

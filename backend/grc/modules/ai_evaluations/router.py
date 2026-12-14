@@ -32,7 +32,7 @@ require_view = require_permission(VIEW)
 require_edit = require_permission(EDIT)
 ci_write = need("ai_evaluations:write")
 ci_read = need("ai_evaluations:read")
-_RESULT_FILTERS = ("all", "failed", "passed", "error", "flagged")
+_RESULT_FILTERS = ("all", "failed", "passed", "error", "flagged", "reviewed")
 
 
 # ─── bodies ──────────────────────────────────────────────────────────────────
@@ -57,6 +57,8 @@ class ExperimentIn(BaseModel):
     dataset_version: Optional[int] = Field(None, ge=1)
     data_source: Optional[Literal["gateway", "observability"]] = None
     source_filter: Optional[Dict[str, Any]] = None
+    # one question: the question typed in (instead of a question set)
+    items: Optional[List["ItemIn"]] = Field(None, min_length=1, max_length=service.MAX_INLINE_ITEMS)
     scorers: List[ScorerPick] = Field(..., min_length=1, max_length=service.MAX_SCORERS)
     confirm_over_limit: bool = False      # run although the estimate is above the per-experiment cost limit
 
@@ -87,6 +89,9 @@ class ItemIn(BaseModel):
     system: Optional[str] = Field(None, max_length=service.MAX_TEXT)
 
 
+ExperimentIn.model_rebuild()
+
+
 class DatasetIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(..., max_length=service.MAX_NAME)
@@ -115,6 +120,21 @@ class ScorerIn(BaseModel):
     score_type: Literal["numeric", "boolean", "category"] = "numeric"
     categories: List[str] = Field(default_factory=list, max_length=12)     # category: the labels
     healthy: List[str] = Field(default_factory=list, max_length=12)        # category: the labels that pass
+    enabled: bool = True                                                   # off: not offered for new tests
+
+
+class BuiltinScorerIn(BaseModel):
+    """The tenant's edit of a built-in scorer."""
+    model_config = ConfigDict(extra="forbid")
+    criteria: Optional[str] = Field(None, max_length=4000)                 # criteria scorers only
+    threshold: float = Field(..., ge=0, le=1)
+    enabled: bool = True
+
+
+class ReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    verdict: Optional[Literal["good", "bad"]] = None                       # None clears the mark
+    reason: Optional[str] = Field(None, max_length=1000)
 
 
 # ─── helpers ─────────────────────────────────────────────────────────────────
@@ -201,10 +221,18 @@ def _config(e: AiEvalExperiment) -> Dict[str, Any]:
             "target_model": e.target_model, "system_prompt": e.system_prompt,
             "judge_connection_id": e.judge_connection_id, "judge_model": e.judge_model, "dataset_id": e.dataset_id,
             "dataset_version": e.dataset_version, "data_source": e.data_source, "source_filter": e.source_filter,
-            "scorers": [{"key": s["key"], "threshold": s["threshold"]} for s in e.scorers or []]}
+            "items": e.items, "scorers": [{"key": s["key"], "threshold": s["threshold"]} for s in e.scorers or []]}
 
 
 # ─── overview ────────────────────────────────────────────────────────────────
+
+def _gateway_models(db: Session, tid: int) -> List[Dict[str, Any]]:
+    """The AI gateway's model names (e.g. caiva-chat) and the connection + model each one calls."""
+    from grc.ai_gateway.customer.models import AiGatewayRoute
+    return [{"name": r.name, "connection_id": r.connection_id, "model": r.model}
+            for r in db.query(AiGatewayRoute).filter(AiGatewayRoute.tenant_id == tid, AiGatewayRoute.enabled.is_(True))
+            .order_by(AiGatewayRoute.name)]
+
 
 @router.get("/meta", description="What the pages and the wizard need: connections, scorers, datasets, permissions")
 def meta(db: Session = Depends(get_db), user=Depends(require_view)):
@@ -214,6 +242,7 @@ def meta(db: Session = Depends(get_db), user=Depends(require_view)):
     return {"connections": [{k: v for k, v in conn_service.view(c).items()
                              if k in ("id", "name", "provider", "provider_label", "models", "ai_item_ref", "source")}
                             for c in conn_service.listed(db, tid)],
+            "gateway_models": _gateway_models(db, tid),
             "scorers": service.all_scorers(db, tid),
             "datasets": service.dataset_list(db, tid),
             "real_usage": captured.options(db, tid),
@@ -260,8 +289,10 @@ def list_experiments(status: Optional[str] = Query(None, max_length=16), q: Opti
 
 
 @router.get("/performance", description="Completed experiments over time with each metric's mean (the chart)")
-def performance(days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db), user=Depends(require_view)):
-    return {"days": days, "points": service.performance(db, _tenant(db), days)}
+def performance(days: int = Query(30, ge=1, le=365), model: Optional[str] = Query(None, max_length=200),
+                db: Session = Depends(get_db), user=Depends(require_view)):
+    points = service.performance(db, _tenant(db), days)
+    return {"days": days, "points": [p for p in points if not model or p["model"] == model]}
 
 
 @router.get("/latest", description="The latest completed evaluation per model of an AI inventory item or a connection")
@@ -316,10 +347,18 @@ def _result_view_for(e: AiEvalExperiment, user, db: Session):
                       "content_status": "restricted"}
 
 
-@router.get("/experiments/{exp_id}/results")
+_ORIGIN_KEYS = ("host", "app", "person")
+
+
+@router.get("/experiments/{exp_id}/results",
+            description="Per-answer results. failed_first puts failed answers first; scorer = failed on that scorer; "
+                        "host / app / person filter real usage by where the pair came from")
 def results(exp_id: int, filter: str = Query("all", max_length=12), category: Optional[str] = Query(None, max_length=40),
-            offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+            scorer: Optional[str] = Query(None, max_length=40), host: Optional[str] = Query(None, max_length=255),
+            app: Optional[str] = Query(None, max_length=200), person: Optional[str] = Query(None, max_length=200),
+            failed_first: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
             db: Session = Depends(get_db), user=Depends(require_view)):
+    from sqlalchemy import case
     if filter not in _RESULT_FILTERS:
         raise HTTPException(422, f"filter is one of {', '.join(_RESULT_FILTERS)}")
     e = _experiment(db, _tenant(db), exp_id)
@@ -329,17 +368,50 @@ def results(exp_id: int, filter: str = Query("all", max_length=12), category: Op
         q = q.filter(AiEvalResult.category == category)
     if filter in ("failed", "passed"):
         q = q.filter(AiEvalResult.passed.is_(filter == "passed"))
+    if failed_first:                        # failed, then errors / not judged, then passed
+        q = q.order_by(case((AiEvalResult.passed.is_(False), 0), (AiEvalResult.passed.is_(None), 1), else_=2))
     q = q.order_by(AiEvalResult.idx)
-    cats = sorted({c for (c,) in db.query(AiEvalResult.category).filter(AiEvalResult.experiment_id == e.id).distinct() if c})
-    pick = {"error": lambda r: r["status"] == "error" or any(m.get("status") == "error" for m in r["metrics"].values()),
-            "flagged": lambda r: any(h.get("action") == "observed" for s in ("prompt", "answer")
-                                     for h in r["guardrails"].get(s) or [])}.get(filter)
-    if pick is None:                        # all / failed / passed: filtered and paged in SQL
-        return {"total": q.count(), "results": [view(r) for r in q.offset(offset).limit(limit)],
-                "categories": cats}
-    # errors inside metrics and observed guardrail hits live in JSON columns: filtered here (one experiment, <= 500 rows)
-    rows = [v for v in (view(r) for r in q) if pick(v)]
-    return {"total": len(rows), "results": rows[offset:offset + limit], "categories": cats}
+    all_rows = db.query(AiEvalResult.category, AiEvalResult.origin).filter(AiEvalResult.experiment_id == e.id).all()
+    cats = sorted({c for c, _ in all_rows if c})
+    origins = {k: sorted({str(o[k]) for _, o in all_rows if isinstance(o, dict) and o.get(k)}) for k in _ORIGIN_KEYS}
+    wanted = {k: v for k, v in (("host", host), ("app", app), ("person", person)) if v}
+    checks = [{"error": lambda r: r["status"] == "error" or any(m.get("status") == "error" for m in r["metrics"].values()),
+               "flagged": lambda r: any(h.get("action") == "observed" for s in ("prompt", "answer")
+                                        for h in r["guardrails"].get(s) or []),
+               "reviewed": lambda r: bool(r.get("review"))}.get(filter)]
+    if scorer:
+        checks.append(lambda r: (r["metrics"].get(scorer) or {}).get("status") == "scored"
+                      and not r["metrics"][scorer].get("passed"))
+    if wanted:
+        checks.append(lambda r: all(str((r.get("origin") or {}).get(k) or "") == v for k, v in wanted.items()))
+    checks = [c for c in checks if c]
+    extra = {"categories": cats, "origins": origins}
+    if not checks:                          # all / failed / passed: filtered and paged in SQL
+        return {"total": q.count(), "results": [view(r) for r in q.offset(offset).limit(limit)], **extra}
+    # JSON-column filters run here (one experiment, <= 500 rows); origin is filtered before the text is hidden
+    picked = [r for r in q.all() if all(c(service.result_view(r)) for c in checks)]
+    return {"total": len(picked), "results": [view(r) for r in picked[offset:offset + limit]], **extra}
+
+
+@router.put("/experiments/{exp_id}/results/{result_id}/review",
+            description="A person marks one answer good or bad (with a reason); verdict null clears the mark")
+def review_result(exp_id: int, result_id: int, body: ReviewIn, request: Request, db: Session = Depends(get_db),
+                  user=Depends(require_edit)):
+    tid = _tenant(db)
+    e = _experiment(db, tid, exp_id)
+    r = db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id, AiEvalResult.id == result_id).first()
+    if r is None:
+        raise HTTPException(404, "Answer not found")
+    try:
+        mark = service.set_review(r, body.verdict, body.reason,
+                                  getattr(user, "email", None) or getattr(user, "username", None))
+    except service.Invalid as exc:
+        raise _invalid(db, exc)
+    _audit(request, db, user, tid, "update", "ai_evaluation", e.id, e.name,
+           f"Marked answer {r.idx + 1} of the LLM evaluation {e.name} " + (mark["verdict"] if mark else "unmarked"),
+           {"result_id": r.id, "review": mark})
+    db.commit()
+    return service.result_view(r)
 
 
 @router.post("/experiments/{exp_id}/cancel")
@@ -481,6 +553,12 @@ def update_dataset(ds_id: int, body: DatasetIn, request: Request, db: Session = 
     return service.dataset_view(db, ds, with_items=True)
 
 
+@router.post("/datasets/check", description="Check a filled-in template row by row without saving: the rows that "
+                                             "passed and every problem with its line")
+async def check_dataset_file(file: UploadFile = File(...), user=Depends(require_edit)):
+    return service.check_upload(file.filename or "", await file.read(service.MAX_UPLOAD_BYTES + 1))
+
+
 @router.post("/datasets/upload", status_code=201, description="CSV or JSONL: a new dataset, or a new version of one")
 async def upload_dataset(request: Request, file: UploadFile = File(...), name: Optional[str] = Form(None),
                          dataset_id: Optional[int] = Form(None), note: Optional[str] = Form(None),
@@ -542,7 +620,8 @@ def delete_dataset(ds_id: int, request: Request, db: Session = Depends(get_db), 
 # ─── scorers ─────────────────────────────────────────────────────────────────
 
 def _scorer(db: Session, tid: int, sid: int) -> AiEvalScorer:
-    s = db.query(AiEvalScorer).filter(AiEvalScorer.tenant_id == tid, AiEvalScorer.id == sid).first()
+    s = db.query(AiEvalScorer).filter(AiEvalScorer.tenant_id == tid, AiEvalScorer.id == sid,
+                                      AiEvalScorer.builtin_key.is_(None)).first()
     if s is None:
         raise HTTPException(404, "Scorer not found")
     return s
@@ -564,6 +643,35 @@ def create_scorer(body: ScorerIn, request: Request, db: Session = Depends(get_db
     _audit(request, db, user, tid, "create", "ai_evaluation_scorer", s.id, s.name, f"Created the scorer {s.name}")
     _commit_named(db)
     return service.custom_spec(s)
+
+
+@router.put("/scorers/builtin/{key}", description="Edit a built-in scorer for this organization (criteria, pass mark, "
+                                                 "on / off); the shipped default is kept")
+def edit_builtin_scorer(key: str, body: BuiltinScorerIn, request: Request, db: Session = Depends(get_db),
+                        user=Depends(require_edit)):
+    tid = _tenant(db)
+    try:
+        spec = service.save_builtin(db, tid, user.id, key[:40], body.model_dump())
+    except service.Invalid as exc:
+        raise _invalid(db, exc)
+    _audit(request, db, user, tid, "update", "ai_evaluation_scorer", key, spec["name"],
+           f"Changed the built-in scorer {spec['name']} for this organization (tests already run keep what they used)",
+           {"threshold": spec["threshold"], "enabled": spec["enabled"]})
+    db.commit()
+    return spec
+
+
+@router.delete("/scorers/builtin/{key}", description="Reset a built-in scorer to its shipped default")
+def reset_builtin_scorer(key: str, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    try:
+        spec = service.reset_builtin(db, tid, key[:40])
+    except service.Invalid as exc:
+        raise HTTPException(404, str(exc))
+    _audit(request, db, user, tid, "update", "ai_evaluation_scorer", key, spec["name"],
+           f"Reset the built-in scorer {spec['name']} to its default")
+    db.commit()
+    return spec
 
 
 @router.put("/scorers/{sid}")

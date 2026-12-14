@@ -12,7 +12,7 @@ import hmac
 import re
 import secrets
 from datetime import datetime
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -106,6 +106,45 @@ def settings_of(tenant: Any, key: str = SETTINGS_KEY) -> Dict[str, Any]:
             "retention_days": days if _days(days, RETENTION_MIN, RETENTION_MAX) else RETENTION_DEFAULT,
             "payload_retention_days": pdays if _days(pdays, PAYLOAD_RETENTION_MIN, PAYLOAD_RETENTION_MAX)
             else PAYLOAD_RETENTION_DEFAULT}
+
+
+ALERTS_KEY = "ai_gateway_alerts"
+# the organization's alert and health rules; these defaults were the fixed rules before they became editable
+ALERT_DEFAULTS = {"budget_pcts": list(BUDGET_THRESHOLDS), "spike_min_calls": SPIKE_MIN_REQUESTS,
+                  "spike_error_pct": round(SPIKE_ERROR_RATE * 100), "spike_window_min": SPIKE_WINDOW_MIN,
+                  "health_degraded_pct": 5, "health_down_pct": 25}
+ALERT_LIMITS = {"spike_min_calls": (1, 10000), "spike_error_pct": (1, 100), "spike_window_min": (1, 1440),
+                "health_degraded_pct": (1, 100), "health_down_pct": (1, 100)}
+
+
+def _alert_errors(v: Dict[str, Any]) -> List[str]:
+    bad = []
+    pcts = v.get("budget_pcts")
+    if not (isinstance(pcts, list) and 1 <= len(pcts) <= 5 and all(_days(p, 1, 1000) for p in pcts)):
+        bad.append("Budget alerts: one to five percentages, each 1 to 1000.")
+    for k, (lo, hi) in ALERT_LIMITS.items():
+        if not _days(v.get(k), lo, hi):
+            bad.append(f"{k}: a whole number from {lo} to {hi}.")
+    if not bad and v["health_degraded_pct"] >= v["health_down_pct"]:
+        bad.append("A model shows slow/failing ('degraded') below the error rate that shows it down.")
+    return bad
+
+
+def alerts_of(tenant: Any) -> Dict[str, Any]:
+    raw = ((getattr(tenant, "settings", None) or {}) if tenant is not None else {}).get(ALERTS_KEY)
+    v = {**ALERT_DEFAULTS, **(raw if isinstance(raw, dict) else {})}
+    v = {k: v[k] for k in ALERT_DEFAULTS}
+    return v if not _alert_errors(v) else dict(ALERT_DEFAULTS)     # a damaged entry never disables alerts
+
+
+def save_alerts(tenant: Any, value: Dict[str, Any]) -> Dict[str, Any]:
+    v = {k: value.get(k) for k in ALERT_DEFAULTS}
+    bad = _alert_errors(v)
+    if bad:
+        raise ValueError(" ".join(bad))
+    v["budget_pcts"] = sorted(set(v["budget_pcts"]))
+    tenant.settings = {**(tenant.settings or {}), ALERTS_KEY: v}
+    return v
 
 
 def save_settings(tenant: Any, capture: bool, pii_mask: bool, retention_days: int,

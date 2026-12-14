@@ -63,7 +63,7 @@ def _budget(db: Session, k: AiGatewayKey, now: datetime) -> bool:
     used = month_usage(db, k.tenant_id, [k.id], now).get(k.id, {"tokens": 0, "cost_usd": 0.0, "requests": 0})
     st = budget_state(k, used)
     tag, sent = month_tag(now), set(k.budget_alerts_sent or [])
-    due = [t for t in K.BUDGET_THRESHOLDS if (st["pct"] or 0) >= t and f"{tag}:{t}" not in sent]
+    due = [t for t in K.alerts_of(K.tenant_row(db))["budget_pcts"] if (st["pct"] or 0) >= t and f"{tag}:{t}" not in sent]
     if not due:
         return False
     top = max(due)
@@ -91,15 +91,16 @@ def _spike(db: Session, k: AiGatewayKey, now: datetime, route: Optional[str] = N
     if k.last_spike_alert_at and k.last_spike_alert_at > now - timedelta(minutes=K.SPIKE_COOLDOWN_MIN):
         return False
     R = AiGatewayRequest
-    since = now - timedelta(minutes=K.SPIKE_WINDOW_MIN)
+    a = K.alerts_of(K.tenant_row(db))
+    since = now - timedelta(minutes=a["spike_window_min"])
     scope = R.route_name == route if route is not None else R.route_name.is_(None)
     total, errors = db.query(func.count(R.id), func.coalesce(func.sum(case((R.outcome == "error", 1), else_=0)), 0)).filter(
         R.tenant_id == k.tenant_id, R.key_id == k.id, scope, R.created_at >= since).one()
-    if total < K.SPIKE_MIN_REQUESTS or errors / total < K.SPIKE_ERROR_RATE:
+    if total < a["spike_min_calls"] or errors / total < a["spike_error_pct"] / 100:
         return False
     on = f" on route '{route}'" if route else ""
     _notify(db, k, f"AI gateway errors: key '{k.name}' failed {round(100 * errors / total)}% of calls{on}",
-            f"{errors} of {total} calls with key '{k.name}'{on} failed in the last {K.SPIKE_WINDOW_MIN} minutes. "
+            f"{errors} of {total} calls with key '{k.name}'{on} failed in the last {a['spike_window_min']} minutes. "
             f"Open the request log to see the error classes.")
     k.last_spike_alert_at = now
     return True
