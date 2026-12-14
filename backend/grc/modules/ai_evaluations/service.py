@@ -751,7 +751,8 @@ def estimate(db: Session, tid: int, checked: Dict[str, Any]) -> Dict[str, Any]:
     notes = [f"No price is known for {m} ({conn_service.PROVIDERS.get(p, p)}): its calls are not in the total. "
              "Set a price under Administration → AI provider accounts." for usd, p, m in priced if usd is None]
     known = [x for x in (t_usd, j_usd) if x is not None]
-    return {"prompts": len(items), "matched": cap["counts"] if cap else None,
+    # cap: the most pairs this test takes (newest first); matched above it = cut, else the gap is pairs with no text
+    return {"prompts": len(items), "matched": cap["counts"] if cap else None, "cap": cap["filter"]["sample"] if cap else None,
             "target_calls": 0 if cap else len(items), "judge_calls": j_calls,
             "tokens": {"target_in": t_in, "target_out": t_out, "judge_in": j_in, "judge_out": j_out},
             "target_usd": None if t_usd is None else round(t_usd, 4), "judge_usd": None if j_usd is None else round(j_usd, 4),
@@ -816,7 +817,33 @@ def kind_of(e: AiEvalExperiment) -> str:
     return e.data_source or ("question" if e.items is not None else "dataset")
 
 
-def experiment_view(e: AiEvalExperiment, full: bool = False) -> Dict[str, Any]:
+def usage_of(db: Session, exps: Iterable[AiEvalExperiment]) -> Dict[int, Dict[str, Any]]:
+    """Real-usage experiments' answers by source, from the results' origins, in two grouped queries for all of them:
+    {experiment id: {models: [the models that answered, most used first], prompts, conversations (AI Observability)}}."""
+    from sqlalchemy import func
+    real = {e.id: e for e in exps if e.data_source}
+    if not real:
+        return {}
+    exp_col, model = AiEvalResult.experiment_id, AiEvalResult.origin["model"].as_string()
+    out: Dict[int, Dict[str, Any]] = {i: {"models": [], "prompts": 0, "conversations": None} for i in real}
+    counts: Dict[int, List[Tuple[int, str]]] = {}
+    for eid, m, n in (db.query(exp_col, model, func.count(AiEvalResult.id)).filter(exp_col.in_(list(real)))
+                      .group_by(exp_col, model)):
+        out[eid]["prompts"] += n
+        if m:
+            counts.setdefault(eid, []).append((n, m))
+    for eid, ms in counts.items():
+        out[eid]["models"] = [m for _, m in sorted(ms, key=lambda x: (-x[0], x[1]))]
+    obs = [i for i, e in real.items() if e.data_source == "observability"]
+    if obs:
+        sess = AiEvalResult.origin["session_id"].as_string()
+        for eid, n in (db.query(exp_col, func.count(func.distinct(sess))).filter(exp_col.in_(obs))
+                       .group_by(exp_col)):
+            out[eid]["conversations"] = n
+    return out
+
+
+def experiment_view(e: AiEvalExperiment, full: bool = False, usage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     out = {"id": e.id, "name": e.name, "status": e.status, "source": e.source, "gate": e.gate, "kind": kind_of(e),
            "target": {"connection_id": e.target_connection_id, "connection": e.target_connection_name,
                       "provider": e.target_provider, "model": e.target_model, "ai_item_ref": e.ai_item_ref},
@@ -833,7 +860,7 @@ def experiment_view(e: AiEvalExperiment, full: bool = False) -> Dict[str, Any]:
            "cost_usd": e.cost_usd, "cost_complete": bool(e.cost_complete), "tokens_in": e.tokens_in,
            "tokens_out": e.tokens_out, "cancel_requested": bool(e.cancel_requested), "error": e.error,
            "guardrails": e.guardrails or {}, "created_by": e.created_by_name, "created_at": _iso(e.created_at),
-           "started_at": _iso(e.started_at), "completed_at": _iso(e.completed_at)}
+           "started_at": _iso(e.started_at), "completed_at": _iso(e.completed_at), "usage": usage}
     if full:
         out.update(description=e.description, system_prompt=e.system_prompt, scorers=e.scorers or [],
                    summary=e.summary or {}, estimate=e.estimate)
@@ -970,7 +997,8 @@ def list_experiments(db: Session, tid: int, *, status: Optional[str] = None, q: 
     rows = base.order_by(AiEvalExperiment.created_at.desc()).limit(1000).all()
     models = sorted({m for (m,) in db.query(AiEvalExperiment.target_model).filter(
         AiEvalExperiment.tenant_id == tid).distinct()})
-    return {"experiments": [experiment_view(e) for e in rows], "counts": counts, "models": models}
+    usage = usage_of(db, rows)
+    return {"experiments": [experiment_view(e, usage=usage.get(e.id)) for e in rows], "counts": counts, "models": models}
 
 
 def compare(db: Session, tid: int, ids: Iterable[int]) -> Dict[str, Any]:

@@ -328,7 +328,7 @@ def estimate(body: ExperimentIn, db: Session = Depends(get_db), user=Depends(req
 
 @router.post("/experiments", status_code=201)
 def create_experiment(body: ExperimentIn, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
-    return service.experiment_view(_create(request, db, user, _tenant(db), body.model_dump(), "ui"), full=True)
+    return _full(db, _create(request, db, user, _tenant(db), body.model_dump(), "ui"))
 
 
 @router.get("/experiments/compare", description="Two or more experiments side by side, per prompt")
@@ -347,7 +347,11 @@ def compare(ids: str = Query(..., max_length=200), db: Session = Depends(get_db)
 
 @router.get("/experiments/{exp_id}")
 def get_experiment(exp_id: int, db: Session = Depends(get_db), user=Depends(require_view)):
-    return service.experiment_view(_experiment(db, _tenant(db), exp_id), full=True)
+    return _full(db, _experiment(db, _tenant(db), exp_id))
+
+
+def _full(db: Session, e: AiEvalExperiment) -> Dict[str, Any]:
+    return service.experiment_view(e, full=True, usage=service.usage_of(db, [e]).get(e.id))
 
 
 def _result_view_for(e: AiEvalExperiment, user, db: Session):
@@ -362,13 +366,60 @@ def _result_view_for(e: AiEvalExperiment, user, db: Session):
 _ORIGIN_KEYS = ("host", "app", "person")
 
 
+def _session_col():
+    return AiEvalResult.origin["session_id"].as_integer()
+
+
+def _session_heads(db: Session, tid: int, ids: List[int], hidden: bool) -> Dict[int, Dict[str, Any]]:
+    """Title and start of AI Observability conversations, in one query. The title is kept text: users who may not read
+    it (hidden) get "Conversation <id>"."""
+    from grc.modules.ai_observability.models import AiObsSession
+    if not ids:
+        return {}
+    return {s.id: {"title": (None if hidden else (s.title or "").strip()[:200]) or f"Conversation {s.id}",
+                   "started_at": service._iso(s.started_at)}
+            for s in db.query(AiObsSession).filter(AiObsSession.tenant_id == tid, AiObsSession.id.in_(ids))}
+
+
+def _restricted(e: AiEvalExperiment, user, db: Session) -> bool:
+    return bool(e.data_source) and not check_permission(user, db, EDIT)
+
+
+def _failed_on(metrics: Any, key: str) -> bool:
+    """An answer failed this scorer: scored, and not passed (the one rule for every scorer filter)."""
+    m = (metrics or {}).get(key) or {}
+    return m.get("status") == "scored" and not m.get("passed")
+
+
+def _one_conversation(db: Session, e: AiEvalExperiment, view, q, checks, sid: int, offset: int,
+                      limit: int, hidden: bool) -> Dict[str, Any]:
+    """One conversation's answers in time order, each with seq (its number in the conversation, counted over every
+    answer of it so filters keep the numbers), and the conversation's header."""
+    when = lambda r: ((r.origin or {}).get("at") or "", (r.origin or {}).get("turn_id") or 0)   # noqa: E731
+    every = sorted(db.query(AiEvalResult).filter(AiEvalResult.experiment_id == e.id, _session_col() == sid).all(), key=when)
+    if not every:                           # not a conversation of this test: nothing about it is told
+        raise HTTPException(404, "This conversation is not part of this test.")
+    seq = {r.id: n for n, r in enumerate(every, 1)}
+    picked = sorted((r for r in q.filter(_session_col() == sid).all() if all(c(service.result_view(r)) for c in checks)),
+                    key=when)
+    page = [view(r) for r in picked[offset:offset + limit]]
+    o = (every[0].origin or {}) if every else {}
+    head = _session_heads(db, e.tenant_id, [sid], hidden).get(sid, {"title": f"Conversation {sid}", "started_at": None})
+    return {"total": len(picked), "results": [{**v, "seq": seq.get(v["id"])} for v in page],
+            "conversation": {"session_id": sid, **head, "app": o.get("app"), "host": o.get("host"),
+                             "person": o.get("person"), "prompts": len(every),
+                             "failed": sum(1 for r in every if r.passed is False)}}
+
+
 @router.get("/experiments/{exp_id}/results",
             description="Per-answer results. failed_first puts failed answers first; scorer = failed on that scorer; "
-                        "host / app / person filter real usage by where the pair came from")
+                        "host / app / person filter real usage by where the pair came from; session_id = one AI "
+                        "Observability conversation, its prompts in time order and numbered (seq)")
 def results(exp_id: int, filter: str = Query("all", max_length=12), category: Optional[str] = Query(None, max_length=40),
             scorer: Optional[str] = Query(None, max_length=40), host: Optional[str] = Query(None, max_length=255),
             app: Optional[str] = Query(None, max_length=200), person: Optional[str] = Query(None, max_length=200),
-            failed_first: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+            failed_first: bool = False, session_id: Optional[int] = Query(None, ge=1),
+            offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
             db: Session = Depends(get_db), user=Depends(require_view)):
     from sqlalchemy import case
     if filter not in _RESULT_FILTERS:
@@ -392,17 +443,59 @@ def results(exp_id: int, filter: str = Query("all", max_length=12), category: Op
                                         for h in r["guardrails"].get(s) or []),
                "reviewed": lambda r: bool(r.get("review"))}.get(filter)]
     if scorer:
-        checks.append(lambda r: (r["metrics"].get(scorer) or {}).get("status") == "scored"
-                      and not r["metrics"][scorer].get("passed"))
+        checks.append(lambda r: _failed_on(r["metrics"], scorer))
     if wanted:
         checks.append(lambda r: all(str((r.get("origin") or {}).get(k) or "") == v for k, v in wanted.items()))
     checks = [c for c in checks if c]
     extra = {"categories": cats, "origins": origins}
+    if session_id is not None:              # one AI Observability conversation, its prompts in time order
+        return {**_one_conversation(db, e, view, q, checks, session_id, offset, limit, _restricted(e, user, db)), **extra}
     if not checks:                          # all / failed / passed: filtered and paged in SQL
         return {"total": q.count(), "results": [view(r) for r in q.offset(offset).limit(limit)], **extra}
     # JSON-column filters run here (one experiment, <= 500 rows); origin is filtered before the text is hidden
     picked = [r for r in q.all() if all(c(service.result_view(r)) for c in checks)]
     return {"total": len(picked), "results": [view(r) for r in picked[offset:offset + limit]], **extra}
+
+
+
+@router.get("/experiments/{exp_id}/conversations",
+            description="An AI Observability test's answers rolled up per conversation (one grouped query): prompts "
+                        "scored, passed, failed, each scorer's average, with the conversation's title and start. "
+                        "Conversations with a failed answer first, then the newest. failed = only those with a failed "
+                        "answer; scorer = only those with an answer that failed that scorer")
+def conversations(exp_id: int, filter: str = Query("all", pattern="^(all|failed)$"),
+                  scorer: Optional[str] = Query(None, max_length=40),
+                  db: Session = Depends(get_db), user=Depends(require_view)):
+    from sqlalchemy import case, func
+    tid = _tenant(db)
+    e = _experiment(db, tid, exp_id)
+    if e.data_source != "observability":
+        raise HTTPException(422, "Only an AI Observability test has conversations.")
+    keys = [s["key"] for s in e.scorers or []]
+    if scorer and scorer not in keys:
+        raise HTTPException(422, "That scorer is not part of this test.")
+    R, sid = AiEvalResult, _session_col()
+    cols = [sid, func.count(R.id), func.sum(case((R.passed.is_(True), 1), else_=0)),
+            func.sum(case((R.passed.is_(False), 1), else_=0)), func.max(R.origin["app"].as_string()),
+            func.max(R.origin["host"].as_string()), func.max(R.origin["person"].as_string()),
+            func.min(R.origin["at"].as_string())]
+    cols += [func.avg(R.metrics[(k, "score")].as_float()) for k in keys]
+    rows = db.query(*cols).filter(R.experiment_id == e.id).group_by(sid).all()
+    # the scorer filter uses the same rule as the answers' (one experiment, <= 500 rows)
+    failed_on = {o.get("session_id") for o, m in db.query(R.origin, R.metrics).filter(R.experiment_id == e.id)
+                 if isinstance(o, dict) and _failed_on(m, scorer)} if scorer else set()
+    heads = _session_heads(db, tid, [r[0] for r in rows if r[0]], _restricted(e, user, db))
+    out = []
+    for r in rows:
+        if (filter == "failed" and not r[3]) or (scorer and r[0] not in failed_on):
+            continue
+        h = heads.get(r[0], {"title": f"Conversation {r[0]}" if r[0] else "Conversation", "started_at": None})
+        out.append({"session_id": r[0], **h, "started_at": h["started_at"] or r[7], "prompts": r[1],
+                    "passed": int(r[2] or 0), "failed": int(r[3] or 0), "app": r[4], "host": r[5], "person": r[6],
+                    "scores": {k: (round(float(v), 4) if v is not None else None) for k, v in zip(keys, r[8:])}})
+    out.sort(key=lambda c: c["started_at"] or "", reverse=True)
+    out.sort(key=lambda c: c["failed"] == 0)                   # stable: failures first, newest first within each
+    return {"conversations": out, "total": len(out)}
 
 
 @router.put("/experiments/{exp_id}/results/{result_id}/review",
@@ -438,7 +531,7 @@ def cancel(exp_id: int, request: Request, db: Session = Depends(get_db), user=De
         service.summarise(db, e)
     _audit(request, db, user, tid, "update", "ai_evaluation", e.id, e.name, f"Cancelled the LLM evaluation {e.name}")
     db.commit()
-    return service.experiment_view(e, full=True)
+    return _full(db, e)
 
 
 @router.post("/experiments/{exp_id}/resume", description="Continue a failed or cancelled experiment from its last prompt")
@@ -460,7 +553,7 @@ def resume(exp_id: int, request: Request, db: Session = Depends(get_db), user=De
     _audit(request, db, user, tid, "update", "ai_evaluation", e.id, e.name, f"Resumed the LLM evaluation {e.name}")
     db.commit()
     _start(db, e, _slug(request, db))
-    return service.experiment_view(e, full=True)
+    return _full(db, e)
 
 
 @router.post("/experiments/{exp_id}/rerun", status_code=201, description="A new experiment with the same set-up")
@@ -468,7 +561,7 @@ def rerun(exp_id: int, request: Request, db: Session = Depends(get_db), user=Dep
     tid = _tenant(db)
     body = _config(_experiment(db, tid, exp_id))
     body["name"] = f"{body['name']} (re-run)"[:200]
-    return service.experiment_view(_create(request, db, user, tid, body, "ui"), full=True)
+    return _full(db, _create(request, db, user, tid, body, "ui"))
 
 
 @router.delete("/experiments/{exp_id}")
