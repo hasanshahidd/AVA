@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 SOURCES = {"gateway": "AI gateway calls", "observability": "AI Observability conversations"}
+SIDES = ("caiva", "own")     # CAIVA's own model (CAIVA pays) | your own AI account (you pay)
 MAX_SAMPLE = 500                 # = service.MAX_ITEMS: the most pairs one experiment scores
 MAX_DAYS = 90
 MAX_OPTIONS = 200
@@ -79,7 +80,10 @@ def check_filter(source: Any, f: Any) -> Dict[str, Any]:
            "sample": _int(f.get("sample"), "Sample size", 1, MAX_SAMPLE, MAX_SAMPLE),
            "model": _str(f.get("model"), "Model")}
     if source == "gateway":
-        out.update(key_id=_int(f.get("key_id"), "Key", 1, 2**31 - 1), app_tag=_str(f.get("app_tag"), "App"),
+        side = f.get("side") or None
+        if side not in (None, *SIDES):
+            raise Invalid("Whose model: CAIVA's own model or your own AI account.")
+        out.update(side=side, key_id=_int(f.get("key_id"), "Key", 1, 2**31 - 1), app_tag=_str(f.get("app_tag"), "App"),
                    user=_str(f.get("user"), "User"), route=_str(f.get("route"), "Model"))
     else:
         out.update(source_id=_int(f.get("source_id"), "Observability source", 1, 2**31 - 1),
@@ -91,6 +95,8 @@ def check_filter(source: Any, f: Any) -> Dict[str, Any]:
 def describe(f: Dict[str, Any]) -> str:
     """'AI gateway calls, last 7 days, model caiva-chat' (the experiment's data line)."""
     parts = [SOURCES.get(f.get("source"), "Real usage"), f"last {f.get('days', 7)} days"]
+    if f.get("side"):
+        parts.append("CAIVA's own model" if f["side"] == "caiva" else "your own AI accounts")
     labels = (("route", "model"), ("model", "model"), ("app_tag", "app"), ("user", "user"), ("host", "PC"),
               ("app", "app"), ("person", "person"))
     parts += [f"{label} {f[k]}" for k, label in labels if f.get(k)]
@@ -111,7 +117,24 @@ def _gateway_query(db: Session, tid: int, f: Dict[str, Any], with_text: bool):
             q = q.filter(col == f[key])
     if f.get("model"):                        # the name the app called (gateway model name) or the provider model
         q = q.filter(or_(R.route_name == f["model"], R.model == f["model"]))
+    if f.get("side"):                         # one side only: CAIVA's own model and own accounts never mix in a test
+        q = q.filter(R.key_id.in_([k for k, s in key_sides(db, tid).items() if s == f["side"]] or [-1]))
     return q.order_by(R.created_at.desc(), R.id.desc()), R
+
+
+def _conn_sides(db: Session, tid: int) -> Dict[int, str]:
+    from grc.modules.ai_models.models import CAIVA_SOURCE, AiModelConnection as C
+    return {i: ("caiva" if src == CAIVA_SOURCE else "own")
+            for i, src in db.query(C.id, C.source).filter(C.tenant_id == tid)}
+
+
+def key_sides(db: Session, tid: int) -> Dict[int, Optional[str]]:
+    """{key id: "caiva" | "own" | None}: the side of the account each gateway key is bound to (None: an older key
+    bound to no account)."""
+    from grc.ai_gateway.customer.models import AiGatewayKey
+    sides = _conn_sides(db, tid)
+    return {i: sides.get(c) for i, c in db.query(AiGatewayKey.id, AiGatewayKey.connection_id)
+            .filter(AiGatewayKey.tenant_id == tid)}
 
 
 def _observability_query(db: Session, tid: int, f: Dict[str, Any], with_text: bool):
@@ -259,6 +282,8 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
                       .distinct().limit(MAX_OPTIONS) if v)
 
     routes = db.query(AiGatewayRoute.name, AiGatewayRoute.connection_id).filter(AiGatewayRoute.tenant_id == tid).all()
+    sides = _conn_sides(db, tid)
+    gw_key_rows = db.query(AiGatewayKey).filter(AiGatewayKey.tenant_id == tid).order_by(AiGatewayKey.name).all()
     models = set(seen(R.route_name)) | {n for n, _ in routes}
     used: Dict[int, set] = {}
     for kid, name in (db.query(R.key_id, R.route_name).filter(R.tenant_id == tid, R.created_at >= since, R.outcome == "ok",
@@ -289,8 +314,10 @@ def options(db: Session, tid: int) -> Dict[str, Any]:
         AiObsSession.tenant_id == tid, AiObsSession.user_name.isnot(None)).distinct().limit(MAX_OPTIONS) if p]
     return {
         "gateway": {"keeps_text": gw_keys.settings_of(tenant)["capture"],
-                    "keys": [{"id": k.id, "name": k.name, "models": key_models(k)} for k in
-                             db.query(AiGatewayKey).filter(AiGatewayKey.tenant_id == tid).order_by(AiGatewayKey.name)],
+                    "keys": [{"id": k.id, "name": k.name, "models": key_models(k), "side": sides.get(k.connection_id)}
+                             for k in gw_key_rows],
+                    "side_models": {sd: sorted({m for k in gw_key_rows if sides.get(k.connection_id) == sd for m in key_models(k)}
+                                               | {n for n, c in routes if sides.get(c) == sd}) for sd in SIDES},
                     "models": sorted(models), "apps": seen(R.app_tag), "users": seen(R.user_ref)},
         "observability": {"keeps_text": obs_keys.settings_of(tenant)["capture_text"],
                           "hosts": [{"host": h, "name": n} for h, n in sorted(hosts.items(), key=lambda x: x[1].lower())],

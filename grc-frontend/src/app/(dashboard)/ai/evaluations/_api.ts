@@ -34,15 +34,19 @@ export type FileCheck = { items: Item[]; rows: number; errors: { row: number; me
 export type RealSource = 'gateway' | 'observability';
 /** Real-usage selection (backend captured.check_filter): score replies apps already got, no model under test.
  *  Gateway: key_id, user (X-User), app_tag, model. Observability: host (PC), app, person (the PC's user). */
+/** Whose model: CAIVA's own model (CAIVA pays) or your own AI account (you pay); a test never mixes the two. */
+export type Side = 'caiva' | 'own';
+export const SIDE_LABEL: Record<Side, string> = { caiva: "CAIVA's own model", own: 'Your own AI account' };
 export type SourceFilter = {
-  days?: number; model?: string; key_id?: number; app_tag?: string; user?: string; host?: string; app?: string; person?: string;
+  side?: Side; days?: number; model?: string; key_id?: number; app_tag?: string; user?: string; host?: string; app?: string; person?: string;
   /** AI Observability: only these conversations (none = every matching one) */
   session_ids?: number[];
   /** read from tests saved before the filters were simplified */
   sample?: number; route?: string; source_id?: number;
 };
 export type RealUsage = {
-  gateway: { keeps_text: boolean; keys: { id: number; name: string; models: string[] }[]; models: string[]; apps: string[]; users: string[] };
+  gateway: { keeps_text: boolean; keys: { id: number; name: string; models: string[]; side: Side | null }[];
+    side_models: Record<Side, string[]>; models: string[]; apps: string[]; users: string[] };
   /** hosts: the host name the filter matches, and the PC's name in Inventory (the host name when not linked) */
   observability: { keeps_text: boolean; hosts: { host: string; name: string }[]; apps: string[]; people: string[];
     /** which PC has which app and person (App narrows by PC, Person by both) */

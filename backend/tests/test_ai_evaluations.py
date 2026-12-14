@@ -1379,3 +1379,35 @@ def test_gateway_model_filter_narrows_to_the_picked_keys_account(db):
     db.commit()
     keys = {k["name"]: k["models"] for k in client(db).get("/ai/evaluations/meta").json()["real_usage"]["gateway"]["keys"]}
     assert keys == {"own": ["gpt-4.1", "gpt-5-mini"], "bot": ["caiva-chat"], "narrow": ["gpt-4.1"]}
+
+
+def test_gateway_real_usage_keeps_to_one_side(db, script, run_inline):
+    """Whose model: a gateway test scores only the side picked (CAIVA's own model or your own AI accounts), and the
+    form's options say each key's side and each side's models (owner 2026-12-14: the two never mix)."""
+    from grc.ai_gateway.customer.models import AiGatewayKey, AiGatewayRoute
+    from grc.modules.ai_models.models import AiModelConnection
+    _real_usage_tables(db)
+    own = AiModelConnection(tenant_id=1, name="own", provider="openai", base_url="https://api.openai.com/v1", models=["gpt-4.1"])
+    db.add(own)
+    db.flush()
+    caiva_conn = 2                                      # the test's built-in CAIVA connection (judge_connection_id)
+    db.query(AiModelConnection).filter(AiModelConnection.id == caiva_conn).update({"source": "caiva"})
+    db.add_all([AiGatewayRoute(tenant_id=1, name="caiva-chat", connection_id=caiva_conn, model="gpt-4o-mini"),
+                AiGatewayRoute(tenant_id=1, name="gpt-4.1", connection_id=own.id, model="gpt-4.1")])
+    kc = AiGatewayKey(tenant_id=1, name="bot", key_hash="s1", key_prefix="cvk_t.aaaa", key_last4="1a1b", connection_id=caiva_conn)
+    ko = AiGatewayKey(tenant_id=1, name="mine", key_hash="s2", key_prefix="cvk_t.bbbb", key_last4="2b2c", connection_id=own.id)
+    db.add_all([kc, ko])
+    db.commit()
+    for rid, key, route in (("c1", kc, "caiva-chat"), ("o1", ko, "gpt-4.1"), ("o2", ko, "gpt-4.1")):
+        r = _gw_call(db, rid, "Give one tip for strong passwords.", "Use a long passphrase.", route=route)
+        r.key_id = key.id
+    db.commit()
+    api = client(db)
+    gw = api.get("/ai/evaluations/meta").json()["real_usage"]["gateway"]
+    assert {k["name"]: k["side"] for k in gw["keys"]} == {"bot": "caiva", "mine": "own"}
+    assert gw["side_models"] == {"caiva": ["caiva-chat"], "own": ["gpt-4.1"]}
+    for side, n in (("caiva", 1), ("own", 2)):
+        r = _real_start(api, "gateway", {"days": 7, "side": side})
+        assert r.status_code == 201, r.text
+        assert api.get(f"/ai/evaluations/experiments/{r.json()['id']}").json()["total"] == n
+    assert _real_start(api, "gateway", {"days": 7, "side": "both"}).status_code in (400, 422)

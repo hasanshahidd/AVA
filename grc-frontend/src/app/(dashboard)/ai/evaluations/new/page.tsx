@@ -11,7 +11,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ListChecks, MessageSquare, Play, RotateCw } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { focusRing, T } from '@/lib/interactive/tokens';
-import { api, errText, KEYS, usd, when, type ExperimentBody, type Kind, type Meta, type RealSource, type Scorer, type SourceFilter } from '../_api';
+import { api, errText, KEYS, SIDE_LABEL, usd, when, type ExperimentBody, type Side, type Kind, type Meta, type RealSource, type Scorer, type SourceFilter } from '../_api';
 import { Box, BTN, EvalHeader, Failed, INPUT, LABEL, Loading, PRIMARY } from '../_ui';
 import { CostLimit } from '../_cost';
 import { SOURCE_SETTINGS, SourceMark } from '../_real';
@@ -93,22 +93,43 @@ function autoJudge(opts: Opt[], target: Pick | null): Pick {
   return o ? { conn: o.conn, model: o.model } : { conn: null, model: '' };
 }
 
+const sideOf = (o: Opt): Side => (o.group === CAIVA_GROUP ? 'caiva' : 'own');
+
+/** Whose model first (CAIVA's own model or your own AI account), then only that side's models: the two never share a
+ *  list, so it is plain who pays (owner 2026-12-14). */
 function ModelSelect({ meta, opts, value, onChange, label, id }: { meta: Meta; opts: Opt[]; value: Pick; onChange: (p: Pick) => void; label?: string; id: string }) {
   const cur = optionOf(opts, meta, value);
+  const [picked, setPicked] = useState<Side>(cur ? sideOf(cur) : 'caiva');
+  const side = cur ? sideOf(cur) : picked;
+  const shown = opts.filter((o) => sideOf(o) === side);
+  const has = (s: Side) => opts.some((o) => sideOf(o) === s);
+  const pickSide = (s: Side) => {
+    setPicked(s);
+    const o = opts.find((x) => sideOf(x) === s && !x.typed) ?? opts.find((x) => sideOf(x) === s);
+    onChange(o ? { conn: o.conn, model: o.model } : { conn: null, model: '' });
+  };
+  const what = label ?? 'Judge model';
   return (
-    <div className={LABEL}>
-      {label && <label htmlFor={id}>{label}</label>}
-      <select id={id} aria-label={label ? undefined : 'Judge model'} value={cur?.value ?? ''} className={INPUT} style={{ borderColor: T.border, color: T.text }}
+    <div className="grid gap-2 sm:grid-cols-2">
+      <label className={LABEL}>{label ? 'Whose model' : 'Judge: whose model'}
+        <select value={side} onChange={(e) => pickSide(e.target.value as Side)} className={INPUT} style={{ borderColor: T.border, color: T.text }} data-ai-eval-side={id}>
+          {(['caiva', 'own'] as Side[]).map((s) => <option key={s} value={s} disabled={!has(s)}>{SIDE_LABEL[s]}{has(s) ? '' : ' (none added)'}</option>)}
+        </select>
+      </label>
+      <div className={LABEL}>
+      <label htmlFor={id}>{what}</label>
+      <select id={id} value={cur?.value ?? ''} className={INPUT} style={{ borderColor: T.border, color: T.text }}
         onChange={(e) => { const o = opts.find((x) => x.value === e.target.value); onChange(o ? { conn: o.conn, model: o.model } : { conn: null, model: '' }); }}>
         <option value="">Choose a model…</option>
-        {Array.from(new Set(opts.map((o) => o.group))).map((g) => (
+        {Array.from(new Set(shown.map((o) => o.group))).map((g) => (
           <optgroup key={g} label={g}>
-            {opts.filter((o) => o.group === g).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            {shown.filter((o) => o.group === g).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </optgroup>
         ))}
       </select>
       {cur?.typed && <input value={value.model} onChange={(e) => onChange({ conn: value.conn, model: e.target.value.trim() })} placeholder="Model name, as the service calls it"
         aria-label="Model name" className={`${INPUT} font-mono`} style={{ borderColor: T.border, color: T.text }} autoComplete="off" spellCheck={false} />}
+      </div>
     </div>
   );
 }
@@ -226,7 +247,9 @@ function RealFields({ meta, src, f, set, name }: { meta: Meta; src: RealSource; 
   const apps = narrowed(ob.combos, ob.apps, f, 'app');
   const people = narrowed(ob.combos, ob.people, f, 'person');
   const gw = ru.gateway;
-  const gwModels = gw.keys.find((k) => k.id === f.key_id)?.models ?? gw.models;   // a picked key: only its own models
+  const side: Side = f.side ?? 'caiva';                              // a test is one side only; CAIVA's own by default
+  const sideKeys = gw.keys.filter((k) => k.side === side);
+  const gwModels = sideKeys.find((k) => k.id === f.key_id)?.models ?? gw.side_models?.[side] ?? [];   // a picked key: its own
   return (
     <div className="flex flex-col gap-3">
       {!ru[src].keeps_text && (
@@ -237,17 +260,25 @@ function RealFields({ meta, src, f, set, name }: { meta: Meta; src: RealSource; 
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+        {src === 'gateway' && (<>
+            <Select label="Whose model" value={side} onChange={(v) => {
+              const s = v as Side;                                   // another side: its keys and models only
+              set({ ...f, side: s, key_id: undefined, model: f.model && gw.side_models?.[s]?.includes(f.model) ? f.model : undefined });
+            }}>
+              {(['caiva', 'own'] as Side[]).map((s) => <option key={s} value={s}>{SIDE_LABEL[s]}</option>)}
+            </Select>
+        </>)}
         <Select label="Period" value={f.days ?? 7} onChange={(v) => narrow({ days: Number(v) })}>
           {PERIODS.map(([d, l]) => <option key={d} value={d}>{l}</option>)}
         </Select>
         {src === 'gateway' ? (<>
-          {gw.keys.length > 0 && (
+          {sideKeys.length > 0 && (
             <Select label="Key" value={f.key_id} onChange={(v) => {
-              const k = gw.keys.find((x) => x.id === Number(v));   // a key's account decides the models: drop a model it cannot use
+              const k = sideKeys.find((x) => x.id === Number(v));   // a key's account decides the models: drop a model it cannot use
               set({ ...f, key_id: k ? k.id : undefined, model: k && f.model && !k.models.includes(f.model) ? undefined : f.model });
             }}>
-              <option value="">Every key</option>
-              {gw.keys.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
+              <option value="">{side === 'caiva' ? "Every key of CAIVA's own model" : 'Every key of your own accounts'}</option>
+              {sideKeys.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
             </Select>
           )}
           {gw.users.length > 0 && <Select label="User" value={f.user} onChange={(v) => set({ ...f, user: str(v) })}>{opts('Every user', gw.users)}</Select>}
@@ -344,7 +375,7 @@ export default function NewTestPage() {
     if (!keys.length) return null;
     const common = { name: f.name.trim() || undefined, judge_connection_id: judge.conn, judge_model: judge.model,
       scorers: keys.map(([key, threshold]) => ({ key, threshold })) };
-    if (isReal(f.kind)) return { ...common, data_source: f.kind, source_filter: f.filt };
+    if (isReal(f.kind)) return { ...common, data_source: f.kind, source_filter: f.kind === 'gateway' ? { side: 'caiva', ...f.filt } : f.filt };
     if (!f.target.conn || !f.target.model) return null;
     const target = { target_connection_id: f.target.conn, target_model: f.target.model };
     if (f.kind === 'question') {
@@ -436,7 +467,7 @@ export default function NewTestPage() {
           <Box title={KINDS.find((k) => k.kind === f.kind)!.title} data-ai-eval-fields={f.kind}>
             <div className="flex flex-col gap-3 p-3" style={{ color: T.ink2 }}>
               {f.kind === 'question' && (<>
-                <div className="grid gap-3 md:grid-cols-2">{target}{name}</div>
+                <div className="grid gap-3 md:grid-cols-[2fr_1fr]">{target}{name}</div>
                 <div className="grid gap-3 md:grid-cols-3">
                   {area('Question', f.question, (v) => set({ question: v }), 'e.g. What documents does a customer need to open a savings account?', { 'data-ai-eval-question': '' })}
                   {area('Expected answer (optional)', f.expected, (v) => set({ expected: v }), 'What a good answer should say')}
@@ -444,7 +475,7 @@ export default function NewTestPage() {
                 </div>
               </>)}
               {f.kind === 'dataset' && (
-                <div className="grid items-start gap-3 md:grid-cols-3">
+                <div className="grid items-start gap-3 md:grid-cols-[2fr_1fr_1fr]">
                   {target}
                   <div className="flex flex-col gap-1">
                     <Select label="Question set" value={f.dataset ?? ''} onChange={(v) => set({ dataset: v ? Number(v) : null })}>
@@ -501,7 +532,7 @@ export default function NewTestPage() {
                   {judgeOpen ? 'Done' : 'Change'}
                 </button>
               </div>
-              {judgeOpen && <div className="max-w-[460px]"><ModelSelect meta={m} opts={options} id="judge" value={judge} onChange={(p) => set({ judge: p })} /></div>}
+              {judgeOpen && <div className="max-w-[640px]"><ModelSelect meta={m} opts={options} id="judge" value={judge} onChange={(p) => set({ judge: p })} /></div>}
               {sameModel && <p className="m-0 text-[12px]" style={{ color: T.warning }}>The judge is the model being tested: it will score its own answers. A different model is fairer.</p>}
             </div>
           </Box>

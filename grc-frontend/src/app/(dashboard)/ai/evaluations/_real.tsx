@@ -5,7 +5,7 @@
  *  Private file: not a route. */
 import { Activity, Network, type LucideIcon } from 'lucide-react';
 import { T } from '@/lib/interactive/tokens';
-import type { Experiment, Meta, Origin, RealSource } from './_api';
+import { SIDE_LABEL, type Experiment, type Meta, type Origin, type RealSource } from './_api';
 
 export const SOURCE_ICON: Record<RealSource, LucideIcon> = { gateway: Network, observability: Activity };
 export const SOURCE_NAME: Record<RealSource, string> = { gateway: 'AI gateway calls', observability: 'AI Observability conversations' };
@@ -64,7 +64,7 @@ export function sourceText(e: Experiment, meta?: Meta): { main: string; count: s
   }
   if (e.data_source === 'gateway') {
     const key = f.key_id != null ? meta?.real_usage.gateway.keys.find((k) => k.id === f.key_id)?.name ?? `#${f.key_id}` : null;
-    const main = [key ? `key ${key}` : 'Every key', f.user && `user ${f.user}`, f.app_tag ? `app ${f.app_tag}` : 'every app',
+    const main = [f.side && SIDE_LABEL[f.side], key ? `key ${key}` : 'Every key', f.user && `user ${f.user}`, f.app_tag ? `app ${f.app_tag}` : 'every app',
       (f.model || f.route) && `model ${f.model || f.route}`, period].filter(Boolean).join(' · ');
     return { main, count: plural(prompts, 'call') };
   }
