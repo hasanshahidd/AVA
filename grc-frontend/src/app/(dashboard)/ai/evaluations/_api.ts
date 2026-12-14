@@ -36,14 +36,18 @@ export type RealSource = 'gateway' | 'observability';
  *  Gateway: key_id, user (X-User), app_tag, model. Observability: host (PC), app, person (the PC's user). */
 export type SourceFilter = {
   days?: number; model?: string; key_id?: number; app_tag?: string; user?: string; host?: string; app?: string; person?: string;
+  /** AI Observability: only these conversations (none = every matching one) */
+  session_ids?: number[];
   /** read from tests saved before the filters were simplified */
   sample?: number; route?: string; source_id?: number;
 };
 export type RealUsage = {
   gateway: { keeps_text: boolean; keys: { id: number; name: string }[]; models: string[]; apps: string[]; users: string[] };
-  observability: { keeps_text: boolean; hosts: string[]; apps: string[]; people: string[] };
+  /** hosts: the host name the filter matches, and the PC's name in Inventory (the host name when not linked) */
+  observability: { keeps_text: boolean; hosts: { host: string; name: string }[]; apps: string[]; people: string[] };
   max_sample: number; max_days: number;
 };
+export type Conversation = { id: number; title: string; app: string | null; host: string | null; person: string | null; at: string | null; replies: number };
 /** An AI gateway model name (e.g. caiva-chat) and the connection + model it calls. */
 export type GatewayModel = { name: string; connection_id: number; model: string };
 export type Meta = {
@@ -107,7 +111,7 @@ export type ExperimentBody = {
   judge_connection_id: number; judge_model: string; dataset_id?: number; dataset_version?: number | null;
   data_source?: RealSource; source_filter?: SourceFilter;
   /** one question: the question typed in, instead of a question set */
-  items?: { input: string; expected_output?: string | null }[];
+  items?: { input: string; expected_output?: string | null; context?: string[] }[];
   scorers: { key: string; threshold?: number | null }[];
   confirm_over_limit?: boolean;
 };
@@ -144,6 +148,9 @@ export const api = {
     (await apiClient.get<{ experiments: ExperimentFull[]; prompts: { item_id: string | null; category: string | null; input: string; results: Record<string, { status: string; output: string | null; passed: boolean | null; latency_ms: number | null; cost_usd: number | null; metrics: Record<string, MetricResult> }> }[] }>(
       `${BASE}/experiments/compare`, { params: { ids: ids.join(',') } })).data,
   estimate: async (b: ExperimentBody) => (await apiClient.post<Estimate>(`${BASE}/experiments/estimate`, b)).data,
+  /** AI Observability conversations with kept text matching the period, PC, app and person, newest first (at most 200). */
+  conversations: async (p: { days: number; host?: string; app?: string; person?: string }) =>
+    (await apiClient.get<{ sessions: Conversation[]; max: number }>(`${BASE}/real-usage/sessions`, { params: p })).data,
   create: async (b: ExperimentBody) => (await apiClient.post<ExperimentFull>(`${BASE}/experiments`, b)).data,
   act: async (id: number, what: 'cancel' | 'resume' | 'rerun') => (await apiClient.post<ExperimentFull>(`${BASE}/experiments/${id}/${what}`)).data,
   remove: async (id: number) => (await apiClient.delete(`${BASE}/experiments/${id}`)).data,

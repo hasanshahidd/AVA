@@ -252,6 +252,18 @@ def meta(db: Session = Depends(get_db), user=Depends(require_view)):
                        "max_scorers": service.MAX_SCORERS}}
 
 
+@router.get("/real-usage/sessions", description="The AI Observability conversations in the period matching PC, app "
+                                               "and person that have kept text, newest first (at most 200), to tick")
+def real_usage_sessions(days: int = Query(7, ge=1, le=captured.MAX_DAYS), host: Optional[str] = Query(None, max_length=200),
+                        app: Optional[str] = Query(None, max_length=200), person: Optional[str] = Query(None, max_length=200),
+                        db: Session = Depends(get_db), user=Depends(require_edit)):
+    try:
+        f = captured.check_filter("observability", {"days": days, "host": host, "app": app, "person": person})
+    except captured.Invalid as exc:
+        raise HTTPException(422, str(exc))
+    return {"sessions": captured.sessions(db, _tenant(db), f), "max": captured.MAX_SESSIONS}
+
+
 class SettingsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     max_experiment_usd: float = Field(..., gt=0, le=100_000)
