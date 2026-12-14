@@ -553,6 +553,10 @@ def test_put_config_is_admin_only_validated_and_audited(monkeypatch):
         tr.put_config(body, req, s, s.get(GRCUser, 1))   # Splunk 80 + CrowdStrike's default 30
     assert off100.value.status_code == 422 and "110%" in off100.value.detail
     ok = v2(categories={"siem": {"sources": {"splunk": {"share": 80}}}, "edr": {"sources": {"crowdstrike": {"share": 20}}}})
+    with pytest.raises(HTTPException) as cards:   # the four card weights at their stored defaults add up to 200
+        tr.put_config(tr.ConfigBody(config=ok), req, s, s.get(GRCUser, 1))
+    assert cards.value.status_code == 422 and "200%" in cards.value.detail and "100%" in cards.value.detail
+    ok = {**ok, "internal_weight": 40, "easm_weight": 40, "ai_weight": 10, "weight": 10}
     out = tr.put_config(tr.ConfigBody(config=ok), req, s, s.get(GRCUser, 1))
     assert out["config"]["categories"]["siem"]["sources"]["splunk"]["share"] == 80
     assert s.get(Tenant, 1).settings["risk_telemetry"]["categories"]["siem"]["sources"]["splunk"]["share"] == 80
@@ -759,3 +763,11 @@ def test_added_split_sums_connector_and_ai_points_apart():
     tel = {"factors": [{"category": "edr", "points": 1.25}, {"category": "siem", "points": 0.5}, {"category": "ai_usage", "points": 3.8}]}
     assert added_split(tel) == {"connector": 1.8, "ai": 3.8}
     assert added_split(None) == {"connector": 0.0, "ai": 0.0}
+
+
+def test_the_four_card_weights_show_at_100_with_the_same_ratios():
+    from grc.modules.risk_posture.telemetry import cards_total, default_config, with_cards_100
+    cfg = with_cards_100(default_config())
+    assert (cfg["internal_weight"], cfg["easm_weight"], cfg["ai_weight"], cfg["weight"]) == (40.0, 40.0, 10.0, 10.0)
+    assert cards_total(cfg) == 100.0
+    assert with_cards_100(cfg) is cfg   # already 100: untouched

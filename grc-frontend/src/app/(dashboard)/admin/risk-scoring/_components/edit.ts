@@ -26,7 +26,7 @@ export function telProblems(cfg: TelConfig, types: TelType[]): string[] {
   const t = barsTotal(cfg, types);
   if (anyConnected(types) && t > 0 && !isHundred(t)) out.push(`Connector bars add up to ${t}%, not 100%`);
   for (const ty of types) {
-    for (const s of ty.sources.filter((x) => x.connected)) {
+    for (const s of ty.sources.filter((x) => x.connected || ty.key === 'ai_usage')) {   // AI governance is built in: always checked
       const st = sourceTotal(cfg, ty.key, s.key);
       if (st > 0 && !isHundred(st)) out.push(`${ty.label} › ${s.label} adds up to ${st}%, not 100%`);
     }

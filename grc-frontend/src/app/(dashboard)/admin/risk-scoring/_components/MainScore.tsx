@@ -159,7 +159,6 @@ export function ParamCard({ title, sub, items, total, onEdit, editLabel = 'Edit'
           <p className="text-[11.5px] text-slate-500">{sub}</p>
         </div>
         {parent}
-        {total !== undefined ? <MiniTotal label="Parts" total={total} zeroOk /> : null}
         <button type="button" onClick={onEdit} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11.5px] font-semibold text-slate-700 hover:bg-slate-50">{editLabel}</button>
       </header>
       <ul className={`m-0 grid list-none gap-x-6 gap-y-1.5 px-4 py-2.5 ${wide ? 'sm:grid-cols-2 lg:grid-cols-3' : 'sm:grid-cols-2'}`}>
@@ -175,6 +174,11 @@ export function ParamCard({ title, sub, items, total, onEdit, editLabel = 'Edit'
           </li>
         ))}
       </ul>
+      {total !== undefined ? (
+        <div className="flex items-center gap-2 px-4 pb-2 text-[11px] text-slate-500" data-fields-total>
+          <MiniTotal label="Fields" total={total} zeroOk /> <span>the fields above share this card&apos;s weight</span>
+        </div>
+      ) : null}
       {extra ? <div className="mt-auto border-t border-slate-100 px-4 py-2">{extra}</div> : null}
     </section>
   );

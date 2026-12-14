@@ -22,9 +22,9 @@ export default function ScoringPolicy() {
   const w = (wq.data as any)?.data;
   const c = cq.data?.config;
   const blocks = c ? [
-    { key: 'internal', label: 'Internal assets', v: c.internal_weight ?? 80, parts: w && `CIS ${pct(w.weight_cis)} · Vulns ${pct(w.weight_vuln)} · CIA ${pct(w.weight_cia)} · Controls ${pct(w.weight_ctrl)} · Risks ${pct(w.weight_risk)}` },
-    { key: 'easm', label: 'EASM (websites)', v: c.easm_weight ?? 80, parts: w && `Hygiene ${pct(w.weight_easm_hygiene)} · Exploit ${pct(w.weight_easm_exploit)} · Exposure ${pct(w.weight_easm_exposure)} · Business ${pct(w.weight_easm_business)}` },
-    { key: 'ai', label: 'AI governance', v: c.ai_weight ?? 20, parts: 'PCs with AI use only · 10 checks' },
+    { key: 'internal', label: 'Internal assets', v: c.internal_weight ?? 40, parts: w && `CIS ${pct(w.weight_cis)} · Vulns ${pct(w.weight_vuln)} · CIA ${pct(w.weight_cia)} · Controls ${pct(w.weight_ctrl)} · Risks ${pct(w.weight_risk)}` },
+    { key: 'easm', label: 'EASM (websites)', v: c.easm_weight ?? 40, parts: w && `Hygiene ${pct(w.weight_easm_hygiene)} · Exploit ${pct(w.weight_easm_exploit)} · Exposure ${pct(w.weight_easm_exposure)} · Business ${pct(w.weight_easm_business)}` },
+    { key: 'ai', label: 'AI governance', v: c.ai_weight ?? 10, parts: 'PCs with AI use only · 10 checks' },
     { key: 'connector', label: 'Connector data', v: c.enabled ? c.weight : 0, parts: c.enabled ? 'any asset a connector reports' : 'switched off' },
   ] : [];
   const max = Math.max(100, ...blocks.map((b) => b.v));

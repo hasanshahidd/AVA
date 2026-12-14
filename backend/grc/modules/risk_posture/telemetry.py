@@ -252,6 +252,23 @@ def default_config(cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str,
     }
 
 
+CARD_KEYS = ("internal_weight", "easm_weight", "ai_weight", "weight")   # the four cards of Risk scoring
+
+
+def cards_total(cfg: Dict[str, Any]) -> float:
+    """The four card weights added up: a save must make it 100 (owner, 2026-12-14)."""
+    return sum(float(cfg.get(k) or 0.0) for k in CARD_KEYS)
+
+
+def with_cards_100(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy with the four card weights rescaled to whole numbers adding up to 100 (80/80/20/20 -> 40/40/10/10).
+    Scores do not change: an asset uses only the ratio of its own cards (main : connector : AI)."""
+    tot = cards_total(cfg)
+    if tot <= 0 or abs(tot - 100.0) <= SHARE_TOLERANCE:
+        return cfg
+    return {**cfg, **_to_100({k: float(cfg.get(k) or 0.0) for k in CARD_KEYS})}
+
+
 def with_connector_shares_100(cfg: Dict[str, Any], connected: Iterable[Tuple[str, str]]) -> Dict[str, Any]:
     """A copy with the connected connectors' shares rescaled to whole numbers adding up to 100. Scores do not
     change: each asset is rescaled over its own reporting connectors anyway. All-zero shares stay zero."""
@@ -921,7 +938,9 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
     states = set(by_category.values())
     return {
         "score": round(score, 4), "rate": round(rate, 4), "connector_score": round(conn_score, 4), "ai_score": round(ai_score, 4),
-        "main_weight": main_w, "connector_weight": conn_w, "ai_weight": ai_w,
+        # labels as Risk scoring shows them (the four cards at 100); the score uses only their ratio, so it is the same
+        **{k: round(v * 100.0 / (cards_total(cfg) or 100.0), 1) for k, v in
+           (("main_weight", main_w), ("connector_weight", conn_w), ("ai_weight", ai_w))},
         "known": bool(conn_meas or ai_meas), "external": bool(is_external),
         "state": "measured" if "measured" in states else "stale" if "stale" in states else "not_measured",
         "by_category": by_category, "factors": factors,

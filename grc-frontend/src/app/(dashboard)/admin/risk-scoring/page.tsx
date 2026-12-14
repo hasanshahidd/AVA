@@ -58,7 +58,10 @@ export default function RiskScoringPage() {
   const mainOk = !main || mainValid(main);
   // connector data: each kind's bars and every connector's ticked shares must add up to 100
   const telIssues = cfg && cq.data ? telProblems(cfg, cq.data.types) : [];
-  const scoringBad = !mainOk || telIssues.length > 0;
+  // the four card weights (Internal, EASM, AI governance, Connector data) add up to 100
+  const cardsTotal = cfg ? cfg.internal_weight + cfg.easm_weight + cfg.ai_weight + cfg.weight : 100;
+  const cardsOk = Math.abs(cardsTotal - 100) < 0.5;
+  const scoringBad = !mainOk || telIssues.length > 0 || !cardsOk;
 
   // closing or reloading the tab with unsaved changes asks first
   useEffect(() => {
@@ -115,7 +118,13 @@ export default function RiskScoringPage() {
               {changes} unsaved change{changes === 1 ? '' : 's'}
             </span>
           ) : null}
-          {!mainOk ? <span className="text-[11.5px] font-semibold" style={{ color: T.danger }}>Main score totals must be 100%</span> : null}
+          {cfg ? (
+            <span data-cards-total={cardsTotal} title="Internal assets + EASM + AI governance + Connector data must add up to 100%"
+              className={`whitespace-nowrap rounded px-2 py-0.5 text-[11.5px] font-semibold tabular-nums ${cardsOk ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+              {cardsOk ? 'Card weights 100% ✓' : `Card weights add up to ${cardsTotal}%: they must add up to 100%`}
+            </span>
+          ) : null}
+          {!mainOk ? <span className="text-[11.5px] font-semibold" style={{ color: T.danger }}>Fields inside Internal assets / EASM must add up to 100%</span> : null}
           {telChanges > 0 && telIssues.length ? <span data-tel-issue className="text-[11.5px] font-semibold" style={{ color: T.danger }} title={telIssues.join('\n')}>{telIssues[0]}{telIssues.length > 1 ? ` (+${telIssues.length - 1} more)` : ''}</span> : null}
           <Link href="/risk-posture" data-action="open-risk-posture" className={`${btn} flex items-center gap-1.5`} style={{ borderColor: T.border, color: T.ink2 }}>
             Open Risk Posture <ArrowRight size={14} aria-hidden />
@@ -124,7 +133,7 @@ export default function RiskScoringPage() {
             <BookOpen size={14} aria-hidden /> Guide
           </button>
           <button type="button" onClick={discard} disabled={!changes || saving} data-action="discard" className={btn} style={{ borderColor: T.border, color: T.ink2 }}>Discard</button>
-          <button type="button" onClick={save} disabled={!canEdit || !changes || !mainOk || saving || (telChanges > 0 && (!editable || telIssues.length > 0))} data-action="save"
+          <button type="button" onClick={save} disabled={!canEdit || !changes || !mainOk || !cardsOk || saving || (telChanges > 0 && (!editable || telIssues.length > 0))} data-action="save"
             title="Saves the Scoring tab" className={`${btn} border-transparent text-white`} style={{ background: T.base }}>
             {saving ? 'Saving…' : 'Save'}
           </button>

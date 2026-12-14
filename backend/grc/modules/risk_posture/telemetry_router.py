@@ -88,10 +88,10 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
     # an old shape, or a stored copy from another version (it scores as the defaults), is shown rescaled to 100
     migrated = isinstance(stored, dict) and (stored.get("version") != tel.CONFIG_VERSION or any(
         isinstance(c, dict) and "share" in c for c in (stored.get("categories") or {}).values()))
-    defaults = tel.with_connector_shares_100(tel.default_config(cat), visible)
+    defaults = tel.with_cards_100(tel.with_connector_shares_100(tel.default_config(cat), visible))
     # always shown with the connected bars at 100 (scores do not change): AI governance left the connector bars
     # on 2026-12-14, so a config saved before that needs its connector bars rescaled without it
-    cfg = defaults if stored is None else tel.with_connector_shares_100(tel.resolve_config(db, tenant_id), visible)
+    cfg = defaults if stored is None else tel.with_cards_100(tel.with_connector_shares_100(tel.resolve_config(db, tenant_id), visible))
 
     def box(ck: str, src: str) -> Dict[str, Any]:
         return {"key": src, "label": tel.source_label(src), "added": src in added.get(ck, {}), "connected": bool(added.get(ck, {}).get(src)),
@@ -220,6 +220,8 @@ def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db)
     cat = tel.catalog()
     try:
         cfg = tel.validate_config(body.config, cat, visible=_visible(_present(db, tenant_id, cat), cat))
+        if abs(tel.cards_total(cfg) - 100.0) > tel.SHARE_TOLERANCE:
+            raise ValueError(f"The four card weights add up to {tel.cards_total(cfg):g}%. They must add up to 100%.")
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
