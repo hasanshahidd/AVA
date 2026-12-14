@@ -72,15 +72,15 @@ export function StartCases({ goProviders, goKeys }: { goProviders: () => void; g
         connect={connect} steps={[
           { done: caivaIds.length > 0, title: "CAIVA's AI is built in", text: 'Switched on for you, with nothing to set up.' },
           { done: caivaRoutes.length > 0, title: 'Its route "caiva-chat" is on', text: 'The model name your apps send. A key limited to other routes cannot use it.' },
-          { done: keyFor(ks, caivaRoutes), title: 'Give staff a key', text: 'One key per app, team or person, with its budget and limits.', action: btn('Keys & access', goKeys) },
+          { done: keyFor(ks, caivaRoutes), title: 'Give staff a key', text: 'One key per app, team or person, with its budget and limits.', action: btn("CAIVA's own model", goKeys) },
         ]} />
       <Case data="own" icon={<KeyRound size={16} aria-hidden style={{ color: T.base }} />} title="B. Use your own key"
         sub="The organization's OpenAI, Azure OpenAI, Anthropic or in-house model key; the organization's account pays. The key stays on the server."
         connect={connect} steps={[
-          { done: ownIds.length > 0, title: 'Add your provider key', text: 'Once, under Providers, with the models to use.', action: btn('Add a key', goProviders) },
+          { done: ownIds.length > 0, title: 'Add your provider key', text: 'Once, under Your own AI account, with the models to use.', action: btn('Add a key', goProviders) },
           { done: ownRoutes.length > 0, title: 'Its models get routes', text: 'Each model you list is made a route: the model name your apps send.',
             action: btn('List a model', goProviders) },
-          { done: keyFor(ks, ownRoutes), title: 'Give staff a key', text: 'One key per app, team or person, with its budget and limits.', action: btn('Keys & access', goKeys) },
+          { done: keyFor(ks, ownRoutes), title: 'Give staff a key', text: 'One key per app, team or person, bound to your account, with its budget and limits.', action: btn('Your own AI account', goProviders) },
         ]} />
     </div>
   );

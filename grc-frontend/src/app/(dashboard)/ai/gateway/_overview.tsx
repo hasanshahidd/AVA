@@ -24,7 +24,7 @@ import { BrandLogo } from '@/components/ui/BrandLogo';
 
 export const RANGES = [{ value: '24h', label: '24 h' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] as const;
 const METRICS = [{ value: 'requests', label: 'Requests' }, { value: 'tokens', label: 'Tokens' }, { value: 'cost', label: 'Cost' }] as const;
-const SPLITS = [{ value: 'model', label: 'Model' }, { value: 'key', label: 'Key' }, { value: 'app', label: 'App' }, { value: 'user', label: 'User' }] as const;
+const SPLITS = [{ value: 'model', label: 'Model' }, { value: 'account', label: 'Account' }, { value: 'key', label: 'Key' }, { value: 'app', label: 'App' }, { value: 'user', label: 'User' }] as const;
 const PALETTE = ['#005B96', '#0EA5E9', '#7C3AED', '#F59E0B', '#10B981'];
 const OTHER = '#94A3B8';
 
@@ -49,12 +49,38 @@ function TrafficChart({ d, metric }: { d: Overview; metric: Metric }) {
   );
 }
 
+/** The traffic's two figures, never added together for a bill (owner 2026-12-14): CAIVA's own model (1A, on CAIVA's
+ *  AI usage) and the organization's own AI accounts (1B, billed by its provider). Each opens its request log. */
+function AccountSplit({ d, openRequests }: { d: Overview; openRequests: (f: Record<string, string>) => void }) {
+  const parts = [
+    { account: 'caiva', title: "CAIVA's own model", note: "CAIVA's key: counted on CAIVA's AI usage page", t: d.by_account.caiva },
+    { account: 'own', title: 'Your own AI accounts', note: 'Your key: billed by your provider to you, not CAIVA’s usage', t: d.by_account.own },
+  ];
+  return (
+    <div className="grid gap-2 md:grid-cols-2" data-account-split>
+      {parts.map((p) => (
+        <button key={p.account} type="button" onClick={() => openRequests({ account: p.account })} data-account-total={p.account}
+          className={`flex flex-col gap-1 rounded-lg border bg-white px-3 py-2 text-left hover:bg-[#F8FAFC] ${focusRing}`} style={{ borderColor: T.border }}
+          title={`Open the requests on ${p.title}`}>
+          <span className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{p.title}</span>
+          <span className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 text-[13px] tabular-nums" style={{ color: T.text }}>
+            <span><b className="text-[17px]">{compact(p.t.requests)}</b> calls</span>
+            <span><b>{compact(p.t.tokens_in + p.t.tokens_out)}</b> tokens</span>
+            <span><b><CostTotal cost={p.t.cost_usd} unpriced={p.t.unpriced_requests} /></b></span>
+          </span>
+          <span className="text-[11px]" style={{ color: T.muted }}>{p.note}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** A toolbar group's visible name, so each switch says what it changes. */
 function Labeled({ text, children }: { text: string; children: ReactNode }) {
   return <span className="inline-flex items-center gap-1.5"><span className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>{text}</span>{children}</span>;
 }
 
-const GROUPS = [{ value: 'key', label: 'Key' }, { value: 'app', label: 'App' }, { value: 'user', label: 'User' }, { value: 'model', label: 'Model' }, { value: 'host', label: 'PC' }] as const;
+const GROUPS = [{ value: 'account', label: 'Account' }, { value: 'key', label: 'Key' }, { value: 'app', label: 'App' }, { value: 'user', label: 'User' }, { value: 'model', label: 'Model' }, { value: 'host', label: 'PC' }] as const;
 type Row = { rowKey: string; id: string | number | null; label: string; provider?: string | null; requests: number; error_rate: number;
   tokens: number; cost_usd: number; unpriced: number; host?: HostRow };
 const RANK: Record<Metric, (r: Row) => number> = { requests: (r) => r.requests, tokens: (r) => r.tokens, cost: (r) => r.cost_usd };
@@ -66,13 +92,14 @@ function filterOf(group: GroupBy, r: Row): Record<string, string> | null {
   if (group === 'app') return { app_tag: r.label };
   if (r.id == null || r.id === '') return null;
   if (group === 'key') return { key_id: String(r.id) };
+  if (group === 'account') return { account: String(r.id) };
   if (group === 'model') return { model: String(r.id) };
   return { q: String(r.id) };
 }
 
 /** The top keys / apps / users / models / PCs in one table, ranked by the chosen measure. */
 function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; openRequests: (f: Record<string, string>) => void }) {
-  const [group, setGroup] = useState<GroupBy>('key');
+  const [group, setGroup] = useState<GroupBy>('account');
   const blocking = useBlocking();
   const host = group === 'host';
   const rows: Row[] = (host
@@ -193,6 +220,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
       <>
           {controls}
           <div className="grid grid-cols-4 gap-2 xl:grid-cols-7">{kpis(d.totals, d.previous).map((k) => <KpiTile key={k.label} k={k} />)}</div>
+          <AccountSplit d={d} openRequests={openRequests} />
           {none ? (
             <Box title="No traffic yet">
               <Empty title="No app has called the gateway in this period.">

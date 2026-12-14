@@ -1,10 +1,13 @@
 'use client';
 
-/** Keys & access tab: the gateway's keys (one per app, team or person) with their owner and this month's use against
- *  their budget. Administrators create a key or issue keys for several people at once (each secret shown once, then
- *  only its prefix and last four; _bulk.tsx), change its owner, limits, budget, routes, expiry and capture, or
- *  revoke it. Each key shows its refused attempts (revoked, expired, blocked PC); the Blocked PCs list sits below. */
-import { useEffect, useState } from 'react';
+/** "CAIVA's own model" tab: the gateway keys whose calls run on CAIVA's built-in model (CAIVA's key, CAIVA's
+ *  bill, on the AI usage page), one per app, team or person, with their owner and this month's use against their
+ *  budget. Administrators create a key or issue keys for several people at once (each secret shown once, then only
+ *  its prefix and last four; _bulk.tsx), change its owner, limits, budget, models, expiry and capture, or revoke it.
+ *  Each key shows its refused attempts (revoked, expired, blocked PC). A key uses one account (owner 2026-12-14): an
+ *  older key not bound to one is listed here, highlighted, until an administrator picks its account. The keys of the
+ *  organization's own AI accounts are listed under each account on the other tab (AccountKeys, KeyPanel). */
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, KeyRound, Plus, Users } from 'lucide-react';
 import apiClient from '@/lib/api';
@@ -20,8 +23,16 @@ import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dat
 
 const EMPTY: KeyBody = {
   name: '', owner: null, owner_type: null, owner_email: null, owner_team: null, app_tag: null, allowed_routes: null, budget_tokens: null, budget_usd: null, budget_mode: 'block',
-  rpm_limit: null, tpm_limit: null, max_concurrent: null, max_output_tokens: null, expires_at: null, capture: true,
+  rpm_limit: null, tpm_limit: null, max_concurrent: null, max_output_tokens: null, expires_at: null, capture: true, connection_id: null,
 };
+const bodyOf = (k: GatewayKey): KeyBody => ({
+  name: k.name, owner: k.owner, owner_type: k.owner_type, owner_email: k.owner_email, owner_team: k.owner_team, app_tag: k.app_tag,
+  allowed_routes: k.allowed_routes, budget_tokens: k.budget_tokens, budget_usd: k.budget_usd, budget_mode: k.budget_mode,
+  rpm_limit: k.rpm_limit, tpm_limit: k.tpm_limit, max_concurrent: k.max_concurrent, max_output_tokens: k.max_output_tokens,
+  expires_at: k.expires_at, capture: k.capture, connection_id: k.connection_id,
+});
+/** How an account reads: CAIVA's built-in one, or one of the organization's own. */
+export const accountName = (c: { source?: string | null; name: string }) => (c.source === 'caiva' ? "CAIVA's own model" : `Your own AI account: ${c.name}`);
 
 const num = (v: string) => (v.trim() === '' ? null : Number(v));
 const dayInput = (iso: string | null) => (iso ? iso.slice(0, 10) : '');
@@ -54,13 +65,37 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
     },
     onSuccess: (k) => { qc.invalidateQueries({ queryKey: QK.keys }); onDone('key' in k ? (k as { key: string }).key : undefined); },
   });
-  const names = routes.data?.routes.map((r) => r.name) ?? [];
+  // a key uses one account: only its models are offered; an unbound (older) key picks its account here first
+  const conns = routes.data?.connections ?? [];
+  const account = conns.find((c) => c.id === f.connection_id);
+  const choose = editing?.account_kind === 'mixed';
+  const routesOf = (id: number | null) => (routes.data?.routes ?? []).filter((r) => r.connection_id === id).map((r) => r.name);
+  const pickAccount = (id: number) => setF((x) => {
+    const on = new Set(routesOf(id));
+    return { ...x, connection_id: id, allowed_routes: x.allowed_routes && x.allowed_routes.filter((n) => on.has(n)) };
+  });
+  const names = routesOf(f.connection_id);
   const limited = f.allowed_routes !== null;
-  const bad = !f.name.trim() || [f.budget_tokens, f.budget_usd, f.rpm_limit, f.tpm_limit, f.max_concurrent, f.max_output_tokens].some((v) => v != null && (!Number.isFinite(v) || v <= 0));
+  const bad = !f.name.trim() || f.connection_id == null || [f.budget_tokens, f.budget_usd, f.rpm_limit, f.tpm_limit, f.max_concurrent, f.max_output_tokens].some((v) => v != null && (!Number.isFinite(v) || v <= 0));
   const field = `${input} ${focusRing}`;
   return (
     <form id="gateway-key-form" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (!bad) save.mutate(); }}>
       {save.isError && <Failed message={errText(save.error)} />}
+      {choose ? (
+        <fieldset className="flex flex-col gap-1.5 rounded-md border px-3 py-2" style={{ borderColor: '#FDE68A', background: '#FFFBEB' }} data-pick-account>
+          <legend className="px-1 text-[12px] font-semibold" style={{ color: '#92400E' }}>This key can reach both accounts. Pick the one it uses:</legend>
+          {conns.map((c) => (
+            <label key={c.id} className="flex items-center gap-2 text-[12.5px]">
+              <input type="radio" name="gw-key-account" className={focusRing} checked={f.connection_id === c.id} onChange={() => pickAccount(c.id)} />
+              <span style={{ color: T.text }}>{accountName(c)}</span><span className="text-[11px]" style={{ color: T.muted }}>{c.provider_label}</span>
+            </label>
+          ))}
+        </fieldset>
+      ) : (
+        <p className="m-0 rounded-md border px-3 py-2 text-[12.5px]" style={{ borderColor: T.border, background: T.soft, color: T.ink2 }} data-key-account={account?.source === 'caiva' ? 'caiva' : 'own'}>
+          Calls with this key go to <b style={{ color: T.text }}>{account ? accountName(account) : 'its account'}</b>{account ? ` (${account.provider_label})` : ''} only.
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-3">
         <label className={`${label} col-span-2`}>Name<input className={field} style={{ borderColor: T.border }} value={f.name} maxLength={120} required autoFocus
           onChange={(e) => set('name', e.target.value)} placeholder="e.g. Customer support bot" /></label>
@@ -82,7 +117,7 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
       </div>
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-1 text-[12px] font-semibold">Models this key may use</legend>
-        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every model, including ones added later</label>
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every model of this account, including ones added later</label>
         <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={limited} onChange={() => set('allowed_routes', [])} className={focusRing} /> Only these</label>
         {limited && (names.length ? (
           <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1">
@@ -94,7 +129,7 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
               </label>
             ))}
           </div>
-        ) : <p className="ml-6 text-[12px]" style={{ color: T.muted }}>No models yet: add a provider key and tick its models under Providers.</p>)}
+        ) : <p className="ml-6 text-[12px]" style={{ color: T.muted }}>{f.connection_id == null ? 'Pick the account first.' : 'This account has no models yet: tick its models in the account’s form.'}</p>)}
       </fieldset>
       <fieldset className="grid grid-cols-3 gap-3">
         <legend className="col-span-3 mb-1 text-[12px] font-semibold">Monthly budget (calendar month, UTC) <span className="font-normal" style={{ color: T.muted }}>· empty = none</span></legend>
@@ -126,7 +161,7 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
   );
 }
 
-function OneTimeKey({ value, onDone }: { value: string; onDone: () => void }) {
+export function OneTimeKey({ value, connectionId, onDone }: { value: string; connectionId: number | null; onDone: () => void }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex flex-col gap-3" data-new-key>
@@ -141,7 +176,7 @@ function OneTimeKey({ value, onDone }: { value: string; onDone: () => void }) {
         </button>
       </div>
       <h3 className="m-0 mt-1 text-[13.5px] font-bold" style={{ color: T.text }}>Use it in the app</h3>
-      <Connect apiKey={value} />
+      <Connect apiKey={value} connectionId={connectionId} />
       <div className="flex justify-end"><button type="button" className={primary} style={{ background: T.base }} onClick={onDone}>Done</button></div>
     </div>
   );
@@ -152,15 +187,74 @@ const budgetText = (k: GatewayKey) => [
   k.budget_usd ? `${money(k.month.cost_usd)} of ${usd(k.budget_usd)}${k.month.unpriced ? ' + unpriced calls' : ''}` : null,
 ].filter(Boolean).join(' · ');
 
-export function KeysTab({ openRequests, newFor, onNewForTaken }: {
-  openRequests: (f: Record<string, string>) => void; newFor?: string[] | null; onNewForTaken?: () => void;
+export type KeyPanelState = { mode: 'new'; connectionId: number; routes?: string[] } | { mode: 'bulk'; connectionId: number }
+  | { mode: 'edit'; key: GatewayKey } | { mode: 'created'; value: string; connectionId: number | null } | { mode: 'issued'; keys: Issued[]; connectionId: number } | null;
+
+/** The side panel that makes, edits or shows keys, on whichever tab opened it. */
+export function KeyPanel({ panel, setPanel }: { panel: KeyPanelState; setPanel: (p: KeyPanelState) => void }) {
+  return (
+    <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width={panel?.mode === 'created' || panel?.mode === 'issued' ? 'w-full max-w-2xl' : 'w-full max-w-xl'}
+      title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created'
+        : panel?.mode === 'bulk' ? 'Issue keys for several people' : panel?.mode === 'issued' ? `${panel.keys.length} keys issued` : 'New CAIVA key'}</span>}
+      subtitle={panel?.mode === 'edit' ? `${panel.key.prefix}…${panel.key.last4}` : undefined}>
+      {panel?.mode === 'created' ? <OneTimeKey value={panel.value} connectionId={panel.connectionId} onDone={() => setPanel(null)} />
+        : panel?.mode === 'issued' ? <IssuedList keys={panel.keys} connectionId={panel.connectionId} onDone={() => setPanel(null)} />
+        : panel?.mode === 'bulk' ? <BulkForm connectionId={panel.connectionId} onDone={(keys) => setPanel({ mode: 'issued', keys, connectionId: panel.connectionId })} />
+        : panel && (
+          <KeyForm key={panel.mode === 'edit' ? panel.key.id : `new-${panel.connectionId}`} editing={panel.mode === 'edit' ? panel.key : null}
+            initial={panel.mode === 'edit' ? bodyOf(panel.key) : { ...EMPTY, connection_id: panel.connectionId, allowed_routes: panel.routes ?? EMPTY.allowed_routes }}
+            onDone={(created) => setPanel(created ? { mode: 'created', value: created, connectionId: panel.mode === 'edit' ? panel.key.connection_id : panel.connectionId } : null)} />
+        )}
+    </RightSlidePanel>
+  );
+}
+
+/** The CAIVA keys of one of the organization's own AI accounts (1B tab): name, owner, last used, budget. */
+export function AccountKeys({ keys, canEdit, onNew, onEdit, openRequests }: {
+  keys: GatewayKey[]; canEdit: boolean; onNew: () => void; onEdit: (k: GatewayKey) => void; openRequests?: (f: Record<string, string>) => void;
 }) {
+  const live = keys.filter((k) => k.status !== 'revoked');
+  return (
+    <div className="flex flex-col gap-1.5" data-account-keys>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-[.04em]" style={{ color: T.muted }}>CAIVA keys for this account ({live.length})</span>
+        {canEdit && <button type="button" className={`${btn} inline-flex items-center gap-1`} style={{ borderColor: T.base, color: T.base, background: '#fff' }} onClick={onNew} data-action="new-account-key">
+          <Plus size={13} aria-hidden /> New CAIVA key for this account</button>}
+      </div>
+      {!live.length ? <p className="m-0 text-[12px]" style={{ color: T.muted }}>No key yet: apps need a CAIVA key to call this account through the gateway.</p> : (
+        <table className={`w-full table-fixed border-collapse ${DENSE}`}>
+          <colgroup><col /><col /><col style={{ width: 150 }} /><col style={{ width: 180 }} />{canEdit && <col style={{ width: 70 }} />}</colgroup>
+          <thead><tr><th className={TH}>Key</th><th className={TH}>Owner</th><th className={TH}>Last used</th><th className={TH}>Budget this month</th>{canEdit && <th className={TH}><span className="sr-only">Actions</span></th>}</tr></thead>
+          <tbody>
+            {live.map((k) => (
+              <tr key={k.id} className="border-b border-[#EEF1F4] last:border-0" data-account-key={k.id}>
+                <td className={`${TD} truncate`} title={k.name}>
+                  {openRequests ? <button type="button" onClick={() => openRequests({ key_id: String(k.id) })} className={`max-w-full truncate text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{k.name}</button>
+                    : <span className="font-semibold" style={{ color: T.text }}>{k.name}</span>}
+                  {k.status !== 'active' && <span className="ml-1.5"><StatusChip status={k.status} /></span>}
+                </td>
+                <td className={`${TD} truncate`} title={k.owner ?? undefined}>{k.owner ?? <span style={{ color: T.muted }}>—</span>}</td>
+                <td className={`${TD} tabular-nums`}>{k.last_used_at ? when(k.last_used_at) : 'Never'}</td>
+                <td className={TD}>
+                  <UsageBar value={k.budget.pct} title={budgetText(k) || 'Budget used'} />
+                  <span className="block truncate text-[10.5px]" style={{ color: T.muted }}>{budgetText(k) || <>{compact(k.month.tokens)} tokens · <CostTotal cost={k.month.cost_usd} unpriced={k.month.unpriced} /></>}</span>
+                </td>
+                {canEdit && <td className={`${TD} text-right`}><button type="button" className={btn} style={{ borderColor: T.border, color: T.ink2 }} onClick={() => onEdit(k)} aria-label={`Edit ${k.name}`}>Edit</button></td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+export function KeysTab({ openRequests }: { openRequests: (f: Record<string, string>) => void }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: QK.keys, queryFn: getKeys });
-  const [panel, setPanel] = useState<{ mode: 'new'; routes?: string[] } | { mode: 'bulk' } | { mode: 'edit'; key: GatewayKey } | { mode: 'created'; value: string }
-    | { mode: 'issued'; keys: Issued[] } | null>(null);
-  // "Make a CAIVA key for these models" on Providers opens New key limited to them
-  useEffect(() => { if (newFor?.length) { setPanel({ mode: 'new', routes: newFor }); onNewForTaken?.(); } }, [newFor, onNewForTaken]);
+  const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
+  const caiva = routes.data?.connections.find((c) => c.source === 'caiva') ?? null;
+  const [panel, setPanel] = useState<KeyPanelState>(null);
   const revoke = useMutation({
     mutationFn: async (k: GatewayKey) => (await apiClient.post(`/ai-gateway/keys/${k.id}/revoke`)).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.keys }),
@@ -173,21 +267,35 @@ export function KeysTab({ openRequests, newFor, onNewForTaken }: {
   const d = q.data;
   if (!d) return <Loading what="the keys" />;
   const canEdit = d.can_edit;
+  // CAIVA's own model's keys, and the older keys not bound to one account (they pick one here)
+  const keys = d.keys.filter((k) => k.account_kind === 'caiva' || k.account_kind === 'mixed');
+  const mixed = keys.filter((k) => k.account_kind === 'mixed' && k.status !== 'revoked').length;
+  const newKey = caiva && canEdit ? () => setPanel({ mode: 'new', connectionId: caiva.id }) : undefined;
   return (
     <div className="flex flex-col gap-3 pb-4" data-ai-gateway-keys>
       {revoke.isError && <Failed message={errText(revoke.error)} />}
-      <Box title="Gateway keys" sub="Each app, team or person gets its own key, so its calls, budget and limits are its own."
-        right={canEdit ? (
+      {routes.data && !caiva && (
+        <p className="m-0 rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: '#92400E' }}>
+          CAIVA&apos;s own model is not set up on this server (it needs CAIVA&apos;s AI key). Use your own AI account on the next tab.
+        </p>
+      )}
+      {mixed > 0 && (
+        <p className="m-0 rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: '#92400E' }} data-mixed-keys={mixed}>
+          {mixed} older key{mixed === 1 ? '' : 's'} can reach both CAIVA&apos;s own model and your own AI accounts. Open each highlighted key and pick the one account it uses.
+        </p>
+      )}
+      <Box title="Keys for CAIVA's own model" sub="Fill in the form and give the key to an app, team or person: its calls run on CAIVA's built-in model, with no provider key of yours. CAIVA pays, and the use shows on the AI usage page."
+        right={newKey ? (
           <span className="inline-flex gap-2">
-            <button type="button" className={`${btn} inline-flex items-center gap-1.5`} style={{ borderColor: T.border, color: T.ink2, background: '#fff' }} onClick={() => setPanel({ mode: 'bulk' })}>
+            <button type="button" className={`${btn} inline-flex items-center gap-1.5`} style={{ borderColor: T.border, color: T.ink2, background: '#fff' }} onClick={() => caiva && setPanel({ mode: 'bulk', connectionId: caiva.id })}>
               <Users size={14} aria-hidden /> Issue keys for several people
             </button>
-            <button type="button" className={primary} style={{ background: T.base }} onClick={() => setPanel({ mode: 'new' })}><Plus size={14} aria-hidden /> New key</button>
+            <button type="button" className={primary} style={{ background: T.base }} onClick={newKey}><Plus size={14} aria-hidden /> New key</button>
           </span>
         ) : undefined}>
-        {!d.keys.length ? (
-          <Empty title="No keys yet." action={canEdit ? <button type="button" className={primary} style={{ background: T.base }} onClick={() => setPanel({ mode: 'new' })}><Plus size={14} aria-hidden /> New key</button> : undefined}>
-            {canEdit ? 'Create a key for each app that should call the gateway.' : 'An administrator creates keys for the apps that call the gateway.'}
+        {!keys.length ? (
+          <Empty title="No keys yet." action={newKey ? <button type="button" className={primary} style={{ background: T.base }} onClick={newKey}><Plus size={14} aria-hidden /> New key</button> : undefined}>
+            {canEdit ? 'Create a key for each app that should call CAIVA’s own model through the gateway.' : 'An administrator creates keys for the apps that call the gateway.'}
           </Empty>
         ) : (
           <div className="overflow-x-auto">
@@ -199,20 +307,29 @@ export function KeysTab({ openRequests, newFor, onNewForTaken }: {
               </colgroup>
               <thead>
                 <tr>
-                  <th className={TH}>Key</th><th className={TH}>Owner</th><th className={TH}>Value</th><th className={TH}>Status</th><th className={TH}>Routes</th>
+                  <th className={TH}>Key</th><th className={TH}>Owner</th><th className={TH}>Value</th><th className={TH}>Status</th><th className={TH}>Models</th>
                   <th className={TH}>Budget this month</th><th className={TH}>Limits / min</th><th className={TH}>Expires</th><th className={TH}>Last used</th>
                   {canEdit && <th className={TH}><span className="sr-only">Actions</span></th>}
                 </tr>
               </thead>
               <tbody>
-                {d.keys.map((k) => (
-                  <tr key={k.id} className="border-b border-[#EEF1F4] last:border-0" data-key-row={k.status}>
+                {keys.map((k) => {
+                  const pick = k.account_kind === 'mixed' && k.status !== 'revoked';
+                  return (
+                  <tr key={k.id} className="border-b border-[#EEF1F4] last:border-0" data-key-row={k.status} data-key-account={k.account_kind}
+                    style={pick ? { background: '#FFFBEB', boxShadow: 'inset 3px 0 0 #F59E0B' } : undefined}>
                     <td className={TD}>
                       <button type="button" onClick={() => openRequests({ key_id: String(k.id) })} title={`Open the requests of ${k.name}`}
                         className={`block max-w-full truncate text-left font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{k.name}</button>
-                      <span className="block truncate text-[11px]" style={{ color: T.muted }}>
-                        {[k.app_tag && `app ${k.app_tag}`, !k.capture && 'not stored'].filter(Boolean).join(' · ') || '—'}
-                      </span>
+                      {pick ? (
+                        canEdit ? <button type="button" onClick={() => setPanel({ mode: 'edit', key: k })} data-action="pick-account"
+                          className={`block max-w-full truncate text-left text-[11px] font-semibold hover:underline ${focusRing}`} style={{ color: '#92400E' }}>Uses both accounts: pick one</button>
+                          : <span className="block truncate text-[11px] font-semibold" style={{ color: '#92400E' }}>Uses both accounts: an administrator picks one</span>
+                      ) : (
+                        <span className="block truncate text-[11px]" style={{ color: T.muted }}>
+                          {[k.app_tag && `app ${k.app_tag}`, !k.capture && 'not stored'].filter(Boolean).join(' · ') || '—'}
+                        </span>
+                      )}
                     </td>
                     <td className={TD} data-owner={k.owner_type ?? ''}>
                       <span className="block truncate" style={{ color: T.text }} title={k.owner ?? undefined}>
@@ -255,31 +372,14 @@ export function KeysTab({ openRequests, newFor, onNewForTaken }: {
                       </td>
                     )}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </Box>
-      <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width={panel?.mode === 'created' || panel?.mode === 'issued' ? 'w-full max-w-2xl' : 'w-full max-w-xl'}
-        title={<span className="inline-flex items-center gap-2"><KeyRound size={16} aria-hidden />{panel?.mode === 'edit' ? `Edit ${panel.key.name}` : panel?.mode === 'created' ? 'Key created'
-          : panel?.mode === 'bulk' ? 'Issue keys for several people' : panel?.mode === 'issued' ? `${panel.keys.length} keys issued` : 'New key'}</span>}
-        subtitle={panel?.mode === 'edit' ? `${panel.key.prefix}…${panel.key.last4}` : undefined}>
-        {panel?.mode === 'created' ? <OneTimeKey value={panel.value} onDone={() => setPanel(null)} />
-          : panel?.mode === 'issued' ? <IssuedList keys={panel.keys} onDone={() => setPanel(null)} />
-          : panel?.mode === 'bulk' ? <BulkForm onDone={(keys) => setPanel({ mode: 'issued', keys })} />
-          : panel && (
-            <KeyForm key={panel.mode === 'edit' ? panel.key.id : 'new'} editing={panel.mode === 'edit' ? panel.key : null}
-              initial={panel.mode === 'edit' ? {
-                name: panel.key.name, owner: panel.key.owner, owner_type: panel.key.owner_type, owner_email: panel.key.owner_email,
-                owner_team: panel.key.owner_team, app_tag: panel.key.app_tag, allowed_routes: panel.key.allowed_routes,
-                budget_tokens: panel.key.budget_tokens, budget_usd: panel.key.budget_usd, budget_mode: panel.key.budget_mode,
-                rpm_limit: panel.key.rpm_limit, tpm_limit: panel.key.tpm_limit, max_concurrent: panel.key.max_concurrent,
-                max_output_tokens: panel.key.max_output_tokens, expires_at: panel.key.expires_at, capture: panel.key.capture,
-              } : { ...EMPTY, allowed_routes: panel.mode === 'new' && panel.routes ? panel.routes : EMPTY.allowed_routes }}
-              onDone={(created) => setPanel(created ? { mode: 'created', value: created } : null)} />
-          )}
-      </RightSlidePanel>
+      <KeyPanel panel={panel} setPanel={setPanel} />
     </div>
   );
 }

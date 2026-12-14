@@ -27,7 +27,7 @@ type Use = {
   gateway: { days: number; calls: number; tokens: number; cost_usd: number; last_at: string | null } | null;
   direct: { service: string; service_name: string; rows: Direct[] } | null;
 };
-/** caiva = CAIVA's own server key (1A, never meant to sit on a PC); own = an account the organization added (1B). */
+/** caiva = CAIVA's own server key (1A, never meant to sit on a PC); own = an account the organization added. */
 export type KeyAccount = { id: number; name: string; provider: string; kind: 'caiva' | 'own' };
 type Group = {
   fp: string; provider: string; provider_label: string; hint: string | null; bank: boolean;
@@ -59,18 +59,18 @@ const LEAK = "should not sit on a PC";
 /** "In CAIVA" as plain text (panel subtitles, tooltips). */
 export function inCaivaText(a: Pick<KeyAccount, 'name' | 'kind'> | null): string {
   if (!a) return 'Not in CAIVA';
-  return a.kind === 'caiva' ? `CAIVA's own key (1A): ${LEAK}` : `Your account in CAIVA (1B): ${a.name}`;
+  return a.kind === 'caiva' ? `CAIVA's own key: ${LEAK}` : `Your account in CAIVA: ${a.name}`;
 }
 
-/** "In CAIVA" cell: CAIVA's own key (1A, a leak when on a PC), the organization's account (1B), or not in CAIVA. */
+/** "In CAIVA" cell: CAIVA's own key (1A, a leak when on a PC), the organization's account, or not in CAIVA. */
 export function InCaiva({ account }: { account: Pick<KeyAccount, 'name' | 'kind'> | null }) {
   if (!account) return <span style={{ color: '#92400E' }} title={inCaivaText(account)}>Not in CAIVA</span>;
   if (account.kind === 'caiva') return (
     <span className="font-semibold" style={{ color: T.ink2 }} title={inCaivaText(account)}>
-      CAIVA&apos;s own key (1A) <span style={{ color: AMBER }}>· {LEAK}</span>
+      CAIVA&apos;s own key <span style={{ color: AMBER }}>· {LEAK}</span>
     </span>
   );
-  return <span style={{ color: T.success }} title={inCaivaText(account)}>Your account in CAIVA (1B): <span style={{ color: T.ink2 }}>{account.name}</span></span>;
+  return <span style={{ color: T.success }} title={inCaivaText(account)}>Your account in CAIVA: <span style={{ color: T.ink2 }}>{account.name}</span></span>;
 }
 
 function KeyRows({ groups, onOpen }: { groups: Group[]; onOpen: (g: Group) => void }) {
@@ -213,8 +213,8 @@ export function KeysOnPcsTab() {
             The key never leaves the PC: only a one-way fingerprint and the last 4 characters are sent.
           </p>
           <p className="mb-2">
-            <b>CAIVA&apos;s own key (1A)</b>: the key CAIVA&apos;s own AI runs on. It belongs on the CAIVA server only, so on a PC it is a leak.
-            <b> Your account in CAIVA (1B)</b>: the key has the same fingerprint as a provider connection your organization added under AI gateway &gt; Providers.
+            <b>CAIVA&apos;s own key</b>: the key CAIVA&apos;s own AI runs on. It belongs on the CAIVA server only, so on a PC it is a leak.
+            <b> Your account in CAIVA</b>: the key has the same fingerprint as a provider connection your organization added under AI gateway &gt; Providers.
             <b> Not in CAIVA</b>: no provider connection in CAIVA has this key. CAIVA cannot tell whose key it is.
           </p>
           <p className="mb-2">
@@ -234,8 +234,8 @@ export function KeysOnPcsTab() {
             <div className="flex items-center gap-3 rounded-xl border bg-white px-4 py-3" style={{ borderColor: T.border }} data-summary="registered">
               <KeyRound size={18} style={{ color: T.base }} aria-hidden />
               <span className="text-[13px]" style={{ color: T.text }}>
-                <b>{plural(s.bank_keys.keys, 'key')}</b> in CAIVA (1A CAIVA&apos;s own, 1B your accounts), found on <b>{plural(s.bank_keys.pcs, 'PC')}</b>
-                {!!caivaOwn.length && <span style={{ color: AMBER }}> · {caivaOwn.length === 1 ? "CAIVA's own key (1A) is" : `${caivaOwn.length} are CAIVA's own key (1A)`} on {plural(new Set(caivaOwn.flatMap((g) => g.places.filter((p) => !p.gone_at).map((p) => p.host_id))).size, 'PC')}: {LEAK}</span>}
+                <b>{plural(s.bank_keys.keys, 'key')}</b> in CAIVA (CAIVA&apos;s own or your accounts), found on <b>{plural(s.bank_keys.pcs, 'PC')}</b>
+                {!!caivaOwn.length && <span style={{ color: AMBER }}> · {caivaOwn.length === 1 ? "CAIVA's own key is" : `${caivaOwn.length} are CAIVA's own key`} on {plural(new Set(caivaOwn.flatMap((g) => g.places.filter((p) => !p.gone_at).map((p) => p.host_id))).size, 'PC')}: {LEAK}</span>}
               </span>
             </div>
             <div className="flex items-center gap-3 rounded-xl border bg-white px-4 py-3" style={{ borderColor: T.border }} data-summary="not-registered">

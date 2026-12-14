@@ -13,6 +13,7 @@ import { CallDrawer } from './_detail';
 import { TrendsTab } from './_trends';
 import { HealthTab } from './_health';
 import { SettingsTab } from './_settings';
+import { OwnAccountsUsage } from './_own';
 import {
   adminApi,
   TokenUsageOverview,
@@ -74,8 +75,13 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
+/** Two pages (owner 2026-12-14): CAIVA's own usage (its features and the AI gateway on CAIVA's own model, 1A), and
+ *  the organization's own AI accounts used through the gateway (1B: billed by its provider, never CAIVA's usage). */
+const SCOPES = [{ key: 'caiva', label: "CAIVA's own" }, { key: 'own', label: 'Your own AI accounts' }] as const;
+type Scope = (typeof SCOPES)[number]['key'];
 
 export default function AiUsagePage() {
+  const [scope, setScope] = useUrlState<Scope>('scope', 'caiva', SCOPES.map((x) => x.key));
   const [tab, setTab] = useUrlState<Tab>('tab', 'usage', TAB_KEYS);
   const [call, setCall] = useUrlState<string>('call', '');
   const [preset, setPreset] = useState<{ n: number; f: Record<string, string> }>({ n: 0, f: {} });
@@ -83,7 +89,17 @@ export default function AiUsagePage() {
   const openCall = (id: number) => setCall(String(id));
   const callId = /^\d+$/.test(call) ? Number(call) : null;
   return (
-    <div className="flex min-h-0 flex-1 flex-col" style={{ height: '100%' }} data-ai-usage={tab}>
+    <div className="flex min-h-0 flex-1 flex-col" style={{ height: '100%' }} data-ai-usage={scope === 'own' ? 'own' : tab}>
+      <nav className="mb-2 flex flex-none flex-wrap gap-1 self-start border-b" style={{ borderColor: T.border }} aria-label="Whose AI usage">
+        {SCOPES.map((x) => (
+          <button key={x.key} type="button" onClick={() => setScope(x.key)} aria-current={scope === x.key ? 'page' : undefined} data-ai-usage-scope={x.key}
+            className={`-mb-px border-b-2 px-3 py-1.5 text-[13.5px] font-semibold ${focusRing}`}
+            style={scope === x.key ? { borderColor: T.base, color: T.base } : { borderColor: 'transparent', color: T.ink2 }}>
+            {x.label}
+          </button>
+        ))}
+      </nav>
+      {scope === 'own' ? <OneWindow className="pr-1"><OwnAccountsUsage /></OneWindow> : (<>
       <nav className="mb-2 flex flex-none flex-wrap gap-1 self-start rounded-lg p-1" style={{ background: T.track }} aria-label="AI usage sections">
         {TABS.map((t) => (
           <button key={t.key} type="button" onClick={() => setTab(t.key)} aria-current={tab === t.key ? 'page' : undefined} data-ai-usage-tab={t.key}
@@ -101,6 +117,7 @@ export default function AiUsagePage() {
           {tab === 'settings' && <SettingsTab />}
         </OneWindow>
       )}
+      </>)}
       <CallDrawer id={callId} onClose={() => setCall(null)} />
       <ConfirmHost />
     </div>
@@ -549,8 +566,8 @@ function TokenUsage() {
                 <Card>
                   <div style={{ padding: '13px 20px 4px', display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                     <div>
-                      <div style={{ fontSize: 14.5, fontWeight: 600 }}>Your apps on CAIVA&apos;s key</div>
-                      <div style={{ fontSize: 11.5, color: C.faint, marginTop: 2 }}>Your staff&apos;s own apps calling through the AI gateway with &ldquo;Use CAIVA&apos;s AI&rdquo;. Kept apart from CAIVA&apos;s features above and outside their quota; calls on your own provider key are not CAIVA&apos;s bill and show only in the gateway&apos;s Request log.</div>
+                      <div style={{ fontSize: 14.5, fontWeight: 600 }}>AI gateway (CAIVA&apos;s own model): by key</div>
+                      <div style={{ fontSize: 11.5, color: C.faint, marginTop: 2 }}>Your apps calling through the AI gateway with a key for CAIVA&apos;s own model. Included above as the &ldquo;AI gateway (CAIVA&apos;s own model)&rdquo; module, at its price-list cost. Calls on your own AI accounts are not CAIVA&apos;s usage: see &ldquo;Your own AI accounts&rdquo;.</div>
                     </div>
                     <div style={{ display: 'flex', gap: 18, fontFamily: MONO, fontSize: 12.5 }}>
                       <span>{fmtTokens(data.gateway.tokens)} tokens</span><span>{fmtFull(data.gateway.calls)} calls</span><span>{money(data.gateway.cost)}</span>
@@ -558,7 +575,7 @@ function TokenUsage() {
                   </div>
                   <div style={{ padding: '4px 20px 10px' }}>
                     {data.gateway.keys.length === 0 ? (
-                      <div style={{ padding: '14px 0', color: C.faint, fontSize: 12.5 }}>No gateway calls on CAIVA&apos;s key in this period. Turn it on in <Link href="/ai/gateway?tab=providers" style={{ color: '#005B96', fontWeight: 600 }}>AI Gateway → Providers</Link>.</div>
+                      <div style={{ padding: '14px 0', color: C.faint, fontSize: 12.5 }}>No gateway calls on CAIVA&apos;s own model in this period. Give an app a key in <Link href="/ai/gateway?tab=keys" style={{ color: '#005B96', fontWeight: 600 }}>AI gateway → CAIVA&apos;s own model</Link>.</div>
                     ) : data.gateway.keys.map((k, i) => (
                       <div key={k.key + i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 0', borderBottom: i < data.gateway!.keys.length - 1 ? `1px solid ${C.rowBorder}` : 'none', fontSize: 13 }}>
                         <span style={{ flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{k.key}</span>
@@ -575,7 +592,7 @@ function TokenUsage() {
             {drillOpen && <AiCalls drill={drillOpen} onClose={() => dr.clear()} />}
 
             <div style={{ marginTop: 12, fontSize: 11.5, color: C.disabled, textAlign: 'center' }}>
-              Token counts are captured per provider call · cost estimated at the configured blended rate, except LLM evaluations and connection tests on your own AI provider accounts, which show their price-list cost (they do not use the monthly quota) · AI gateway calls are not in these totals: on CAIVA's key they are the block above, on your own key they are in the gateway's Request log · trends compare against the immediately preceding window.
+              Token counts are captured per provider call · cost estimated at the configured blended rate, except LLM evaluations and connection tests on your own AI provider accounts, which show their price-list cost (they do not use the monthly quota) · AI gateway calls on CAIVA's own model are the "AI gateway (CAIVA's own model)" module, at their price-list cost; calls on your own AI accounts are not CAIVA's usage (see "Your own AI accounts") · trends compare against the immediately preceding window.
             </div>
           </div></>
         )}

@@ -73,7 +73,7 @@ export function useBlocking() {
     items.find((b) => (ip && b.client_ip === ip) || (hostId != null && b.host?.id === hostId));
   const askBlock = async (ip: string | null, hostId: number | null, name: string) => {
     if (await confirmDialog({ title: 'Block this PC', danger: true, confirmLabel: 'Block PC',
-      message: `Every gateway call from ${name}${ip ? ` (${ip})` : ''} will be refused and counted under Refused, whatever key it sends. Other PCs are not affected. You can unblock it on the Keys & access tab.` }))
+      message: `Every gateway call from ${name}${ip ? ` (${ip})` : ''} will be refused and counted under Refused, whatever key it sends. Other PCs are not affected. You can unblock it here, or wherever the PC is listed in Activity.` }))
       block.mutate({ client_ip: ip, host_id: hostId });
   };
   const askUnblock = async (b: BlockedPc) => {

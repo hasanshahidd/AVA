@@ -359,6 +359,10 @@ def _admit(db, c: Caller, route_name: str, embeddings: bool, prompt_tokens: int,
     if k.allowed_routes is not None and route.name not in k.allowed_routes:
         raise GatewayError(403, "model_not_allowed", f"This key may not use the model '{route.name}'.",
                            kind="permission_error", param="model", error_class="route_not_allowed")
+    if k.connection_id is not None and route.connection_id != k.connection_id:   # a key spends one account only
+        raise GatewayError(403, "model_on_other_account", f"This key is for {_account_name(db, k)}; the model "
+                           f"'{route.name}' is on another account.", kind="permission_error", param="model",
+                           error_class="route_other_account")
     conn = get_connection(db, k.tenant_id, route.connection_id)
     if conn is None:
         raise GatewayError(502, "route_misconfigured", f"The route '{route.name}' has no model connection.",
@@ -396,6 +400,14 @@ def _admit(db, c: Caller, route_name: str, embeddings: bool, prompt_tokens: int,
     db.expunge(conn)            # the adapter reads it after this session is closed
     db.commit()
     return target
+
+
+def _account_name(db, k: AiGatewayKey) -> str:
+    from grc.modules.ai_models.models import CAIVA_SOURCE
+    from grc.modules.ai_models.service import get as get_connection
+    c = get_connection(db, k.tenant_id, k.connection_id)
+    return ("an AI account that was removed" if c is None else "CAIVA's own model" if c.source == CAIVA_SOURCE
+            else f"your AI account \"{c.name}\"")
 
 
 def _with_target(e: GatewayError, t: Target) -> GatewayError:
@@ -658,7 +670,9 @@ def _allowed_routes(c: Caller) -> List[dict]:
         rows = (db.query(AiGatewayRoute).filter(AiGatewayRoute.tenant_id == c.tenant_id, AiGatewayRoute.enabled.is_(True))
                 .order_by(AiGatewayRoute.name).all())
         return [{"id": r.name, "object": "model", "created": int((r.created_at or datetime.utcnow()).timestamp()),
-                 "owned_by": "caiva-gateway"} for r in rows if k.allowed_routes is None or r.name in k.allowed_routes]
+                 "owned_by": "caiva-gateway"} for r in rows
+                if (k.allowed_routes is None or r.name in k.allowed_routes)
+                and (k.connection_id is None or r.connection_id == k.connection_id)]
     finally:
         db.close()
 

@@ -41,7 +41,10 @@ class AiGatewayKey(Base):
     key_hash = Column(String(64), nullable=False, unique=True)   # sha256 hex of the whole key
     key_prefix = Column(String(80), nullable=False)          # "cvk_<tenant>." + first 4 of the secret
     key_last4 = Column(String(4), nullable=False)
-    allowed_routes = Column(JSON, nullable=True)             # None = every route; else [route names]
+    allowed_routes = Column(JSON, nullable=True)             # None = every route (of its account); else [route names]
+    # The one AI account (grc_ai_model_connections.id) the key's calls go to: CAIVA's built-in one (1A) or one of the
+    # organization's own (1B). None = an older key not bound yet ("uses both accounts: pick one"); it works as before.
+    connection_id = Column(Integer, nullable=True, index=True)
     budget_tokens = Column(BigInteger, nullable=True)        # per calendar month (UTC)
     budget_usd = Column(Float, nullable=True)
     budget_mode = Column(String(8), nullable=False, default="block")   # block | alert
@@ -205,14 +208,15 @@ class AiGatewayBlockedHost(Base):
 # Columns added after these tables first shipped (create_all only makes new tables). Run per tenant engine at start
 # (capture.ensure_columns calls ensure_columns).
 NEW_COLUMNS = {
-    "grc_ai_gateway_keys": [("owner_type", "VARCHAR(8)"), ("owner_email", "VARCHAR(200)"), ("owner_team", "VARCHAR(120)")],
+    "grc_ai_gateway_keys": [("owner_type", "VARCHAR(8)"), ("owner_email", "VARCHAR(200)"), ("owner_team", "VARCHAR(120)"),
+                            ("connection_id", "INTEGER")],
     "grc_ai_gateway_requests": [("client_ip", "VARCHAR(45)"), ("host_asset_id", "INTEGER"), ("cost_basis", "VARCHAR(8)")],
 }
 
 
 def ensure_columns(engine) -> None:
     """Add NEW_COLUMNS a table lacks, on any dialect. Skipped when present: even a no-op ADD COLUMN takes an
-    exclusive lock."""
+    exclusive lock. When the keys gain connection_id, the existing keys are bound once (bind_existing_keys)."""
     from sqlalchemy import inspect as sa_inspect, text
     inspector = sa_inspect(engine)
     pg = engine.dialect.name == "postgresql"
@@ -228,3 +232,25 @@ def ensure_columns(engine) -> None:
                 conn.execute(text("SET LOCAL lock_timeout = '5s'"))
             for c, t in missing:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {'IF NOT EXISTS ' if pg else ''}{c} {t}"))
+            if (table == AiGatewayKey.__tablename__ and any(c == "connection_id" for c, _ in missing)
+                    and inspector.has_table(AiGatewayRoute.__tablename__)):
+                bind_existing_keys(conn)
+
+
+def bind_existing_keys(conn) -> int:
+    """Give each unbound key its account when every route it may use is on one account (owner 2026-12-14). A key
+    for every route, for no route, or for routes on two accounts stays unbound: shown "uses both accounts: pick
+    one" and working as before until an administrator picks. conn: a Connection in a transaction. Returns the count."""
+    import json
+    from sqlalchemy import text
+    on = {(t, n): c for t, n, c in conn.execute(text("SELECT tenant_id, name, connection_id FROM grc_ai_gateway_routes"))}
+    bound = 0
+    for kid, tid, allowed in conn.execute(text(
+            "SELECT id, tenant_id, allowed_routes FROM grc_ai_gateway_keys WHERE connection_id IS NULL")).fetchall():
+        names = json.loads(allowed) if isinstance(allowed, str) else allowed   # sqlite hands JSON back as text
+        accounts = {on.get((tid, n)) for n in names or []}
+        if len(accounts) == 1 and None not in accounts:
+            conn.execute(text("UPDATE grc_ai_gateway_keys SET connection_id = :c WHERE id = :k"),
+                         {"c": accounts.pop(), "k": kid})
+            bound += 1
+    return bound

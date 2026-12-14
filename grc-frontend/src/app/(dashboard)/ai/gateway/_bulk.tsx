@@ -34,14 +34,15 @@ export function parseOwners(text: string, ownerType: OwnerType): { owners: Owner
 
 const num = (v: string) => (v.trim() === '' ? null : Number(v));
 
-export function BulkForm({ onDone }: { onDone: (keys: IssuedKey[]) => void }) {
+/** connectionId: the one account every key issued here uses (CAIVA's own model, or one of the organization's own). */
+export function BulkForm({ onDone, connectionId }: { onDone: (keys: IssuedKey[]) => void; connectionId: number }) {
   const qc = useQueryClient();
   const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
   const [text, setText] = useState('');
   const [ownerType, setOwnerType] = useState<OwnerType>('person');
   const [f, setF] = useState<Omit<BulkBody, 'owners'>>({
     app_tag: null, allowed_routes: null, budget_tokens: null, budget_usd: null, budget_mode: 'block', rpm_limit: null, tpm_limit: null,
-    max_concurrent: null, max_output_tokens: null, expires_at: null, capture: true,
+    max_concurrent: null, max_output_tokens: null, expires_at: null, capture: true, connection_id: connectionId,
   });
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
   const parsed = parseOwners(text, ownerType);
@@ -49,7 +50,7 @@ export function BulkForm({ onDone }: { onDone: (keys: IssuedKey[]) => void }) {
     mutationFn: () => issueKeys({ ...f, owners: parsed.owners }),
     onSuccess: (r) => { qc.invalidateQueries({ queryKey: QK.keys }); onDone(r.keys); },
   });
-  const names = routes.data?.routes.map((r) => r.name) ?? [];
+  const names = routes.data?.routes.filter((r) => r.connection_id === connectionId).map((r) => r.name) ?? [];
   const limited = f.allowed_routes !== null;
   const bad = !parsed.owners.length || parsed.errors.length > 0
     || [f.budget_tokens, f.budget_usd, f.rpm_limit, f.tpm_limit].some((v) => v != null && (!Number.isFinite(v) || v <= 0));
@@ -78,7 +79,7 @@ export function BulkForm({ onDone }: { onDone: (keys: IssuedKey[]) => void }) {
       </div>
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-1 text-[12px] font-semibold">Models these keys may use</legend>
-        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every model, including ones added later</label>
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={!limited} onChange={() => set('allowed_routes', null)} className={focusRing} /> Every model of this account, including ones added later</label>
         <label className="flex items-center gap-2 text-[12.5px]"><input type="radio" checked={limited} onChange={() => set('allowed_routes', [])} className={focusRing} /> Only these</label>
         {limited && (
           <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1">
@@ -120,7 +121,7 @@ export function BulkForm({ onDone }: { onDone: (keys: IssuedKey[]) => void }) {
 /** A CSV cell: quoted, and a leading = + - @ neutralised so a spreadsheet does not run it as a formula. */
 const cell = (v: string | null) => `"${(/^[=+\-@]/.test(v ?? '') ? `'${v}` : v ?? '').replace(/"/g, '""')}"`;
 
-export function Issued({ keys, onDone }: { keys: IssuedKey[]; onDone: () => void }) {
+export function Issued({ keys, connectionId, onDone }: { keys: IssuedKey[]; connectionId: number; onDone: () => void }) {
   const [copied, setCopied] = useState<number | 'all' | null>(null);
   const csv = ['name,email,team,key', ...keys.map((k) => [k.owner ?? k.name, k.owner_email, k.owner_team, k.key].map(cell).join(','))].join('\r\n');
   const copy = async (text: string, which: number | 'all') => { await navigator.clipboard.writeText(text); setCopied(which); };
@@ -168,7 +169,7 @@ export function Issued({ keys, onDone }: { keys: IssuedKey[]; onDone: () => void
         </tbody>
       </table>
       <h3 className="m-0 mt-1 text-[13.5px] font-bold" style={{ color: T.text }}>Use a key in the app</h3>
-      <Connect />
+      <Connect connectionId={connectionId} />
       <div className="flex justify-end"><button type="button" className={primary} style={{ background: T.base }} onClick={onDone}>Done</button></div>
     </div>
   );

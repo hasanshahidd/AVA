@@ -692,6 +692,11 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
         except Exception:
             logger.exception("AI gateway columns ensure failed for slug=%s", slug)
         try:
+            from .modules.ai_models.service import ensure_caiva_name
+            ensure_caiva_name(engine)       # the built-in account's old name -> "CAIVA's own model"
+        except Exception:
+            logger.exception("AI built-in account rename failed for slug=%s", slug)
+        try:
             from .modules.ai_observability.schema import ensure as _ensure_ai_observability_schema
             _ensure_ai_observability_schema(engine)
         except Exception:

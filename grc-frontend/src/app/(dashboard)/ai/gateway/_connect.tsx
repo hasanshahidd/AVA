@@ -74,12 +74,13 @@ console.log(reply.choices[0].message.content);`,
 
 /** How to use a key just made: the real address, the key (filled in) and route to send, which providers a route can
  *  reach, and samples for curl, the OpenAI SDKs and common tools. */
-export function Connect({ apiKey }: { apiKey?: string }) {
+/** connectionId: the key's account; only that account's models are listed and used in the samples. */
+export function Connect({ apiKey, connectionId }: { apiKey?: string; connectionId?: number | null }) {
   const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
   const [lang, setLang] = useState<Lang>('python');
   const [base, setBase] = useState('');
   useEffect(() => setBase(gatewayBaseUrl()), []);
-  const enabled = (routes.data?.routes ?? []).filter((r) => r.enabled);
+  const enabled = (routes.data?.routes ?? []).filter((r) => r.enabled && (connectionId == null || r.connection_id === connectionId));
   const model = enabled[0]?.name ?? 'gpt-4o-mini';
   return (
     <div className="flex flex-col gap-3" data-connect-app>

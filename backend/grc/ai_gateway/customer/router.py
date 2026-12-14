@@ -34,6 +34,7 @@ MAX_ROUTES_PER_KEY = 200
 MAX_DELETE_IDS = 1000
 MAX_BULK_KEYS = 500
 AUDIT_IDS = 5000               # ids listed in one deletion's audit row (the count is always exact)
+ACCOUNT = r"^(caiva|own|[0-9]{1,9})$"   # CAIVA's own model, any of the organization's own accounts, or one by id
 
 
 def _tenant(db: Session) -> int:
@@ -59,13 +60,22 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 # ─── monitoring ──────────────────────────────────────────────────────────────
 
 @router.get("/overview", description="Requests, errors, latency, tokens and cost over a range")
-def overview(range: Literal["24h", "7d", "30d"] = "24h", by: Optional[Literal["key", "model", "app", "user"]] = None,
-             metric: Literal["requests", "tokens", "cost"] = "requests", db: Session = Depends(get_db),
+def overview(range: Literal["24h", "7d", "30d"] = "24h",
+             by: Optional[Literal["key", "model", "app", "user", "account"]] = None,
+             metric: Literal["requests", "tokens", "cost"] = "requests",
+             account: Optional[str] = Query(None, pattern=ACCOUNT), db: Session = Depends(get_db),
              user=Depends(require_view)):
     from grc.modules.ai_models.service import ensure_caiva
     tid = _tenant(db)
     ensure_caiva(db, tid)   # CAIVA's AI is built in (case 1a): ready from the gateway's first page
-    return stats.overview(db, tid, range, by, metric)
+    return stats.overview(db, tid, range, by, metric, account=account)
+
+
+@router.get("/own-usage", description="Your own AI accounts: calls, tokens and cost per account and per CAIVA key "
+                                      "on it. Billed by your provider to you; not part of CAIVA's AI usage")
+def own_usage(range: Literal["24h", "7d", "30d"] = "30d", db: Session = Depends(get_db), user=Depends(require_view)):
+    now = datetime.utcnow()
+    return {**stats.own_usage(db, _tenant(db), now - stats.RANGES[range][0], now), "range": range}
 
 
 def _since(rng: Optional[str], start: Optional[datetime]) -> Optional[datetime]:
@@ -125,6 +135,7 @@ class RequestFilter(BaseModel):
     q: Optional[str] = Field(None, max_length=100)
     content_q: Optional[str] = Field(None, max_length=200)     # prompt / reply text: administrators only
     host_id: Optional[int] = None                               # the calling PC / server (inventory asset)
+    account: Optional[str] = Field(None, pattern=ACCOUNT)
 
 
 def _where(db: Session, user, tid: int, flt: RequestFilter) -> list:
@@ -132,7 +143,7 @@ def _where(db: Session, user, tid: int, flt: RequestFilter) -> list:
     f = stats.request_filters(tid, since=since, until=_naive(flt.end), outcome=flt.outcome, key_id=flt.key_id,
                               app_tag=flt.app_tag, route=flt.route, model=flt.model, provider=flt.provider,
                               error_class=flt.error_class, endpoint=flt.endpoint, guardrail=flt.guardrail, q=flt.q,
-                              host_id=flt.host_id)
+                              host_id=flt.host_id, account=flt.account)
     if flt.content_q and flt.content_q.strip():
         if not check_permission(user, db, EDIT):
             raise HTTPException(403, "Searching prompt and reply text is for administrators.")
@@ -149,12 +160,13 @@ def requests(range: Optional[Literal["24h", "7d", "30d"]] = "24h", start: Option
              endpoint: Optional[Literal["chat", "embeddings", "models"]] = None,
              guardrail: Optional[Literal["allowed", "warned", "redacted", "blocked", "observed"]] = None,
              q: Optional[str] = Query(None, max_length=100), content_q: Optional[str] = Query(None, max_length=200),
-             host_id: Optional[int] = None, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+             host_id: Optional[int] = None, account: Optional[str] = Query(None, pattern=ACCOUNT),
+             page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
              sort: str = Query("-created_at", max_length=20), db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     flt = RequestFilter(range=range, start=start, end=end, outcome=outcome, key_id=key_id, app_tag=app_tag, route=route,
                         model=model, provider=provider, error_class=error_class, endpoint=endpoint, guardrail=guardrail,
-                        q=q, content_q=content_q, host_id=host_id)
+                        q=q, content_q=content_q, host_id=host_id, account=account)
     out = stats.list_requests(db, _where(db, user, tid, flt), page, page_size, sort, tid)
     cfg = K.settings_of(K.tenant_row(db))
     # The filter choices depend on the range only: sent with the first page (a new filter starts there), not when paging.
@@ -227,7 +239,8 @@ def _request(db: Session, tid: int, row_id: int) -> AiGatewayRequest:
 def request_detail(row_id: int, request: Request, db: Session = Depends(get_db), user=Depends(require_view)):
     tid = _tenant(db)
     r = _request(db, tid, row_id)
-    out = stats.request_view(r, full=True, hosts=stats.host_names(db, tid, [r.host_asset_id]))
+    out = stats.request_view(r, full=True, hosts=stats.host_names(db, tid, [r.host_asset_id]),
+                             accounts=stats.accounts(db, tid))
     if not check_permission(user, db, EDIT):
         return {**out, "content_status": "restricted", "content": None}
     p = content.get(db, tid, r.id)
@@ -310,7 +323,8 @@ class KeyIn(BaseModel):
     owner_email: Optional[str] = Field(None, max_length=200)
     owner_team: Optional[str] = Field(None, max_length=120)
     app_tag: Optional[str] = Field(None, max_length=64)
-    allowed_routes: Optional[List[str]] = Field(None, max_length=MAX_ROUTES_PER_KEY)   # null: every route
+    allowed_routes: Optional[List[str]] = Field(None, max_length=MAX_ROUTES_PER_KEY)   # null: every route of its account
+    connection_id: Optional[int] = None  # its account: CAIVA's own model (1A) or one of yours (1B); null: from the routes
     budget_tokens: Optional[int] = Field(None, ge=1, le=10**13)
     budget_usd: Optional[float] = Field(None, gt=0, le=10**9)
     budget_mode: Literal["block", "alert"] = "block"
@@ -332,7 +346,28 @@ def _email(v: Optional[str]) -> Optional[str]:
     return v or None
 
 
-def _clean(body: "KeyIn", db: Session, tid: int) -> dict:
+def _account(db: Session, tid: int, conn_id: Optional[int], routes: Optional[List[str]]) -> Optional[int]:
+    """The one AI account a key is bound to (owner 2026-12-14). Named: it must be this tenant's and every allowed
+    route must be on it ("every model" then means every model of that account). Not named: the account of the
+    routes when they share one; a key for every route with no account named stays unbound, as older keys are."""
+    from grc.modules.ai_models.service import get as get_connection
+    on = dict(db.query(AiGatewayRoute.name, AiGatewayRoute.connection_id).filter(AiGatewayRoute.tenant_id == tid))
+    if conn_id is not None:
+        if get_connection(db, tid, conn_id) is None:
+            raise HTTPException(422, "Choose CAIVA's own model or one of your AI accounts.")
+        other = [r for r in routes or [] if on.get(r) != conn_id]
+        if other:
+            raise HTTPException(422, f"The model '{other[0]}' is on another AI account. A key uses one account: "
+                                     "make a separate key for the other one.")
+        return conn_id
+    found = {on.get(r) for r in routes or []}
+    if len(found) > 1:
+        raise HTTPException(422, "These models are on two AI accounts. A key uses one account: pick one.")
+    return found.pop() if found else None
+
+
+def _clean(body: "KeyIn", db: Session, tid: int, current: Optional[int] = None) -> dict:
+    """current: the key's account now (a change that names none keeps it)."""
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "Name the key.")
@@ -343,7 +378,8 @@ def _clean(body: "KeyIn", db: Session, tid: int) -> dict:
         unknown = [r for r in routes if r not in known]
         if unknown:
             raise HTTPException(422, f"There is no route named '{unknown[0]}'.")
-    return {"name": name, "owner": (body.owner or "").strip() or None, "owner_type": body.owner_type,
+    conn_id = _account(db, tid, body.connection_id if body.connection_id is not None else current, routes)
+    return {"connection_id": conn_id, "name": name, "owner": (body.owner or "").strip() or None, "owner_type": body.owner_type,
             "owner_email": _email(body.owner_email), "owner_team": (body.owner_team or "").strip() or None,
             "app_tag": (body.app_tag or "").strip() or None,
             "allowed_routes": routes, "budget_tokens": body.budget_tokens, "budget_usd": body.budget_usd,
@@ -354,7 +390,8 @@ def _clean(body: "KeyIn", db: Session, tid: int) -> dict:
 
 def _audited(k: AiGatewayKey) -> dict:
     return {f: (getattr(k, f).isoformat() if isinstance(getattr(k, f), datetime) else getattr(k, f))
-            for f in ("name", "owner", "owner_type", "owner_email", "owner_team", "app_tag", "allowed_routes", "budget_tokens", "budget_usd", "budget_mode",
+            for f in ("name", "owner", "owner_type", "owner_email", "owner_team", "app_tag", "allowed_routes", "connection_id",
+                      "budget_tokens", "budget_usd", "budget_mode",
                       "rpm_limit", "tpm_limit", "max_concurrent", "max_output_tokens", "expires_at", "key_prefix",
                       "capture")}
 
@@ -386,7 +423,7 @@ def _issue(request: Request, db: Session, user, tid: int, slug: str, fields: dic
     db.flush()
     _audit(request, db, user, tid, "create", "ai_gateway_key", k.id, k.name, f"Created the AI gateway key {k.name}",
            after=_audited(k))
-    return {**stats.key_view(k), "key": raw}
+    return {**stats.key_view(k, accts=stats.accounts(db, tid)), "key": raw}
 
 
 @router.post("/keys", status_code=201, description="Create a key. The answer holds the key once; it is not stored")
@@ -411,6 +448,7 @@ class BulkKeys(BaseModel):
     owners: List[Owner] = Field(..., min_length=1, max_length=MAX_BULK_KEYS)
     app_tag: Optional[str] = Field(None, max_length=64)
     allowed_routes: Optional[List[str]] = Field(None, max_length=MAX_ROUTES_PER_KEY)
+    connection_id: Optional[int] = None
     budget_tokens: Optional[int] = Field(None, ge=1, le=10**13)
     budget_usd: Optional[float] = Field(None, gt=0, le=10**9)
     budget_mode: Literal["block", "alert"] = "block"
@@ -443,12 +481,12 @@ def update_key(key_id: int, body: KeyIn, request: Request, db: Session = Depends
     if k.revoked_at is not None:
         raise HTTPException(409, "A revoked key cannot be changed.")
     before = _audited(k)
-    for f, v in _clean(body, db, tid).items():
+    for f, v in _clean(body, db, tid, k.connection_id).items():
         setattr(k, f, v)
     _audit(request, db, user, tid, "update", "ai_gateway_key", k.id, k.name, f"Changed the AI gateway key {k.name}",
            before, _audited(k))
     db.commit()
-    return stats.key_view(k, month_usage(db, tid, [k.id]).get(k.id))
+    return stats.key_view(k, month_usage(db, tid, [k.id]).get(k.id), accts=stats.accounts(db, tid))
 
 
 @router.post("/keys/{key_id}/revoke", description="Revoke a key at once (cannot be undone)")
@@ -460,7 +498,7 @@ def revoke_key(key_id: int, request: Request, db: Session = Depends(get_db), use
         _audit(request, db, user, tid, "revoke", "ai_gateway_key", k.id, k.name, f"Revoked the AI gateway key {k.name}",
                before=_audited(k))
         db.commit()
-    return stats.key_view(k)
+    return stats.key_view(k, accts=stats.accounts(db, tid))
 
 
 # ─── routes ──────────────────────────────────────────────────────────────────

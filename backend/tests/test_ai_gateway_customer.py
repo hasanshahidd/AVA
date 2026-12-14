@@ -782,15 +782,156 @@ def test_route_rename_keeps_key_access_and_test_call(env):
     assert api(env).post("/ai-gateway/routes", json={"name": "bad name", "connection_id": cid, "model": "m"}).status_code == 422
 
 
-def test_every_gateway_call_is_kept_on_ai_usage_under_the_gateway(env):
-    from grc.models import AIUsageEvent
+# ─── the two accounts (owner 2026-12-14): 1A CAIVA's own model, 1B the organization's own AI account ─────────
+
+SERVER_KEY = "sk-proj-caivaServerKeyForTests0000000000000001"
+
+
+def caiva_account(state, monkeypatch, route="caiva-chat"):
+    """CAIVA's built-in connection (source "caiva": CAIVA's server key, never stored) and its route."""
+    monkeypatch.setenv("OPENAI_API_KEY", SERVER_KEY)
+    db = state["db"]
+    c = AiModelConnection(tenant_id=db.query(Tenant).first().id, name="CAIVA's own model", provider="openai",
+                          base_url=adapters.DEFAULT_URLS["openai"], models=["gpt-4o-mini"], source="caiva")
+    db.add(c)
+    db.commit()
+    assert api(state).post("/ai-gateway/routes", json={"name": route, "connection_id": c.id,
+                                                       "model": "gpt-4o-mini"}).status_code == 201
+    return c.id
+
+
+def two_accounts(state, monkeypatch):
+    """(CAIVA's connection id, own connection id, 1A key, 1B key)."""
+    caiva = caiva_account(state, monkeypatch)
+    own = connect(state, name="Our OpenAI")
+    assert api(state).post("/ai-gateway/routes", json={"name": "chat-default", "connection_id": own,
+                                                       "model": "gpt-4o-mini"}).status_code == 201
+    k1 = api(state).post("/ai-gateway/keys", json={"name": "Laptop on CAIVA", "connection_id": caiva})
+    k2 = api(state).post("/ai-gateway/keys", json={"name": "Bank app", "connection_id": own})
+    assert k1.status_code == 201 and k2.status_code == 201, (k1.text, k2.text)
+    return caiva, own, k1.json(), k2.json()
+
+
+def test_a_key_is_bound_to_one_account_and_says_which(env, monkeypatch):
+    caiva, own, k1, k2 = two_accounts(env, monkeypatch)
+    assert (k1["account_kind"], k1["connection_id"], k1["connection_name"], k1["provider_label"]) == \
+        ("caiva", caiva, "CAIVA's own model", "OpenAI")
+    assert (k2["account_kind"], k2["connection_id"], k2["connection_name"]) == ("own", own, "Our OpenAI")
+    listed = {k["name"]: k["account_kind"] for k in api(env).get("/ai-gateway/keys").json()["keys"]}
+    assert listed == {"Laptop on CAIVA": "caiva", "Bank app": "own"}
+    # an unbound key (older, or made with no account for every model) is "mixed: pick one" and still works
+    k3 = api(env).post("/ai-gateway/keys", json={"name": "Old key"}).json()
+    assert (k3["account_kind"], k3["connection_id"]) == ("mixed", None)
+    # a change that names no account keeps the one it has
+    r = api(env).put(f"/ai-gateway/keys/{k2['id']}", json={"name": "Bank app 2"})
+    assert r.status_code == 200 and r.json()["connection_id"] == own
+    # picking an account for a mixed key binds it
+    r = api(env).put(f"/ai-gateway/keys/{k3['id']}", json={"name": "Old key", "connection_id": caiva})
+    assert r.json()["account_kind"] == "caiva"
+
+
+def test_a_keys_account_and_routes_are_checked(env, monkeypatch):
+    caiva, own, _, _ = two_accounts(env, monkeypatch)
+    post = lambda **b: api(env).post("/ai-gateway/keys", json={"name": "K", **b})
+    assert post(connection_id=9999).status_code == 422                                  # not one of this tenant's
+    assert "another AI account" in post(connection_id=caiva, allowed_routes=["chat-default"]).json()["detail"]
+    assert "two AI accounts" in post(allowed_routes=["chat-default", "caiva-chat"]).json()["detail"]
+    r = post(allowed_routes=["chat-default"])                                            # the routes name the account
+    assert r.status_code == 201 and r.json()["connection_id"] == own
+    other = use(env, "bank-b", 1)
+    cid_b = connect(env, name="Bank B OpenAI")
+    use(env, "bank-a", 1)
+    assert post(connection_id=cid_b).status_code == 422 or cid_b in (caiva, own)        # another tenant's account
+    bulk = api(env).post("/ai-gateway/keys/bulk", json={"owners": [{"name": "Ann"}], "connection_id": own})
+    assert bulk.status_code == 201 and bulk.json()["keys"][0]["connection_id"] == own
+    del other
+
+
+def test_a_bound_key_cannot_reach_a_model_on_the_other_account(env, monkeypatch):
     no_answer_rules(env)
-    k = setup_gateway(env)
-    client = sdk(env, k["key"])
-    client.chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "hi"}])
+    caiva, own, k1, k2 = two_accounts(env, monkeypatch)
+    with pytest.raises(Exception) as exc:
+        sdk(env, k1["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "hi"}])
+    assert getattr(exc.value, "status_code", None) == 403 and "CAIVA's own model" in str(exc.value)
+    with pytest.raises(Exception) as exc:
+        sdk(env, k2["key"]).chat.completions.create(model="caiva-chat", messages=[{"role": "user", "content": "hi"}])
+    assert getattr(exc.value, "status_code", None) == 403 and 'your AI account "Our OpenAI"' in str(exc.value)
+    assert rows(env)[-1].error_class == "route_other_account"
+    assert [m.id for m in sdk(env, k1["key"]).models.list().data] == ["caiva-chat"]
+    assert [m.id for m in sdk(env, k2["key"]).models.list().data] == ["chat-default"]
+    # every model of its own account works, the provider of that account is the one called
+    assert sdk(env, k1["key"]).chat.completions.create(model="caiva-chat", messages=[{"role": "user", "content": "x"}])
+    assert env["seen"][-1].headers["authorization"] == f"Bearer {SERVER_KEY}"
+    assert sdk(env, k2["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "x"}])
+    assert env["seen"][-1].headers["authorization"] == f"Bearer {PROVIDER_KEY}"
+    # an unbound key keeps working on both, as before
+    k3 = api(env).post("/ai-gateway/keys", json={"name": "Old key"}).json()
+    for model in ("caiva-chat", "chat-default"):
+        assert sdk(env, k3["key"]).chat.completions.create(model=model, messages=[{"role": "user", "content": "x"}])
+
+
+def test_older_keys_are_bound_when_their_routes_share_one_account():
+    from sqlalchemy import text
+    from grc.ai_gateway.customer.models import bind_existing_keys
+    eng = create_engine("sqlite://")
+    AiGatewayRoute.__table__.create(eng)
+    AiGatewayKey.__table__.create(eng)
+    with eng.begin() as c:
+        for i, (name, conn) in enumerate((("a1", 1), ("a2", 1), ("b1", 2)), 1):
+            c.execute(text("INSERT INTO grc_ai_gateway_routes (id, tenant_id, name, connection_id, model, enabled, "
+                           "created_at, updated_at) VALUES (:i, 1, :n, :c, 'm', 1, '2026-12-01', '2026-12-01')"),
+                      {"i": i, "n": name, "c": conn})
+        for i, allowed in enumerate((["a1", "a2"], ["a1", "b1"], None, [], ["b1"]), 1):
+            c.execute(text("INSERT INTO grc_ai_gateway_keys (id, tenant_id, name, key_hash, key_prefix, key_last4, "
+                           "allowed_routes, budget_mode, capture, created_at, updated_at) VALUES (:i, 1, 'k', :h, 'p', "
+                           "'l', :a, 'block', 1, '2026-12-01', '2026-12-01')"),
+                      {"i": i, "h": f"h{i}", "a": None if allowed is None else json.dumps(allowed)})
+        assert bind_existing_keys(c) == 2
+        got = dict(c.execute(text("SELECT id, connection_id FROM grc_ai_gateway_keys")).fetchall())
+    assert got == {1: 1, 2: None, 3: None, 4: None, 5: 2}      # two accounts, every route or none: pick one
+
+
+def test_caivas_model_counts_on_ai_usage_and_your_own_account_only_in_the_gateway(env, monkeypatch):
+    """One call through a 1A key, one through a 1B key: CAIVA's AI usage holds only the 1A call (its own module);
+    the gateway's figures and request log split them by account."""
+    from grc.models import AIModuleBudget, AITokenBudgetConfig
+    from grc.services import ai_usage_report
+    no_answer_rules(env)
+    caiva, own, k1, k2 = two_accounts(env, monkeypatch)
+    sdk(env, k1["key"]).chat.completions.create(model="caiva-chat", messages=[{"role": "user", "content": "hi"}])
     env["handler"] = lambda r: httpx.Response(200, text=_sse(["Hel", "lo"]), headers={"content-type": "text/event-stream"})
-    list(client.chat.completions.create(model="chat-default", stream=True, messages=[{"role": "user", "content": "hi"}]))
+    list(sdk(env, k1["key"]).chat.completions.create(model="caiva-chat", stream=True,
+                                                     messages=[{"role": "user", "content": "hi"}]))
+    env["handler"] = lambda r: httpx.Response(200, json=_answer(pin=100, pout=50))
+    sdk(env, k2["key"]).chat.completions.create(model="chat-default", messages=[{"role": "user", "content": "hi"}])
+
+    db = env["dbs"]["bank-a"]()
     got = [(u.module_key, u.feature_key, u.attribution_source, u.total_tokens, u.actor_type)
-           for u in env["dbs"]["bank-a"]().query(AIUsageEvent).order_by(AIUsageEvent.id).all()]
-    assert got == [("ai_gateway", "customer_gateway", "model_connection", 17, "api_key"),
-                   ("ai_gateway", "customer_gateway", "model_connection", 12, "api_key")]
+           for u in db.query(AIUsageEvent).order_by(AIUsageEvent.id).all()]
+    assert got == [("ai_gateway", "customer_gateway", "explicit", 17, "api_key"),
+                   ("ai_gateway", "customer_gateway", "explicit", 12, "api_key")]       # the 1B call is not CAIVA's
+    for m in (AITokenBudgetConfig, AIModuleBudget):
+        m.__table__.create(db.get_bind(), checkfirst=True)
+    usage = ai_usage_report.build_overview(db, "24h")
+    assert [(m["module_key"], m["label"], m["tokens"]) for m in usage["modules"]] == \
+        [("ai_gateway", "AI gateway (CAIVA's own model)", 29)]
+    assert usage["summary"]["total_tokens"] == 29 and usage["gateway"]["keys"][0]["key"] == "Laptop on CAIVA"
+
+    ov = api(env).get("/ai-gateway/overview", params={"range": "24h", "by": "account"}).json()
+    assert ov["totals"]["requests"] == 3
+    assert (ov["by_account"]["caiva"]["requests"], ov["by_account"]["caiva"]["tokens_in"]) == (2, 21)
+    assert (ov["by_account"]["own"]["requests"], ov["by_account"]["own"]["tokens_in"]) == (1, 100)
+    assert {b["label"]: b["requests"] for b in ov["breakdown"]["account"]} == {"CAIVA's own": 2, "Your account: Our OpenAI": 1}
+    assert api(env).get("/ai-gateway/overview", params={"account": "own"}).json()["totals"]["requests"] == 1
+    assert api(env).get("/ai-gateway/overview", params={"account": "bad"}).status_code == 422
+
+    page = lambda **p: api(env).get("/ai-gateway/requests", params=p).json()
+    assert [x["account"]["label"] for x in page(account="caiva")["items"]] == ["CAIVA's own", "CAIVA's own"]
+    assert [x["account"]["label"] for x in page(account="own")["items"]] == ["Your account: Our OpenAI"]
+    assert page(account=str(own))["total"] == 1 and page()["total"] == 3
+    assert {a["kind"] for a in page()["facets"]["accounts"]} == {"caiva", "own"}
+
+    mine = api(env).get("/ai-gateway/own-usage", params={"range": "24h"}).json()
+    assert [(a["connection_id"], a["requests"], a["tokens_in"]) for a in mine["accounts"]] == [(own, 1, 100)]
+    assert [(k["name"], k["requests"]) for k in mine["accounts"][0]["keys"]] == [("Bank app", 1)]
+    assert mine["totals"]["requests"] == 1

@@ -55,7 +55,7 @@ _MODULE_LABELS = {
     "documents": "Documents",
     "unclassified": "Unclassified",
     "ai_evaluations": "LLM Evaluations",
-    "ai_gateway": "AI Gateway",
+    "ai_gateway": "AI gateway (CAIVA's own model)",
     "ai_models": "AI provider accounts",
     "ai_observability": "AI Observability",
 }
@@ -201,8 +201,8 @@ def build_overview(db, range_key: str, now: Optional[datetime] = None) -> dict:
 
     # Calls made with a tenant's own model connection (LLM evaluations, the AI gateway) carry their real cost from
     # the model price list; everything else is estimated at the blended rate.
-    conn_module = _connection_spend(db, start, now, [AIUsageEvent.module_key])
-    conn_feature = _connection_spend(db, start, now, [AIUsageEvent.module_key, AIUsageEvent.feature_key])
+    conn_module = _connection_spend(db, start, now, [AIUsageEvent.module_key], with_gateway=True)
+    conn_feature = _connection_spend(db, start, now, [AIUsageEvent.module_key, AIUsageEvent.feature_key], with_gateway=True)
 
     def cost(tokens: float, own: tuple = (0, 0.0)) -> float:
         return round(((tokens - own[0]) / 1_000_000.0) * rate + own[1], 4 if own[1] else 2)
@@ -360,10 +360,13 @@ GATEWAY = "ai_gateway"
 
 
 def _window(start, end) -> tuple:
-    """CAIVA's own features in [start, end): the bank's apps calling through the AI gateway are kept apart
-    (owner 2026-12-14): on CAIVA's key they are their own block (_gateway_use), on the bank's key not CAIVA's bill."""
+    """CAIVA's own usage in [start, end) (owner 2026-12-14): its features, and the bank's apps calling through the AI
+    gateway on CAIVA's own model (1A: the module "AI gateway (CAIVA's own model)"). Gateway calls on the bank's own
+    AI account (1B) are not CAIVA's bill: they are no longer recorded here, and older rows of them are left out."""
+    from .ai_usage import CONNECTION_SOURCE
     return (AIUsageEvent.occurred_at >= start, AIUsageEvent.occurred_at < end,
-            or_(AIUsageEvent.module_key.is_(None), AIUsageEvent.module_key != GATEWAY))
+            or_(AIUsageEvent.module_key.is_(None), AIUsageEvent.module_key != GATEWAY,
+                AIUsageEvent.attribution_source != CONNECTION_SOURCE))
 
 
 def _gateway_use(db, start, end) -> dict:
@@ -394,13 +397,14 @@ def _totals(db, start, end):
     return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
 
 
-def _connection_spend(db, start, end, cols) -> dict:
-    """{group key: (tokens, USD)} of the calls billed to a tenant's own model connection."""
+def _connection_spend(db, start, end, cols, with_gateway: bool = False) -> dict:
+    """{group key: (tokens, USD)} of the calls billed to a tenant's own model connection; with_gateway: also the AI
+    gateway's calls on CAIVA's own model, which are priced from the model price list too (but use CAIVA's quota)."""
     from .ai_usage import CONNECTION_SOURCE
+    priced = AIUsageEvent.attribution_source == CONNECTION_SOURCE
     q = (db.query(*cols, func.coalesce(func.sum(AIUsageEvent.total_tokens), 0),
                   func.coalesce(func.sum(AIUsageEvent.estimated_cost), 0))
-         .filter(*_window(start, end),
-                 AIUsageEvent.attribution_source == CONNECTION_SOURCE)
+         .filter(*_window(start, end), or_(priced, AIUsageEvent.module_key == GATEWAY) if with_gateway else priced)
          .group_by(*cols))
     return {(tuple(r[:-2]) if len(cols) > 1 else r[0]): (int(r[-2] or 0), float(r[-1] or 0)) for r in q.all()}
 

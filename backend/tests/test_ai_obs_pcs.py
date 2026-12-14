@@ -8,7 +8,7 @@ os.environ.setdefault("SESSION_SECRET", "test-ai-obs-pcs-throwaway")
 
 import hashlib
 import json
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -79,10 +79,10 @@ def db():
     s.add_all([sighting(1, 10, BANK_KEY, "OPENAI_API_KEY"),
                sighting(1, 10, "sk-ant-personal-QRST", "ANTHROPIC_API_KEY", gone=AGO, provider="anthropic"),
                sighting(2, 20, BANK_KEY, "OPENAI_API_KEY")])
-    s.add(AiObsNetUsage(tenant_id=1, host_asset_id=11, day=date.today(), service="openai", user_name="bob",
+    s.add(AiObsNetUsage(tenant_id=1, host_asset_id=11, day=AGO.date(), service="openai", user_name="bob",
                         process="chrome.exe", match="dns", origin="agent", first_seen=AGO, last_seen=AGO, minutes=12,
                         connections=30))
-    s.add(AiObsNetUsage(tenant_id=1, host_asset_id=10, day=date.today(), service="anthropic", user_name="alice",
+    s.add(AiObsNetUsage(tenant_id=1, host_asset_id=10, day=AGO.date(), service="anthropic", user_name="alice",
                         process="claude.exe", match="dns", origin="agent", first_seen=AGO, last_seen=AGO, minutes=5,
                         connections=9))
     s.add_all([AiGatewayRequest(tenant_id=1, request_id="r1", created_at=AGO, endpoint="chat", key_name="alice-key",

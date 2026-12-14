@@ -250,7 +250,7 @@ def test_connection_calls_show_their_real_cost_and_stay_out_of_caivas_quota_and_
     assert totals["tokens_month"] == 1_000_000 and totals["calls_today"] == 1
 
 
-def test_gateway_calls_on_caivas_key_are_their_own_block_and_bank_key_calls_are_not_caivas_bill():
+def test_gateway_calls_on_caivas_model_are_a_module_of_caivas_usage_and_bank_key_calls_are_not_caivas_bill():
     from datetime import datetime, timedelta
     from decimal import Decimal
     from sqlalchemy import create_engine
@@ -273,8 +273,11 @@ def test_gateway_calls_on_caivas_key_are_their_own_block_and_bank_key_calls_are_
     db.commit()
 
     out = ai_usage_report.build_overview(db, "24h", now=now)
-    assert [m["module_key"] for m in out["modules"]] == ["helpdesk"]          # CAIVA's features only
-    assert out["summary"]["total_tokens"] == 1_000 and out["quota"]["cycle_used"] == 1_000
+    mods = {m["module_key"]: m for m in out["modules"]}
+    assert list(mods) == ["helpdesk", "ai_gateway"]                         # 1A is CAIVA's own usage; 1B is not
+    assert mods["ai_gateway"]["label"] == "AI gateway (CAIVA's own model)" and mods["ai_gateway"]["tokens"] == 300
+    assert mods["ai_gateway"]["cost"] == pytest.approx(0.01)                 # its price-list cost, not the blended rate
+    assert out["summary"]["total_tokens"] == 1_300 and out["quota"]["cycle_used"] == 1_300
     gw = out["gateway"]
     assert gw["tokens"] == 300 and gw["calls"] == 1 and gw["cost"] == pytest.approx(0.01)   # bank-key call left out
     assert gw["keys"] == [{"key": "Shakoor laptop", "tokens": 300, "calls": 1, "cost": 0.01}]
