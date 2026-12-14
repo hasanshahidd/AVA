@@ -98,14 +98,18 @@ export function CatChip({ c, count }: { c?: string | null; count?: number }) {
 const CHIP = 'inline-flex items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[10.5px] font-semibold';
 
 const TABS = [
-  { href: '/ai/evaluations', label: 'Tests' },
+  { href: '/ai/evaluations/new', label: 'New test' },
+  { href: '/ai/evaluations?results=1', label: 'Results' },
   { href: '/ai/evaluations/datasets', label: 'Question sets' },
   { href: '/ai/evaluations/scorers', label: 'Scorers' },
 ];
 
 export function EvalHeader({ title, sub, actions, how }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; how?: ReactNode }) {
   const path = usePathname() ?? '';
-  const on = (href: string) => (href === '/ai/evaluations' ? !TABS.slice(1).some((t) => path.startsWith(t.href)) : path.startsWith(href));
+  // Results = the list and every test's own page (/ai/evaluations, /ai/evaluations/<id>, compare)
+  const on = (href: string) => (href.startsWith('/ai/evaluations?')
+    ? !['/ai/evaluations/new', '/ai/evaluations/datasets', '/ai/evaluations/scorers'].some((p) => path.startsWith(p))
+    : path.startsWith(href));
   return (
     <div className="flex flex-col gap-2 pb-3">
       <div className="flex flex-wrap items-end justify-between gap-3">

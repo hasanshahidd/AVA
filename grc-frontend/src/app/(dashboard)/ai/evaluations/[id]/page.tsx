@@ -5,6 +5,9 @@
  *  question and answer as a chat with its scores beside it, failed answers first. Admins mark failed answers good or
  *  bad with a reason. Real-usage answers link back to their AI Observability conversation or AI gateway request.
  *  Cancel, resume, run again, export (PDF / JSON evidence), delete. */
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { MD } from '../../observability/sessions/[id]/_timeline';
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -22,6 +25,10 @@ import {
 import { GuardChips } from '../_guard';
 import { Box, BTN, Chip, EvalHeader, Failed, GateChip, INPUT, Loading, PRIMARY, Progress, StatusChip } from '../_ui';
 import { kindLabel, originHref, SourceMark } from '../_real';
+
+// a deploy restarts the server for ~20-30 s: keep retrying (and keep what is on screen) before showing an error
+const RESTART_RETRIES = 10;
+const RESTART_RETRY_MS = 3000;
 
 const PAGE = 50;
 const SHOW = [['all', 'All answers'], ['failed', 'Failed only'], ['error', 'Errors'], ['reviewed', 'Marked by a person']] as const;
@@ -137,13 +144,28 @@ function ReviewBar({ e, r, canEdit, onSaved }: { e: ExperimentFull; r: Result; c
   );
 }
 
+/** Model maths markup read as plain text: \( 12,000 \) -> 12,000, \frac{a}{b} -> a/b, \times -> ×. */
+const plainMath = (t: string) => t
+  .replace(/\\[()[\]]/g, '')
+  .replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '($1)/($2)')
+  .replace(/\\(?:text|mathrm|mathbf)\{([^{}]*)\}/g, '$1')
+  .replace(/\\times/g, '×').replace(/\\cdot/g, '·').replace(/\\div/g, '÷').replace(/\\approx/g, '≈')
+  .replace(/\\leq?/g, '≤').replace(/\\geq?/g, '≥').replace(/\\%/g, '%').replace(/\\,/g, ' ');
+
+/** One chat bubble. AI answers are drawn as Markdown (bold, lists, tables); folded, it shows the first lines and fades out. */
 function Bubble({ who, text, full, tone }: { who: ReactNode; text: string; full: boolean; tone: 'person' | 'ai' | 'error' }) {
   const style = tone === 'person' ? { background: T.soft, borderColor: '#C9D9E8' } : tone === 'error' ? { background: '#FEF2F2', borderColor: '#FECACA' } : { background: '#fff', borderColor: T.border };
+  const fill = (style as { background: string }).background;
   return (
     <div className="flex flex-col gap-1">
       <span className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.05em]" style={{ color: T.muted }}>{who}</span>
-      <p className={`m-0 whitespace-pre-wrap rounded-xl border px-3 py-2 text-[12.5px] leading-relaxed ${full ? '' : 'line-clamp-4'}`}
-        style={{ ...style, color: tone === 'error' ? T.danger : T.text, overflowWrap: 'anywhere' }}>{text}</p>
+      <div className={`relative rounded-xl border px-3 py-2 text-[12.5px] leading-relaxed ${full ? '' : 'max-h-[7.5rem] overflow-hidden'}`}
+        style={{ ...style, color: tone === 'error' ? T.danger : T.text, overflowWrap: 'anywhere' }}>
+        {tone === 'ai'
+          ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{plainMath(text)}</ReactMarkdown>
+          : <div className="whitespace-pre-wrap">{text}</div>}
+        {!full && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-8 rounded-b-xl" style={{ background: `linear-gradient(to bottom, transparent, ${fill})` }} />}
+      </div>
     </div>
   );
 }
@@ -156,7 +178,7 @@ function Item({ e, r, canEdit, onReviewed }: { e: ExperimentFull; r: Result; can
   const o = r.origin;
   const hidden = r.content_status === 'restricted';
   return (
-    <li className="grid gap-3 rounded-xl border bg-white p-3 lg:grid-cols-[minmax(0,1fr)_340px]" style={{ borderColor: r.passed === false ? '#FCA5A5' : T.border }} data-ai-eval-item={r.idx}>
+    <li className="grid items-start gap-3 rounded-xl border bg-white p-3 lg:grid-cols-[minmax(0,1fr)_340px]" style={{ borderColor: r.passed === false ? '#FCA5A5' : T.border }} data-ai-eval-item={r.idx}>
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2 text-[11.5px]" style={{ color: T.muted }}>
           <b style={{ color: T.text }}>#{r.idx + 1}</b>
@@ -199,9 +221,9 @@ function Item({ e, r, canEdit, onReviewed }: { e: ExperimentFull; r: Result; can
                         : <span className="font-semibold" style={{ color: m.passed ? T.success : T.danger }}>{shown(m)} {m.passed ? 'pass' : 'fail'}</span>}
                 </span>
               </div>
-              {m?.status === 'scored' && m.reason && <p className={`m-0 mt-0.5 ${open ? '' : 'line-clamp-2'}`} style={{ color: T.ink2 }}>{m.reason}</p>}
+              {m?.status === 'scored' && m.reason && (open || !m.passed) && <p className={`m-0 mt-0.5 ${open ? '' : 'line-clamp-2'}`} style={{ color: T.ink2 }}>{m.reason}</p>}
               {m?.status === 'error' && <p className="m-0 mt-0.5" style={{ color: T.danger }}>{m.error}</p>}
-              {m?.status === 'n/a' && <p className="m-0 mt-0.5" style={{ color: T.muted }}>Needs reference text; this question has none.</p>}
+              {m?.status === 'n/a' && open && <p className="m-0 mt-0.5" style={{ color: T.muted }}>Needs reference text; this question has none.</p>}
             </li>
           );
         })}
@@ -220,12 +242,13 @@ export default function TestResultsPage() {
   const meta = useQuery({ queryKey: KEYS.meta, queryFn: api.meta });
   const exp = useQuery({
     queryKey: KEYS.exp(id), queryFn: () => api.exp(id), enabled: Number.isFinite(id),
+    retry: RESTART_RETRIES, retryDelay: RESTART_RETRY_MS,
     refetchInterval: (x) => (x.state.data && ACTIVE.includes(x.state.data.status) ? 3000 : false),
   });
   const active = !!exp.data && ACTIVE.includes(exp.data.status);
   const res = useQuery({
     queryKey: [...KEYS.results(id), q], queryFn: () => api.results(id, q),
-    enabled: Number.isFinite(id), refetchInterval: active ? 3000 : false,
+    enabled: Number.isFinite(id), refetchInterval: active ? 3000 : false, retry: RESTART_RETRIES, retryDelay: RESTART_RETRY_MS,
   });
   const failedQ = useQuery({
     queryKey: [...KEYS.results(id), 'failed-count'], queryFn: () => api.results(id, { filter: 'failed', offset: 0, limit: 1 }),
@@ -248,7 +271,7 @@ export default function TestResultsPage() {
       message: `"${exp.data?.name}" and every answer and score are deleted.` });
     if (!ok) return;
     setBusy('delete');
-    try { await api.remove(id); qc.invalidateQueries({ queryKey: KEYS.list }); router.push('/ai/evaluations'); }
+    try { await api.remove(id); qc.invalidateQueries({ queryKey: KEYS.list }); router.push('/ai/evaluations?results=1'); }
     catch (x) { setMsg(errText(x, 'delete this test')); setBusy(''); }
   };
   const exportAs = async (format: 'json' | 'pdf') => {
@@ -258,7 +281,7 @@ export default function TestResultsPage() {
   };
 
   if (!Number.isFinite(id)) return <Failed text="This is not a test address." />;
-  if (exp.isError) return <Failed text={errText(exp.error, 'view this test')} retry={() => exp.refetch()} />;
+  if (exp.isError && !exp.data) return <Failed text={errText(exp.error, 'view this test')} retry={() => exp.refetch()} />;
   if (!exp.data) return <Loading what="the test" />;
   const e = exp.data;
   const real = !!e.data_source;
@@ -352,7 +375,7 @@ export default function TestResultsPage() {
                 ))}
               </div>
             )}>
-            {res.isError ? <Failed text={errText(res.error, 'load the answers')} retry={() => res.refetch()} />
+            {res.isError && !res.data ? <Failed text={errText(res.error, 'load the answers')} retry={() => res.refetch()} />
               : res.isLoading ? <Loading what="the answers" />
                 : (
                   <ol className="m-0 flex list-none flex-col gap-2 p-3">
