@@ -36,7 +36,10 @@ function SourceBox({ ty, s, cfg, setCfg, editable, active, onOpen }:
         <span className={s.connected ? '' : 'opacity-40 grayscale'}><ConnectorLogo provider={s.key} label={s.label} size={36} /></span>
         <span className="min-w-0 flex-1">
           <span className={`block break-words text-[13px] font-semibold leading-5 ${s.connected ? 'text-slate-900' : 'text-slate-400'}`}>{s.label}</span>
-          {s.connected ? <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">Connected</span>
+          {s.connected ? <span className="flex flex-wrap items-center gap-1.5">
+              <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">Connected</span>
+              <GroupChip group={ty.group} />
+            </span>
             : <span className="text-[10.5px] text-slate-400">{s.added ? 'Added, not connected' : 'Not connected'} · connect it first to open it</span>}
         </span>
       </button>
@@ -46,6 +49,32 @@ function SourceBox({ ty, s, cfg, setCfg, editable, active, onOpen }:
           style={{ accentColor: s.connected ? '#005B96' : '#cbd5e1', width: '100%' }} className="cursor-pointer disabled:cursor-not-allowed" />
         <span className={`w-[38px] shrink-0 text-right text-[12px] font-semibold tabular-nums ${s.connected ? 'text-[#005B96]' : 'text-slate-300'}`}>{share.toFixed(0)}%</span>
       </div>
+    </div>
+  );
+}
+
+/** Which assets a connector's fields count on. */
+function GroupChip({ group }: { group: TelType['group'] }) {
+  return (
+    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${group === 'external' ? 'bg-violet-50 text-violet-700' : 'bg-sky-50 text-sky-700'}`}>
+      Counts on {GROUP_LABEL[group]}
+    </span>
+  );
+}
+
+/** The whole formula, from a connector's fields to the asset's final score, with a worked example at the current %. */
+function HowItCounts({ x }: { x: number }) {
+  const step = 'rounded-lg border border-slate-200 bg-slate-50 p-2.5';
+  const ex = Math.round((50 + 50 * 0.4 * (x / 100)) * 10) / 10;
+  return (
+    <div data-tel-formula="" className="space-y-1.5">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">How the final score is made</div>
+      <div className="grid gap-2 text-[11.5px] leading-[1.45] text-slate-700 md:grid-cols-3">
+        <div className={step}><b>1. Connector score (0–100)</b><br />A connector&apos;s ticked fields add up to 100%. On each asset it reports, they give it a score.</div>
+        <div className={step}><b>2. Asset&apos;s connector score (0–100)</b><br />The connectors that report that asset, weighted by their bars. EASM connectors count only on websites, the rest only on internal assets.</div>
+        <div className={step}><b>3. Final score</b><br />Main score + (100 − main score) × connector score × <b>{x.toFixed(0)}%</b>. It never lowers a score.</div>
+      </div>
+      <p className="text-[11px] text-slate-500">Example: main score 50, connector score 40 → 50 + 50 × 40% × {x.toFixed(0)}% = <b>{ex}</b>. Every asset&apos;s final score is in the table at the bottom.</p>
     </div>
   );
 }
@@ -77,7 +106,8 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
 
   return (
     <Box title="Connector data" sub="What connected connectors find on an asset raises its score" data-risk-connector-data=""
-      right={editable ? <button type="button" onClick={() => setCfg(defaults)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50">Reset to defaults</button> : undefined}>
+      right={editable ? <button type="button" onClick={() => setCfg(defaults)} title="Puts every connector bar, ticked field and the 'can add up to' % back to CAIVA's defaults. Nothing changes until you press Save."
+        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50">Reset connector settings</button> : undefined}>
       <div className="space-y-3 border-b border-slate-200 px-4 py-3">
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <label className="flex items-center gap-2 text-[12.5px] font-semibold text-slate-800">
@@ -93,7 +123,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
               onChange={(e) => setCfg({ ...cfg, weight: Number(e.target.value) })} style={{ accentColor: '#005B96', width: '100%' }} className="cursor-pointer disabled:cursor-not-allowed" />
           </div>
         </div>
-        <p className="text-[11px] text-slate-500">Final score = main score + (100 − main score) × connector score × this %. It never lowers a score.</p>
+        <HowItCounts x={cfg.weight} />
         <div className="grid gap-3 md:grid-cols-2">
           {(['internal', 'external'] as const).map((g) => (
             groupConnected(types, g)
@@ -115,7 +145,7 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
               <Icon className="h-4 w-4 text-slate-500" aria-hidden />
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">{ty.label}</h3>
               <span className={`text-[11px] ${connected ? 'font-semibold text-emerald-700' : 'text-slate-400'}`}>{connected} of {ty.sources.length} connected</span>
-              <span className="ml-auto text-[10.5px] text-slate-400">scores {GROUP_LABEL[ty.group]}</span>
+              <span className="ml-auto"><GroupChip group={ty.group} /></span>
             </button>
             {isOpen ? (
               <>

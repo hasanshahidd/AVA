@@ -13,7 +13,7 @@ export const sourceCfg = (cfg: TelConfig, ck: string, src: string): TelSourceCfg
 /** Level 2: the ticked shares of one connector. */
 export const sourceTotal = (cfg: TelConfig, ck: string, src: string) =>
   total(Object.values(sourceCfg(cfg, ck, src).items).filter((e) => e.enabled).map((e) => e.share));
-export const GROUP_LABEL = { internal: 'internal assets', external: 'external assets (EASM)' } as const;
+export const GROUP_LABEL = { internal: 'internal assets', external: 'websites (EASM)' } as const;
 /** Level 1: the bars of the connected connectors of one group. */
 export const groupTotal = (cfg: TelConfig, types: TelType[], group: TelType['group']) =>
   total(types.filter((t) => t.group === group).flatMap((t) => t.sources.filter((s) => s.connected).map((s) => sourceCfg(cfg, t.key, s.key).share)));

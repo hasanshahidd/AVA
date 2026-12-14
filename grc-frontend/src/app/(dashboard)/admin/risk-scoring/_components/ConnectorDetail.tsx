@@ -37,7 +37,7 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
           </p>
           <p className="mt-1 max-w-[680px] text-[11px] leading-[1.45] text-slate-600">
             <b>How it counts:</b> the ticked checks and fields below add up to 100% and give {s.label} a score of 0–100 on each
-            asset it reports. Its bar sets how much that score counts next to the other connectors that report the same asset.
+            {ty.group === 'external' ? ' website' : ' internal asset'} it reports. Its bar sets how much that score counts next to the other connectors that report the same asset.
           </p>
         </div>
         <div className="w-[300px] max-w-full">

@@ -235,6 +235,7 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
         # the assets the change can move: those carrying telemetry, most records first
         index = tel.load_index(db, tenant_id)
         assets = sorted(assets, key=lambda a: (-len(index["by_asset"].get(a.id, [])), a.id))[:PREVIEW_ASSETS]
+    from grc.modules.it_assets.asset_rollup import is_external
     rows = []
     for a in assets:
         base = service._compute_asset_risk_base(db, tenant_id, a, persist=False)
@@ -246,8 +247,10 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
                    for f in new["telemetry"]["factors"] if f["enabled"] and f["state"] == "measured"]
         rows.append({
             "id": a.id, "name": a.name, "base_score": base.get("score"), "telemetry_state": cur["telemetry"]["state"],
+            "is_external": bool(is_external(a)),
             "current": {"score": cur.get("score"), "band": (cur.get("band") or {}).get("label"), "telemetry_points": pts(cur)},
-            "proposed": {"score": new.get("score"), "band": (new.get("band") or {}).get("label"), "telemetry_points": pts(new), "factors": counted},
+            "proposed": {"score": new.get("score"), "band": (new.get("band") or {}).get("label"), "telemetry_points": pts(new), "factors": counted,
+                         "connector_score": round(new["telemetry"]["score"] * 100, 1) if new["telemetry"]["known"] else None},
             "delta": None if cur.get("score") is None or new.get("score") is None else round(new["score"] - cur["score"], 1),
         })
     return {"assets": rows}

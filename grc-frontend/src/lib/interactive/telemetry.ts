@@ -84,9 +84,10 @@ export function groupByConnector<T extends Pick<TelFactor, 'label' | 'category_l
 }
 
 export type TelPreviewRow = {
-  id: number; name: string; base_score: number | null; telemetry_state: TelState;
+  id: number; name: string; base_score: number | null; telemetry_state: TelState; is_external: boolean;
   current: { score: number | null; band: string | null; telemetry_points: number | null };
-  proposed: { score: number | null; band: string | null; telemetry_points: number | null; factors?: TelCountedFactor[] };
+  /** connector_score: the asset's connector score 0-100 (null = no connector reports it) */
+  proposed: { score: number | null; band: string | null; telemetry_points: number | null; factors?: TelCountedFactor[]; connector_score?: number | null };
   delta: number | null;
 };
 
