@@ -48,7 +48,7 @@ export function HealthStrip({ openRequests }: { openRequests: (f: Record<string,
         <p className="mb-2">
           Health comes from your apps&apos; real calls over the last {t.window_minutes} minutes; the gateway sends no test traffic of its own.
           Only successes and provider faults count toward the error rate: refused keys, budget or rate limits, guardrail blocks and requests
-          the provider rejected as malformed do not. Use <b>Test</b> on the Routes tab to try a route by hand.
+          the provider rejected as malformed do not. Use <b>Test</b> on Providers &amp; routes to try a route by hand.
         </p>
         <HealthRules t={t} />
       </HowThisWorks>

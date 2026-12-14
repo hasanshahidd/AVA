@@ -238,7 +238,7 @@ export function KeyWatch({ conn, ro, onSaved, onOpen }: { conn: ConnWatch; ro: b
   );
 }
 
-/** Used by the Providers tab to refresh both lists after a watch change. */
+/** Used by Providers & routes to refresh both lists after a watch change. */
 export function useRefreshKeys() {
   const qc = useQueryClient();
   return () => qc.invalidateQueries({ queryKey: ['ai-keys'] });

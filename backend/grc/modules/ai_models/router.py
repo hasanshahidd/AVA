@@ -184,7 +184,7 @@ def delete_connection(conn_id: int, request: Request, db: Session = Depends(get_
     c = _one(db, tid, conn_id)
     if c.source == service.CAIVA_SOURCE:
         raise HTTPException(422, "CAIVA's own AI is built in and costs nothing until a gateway key uses it: "
-                                 "turn its routes off (AI gateway > Routes) to stop it.")
+                                 "turn its routes off (AI gateway > Providers & routes) to stop it.")
     _audit(request, db, user, tid, "delete", c, f"Deleted the AI model connection {c.name}", service.audited(c), None,
            bool(c.api_key_enc))
     db.delete(c)

@@ -77,7 +77,7 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
               </label>
             ))}
           </div>
-        ) : <p className="ml-6 text-[12px]" style={{ color: T.muted }}>No routes yet: add one on the Routes tab.</p>)}
+        ) : <p className="ml-6 text-[12px]" style={{ color: T.muted }}>No routes yet: add one on Providers &amp; routes.</p>)}
       </fieldset>
       <fieldset className="grid grid-cols-3 gap-3">
         <legend className="col-span-3 mb-1 text-[12px] font-semibold">Monthly budget (calendar month, UTC) <span className="font-normal" style={{ color: T.muted }}>· empty = none</span></legend>

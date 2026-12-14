@@ -1,14 +1,13 @@
 'use client';
 
-/** Overview tab: "Health now", then (once set up) totals against the previous period, traffic split by key / model /
+/** Start tab: the gateway's two ways (CAIVA's AI / your own key) with their steps, "Health now", then totals against the previous period, traffic split by key / model /
  *  app / user, latency and errors, tokens in vs out, cost, and one table grouped by key, app, user, model or PC.
- *  Before anything is set up it shows the three setup steps instead of empty charts. Clicking a row opens the
+ *  Clicking a row opens the
  *  request log filtered to it; a PC opens its asset page. */
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Check } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   AXIS, Chart, CostChart, KpiTile, LATENCY_LEGEND, LatencyErrorChart, Legend, TIP, TOKENS_LEGEND,
@@ -16,8 +15,9 @@ import {
 } from '@/components/ai/charts';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
-import { QK, errText, getKeys, getOverview, getRoutes, type GroupBy, type HostRow, type Metric, type Overview, type Range, type SplitBy } from './_api';
+import { QK, errText, getOverview, type GroupBy, type HostRow, type Metric, type Overview, type Range, type SplitBy } from './_api';
 import { HealthStrip } from './_health';
+import { StartCases } from './_start';
 import { Empty, Failed, Loading, Segmented, TD, TH, compact, pct, when } from '@/components/ai/ui';
 import { BlockButton, CostTotal, money, useBlocking } from './_parts';
 import { BrandLogo } from '@/components/ui/BrandLogo';
@@ -154,35 +154,11 @@ function GroupTable({ d, metric, openRequests }: { d: Overview; metric: Metric; 
   );
 }
 
-/** The three setup steps, each ticked once done. */
-function Setup({ steps }: { steps: { done: boolean; title: string; text: string; action: ReactNode }[] }) {
-  return (
-    <Box title="Set up the gateway" sub="Three steps, then your apps call CAIVA instead of the provider." data-setup>
-      <ol className="grid gap-3 p-4 md:grid-cols-3">
-        {steps.map((s, i) => (
-          <li key={s.title} className="flex flex-col gap-2 rounded-lg border p-3" style={{ borderColor: s.done ? '#A7F3D0' : T.border, background: s.done ? '#F0FDF4' : '#fff' }}>
-            <span className="flex items-center gap-2 text-[13px] font-bold" style={{ color: T.text }}>
-              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-[12px] font-bold"
-                style={s.done ? { background: T.success, color: '#fff' } : { background: T.track, color: T.ink2 }}>
-                {s.done ? <Check size={13} aria-label="Done" /> : i + 1}
-              </span>
-              {s.title}
-            </span>
-            <p className="text-[12.5px]" style={{ color: T.muted }}>{s.text}</p>
-            {!s.done && <div>{s.action}</div>}
-          </li>
-        ))}
-      </ol>
-    </Box>
-  );
-}
-export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, openRequests, goRoutes, goKeys }: {
+export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, openRequests, goProviders, goKeys, openConnect }: {
   range: Range; setRange: (r: Range) => void; by: SplitBy; setBy: (b: SplitBy) => void; metric: Metric; setMetric: (m: Metric) => void;
-  openRequests: (f: Record<string, string>) => void; goRoutes: () => void; goKeys: () => void;
+  openRequests: (f: Record<string, string>) => void; goProviders: () => void; goKeys: () => void; openConnect: () => void;
 }) {
   const q = useQuery({ queryKey: QK.overview(range, by, metric), queryFn: () => getOverview(range, by, metric), refetchInterval: 60_000 });
-  const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
-  const keys = useQuery({ queryKey: QK.keys, queryFn: getKeys });
   const d = q.data;
   const controls = (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2" data-overview-controls>
@@ -193,29 +169,15 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
   );
   if (q.isError) return <div className="flex flex-col gap-3">{controls}<Failed message={errText(q.error, 'view')} onRetry={() => q.refetch()} /></div>;
   if (!d) return <div className="flex flex-col gap-3">{controls}<Loading what="the gateway overview" /></div>;
-  const link = (text: string, onClick: () => void) => (
-    <button type="button" onClick={onClick} className={`text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>{text}</button>
-  );
-  const steps = [
-    { done: !!routes.data?.connections.length, title: 'Connect your AI provider',
-      text: 'Give CAIVA the bank\'s OpenAI, Anthropic or other provider key once, as an AI model connection. It never leaves the server.',
-      action: <Link href="/ai/gateway?tab=providers" className={`text-[12.5px] font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}>Add a model connection</Link> },
-    { done: !!routes.data?.routes.length, title: 'Add a route',
-      text: 'A route is the model name your apps send; it points at a connection and a model.', action: link('Add a route', goRoutes) },
-    { done: !!keys.data?.keys.some((k) => k.status === 'active'), title: 'Issue gateway keys',
-      text: 'One key per app, team or person, with its own routes, budget and limits.', action: link('Issue keys', goKeys) },
-  ];
-  const setUp = routes.data && keys.data ? steps.every((s) => s.done) : true;
   const none = d.totals.requests === 0 && d.previous.requests === 0;
   const metricName = METRICS.find((m) => m.value === metric)?.label ?? 'Requests';
   const splitName = SPLITS.find((s) => s.value === by)?.label.toLowerCase() ?? 'model';
   return (
     <div className="flex flex-col gap-3 pb-4" data-ai-gateway-overview>
+      <StartCases goProviders={goProviders} goKeys={goKeys} openConnect={openConnect} />
       <HealthStrip openRequests={openRequests} />
-      {!setUp && none ? <Setup steps={steps} /> : (
-        <>
+      <>
           {controls}
-          {!setUp && <Setup steps={steps} />}
           <div className="grid grid-cols-4 gap-2 xl:grid-cols-7">{kpis(d.totals, d.previous).map((k) => <KpiTile key={k.label} k={k} />)}</div>
           {none ? (
             <Box title="No traffic yet">
@@ -227,7 +189,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
             <>
               <div className="grid min-w-0 gap-3 lg:grid-cols-2">
                 <Box title={`${metricName} by ${splitName}`} sub={d.totals.unpriced_requests && metric === 'cost'
-                  ? `${d.totals.unpriced_requests.toLocaleString()} requests used a model without a price: set prices in the Providers tab.` : undefined}>
+                  ? `${d.totals.unpriced_requests.toLocaleString()} requests used a model without a price: set prices in Providers & routes.` : undefined}>
                   <Legend items={(d.split?.groups ?? []).map((g, i) => ({ label: g, color: g === 'Other' ? OTHER : PALETTE[i % PALETTE.length] }))} />
                   <TrafficChart d={d} metric={metric} />
                 </Box>
@@ -246,8 +208,7 @@ export function OverviewTab({ range, setRange, by, setBy, metric, setMetric, ope
               <GroupTable d={d} metric={metric} openRequests={openRequests} />
             </>
           )}
-        </>
-      )}
+      </>
     </div>
   );
 }

@@ -101,7 +101,7 @@ export type Bypass = {
   programs: number; advice: string; rows: BypassRow[]; can_edit: boolean;
 };
 
-export type Connection = { id: number; name: string; provider: string; provider_label: string; models: string[] };
+export type Connection = { id: number; name: string; provider: string; provider_label: string; models: string[]; source?: string | null };
 export type Route = {
   id: number; name: string; connection_id: number; model: string; description: string | null; max_output_tokens: number | null;
   enabled: boolean; created_at: string; updated_at: string; connection: { id: number; name: string; provider: string; provider_label: string } | null;

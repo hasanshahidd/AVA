@@ -518,7 +518,7 @@ def list_routes(db: Session = Depends(get_db), user=Depends(require_view)):
     ensure_caiva(db, tid)   # CAIVA's AI is built in (case 1a): its route is there before anyone adds one
     return {"routes": stats.routes_listed(db, tid), "can_edit": check_permission(user, db, EDIT),
             "connections": [{"id": c.id, "name": c.name, "provider": c.provider,
-                             "provider_label": PROVIDERS.get(c.provider, c.provider), "models": list(c.models or [])}
+                             "provider_label": PROVIDERS.get(c.provider, c.provider), "models": list(c.models or []), "source": c.source}
                             for c in listed(db, tid)]}
 
 

@@ -142,7 +142,7 @@ function attentionItems(d: AiOverview, s: UsageSummary | undefined, masking: boo
   if (bypassPcs) out.push({ key: 'bypass', where: 'AI gateway > Bypassing the gateway', tone: 'warning', href: '/ai/gateway?tab=bypass', action: 'See them', label: 'PCs calling AI providers around the gateway',
     text: <><b>{plural(bypassPcs, 'PC')}</b> call AI providers around the gateway (last 7 days)</>,
     detail: `${names(bypass!.rows.map((r) => r.service_name))} · ${plural(bypass!.programs, 'program')}` });
-  if (d.governance && d.gateway && !d.gateway.routes.length) out.push({ key: 'gateway', where: 'AI gateway > Routes', tone: 'info', href: '/ai/gateway?tab=routes', action: 'Set up', label: 'Set up the AI gateway',
+  if (d.governance && d.gateway && !d.gateway.routes.length) out.push({ key: 'gateway', where: 'AI gateway > Providers & routes', tone: 'info', href: '/ai/gateway?tab=routes', action: 'Set up', label: 'Set up the AI gateway',
     text: <><b>AI gateway</b> not set up</>, detail: <>Staff reach AI providers with their own keys, outside CAIVA&apos;s guardrails</> });
   if (s && !s.totals.turns && !s.apps.length) out.push({ key: 'usage', where: 'AI Observability > Connect', tone: 'info', href: '/ai/observability?tab=onboarding', action: 'Set up', label: 'Connect AI usage',
     text: <><b>No AI usage</b> read yet</>, detail: <>Connect the CAIVA agent or an app&apos;s telemetry to see who uses AI and how</> });
