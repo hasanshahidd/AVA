@@ -2725,6 +2725,8 @@ const DELETE_IMPACT_LABELS: Record<string, string> = {
   ai_eval_jobs: 'AI evaluation jobs',
   ai_net_usage: 'AI network usage days',
   ai_items: 'AI inventory items',
+  ai_keys: 'AI keys seen on it',
+  ai_gateway: 'AI gateway calls from it',
   findings: 'vulnerability findings (only on this asset)',
   risk_history: 'risk history points',
   cis_results: 'CIS benchmark results',
@@ -2733,6 +2735,7 @@ const DELETE_IMPACT_LABELS: Record<string, string> = {
   software_inventory: 'software inventory records',
   contract_links: 'contract links',
   agents: 'agents',
+  notes: 'notes',
 };
 
 function DeleteConfirmModal({

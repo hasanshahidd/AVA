@@ -3,7 +3,8 @@ items, findings that are only on it, network / config / pentest history, so a re
 of inheriting a deleted PC's results.
 
 PURGE  rows that are about this asset alone: deleted, with whatever points at them through a foreign key.
-DETACH shared records: kept, their pointer to the asset cleared (a suggested AI host, a pentest audit line).
+DETACH shared records: kept, their pointer to the asset cleared (a suggested AI host, a pentest audit line);
+       JSON id lists on shared records (policy exceptions, BIA, scopes ...) lose the asset's id.
        Help Desk tickets on the asset's CMDB CI get an internal note; a ticket auto-raised from a finding that
        goes with the asset is cancelled. The CI itself is retired by the CMDB sync (asset left the inventory).
 
@@ -36,6 +37,11 @@ _PURGE: Tuple[Tuple[str, str, str], ...] = (
     ("ai_items", "grc_ai_criticality_items", "tenant_id = :tid AND host_asset_id = :aid"),
     ("ai_items", "grc_ai_approvals", "tenant_id = :tid AND asset_id = :aid"),
     ("ai_items", "grc_ai_repo_webhooks", "tenant_id = :tid AND asset_id = :aid"),
+    ("ai_items", "grc_ai_recommendations", "tenant_id = :tid AND entity_type = 'it_asset' AND entity_id = :aid_s"),
+    ("ai_keys", "grc_ai_key_sightings", "tenant_id = :tid AND host_asset_id = :aid"),
+    # the PC's gateway calls (payloads go with them); key budgets live in grc_ai_gateway_key_usage, untouched
+    ("ai_gateway", "grc_ai_gateway_requests", "tenant_id = :tid AND host_asset_id = :aid"),
+    ("ai_gateway", "grc_ai_gateway_refusals", "tenant_id = :tid AND host_asset_id = :aid"),
     ("findings", "grc_vulnerabilities", "tenant_id = :tid AND id = ANY(:vids)"),
     ("findings", "grc_reachability_snapshots", "tenant_id = :tid AND asset_id = :aid"),
     ("risk_history", "grc_asset_risk_snapshots", "tenant_id = :tid AND asset_id = :aid"),
@@ -45,6 +51,7 @@ _PURGE: Tuple[Tuple[str, str, str], ...] = (
     ("pentest_results", "grc_pentest_run_findings", "tenant_id = :tid AND asset_id = :aid"),
     ("pentest_results", "grc_pentest_run_assets", "tenant_id = :tid AND asset_id = :aid"),
     ("pentest_results", "grc_pentest_scan_jobs", "tenant_id = :tid AND asset_id = :aid"),
+    ("pentest_results", "grc_pentest_exploit_plan", "tenant_id = :tid AND asset_id = :aid"),
     ("network_data", "grc_net_alarms", "tenant_id = :tid AND asset_id = :aid"),
     ("network_data", "grc_net_events", "tenant_id = :tid AND asset_id = :aid"),
     ("network_data", "grc_net_device_state", "tenant_id = :tid AND asset_id = :aid"),
@@ -58,6 +65,7 @@ _PURGE: Tuple[Tuple[str, str, str], ...] = (
     ("network_data", "grc_net_flow_rollups", "tenant_id = :tid AND exporter_asset_id = :aid"),
     ("software_inventory", "grc_sbp_asset_inventory", "tenant_id = :tid AND asset_id = :aid"),
     ("contract_links", "grc_contract_assets", "tenant_id = :tid AND asset_id = :aid"),
+    ("notes", "grc_entity_notes", "tenant_id = :tid AND entity_type = 'asset' AND entity_id = :aid"),
     # deleted by _purge_asset_references; listed here for the impact count only
     ("agents", "grc_compliance_agents", "tenant_id = :tid AND asset_id = :aid"),
 )
@@ -68,6 +76,23 @@ _DETACH = (
     ("grc_ai_obs_sources", "suggested_host_id", "tenant_id = :tid AND suggested_host_id = :aid"),
     ("grc_ai_obs_rule_hits", "judged_host_id", "tenant_id = :tid AND judged_host_id = :aid"),
     ("grc_pentest_event_log", "asset_id", "tenant_id = :tid AND asset_id = :aid"),   # API audit trail
+    ("grc_ai_gateway_blocked_hosts", "host_asset_id", "tenant_id = :tid AND host_asset_id = :aid"),  # block is by IP
+    ("grc_ai_model_connections", "ai_item_ref", "tenant_id = :tid AND ai_item_ref LIKE :aref"),  # "{host}:{key}"
+)
+
+# JSON lists of asset ids on shared records: the id is taken out, the record stays.
+# LINKS: an empty list means "no assets". SCOPES: an empty list means "every asset", so the last id stays
+# there (it matches nothing now) instead of widening the scope.
+_JSON_LINKS = (
+    ("grc_policy_exceptions", "linked_asset_ids"), ("grc_compliance_assessment_documents", "linked_asset_ids"),
+    ("grc_compliance_assessment_documents", "asset_levels"), ("grc_compliance_assessment_document_items", "asset_status"),
+    ("grc_nca_risk_entries", "linked_asset_ids"), ("grc_nca_vuln_entries", "linked_asset_ids"),
+    ("grc_bcm_bia_records", "linked_asset_ids"), ("grc_net_sites", "asset_ids"), ("grc_net_services", "asset_ids"),
+)
+_JSON_SCOPES = (
+    ("grc_plugin_asset_scopes", "asset_ids"), ("grc_vulnerability_reports", "asset_scope_ids"),
+    ("grc_advisory_match_sessions", "scope_asset_ids"), ("grc_net_maintenance", "asset_ids"),
+    ("grc_scheduled_reports", "scope.asset_ids"),
 )
 
 # Findings on this asset ONLY: one on several assets stays and just loses this asset's link.
@@ -105,7 +130,7 @@ def _tables(cols: Set[Tuple[str, str]]) -> Set[str]:
 
 def _params(db: Session, asset, cols) -> Dict:
     from grc.modules.ai_observability.local_usage import USAGE_SOURCES
-    p = {"aid": asset.id, "tid": asset.tenant_id,
+    p = {"aid": asset.id, "tid": asset.tenant_id, "aid_s": str(asset.id), "aref": f"{asset.id}:%",
          "fps": [hashlib.sha256(f"local|{asset.id}|{k}".encode()).hexdigest() for k in USAGE_SOURCES]}
     have = _tables(cols)
     p["vids"] = ([v for (v,) in db.execute(text(_OWN_VULNS), p).all()]
@@ -163,6 +188,50 @@ def _delete(db: Session, cols, table: str, where: str, p: Dict, path: Tuple[str,
     return db.execute(text(f"DELETE FROM {table} WHERE {where}"), p).rowcount
 
 
+def _without(value, aid: int, keep_last: bool):
+    """value (list of ids, or dict keyed by id) without aid; None when aid is not in it or keep_last stops it."""
+    if isinstance(value, dict):
+        out = {k: v for k, v in value.items() if str(k) != str(aid)}
+    elif isinstance(value, list):
+        out = [v for v in value if str(v) != str(aid)]
+    else:
+        return None
+    if len(out) == len(value) or (keep_last and not out):
+        return None
+    return out
+
+
+def _strip_json_ids(db: Session, cols, p: Dict) -> int:
+    """Take the asset's id out of the JSON id lists on shared records (_JSON_LINKS / _JSON_SCOPES)."""
+    import json
+    changed = 0
+    for keep_last, pairs in ((False, _JSON_LINKS), (True, _JSON_SCOPES)):
+        for table, path in pairs:
+            col, _, sub = path.partition(".")
+            if (table, col) not in cols:
+                continue
+            tenant = " AND tenant_id = :tid" if (table, "tenant_id") in cols else ""
+            rows = db.execute(text(f"SELECT id, {col} FROM {table} WHERE CAST({col} AS TEXT) LIKE :like{tenant}"),
+                              {**p, "like": f"%{p['aid']}%"}).all()
+            for rid, raw in rows:
+                doc = json.loads(raw) if isinstance(raw, str) else raw
+                inner = doc.get(sub) if sub and isinstance(doc, dict) else doc
+                new = _without(inner, p["aid"], keep_last)
+                if new is None:
+                    continue
+                doc = {**doc, sub: new} if sub else new
+                db.execute(text(f"UPDATE {table} SET {col} = CAST(:v AS {_json_type(db, table, col)}) WHERE id = :id"),
+                           {"v": json.dumps(doc), "id": rid})
+                changed += 1
+    return changed
+
+
+def _json_type(db: Session, table: str, col: str) -> str:
+    t = db.execute(text("SELECT data_type FROM information_schema.columns WHERE table_schema = current_schema() "
+                        "AND table_name = :t AND column_name = :c"), {"t": table, "c": col}).scalar()
+    return {"jsonb": "JSONB", "json": "JSON"}.get(t, "TEXT")
+
+
 def _close_tickets(db: Session, asset, auto: List[int], noted: List[int]) -> None:
     from grc.models import HDTicket, HDTicketComment
     from grc.modules.helpdesk_native import tickets as hd
@@ -193,6 +262,7 @@ def purge_asset_data(db: Session, asset) -> Dict[str, int]:
     for table, col, where in _DETACH:
         if (table, col) in cols:
             db.execute(text(f"UPDATE {table} SET {col} = NULL WHERE {where}"), p)
+    _strip_json_ids(db, cols, p)
     out: Dict[str, int] = {}
     db.info["basis_stale"] = True               # raw SQL skips the ORM hooks: the finding-basis cache clears on commit
     for key, table, where in _PURGE:

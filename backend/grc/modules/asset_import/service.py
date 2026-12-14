@@ -251,14 +251,14 @@ def undo(db: Session, tenant_id: int, batch_id: str) -> Dict[str, Any]:
         a for a in rows
         if (getattr(a, "platform_properties", None) or {}).get("import_batch") == batch_id
     ]
+    from grc.routers.assets_router import remove_asset   # the same full delete as the inventory's Delete
     deleted = failed = 0
     for a in victims:
         try:
-            db.delete(a)
-            db.flush()
+            with db.begin_nested():
+                remove_asset(db, a)
             deleted += 1
         except Exception:  # noqa: BLE001
-            db.rollback()
             failed += 1
     db.commit()
     return {
