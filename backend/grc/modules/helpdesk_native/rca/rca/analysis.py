@@ -253,7 +253,7 @@ def _not_set_up(tenant_id: str) -> str:
     except AIUnavailable as exc:
         return f"{exc} Only the evidence was collected."
     if settings is not None and not settings.ready:
-        return "The AI service has no API key (Administration → AI provider), so only the evidence was collected."
+        return "The AI service has no API key, so only the evidence was collected."
     return "AI is not set up (OPENAI_API_KEY), so only the evidence was collected."
 
 

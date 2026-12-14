@@ -280,7 +280,7 @@ def check_job(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str, Any]:
     if not name:
         raise Invalid("Name the job.")
     if get_connection(db, tid, body.get("judge_connection_id")) is None:
-        raise Invalid("Choose one of your AI model connections as the judge.")
+        raise Invalid("Choose one of your AI provider accounts as the judge.")
     model = str(body.get("judge_model") or "").strip()[:200]
     if not model:
         raise Invalid("Enter the judge model.")
@@ -300,7 +300,7 @@ def check_job(db: Session, tid: int, body: Dict[str, Any]) -> Dict[str, Any]:
     conn = get_connection(db, tid, body.get("judge_connection_id"))
     if pricing.price(getattr(conn, "provider", None) or "", model, pricing.tenant_overrides(db, tid)) is None:
         raise Invalid(f"{model} has no known price, so the job's spend cannot be capped: set its price in "
-                      f"Administration > AI model connections first.")
+                      f"Administration > AI provider accounts first.")
     return {"name": name, "enabled": body.get("enabled") is not False, "source_id": body.get("source_id") or None,
             "judge_connection_id": body["judge_connection_id"], "judge_model": model, "scorers": scorers,
             "sample_pct": sample, "max_turns_per_run": turns, "max_usd_per_day": float(usd)}

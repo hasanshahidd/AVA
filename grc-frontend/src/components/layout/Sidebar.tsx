@@ -21,7 +21,6 @@ import {
   BarChart3,
   Target,
   Activity,
-  Radio,
   AlertCircle,
   Bug,
   GitPullRequest,
@@ -30,7 +29,6 @@ import {
   Calendar,
   CheckCircle,
   Bot,
-  Cpu,
   FolderKanban,
   ListTodo,
   ShieldCheck,
@@ -495,14 +493,9 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   { id: 'audit',            label: 'Audit Logs',            icon: ScrollText },
   // Main score weights + connector data weights (was the Risk Posture "Tune risk weights" popup).
   { id: 'risk-scoring',     label: 'Risk scoring',          icon: SlidersHorizontal, href: '/admin/risk-scoring' },
-  // Runtime safety around CAIVA's own AI features (settings + activity), next to /admin/ai-usage.
+  // CAIVA's own AI (every feature, the Help Desk included, uses the server's key): what it spent and did, and its guardrails.
+  { id: 'ai-usage',         label: "CAIVA's own AI usage",  icon: Activity,    href: '/admin/ai-usage' },
   { id: 'ai-guardrails',    label: 'AI Guardrails',         icon: ShieldAlert, href: '/admin/ai-guardrails' },
-  // r16: the tenant's AI service, model and API key (Help Desk AI features); server env when nothing is saved.
-  { id: 'ai-provider',      label: 'AI Provider',           icon: Bot,         href: '/admin/ai-provider' },
-  // F17a: the model providers LLM evaluations and the customer AI gateway call (not CAIVA's own AI).
-  { id: 'ai-models',        label: 'AI Model Connections',  icon: Cpu,         href: '/admin/ai-models' },
-  // AI Observability's text capture / keep-time, and ingest keys for apps that send their own usage data (OpenTelemetry).
-  { id: 'ai-telemetry',     label: 'AI Telemetry',          icon: Radio,       href: '/admin/ai-telemetry' },
   // Advisory automation settings open from the Advisories page (its Settings link), not from this menu.
   // Whole-platform backup (every tenant's database + uploads): only the operator tenant's Administrators see it.
   { id: 'backups',          label: 'Backups',               icon: DatabaseBackup, href: '/admin/backups' },

@@ -43,7 +43,7 @@ export const AI_LOGOS: Readonly<Record<string, string>> = {
   'go-sashabaranov-go-openai': 'openai', 'go-openai-openai-go': 'openai', 'go-anthropics-anthropic-sdk-go': 'anthropic',
   'go-google-generative-ai-go': 'gemini', 'go-genai': 'gemini', 'go-tmc-langchaingo': 'langchain', 'go-ollama-ollama': 'ollama',
   'go-mark3labs-mcp-go': 'mcp', 'go-modelcontextprotocol-go-sdk': 'mcp',
-  // model-connection providers (Administration → AI model connections)
+  // model-connection providers (AI gateway → Providers)
   openai: 'openai', azure_openai: 'azure-ai', anthropic: 'anthropic', xai: 'xai', huggingface_tgi: 'huggingface',
   // vendors as the AI catalogue names them (AI Overview "By provider")
   anysphere: 'cursor', github: 'github-copilot', google: 'gemini', alphabet: 'gemini', amazon: 'aws', aws: 'aws',

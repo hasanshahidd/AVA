@@ -350,7 +350,7 @@ function ScoringOff() {
     <Box title="Automatic scoring is off" sub="An AI judge can score a share of new answers every hour, within a daily cost cap" data-obs-scoring-off="">
       <p className="px-4 py-3 text-[12.5px]" style={{ color: T.ink2 }}>
         {noJudge ? <>No judge is set up: connect a model to act as the judge in{' '}
-          <Link href="/admin/ai-models" className={link} style={{ color: T.base }}>AI Model Connections</Link>, then create a scoring job here.</>
+          <Link href="/ai/gateway?tab=providers" className={link} style={{ color: T.base }}>AI gateway → Providers</Link>, then create a scoring job here.</>
           : <>No scoring job yet: pick a judge model and the <Link href="/ai/evaluations/scorers" className={link} style={{ color: T.base }}>scorers</Link> to use.</>}
         {' '}Only answers whose text was kept can be scored.
         {!noJudge && q.data.can_edit && <button type="button" className={`${primary} ml-2`} style={{ background: T.base }} onClick={() => setOpen(Date.now())}>

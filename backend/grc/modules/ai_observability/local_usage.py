@@ -918,6 +918,18 @@ class _Store:
                                                     AiObsSession.session_key == sk[:128]).first())
         return s
 
+    def _has_people(self, s: Optional[AiObsSession]) -> bool:
+        """A stored row holds a person's prompt (an app's job holds only its own, even when its model call made a turn)."""
+        if s is None or not s.turns or s.id is None:
+            return False
+        T, P = AiObsTurn, AiObsPayload
+        if self.db.query(T.id).filter(T.session_id == s.id, T.by_person.is_(True)).first() is not None:
+            return True
+        prompts = self.db.query(P.text).join(T, T.id == P.turn_id).filter(T.session_id == s.id, P.role == "prompt")
+        texts = [t or "" for (t,) in prompts.limit(50)]
+        # no prompt text stored (text capture off): its turns are taken as a person's, as before
+        return not texts or any(not t.startswith(_APP_JOB) for t in texts)
+
     def _root(self, s: Optional[AiObsSession]) -> Optional[AiObsSession]:
         """The chat a row is part of (the row itself when it is one); None: not a chat, or its chat was deleted."""
         for _ in range(8):
@@ -993,7 +1005,7 @@ class _Store:
         keys: Dict[str, Optional[str]] = {}
         for sk, rs in by.items():
             own = self._row(sk)
-            if any(r.kind == "session" and r.data.get("app_job") for r in rs) and not (own is not None and own.turns):
+            if any(r.kind == "session" and r.data.get("app_job") for r in rs) and not self._has_people(own):
                 if own is not None and own.merged_into is None:
                     own.merged_into = 0           # stored before jobs were told apart: kept, no longer listed
                 keys[sk] = None

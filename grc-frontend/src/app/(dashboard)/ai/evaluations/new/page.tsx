@@ -141,11 +141,11 @@ const SOURCE_TEXT: Record<RealSource, { title: string; text: string; off: string
       ['Come back here once your apps have made some calls: their replies can then be scored', '', ''],
     ] },
   observability: { title: 'AI Observability conversations', text: 'Turns of the AI apps and agents that report to AI Observability, with their captured text.',
-    off: 'AI Observability is not capturing prompt and reply text (it is off by default), so only turns captured earlier can be scored.', where: '/admin/ai-telemetry', home: '/ai/observability',
+    off: 'AI Observability is not capturing prompt and reply text (it is off by default), so only turns captured earlier can be scored.', where: '/ai/observability?settings=1', home: '/ai/observability',
     empty: 'AI Observability is not capturing prompt and reply text yet',
     setup: [
       ['Connect your AI app or agent to AI Observability', '/ai/observability', 'Open AI Observability'],
-      ['In Administration, AI telemetry, turn on keeping prompt and reply text (off by default)', '/admin/ai-telemetry', 'AI telemetry settings'],
+      ['In AI Observability → Settings, turn on keeping prompt and reply text (off by default)', '/ai/observability?settings=1', 'AI Observability settings settings'],
       ['Come back here once your apps have had some conversations: they can then be scored', '', ''],
     ] },
 };
@@ -420,7 +420,7 @@ export default function NewExperimentPage() {
         <div className="flex flex-col gap-3 pb-4">
           {!m.connections.length && (
             <p className="rounded-md border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FDE68A', background: '#FFFBEB', color: T.warning }}>
-              There is no model connection yet. <Link href="/admin/ai-models" className="font-semibold underline">Add one under Administration → AI model connections</Link>, then come back.
+              There is no model connection yet. <Link href="/ai/gateway?tab=providers" className="font-semibold underline">Add one under AI gateway → Providers</Link>, then come back.
             </p>
           )}
 

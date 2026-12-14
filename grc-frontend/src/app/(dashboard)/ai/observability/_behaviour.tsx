@@ -7,7 +7,7 @@ import { useUrlState } from '@/lib/interactive/nav';
 import { T } from '@/lib/interactive/tokens';
 import { QK, getBehaviour, type AgentBehaviour, type Filters, type Range } from './_api';
 import { GraphTab } from './_agents';
-import { StillReading, useReadingNote } from './_reading';
+import { StillReading, useReadingNote, useSources } from './_reading';
 import { Box, Empty, Failed, Loading, Segmented, compact, pct } from './_ui';
 
 const VIEWS = [{ value: 'behaviour', label: 'Behaviour' }, { value: 'graph', label: 'Who called what' }] as const;
@@ -26,10 +26,21 @@ export function plainWords(a: AgentBehaviour & { loop_turn_count?: number }): st
   return parts.join(' · ');
 }
 
-function AgentCard({ a }: { a: AgentBehaviour & { loop_turn_count?: number } }) {
+/** "mcp__Claude_Browser__javascript_tool" -> javascript_tool on server Claude_Browser; any other tool as it is. */
+export function toolParts(tool: string): { name: string; server: string | null } {
+  const m = /^mcp__(.+?)__(.+)$/.exec(tool);
+  return m ? { name: m[2], server: m[1] } : { name: tool, server: null };
+}
+
+/** The MCP server a tool came from, as a small grey tag. */
+function ServerTag({ server }: { server: string | null }) {
+  return server ? <span className="min-w-[2.5em] shrink-[8] truncate rounded px-1 text-[10.5px]" style={{ background: T.track, color: T.muted }}>{server}</span> : null;
+}
+
+function AgentCard({ a, pc }: { a: AgentBehaviour & { loop_turn_count?: number }; pc: string | null }) {
   const shown = a.loop_turns.length;
   return (
-    <Box title={a.label} sub={`${a.kind === 'subagent' ? 'Sub-agent' : 'Agent'} · ${compact(a.turns)} questions · ${compact(a.model_calls)} model calls · ${compact(a.tool_calls)} tool steps`}
+    <Box title={pc ? `${a.label} · ${pc}` : a.label} sub={`${a.kind === 'subagent' ? 'Sub-agent' : 'Agent'} · ${compact(a.turns)} questions · ${compact(a.model_calls)} model calls · ${compact(a.tool_calls)} tool steps`}
       data-obs-agent={a.id}>
       <p className="px-4 pt-3 text-[13.5px] font-semibold" style={{ color: T.text }} data-obs-agent-summary>{plainWords(a)}</p>
       <p className="px-4 pb-1 text-[11.5px]" style={{ color: T.muted }}>
@@ -44,24 +55,35 @@ function AgentCard({ a }: { a: AgentBehaviour & { loop_turn_count?: number } }) 
           <p className="mt-1 tabular-nums">{a.loop_turns.map((t) => `#${t}`).join(', ')}</p>
         </details>
       )}
-      <div className="grid gap-3 px-4 py-3 sm:grid-cols-2">
+      <div className="grid gap-3 px-4 py-3 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
         <div>
           <p className="mb-1 text-[11.5px] font-semibold" style={{ color: T.ink2 }}>Tools it uses most</p>
-          {a.tool_preferences.length ? a.tool_preferences.map((t) => (
-            <div key={t.tool} className="mb-1 flex items-center gap-2 text-[12px]">
-              <span className="w-28 truncate font-semibold" title={t.tool}>{t.tool}</span>
-              <div className="h-1.5 flex-1 rounded-full" style={{ background: T.track }}><div className="h-full rounded-full" style={{ width: `${t.share * 100}%`, background: '#F59E0B' }} /></div>
-              <span className="w-12 text-right tabular-nums" style={{ color: T.muted }}>{compact(t.calls)}</span>
-            </div>
-          )) : <p className="text-[12px]" style={{ color: T.muted }}>No tool calls.</p>}
+          {a.tool_preferences.length ? a.tool_preferences.map((t) => {
+            const { name, server } = toolParts(t.tool);
+            return (
+              <div key={t.tool} className="mb-1 grid grid-cols-[minmax(0,1fr)_40px_36px] items-center gap-2 text-[12px]" title={t.tool} data-obs-tool={t.tool}>
+                <span className="flex min-w-0 items-center gap-1">
+                  <span className="min-w-[3em] truncate font-semibold">{name}</span>
+                  <ServerTag server={server} />
+                </span>
+                <div className="h-1.5 rounded-full" style={{ background: T.track }}><div className="h-full rounded-full" style={{ width: `${t.share * 100}%`, background: '#F59E0B' }} /></div>
+                <span className="text-right tabular-nums" style={{ color: T.muted }}>{compact(t.calls)}</span>
+              </div>
+            );
+          }) : <p className="text-[12px]" style={{ color: T.muted }}>No tool calls.</p>}
         </div>
         <div>
           <p className="mb-1 text-[11.5px] font-semibold" style={{ color: T.ink2 }}>What fails</p>
           {a.failure_patterns.length ? (
-            <ul className="text-[12px]">{a.failure_patterns.map((f) => (
-              <li key={f.pattern} className="flex justify-between gap-2 border-t py-1" style={{ borderColor: T.line }}>
-                <span className="truncate" title={f.pattern}>{f.pattern}</span><span className="font-semibold tabular-nums" style={{ color: T.danger }}>{f.count}</span>
-              </li>))}</ul>
+            <ul className="text-[12px]">{a.failure_patterns.map((f) => {
+              const { name, server } = toolParts(f.pattern);
+              return (
+                <li key={f.pattern} className="flex items-center justify-between gap-2 border-t py-1" style={{ borderColor: T.line }} title={f.pattern}>
+                  <span className="flex min-w-0 items-center gap-1"><span className="min-w-[3em] truncate">{name}</span><ServerTag server={server} /></span>
+                  <span className="font-semibold tabular-nums" style={{ color: T.danger }}>{f.count}</span>
+                </li>
+              );
+            })}</ul>
           ) : <p className="text-[12px]" style={{ color: T.success }}>No failed steps.</p>}
         </div>
       </div>
@@ -72,10 +94,17 @@ function AgentCard({ a }: { a: AgentBehaviour & { loop_turn_count?: number } }) 
 function BehaviourView({ range, filters }: { range: Range; filters: Filters }) {
   const q = useQuery({ queryKey: QK.behaviour(range, filters), queryFn: () => getBehaviour(range, filters) });
   const note = useReadingNote(filters);
+  const sources = useSources().data?.sources;
   if (q.isLoading) return <Loading what="agent behaviour" />;
   if (q.isError || !q.data) return <Failed message="Could not load agent behaviour." onRetry={() => q.refetch()} />;
   if (!q.data.agents.length) return <Box title="Agents">{note ? <StillReading note={note} /> : <Empty title="No agent activity in this range">Behaviour is read from the steps of each question (tool calls).</Empty>}</Box>;
-  return <div className="grid gap-3 xl:grid-cols-2" data-obs-behaviour>{q.data.agents.map((a) => <AgentCard key={a.id} a={a} />)}</div>;
+  // the same app on two PCs gives two cards: each names its PC (a sub-agent's card sums every PC); an odd last card takes the whole row
+  const pcOf = (id: number) => { const s = sources?.find((x) => x.id === id); return s ? s.host_asset_name || s.host_name : null; };
+  return (
+    <div className="grid gap-3 xl:grid-cols-2 xl:[&>*:last-child:nth-child(odd)]:col-span-2" data-obs-behaviour>
+      {q.data.agents.map((a) => <AgentCard key={a.id} a={a} pc={a.kind === 'agent' ? pcOf(a.source_id) : null} />)}
+    </div>
+  );
 }
 
 export function AgentsTab({ range, filters, initial }: { range: Range; filters: Filters; initial?: View }) {

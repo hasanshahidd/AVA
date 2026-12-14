@@ -1,14 +1,16 @@
 'use client';
 
 /** AI Governance > AI Observability (plan §8.27): what AI agents and LLM apps did (read by the CAIVA agent, sent as
- *  OpenTelemetry, or from the AI gateway's request log), and whether it was allowed. Four tabs: Dashboard (with the
- *  policy hits), Sessions, Agents (behaviour, and the graph of who called what) and AI services (network). Moved out:
+ *  OpenTelemetry, or from the AI gateway's request log), and whether it was allowed. Tabs: Dashboard (with the policy
+ *  hits), PCs (per PC: keys, AI traffic, gateway calls, apps and chats), Sessions, Agents (behaviour, and the graph of
+ *  who called what), AI services (network), AI tools and Keys on PCs (moved here from the AI gateway). Moved out:
  *  human review to LLM Evaluations, the rule settings to Administration > AI guardrails, ingest keys and text capture
  *  to Administration > AI telemetry; their old ?tab= links still land there. */
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
-import { Activity, RefreshCw } from 'lucide-react';
+import { Activity, RefreshCw, Settings2 } from 'lucide-react';
+import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { useUrlState } from '@/lib/interactive/nav';
 import { T, focusRing } from '@/lib/interactive/tokens';
@@ -17,27 +19,30 @@ import { btn } from '@/components/ai/ui';
 import { DEFAULT_STREAM, RANGE_KEYS, type Filters, type Range } from './_api';
 import { DateRange, coverRange, type Custom } from './_range';
 import { ReadingBanner, inScope, isReading, useSources } from './_reading';
+import { SELECT, ScopeFilters } from './_scope';
 import { InsightsTab } from './_insights';
 import { SessionsTab } from './_sessions';
 import { AgentsTab } from './_behaviour';
 import { NetworkTab } from './_network';
 import { ToolsTab } from './_tools';
+import { OnboardingTab } from './_onboarding';
+import { PcsTab } from './_pcs';
+import { KeysOnPcsTab } from './_keys_on_pcs';
 
 const TABS = [
-  { key: 'dashboard', label: 'Dashboard' }, { key: 'sessions', label: 'Sessions' }, { key: 'agents', label: 'Agents' }, { key: 'network', label: 'AI services' }, { key: 'tools', label: 'AI tools' },
+  { key: 'dashboard', label: 'Dashboard' }, { key: 'pcs', label: 'PCs' }, { key: 'sessions', label: 'Sessions' }, { key: 'agents', label: 'Agents' },
+  { key: 'network', label: 'AI services' }, { key: 'tools', label: 'AI tools' }, { key: 'keys', label: 'Keys on PCs' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
 const SCOPED: Tab[] = ['dashboard', 'sessions', 'agents'];
 /** Old ?tab= values: the tab they became, or the page they moved to. */
 const OLD_TAB: Record<string, Tab> = { insights: 'dashboard', rules: 'dashboard', graph: 'agents', behaviour: 'agents' };
-const MOVED: Record<string, string> = { review: '/ai/evaluations/review', onboarding: '/admin/ai-telemetry' };
-const TELEMETRY_SETUP = '/admin/ai-telemetry';
+const MOVED: Record<string, string> = { review: '/ai/evaluations/review' };
 const AUTO_REFRESH_MS = 60_000;
 const TICK_MS = 10_000;
 /** "updated 20 s ago" */
 const ago = (t: number) => { const s = Math.round((Date.now() - t) / 1000); return s < 10 ? 'just now' : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`; };
-const SELECT = `max-w-[260px] rounded-md border bg-white px-2 py-1 text-[12.5px] font-normal ${focusRing}`;
 const FILTER_LABEL = 'flex items-center gap-1.5 text-[12px] font-semibold';
 
 export default function AiObservabilityPage() {
@@ -52,6 +57,12 @@ export default function AiObservabilityPage() {
   const [host, setHost] = useUrlState<string>('host', '', undefined, 'replace');
   const [src, setSrc] = useUrlState<string>('source', '', undefined, 'replace');
   const [stream, setStream] = useUrlState<string>('stream', '', undefined, 'replace');
+  const [app, setApp] = useUrlState<string>('app', '', undefined, 'replace');
+  const [model, setModel] = useUrlState<string>('model', '', undefined, 'replace');
+  // Settings (was Administration > AI telemetry): keep chat text or not, and set-up keys for in-house apps (OpenTelemetry)
+  const [settingsOpen, setSettings] = useUrlState<string>('settings', '');
+  const openSettings = () => setSettings('1');
+  useEffect(() => { if (rawTab === 'onboarding') setSettings('1'); }, [rawTab, setSettings]);
   const [picked, setPicked] = useState(false);
   const qc = useQueryClient();
   const fetching = useIsFetching({ queryKey: ['ai-obs'] }) > 0;
@@ -64,25 +75,10 @@ export default function AiObservabilityPage() {
   const custom: Custom = from && !Number.isNaN(Date.parse(from)) ? { since: from, until: to || undefined } : null;
   // a custom range: the tabs that take only a preset get the shortest one that reaches back to its start
   const range: Range = custom ? coverRange(custom.since) : rangeKey;
-  const filters = useMemo<Filters>(() => ({ host_id: hostId ?? undefined, source_id: sourceId ?? undefined, stream: stream || undefined }),
-    [hostId, sourceId, stream]);
+  const filters = useMemo<Filters>(() => ({ host_id: hostId ?? undefined, source_id: sourceId ?? undefined, stream: stream || undefined,
+    app: app || undefined, model: model || undefined }), [hostId, sourceId, stream, app, model]);
   const all = useMemo(() => sources.data?.sources ?? [], [sources.data]);
   const streams = useMemo(() => Array.from(new Set(all.map((s) => s.stream ?? DEFAULT_STREAM))).sort(), [all]);
-  // one filter for where the AI ran: each PC (all its apps), and under it each app on it; apps on no PC on their own
-  const places = useMemo(() => {
-    const m = new Map<string, { label: string; hostId: number | null; apps: typeof all }>();
-    all.filter((s) => !stream || (s.stream ?? DEFAULT_STREAM) === stream).forEach((s) => {
-      const k = s.host_asset_id ? `h${s.host_asset_id}` : 'none';
-      const g = m.get(k) ?? { label: s.host_asset_id ? s.host_asset_name || s.host_name || `PC ${s.host_asset_id}` : 'Not linked to a PC', hostId: s.host_asset_id, apps: [] };
-      m.set(k, { ...g, apps: [...g.apps, s] });
-    });
-    return Array.from(m.values()).sort((a, b) => (a.hostId == null ? 1 : b.hostId == null ? -1 : a.label.localeCompare(b.label)));
-  }, [all, stream]);
-  const place = sourceId ? `s${sourceId}` : hostId ? `h${hostId}` : '';
-  const pickPlace = (v: string) => {
-    setHost(v.startsWith('h') ? v.slice(1) : null);
-    setSrc(v.startsWith('s') ? v.slice(1) : null);
-  };
   // the "still reading" banner follows the filters on the tabs that have them, else shows every PC
   const reading = all.filter((s) => isReading(s) && (!scoped || inScope(s, filters)));
   // the page refreshes itself every minute (while it is visible); Refresh does it now; the button says when it last did
@@ -104,6 +100,7 @@ export default function AiObservabilityPage() {
             What your AI agents and LLM apps did, step by step, from their own telemetry and the AI gateway, and whether it was allowed.
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
         <nav className="flex flex-wrap gap-1 rounded-lg p-1" style={{ background: T.track }} aria-label="AI Observability sections">
           {TABS.map((t) => (
             <button key={t.key} type="button" onClick={() => setTab(t.key)} aria-current={tab === t.key ? 'page' : undefined} data-obs-tab={t.key}
@@ -113,6 +110,11 @@ export default function AiObservabilityPage() {
             </button>
           ))}
         </nav>
+        <button type="button" onClick={openSettings} aria-haspopup="dialog" data-obs-settings title="Keep chat text or not, and connect an in-house AI app"
+          className={`inline-flex items-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-[12.5px] font-semibold ${focusRing}`} style={{ borderColor: T.border, color: T.base }}>
+          <Settings2 size={14} aria-hidden /> Settings
+        </button>
+        </div>
       </div>
       {scoped && (
         <div className="flex flex-wrap items-center gap-2 pb-3" data-obs-filter-bar>
@@ -120,20 +122,9 @@ export default function AiObservabilityPage() {
             onPick={(r) => { setFrom(null); setTo(null); setRange(r); setPicked(true); }}
             onCustom={(since, until) => { setFrom(since); setTo(until ?? null); setPicked(true); }} />
 
-          {places.length > 0 && (
-            <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
-              <span className="sr-only">PC or app</span>
-              <select value={place} onChange={(e) => pickPlace(e.target.value)} className={SELECT} style={{ borderColor: T.border }} data-obs-place-filter>
-                <option value="">All PCs and apps{tab !== 'agents' && !stream ? ', and the AI gateway' : ''}</option>
-                {places.map((g) => (
-                  <optgroup key={g.label} label={g.label}>
-                    {g.hostId != null && <option value={`h${g.hostId}`}>{g.label}: every app</option>}
-                    {g.apps.map((s) => <option key={s.id} value={`s${s.id}`}>{s.label}{g.hostId == null && s.host_name ? ` · ${s.host_name}` : ''}</option>)}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-          )}
+          <ScopeFilters hostId={hostId} sourceId={sourceId} app={app} model={model} stream={stream} sources={all}
+            gatewayHint={tab !== 'agents' && !stream && !hostId && !sourceId && !model}
+            set={{ host: setHost, source: setSrc, app: setApp, model: setModel }} />
           {(streams.length > 1 || stream) && (
             <label className={FILTER_LABEL} style={{ color: T.ink2 }}>
               Stream
@@ -153,12 +144,20 @@ export default function AiObservabilityPage() {
       )}
       <ReadingBanner rows={reading} />
       <OneWindow className="pr-1">
-        {tab === 'dashboard' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={() => router.push(TELEMETRY_SETUP)} />}
-        {tab === 'sessions' && <SessionsTab range={range} custom={custom} asked={picked} filters={filters} goConnect={() => router.push(TELEMETRY_SETUP)} />}
+        {tab === 'dashboard' && <InsightsTab range={range} filters={filters} openSessions={() => setTab('sessions')} goConnect={openSettings} />}
+        {tab === 'sessions' && <SessionsTab range={range} custom={custom} asked={picked} filters={filters} goConnect={openSettings} />}
         {tab === 'agents' && <AgentsTab range={range} filters={filters} initial={rawTab === 'graph' ? 'graph' : undefined} />}
         {tab === 'network' && <NetworkTab range={range} setRange={(v) => setRange(v)} />}
         {tab === 'tools' && <ToolsTab />}
+        {tab === 'pcs' && <PcsTab />}
+        {tab === 'keys' && <KeysOnPcsTab />}
       </OneWindow>
+      {settingsOpen && (
+        <RightSlidePanel isOpen onClose={() => setSettings(null)} title="AI Observability settings" width="w-full max-w-[920px]"
+          subtitle="Whether the text of prompts and replies copied from PCs is kept, and for how long. Then, only for in-house AI apps that send their own usage data (OpenTelemetry): their set-up keys. The CAIVA agent needs none of it.">
+          <OnboardingTab />
+        </RightSlidePanel>
+      )}
       <ConfirmHost />
     </div>
   );

@@ -111,7 +111,7 @@ export function AiActivitySections({ r }: { r: AiItem }) {
   return (
     <>
       <Sec title={`Connections & evaluations (${a.connections.length})`} k="connections"
-        tip="Model connections made from this item (Administration → AI model connections) and the latest completed LLM evaluation of each model.">
+        tip="Model connections made from this item (AI gateway → Providers) and the latest completed LLM evaluation of each model.">
         {!a.connections.length ? (
           <Empty>{r.model_connection ? 'No model connection yet: create one above to evaluate its models or serve them through the AI gateway.'
             : 'No model connection is linked to this item.'}</Empty>
@@ -122,7 +122,7 @@ export function AiActivitySections({ r }: { r: AiItem }) {
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
                   <span className="flex min-w-0 items-center gap-1.5">
                     <PlugZap className="h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden />
-                    <Link href="/admin/ai-models" className={`font-semibold ${LINK}`} title="Open Administration → AI model connections">{c.name}</Link>
+                    <Link href="/ai/gateway?tab=providers" className={`font-semibold ${LINK}`} title="Open AI gateway → Providers">{c.name}</Link>
                     <span className="text-[#64748B]">{c.provider_label}</span>
                   </span>
                   {canEvaluate && (
@@ -186,7 +186,7 @@ export function AiActivitySections({ r }: { r: AiItem }) {
               </div>
               <span className="flex items-center gap-3 text-[11.5px]">
                 <Link href={`/ai/gateway?tab=requests&range=${win}`} className={LINK}>Request log</Link>
-                <Link href="/ai/gateway?tab=health" className={LINK}>Route health</Link>
+                <Link href="/ai/gateway?tab=overview" className={LINK}>Route health</Link>
               </span>
             </div>
             <TrafficStrip t={t} />

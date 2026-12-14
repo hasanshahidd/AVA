@@ -115,9 +115,8 @@ const PAGE_TITLES: Record<string, { title: string; subtitle?: string; section?: 
   // the page renders its own H1, so the bar shows only the section (no duplicate heading)
   '/admin/ai-guardrails': { title: 'AI guardrails', section: 'Administration' },
   '/admin/ai-guardrails/activity': { title: 'AI guardrails', section: 'Administration' },
-  '/admin/ai-provider': { title: 'AI provider', section: 'Administration' },
-  '/admin/ai-models': { title: 'AI model connections', section: 'Administration' },
   '/admin/risk-scoring': { title: 'Risk scoring', section: 'Administration' },
+  '/admin/ai-usage': { title: "CAIVA's own AI usage", section: 'Administration' },
   '/admin/advisory-automation': { title: 'Advisory automation', section: 'Cybersecurity Assurance' },
   '/is-projects': { title: 'IS Projects', subtitle: 'Track and manage information security projects across the organization' },
 };

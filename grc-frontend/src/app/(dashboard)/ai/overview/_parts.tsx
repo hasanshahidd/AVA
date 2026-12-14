@@ -310,7 +310,7 @@ export function GatewayPanel({ g, routeItem, onOpen }: { g: NonNullable<AiOvervi
       </ul>
       <span className="flex flex-wrap gap-3 text-[11.5px]">
         <Link href="/ai/gateway?range=7d" className={LINK}>Gateway overview</Link>
-        <Link href="/ai/gateway?tab=health" className={LINK}>Route health</Link>
+        <Link href="/ai/gateway?tab=overview" className={LINK}>Route health</Link>
         <Link href="/ai/gateway?tab=requests&range=7d" className={LINK}>Request log</Link>
       </span>
     </div>

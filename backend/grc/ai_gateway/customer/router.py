@@ -480,7 +480,7 @@ def _route_fields(body: RouteIn, db: Session, tid: int) -> dict:
     if not model or any(ch.isspace() for ch in model):
         raise HTTPException(422, "Enter the model name (no spaces).")
     if get_connection(db, tid, body.connection_id) is None:
-        raise HTTPException(422, "Choose one of your AI model connections.")
+        raise HTTPException(422, "Choose one of your AI provider accounts.")
     return {"name": name, "connection_id": body.connection_id, "model": model,
             "description": (body.description or "").strip() or None, "max_output_tokens": body.max_output_tokens,
             "enabled": body.enabled}

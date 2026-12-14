@@ -70,8 +70,10 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 @router.get("/insights", description="Cards, trends, latency by model, requests and errors, by model, data health")
 def insights(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
+             app: Optional[str] = Query(None, max_length=200), model: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.insights(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent, host_id=host_id)
+    return stats.insights(db, _tenant(db), range, source_id, gateway, stream=stream, agent=agent, host_id=host_id,
+                          app=app, model=model)
 
 
 @router.get("/sessions", description="Sessions (telemetry and AI gateway), searchable and paged")
@@ -81,7 +83,8 @@ def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200
              page_size: int = Query(25, ge=1, le=100), sort: str = Query("-last_activity", max_length=20),
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              since: Optional[datetime] = Query(None, description="custom dates (with until): override range"),
-             until: Optional[datetime] = None, db: Session = Depends(get_db), user=Depends(require_view)):
+             until: Optional[datetime] = None, app: Optional[str] = Query(None, max_length=200), model: Optional[str] = Query(None, max_length=200),
+             db: Session = Depends(get_db), user=Depends(require_view)):
     since, until = _naive(since), _naive(until)
     if since and until and since > until:
         raise HTTPException(422, "since must be on or before until.")
@@ -89,7 +92,7 @@ def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200
     text = check_permission(user, db, EDIT)
     out = stats.sessions_list(db, tid, rng=range, q=q, source_id=source_id, status=status, include_gateway=gateway,
                               page=page, page_size=page_size, sort=sort, with_text=text, stream=stream, agent=agent,
-                              host_id=host_id, since_at=since, until_at=until)
+                              host_id=host_id, since_at=since, until_at=until, app=app, model=model)
     return {**out, "capture_text": K.settings_of(K.tenant_row(db))["capture_text"], "can_read_content": text}
 
 
@@ -114,6 +117,25 @@ def net_usage_view(host_id: Optional[int] = None, since: Optional[datetime] = No
                    db: Session = Depends(get_db), user=Depends(require_view)):
     from .net_usage import usage
     return usage(db, _tenant(db), host_id, _naive(since), _naive(until))
+
+
+@router.get("/pcs", description="PCs with any AI evidence (apps, keys, AI traffic, gateway calls), most recent first; "
+            "search by name or IP")
+def pcs_list(q: Optional[str] = Query(None, max_length=100), limit: int = Query(50, ge=1, le=50),
+             offset: int = Query(0, ge=0), days: int = Query(30, ge=1, le=90), db: Session = Depends(get_db),
+             user=Depends(require_view)):
+    from .pcs import pc_list
+    return pc_list(db, _tenant(db), q, limit, offset, days)
+
+
+@router.get("/pcs/{host_id}", description="One PC: keys found on it, its AI traffic, its gateway calls, its AI apps "
+            "and chats (no key, no captured text)")
+def pc_view(host_id: int, days: int = Query(30, ge=1, le=90), db: Session = Depends(get_db), user=Depends(require_view)):
+    from .pcs import pc_detail
+    out = pc_detail(db, _tenant(db), host_id, days)
+    if out is None:
+        raise HTTPException(404, "No such PC")
+    return out
 
 
 def _naive(v: Optional[datetime]) -> Optional[datetime]:
@@ -614,18 +636,35 @@ def delete_sessions(body: BulkDelete, request: Request, db: Session = Depends(ge
 @router.get("/graph", description="Agents, sub-agents, models and tools, with call counts, sessions, people and rule hits")
 def agent_graph(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
                 stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
+                app: Optional[str] = Query(None, max_length=200), model: Optional[str] = Query(None, max_length=200),
                 db: Session = Depends(get_db), user=Depends(require_view)):
     from . import agent_map
     tid = _tenant(db)
-    g = stats.graph(db, tid, range, source_id, gateway, stream=stream, agent=agent, host_id=host_id)
+    g = stats.graph(db, tid, range, source_id, gateway, stream=stream, agent=agent, host_id=host_id, app=app, model=model)
     return agent_map.enrich(db, tid, range, g, source_id, stream=stream, agent=agent, host_id=host_id)
 
 
 @router.get("/behaviour", description="Per agent: tool preferences, loops and failure patterns")
 def agent_behaviour(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None,
                     stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
+                    app: Optional[str] = Query(None, max_length=200), model: Optional[str] = Query(None, max_length=200),
                     db: Session = Depends(get_db), user=Depends(require_view)):
-    return stats.behaviour(db, _tenant(db), range, source_id, stream=stream, agent=agent, host_id=host_id)
+    return stats.behaviour(db, _tenant(db), range, source_id, stream=stream, agent=agent, host_id=host_id,
+                           app=app, model=model)
+
+
+# ─── filters: PC search, apps and models ─────────────────────────────────────
+
+@router.get("/filter-options", description="The App and Model filters (one PC's, or the estate's), the PC count and the picked PC")
+def filter_options(host_id: Optional[int] = None, stream: Optional[str] = Query(None, max_length=64),
+                   db: Session = Depends(get_db), user=Depends(require_view)):
+    return stats.filter_options(db, _tenant(db), host_id, stream)
+
+
+@router.get("/filter-options/pcs", description="PCs with AI apps whose name or IP holds q (at most limit), with the total")
+def filter_pcs(q: Optional[str] = Query(None, max_length=100), limit: int = Query(stats.PC_SEARCH_LIMIT, ge=1, le=50),
+               stream: Optional[str] = Query(None, max_length=64), db: Session = Depends(get_db), user=Depends(require_view)):
+    return stats.pc_search(db, _tenant(db), q, limit, stream)
 
 
 # ─── sources ─────────────────────────────────────────────────────────────────
