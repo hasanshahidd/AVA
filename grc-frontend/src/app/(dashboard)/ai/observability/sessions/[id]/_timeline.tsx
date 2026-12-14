@@ -418,12 +418,6 @@ function AgentMessage({ it }: { it: ChatItem }) {
 /** Log lines: everything that is not the conversation (steps, sub-agents, background tasks, notices). */
 const isLog = (p: Piece) => p.kind === 'run' || p.kind === 'call' || p.kind === 'event';
 
-/** What the logs of these lines hold: steps (tool calls, thoughts, notices) and how many of the calls failed. */
-export function logCounts(items: ChatItem[]): { steps: number; failed: number } {
-  const log = entriesOf(items, false).filter((e) => e.kind === 'tool' || e.kind === 'thinking' || e.kind === 'event');
-  return { steps: log.length, failed: log.filter((e) => e.kind === 'tool' && failedCall(e.call)).length };
-}
-
 /** The timeline after a prompt (or of a sub-agent when `nested`). `anchors`: chat line id -> the turn that starts there
  *  (a jump target). `worked`: the AI already worked before these lines (a prompt here was sent while it worked).
  *  `showAll` opens every run. `logs` false: only the conversation (prompts and answers); log lines keep their jump

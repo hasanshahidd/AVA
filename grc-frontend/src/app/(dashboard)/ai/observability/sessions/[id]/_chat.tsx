@@ -10,7 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { isAxiosError } from 'axios';
 import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import {
-  CalendarClock, ChevronDown, ChevronUp, Coins, Cpu, Hash, ScrollText, Timer, Zap, type LucideIcon,
+  CalendarClock, ChevronDown, ChevronUp, Coins, Cpu, Hash, Timer, Zap, type LucideIcon,
 } from 'lucide-react';
 import { T, alpha, focusRing } from '@/lib/interactive/tokens';
 import {
@@ -20,7 +20,7 @@ import { Box, Empty, Failed, Loading, btn, compact, shortWhen, usd } from '../..
 import { ChatContext, DeleteContext, DetailContext, bgIndex, type ChatDetail } from './_detail_ctx';
 import { ChatDrawer } from './_drawer';
 import { useChatFeed, windowOf, withoutItems, type ChatFilter } from './_feed';
-import { PersonPrompt, Timeline, isNotice, logCounts } from './_timeline';
+import { PersonPrompt, Timeline, isNotice } from './_timeline';
 import type { Shown } from './_toolbar';
 import { dur, friendlyTool } from './_tool_step';
 
@@ -110,21 +110,6 @@ function StatsLine({ b, no }: { b: ChatBlock; no: number | null }) {
   );
 }
 
-/** Under the answer: "Show logs · 23 steps · 2 failed" (failed in red, so a hidden failure still shows). */
-function LogsPill({ open, steps, failed, onClick }: { open: boolean; steps: number; failed: number; onClick: () => void }) {
-  return (
-    <button type="button" onClick={onClick} aria-expanded={open} data-chat-logs-toggle
-      className={`inline-flex w-fit items-center gap-1 rounded-full border px-2.5 py-[2px] text-[11.5px] font-semibold hover:bg-[#F1F4F6] ${focusRing}`}
-      style={{ borderColor: failed ? alpha(T.danger, 0.35) : T.border, color: T.ink2, background: '#fff' }}>
-      <ScrollText size={12} aria-hidden />
-      {open ? 'Hide logs' : 'Show logs'}
-      <span style={{ color: T.muted }}>· {steps} step{steps === 1 ? '' : 's'}</span>
-      {failed > 0 && <span style={{ color: T.danger }}>· {failed} failed</span>}
-      {open ? <ChevronUp size={12} aria-hidden /> : <ChevronDown size={12} aria-hidden />}
-    </button>
-  );
-}
-
 /** The tools of a block whose text is not readable here: names and counts only, in gray. */
 function ToolsUsed({ turns, canRead }: { turns: ChatTurn[]; canRead: boolean }) {
   const n = new Map<string, number>();
@@ -143,12 +128,6 @@ function BlockView({ b, no, agents, shown, canRead, earlier }: {
 }) {
   const id = b.head ? `prompt-${b.head.idx}` : undefined;
   const hasText = b.prompt || b.items.length;
-  const pageLogs = shown.logs || shown.expand;
-  // this prompt's own choice, until the page-level one changes
-  const [own, setOwn] = useState<boolean | null>(null);
-  useEffect(() => setOwn(null), [pageLogs]);
-  const logs = own ?? pageLogs;
-  const counts = useMemo(() => logCounts(b.items), [b.items]);
   return (
     <section id={id} tabIndex={-1} className="flex scroll-mt-2 flex-col gap-2.5 border-t px-3 py-3 outline-none first:border-t-0 sm:px-4" style={{ borderColor: T.line }}
       data-chat-turn={b.head?.idx ?? b.turns[0]?.idx} data-chat-block aria-label={b.head ? `Prompt ${no ?? b.head.idx}` : 'Continued from an earlier prompt'}>
@@ -156,8 +135,7 @@ function BlockView({ b, no, agents, shown, canRead, earlier }: {
       {!b.head && <p className="m-0 text-[12px]" style={{ color: T.faint }}>{earlier ? 'The prompt these lines follow is older: scroll down to load it.' : 'The AI began this without a prompt.'}</p>}
       {b.prompt && <PersonPrompt it={b.prompt} />}
       {b.head && !b.prompt && b.head.items.length === 0 && <p className="m-0 text-[12px]" style={{ color: T.faint }}>The prompt&apos;s text was not kept.</p>}
-      {b.items.length > 0 && <Timeline items={b.items} agents={agents} showAll={shown.expand} anchors={b.anchors} logs={logs} />}
-      {counts.steps > 0 && <LogsPill open={logs} steps={counts.steps} failed={counts.failed} onClick={() => setOwn(!logs)} />}
+      {b.items.length > 0 && <Timeline items={b.items} agents={agents} showAll={shown.expand} anchors={b.anchors} />}
       {!hasText && <ToolsUsed turns={b.turns} canRead={canRead} />}
     </section>
   );

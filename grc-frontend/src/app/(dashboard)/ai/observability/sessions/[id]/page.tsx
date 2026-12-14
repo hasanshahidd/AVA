@@ -25,7 +25,6 @@ import { SessionToolbar, type Shown, type View } from './_toolbar';
 
 const VIEWS_LOCAL = [{ value: 'chat', label: 'Chat' }, { value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
 const VIEWS_OTHER = [{ value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
-const LOGS_KEY = 'ai-obs-chat-show-logs';
 const READ_BY = { agent: 'CAIVA agent', agentless: 'Agentless scan' } as const;
 const READS = { agent: "CAIVA's agent reads it every 5 minutes", agentless: "CAIVA's agentless scan reads it at each scan and rescan" } as const;
 const LIVE_MS = 10 * 60_000;
@@ -343,10 +342,8 @@ export default function SessionPage() {
   const d = q.data;
   const local = !!d?.session.origin;
   const [view, setView] = useState<View | null>(null);
-  const [shown, setShownState] = useState<Shown>({ expand: false, logs: false });
-  // "Show all logs" is remembered on this browser (read after mount: the server render has no localStorage)
-  useEffect(() => { if (window.localStorage.getItem(LOGS_KEY) === '1') setShownState((s) => ({ ...s, logs: true })); }, []);
-  const setShown = useCallback((s: Shown) => { setShownState(s); window.localStorage.setItem(LOGS_KEY, s.logs ? '1' : '0'); }, []);
+  // steps, sub-agents and background tasks always show in the chat (each run one gray line that opens), as in the Claude app
+  const [shown, setShown] = useState<Shown>({ expand: false, logs: true });
   const [info, setInfo] = useState<ChatInfo | null>(null);
   const [infoClosed, setInfoClosed] = useState(false);
   const shownView: View = view ?? (local ? 'chat' : 'steps');

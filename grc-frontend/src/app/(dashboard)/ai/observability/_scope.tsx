@@ -5,7 +5,7 @@
  *  An old ?source= link (one app on one PC) shows as a chip that clears. Private. */
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Monitor, X } from 'lucide-react';
+import { ChevronDown, Monitor, X } from 'lucide-react';
 import { T, focusRing } from '@/lib/interactive/tokens';
 import { QK, getFilterOptions, searchPcs, type PcHit, type Source } from './_api';
 
@@ -52,11 +52,12 @@ function PcPicker({ picked, total, stream, onPick }: { picked: PcHit | null; tot
   }
   return (
     <div ref={box} className="relative" data-obs-pc-filter>
-      <input type="search" role="combobox" aria-expanded={open} aria-controls={list} aria-autocomplete="list" aria-label="PC"
+      <input type="text" role="combobox" aria-expanded={open} aria-controls={list} aria-autocomplete="list" aria-label="PC"
         aria-activedescendant={open && rows[active] ? `${list}-${rows[active].host_id}` : undefined}
-        value={text} onChange={(e) => { setText(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onKeyDown={onKey}
-        placeholder={total ? `All PCs · type to search ${total.toLocaleString()} PC${total === 1 ? '' : 's'}` : 'All PCs'}
-        className={`w-[250px] rounded-md border bg-white px-2 py-1 text-[12.5px] ${focusRing}`} style={{ borderColor: T.border }} />
+        value={text} onChange={(e) => { setText(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onKeyDown={onKey}
+        placeholder={total ? `All PCs (${total.toLocaleString()}): pick or type` : 'All PCs'}
+        className={`w-[250px] cursor-pointer rounded-md border bg-white py-1 pl-2 pr-7 text-[12.5px] ${focusRing}`} style={{ borderColor: T.border }} />
+      <ChevronDown size={14} aria-hidden className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" style={{ color: T.muted }} />
       {open && (
         <ul id={list} role="listbox" className="absolute left-0 top-full z-30 mt-1 max-h-[320px] w-[300px] overflow-auto rounded-md border bg-white py-1 text-[12.5px] shadow-lg" style={{ borderColor: T.border }}>
           {rows.map((r, i) => (
