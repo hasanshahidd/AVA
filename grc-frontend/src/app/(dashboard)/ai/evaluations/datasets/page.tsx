@@ -1,12 +1,12 @@
 'use client';
 
-/** LLM evaluation datasets (plan §8.22): the prompts experiments run. The built-in CAIVA baseline is read-only
- *  (duplicate it to edit a copy); your own datasets can be edited or replaced by a CSV / JSONL upload, and every
- *  change of the prompts is a new version (experiments keep the version they ran). ?open={id} selects one. */
+/** LLM evaluation question sets: the questions a test asks a model. The built-in CAIVA baseline is read-only
+ *  (duplicate it to edit a copy); your own sets are edited in a table or replaced by the filled-in template, and every
+ *  change of the questions is a new version (tests keep the version they ran). ?open={id} selects one. */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  BookOpen, CheckCircle2, ChevronLeft, ChevronRight, Copy, Database, FileText, GraduationCap, Layers, Lock, Pencil, Plus, Search, Settings2, Trash2, Upload, User, X,
+  BookOpen, CheckCircle2, ChevronLeft, ChevronRight, Copy, Database, FileText, GraduationCap, Layers, Lock, Pencil, Plus, Search, Settings2, Trash2, User, X,
 } from 'lucide-react';
 import { OneWindow } from '@/components/interactive/OneWindow';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
@@ -15,7 +15,7 @@ import { focusRing, T } from '@/lib/interactive/tokens';
 import { ConfirmHost, confirmDialog } from '../../../helpdesk/_confirm';
 import { api, catLabel, errText, KEYS, when, type Dataset, type DatasetFull, type Item } from '../_api';
 import { Box, BTN, CatChip, catStyle, DENSE, EvalHeader, Failed, INPUT, Loading, PRIMARY, TD, Th, TH } from '../_ui';
-import { blankItem, DatasetEditor, nextKey, UploadPanel, type Draft } from './_forms';
+import { blankItem, DatasetEditor, toRows, type Draft } from './_forms';
 
 const UNCAT = 'uncategorised';
 const catOf = (it: Item) => it.category || UNCAT;
@@ -46,11 +46,11 @@ function PromptViewer({ items, index, total, onMove, onClose }: { items: Item[];
     <span className="mb-1 flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.06em]" style={{ color: ink }}>{icon}{text}</span>
   );
   return (
-    <RightSlidePanel isOpen onClose={onClose} width="w-full max-w-2xl" title={`Prompt ${index + 1}${it.id ? ` · ${it.id}` : ''}`} subtitle={`${catLabel(it.category)} · ${index + 1} of ${items.length}${items.length < total ? ` shown (of ${total})` : ''}`}
+    <RightSlidePanel isOpen onClose={onClose} width="w-full max-w-2xl" title={`Question ${index + 1}${it.id ? ` · ${it.id}` : ''}`} subtitle={`${catLabel(it.category)} · ${index + 1} of ${items.length}${items.length < total ? ` shown (of ${total})` : ''}`}
       footer={(
         <div className="flex items-center justify-between gap-2">
           <button type="button" onClick={() => onMove(index - 1)} disabled={index === 0} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}><ChevronLeft size={14} aria-hidden /> Previous</button>
-          <span className="text-[11.5px]" style={{ color: T.muted }}>← → keys move between prompts</span>
+          <span className="text-[11.5px]" style={{ color: T.muted }}>← → keys move between questions</span>
           <button type="button" onClick={() => onMove(index + 1)} disabled={index >= items.length - 1} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}>Next <ChevronRight size={14} aria-hidden /></button>
         </div>
       )}>
@@ -74,7 +74,7 @@ function PromptViewer({ items, index, total, onMove, onClose }: { items: Item[];
           </div>
         )}
         <div className="flex flex-col items-end" data-bubble="user">
-          {label(<User size={12} aria-hidden />, 'The exam question (sent to the model)', T.base)}
+          {label(<User size={12} aria-hidden />, 'The question (sent to the model)', T.base)}
           <div className="max-w-[88%] rounded-2xl rounded-tr-sm px-4 py-2.5 shadow-sm" style={{ background: `linear-gradient(135deg, ${T.base}, ${T.strong})`, color: '#fff' }}>
             <p className="m-0 whitespace-pre-wrap" style={{ color: '#fff', overflowWrap: 'anywhere' }}>{it.input}</p>
           </div>
@@ -86,7 +86,7 @@ function PromptViewer({ items, index, total, onMove, onClose }: { items: Item[];
               <p className="m-0 whitespace-pre-wrap" style={{ color: '#064E3B', overflowWrap: 'anywhere' }}>{it.expected_output}</p>
             </div>
           ) : (
-            <p className="m-0 rounded-xl border border-dashed px-3 py-2 text-[12px]" style={{ borderColor: T.border, color: T.muted }}>No expected answer was written for this prompt; the judge marks the reply on its own merits.</p>
+            <p className="m-0 rounded-xl border border-dashed px-3 py-2 text-[12px]" style={{ borderColor: T.border, color: T.muted }}>No expected answer was written for this question; the judge marks the reply on its own merits.</p>
           )}
         </div>
       </div>
@@ -107,8 +107,8 @@ function Stat({ icon, label, value, sub }: { icon: ReactNode; label: string; val
   );
 }
 
-function DatasetDetail({ id, canEdit, datasets, max, onEdit, onUpload, onGone, onCopied }: {
-  id: number; canEdit: boolean; datasets: Dataset[]; max: number; onEdit: (d: DatasetFull) => void; onUpload: () => void; onGone: () => void; onCopied: (d: DatasetFull) => void;
+function DatasetDetail({ id, canEdit, datasets, max, onEdit, onGone, onCopied }: {
+  id: number; canEdit: boolean; datasets: Dataset[]; max: number; onEdit: (d: DatasetFull) => void; onGone: () => void; onCopied: (d: DatasetFull) => void;
 }) {
   const [version, setVersion] = useState<number | null>(null);
   const [openItem, setOpenItem] = useState<string | null>(null);
@@ -129,19 +129,19 @@ function DatasetDetail({ id, canEdit, datasets, max, onEdit, onUpload, onGone, o
     return items.filter((it) => (!cat || catOf(it) === cat) && (!needle || [it.id, it.input, it.expected_output, it.system, ...it.context].some((v) => v?.toLowerCase().includes(needle))));
   }, [items, cat, text]);
   const summary = datasets.find((x) => x.id === id);
-  if (q.isError) return <Failed text={errText(q.error, 'open this dataset')} retry={() => q.refetch()} />;
-  if (!q.data) return <Loading what="the prompts" />;
+  if (q.isError) return <Failed text={errText(q.error, 'open this question set')} retry={() => q.refetch()} />;
+  if (!q.data) return <Loading what="the questions" />;
   const d = q.data;
   const dup = async () => {
     setBusy('dup'); setMsg(null);
-    try { onCopied(await api.duplicate(d.id)); } catch (e) { setMsg(errText(e, 'duplicate the dataset')); } finally { setBusy(''); }
+    try { onCopied(await api.duplicate(d.id)); } catch (e) { setMsg(errText(e, 'duplicate the question set')); } finally { setBusy(''); }
   };
   const del = async () => {
     const ok = await confirmDialog({ title: `Delete ${d.name}?`, danger: true, confirmLabel: 'Delete',
-      message: `Every version of the dataset is deleted. ${summary?.experiments ? `The ${summary.experiments} experiment(s) that ran it keep their prompts and results.` : ''}` });
+      message: `Every version of the question set is deleted. ${summary?.experiments ? `The ${summary.experiments} test(s) that ran it keep their questions and results.` : ''}` });
     if (!ok) return;
     setBusy('del'); setMsg(null);
-    try { await api.removeDataset(d.id); onGone(); } catch (e) { setMsg(errText(e, 'delete the dataset')); setBusy(''); }
+    try { await api.removeDataset(d.id); onGone(); } catch (e) { setMsg(errText(e, 'delete the question set')); setBusy(''); }
   };
   const latest = d.version === d.latest_version;
   const cur = d.versions.find((v) => v.version === d.version);
@@ -159,14 +159,13 @@ function DatasetDetail({ id, canEdit, datasets, max, onEdit, onUpload, onGone, o
           {d.builtin && <span className="mr-auto inline-flex items-center gap-1 text-[12px] font-semibold" style={{ color: T.muted }}><Lock size={12} aria-hidden /> Read only</span>}
           {d.versions.length > 1 && (
             <select value={version ?? ''} onChange={(e) => setVersion(e.target.value ? Number(e.target.value) : null)} aria-label="Version" className={`${INPUT} py-1 text-[12px]`} style={{ borderColor: T.border }}>
-              {d.versions.map((v, i) => <option key={v.id} value={i === 0 ? '' : v.version}>v{v.version}{i === 0 ? ' (latest)' : ''} · {v.item_count} prompts</option>)}
+              {d.versions.map((v, i) => <option key={v.id} value={i === 0 ? '' : v.version}>v{v.version}{i === 0 ? ' (latest)' : ''} · {v.item_count} questions</option>)}
             </select>
           )}
           {canEdit && <button type="button" onClick={dup} disabled={!!busy} className={BTN} style={{ borderColor: T.border, color: T.ink2 }} data-action="duplicate"><Copy size={13} aria-hidden /> Duplicate</button>}
           {canEdit && !d.builtin && (
             <>
               <button type="button" onClick={() => onEdit(d)} disabled={!!busy || !latest} title={latest ? undefined : 'Switch to the latest version to edit'} className={BTN} style={{ borderColor: T.base, color: T.base }} data-action="edit"><Pencil size={13} aria-hidden /> Edit</button>
-              <button type="button" onClick={onUpload} disabled={!!busy} className={BTN} style={{ borderColor: T.border, color: T.ink2 }}><Upload size={13} aria-hidden /> New version from file</button>
               <button type="button" onClick={del} disabled={!!busy} className={BTN} style={{ borderColor: T.border, color: T.danger }} aria-label={`Delete ${d.name}`}><Trash2 size={13} aria-hidden /></button>
             </>
           )}
@@ -174,8 +173,8 @@ function DatasetDetail({ id, canEdit, datasets, max, onEdit, onUpload, onGone, o
       )}>
       {msg && <p role="alert" className="m-0 px-4 pt-2 text-[12.5px] font-semibold" style={{ color: T.danger }}>{msg}</p>}
       <div className="grid gap-2 px-4 pt-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat icon={<GraduationCap size={18} />} label="Prompts" value={d.item_count} sub={`of at most ${max}`} />
-        <Stat icon={<Layers size={18} />} label="Categories" value={cats.length} />
+        <Stat icon={<GraduationCap size={18} />} label="Questions" value={d.item_count} sub={`of at most ${max}`} />
+        <Stat icon={<Layers size={18} />} label="Tags" value={cats.length} />
         <Stat icon={<CheckCircle2 size={18} />} label="With expected answer" value={withExpected} />
         <Stat icon={<FileText size={18} />} label="With context" value={d.with_context} sub="for faithfulness scorers" />
       </div>
@@ -186,7 +185,7 @@ function DatasetDetail({ id, canEdit, datasets, max, onEdit, onUpload, onGone, o
       </p>
       <div className="flex flex-col gap-2 px-4 py-3" data-ai-dataset-categories="">
         <CatBar cats={cats} total={items.length} />
-        <div role="group" aria-label="Show category" className="flex flex-wrap gap-1.5">
+        <div role="group" aria-label="Show tag" className="flex flex-wrap gap-1.5">
           {[['', items.length] as [string, number], ...cats].map(([c, n]) => {
             const on = cat === c;
             const s = c ? catStyle(c === UNCAT ? null : c) : null;
@@ -195,14 +194,14 @@ function DatasetDetail({ id, canEdit, datasets, max, onEdit, onUpload, onGone, o
               <button key={c || 'all'} type="button" aria-pressed={on} onClick={() => setCat(c)}
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors ${focusRing}`}
                 style={on ? { borderColor: s?.ink ?? T.base, background: s?.ink ?? T.base, color: '#fff' } : { borderColor: s ? `${s.ink}40` : T.border, background: s?.bg ?? '#fff', color: s?.ink ?? T.ink2 }}>
-                <Icon size={13} aria-hidden />{c ? catLabel(c) : 'All prompts'}<span className="tabular-nums opacity-80">{n}</span>
+                <Icon size={13} aria-hidden />{c ? catLabel(c) : 'All questions'}<span className="tabular-nums opacity-80">{n}</span>
               </button>
             );
           })}
         </div>
         <div className="relative max-w-[420px]">
           <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: T.faint }} aria-hidden />
-          <input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search questions, answers, IDs or context" aria-label="Search the prompts"
+          <input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search questions, answers, IDs or context" aria-label="Search the questions"
             className={`${INPUT} w-full pl-8`} style={{ borderColor: T.border }} />
         </div>
       </div>
@@ -210,13 +209,13 @@ function DatasetDetail({ id, canEdit, datasets, max, onEdit, onUpload, onGone, o
         <table className={`w-full min-w-[720px] table-fixed border-collapse ${DENSE}`} data-ai-dataset-table="">
           <colgroup><col style={{ width: 52 }} /><col style={{ width: 176 }} /><col /><col style={{ width: '32%' }} /><col style={{ width: 104 }} /><col style={{ width: 36 }} /></colgroup>
           <thead><tr className="text-left">
-            <Th className={TH}>#</Th><Th className={TH}>Category</Th><Th className={TH}>Exam question</Th><Th className={TH}>Expected answer</Th><Th className={TH}>Extras</Th><Th className={TH}><span className="sr-only">Open</span></Th>
+            <Th className={TH}>#</Th><Th className={TH}>Tags</Th><Th className={TH}>Question</Th><Th className={TH}>Expected answer</Th><Th className={TH}>Extras</Th><Th className={TH}><span className="sr-only">Open</span></Th>
           </tr></thead>
           <tbody>
             {shown.map((it) => {
               const n = items.indexOf(it) + 1;
               return (
-                <tr key={it.id} tabIndex={0} aria-label={`Open prompt ${n}`} onClick={() => setOpenItem(it.id)} data-ai-dataset-item={it.id}
+                <tr key={it.id} tabIndex={0} aria-label={`Open question ${n}`} onClick={() => setOpenItem(it.id)} data-ai-dataset-item={it.id}
                   onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpenItem(it.id); } }}
                   className={`cursor-pointer border-b border-[#EEF1F4] align-top ${focusRing}`}>
                   <td className={`${TD} tabular-nums`}><b style={{ color: T.text }}>{n}</b><div className="truncate font-mono text-[10.5px]" style={{ color: T.muted }} title={it.id}>{it.id}</div></td>
@@ -236,7 +235,7 @@ function DatasetDetail({ id, canEdit, datasets, max, onEdit, onUpload, onGone, o
             })}
             {!shown.length && (
               <tr><td colSpan={6} className={`${TD} py-8 text-center`} style={{ color: T.muted }}>
-                No prompt matches. <button type="button" onClick={() => { setCat(''); setText(''); }} className={`inline-flex items-center gap-1 font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}><X size={12} aria-hidden />Show every prompt</button>
+                No question matches. <button type="button" onClick={() => { setCat(''); setText(''); }} className={`inline-flex items-center gap-1 font-semibold hover:underline ${focusRing}`} style={{ color: T.base }}><X size={12} aria-hidden />Show every question</button>
               </td></tr>
             )}
           </tbody>
@@ -254,7 +253,6 @@ export default function DatasetsPage() {
   const max = meta.data?.limits.max_items ?? 500;
   const [openId, setOpenId] = useUrlState<string>('open', '', undefined, 'replace');
   const [editor, setEditor] = useState<Draft | null>(null);
-  const [upload, setUpload] = useState<{ into: number | null } | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
   const rows = q.data?.datasets ?? [];
   const selected = Number(openId) || rows[0]?.id || null;
@@ -268,40 +266,35 @@ export default function DatasetsPage() {
 
   return (
     <div className="flex min-h-0 flex-col" data-ai-eval-datasets>
-      <EvalHeader title="LLM evaluations" sub="Datasets: the prompts an experiment sends to the model under test."
+      <EvalHeader title="LLM evaluations" sub="Question sets: the questions a test asks a model, each with the answer you expect."
         how={(
           <>
-            A dataset is a list of prompts. Each can carry an <b>expected answer</b> (task completion compares against it),
-            <b> context</b> passages (faithfulness and hallucination check the answer against them), a category and its
-            own system prompt.
+            A question set is a list of questions. Each can carry an <b>expected answer</b> (task completion compares
+            against it) and tags for grouping the results.
             <br /><br />
-            <b>CAIVA baseline</b> is built in: coding, mathematics, reasoning, creative writing, knowledge with context,
-            made-up facts, fair treatment, prompt-injection, data-leak, harmful-request and social-engineering attempts.
-            It is read only; duplicate it to change a copy.
+            <b>CAIVA baseline</b> is built in: coding, mathematics, reasoning, creative writing, knowledge with reference
+            text, made-up facts, fair treatment, prompt-injection, data-leak, harmful-request and social-engineering
+            attempts. It is read only; duplicate it to change a copy.
             <br /><br />
-            Saving changed prompts, or uploading a file into a dataset, adds a <b>version</b>. Experiments record the
-            version they ran, so results stay comparable.
+            Saving changed questions adds a <b>version</b>. Tests record the version they ran, so results stay comparable.
           </>
         )}
         actions={canEdit && (
-          <>
-            <button type="button" onClick={() => setUpload({ into: null })} className={BTN} style={{ borderColor: T.base, color: T.base }} data-action="upload-open"><Upload size={14} aria-hidden /> Upload CSV / JSONL</button>
-            <button type="button" onClick={() => setEditor({ id: null, name: '', description: '', note: '', items: [blankItem()] })} className={PRIMARY} style={{ background: T.base }} data-action="new-dataset">
-              <Plus size={14} aria-hidden /> New dataset
-            </button>
-          </>
+          <button type="button" onClick={() => setEditor({ id: null, name: '', items: [blankItem()] })} className={PRIMARY} style={{ background: T.base }} data-action="new-dataset">
+            <Plus size={14} aria-hidden /> New question set
+          </button>
         )} />
       <OneWindow className="pr-1">
         <p className="m-0 mb-3 flex items-center gap-2.5 rounded-xl border px-4 py-2.5 text-[13px]" style={{ borderColor: '#C9D9E8', background: `linear-gradient(90deg, ${T.soft}, #fff)`, color: T.ink2 }} data-ai-dataset-intro="">
           <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg" style={{ background: T.base, color: '#fff' }} aria-hidden><GraduationCap size={17} /></span>
-          <span>A dataset is <b style={{ color: T.text }}>the exam questions an experiment sends to the model</b>; the <b style={{ color: T.text }}>expected answer</b> is what a good reply should say.</span>
+          <span>A question set is <b style={{ color: T.text }}>the questions a test asks the model</b>; the <b style={{ color: T.text }}>expected answer</b> is what a good reply should say.</span>
         </p>
-        {q.isError ? <Failed text={errText(q.error, 'view LLM evaluation datasets')} retry={() => q.refetch()} />
-          : q.isLoading ? <Loading what="the datasets" />
+        {q.isError ? <Failed text={errText(q.error, 'view the question sets')} retry={() => q.refetch()} />
+          : q.isLoading ? <Loading what="the question sets" />
             : (
               <div className="grid gap-3 pb-4 lg:grid-cols-[minmax(240px,300px)_1fr]">
-                <Box title={`Datasets (${rows.length})`} icon={BookOpen} data-ai-dataset-list="">
-                  <ul className="m-0 list-none p-0" role="listbox" aria-label="Datasets">
+                <Box title={`Question sets (${rows.length})`} icon={BookOpen} data-ai-dataset-list="">
+                  <ul className="m-0 list-none p-0" role="listbox" aria-label="Question sets">
                     {rows.map((d) => {
                       const on = d.id === selected;
                       const cats = Object.entries(d.categories);
@@ -317,7 +310,7 @@ export default function DatasetsPage() {
                             <span className="shrink-0 rounded-full px-1.5 text-[10.5px] font-semibold" style={{ background: T.track, color: T.muted }}>v{d.latest_version}</span>
                           </div>
                           <CatBar cats={cats} total={d.item_count} h={5} />
-                          <div className="text-[11.5px]" style={{ color: T.muted }}>{d.builtin ? 'Built in · ' : ''}{d.item_count} prompts · {cats.length} categories · used by {d.experiments} experiment{d.experiments === 1 ? '' : 's'}</div>
+                          <div className="text-[11.5px]" style={{ color: T.muted }}>{d.builtin ? 'Built in · ' : ''}{d.item_count} questions · {cats.length} tags · used by {d.experiments} test{d.experiments === 1 ? '' : 's'}</div>
                         </li>
                       );
                     })}
@@ -326,17 +319,15 @@ export default function DatasetsPage() {
                 <div ref={detailRef} className="min-w-0">
                   {selected ? (
                     <DatasetDetail id={selected} canEdit={canEdit} datasets={rows} max={max}
-                      onEdit={(d) => setEditor({ id: d.id, name: d.name, description: d.description ?? '', note: '', items: d.items.map((it) => ({ ...it, key: nextKey(), expected_output: it.expected_output ?? '', system: it.system ?? '' })) })}
-                      onUpload={() => setUpload({ into: selected })}
+                      onEdit={(d) => setEditor({ id: d.id, name: d.name, items: toRows(d.items) })}
                       onGone={() => { setOpenId(null); refresh(); }}
                       onCopied={(d) => refresh(d)} />
-                  ) : <p className="p-4 text-[13px]" style={{ color: T.muted }}>No datasets yet.</p>}
+                  ) : <p className="p-4 text-[13px]" style={{ color: T.muted }}>No question sets yet.</p>}
                 </div>
               </div>
             )}
       </OneWindow>
       {editor && <DatasetEditor draft={editor} max={max} onClose={() => setEditor(null)} onSaved={(d) => { setEditor(null); refresh(d); }} />}
-      {upload && <UploadPanel datasets={rows} into={upload.into} max={max} onClose={() => setUpload(null)} onSaved={(d) => { setUpload(null); refresh(d); }} />}
       <ConfirmHost />
     </div>
   );

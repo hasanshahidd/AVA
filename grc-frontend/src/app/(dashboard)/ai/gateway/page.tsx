@@ -23,14 +23,14 @@ import { SettingsTab } from './_settings';
 import { ProvidersTab } from './_providers';
 
 const TABS = [
-  { key: 'overview', label: 'Start' }, { key: 'keys', label: 'Keys & access' },
-  { key: 'providers', label: 'Providers' }, { key: 'activity', label: 'Activity' },
+  { key: 'keys', label: 'Keys & access' }, { key: 'providers', label: 'Providers' }, { key: 'activity', label: 'Activity' },
 ] as const;
 /** Old tabs, now inside another one (their links keep working). */
 const MERGED: Record<string, { tab: Tab; view?: ActivityView }> = {
-  requests: { tab: 'activity', view: 'requests' }, bypass: { tab: 'activity', view: 'bypass' }, routes: { tab: 'providers' }, settings: { tab: 'overview' },
+  requests: { tab: 'activity', view: 'requests' }, bypass: { tab: 'activity', view: 'bypass' }, routes: { tab: 'providers' }, settings: { tab: 'keys' },
+  overview: { tab: 'activity', view: 'traffic' },
 };
-const VIEWS = [{ value: 'requests', label: 'Request log' }, { value: 'bypass', label: 'Apps going around the gateway' }] as const;
+const VIEWS = [{ value: 'traffic', label: 'Traffic' }, { value: 'requests', label: 'Request log' }, { value: 'bypass', label: 'Apps going around the gateway' }] as const;
 type ActivityView = (typeof VIEWS)[number]['value'];
 type Tab = (typeof TABS)[number]['key'];
 const TAB_KEYS = TABS.map((t) => t.key);
@@ -41,8 +41,9 @@ export default function AiGatewayPage() {
   const router = useRouter();
   const rawTab = useSearchParams()?.get('tab') ?? '';
   useEffect(() => { if (MOVED[rawTab]) router.replace(MOVED[rawTab]); }, [rawTab, router]);
-  const [tab, setTab] = useUrlState<Tab>('tab', 'overview', TAB_KEYS);
-  const [view, setView] = useUrlState<ActivityView>('view', 'requests', ['requests', 'bypass'], 'replace');
+  const [tab, setTab] = useUrlState<Tab>('tab', 'keys', TAB_KEYS);
+  const [view, setView] = useUrlState<ActivityView>('view', 'traffic', ['traffic', 'requests', 'bypass'], 'replace');
+  const [newFor, setNewFor] = useState<string[] | null>(null);   // models a key is made for, from a just-saved provider key
   const [settings, setSettings] = useState(false);
   useEffect(() => {
     const m = MERGED[rawTab];
@@ -92,14 +93,10 @@ export default function AiGatewayPage() {
         </div>
       </div>
       <OneWindow className="pr-1">
-        {tab === 'overview' && (
-          <OverviewTab range={range} setRange={(v) => setRange(v)} by={by} setBy={(v) => setBy(v)} metric={metric} setMetric={(v) => setMetric(v)}
-            openRequests={openRequests} goProviders={() => setTab('providers')} goKeys={() => setTab('keys')} />
-        )}
-        {tab === 'keys' && <KeysTab openRequests={openRequests} />}
+        {tab === 'keys' && <KeysTab openRequests={openRequests} newFor={newFor} onNewForTaken={() => setNewFor(null)} />}
         {tab === 'providers' && (
           <div className="flex flex-col gap-6 pb-4" data-gateway-providers-routes>
-            <ProvidersTab />
+            <ProvidersTab onMakeKey={(models) => { setNewFor(models); setTab('keys'); }} />
           </div>
         )}
         {tab === 'activity' && (
@@ -107,7 +104,10 @@ export default function AiGatewayPage() {
             <div className="flex">
               <Segmented label="Activity" value={view} options={VIEWS} onChange={(v) => setView(v)} />
             </div>
-            {view === 'requests' ? <RequestsTab key={preset.n} preset={preset.f} openRequest={(id) => setReq(String(id))} />
+            {view === 'traffic' ? (
+              <OverviewTab trafficOnly range={range} setRange={(v) => setRange(v)} by={by} setBy={(v) => setBy(v)} metric={metric} setMetric={(v) => setMetric(v)}
+                openRequests={openRequests} goProviders={() => setTab('providers')} goKeys={() => setTab('keys')} />
+            ) : view === 'requests' ? <RequestsTab key={preset.n} preset={preset.f} openRequest={(id) => setReq(String(id))} />
               : <BypassTab goRoutes={() => setTab('providers')} />}
           </div>
         )}

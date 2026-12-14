@@ -591,8 +591,19 @@ class SettingsIn(BaseModel):
     payload_retention_days: int = Field(..., ge=K.PAYLOAD_RETENTION_MIN, le=K.PAYLOAD_RETENTION_MAX)
 
 
+class AlertsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    budget_pcts: List[int]
+    spike_min_calls: int
+    spike_error_pct: int
+    spike_window_min: int
+    health_degraded_pct: int
+    health_down_pct: int
+
+
 def _settings_out(db: Session, user) -> dict:
     return {**K.settings_of(K.tenant_row(db)), "can_edit": check_permission(user, db, EDIT),
+            "alerts": K.alerts_of(K.tenant_row(db)), "alert_defaults": K.ALERT_DEFAULTS,
             "fixed": {"retention_min_days": K.RETENTION_MIN, "retention_max_days": K.RETENTION_MAX,
                       "payload_retention_min_days": K.PAYLOAD_RETENTION_MIN,
                       "payload_retention_max_days": K.PAYLOAD_RETENTION_MAX,
@@ -602,6 +613,21 @@ def _settings_out(db: Session, user) -> dict:
                       "error_spike": {"min_requests": K.SPIKE_MIN_REQUESTS, "error_rate": K.SPIKE_ERROR_RATE,
                                       "window_minutes": K.SPIKE_WINDOW_MIN, "cooldown_minutes": K.SPIKE_COOLDOWN_MIN},
                       "guardrail_feature": "customer_gateway"}}
+
+
+@router.put("/settings/alerts")
+def put_alerts(body: AlertsIn, request: Request, db: Session = Depends(get_db), user=Depends(require_edit)):
+    tid = _tenant(db)
+    t = K.tenant_row(db)
+    before = K.alerts_of(t)
+    try:
+        after = K.save_alerts(t, body.model_dump())
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    _audit(request, db, user, tid, "update", "ai_gateway_settings", None, "AI gateway alert rules",
+           "Changed the AI gateway alert and health rules", before, after)
+    db.commit()
+    return _settings_out(db, user)
 
 
 @router.get("/settings")

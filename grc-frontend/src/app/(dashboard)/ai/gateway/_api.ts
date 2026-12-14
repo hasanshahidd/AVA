@@ -112,8 +112,10 @@ export type Route = {
 export type Health = { as_of: string; thresholds: HealthThresholds; routes: HealthRow[]; connections: HealthRow[]; models: HealthRow[] };
 
 export type SettingsBody = { capture: boolean; pii_mask: boolean; retention_days: number; payload_retention_days: number };
+export type AlertRules = { budget_pcts: number[]; spike_min_calls: number; spike_error_pct: number; spike_window_min: number;
+  health_degraded_pct: number; health_down_pct: number };
 export type Settings = SettingsBody & {
-  can_edit: boolean;
+  can_edit: boolean; alerts: AlertRules; alert_defaults: AlertRules;
   fixed: {
     retention_min_days: number; retention_max_days: number; payload_retention_min_days: number;
     payload_retention_max_days: number; payload_cap_kb: number; secrets_always_masked: boolean; health: HealthThresholds;

@@ -61,7 +61,7 @@ function EvaluatePanel({ sid, onClose, onQueued }: { sid: string; onClose: () =>
   return (
     <RightSlidePanel isOpen onClose={onClose} title="Evaluate the session" subtitle="Scores its turns that have captured text now, with an online eval job's judge">
       {q.isLoading ? <Loading what="the eval jobs" /> : q.isError || !q.data ? <Failed message="Could not load the eval jobs." onRetry={() => q.refetch()} /> : !jobs.length ? (
-        <Empty title="No eval jobs">Create an online evaluation job in <Link href="/ai/evaluations/review" className="font-semibold hover:underline" style={{ color: T.base }}>LLM Evaluations, Human review</Link>; its judge, scorers and cost cap are used here.</Empty>
+        <Empty title="No eval jobs">To score this PC&apos;s conversations, start a test in <Link href="/ai/evaluations/new?source=observability" className="font-semibold hover:underline" style={{ color: T.base }}>LLM evaluations → New test → Real usage: AI Observability</Link> and pick the PC.</Empty>
       ) : (
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); run.mutate(); }}>
           {run.isError && <Failed message={errText(run.error, 'evaluate this session')} />}

@@ -214,8 +214,9 @@ function CallNames({ models, routes }: { models: string[]; routes: Route[] }) {
   );
 }
 
-function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWhere }: {
+function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWhere, onMakeKey }: {
   f: Form; conn: Conn | null; providers: Provider[]; routes: Route[]; ro: boolean; onClose: () => void; onSaved: (c: Conn | null) => void; onWhere: (id: number) => void;
+  onMakeKey?: (models: string[]) => void;
 }) {
   const [form, setForm] = useState<Form>(f);
   const [base, setBase] = useState<Form>(f);   // as last saved: a saved key stays only for the same provider and address
@@ -334,6 +335,11 @@ function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWh
           <span>Allow private network addresses (a model server on the LAN, such as Ollama or LM Studio). Cloud metadata and link-local addresses are always refused.</span>
         </label>
         {msg && <p role="status" className="text-[12px] font-semibold" style={{ color: msg === 'Saved.' ? T.success : T.danger }}>{msg}</p>}
+        {msg === 'Saved.' && mine.length > 0 && onMakeKey && !ro && (
+          <button type="button" onClick={() => onMakeKey(mine.map((r) => r.name))} className={`${btn} self-start`} style={{ borderColor: T.base, color: T.base }} data-action="make-key">
+            Make a CAIVA key for these models →
+          </button>
+        )}
         {saved && (
           <div className="flex flex-col gap-2 border-t pt-3" style={{ borderColor: T.border }}>
             <button type="button" onClick={runTest} disabled={ro || !!busy} data-action="test" className={`${btn} inline-flex items-center gap-1.5 self-start`} style={{ borderColor: T.base, color: T.base }}>
@@ -355,7 +361,7 @@ function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWh
  *  CAIVA's spend on the AI usage page) or on the organization's own key (an account it adds; its own spend). */
 /** The AI gateway's Providers tab: the provider accounts (key + prices) the gateway's routes, LLM evaluations and
  *  bypass detection use. Was Administration → AI model connections; its old links redirect here. */
-export function ProvidersTab() {
+export function ProvidersTab({ onMakeKey }: { onMakeKey?: (models: string[]) => void }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: KEY, queryFn: async () => (await apiClient.get<ListView>('/ai-models/connections')).data });
   const rq = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
@@ -480,7 +486,8 @@ export function ProvidersTab() {
         </div>
       </div>
       {open && <ConnectionForm f={open} conn={d.connections.find((c) => c.id === open.id) ?? null} providers={d.providers} routes={routes} ro={ro}
-        onClose={() => setOpen(null)} onSaved={refresh} onWhere={(id) => { setOpen(null); setWhere(id); }} />}
+        onClose={() => setOpen(null)} onSaved={refresh} onWhere={(id) => { setOpen(null); setWhere(id); }}
+        onMakeKey={onMakeKey && ((models) => { setOpen(null); onMakeKey(models); })} />}
       {where != null && <WhereUsedPanel connId={where} canEdit={d.can_edit} onClose={() => setWhere(null)} />}
     </div>
   );

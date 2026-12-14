@@ -1313,6 +1313,9 @@ def _progress(srcs: Dict[str, AiObsSource], payload: Dict[str, Any], origin: str
             src.want_error = None                   # this read went through
 
 
+DEADLOCK = "40P01"   # Postgres deadlock_detected
+
+
 def store_push(db: Session, tenant_id: int, host, payload: Any, origin: str = "agent") -> Dict[str, Any]:
     """Store one push of session-file lines for `host`. Raises on any failure (nothing committed), so the sender keeps
     its read position and sends the chunk again. A push that overlaps another carrying the same lines (a resend while
@@ -1323,6 +1326,13 @@ def store_push(db: Session, tenant_id: int, host, payload: Any, origin: str = "a
     except IntegrityError:
         db.rollback()
         logger.info("AI usage push for host %s overlapped another; storing it again", getattr(host, "id", None))
+        return _store_push_once(db, tenant_id, host, payload, origin)
+    except OperationalError as exc:
+        # two pushes settling the same chat can deadlock (live 2026-12-14): Postgres cancels one, which is stored again
+        if getattr(getattr(exc, "orig", None), "pgcode", None) != DEADLOCK:
+            raise
+        db.rollback()
+        logger.info("AI usage push for host %s deadlocked with another; storing it again", getattr(host, "id", None))
         return _store_push_once(db, tenant_id, host, payload, origin)
 
 

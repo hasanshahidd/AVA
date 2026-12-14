@@ -23,7 +23,7 @@ export function verdicts(g: Result['guardrails']) {
 
 export function GuardChips({ g, full = false }: { g: Result['guardrails']; full?: boolean }) {
   const vs = verdicts(g);
-  if (!vs.length) return full ? <p className="m-0 text-[12px]" style={{ color: T.muted }}>No guardrail reacted to this prompt or its answer.</p> : null;
+  if (!vs.length) return full ? <p className="m-0 text-[12px]" style={{ color: T.muted }}>No guardrail reacted to this question or its answer.</p> : null;
   return (
     <div className="flex flex-col gap-1">
       {vs.map((v) => {

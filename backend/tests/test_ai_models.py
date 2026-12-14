@@ -783,3 +783,16 @@ def test_adding_a_key_makes_one_route_per_model_and_edit_and_delete_keep_them_in
     assert api.delete(f"/ai-models/connections/{cid}").status_code == 200
     assert mine() == {} and [r.name for r in db.query(AiGatewayRoute)] == ["gpt-4o"]
     assert {k.name: k.allowed_routes for k in db.query(AiGatewayKey)} == {"only o3": [], "mixed": ["gpt-4o"]}
+
+
+def test_saving_a_connection_that_has_no_routes_makes_one_per_model(db):
+    """A connection saved before routes were made with it (live 2026-12-14: "open ai") gets every model's route on
+    its next save, even with the models unchanged; one that has routes only gets routes for newly added models."""
+    from grc.ai_gateway.customer.models import AiGatewayRoute
+    api = client(db)
+    cid = _create(api, models=["gpt-4o-mini"]).json()["id"]
+    db.query(AiGatewayRoute).filter_by(connection_id=cid).delete()          # as if saved before routes existed
+    db.commit()
+    body = {"name": "OpenAI prod", "provider": "openai", "models": ["gpt-4o-mini"]}
+    assert api.put(f"/ai-models/connections/{cid}", json=body).status_code == 200
+    assert [r.name for r in db.query(AiGatewayRoute).filter_by(connection_id=cid)] == ["gpt-4o-mini"]

@@ -4,7 +4,7 @@
  *  their budget. Administrators create a key or issue keys for several people at once (each secret shown once, then
  *  only its prefix and last four; _bulk.tsx), change its owner, limits, budget, routes, expiry and capture, or
  *  revoke it. Each key shows its refused attempts (revoked, expired, blocked PC); the Blocked PCs list sits below. */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, KeyRound, Plus, Users } from 'lucide-react';
 import apiClient from '@/lib/api';
@@ -26,11 +26,25 @@ const EMPTY: KeyBody = {
 const num = (v: string) => (v.trim() === '' ? null : Number(v));
 const dayInput = (iso: string | null) => (iso ? iso.slice(0, 10) : '');
 
+type OrgUser = { id: number; email: string; display_name?: string | null; username?: string | null; department?: string | null };
+type OrgTeam = { id: number; name: string; is_active?: boolean };
+const personName = (u: OrgUser) => u.display_name || u.username || u.email;
+
 function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: GatewayKey | null; onDone: (created?: string) => void }) {
   const qc = useQueryClient();
   const routes = useQuery({ queryKey: QK.routes, queryFn: getRoutes });
   const [f, setF] = useState<KeyBody>(initial);
   const set = <K extends keyof KeyBody>(k: K, v: KeyBody[K]) => setF((x) => ({ ...x, [k]: v }));
+  // the organization's users and teams (Administration) to pick from; without the right to list them, typing still works
+  const users = useQuery({ queryKey: ['admin', 'users', 'pick'], queryFn: async () => (await apiClient.get<OrgUser[]>('/admin/users')).data, retry: false, staleTime: 300_000 });
+  const teamsQ = useQuery({ queryKey: ['admin', 'teams', 'pick'], queryFn: async () => (await apiClient.get<OrgTeam[]>('/admin/teams')).data, retry: false, staleTime: 300_000 });
+  const people = (users.data ?? []).filter((u) => u.email);
+  const teams = (teamsQ.data ?? []).filter((t) => t.is_active !== false);
+  const pickOwner = (v: string) => {
+    const u = people.find((x) => personName(x) === v);
+    setF((x) => u ? { ...x, owner: v, owner_type: 'person' as OwnerType, owner_email: u.email, owner_team: x.owner_team ?? u.department ?? null }
+      : { ...x, owner: v || null });
+  };
   const save = useMutation({
     mutationFn: async () => {
       const body = { ...f, name: f.name.trim(), expires_at: f.expires_at ? `${f.expires_at.slice(0, 10)}T23:59:59Z` : null };
@@ -50,16 +64,19 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
       <div className="grid grid-cols-2 gap-3">
         <label className={`${label} col-span-2`}>Name<input className={field} style={{ borderColor: T.border }} value={f.name} maxLength={120} required autoFocus
           onChange={(e) => set('name', e.target.value)} placeholder="e.g. Customer support bot" /></label>
-        <label className={label}>Owner<input className={field} style={{ borderColor: T.border }} value={f.owner ?? ''} maxLength={200}
-          onChange={(e) => set('owner', e.target.value || null)} placeholder="Person, team or app" /></label>
+        <label className={label}>Owner<input className={field} style={{ borderColor: T.border }} value={f.owner ?? ''} maxLength={200} list="gw-owner-users"
+          onChange={(e) => pickOwner(e.target.value)} placeholder="Pick a user, or type a team or app" /></label>
         <label className={label}>Owner is a
           <select className={field} style={{ borderColor: T.border }} value={f.owner_type ?? ''} onChange={(e) => set('owner_type', (e.target.value || null) as OwnerType | null)}>
             <option value="">Not set</option>{OWNER_TYPES.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </label>
         <label className={label}>Owner e-mail <span className="font-normal" style={{ color: T.muted }}>(gets the budget alerts)</span>
-          <input type="email" className={field} style={{ borderColor: T.border }} value={f.owner_email ?? ''} maxLength={200} onChange={(e) => set('owner_email', e.target.value || null)} /></label>
-        <label className={label}>Team<input className={field} style={{ borderColor: T.border }} value={f.owner_team ?? ''} maxLength={120} onChange={(e) => set('owner_team', e.target.value || null)} /></label>
+          <input type="email" className={field} style={{ borderColor: T.border }} value={f.owner_email ?? ''} maxLength={200} list="gw-owner-emails" onChange={(e) => set('owner_email', e.target.value || null)} /></label>
+        <label className={label}>Team<input className={field} style={{ borderColor: T.border }} value={f.owner_team ?? ''} maxLength={120} list="gw-owner-teams" onChange={(e) => set('owner_team', e.target.value || null)} /></label>
+        <datalist id="gw-owner-users">{people.map((u) => <option key={u.id} value={personName(u)}>{u.email}</option>)}</datalist>
+        <datalist id="gw-owner-emails">{people.map((u) => <option key={u.id} value={u.email}>{personName(u)}</option>)}</datalist>
+        <datalist id="gw-owner-teams">{teams.map((t) => <option key={t.id} value={t.name} />)}</datalist>
         <label className={label}>App tag<input className={field} style={{ borderColor: T.border }} value={f.app_tag ?? ''} maxLength={64}
           onChange={(e) => set('app_tag', e.target.value || null)} placeholder="e.g. support" /></label>
       </div>
@@ -135,11 +152,15 @@ const budgetText = (k: GatewayKey) => [
   k.budget_usd ? `${money(k.month.cost_usd)} of ${usd(k.budget_usd)}${k.month.unpriced ? ' + unpriced calls' : ''}` : null,
 ].filter(Boolean).join(' · ');
 
-export function KeysTab({ openRequests }: { openRequests: (f: Record<string, string>) => void }) {
+export function KeysTab({ openRequests, newFor, onNewForTaken }: {
+  openRequests: (f: Record<string, string>) => void; newFor?: string[] | null; onNewForTaken?: () => void;
+}) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: QK.keys, queryFn: getKeys });
-  const [panel, setPanel] = useState<{ mode: 'new' } | { mode: 'bulk' } | { mode: 'edit'; key: GatewayKey } | { mode: 'created'; value: string }
+  const [panel, setPanel] = useState<{ mode: 'new'; routes?: string[] } | { mode: 'bulk' } | { mode: 'edit'; key: GatewayKey } | { mode: 'created'; value: string }
     | { mode: 'issued'; keys: Issued[] } | null>(null);
+  // "Make a CAIVA key for these models" on Providers opens New key limited to them
+  useEffect(() => { if (newFor?.length) { setPanel({ mode: 'new', routes: newFor }); onNewForTaken?.(); } }, [newFor, onNewForTaken]);
   const revoke = useMutation({
     mutationFn: async (k: GatewayKey) => (await apiClient.post(`/ai-gateway/keys/${k.id}/revoke`)).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.keys }),
@@ -255,7 +276,7 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
                 budget_tokens: panel.key.budget_tokens, budget_usd: panel.key.budget_usd, budget_mode: panel.key.budget_mode,
                 rpm_limit: panel.key.rpm_limit, tpm_limit: panel.key.tpm_limit, max_concurrent: panel.key.max_concurrent,
                 max_output_tokens: panel.key.max_output_tokens, expires_at: panel.key.expires_at, capture: panel.key.capture,
-              } : EMPTY}
+              } : { ...EMPTY, allowed_routes: panel.mode === 'new' && panel.routes ? panel.routes : EMPTY.allowed_routes }}
               onDone={(created) => setPanel(created ? { mode: 'created', value: created } : null)} />
           )}
       </RightSlidePanel>

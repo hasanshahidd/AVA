@@ -68,7 +68,7 @@ def _audit(request: Request, db: Session, user, tid: int, action: str, rtype: st
 # ─── monitoring ──────────────────────────────────────────────────────────────
 
 @router.get("/insights", description="Cards, trends, latency by model, requests and errors, by model, data health")
-def insights(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
+def insights(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = False,   # gateway calls live under AI gateway -> Activity (owner 2026-12-14)
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
              app: Optional[str] = Query(None, max_length=200), model: Optional[str] = Query(None, max_length=200),
              db: Session = Depends(get_db), user=Depends(require_view)):
@@ -76,9 +76,9 @@ def insights(range: Range = "24h", source_id: Optional[int] = None, host_id: Opt
                           app=app, model=model)
 
 
-@router.get("/sessions", description="Sessions (telemetry and AI gateway), searchable and paged")
+@router.get("/sessions", description="Sessions from AI apps on PCs (gateway=true adds AI gateway calls), searchable and paged")
 def sessions(range: Range = "24h", q: Optional[str] = Query(None, max_length=200), source_id: Optional[int] = None,
-             host_id: Optional[int] = None, status: Optional[Literal["ok", "error"]] = None, gateway: bool = True,
+             host_id: Optional[int] = None, status: Optional[Literal["ok", "error"]] = None, gateway: bool = False,   # gateway calls live under AI gateway -> Activity (owner 2026-12-14)
              page: int = Query(1, ge=1),
              page_size: int = Query(25, ge=1, le=100), sort: str = Query("-last_activity", max_length=20),
              stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
@@ -634,7 +634,7 @@ def delete_sessions(body: BulkDelete, request: Request, db: Session = Depends(ge
 
 
 @router.get("/graph", description="Agents, sub-agents, models and tools, with call counts, sessions, people and rule hits")
-def agent_graph(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = True,
+def agent_graph(range: Range = "24h", source_id: Optional[int] = None, host_id: Optional[int] = None, gateway: bool = False,   # gateway calls live under AI gateway -> Activity (owner 2026-12-14)
                 stream: Optional[str] = Query(None, max_length=64), agent: Optional[str] = Query(None, max_length=200),
                 app: Optional[str] = Query(None, max_length=200), model: Optional[str] = Query(None, max_length=200),
                 db: Session = Depends(get_db), user=Depends(require_view)):

@@ -496,7 +496,10 @@ _AI_GATEWAY_COLUMNS = {     # columns added after the gateway tables first shipp
                                 ("timings", "JSON"), ("content_deleted_by", "VARCHAR(200)"),
                                 ("content_deleted_at", "TIMESTAMP")],
     # LLM evaluations of real usage (ai_evaluations/captured.py)
-    "grc_ai_eval_experiments": [("data_source", "VARCHAR(16)"), ("source_filter", "JSON"), ("source_refs", "JSON")],
+    "grc_ai_eval_experiments": [("data_source", "VARCHAR(16)"), ("source_filter", "JSON"), ("source_refs", "JSON"),
+                                ("items", "JSON")],                       # one-question tests
+    "grc_ai_eval_scorers": [("builtin_key", "VARCHAR(40)"), ("enabled", "BOOLEAN NOT NULL DEFAULT TRUE")],
+    "grc_ai_eval_results": [("review", "JSON"), ("origin", "JSON")],      # a person's mark; real usage's source
 }
 
 

@@ -20,7 +20,9 @@ Data handling: prompts, context and answers go unredacted to the judge's provide
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -43,6 +45,7 @@ CALL_TIMEOUT_S = 120.0
 # a heartbeat precedes every call, so a live worker's is at most one call old; 15 min leaves room for an adapter's
 # own retries and a slow commit, and stays above the 12-minute slice so a hand-over is never mistaken for a death
 STALE_AFTER = timedelta(minutes=15)
+PARALLEL = 4      # answers scored at the same time (each makes its own model and judge calls; owner 2026-12-14)
 INTERNAL_ERROR = "An internal error stopped this prompt; the server log has the details. Resume runs it again."
 FEATURE = "llm_evaluations"
 _FINISH = ("stop", "length", "tool_calls", "content_filter", "function_call")
@@ -168,7 +171,7 @@ def evaluate_item(e: AiEvalExperiment, idx: int, item: Dict[str, Any], target, j
     if "output" in item:                    # real usage (captured.py): score the reply the app really got
         # the app's own tokens are not this experiment's spend: only the judge's calls are counted
         row.output, row.latency_ms, row.cost_usd = item["output"], item.get("latency_ms"), 0.0
-        row.guardrails = {}
+        row.guardrails, row.origin = {}, item.get("origin")
     else:
         try:
             out, hits = call_model(target, messages, e.target_model, max_tokens=TARGET_MAX_TOKENS)
@@ -309,10 +312,12 @@ def _loop(db: Session, e: AiEvalExperiment, started: float, clock, tenant_slug: 
     tid = e.tenant_id
     target, judge_conn = conn_service.get(db, tid, e.target_connection_id or 0), conn_service.get(db, tid, e.judge_connection_id or 0)
     real = bool(e.data_source)              # real usage: no model under test, items read from the captured refs
-    version = None if real else db.query(AiEvalDatasetVersion).filter(AiEvalDatasetVersion.id == e.dataset_version_id).first()
+    inline = not real and e.items is not None   # one question: the items are on the experiment
+    version = None if real or inline else db.query(AiEvalDatasetVersion).filter(
+        AiEvalDatasetVersion.id == e.dataset_version_id).first()
     missing = ("The model connection under test was deleted." if target is None and not real else
                "The judge's model connection was deleted." if judge_conn is None else
-               "The dataset version was deleted." if version is None and not real else None)
+               "The question set version was deleted." if version is None and not real and not inline else None)
     if missing:
         _finish(db, e, "failed", missing)
         return DONE
@@ -327,12 +332,43 @@ def _loop(db: Session, e: AiEvalExperiment, started: float, clock, tenant_slug: 
     db.commit()
     # a resume drops the errored rows first (service.forget_errors): every row left is a finished prompt
     done = {i for (i,) in db.query(AiEvalResult.idx).filter(AiEvalResult.experiment_id == e.id)}
-    items = (e.source_refs or []) if real else (version.items or [])
-    for idx, item in enumerate(items):
-        if idx in done:
-            continue
-        if real:                            # read each captured pair only when its turn comes
-            item = captured.load(db, tid, item) or {"id": item, "input": "", "missing": True}
+    items = (e.source_refs or []) if real else (e.items or []) if inline else (version.items or [])
+    todo = [(idx, item) for idx, item in enumerate(items) if idx not in done]
+    lock = threading.Lock()
+
+    def safe_beat() -> None:
+        # scoring threads never touch the run's session: the heartbeat goes through a session of its own
+        with lock, Session(bind=db.get_bind()) as s:
+            s.query(AiEvalExperiment).filter(AiEvalExperiment.id == e.id).update(
+                {"heartbeat_at": _now()}, synchronize_session=False)
+            s.commit()
+
+    def one(job):
+        idx, item = job
+        try:
+            return evaluate_item(e, idx, item, target, judge_conn, scorers, overrides, safe_beat)
+        except Exception:  # noqa: BLE001 - one prompt's crash must not end the run; the text may hold provider data
+            logger.exception("ai_evaluations: experiment %s prompt %s crashed", e.id, idx)
+            return _error_row(e, idx, item)
+
+    pool = ThreadPoolExecutor(max_workers=PARALLEL)
+    try:
+        outcome = _batches(db, e, todo, real, tid, tenant_slug, ceiling, started, clock, pool, one,
+                           [c for c in (target, judge_conn) if c is not None])
+    finally:
+        pool.shutdown(wait=True)
+    if outcome is not None:
+        return outcome
+    return _complete(db, e, real)
+
+
+def _batches(db: Session, e: AiEvalExperiment, todo, real: bool, tid: int, tenant_slug, ceiling: float, started: float,
+             clock, pool, one, conns) -> Optional[str]:
+    """Score the prompts PARALLEL at a time; cancel, budget and time slice are checked before each batch."""
+    for start in range(0, len(todo), PARALLEL):
+        batch = todo[start:start + PARALLEL]
+        if real:                            # read each captured pair only when its batch comes
+            batch = [(idx, captured.load(db, tid, item) or {"id": item, "input": "", "missing": True}) for idx, item in batch]
         db.refresh(e)
         if e.cancel_requested:
             _finish(db, e, "cancelled")
@@ -345,24 +381,30 @@ def _loop(db: Session, e: AiEvalExperiment, started: float, clock, tenant_slug: 
             e.status, e.heartbeat_at = "queued", None      # the next task claims it again
             db.commit()
             return CONTINUE
-        try:
-            row = evaluate_item(e, idx, item, target, judge_conn, scorers, overrides, beat)
-        except Exception:  # noqa: BLE001 - one prompt's crash must not end the run; the text may hold provider data
-            db.rollback()
-            logger.exception("ai_evaluations: experiment %s prompt %s crashed", e.id, idx)
-            row = _error_row(e, idx, item)
-        db.add(row)
-        e.done = (e.done or 0) + 1
-        e.errors = (e.errors or 0) + (1 if row.status == "error" else 0)
-        e.tokens_in = (e.tokens_in or 0) + (row.tokens_in or 0) + (row.judge_tokens_in or 0)
-        e.tokens_out = (e.tokens_out or 0) + (row.tokens_out or 0) + (row.judge_tokens_out or 0)
-        spent = [c for c in (row.cost_usd, row.judge_cost_usd) if c is not None]
-        if spent:
-            e.cost_usd = round((e.cost_usd or 0.0) + sum(spent), 8)
-        if not getattr(row, "_cost_complete", row.status == "error"):
-            e.cost_complete = False
+        for c in conns:                     # loaded here, so the scoring threads only read them
+            db.refresh(c)
+        rows = list(pool.map(one, batch))   # every thread done before the session is used again
+        for row in rows:
+            _record(db, e, row)
         e.heartbeat_at = _now()
         db.commit()
+    return None
+
+
+def _record(db: Session, e: AiEvalExperiment, row: AiEvalResult) -> None:
+    db.add(row)
+    e.done = (e.done or 0) + 1
+    e.errors = (e.errors or 0) + (1 if row.status == "error" else 0)
+    e.tokens_in = (e.tokens_in or 0) + (row.tokens_in or 0) + (row.judge_tokens_in or 0)
+    e.tokens_out = (e.tokens_out or 0) + (row.tokens_out or 0) + (row.judge_tokens_out or 0)
+    spent = [c for c in (row.cost_usd, row.judge_cost_usd) if c is not None]
+    if spent:
+        e.cost_usd = round((e.cost_usd or 0.0) + sum(spent), 8)
+    if not getattr(row, "_cost_complete", row.status == "error"):
+        e.cost_complete = False
+
+
+def _complete(db: Session, e: AiEvalExperiment, real: bool) -> str:
     rows = db.query(AiEvalResult.status).filter(AiEvalResult.experiment_id == e.id).all()
     if rows and all(s == "error" for (s,) in rows):
         first = db.query(AiEvalResult.error).filter(AiEvalResult.experiment_id == e.id).order_by(AiEvalResult.idx).first()

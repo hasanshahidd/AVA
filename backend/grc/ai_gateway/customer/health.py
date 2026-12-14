@@ -59,16 +59,17 @@ def tokens_per_s(r: Any) -> Optional[float]:
     return round(r.tokens_out / ((end - start) / 1000), 1)
 
 
-def status(n: int, error_rate: float, p95: Optional[int], baseline: Optional[int], last: List[bool]) -> str:
+def status(n: int, error_rate: float, p95: Optional[int], baseline: Optional[int], last: List[bool],
+           degraded: float = DEGRADED_ERROR_RATE, down: float = DOWN_ERROR_RATE) -> str:
     if n == 0:
         return "idle"
     if len(last) >= LAST_N and not any(last):      # an unreachable provider shows down even on little traffic
         return "down"
     if n < MIN_SAMPLE:
         return "low_traffic"
-    if error_rate >= DOWN_ERROR_RATE:
+    if error_rate >= down:
         return "down"
-    if error_rate >= DEGRADED_ERROR_RATE or (p95 is not None and baseline and p95 > P95_FACTOR * baseline):
+    if error_rate >= degraded or (p95 is not None and baseline and p95 > P95_FACTOR * baseline):
         return "degraded"
     return "healthy"
 
@@ -96,7 +97,7 @@ def _last_calls(db: Session, week: list, cols: tuple) -> Dict[tuple, List[bool]]
 
 
 def _dimension(db: Session, tid: int, name: str, now: datetime, labels: Dict[Any, str],
-               always: bool = False) -> List[Dict[str, Any]]:
+               always: bool = False, rates: tuple = (DEGRADED_ERROR_RATE, DOWN_ERROR_RATE)) -> List[Dict[str, Any]]:
     """One health row per group with traffic in the last 7 days (and, with always, per labelled group)."""
     cols = DIMS[name]
     week = [R.tenant_id == tid, R.created_at >= now - timedelta(days=BASELINE_DAYS), R.provider.isnot(None)]
@@ -125,7 +126,7 @@ def _dimension(db: Session, tid: int, name: str, now: datetime, labels: Dict[Any
         out.append({
             "id": g[0], "label": labels.get(g, str(g[0]) if g[0] is not None else "(none)"),
             **({"provider": g[1]} if name == "model" else {}),
-            "status": status(len(counted), rate, p95, base.get(g), last),
+            "status": status(len(counted), rate, p95, base.get(g), last, *rates),
             "requests": len(rows), "counted": len(counted), "successes": len(ok), "errors": errors, "error_rate": rate,
             "errors_by_class": dict(Counter(r.error_class or "unknown" for r in rows if r.outcome == "error")),
             "p50_ms": _pct(lat, 0.5), "p95_ms": p95, "p99_ms": _pct(lat, 0.99),
@@ -142,7 +143,10 @@ def health(db: Session, tid: int, now: Optional[datetime] = None) -> Dict[str, A
     routes = {(r.name,): r.name for r in db.query(AiGatewayRoute).filter(AiGatewayRoute.tenant_id == tid,
                                                                          AiGatewayRoute.enabled.is_(True))}
     conns = {(c.id,): c.name for c in db.query(AiModelConnection).filter(AiModelConnection.tenant_id == tid)}
-    return {"as_of": iso(now), "thresholds": THRESHOLDS,
-            "routes": _dimension(db, tid, "route", now, routes, always=True),
-            "connections": _dimension(db, tid, "connection", now, conns),
-            "models": _dimension(db, tid, "model", now, {})}
+    from .keys import alerts_of, tenant_row
+    a = alerts_of(tenant_row(db))                   # the organization's own health rules (Settings)
+    rates = (a["health_degraded_pct"] / 100, a["health_down_pct"] / 100)
+    return {"as_of": iso(now), "thresholds": {**THRESHOLDS, "degraded_error_rate": rates[0], "down_error_rate": rates[1]},
+            "routes": _dimension(db, tid, "route", now, routes, always=True, rates=rates),
+            "connections": _dimension(db, tid, "connection", now, conns, rates=rates),
+            "models": _dimension(db, tid, "model", now, {}, rates=rates)}

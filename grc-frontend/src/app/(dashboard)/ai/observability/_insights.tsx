@@ -174,8 +174,7 @@ export function InsightsTab({ range, filters, openSessions }: { range: Range; fi
     return (
       <Box title="No AI activity yet">
         <Empty title="Nothing has been received yet">
-          The CAIVA agent reads the AI apps on the PCs it runs on by itself: nothing to set up. Calls through the AI gateway
-          appear here as soon as they are made.
+          The CAIVA agent reads the AI apps on the PCs it runs on by itself: nothing to set up. Calls through the AI gateway are under AI gateway → Activity.
         </Empty>
       </Box>
     );
