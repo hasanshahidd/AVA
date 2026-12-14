@@ -2,7 +2,7 @@
 they carry its `erm:risks:view` gate). Saving is Administrator-only, the same rule as PUT /weights."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -45,19 +45,23 @@ def get_summary(db: Session = Depends(get_db), current_user: GRCUser = Depends(r
     return tel.tenant_summary(db, tenant_id, owner_id=_owner_scope(db, current_user, tenant_id))
 
 
-def _present(db: Session, tenant_id: int, cat: Dict[str, Any]):
-    """What the admin page shows: {type: {provider: connected}} for the connectors this tenant ADDED (any status)."""
+def _present(db: Session, tenant_id: int, cat: Optional[Dict[str, Any]]):
+    """What the admin page shows: {type: {provider: connected}} for the connectors this tenant ADDED (any status).
+    `cat` None = every connector type, also those that put nothing on an asset."""
     from grc.models import IntegrationConnection
     from grc.modules.connectors.registry import get_provider_meta
     added: Dict[str, Dict[str, bool]] = {}
     for p, active, status in db.query(IntegrationConnection.integration_type, IntegrationConnection.is_active, IntegrationConnection.status) \
             .filter(IntegrationConnection.tenant_id == tenant_id).all():
         meta = get_provider_meta(p)
-        if meta is None or meta.internal or meta.category not in cat:
+        if meta is None or meta.internal or (cat is not None and meta.category not in cat):
             continue
         mine = added.setdefault(meta.category, {})
         mine[p] = mine.get(p, False) or bool(active and status == "connected")
     return added
+
+
+NO_SCORE_LABELS = {"transcribe": "Meeting transcription"}
 
 
 def _visible(added: Dict[str, Any], cat: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -95,6 +99,25 @@ def get_config(db: Session = Depends(get_db), current_user: GRCUser = Depends(re
         # connected first, then added, then the rest; by name inside each
         boxes = sorted((box(ck, p) for p in srcs), key=lambda b: (not b["connected"], not b["added"], b["label"].lower()))
         types.append({"key": ck, "label": c["label"], "group": tel.group_of(ck), "fresh_days": int(c["fresh_days"]), "sources": boxes})
+    # every connector is listed (owner rule): those that put nothing on an asset (transcription, a ticketing tool
+    # without asset fields) are shown with scores=False and never have a bar
+    from grc.modules.connectors.registry import list_providers
+    by_key = {t["key"]: t for t in types}
+    all_added = _present(db, tenant_id, None)
+    listed = {(t["key"], b["key"]) for t in types for b in t["sources"]}
+    for p in list_providers():
+        if p.internal or not p.category or (p.category, p.provider) in listed:
+            continue
+        t = by_key.get(p.category)
+        if t is None:
+            t = by_key[p.category] = {"key": p.category, "label": NO_SCORE_LABELS.get(p.category, p.category.replace("_", " ").title()),
+                                      "group": "internal", "fresh_days": 0, "sources": [], "scores": False}
+            types.append(t)
+        mine = all_added.get(p.category, {})
+        t["sources"].append({"key": p.provider, "label": tel.source_label(p.provider), "added": p.provider in mine,
+                             "connected": bool(mine.get(p.provider)), "checks": [], "scores": False})
+    for t in types:
+        t["sources"].sort(key=lambda b: (b.get("scores") is False, not b["connected"], not b["added"], b["label"].lower()))
     return {"config": cfg, "defaults": defaults, "is_custom": stored is not None, "migrated": migrated,
             "can_edit": _is_admin(db, current_user), "types": types}
 
@@ -215,6 +238,7 @@ def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db)
 class PreviewBody(BaseModel):
     config: Dict[str, Any]
     asset_ids: Optional[List[int]] = Field(default=None, max_length=PREVIEW_MAX)
+    group: Optional[Literal["internal", "external"]] = None   # only internal assets / only websites (the page's tabs)
 
 
 @router.post("/preview")
@@ -227,7 +251,10 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     saved = tel.resolve_config(db, tenant_id)
+    from grc.modules.it_assets.asset_rollup import is_external
     assets: List[ITAsset] = tel.inventory_assets(db, tenant_id, _owner_scope(db, current_user, tenant_id))
+    if body.group:
+        assets = [a for a in assets if bool(is_external(a)) == (body.group == "external")]
     if body.asset_ids:
         want = set(body.asset_ids)
         assets = [a for a in assets if a.id in want]
@@ -235,7 +262,6 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
         # the assets the change can move: those carrying telemetry, most records first
         index = tel.load_index(db, tenant_id)
         assets = sorted(assets, key=lambda a: (-len(index["by_asset"].get(a.id, [])), a.id))[:PREVIEW_ASSETS]
-    from grc.modules.it_assets.asset_rollup import is_external
     rows = []
     for a in assets:
         base = service._compute_asset_risk_base(db, tenant_id, a, persist=False)

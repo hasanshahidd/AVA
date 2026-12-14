@@ -16,9 +16,9 @@ export const sourceTotal = (cfg: TelConfig, ck: string, src: string) =>
 export const GROUP_LABEL = { internal: 'internal assets', external: 'websites (EASM)' } as const;
 /** Level 1: the bars of the connected connectors of one group. */
 export const groupTotal = (cfg: TelConfig, types: TelType[], group: TelType['group']) =>
-  total(types.filter((t) => t.group === group).flatMap((t) => t.sources.filter((s) => s.connected).map((s) => sourceCfg(cfg, t.key, s.key).share)));
+  total(types.filter((t) => t.group === group).flatMap((t) => t.sources.filter((s) => s.connected && s.scores !== false).map((s) => sourceCfg(cfg, t.key, s.key).share)));
 export const groupConnected = (types: TelType[], group: TelType['group']) =>
-  types.some((t) => t.group === group && t.sources.some((s) => s.connected));
+  types.some((t) => t.group === group && t.sources.some((s) => s.connected && s.scores !== false));
 
 /** What blocks Save: each group's connected bars must be 100 (or all 0); a connector must be 100 unless nothing in it is counted (0). */
 export function telProblems(cfg: TelConfig, types: TelType[]): string[] {

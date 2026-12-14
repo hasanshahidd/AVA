@@ -561,6 +561,11 @@ def test_get_config_lists_every_connector_and_only_connected_ones_count(monkeypa
     assert {t["key"] for t in out["types"]} >= {"edr", "siem", "identity", "cmdb", "easm_source"} and not {"endpoint", "ai"} & {t["key"] for t in out["types"]}
     assert not any(b["connected"] or b["added"] for t in out["types"] for b in t["sources"])   # nothing added: every box grey
     assert {t["key"]: t["group"] for t in out["types"]}["easm_source"] == "external"
+    # every connector of the registry is listed (91), also those that put nothing on an asset: no bar for them
+    from grc.modules.connectors.registry import list_providers
+    boxes = {b["key"]: b for t in out["types"] for b in t["sources"]}
+    assert set(boxes) == {p.provider for p in list_providers() if not p.internal and p.category}
+    assert boxes["zendesk"].get("scores") is False and boxes["fireflies"].get("scores") is False and "scores" not in boxes["defender"]
     s.add_all([IntegrationConnection(tenant_id=1, integration_type="defender", category="edr", connection_name="mde", console_url="https://fixture.invalid",
                                      is_active=True, status="connected"),
                IntegrationConnection(tenant_id=1, integration_type="crowdstrike", category="edr", connection_name="cs", console_url="https://fixture.invalid",
@@ -727,3 +732,19 @@ def test_a_stale_saved_key_drops_itself_and_keeps_every_other_share():
     cfg = tel.validate_config(tel._known_only(raw))   # a stored copy keeps everything else
     assert cfg["weight"] == 55 and cfg["categories"]["edr"]["sources"]["defender"]["share"] == 42
     assert cfg["categories"]["edr"]["sources"]["defender"]["items"] == {"detections": {"enabled": True, "share": 100.0}}
+
+
+def test_websites_have_their_own_connector_percent():
+    """X for websites (external_weight) is separate from X for internal assets; a config saved before it existed keeps
+    using its one X for both."""
+    rec = {1: [_rec("siem", severity="critical")]}
+    t_int = tel.asset_telemetry(ASSET, _idx(rec), CFG, cat=CAT)
+    t_ext = {**t_int, "external": True}
+    cfg = tel.validate_config(v2(weight=20, external_weight=50), CAT)
+    base = {"score": 40.0, "band": {"label": "watch"}, "contributions": {}}
+    assert tel.apply_uplift(base, t_int, cfg)["score"] == round(40 + 60 * t_int["score"] * 0.2, 1)
+    assert tel.apply_uplift(base, t_ext, cfg)["score"] == round(40 + 60 * t_int["score"] * 0.5, 1)
+    assert tel.validate_config(v2(weight=35), CAT)["external_weight"] == 35.0
+    assert tel.default_config(CAT)["external_weight"] == tel.default_config(CAT)["weight"]
+    with pytest.raises(ValueError):
+        tel.validate_config(v2(external_weight=101), CAT)

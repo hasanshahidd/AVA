@@ -2,8 +2,9 @@
 
 /**
  * Administration > Risk scoring: how every asset's risk score is built. The main dimension weights
- * (PUT /risk-posture/weights) and the connector data settings (PUT /risk-posture/telemetry/config, audited,
- * Administrator only on the server) are edited together and saved by one Save. Everyone else sees it read-only.
+ * (PUT /risk-posture/weights), the connector data settings (PUT /risk-posture/telemetry/config) and the risk-level
+ * SLA (PUT /risk-posture/sla), all audited and Administrator only on the server, are edited together and saved by
+ * one Save. Tabs: Internal assets | External assets (EASM) | SLA. Everyone else sees it read-only.
  * Replaces the Risk Posture "Tune risk weights" popup; /risk-posture?weights=1 redirects here.
  */
 import { useEffect, useMemo, useState } from 'react';
@@ -15,10 +16,16 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { usePermissions } from '@/hooks/usePermissions';
 import { bustTelemetry, telemetryApi, type TelConfig } from '@/lib/interactive/telemetry';
 import { T } from '@/lib/interactive/tokens';
-import MainScore, { mainBody, mainFrom, mainValid, type Main, type WeightsResponse } from './_components/MainScore';
+import MainScore, { mainBody, mainFrom, mainGroupOk, mainValid, type Main, type WeightsResponse } from './_components/MainScore';
+import RiskSla, { slaApi, slaProblems, type SlaCfg } from './_components/RiskSla';
 import ConnectorData from './_components/ConnectorData';
 import Preview from './_components/Preview';
 import { countDiff, errText, telProblems } from './_components/edit';
+
+type Tab = 'internal' | 'external' | 'sla';
+const TABS: { key: Tab; label: string }[] = [
+  { key: 'internal', label: 'Internal assets' }, { key: 'external', label: 'External assets (EASM)' }, { key: 'sla', label: 'SLA' },
+];
 
 export default function RiskScoringPage() {
   const qc = useQueryClient();
@@ -28,6 +35,19 @@ export default function RiskScoringPage() {
 
   const wq = useQuery<{ data: WeightsResponse }>({ queryKey: ['risk-weights'], queryFn: () => riskPostureApi.getWeights() });
   const cq = useQuery({ queryKey: ['risk-telemetry.config'], queryFn: telemetryApi.config });
+  const sq = useQuery({ queryKey: ['risk-sla'], queryFn: slaApi.get });
+  const [tab, setTab] = useState<Tab>('internal');
+  const [sla, setSla] = useState<SlaCfg | null>(null);
+  useEffect(() => { if (sq.data) setSla(sq.data.config); }, [sq.data]);
+  // ?tab=external|sla opens that tab; ?addField=<provider>:... opens the tab its connector counts on
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const t = p.get('tab');
+    if (t === 'external' || t === 'sla' || t === 'internal') setTab(t);
+    const prov = p.get('addField')?.split(':')[0];
+    const ty = prov && cq.data?.types.find((x) => x.sources.some((s) => s.key === prov));
+    if (ty) setTab(ty.group);
+  }, [cq.data]);
   const [main, setMain] = useState<Main | null>(null);
   const [cfg, setCfg] = useState<TelConfig | null>(null);
   const [saving, setSaving] = useState(false);
@@ -37,11 +57,17 @@ export default function RiskScoringPage() {
   const savedMain = useMemo(() => (wq.data?.data ? mainFrom(wq.data.data) : null), [wq.data?.data]);
   const mainChanges = main && savedMain ? countDiff(main, savedMain) : 0;
   const telChanges = cfg && cq.data ? countDiff(cfg, cq.data.config) : 0;
-  const changes = mainChanges + telChanges;
+  const slaChanges = sla && sq.data ? countDiff(sla, sq.data.config) : 0;
+  const changes = mainChanges + telChanges + slaChanges;
+  const slaIssues = sla ? slaProblems(sla) : [];
+  const slaEditable = canEdit && !!sq.data?.can_edit;
   const editable = canEdit && !!cq.data?.can_edit;
   const mainOk = !main || mainValid(main);
   // connector data: the visible types and every connector's ticked shares must add up to 100
   const telIssues = cfg && cq.data ? telProblems(cfg, cq.data.types) : [];
+  // a red dot on a tab whose settings block Save
+  const tabBad = (t: Tab) => t === 'sla' ? slaIssues.length > 0
+    : (!!main && !mainGroupOk(main, t)) || (!!cfg && !!cq.data && telProblems(cfg, cq.data.types.filter((x) => x.group === t)).length > 0);
 
   // closing or reloading the tab with unsaved changes asks first
   useEffect(() => {
@@ -54,6 +80,7 @@ export default function RiskScoringPage() {
   const discard = () => {
     if (savedMain) setMain(savedMain);
     if (cq.data) setCfg(cq.data.config);
+    if (sq.data) setSla(sq.data.config);
   };
   const save = async () => {
     setSaving(true);
@@ -71,14 +98,20 @@ export default function RiskScoringPage() {
         for (const key of ['risk-telemetry.config', 'risk-posture.telemetry', 'risk-posture.asset']) qc.invalidateQueries({ queryKey: [key] });
       } catch (e) { errors.push(`Connector data: ${errText(e, 'the server rejected the connector settings.')}`); }
     }
+    if (sla && slaChanges) {
+      try {
+        await slaApi.save(sla);
+        for (const key of ['risk-sla', 'risk-posture.dashboard']) qc.invalidateQueries({ queryKey: [key] });
+      } catch (e) { errors.push(`SLA: ${errText(e, 'the server rejected the SLA.')}`); }
+    }
     qc.invalidateQueries({ queryKey: ['risk-posture.dashboard'] });
     setSaving(false);
     if (errors.length) toast.toast({ title: 'Save failed', message: errors.join(' '), type: 'error' });
     else toast.toast({ title: 'Risk scoring saved', message: 'Scores recompute with the new settings. The change is in the audit log.', type: 'success' });
   };
 
-  const loadError = wq.isError || cq.isError;
-  const ready = !permsLoading && main && cfg && wq.data?.data && cq.data;
+  const loadError = wq.isError || cq.isError || sq.isError;
+  const ready = !permsLoading && main && cfg && sla && wq.data?.data && cq.data && sq.data;
   const btn = 'rounded-md border px-3 py-1.5 text-[12.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-50';
 
   return (
@@ -100,8 +133,9 @@ export default function RiskScoringPage() {
           ) : null}
           {!mainOk ? <span className="text-[11.5px] font-semibold" style={{ color: T.danger }}>Main score totals must equal 100%</span> : null}
           {telChanges > 0 && telIssues.length ? <span data-tel-issue className="text-[11.5px] font-semibold" style={{ color: T.danger }} title={telIssues.join('\n')}>{telIssues[0]}{telIssues.length > 1 ? ` (+${telIssues.length - 1} more)` : ''}</span> : null}
+          {slaChanges > 0 && slaIssues.length ? <span data-sla-issue className="text-[11.5px] font-semibold" style={{ color: T.danger }}>{slaIssues[0]}</span> : null}
           <button type="button" onClick={discard} disabled={!changes || saving} data-action="discard" className={btn} style={{ borderColor: T.border, color: T.ink2 }}>Discard</button>
-          <button type="button" onClick={save} disabled={!canEdit || !changes || !mainOk || saving || (telChanges > 0 && (!editable || telIssues.length > 0))} data-action="save"
+          <button type="button" onClick={save} disabled={!canEdit || !changes || !mainOk || saving || (telChanges > 0 && (!editable || telIssues.length > 0)) || (slaChanges > 0 && (!slaEditable || slaIssues.length > 0))} data-action="save"
             className={`${btn} border-transparent text-white`} style={{ background: T.base }}>
             {saving ? 'Saving…' : 'Save'}
           </button>
@@ -118,9 +152,24 @@ export default function RiskScoringPage() {
         : !ready ? <p className="p-4 text-[13px]" style={{ color: T.muted }}>Loading risk scoring…</p>
           : (
             <>
-              <MainScore main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} />
-              <ConnectorData cfg={cfg} setCfg={setCfg} defaults={cq.data!.defaults} types={cq.data!.types} editable={editable} />
-              <Preview cfg={cfg} dirty={telChanges > 0} />
+              <nav role="tablist" aria-label="Risk scoring sections" className="flex gap-1 border-b" style={{ borderColor: T.border }}>
+                {TABS.map((t) => (
+                  <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} data-tab={t.key} onClick={() => setTab(t.key)}
+                    className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-semibold ${tab === t.key ? 'border-[#005B96] text-[#005B96]' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
+                    {t.label}
+                    {tabBad(t.key) ? <span className="h-2 w-2 rounded-full bg-rose-600" title="Something on this tab must be fixed before you can save" aria-label="needs fixing" /> : null}
+                  </button>
+                ))}
+              </nav>
+              {tab === 'sla' ? (
+                <RiskSla cfg={sla} setCfg={setSla} defaults={sq.data!.defaults} editable={slaEditable} />
+              ) : (
+                <>
+                  <MainScore key={tab} main={main} setMain={setMain} data={wq.data!.data} canEdit={canEdit} group={tab} />
+                  <ConnectorData key={`c-${tab}`} cfg={cfg} setCfg={setCfg} defaults={cq.data!.defaults} types={cq.data!.types} editable={editable} group={tab} />
+                  <Preview cfg={cfg} dirty={telChanges > 0} group={tab} />
+                </>
+              )}
             </>
           )}
     </div>

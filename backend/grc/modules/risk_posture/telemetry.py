@@ -184,7 +184,8 @@ def _providers_by_category() -> Dict[str, List[Dict[str, str]]]:
 
 # ─── Tenant config ─────────────────────────────────────────────────────────────
 #
-#   {"version": 2, "enabled": bool, "weight": X (0-100: the most connector data adds, % of the gap to 100),
+#   {"version": 2, "enabled": bool, "weight": X (0-100: the most connector data adds to an INTERNAL asset, % of the gap to 100),
+#    "external_weight": the same for websites (EASM assets); a config saved before it existed uses "weight" for both,
 #    "categories": {<type>: {"share": 0-100, "fresh_days": 1-365,
 #                            "sources": {<provider | built-in key>: {"items": {<check | "<provider>__<field>">:
 #                                        {"enabled": bool, "share": 0-100[, "rule": <custom_fields rule> | None]}}}}}}}
@@ -216,7 +217,7 @@ def default_config(cat: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str,
     """Connector shares are their type's catalog weight (the page shows them rescaled over the connected ones)."""
     cat = cat or catalog()
     return {
-        "version": CONFIG_VERSION, "enabled": True, "weight": DEFAULT_DIMENSION_WEIGHT,
+        "version": CONFIG_VERSION, "enabled": True, "weight": DEFAULT_DIMENSION_WEIGHT, "external_weight": DEFAULT_DIMENSION_WEIGHT,
         "categories": {
             ck: {"fresh_days": int(c["fresh_days"]), "sources": {src: default_source(ck, c, src) for src in type_sources(ck, c)}}
             for ck, c in cat.items()
@@ -260,6 +261,10 @@ def validate_config(raw: Any, cat: Optional[Dict[str, Dict[str, Any]]] = None, *
             cfg["enabled"] = _flag(v, "enabled")
         elif k == "weight":
             cfg["weight"] = _num(v, 0, 100, "weight")
+            if "external_weight" not in raw:   # saved before websites had their own %: keep what it scored
+                cfg["external_weight"] = cfg["weight"]
+        elif k == "external_weight":
+            cfg["external_weight"] = _num(v, 0, 100, "external_weight")
         elif k == "categories":
             if not isinstance(v, dict):
                 raise ValueError("categories must be an object")
@@ -854,7 +859,7 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
             r["telemetry_points"] = round(100.0 * ws / den * r["share"] * r["score"] / total, 2)
     states = set(by_category.values())
     return {
-        "score": round(score, 4), "known": bool(measuring),
+        "score": round(score, 4), "known": bool(measuring), "external": bool(is_external),
         "state": "measured" if "measured" in states else "stale" if "stale" in states else "not_measured",
         "by_category": by_category, "factors": factors,
     }
@@ -867,7 +872,7 @@ def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional
 
         score = base + uplift,   uplift = (100 - base) x connector score x (X / 100)
 
-    (connector score: see asset_telemetry; X = cfg["weight"].) Connector data only ever ADDS risk on top of the
+    (connector score: see asset_telemetry; X = cfg["weight"], or cfg["external_weight"] for a website.) Connector data only ever ADDS risk on top of the
     existing composite: it takes part of the gap left to 100, so the result is capped at 100. The base
     dimensions, their weights, contributions and data quality are returned untouched; the uplift is
     reported as `contributions['telemetry']` and split per factor (`factors[].points`, which sum to it).
@@ -881,7 +886,7 @@ def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional
 def apply_uplift(res: Dict[str, Any], tel: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Pure: a base score result + one asset's telemetry -> the result with the uplift (see with_telemetry)."""
     from .service import _band_for
-    share = float(cfg["weight"]) / 100.0
+    share = float(cfg["external_weight"] if tel.get("external") else cfg["weight"]) / 100.0
     out = {**res, "telemetry": {**tel, "enabled": bool(cfg["enabled"]), "weight": share, "label": DIMENSION_LABEL,
                                 "counted": False, "base_score": res.get("score"), "uplift": 0.0}}
     if not cfg["enabled"] or share <= 0 or tel["score"] <= 0:

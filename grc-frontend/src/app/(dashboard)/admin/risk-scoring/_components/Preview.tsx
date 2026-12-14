@@ -4,23 +4,24 @@
     final score and the change from the saved settings, and what each connector adds. */
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { groupByConnector, telemetryApi, type TelConfig } from '@/lib/interactive/telemetry';
+import { groupByConnector, telemetryApi, type TelConfig, type TelGroup } from '@/lib/interactive/telemetry';
 import { Box, DENSE } from '../../ai-guardrails/_box';
 
-export default function Preview({ cfg, dirty }: { cfg: TelConfig; dirty: boolean }) {
+export default function Preview({ cfg, dirty, group }: { cfg: TelConfig; dirty: boolean; group: TelGroup }) {
   // debounce the edited config before asking for a preview
   const [debounced, setDebounced] = useState<TelConfig>(cfg);
   useEffect(() => { const t = setTimeout(() => setDebounced(cfg), 400); return () => clearTimeout(t); }, [cfg]);
   const preview = useQuery({
-    queryKey: ['risk-telemetry.preview', debounced],
-    queryFn: () => telemetryApi.preview(debounced),
+    queryKey: ['risk-telemetry.preview', group, debounced],
+    queryFn: () => telemetryApi.preview(debounced, group),
     staleTime: 0, placeholderData: (prev) => prev,
   });
   const rows = preview.data?.assets ?? [];
   const status = preview.isFetching ? 'computing…' : dirty ? 'with your unsaved changes' : 'with the saved settings';
 
   return (
-    <Box title="Final score per asset" sub={`${rows.length} asset${rows.length === 1 ? '' : 's'} carrying the most connector data · ${status}`} data-telemetry-preview="">
+    <Box title={group === 'external' ? 'Final score per website' : 'Final score per internal asset'}
+      sub={`${rows.length} ${group === 'external' ? 'website' : 'asset'}${rows.length === 1 ? '' : 's'} carrying the most connector data · ${status}`} data-telemetry-preview="">
       {preview.isError ? <p className="m-0 p-4 text-[12px] text-rose-700">Preview unavailable.</p> : (
         <div className="overflow-x-auto px-4 py-2">
           <table className={`w-full table-fixed border-collapse text-[11.5px] ${DENSE}`}>

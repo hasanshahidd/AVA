@@ -22,12 +22,15 @@ export type TelSourceCfg = { share: number; items: Record<string, TelItemCfg> };
 /** `sources`: per connector key (a provider). */
 export type TelCategoryCfg = { fresh_days: number; sources: Record<string, TelSourceCfg> };
 /** `weight`: the most connector data can add, as a % of the gap between the main score and 100. */
-export type TelConfig = { version: number; enabled: boolean; weight: number; categories: Record<string, TelCategoryCfg> };
+/** weight = how much connector data can add to an internal asset (% of the gap to 100); external_weight = the same for websites */
+export type TelConfig = { version: number; enabled: boolean; weight: number; external_weight: number; categories: Record<string, TelCategoryCfg> };
 export type TelCheck = { key: string; label: string; points: string; source: string; default_enabled: boolean };
 /** A box on the admin page: every connector of a type; only a connected one can be opened and set. */
-export type TelSource = { key: string; label: string; added: boolean; connected: boolean; checks: TelCheck[] };
+/** scores false = the connector puts nothing on an asset (transcription, a ticketing tool without asset fields): listed, never a bar */
+export type TelSource = { key: string; label: string; added: boolean; connected: boolean; checks: TelCheck[]; scores?: false };
 /** `group`: the assets the type's connectors score: "external" = websites (EASM), "internal" = the rest. */
-export type TelType = { key: string; label: string; group: 'internal' | 'external'; fresh_days: number; sources: TelSource[] };
+export type TelGroup = 'internal' | 'external';
+export type TelType = { key: string; label: string; group: TelGroup; fresh_days: number; sources: TelSource[]; scores?: false };
 export type TelCatalog = Record<string, { label: string; providers?: { provider: string; label: string }[]; factors: Record<string, { label: string; source: string; points: string }> }>;
 
 /** One factor on one asset, as GET /risk-posture/asset/{id} returns it in `telemetry.factors`. */
@@ -107,5 +110,5 @@ export const telemetryApi = {
   config: () => apiClient.get('/risk-posture/telemetry/config').then((r) => r.data as { config: TelConfig; defaults: TelConfig; is_custom: boolean; migrated: boolean; can_edit: boolean; types: TelType[] }),
   save: (config: TelConfig) => apiClient.put('/risk-posture/telemetry/config', { config }).then((r) => r.data as { config: TelConfig }),
   fields: () => apiClient.get('/risk-posture/telemetry/fields').then((r) => r.data as { providers: TelFieldProvider[] }),
-  preview: (config: TelConfig) => apiClient.post('/risk-posture/telemetry/preview', { config }).then((r) => r.data as { assets: TelPreviewRow[] }),
+  preview: (config: TelConfig, group?: TelGroup) => apiClient.post('/risk-posture/telemetry/preview', { config, group }).then((r) => r.data as { assets: TelPreviewRow[] }),
 };
