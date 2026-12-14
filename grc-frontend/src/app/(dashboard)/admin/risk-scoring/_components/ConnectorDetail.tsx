@@ -27,11 +27,10 @@ export default function ConnectorDetail({ ty, s, fields, cfg, setCfg, editable }
   const total = sourceTotal(cfg, ck, s.key);
 
   return (
-    <div data-connector-detail={s.key} className="mt-3 rounded-xl border border-[var(--color-base)] bg-white">
+    <div data-connector-detail={s.key} className="bg-white">
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2 border-b border-slate-200 px-4 py-3">
         <div className="min-w-0 flex-1">
-          <h3 className="text-[15px] font-bold text-slate-900">{s.label}</h3>
-          <p className="mt-0.5 text-[11.5px] text-slate-500">
+          <p className="text-[11.5px] text-slate-500">
             {ty.label} · <span className="font-semibold text-emerald-700">Connected</span>
             {fields ? <> · reports {fields.assets_reported ?? '—'} device{fields.assets_reported === 1 ? '' : 's'}</> : null}
           </p>

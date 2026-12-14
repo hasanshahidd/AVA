@@ -14,6 +14,7 @@ import { Activity, Boxes, ChevronDown, ChevronRight, Cpu, Fingerprint, Globe, Me
 import { ConnectorLogo } from '@/components/integrations/ConnectorLogo';
 import { telemetryApi, type TelConfig, type TelSource, type TelType } from '@/lib/interactive/telemetry';
 import { Box } from '../../ai-guardrails/_box';
+import { AnimatedModal } from '@/components/ui/AnimatedModal';
 import ConnectorDetail from './ConnectorDetail';
 import { Total } from './MainScore';
 import { GROUP_LABEL, groupConnected, groupTotal, sourceCfg, withShare, withTicks } from './edit';
@@ -87,6 +88,8 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
   const fieldsQ = useQuery({ queryKey: ['risk-telemetry.fields'], queryFn: telemetryApi.fields });
   const byProvider = new Map((fieldsQ.data?.providers ?? []).map((p) => [p.provider, p]));
   const [sel, setSel] = useState<{ ck: string; src: string } | null>(null);
+  const selTy = sel ? types.find((t) => t.key === sel.ck) : undefined;
+  const selSrc = sel ? selTy?.sources.find((s) => s.key === sel.src && s.connected) : undefined;
   // a type with a connected connector starts open; the rest start closed
   const [openTypes, setOpenTypes] = useState<Set<string>>(() => new Set(types.filter((t) => t.sources.some((s) => s.connected)).map((t) => t.key)));
   const toggle = (ck: string) => setOpenTypes((cur) => { const n = new Set(cur); if (n.has(ck)) n.delete(ck); else n.add(ck); return n; });
@@ -152,22 +155,30 @@ export default function ConnectorData({ cfg, setCfg, defaults, types, editable }
               <span className="ml-auto"><GroupChip group={ty.group} /></span>
             </button>
             {isOpen ? (
-              <>
-                <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {ty.sources.map((s) => (
-                    <SourceBox key={s.key} ty={ty} s={s} cfg={cfg} setCfg={setCfg} editable={editable} active={open?.key === s.key}
-                      onOpen={() => setSel(open?.key === s.key ? null : { ck: ty.key, src: s.key })} />
-                  ))}
-                </div>
-                {open ? (
-                  <ConnectorDetail ty={ty} s={open} cfg={cfg} setCfg={setCfg} editable={editable}
-                    fields={fieldsQ.data ? byProvider.get(open.key) ?? null : undefined} />
-                ) : null}
-              </>
+              <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {ty.sources.map((s) => (
+                  <SourceBox key={s.key} ty={ty} s={s} cfg={cfg} setCfg={setCfg} editable={editable} active={open?.key === s.key}
+                    onOpen={() => setSel({ ck: ty.key, src: s.key })} />
+                ))}
+              </div>
             ) : null}
           </section>
         );
       })}
+      {/* a connected connector's checks and fields open in a popup, so the page stays a clean list of bars */}
+      <AnimatedModal isOpen={!!selSrc} onClose={() => setSel(null)} size="3xl" title={selSrc?.label}
+        subtitle={selTy ? `${selTy.label} · counts on ${GROUP_LABEL[selTy.group]}` : undefined}
+        footer={
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11.5px] text-slate-500">Your changes here count once you press <b>Save</b> at the top of the page.</span>
+            <button type="button" onClick={() => setSel(null)} className="rounded-md px-3 py-1.5 text-[12.5px] font-semibold text-white" style={{ background: '#005B96' }}>Done</button>
+          </div>
+        }>
+        {selTy && selSrc ? (
+          <ConnectorDetail ty={selTy} s={selSrc} cfg={cfg} setCfg={setCfg} editable={editable}
+            fields={fieldsQ.data ? byProvider.get(selSrc.key) ?? null : undefined} />
+        ) : null}
+      </AnimatedModal>
       {fieldsQ.isError ? <p className="px-4 py-2 text-[10.5px] text-rose-700">Connector fields did not load: only the built-in checks can be edited.</p> : null}
     </Box>
   );
