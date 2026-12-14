@@ -186,8 +186,8 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
       icon={<AlertTriangle size={15} />}
       title={isEasm ? 'Compromise risk' : 'Residual Risk'}
       guide={isEasm ? undefined : <GuideMarker id="asset.residualRisk" n={1} />}
-      subtitle={isEasm ? 'Main score: hygiene (one factor) + exploitability + exposure + business context, then connector data on top. Not 100 minus health.'
-        : `Main score: weighted composite of ${total} signals, then connector data and AI governance on top · higher = more risk`}
+      subtitle={isEasm ? 'Final score = main score (exposure areas below) + connector data · higher = more risk'
+        : 'Final score = main score (5 signals below) + connector data + AI governance · higher = more risk'}
       right={
         <Link href={`/risk-posture/asset/${assetId}`} className="flex items-center gap-1 text-[11px] font-semibold text-[#014A81] hover:text-[#005B96] whitespace-nowrap mt-px">
           Full posture <ArrowRight size={12} />
@@ -204,14 +204,17 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
         </div>
       ) : (
         <>
+          <div className="mb-4 pb-3 border-b border-[#F0F3F5]">
+            <ScoreMakeup score={score} telemetry={d.telemetry} external={isEasm} />
+          </div>
           <div className="grid grid-cols-[128px_minmax(0,1fr)] gap-5 items-center">
             <div>
               <div className="relative w-[110px] h-[110px] mx-auto">
                 <Ring pct={score} color={tone.fg} />
                 <div className="absolute inset-0 grid place-items-center text-center">
                   <div>
-                    <b className="block text-[26px] font-semibold leading-none tabular-nums" style={{ color: tone.fg }}><Link href={`/risk-posture/asset/${assetId}`} title="Open the score breakdown and the records behind it" className="text-inherit no-underline hover:underline">{Math.round(score)}</Link></b>
-                    <small className="block text-[10px] text-[#AEB8C2] mt-0.5">of 100</small>
+                    <b className="block text-[26px] font-semibold leading-none tabular-nums" style={{ color: tone.fg }}><Link href={`/risk-posture/asset/${assetId}`} title="Open the score breakdown and the records behind it" className="text-inherit no-underline hover:underline">{Math.round(score * 10) / 10}</Link></b>
+                    <small className="block text-[10px] text-[#AEB8C2] mt-0.5">final · of 100</small>
                   </div>
                 </div>
               </div>
@@ -227,6 +230,10 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
             </div>
 
             <div className="grid gap-[11px]">
+              <div className="flex items-baseline gap-2 text-[11px] text-[#8A95A1]" data-main-head>
+                <b className="text-[12px] font-semibold text-[#0F1F2B]">Main score {Math.round((d.telemetry?.base_score ?? score) * 10) / 10}</b>
+                <span>{isEasm ? 'EASM' : 'Internal'} areas · bar = how risky each one is</span>
+              </div>
               {rows.map((r) => (
                 <DimBar
                   key={r.key}
@@ -242,10 +249,6 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
                 />
               ))}
             </div>
-          </div>
-
-          <div className="mt-3 pt-[11px] border-t border-[#F0F3F5]">
-            <ScoreMakeup score={score} telemetry={d.telemetry} external={isEasm} />
           </div>
 
           <div className="mt-3 pt-[11px] border-t border-[#F0F3F5] flex items-center justify-between gap-3 text-[11px] text-[#8A95A1] flex-wrap">
