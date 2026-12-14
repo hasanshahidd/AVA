@@ -21,6 +21,7 @@ import {
 import { SessionActions } from '../../_session_actions';
 import { ActivityBox, ChatView, type ChatFilter, type ChatInfo } from './_chat';
 import { SessionCards } from './_cards';
+import { WHOLE_CHAT_REFRESH_MS, WholeChat, wholeChatPending } from './_whole';
 import { SessionToolbar, type Shown, type View } from './_toolbar';
 
 const VIEWS_LOCAL = [{ value: 'chat', label: 'Chat' }, { value: 'steps', label: 'Steps' }, { value: 'tools', label: 'Tools and files' }] as const;
@@ -338,7 +339,8 @@ export default function SessionPage() {
   const { id } = useParams<{ id: string }>();
   const sid = decodeURIComponent(id);
   const search = useSearchParams();
-  const q = useQuery({ queryKey: QK.session(sid), queryFn: () => getSession(sid) });
+  const q = useQuery({ queryKey: QK.session(sid), queryFn: () => getSession(sid),
+    refetchInterval: (x) => (x.state.data && wholeChatPending(x.state.data) ? WHOLE_CHAT_REFRESH_MS : false) });
   const d = q.data;
   const local = !!d?.session.origin;
   const [view, setView] = useState<View | null>(null);
@@ -400,6 +402,7 @@ export default function SessionPage() {
       {q.isLoading ? <Loading what="the session" /> : q.isError || !d ? <Failed message="Could not load this session. It may have been deleted." onRetry={() => q.refetch()} /> : (
         <>
           <Header d={d} sid={sid} />
+          <WholeChat d={d} />
           <SessionCards d={d} sid={sid} hits={hits} onJump={jump} onAllHits={allHits} promptOf={promptOf} />
           <SessionToolbar views={local ? VIEWS_LOCAL : VIEWS_OTHER} view={shownView} setView={setView} f={chat} setF={setChat}
             canSearch={d.can_read_content} shown={shown} setShown={setShown} />
