@@ -500,6 +500,7 @@ _AI_GATEWAY_COLUMNS = {     # columns added after the gateway tables first shipp
                                 ("items", "JSON")],                       # one-question tests
     "grc_ai_eval_scorers": [("builtin_key", "VARCHAR(40)"), ("enabled", "BOOLEAN NOT NULL DEFAULT TRUE")],
     "grc_ai_eval_results": [("review", "JSON"), ("origin", "JSON")],      # a person's mark; real usage's source
+    "grc_ai_approvals": [("block_on_pcs", "BOOLEAN")],                  # "Also block on PCs" (ai_inventory/pc_block.py)
 }
 
 

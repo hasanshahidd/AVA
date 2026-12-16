@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.4.9"
+AGENT_VERSION = "1.5.0"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -1282,8 +1282,29 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
     # it finds to POST /agents/software-results.
     from grc.modules.ai_observability.local_usage import wants_reading
     # a user asked for older AI history than read so far: the agent (>= 1.4.5) starts reading it within ~15 s
-    return {"jobs": jobs, "count": len(jobs), "software": software,
-            "ai_usage": bool(agent.asset_id) and wants_reading(db, agent.tenant_id, agent.asset_id)}
+    out = {"jobs": jobs, "count": len(jobs), "software": software,
+           "ai_usage": bool(agent.asset_id) and wants_reading(db, agent.tenant_id, agent.asset_id)}
+    # rejected AI tools this PC's agent (>= 1.5.0) must block: the whole wanted list, so a dropped tool is unblocked;
+    # left out when it cannot be read, so the agent changes nothing (ai_inventory/pc_block.py)
+    from grc.modules.ai_inventory.pc_block import wanted_for_agent
+    block = wanted_for_agent(db, agent)
+    if block is not None:
+        out["ai_block"] = block
+    return out
+
+
+class AiBlockResultsIn(BaseModel):
+    results: List[Dict[str, Any]]
+
+
+@router.post("/ai-block-results")
+def agent_ai_block_results(body: AiBlockResultsIn, authorization: Optional[str] = Header(default=None),
+                           db: Session = Depends(get_db)):
+    """What the agent did with its "ai_block" list: per tool blocked / unblocked / failed / not_supported / not_found
+    and program file names. Stored and audit-logged by ai_inventory/pc_block.record_results."""
+    agent = _agent_by_api_token(db, authorization)
+    from grc.modules.ai_inventory.pc_block import record_results
+    return {"ok": True, "stored": record_results(db, agent, body.results)}
 
 
 _IIS_NAME = _re.compile(r"internet information services|^iis\b(?!.*express)", _re.I)

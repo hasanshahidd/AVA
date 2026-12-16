@@ -4,13 +4,43 @@
  * Approve or reject an AI tool: POST /ai-inventory/approvals. Opened from AI Observability > AI tools. One decision
  * covers the tool for the whole organization; "Only on one PC" records an exception for that PC. Approving with conditions
  * needs the conditions, rejecting needs the reason (both shown wherever the decision shows). The backend audit-logs
- * it and re-scores every matching item.
+ * it and re-scores every matching item. A rejection can also block the tool on PCs ("Also block on PCs", when the
+ * tenant switch "Block rejected AI tools on PCs" is on; backend pc_block.py), with each PC's block status below.
  */
-import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { AnimatedModal } from '@/components/ui/AnimatedModal';
-import { AI_STATUSES, APPROVAL_LABEL, setAiApproval, type AiApprovalStatus } from './aiApi';
+import {
+  AI_STATUSES, aiPcBlocks, aiPcBlocksKey, APPROVAL_LABEL, fmtWhen, PC_BLOCK_LABEL, setAiApproval, type AiApprovalStatus,
+  type AiPcBlock, type AiPcBlockState,
+} from './aiApi';
+
+const PC_BLOCK_TONE: Record<AiPcBlockState, string> = {
+  blocked: 'bg-[#FBEAEA] text-[#B23A3A]', failed: 'bg-[#FCEEE4] text-[#A4511F]', not_supported: 'bg-[#F1F4F6] text-[#64748B]',
+  not_found: 'bg-[#F1F4F6] text-[#64748B]', pending: 'bg-[#FBF2DF] text-[#9A6410]',
+};
+
+/** A PC's block status for one tool: the state chip, its reason on hover and below, the programs it covers. */
+export function PcBlockStatus({ b, showHost = false }: { b: AiPcBlock; showHost?: boolean }) {
+  return (
+    <div className="flex flex-col gap-0.5 text-[12px]" data-ai-pc-block={`${b.host_asset_id}:${b.key}`} data-state={b.state}>
+      <div className="flex items-center justify-between gap-2">
+        {showHost && <span className="min-w-0 truncate font-medium text-[#0F172A]">{b.host_name || `asset #${b.host_asset_id}`}</span>}
+        <span title={b.detail ?? undefined}
+          className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[10.5px] font-semibold ${PC_BLOCK_TONE[b.state]}`}>
+          {PC_BLOCK_LABEL[b.state]}
+        </span>
+      </div>
+      {(b.detail || b.programs.length > 0) && (
+        <span className="text-[11px] text-[#64748B]">
+          {b.programs.length > 0 && <>Programs: <span className="font-mono">{b.programs.join(', ')}</span>{b.detail ? '. ' : ''}</>}
+          {b.detail}{b.updated_at && <> ({fmtWhen(b.updated_at)})</>}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export type AiApprovalTarget = {
   key: string; name: string; status?: AiApprovalStatus; conditions?: string | null;
@@ -44,6 +74,11 @@ export function AiApprovalDialog({ target, initial, onClose }: { target: AiAppro
   const [hostId, setHostId] = useState<number | ''>('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const blocks = useQuery({ queryKey: aiPcBlocksKey({ key: target.key }), queryFn: () => aiPcBlocks({ key: target.key }) });
+  const [block, setBlock] = useState(true);
+  const savedBlock = blocks.data?.block_on_pcs;
+  useEffect(() => { if (savedBlock != null) setBlock(savedBlock); }, [savedBlock]);
+  const canBlock = !!blocks.data?.enabled && blocks.data.blockable !== false;
   const label = TEXT_LABEL[status];
   const text = (texts[status] ?? '').trim();
   const missing = !!label && !text;
@@ -52,7 +87,8 @@ export function AiApprovalDialog({ target, initial, onClose }: { target: AiAppro
     setBusy(true);
     setError(null);
     try {
-      await setAiApproval({ catalogue_key: target.key, status, conditions: label ? text : null, asset_id: hostId || null });
+      await setAiApproval({ catalogue_key: target.key, status, conditions: label ? text : null, asset_id: hostId || null,
+        ...(status === 'rejected' && canBlock ? { block_on_pcs: block } : {}) });
       await Promise.all([qc.invalidateQueries({ queryKey: ['ai-inventory'] }), qc.invalidateQueries({ queryKey: ['asset-detail'] })]);
       onClose();
     } catch (e: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -104,6 +140,30 @@ export function AiApprovalDialog({ target, initial, onClose }: { target: AiAppro
               {hosts.map((h) => <option key={h.host_asset_id} value={h.host_asset_id}>Only on {h.host_name || `asset #${h.host_asset_id}`} (an exception)</option>)}
             </select>
           </label>
+        )}
+        {status === 'rejected' && (
+          <label className={`flex items-start gap-2 ${canBlock ? 'cursor-pointer' : 'cursor-not-allowed'}`}>
+            <input type="checkbox" checked={canBlock && block} disabled={!canBlock} onChange={(e) => setBlock(e.target.checked)}
+              className="mt-[3px] accent-[#005B96]" data-ai-approval-block aria-describedby="ai-approval-block-help" />
+            <span>
+              <b className="font-semibold text-[#0F172A]">Also block on PCs</b>
+              <span id="ai-approval-block-help" className="block text-[11.5px] text-[#64748B]">
+                {blocks.isLoading ? 'Checking the setting…'
+                  : blocks.isError ? 'Whether PCs can block it could not be checked.'
+                  : blocks.data?.blockable === false ? 'This item has no program to stop (a library or a file), so it cannot be blocked on PCs.'
+                  : !blocks.data?.enabled ? 'Off for your organization. An administrator turns on "Block rejected AI tools on PCs" in Discovery settings.'
+                  : 'Windows PCs with the CAIVA agent stop its programs and block them from the network. Nothing is uninstalled. Linux and Mac PCs and agentless scans only report it.'}
+              </span>
+            </span>
+          </label>
+        )}
+        {!!blocks.data?.pcs.length && (
+          <div className="flex flex-col gap-1" data-ai-approval-pcs>
+            <span className="text-[11.5px] font-semibold text-[#64748B]">Blocking on PCs</span>
+            <div className="flex max-h-[180px] flex-col gap-1.5 overflow-y-auto rounded-[8px] border border-[#E2E5EC] px-2.5 py-1.5">
+              {blocks.data.pcs.map((b) => <PcBlockStatus key={`${b.host_asset_id}:${b.key}`} b={b} showHost />)}
+            </div>
+          </div>
         )}
         {error && <p className="m-0 text-[12px] text-[#B23A3A]" role="alert">{error}</p>}
       </div>

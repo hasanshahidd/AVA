@@ -21,9 +21,10 @@ import { FindingsTotal } from '@/components/interactive/FindingsNum';
 import { usePermissions } from '@/hooks/usePermissions';
 import { assetsApi } from '@/lib/api';
 import { AiActivitySections } from './AiActivity';
+import { PcBlockStatus } from './AiApprovalDialog';
 import { AiUsageSection, useAiUsage } from './AiUsage';
 import {
-  AI_FINDING_FAMILY, aiItem, aiItemKey, aiTrackEntry, APPROVAL_LABEL, approvalApplies, catLabel, FACTORS, fmtWhen,
+  AI_FINDING_FAMILY, aiItem, aiItemKey, aiPcBlocks, aiPcBlocksKey, aiTrackEntry, APPROVAL_LABEL, approvalApplies, catLabel, FACTORS, fmtWhen,
   hostSoftware, hostSoftwareKey, isGatewayRow, isLoopback, reviewHref, riskBand, SOURCE_HELP, SOURCE_LABEL, testApplies,
   type AiApprovalStatus, type AiCloudResource, type AiItem, type AiModelEvaluation, type AiServiceSection, type AiSource,
 } from './aiApi';
@@ -334,6 +335,19 @@ function EvalChip({ e }: { e: AiModelEvaluation }) {
 }
 
 /** "Rejected · reason: …" / "Approved with conditions · …" under the status chip. */
+/** Whether this PC blocks the rejected tool (backend pc_block.py); nothing when it is not blocked here. */
+function PcBlockLine({ r }: { r: AiItem }) {
+  const q = useQuery({ queryKey: aiPcBlocksKey({ asset_id: r.host_asset_id }), queryFn: () => aiPcBlocks({ asset_id: r.host_asset_id }), staleTime: 15_000 });
+  const b = q.data?.pcs.find((p) => p.key === r.key);
+  if (!b) return null;
+  return (
+    <div className="rounded-[8px] border border-[#EEF1F4] bg-[#FAFBFC] px-2.5 py-1.5" data-ai-pc-block-line>
+      <span className="text-[11px] font-semibold text-[#64748B]">Blocking on this PC</span>
+      <PcBlockStatus b={b} />
+    </div>
+  );
+}
+
 function DecisionText({ r, scope, decidedAt }: { r: AiItem; scope?: 'asset' | 'estate' | null; decidedAt?: string | null }) {
   const a = r.approval;
   const s = a?.status ?? 'unreviewed';
@@ -447,6 +461,7 @@ export function AiAssetPanel({ r, canEdit, canTrack, onTracked }: { r: AiItem; c
           {decides && !gw && <span className="ml-auto"><AiApprovalButtons r={r} /></span>}
         </div>
         {decides && !gw && <DecisionText r={r} scope={appr?.scope} decidedAt={appr?.decided_at} />}
+        {decides && !gw && <PcBlockLine r={r} />}
         {!gw && (!r.tracked_asset_id || (r.model_connection && canConnect)) && (
           <div className="flex flex-wrap items-center gap-2 pt-1" data-ai-actions>
             <AiTrack r={r} canTrack={canTrack} onTracked={onTracked} />

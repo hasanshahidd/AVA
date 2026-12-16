@@ -13,7 +13,7 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Boxes, Brain, CirclePlay, Cpu, Radio, RefreshCw, Settings2, ShieldAlert, Sparkles, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, Boxes, Brain, CirclePlay, Cpu, Download, Loader2, Radio, RefreshCw, Settings2, ShieldAlert, Sparkles, type LucideIcon } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { usePermissions } from '@/hooks/usePermissions';
 import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef, type ListSearch } from '@/lib/interactive/cardSearch';
@@ -22,8 +22,9 @@ import { useUrlState } from '@/lib/interactive/nav';
 import { HowThisWorks } from '../../helpdesk/_how';
 import { AiApprovalButtons, AiApprovalState, AiAssetPanel, AiTrack, ExposureCell, RiskChip } from './AiAssetPanel';
 import { AiSettingsCard } from './AiSettings';
+import { blobErrorMessage, saveBlob } from '@/lib/reportingExtrasApi';
 import {
-  aiItems, aiItemsKey, aiSettings, aiSettingsKey, APPROVAL_LABEL, approvalApplies, catLabel, isGatewayRow, isUnapproved,
+  aiItems, aiItemsKey, aiSettings, downloadBlockList, aiSettingsKey, APPROVAL_LABEL, approvalApplies, catLabel, isGatewayRow, isUnapproved,
   riskBand, usersLabel, type AiItem,
 } from './aiApi';
 
@@ -247,6 +248,19 @@ export default function AiRegister() {
     return Array.from(m.entries()).sort((a, b) => b[1] - a[1]);
   }, [all]);
   const off = canSettings && settings.data?.ai_discovery_enabled === false;
+  const [listBusy, setListBusy] = useState(false);
+  const [listErr, setListErr] = useState<string | null>(null);
+  const getBlockList = async () => {
+    setListBusy(true);
+    setListErr(null);
+    try {
+      saveBlob(await downloadBlockList(), 'rejected-ai-domains.csv');
+    } catch (e) {
+      setListErr(await blobErrorMessage(e, 'The block list could not be downloaded. Try again.'));
+    } finally {
+      setListBusy(false);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-2 pb-3" data-ai-register>
@@ -283,6 +297,11 @@ export default function AiRegister() {
           </div>
           <div className="flex items-center gap-1">
             <HowThisWorks compact>{HOW}</HowThisWorks>
+            <button type="button" onClick={getBlockList} disabled={listBusy} data-ai-block-list
+              title="The web domains of the AI tools rejected for the whole organization, one per row, to block on your proxy"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[3px] text-[11.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB] disabled:opacity-60 ${FOCUS}`}>
+              {listBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Download className="h-3.5 w-3.5" aria-hidden />}Download block list (CSV)
+            </button>
             {canSettings && (
               <button type="button" onClick={() => setSettingsOpen(true)} data-ai-open-settings
                 className={`inline-flex cursor-pointer items-center gap-1 rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[3px] text-[11.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB] ${FOCUS}`}>
@@ -291,6 +310,7 @@ export default function AiRegister() {
             )}
           </div>
         </div>
+        {listErr && <p role="alert" className="m-0 px-3.5 pb-2 text-[12px] text-[#B23A3A]">{listErr}</p>}
         {cats.length > 1 && (
           <div className="flex flex-wrap gap-1.5 border-b border-[#EEF1F4] px-3.5 pb-2" data-ai-categories role="group" aria-label="Filter by category">
             {cats.map(([cat, n]) => (

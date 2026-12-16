@@ -257,14 +257,33 @@ export function aiTrackEntry(r: AiItem, inventory?: any[] | null): { softwareKey
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 /** Tenant switches (admin:settings:edit): AI discovery on / off, and cloud-AI use under people's names (default: pseudonyms). */
-export type AiSettings = { ai_discovery_enabled: boolean; ai_saas_named_users: boolean };
+export type AiSettings = { ai_discovery_enabled: boolean; ai_saas_named_users: boolean; ai_block_rejected_on_pcs: boolean };
 export const aiSettingsKey = ['ai-inventory', 'settings'] as const;
 export const aiSettings = async () => (await apiClient.get<AiSettings>('/ai-inventory/settings')).data;
 export const saveAiSettings = async (body: Partial<AiSettings>) => (await apiClient.put<AiSettings>('/ai-inventory/settings', body)).data;
 
-export async function setAiApproval(body: { catalogue_key: string; status: AiApprovalStatus; conditions?: string | null; asset_id?: number | null }) {
+export async function setAiApproval(body: { catalogue_key: string; status: AiApprovalStatus; conditions?: string | null; asset_id?: number | null;
+  block_on_pcs?: boolean }) {
   return (await apiClient.post('/ai-inventory/approvals', body)).data;
 }
+
+/* ─── blocking rejected AI tools on PCs (backend ai_inventory/pc_block.py) ── */
+
+export type AiPcBlockState = 'blocked' | 'failed' | 'not_supported' | 'not_found' | 'pending';
+export const PC_BLOCK_LABEL: Record<AiPcBlockState, string> = {
+  blocked: 'Blocked', failed: 'Block failed', not_supported: 'Not supported', not_found: 'Not on this PC', pending: 'Waiting for the PC',
+};
+/** One tool on one PC. programs are file names only. */
+export type AiPcBlock = { host_asset_id: number; host_name: string | null; key: string; name: string; state: AiPcBlockState;
+  detail: string | null; programs: string[]; updated_at: string | null };
+/** enabled: the tenant switch; block_on_pcs: the tool's rejection blocks it (null: not rejected for the organization) */
+export type AiPcBlocks = { enabled: boolean; blockable: boolean | null; block_on_pcs: boolean | null; pcs: AiPcBlock[] };
+export const aiPcBlocksKey = (p: { key?: string; asset_id?: number }) => ['ai-inventory', 'pc-blocks', p.key ?? null, p.asset_id ?? null] as const;
+export const aiPcBlocks = async (p: { key?: string; asset_id?: number }) =>
+  (await apiClient.get<AiPcBlocks>('/ai-inventory/pc-blocks', { params: p })).data;
+/** The web domains of the AI tools rejected for the whole organization, as a CSV block list for a proxy (a blob). */
+export const downloadBlockList = async () =>
+  (await apiClient.get('/ai-inventory/block-list.csv', { responseType: 'blob' })).data as Blob;
 
 /** One AI tool across the estate (GET /ai-inventory/tools): the bank-wide decision, PCs with their own decision,
  *  usage, and a rules-based suggestion with its reasons (backend recommend.py). */

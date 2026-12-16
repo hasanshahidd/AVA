@@ -58,8 +58,10 @@ def _host_id(db: Session, tenant_id: int, asset_id: Optional[int]) -> Optional[i
 
 
 def set_approval(db: Session, tenant_id: int, user_id: Optional[int], catalogue_key: str, status: str,
-                 conditions: Optional[str] = None, asset_id: Optional[int] = None) -> Dict[str, Any]:
-    """Record a decision, refresh every matching host (approval, scores, findings), audit-log it, commit."""
+                 conditions: Optional[str] = None, asset_id: Optional[int] = None,
+                 block_on_pcs: Optional[bool] = None) -> Dict[str, Any]:
+    """Record a decision, refresh every matching host (approval, scores, findings), audit-log it, commit.
+    block_on_pcs: a rejection also blocks the tool on PCs when the tenant switch is on (pc_block.py); None keeps it."""
     key = (catalogue_key or "").strip().lower()
     if entry(key) is None:
         raise ValueError(f"unknown catalogue key {catalogue_key!r}")
@@ -75,11 +77,14 @@ def set_approval(db: Session, tenant_id: int, user_id: Optional[int], catalogue_
     row = (db.query(AiApproval).filter(AiApproval.tenant_id == tenant_id, AiApproval.catalogue_key == key,
                                        AiApproval.asset_id.is_(None) if host_id is None else AiApproval.asset_id == host_id)
            .order_by(AiApproval.id).first())
-    before = {"status": row.status, "conditions": row.conditions} if row else {"status": "unreviewed", "conditions": None}
+    before = ({"status": row.status, "conditions": row.conditions, "block_on_pcs": row.block_on_pcs} if row
+              else {"status": "unreviewed", "conditions": None, "block_on_pcs": None})
     if row is None:
         row = AiApproval(tenant_id=tenant_id, catalogue_key=key, asset_id=host_id, created_at=now)
         db.add(row)
     row.status, row.conditions, row.decided_by, row.decided_at, row.updated_at = status, conditions, user_id, now, now
+    if block_on_pcs is not None:
+        row.block_on_pcs = bool(block_on_pcs)
     db.flush()
     from .service import refresh_hosts, sync_ai_findings
     hosts = refresh_hosts(db, tenant_id, key, host_id=host_id, user_id=user_id)
@@ -89,11 +94,12 @@ def set_approval(db: Session, tenant_id: int, user_id: Optional[int], catalogue_
     write_rich_audit_log(db=db, tenant_id=tenant_id, user_id=user_id, action="ai_inventory.approval_set",
                          resource_type="ai_approval", resource_id=row.id, resource_name=entry(key)["name"],
                          summary=f"AI approval for {entry(key)['name']} ({scope}): {before['status']} -> {status}",
-                         before=before, after={"status": status, "conditions": conditions},
+                         before=before, after={"status": status, "conditions": conditions,
+                                               "block_on_pcs": row.block_on_pcs},
                          snapshot={"catalogue_key": key, "asset_id": host_id, "hosts_refreshed": refreshed})
     db.commit()
     out = {"id": row.id, "catalogue_key": key, "asset_id": host_id, **_view(row, "asset" if host_id else "estate"),
-           "hosts_refreshed": refreshed}
+           "hosts_refreshed": refreshed, "block_on_pcs": row.block_on_pcs is not False}
     # Findings after the decision is committed; a failure here leaves the decision in place and the next
     # ingest of that host re-syncs its findings.
     for host in hosts:

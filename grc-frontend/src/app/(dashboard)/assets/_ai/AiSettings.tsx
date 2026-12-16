@@ -12,6 +12,9 @@ const ROWS: { key: keyof AiSettings; label: string; help: string; warn?: string 
   { key: 'ai_saas_named_users', label: "Store people's names for cloud AI use",
     help: 'Off: each person is kept as a pseudonym that cannot be reversed without the server secret.',
     warn: 'Turning this on stores who uses which AI service under their real name. Check your privacy policy and works agreements first.' },
+  { key: 'ai_block_rejected_on_pcs', label: 'Block rejected AI tools on PCs',
+    help: "On Windows PCs with the CAIVA agent (1.5.0 or later), a rejected AI tool's programs are stopped and blocked from the network by a Windows Firewall rule. Nothing is uninstalled or deleted. Approving the tool again, or turning this off, removes the block. Linux and Mac PCs and agentless scans only report the tool for now.",
+    warn: "Turning this on stops people's running programs on their PCs. Each rejection can leave it out with \"Also block on PCs\"." },
 ];
 
 export function AiSettingsCard() {

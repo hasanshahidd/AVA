@@ -249,6 +249,7 @@ class ApprovalIn(BaseModel):
     status: str
     conditions: Optional[str] = None
     asset_id: Optional[int] = None   # host asset id for a per-host override; omit for estate-wide
+    block_on_pcs: Optional[StrictBool] = None   # a rejection: also block it on PCs (pc_block.py); omit = keep
 
 
 @router.post("/approvals", dependencies=[Depends(_edit)])
@@ -256,10 +257,31 @@ def post_approval(body: ApprovalIn, db: Session = Depends(get_db), user: GRCUser
     from .approval import set_approval
     tid = _tenant(db, user)
     try:
-        return set_approval(db, tid, user.id, body.catalogue_key, body.status, body.conditions, body.asset_id)
+        return set_approval(db, tid, user.id, body.catalogue_key, body.status, body.conditions, body.asset_id,
+                            block_on_pcs=body.block_on_pcs)
     except ValueError as e:
         db.rollback()
         raise HTTPException(400, str(e))
+
+
+@router.get("/pc-blocks")
+def pc_blocks(key: Optional[str] = Query(None, max_length=64), asset_id: Optional[int] = None,
+              db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Blocking of rejected AI tools on PCs: per PC and tool, blocked / failed / not supported / not found / pending,
+    for one tool (key) or one PC (asset_id); plus whether the tenant switch is on."""
+    from .pc_block import pc_status
+    if not key and asset_id is None:
+        raise HTTPException(400, "give key or asset_id")
+    return pc_status(db, _tenant(db, user), key=key, asset_id=asset_id)
+
+
+@router.get("/block-list.csv")
+def block_list_csv(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """The web domains of the AI tools rejected for the whole organization, as a CSV block list for a proxy."""
+    from fastapi.responses import Response
+    from .pc_block import blocklist_csv
+    return Response(blocklist_csv(db, _tenant(db, user)), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="rejected-ai-domains.csv"'})
 
 
 @router.get("/ml-bom/{asset_id}")
@@ -331,12 +353,14 @@ class SettingsIn(BaseModel):
 
     ai_discovery_enabled: Optional[StrictBool] = None   # omitted = keep
     ai_saas_named_users: Optional[StrictBool] = None
+    ai_block_rejected_on_pcs: Optional[StrictBool] = None   # pc_block.py; off by default
 
 
 def _settings_view(t) -> Dict[str, bool]:
     s = t.settings or {}
     return {"ai_discovery_enabled": s.get("ai_discovery_enabled", True) is not False,   # same reads as the jobs
-            "ai_saas_named_users": s.get("ai_saas_named_users") is True}
+            "ai_saas_named_users": s.get("ai_saas_named_users") is True,
+            "ai_block_rejected_on_pcs": s.get("ai_block_rejected_on_pcs") is True}
 
 
 def _tenant_row(db: Session, user: GRCUser):

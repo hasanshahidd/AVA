@@ -157,9 +157,10 @@ def _call(db, fn, *args):
 
 def test_settings_defaults_change_and_audit(db):
     from grc.modules.ai_inventory import router as r
-    assert _call(db, r.get_settings) == {"ai_discovery_enabled": True, "ai_saas_named_users": False}
+    assert _call(db, r.get_settings) == {"ai_discovery_enabled": True, "ai_saas_named_users": False,
+                                         "ai_block_rejected_on_pcs": False}     # blocking on PCs: off by default
     out = _call(db, r.put_settings, r.SettingsIn(ai_saas_named_users=True))
-    assert out == {"ai_discovery_enabled": True, "ai_saas_named_users": True}
+    assert out == {"ai_discovery_enabled": True, "ai_saas_named_users": True, "ai_block_rejected_on_pcs": False}
     assert su.named_users(db, 1) is True
     (log,) = db.query(AuditLog).all()
     assert log.resource_type == "ai_discovery_settings" and log.user_id == 7 and "Changed the AI discovery settings" in str(log.changes)
@@ -170,6 +171,9 @@ def test_settings_defaults_change_and_audit(db):
     _call(db, r.put_settings, r.SettingsIn(ai_discovery_enabled=False))
     from grc.modules.ai_inventory.service import ai_discovery_enabled
     assert ai_discovery_enabled(db, 1) is False and su.named_users(db, 1) is True
+    from grc.modules.ai_inventory.pc_block import enabled as blocking_on
+    assert _call(db, r.put_settings, r.SettingsIn(ai_block_rejected_on_pcs=True))["ai_block_rejected_on_pcs"] is True
+    assert blocking_on(db, 1) is True
     for bad in ({"ai_discovery_enabled": "yes"}, {"something_else": True}):
         with pytest.raises(ValidationError):
             r.SettingsIn(**bad)
