@@ -775,7 +775,8 @@ def _auto_vuln_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
             wdb.add(sj); wdb.commit()
             job = SimpleNamespace(asset_id=asset_id, tenant_id=tenant_id,
                                   target=target, id=f"agent-vuln-a{asset_id}")
-            _pt._ingest_agent_recon(wdb, job, recon)
+            _pt._scan_watch_start()   # honest verdict when the CVE matchers' containers can't start
+            _count = _pt._ingest_agent_recon(wdb, job, recon)
             for _fn in (lambda: _pt._enrich_cve_metadata(wdb, asset_id, tenant_id),
                         lambda: _pt._arm_cve_signals(wdb, asset_id, tenant_id),
                         lambda: _pt._arm_service_version_signals(wdb, asset_id, tenant_id)):
@@ -787,7 +788,12 @@ def _auto_vuln_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
                 _pt.llm_classify(wdb, tenant_id, asset_id, candidates_only=True)
             except Exception:
                 log.warning("agent auto-vuln adjudicate failed (non-fatal)", exc_info=True)
-            sj.status = "done"; sj.progress = 100; sj.finished_at = _dtnow.utcnow(); wdb.commit()
+            _gap_status, _gap_note = _pt._scan_gap_verdict(_count or 0)
+            sj.status = _gap_status or "done"; sj.progress = 100; sj.finished_at = _dtnow.utcnow()
+            sj.findings_count = _count or 0
+            if _gap_note:
+                sj.error = _gap_note
+            wdb.commit()
         except Exception:
             log.exception("agent auto-vuln first scan failed (non-fatal)")
             if sj is not None:
@@ -796,6 +802,7 @@ def _auto_vuln_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
                 except Exception:
                     pass
         finally:
+            _pt._scan_watch_stop()
             wdb.close()
 
     threading.Thread(target=_worker, daemon=True,

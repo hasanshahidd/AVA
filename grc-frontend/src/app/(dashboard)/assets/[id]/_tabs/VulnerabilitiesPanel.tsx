@@ -342,6 +342,11 @@ export default function VulnerabilitiesPanel({
           <span>Scanning host — collecting vulnerabilities. Results appear here when the scan finishes (usually a minute or two for a freshly enrolled host).</span>
         </div>
       )}
+      {!scanRunning && scanLatestQ.data?.error && (
+        <div role="status" data-scan-note className={`rounded-[12px] border px-3.5 py-2.5 text-[12.5px] ${String(scanLatestQ.data?.status).toLowerCase() === 'failed' ? 'border-[#F3C9C2] bg-[#FDF3F1] text-[#8A2B1D]' : 'border-[#F1DDA8] bg-[#FFF9EA] text-[#7A5600]'}`}>
+          <b>Last scan{scanLatestQ.data?.finished_at ? ` (${String(scanLatestQ.data.finished_at).slice(0, 16).replace('T', ' ')} UTC)` : ''}:</b> {String(scanLatestQ.data.error)}
+        </div>
+      )}
       {/* Risk score + posture summary on top — the risk score matters most, so it is
           lifted above the alerts. Only renders when the asset has findings. */}
       {totalCount > 0 && (
