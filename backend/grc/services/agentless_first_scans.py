@@ -13,6 +13,7 @@ Safety:
     and a step that was skipped (no benchmark yet, login refused, server restarted) is retried on the next connect;
   * the outcome is kept in platform_properties["agentless_first_scan"];
   * never for an agent-managed asset (the agent path owns it) or a tracked-software child (its setup flow scans it);
+  * network devices and databases get CIS only; their vulnerability scan stays manual (see MANUAL_ONLY_LANES);
   * a small shared worker pool (AGENTLESS_FIRST_SCAN_WORKERS, default 2) so a bulk connect of many devices queues
     instead of starting dozens of scans at once on one backend process; each worker waits for its vuln job;
   * runs in the background and never raises into the connect request.
@@ -33,6 +34,11 @@ KEY = "agentless_first_scan"
 _VULN_WAIT_S = int(os.environ.get("AGENTLESS_FIRST_SCAN_VULN_WAIT_S", "5400"))   # >= the scan wall-clock ceiling
 _POLL_S = 10
 _TERMINAL = ("done", "failed", "cancelled", "canceled")
+# Network devices and databases are NOT vulnerability-scanned automatically: those lanes try SNMP community strings,
+# default DB logins and Oracle SID guesses at full speed (no throttle yet) - on a bank's production router or DB that
+# can lock accounts or trip alarms. Their CIS check still runs; their vuln scan stays on the Rescan button.
+# shortcut: lane-level opt-out, until those lanes get a gentle profile; then empty this.
+MANUAL_ONLY_LANES = ("network", "database", "databases")
 
 _pool_lock = threading.Lock()
 _pool: Optional[ThreadPoolExecutor] = None
@@ -209,7 +215,8 @@ def _vuln(db, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     if busy:
         return {"vuln": f"already running (job {busy[0]})"}
     try:
-        job = _launch_find_scan(db, asset_id, [tenant_id], allow_uncredentialed=False, coverage="auto")
+        job = _launch_find_scan(db, asset_id, [tenant_id], allow_uncredentialed=False, coverage="auto",
+                                refuse_lanes=MANUAL_ONLY_LANES)
     except HTTPException as e:   # 409 agent-managed / login required, 422 no scanner or address: honest skip
         return {"vuln": f"skipped: {e.detail}"[:300]}
     job_id = (job or {}).get("job_id") or (job or {}).get("id")

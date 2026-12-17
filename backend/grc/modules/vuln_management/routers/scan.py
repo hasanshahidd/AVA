@@ -44,7 +44,7 @@ class AdhocScanIn(BaseModel):
 def _launch_find_scan(db: Session, asset_id: int, user_tenants: list, *,
                       allow_uncredentialed: bool, coverage: str,
                       lane: str | None = None, find_mcp: str | None = None,
-                      credential_id: int | None = None) -> dict:
+                      credential_id: int | None = None, refuse_lanes: tuple = ()) -> dict:
     """Shared body for both scan modes: assess() (auto-route) → credential gate → start_scan()
     (find-only, run_id=None). The operator MAY override the engine: `lane` pins the engine lane and
     `find_mcp` the scanner within it; when neither is given the asset's assess() auto-route is used.
@@ -89,6 +89,8 @@ def _launch_find_scan(db: Session, asset_id: int, user_tenants: list, *,
         chosen = find_mcp if (find_mcp and find_mcp in lane_finds) else (lane_finds[0] if lane_finds else chosen)
     elif find_mcp:
         chosen = find_mcp                            # explicit scanner, asset's auto-routed lane
+    if lane_key in refuse_lanes:                     # an automatic caller that leaves this lane to a person
+        raise HTTPException(status_code=409, detail=f"the {lane_key} lane is scanned on request only")
     if coverage in ("nessus", "openvas"):            # CONTRACT C force pins the internal scanner
         chosen = coverage
     if not chosen:

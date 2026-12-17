@@ -136,3 +136,20 @@ def test_vuln_step_skips_honestly_when_a_login_is_required(eng, db, monkeypatch)
                         lambda *x, **k: (_ for _ in ()).throw(HTTPException(409, "The AD lane requires credentials")))
     out = afs._vuln(db, 1, a.id)
     assert out["vuln"].startswith("skipped: The AD lane requires credentials")
+
+
+def test_network_and_database_lanes_are_left_to_the_rescan_button(eng, db, monkeypatch):
+    from grc.modules.pentest import service as pt
+    from grc.modules.vuln_management.routers import scan
+    a = _host(db)
+    started = []
+    monkeypatch.setattr(pt, "start_scan", lambda *x, **k: started.append(k) or {"job_id": 1})
+    for lane in ("network", "database"):
+        monkeypatch.setattr(pt, "assess", lambda *x, _l=lane: {
+            "asset": {"ip": "10.0.0.1"}, "credentials": {"action": "reuse", "mode": "optional"},
+            "routing": {"lane": _l, "selected_find": "nmap"}})
+        monkeypatch.setattr(pt, "_is_agent_managed", lambda *x: False)
+        assert afs._vuln(db, 1, a.id)["vuln"].startswith(f"skipped: the {lane} lane is scanned on request only")
+    assert started == []
+    # the Rescan button (no refuse_lanes) still scans the same asset
+    assert scan._launch_find_scan(db, a.id, [1], allow_uncredentialed=False, coverage="auto") == {"job_id": 1}
