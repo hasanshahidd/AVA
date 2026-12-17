@@ -111,3 +111,24 @@ def test_part2_keeps_what_others_saved_while_it_read(monkeypatch):
     pp = asset.platform_properties
     assert pp["tracked"] == {"by": "user", "at": "now"}      # the other writer's section kept
     assert pp["software_facts"] == {"n": 3} and pp["os"] == {"v": 2}
+
+
+def test_tracked_software_takes_its_publisher_as_vendor():
+    """The host read's publisher becomes the tracked asset's vendor (agent and agentless both land here); a vendor
+    someone already set is never replaced."""
+    from types import SimpleNamespace as NS
+    from grc.services.software_track import copy_facts_to_child
+
+    facts = {"version": "2.56", "properties": {"summary": {"data": {"publisher": "The Git Development Community"}}}}
+    child = NS(platform_properties={}, vendor=None)
+    copy_facts_to_child(child, facts, "the credentialed scan")
+    assert child.vendor == "The Git Development Community"
+    assert child.platform_properties["summary"]["data"]["publisher"] == "The Git Development Community"
+
+    kept = NS(platform_properties={}, vendor="postgresql")
+    copy_facts_to_child(kept, facts, "the credentialed scan")
+    assert kept.vendor == "postgresql"
+
+    by_edition = NS(platform_properties={}, vendor=None)
+    copy_facts_to_child(by_edition, {"edition": "Mozilla", "properties": {}}, "host_agent")
+    assert by_edition.vendor == "Mozilla"

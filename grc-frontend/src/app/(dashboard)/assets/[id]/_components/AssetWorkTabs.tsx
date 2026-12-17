@@ -61,7 +61,7 @@ function SecurityPostureCard({ posture }: { posture: any }) {
   const cats: Record<string, number> = posture.categories ?? {};
   const catEntries = Object.entries(cats).sort((a, b) => (b[1] as number) - (a[1] as number));
 
-  const Stat = ({ present, label, products }: { present: boolean; label: string; products: string[] }) => (
+  const Stat = ({ present, label, products, stopped = [] }: { present: boolean; label: string; products: string[]; stopped?: string[] }) => (
     <div style={{ flex: 1, minWidth: 160, padding: '12px 14px', border: '1px solid var(--as-border)', borderRadius: 10,
       background: present ? 'var(--as-good-bg)' : 'var(--as-warn-bg)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
@@ -69,11 +69,11 @@ function SecurityPostureCard({ posture }: { posture: any }) {
           ? <ShieldCheck className="h-4 w-4" strokeWidth={2} style={{ color: '#014A81' }} />
           : <ShieldAlert className="h-4 w-4" strokeWidth={2} style={{ color: '#8A5A00' }} />}
         <span style={{ fontSize: 12.5, fontWeight: 700, color: present ? '#014A81' : '#6E5410' }}>
-          {label}: {present ? 'Present' : 'Not detected'}
+          {label}: {present ? 'Present' : stopped.length ? 'Present but stopped' : 'Not detected'}
         </span>
       </div>
-      {products.length > 0 && (
-        <div style={{ marginTop: 6, fontSize: 12, color: 'var(--as-secondary)' }}>{products.join(', ')}</div>
+      {(products.length > 0 || stopped.length > 0) && (
+        <div style={{ marginTop: 6, fontSize: 12, color: 'var(--as-secondary)' }}>{(products.length ? products : stopped.map((p) => `${p} (stopped)`)).join(', ')}</div>
       )}
     </div>
   );
@@ -90,7 +90,7 @@ function SecurityPostureCard({ posture }: { posture: any }) {
       )}
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
         <Stat present={!!posture.has_antivirus} label="Antivirus" products={av} />
-        <Stat present={!!posture.has_edr} label="EDR / XDR" products={edr} />
+        <Stat present={!!posture.has_edr} label="EDR / XDR" products={edr} stopped={posture.edr_stopped ?? []} />
       </div>
       {catEntries.length > 0 && (
         <div style={{ marginTop: 14 }}>

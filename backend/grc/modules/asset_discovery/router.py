@@ -1363,6 +1363,8 @@ def connect_discovered_device(
     try:
         asset = promote_observation(db, obs, prof, transport)
         db.commit()
+        from grc.services.agentless_first_scans import fire_first_scans_for
+        fire_first_scans_for(db, asset.id, "discovery_connect")   # first CIS + vuln scan, as an agent's enrolment
         result.update({"collected": True, "asset_id": asset.id,
                        "os_family": asset.os_family})
     except Exception as exc:  # noqa: BLE001
@@ -1530,6 +1532,8 @@ def connect_discovered_service(
         asset = promote_observation_typed(db, obs, kind, itype, creds, credential_profile_id=prof.id)
         db.commit()
         _sync_ai_findings(db, asset)   # AI findings after the commit (cloud AI items; no-op without them)
+        from grc.services.agentless_first_scans import fire_first_scans_for
+        fire_first_scans_for(db, asset.id, "discovery_connect_typed")
         result.update({"collected": True, "asset_id": asset.id, "platform_kind": asset.platform_kind})
     except Exception as exc:  # noqa: BLE001
         db.rollback()
@@ -1619,6 +1623,8 @@ def reconnect_asset(
         first = collect_host_first(db, a, prof, transport)       # login, software, hardware: seconds
         collect_host_finish_after_commit(db, a, transport, first)  # the rest fills in on screen after this answer
         db.commit()
+        from grc.services.agentless_first_scans import fire_first_scans_for
+        fire_first_scans_for(db, a.id, "reconnect")   # no-op for an asset scanned before
         result.update({"collected": True, "os_family": a.os_family,
                        "software": first.get("software"), "reading": True})
     except Exception as exc:  # noqa: BLE001
@@ -1820,8 +1826,10 @@ def connect_all_discovered(
                     _sweep_update(tid, done=1, no_login=1)
                     continue
                 try:
-                    promote_observation(wdb, o, prof, transport)
+                    _a = promote_observation(wdb, o, prof, transport)
                     wdb.commit()
+                    from grc.services.agentless_first_scans import fire_first_scans_for
+                    fire_first_scans_for(wdb, getattr(_a, "id", None), "discovery_connect_all")
                     _sweep_update(tid, done=1, connected=1)
                 except Exception as exc:  # noqa: BLE001 — a host that rejects the login is skipped
                     wdb.rollback()
@@ -1996,8 +2004,10 @@ def connect_selected(
                         _sweep_update(tid, done=1, unknown_type=1); continue
                     try:
                         creds = typed_credentials_dict("snmp", o.ip_address, 161, "", community, None)
-                        promote_observation_typed(wdb, o, "snmp", "snmp_v2c", creds)
+                        _a = promote_observation_typed(wdb, o, "snmp", "snmp_v2c", creds)
                         wdb.commit(); _sweep_update(tid, done=1, connected=1)
+                        from grc.services.agentless_first_scans import fire_first_scans_for
+                        fire_first_scans_for(wdb, getattr(_a, "id", None), "discovery_connect_selected")
                     except Exception as exc:  # noqa: BLE001
                         wdb.rollback()
                         o2 = wdb.get(DiscoveryObservation, oid)
@@ -2030,8 +2040,10 @@ def connect_selected(
                                              f"add one under Connect → Add connection")
                         wdb.commit(); _sweep_update(tid, done=1, no_login=1); continue
                     try:
-                        promote_observation(wdb, o, prof, "wmi")
+                        _a = promote_observation(wdb, o, prof, "wmi")
                         wdb.commit(); _sweep_update(tid, done=1, connected=1)
+                        from grc.services.agentless_first_scans import fire_first_scans_for
+                        fire_first_scans_for(wdb, getattr(_a, "id", None), "discovery_connect_selected")
                     except Exception as exc:  # noqa: BLE001
                         wdb.rollback()
                         cls = _classify(exc)
@@ -2086,8 +2098,10 @@ def connect_selected(
                                          f"add one under Connect → Add connection")
                     wdb.commit(); _sweep_update(tid, done=1, no_login=1); continue
                 try:
-                    promote_observation(wdb, o, prof, transport)
+                    _a = promote_observation(wdb, o, prof, transport)
                     wdb.commit(); _sweep_update(tid, done=1, connected=1)
+                    from grc.services.agentless_first_scans import fire_first_scans_for
+                    fire_first_scans_for(wdb, getattr(_a, "id", None), "discovery_connect_selected")
                 except Exception as exc:  # noqa: BLE001 — a rejected login is skipped, not fatal
                     wdb.rollback()
                     cls = _classify(exc)

@@ -452,6 +452,10 @@ def copy_facts_to_child(child, facts: Dict[str, Any], via: str) -> None:
             pp[k] = v
     pp["host_read"] = {"via": via, "version": facts.get("version"), "read_at": facts.get("read_at")}
     child.platform_properties = pp
+    summary = (props.get("summary") or {}).get("data") if isinstance(props.get("summary"), dict) else None
+    pub = (summary or {}).get("publisher") or facts.get("edition")
+    if pub and not getattr(child, "vendor", None):      # never over a vendor someone set
+        child.vendor = str(pub)[:255]
 
 
 def refresh_tracked_from_host(db, host, via: str) -> int:

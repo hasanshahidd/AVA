@@ -4486,7 +4486,7 @@ def _create_child_from_software_entry(
         name=f"{entry.get('name') or key} @ {asset.host_name or asset.name}",
         description=(
             f"Application asset from detected software on "
-            f"'{asset.name}' (source: {entry.get('source')})"
+            f"'{asset.name}' (source: {entry.get('source') or 'host inventory'})"
         ),
         asset_type="application",
         asset_role="application",
@@ -4802,7 +4802,10 @@ def setup_software(
     db.flush()
     from ..services.software_track import host_reads, host_facts
     _hr_key = host_reads(entry.get("name"), body.software_key) if mode == "track" and host_agent is not None else None
-    way = {"scan": "its own login", "host_connection": "the host's login", "track": "the host's CAIVA agent (no login)" if _hr_key else "inventory only",
+    _scan_read = mode == "track" and _hr_key is None and bool(host_facts(asset, host_reads(entry.get("name"), body.software_key)))
+    way = {"scan": "its own login", "host_connection": "the host's login",
+           "track": ("the host's CAIVA agent (no login)" if _hr_key else
+                     "the host's credentialed scan (no login)" if _scan_read else "inventory only"),
            "agent": "the host's CAIVA agent" if host_agent is not None else "a CAIVA software agent (waiting to be installed)",
            "awaiting_login": "a login added in the connection wizard"}[mode]
     record_tracking(db, child, asset, way, current_user)
@@ -5153,7 +5156,10 @@ def get_software_setup(
     # the host's own connection is context only: both choices are always offered, the matching one preselected
     reach = {"mode": "agent" if agent else "agentless",
              "label": f"{host} is connected through the CAIVA agent." if agent else f"{host} is connected agentless (logins and connections, nothing installed)."}
+    from ..services.software_track import host_facts, host_reads
     agent_path = {"host_agent": agent is not None,
+                  # agentless host whose credentialed scan already read this no-login software (version, publisher, ...)
+                  "host_scan_reads": agent is None and host_facts(asset, host_reads(nm, key)) is not None,
                   "why": (f"{host}'s CAIVA agent reports {nm}; a software agent for {nm}, when the library has one, checks it more deeply."
                           if agent else f"Install the CAIVA agent for {nm} on {host}; until it reports, {nm} is tracked from {host}'s inventory.")}
     # without a login, tracking only makes it an asset (no probe, no lookup); it is then scanned like any asset

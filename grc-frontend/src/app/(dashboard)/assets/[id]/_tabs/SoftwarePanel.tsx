@@ -108,7 +108,7 @@ function Empty({ text, hint }: { text: string; hint?: string }) {
 
 /* ─── security posture (derived from installed-software inventory) ──────── */
 
-function PostureSignal({ present, label, products }: { present: boolean; label: string; products: string[] }) {
+function PostureSignal({ present, label, products, stopped = [] }: { present: boolean; label: string; products: string[]; stopped?: string[] }) {
   return (
     <div
       className="flex-1"
@@ -124,11 +124,11 @@ function PostureSignal({ present, label, products }: { present: boolean; label: 
           ? <ShieldCheck className="h-4 w-4 flex-shrink-0" strokeWidth={2} style={{ color: GREEN }} />
           : <ShieldAlert className="h-4 w-4 flex-shrink-0" strokeWidth={2} style={{ color: RED }} />}
         <span style={{ fontSize: 14, fontWeight: 700, color: present ? INK : RED }}>
-          {present ? 'Present' : 'Not detected'}
+          {present ? 'Present' : stopped.length ? 'Present but stopped' : 'Not detected'}
         </span>
       </div>
-      {products.length > 0 && (
-        <div style={{ marginTop: 7, fontSize: 12, color: SEC }}>{products.join(', ')}</div>
+      {(products.length > 0 || stopped.length > 0) && (
+        <div style={{ marginTop: 7, fontSize: 12, color: SEC }}>{(products.length ? products : stopped.map((p) => `${p} (stopped)`)).join(', ')}</div>
       )}
     </div>
   );
@@ -166,7 +166,7 @@ function SecurityPostureCard({ posture }: { posture: any }) {
         )}
         <div className="flex flex-wrap" style={{ gap: 12 }}>
           <PostureSignal present={!!posture.has_antivirus} label="Antivirus" products={av} />
-          <PostureSignal present={!!posture.has_edr} label="EDR / XDR" products={edr} />
+          <PostureSignal present={!!posture.has_edr} label="EDR / XDR" products={edr} stopped={posture.edr_stopped ?? []} />
         </div>
       </div>
     </div>
