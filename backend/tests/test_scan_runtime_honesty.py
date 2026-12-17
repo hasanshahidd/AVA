@@ -14,7 +14,7 @@ def _run(results):
 
 def test_no_docker_and_nothing_ran_fails_honestly():
     (st0, note0), (st3, note3) = _run([
-        {"error": "bash: line 1: docker: command not found", "stderr": ""},
+        {"error": "bash: line 1: docker: command not found", "stderr": "", "rc": 127},
         {"error": "lane image ava-repo-scan not built", "stderr": ""},
     ])
     assert st0 == "failed" and "NOT a clean result" in note0 and "docker: command not found" in note0
@@ -34,6 +34,12 @@ def test_a_tool_that_ran_but_timed_out_is_not_counted_as_missing():
 def test_missing_runtime_with_another_tool_ran_is_partial_not_failed():
     (st, note), _ = _run([{"error": None, "stdout": "x"}, {"error": "[WinError 2] The system cannot find the file specified"}])
     assert st is None and "partial" in note
+
+
+def test_a_tool_that_started_and_printed_its_own_errors_ran():
+    (st, note), _ = _run([{"error": "sh: grype: command not found", "stderr": "sh: grype: command not found", "rc": 127},
+                          {"error": "cat: /etc/foo: No such file or directory", "rc": 1}])
+    assert (st, note) == (None, None)
 
 
 def test_nothing_recorded_outside_a_scan_job():

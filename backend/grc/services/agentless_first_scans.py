@@ -9,7 +9,9 @@ Same code as the buttons, so each asset type is scanned the way it is scanned to
           with the asset's saved login, FIND-ONLY: run_id=None, nothing is exploited).
 
 Safety:
-  * once per asset, durable: platform_properties["agentless_first_scan"] is claimed before anything runs;
+  * each scan fires only while the asset has none of its kind (no CIS run / no vulnerability scan job yet): durable,
+    and a step that was skipped (no benchmark yet, login refused, server restarted) is retried on the next connect;
+  * the outcome is kept in platform_properties["agentless_first_scan"];
   * never for an agent-managed asset (the agent path owns it) or a tracked-software child (its setup flow scans it);
   * a small shared worker pool (AGENTLESS_FIRST_SCAN_WORKERS, default 2) so a bulk connect of many devices queues
     instead of starting dozens of scans at once on one backend process; each worker waits for its vuln job;
@@ -90,9 +92,6 @@ def skip_reason(db, asset) -> Optional[str]:
     """Why this asset gets no automatic first scan (None = it does)."""
     if asset is None:
         return "no_asset"
-    pp = asset.platform_properties if isinstance(asset.platform_properties, dict) else {}
-    if isinstance(pp.get(KEY), dict):
-        return "already_fired"
     if asset.parent_asset_id and (asset.asset_type or "").lower() == "application":
         return "tracked_software"       # its setup flow starts its own CIS + vuln scan
     if (getattr(asset, "lifecycle_state", None) or "").lower() in ("decommissioned", "retired"):
@@ -103,16 +102,25 @@ def skip_reason(db, asset) -> Optional[str]:
             return "agent_managed"      # the agent's enrolment fires its own first scans
     except Exception:  # noqa: BLE001 — unknown = do not guess; treat as agentless
         pass
-    # FIRST means first: an asset that was ever scanned (CIS or vulnerability) is left to its owner's rescans, so a
-    # deploy never starts surprise scans on assets that were connected and scanned before this existed.
+    need = _needed(db, asset)
+    started_here = isinstance((asset.platform_properties or {}).get(KEY) if isinstance(asset.platform_properties, dict)
+                              else None, dict)
+    if not any(need.values()) or (not started_here and not all(need.values())):
+        return "scanned_before"     # done, or an asset scanned before this existed: left to its owner's rescans
+    return None
+
+
+def _needed(db, asset) -> Dict[str, bool]:
+    """FIRST means first: a scan kind the asset ever had is left to its owner's rescans, so a deploy never starts
+    surprise scans on assets that were connected and scanned before this existed."""
     from grc.models import PentestScanJob
     from grc.models._37_artifact_catalog_tenant_artifacts import CompliancePluginRun
-    if (db.query(CompliancePluginRun.id).filter(CompliancePluginRun.tenant_id == asset.tenant_id,
-                                                CompliancePluginRun.asset_id == asset.id).first() is not None
-            or db.query(PentestScanJob.id).filter(PentestScanJob.tenant_id == asset.tenant_id,
-                                                  PentestScanJob.asset_id == asset.id).first() is not None):
-        return "scanned_before"
-    return None
+    return {
+        "cis": db.query(CompliancePluginRun.id).filter(CompliancePluginRun.tenant_id == asset.tenant_id,
+                                                       CompliancePluginRun.asset_id == asset.id).first() is None,
+        "vuln": db.query(PentestScanJob.id).filter(PentestScanJob.tenant_id == asset.tenant_id,
+                                                   PentestScanJob.asset_id == asset.id).first() is None,
+    }
 
 
 def _session(engine, tenant_slug: Optional[str]):
@@ -136,32 +144,38 @@ def _record(db, asset_id: int, **fields) -> None:
     db.commit()
 
 
-def _claim(db, asset_id: int, reason: str) -> Optional[str]:
-    """Durable fire-once: the first caller writes the marker; anyone else sees it and stops. Returns a skip reason."""
+def _claim(db, asset_id: int, reason: str):
+    """(skip reason, steps to run). Records the attempt; the row lock serialises two connects of the same asset."""
     from grc.models import ITAsset
     a = db.query(ITAsset).filter(ITAsset.id == asset_id).with_for_update().first()
     why = skip_reason(db, a)
     if why:
         db.rollback()
-        return why
+        return why, {}
+    need = _needed(db, a)
     pp = dict(a.platform_properties) if isinstance(a.platform_properties, dict) else {}
-    pp[KEY] = {"at": datetime.utcnow().isoformat(), "reason": reason, "cis": "queued", "vuln": "queued"}
+    prev = pp.get(KEY) if isinstance(pp.get(KEY), dict) else {}
+    pp[KEY] = {**prev, "at": datetime.utcnow().isoformat(), "reason": reason,
+               **{k: "queued" for k, v in need.items() if v}}
     a.platform_properties = pp
     db.commit()
-    return None
+    return None, need
 
 
 def _run(engine, tenant_id: int, asset_id: int, reason: str, tenant_slug: Optional[str]) -> None:
     db = None
     try:
         db = _session(engine, tenant_slug)
-        why = _claim(db, asset_id, reason)
+        why, need = _claim(db, asset_id, reason)
         if why:
             log.info("agentless first scans: asset %s skipped (%s)", asset_id, why)
             return
-        log.warning("agentless first scans: asset %s (%s) - CIS then vulnerability scan", asset_id, reason)
-        _record(db, asset_id, cis=_cis(db, tenant_id, asset_id))
-        _record(db, asset_id, **_vuln(db, tenant_id, asset_id))
+        log.warning("agentless first scans: asset %s (%s) - %s", asset_id, reason,
+                    " + ".join(k for k, v in need.items() if v))
+        if need.get("cis"):
+            _record(db, asset_id, cis=_cis(db, tenant_id, asset_id))
+        if need.get("vuln"):
+            _record(db, asset_id, **_vuln(db, tenant_id, asset_id))
     except Exception:  # noqa: BLE001
         log.exception("agentless first scans of asset %s failed (non-fatal)", asset_id)
         try:
@@ -208,6 +222,7 @@ def _vuln(db, tenant_id: int, asset_id: int) -> Dict[str, Any]:
         db.expire_all()
         row = db.get(PentestScanJob, job_id)
         status = (row.status or "") if row is not None else "gone"
+        db.rollback()   # end the read transaction: never sit idle-in-transaction for the whole scan
         if status in _TERMINAL or row is None:
             break
     return {"vuln": status, "vuln_job_id": job_id}

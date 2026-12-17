@@ -33,8 +33,20 @@ def db(eng):
 @pytest.fixture()
 def calls(monkeypatch):
     seen = {"cis": [], "vuln": []}
-    monkeypatch.setattr(afs, "_cis", lambda db, t, a: seen["cis"].append(a) or "queued:537")
-    monkeypatch.setattr(afs, "_vuln", lambda db, t, a: seen["vuln"].append(a) or {"vuln": "done", "vuln_job_id": 9})
+
+    def cis(db, t, a):   # like the real scan: leaves CIS run rows behind
+        seen["cis"].append(a)
+        db.add(CompliancePluginRun(tenant_id=t, asset_id=a, plugin_id=1, status="passed"))
+        db.commit()
+        return "queued:537"
+
+    def vuln(db, t, a):  # like the real scan: leaves a scan job behind
+        seen["vuln"].append(a)
+        db.add(PentestScanJob(tenant_id=t, asset_id=a, target="192.168.1.3", lane="windows", status="done"))
+        db.commit()
+        return {"vuln": "done", "vuln_job_id": 9}
+    monkeypatch.setattr(afs, "_cis", cis)
+    monkeypatch.setattr(afs, "_vuln", vuln)
     return seen
 
 
@@ -54,6 +66,18 @@ def test_first_connect_runs_cis_then_vuln_once_and_records_it(eng, db, calls):
     db.expire_all()
     mark = db.get(ITAsset, a.id).platform_properties[afs.KEY]
     assert mark["reason"] == "connect_wizard:windows_winrm" and mark["cis"] == "queued:537" and mark["vuln"] == "done"
+
+
+def test_a_skipped_cis_is_retried_on_the_next_connect_and_the_vuln_scan_is_not_repeated(eng, db, calls, monkeypatch):
+    a = _host(db)
+    real_cis = afs._cis
+    monkeypatch.setattr(afs, "_cis", lambda *x: "no_benchmark_key")   # OS not known yet at the first connect
+    afs._run(eng, 1, a.id, "connect_wizard:windows_winrm", None)
+    monkeypatch.setattr(afs, "_cis", real_cis)
+    afs._run(eng, 1, a.id, "reconnect", None)
+    assert calls == {"cis": [a.id], "vuln": [a.id]}
+    db.expire_all()
+    assert db.get(ITAsset, a.id).platform_properties[afs.KEY]["cis"] == "queued:537"
 
 
 def test_agent_managed_asset_is_left_to_the_agent(eng, db, calls):
