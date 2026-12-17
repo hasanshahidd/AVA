@@ -217,6 +217,7 @@ def _vuln(db, tenant_id: int, asset_id: int) -> Dict[str, Any]:
                     PentestScanJob.status.in_(("queued", "running"))).first())
     if busy:
         return {"vuln": f"already running (job {busy[0]})"}
+    db.rollback()   # no read transaction held across assess()'s slow AI routing (it blocks DDL on a backend start)
     try:
         job = _launch_find_scan(db, asset_id, [tenant_id], allow_uncredentialed=False, coverage="auto",
                                 refuse_lanes=MANUAL_ONLY_LANES)
