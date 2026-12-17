@@ -1341,6 +1341,13 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
             logger.info("connect-wizard scan-history record failed for %s",
                         body.hostname, exc_info=True)
 
+    # Agentless parity with the agent's enrolment: the first login tested + saved for this asset starts its first
+    # CIS sweep and vulnerability scan in the background (fire-once, bounded pool; software children and
+    # agent-managed assets are skipped inside). Everything above is committed, so the worker sees the connection.
+    if asset is not None:
+        from grc.services.agentless_first_scans import fire_first_scans_for
+        fire_first_scans_for(db, asset.id, f"connect_wizard:{integration_type}")
+
     _STATUS[nonce] = {
         "state": "ready",
         "platform": platform,

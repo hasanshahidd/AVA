@@ -1,0 +1,54 @@
+"""A scan whose lane tools could not even start must not read as a clean 'done, 0 findings'."""
+from grc.modules.pentest import service as svc
+
+
+def _run(results):
+    svc._scan_watch_start()
+    try:
+        for r in results:
+            svc._scan_watch_note(r)
+        return svc._scan_gap_verdict(0), svc._scan_gap_verdict(3)
+    finally:
+        svc._scan_watch_stop()
+
+
+def test_no_docker_and_nothing_ran_fails_honestly():
+    (st0, note0), (st3, note3) = _run([
+        {"error": "bash: line 1: docker: command not found", "stderr": ""},
+        {"error": "lane image ava-repo-scan not built", "stderr": ""},
+    ])
+    assert st0 == "failed" and "NOT a clean result" in note0 and "docker: command not found" in note0
+    assert st3 is None and "partial" in note3      # findings came from elsewhere -> done, flagged partial
+
+
+def test_tools_that_ran_keep_a_zero_result_clean():
+    (st, note), _ = _run([{"error": None, "stdout": "", "stderr": ""}])
+    assert (st, note) == (None, None)
+
+
+def test_a_tool_that_ran_but_timed_out_is_not_counted_as_missing():
+    (st, note), _ = _run([{"error": "stopped at 400s cap — no confirmation yet", "stderr": ""}])
+    assert (st, note) == (None, None)
+
+
+def test_missing_runtime_with_another_tool_ran_is_partial_not_failed():
+    (st, note), _ = _run([{"error": None, "stdout": "x"}, {"error": "[WinError 2] The system cannot find the file specified"}])
+    assert st is None and "partial" in note
+
+
+def test_nothing_recorded_outside_a_scan_job():
+    svc._scan_watch_stop()
+    svc._scan_watch_note({"error": "docker: command not found"})
+    assert svc._scan_gap_verdict(0) == (None, None)
+
+
+def test_wrapper_keeps_the_tool_result_and_records(monkeypatch):
+    monkeypatch.setattr(svc, "_lane_container_run_raw", lambda *a, **k: {"stdout": "", "stderr": "", "rc": 127,
+                                                                          "error": "docker: command not found"})
+    svc._scan_watch_start()
+    try:
+        res = svc._lane_container_run("repo", ["grype", "x"], timeout=5, phase="scan")
+        assert res["error"] == "docker: command not found"
+        assert svc._scan_gap_verdict(0)[0] == "failed"
+    finally:
+        svc._scan_watch_stop()

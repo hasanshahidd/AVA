@@ -109,7 +109,8 @@ def category_for(section: Optional[str], field: str, default: Optional[str]) -> 
 
 _VOLATILE_SECTIONS = {"processes", "running_processes", "connections", "netstat", "sessions",
                       "software_facts",   # the host agent's reads of untracked software: hidden until tracked
-                      "update_history"}   # a log of update events (Defender adds several a day); installs are journalled via windows_update
+                      "update_history",   # a log of update events (Defender adds several a day); installs are journalled via windows_update
+                      "agentless_first_scan"}   # CAIVA's own bookkeeping of the automatic first scans, not the host
 _VOLATILE_KEYS = {"timestamp", "boot_time", "last_boot_time", "last_boot_up_time", "uptime", "uptime_hours",
                   "uptime_seconds", "current_clock_mhz", "current_clock_speed", "duration_ms",
                   "speed_bps", "speed_mbps", "link_speed", "rssi", "signal", "signal_strength", "signal_quality"}
