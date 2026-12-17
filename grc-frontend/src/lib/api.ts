@@ -528,6 +528,8 @@ export const discoveryApi = {
   // Re-collect a device that is already in inventory (keyed by asset id).
   reconnectAsset: (assetId: number, data: { username?: string; password?: string; domain?: string; transport?: string; credential_id?: number }) =>
     apiClient.post(`/discovery/assets/${assetId}/reconnect`, data),
+  // Is the rest of this PC's agentless read still running (after Connect / Reconnect / Rescan)?
+  assetReading: (assetId: number) => apiClient.get(`/discovery/assets/${assetId}/reading`),
   // Saved logins that could connect a given host IP — powers one-click reuse in
   // the Connect form (siblings sharing a domain account don't re-enter it).
   applicableCredentials: (ip: string, kind?: string) =>

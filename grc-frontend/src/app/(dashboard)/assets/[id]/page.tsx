@@ -2,13 +2,13 @@
 
 export const dynamic = 'force-dynamic';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTabParam } from '@/lib/useTabParam';
 import { BackLink } from '@/components/interactive/BackLink';
-import { apiClient, assetsApi, compliancePluginsApi, criticalityApi, entityExtrasApi, ermApi, evidenceApi, riskPostureApi, vulnManagementApi } from '@/lib/api';
+import { apiClient, assetsApi, compliancePluginsApi, criticalityApi, discoveryApi, entityExtrasApi, ermApi, evidenceApi, riskPostureApi, vulnManagementApi } from '@/lib/api';
 import type { IacaItem, IscaItem } from '@/lib/api';
 import type { ITAsset } from '@/types';
 import { SearchInput, InlineLinkPicker, PageLoader, MultiSelectDropdown } from '@/components/ui';
@@ -924,6 +924,7 @@ export default function AssetDetailPage() {
     <>
       <AssetRecordShell asset={asset} overviewData={overviewData} software={softwareProfile?.is_software ? softwareProfile : null} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}
         search={<AssetSearch A={overviewData} asset={asset} advisories={advByAsset?.items} software={!!softwareProfile?.is_software} />}>
+            <AgentlessReadingNote assetId={assetId} />
             {activeTab === 'overview' && (
               <>
                 {/* External (EASM) assets: scanning-scope authorization sits above
@@ -4367,5 +4368,31 @@ function ScanSessions({
         );
       })}
     </div>
+  );
+}
+
+
+/** While the rest of an agentless read runs (deep details, programs, AI tools), say so; reload the page's data when it
+ *  is done. Software and hardware are already on the page by then (part 1 is saved first). */
+function AgentlessReadingNote({ assetId }: { assetId: number }) {
+  const qc = useQueryClient();
+  const was = useRef(false);
+  const { data } = useQuery({
+    queryKey: ['asset-agentless-reading', assetId],
+    queryFn: () => discoveryApi.assetReading(assetId).then((r) => r.data as { reading: boolean }),
+    refetchInterval: (q) => (q.state.data?.reading ? 10_000 : false),
+    staleTime: 5_000,
+  });
+  const reading = !!data?.reading;
+  useEffect(() => {
+    if (was.current && !reading) qc.invalidateQueries();   // everything this read filled in, on every tab
+    was.current = reading;
+  }, [reading, qc]);
+  if (!reading) return null;
+  return (
+    <p role="status" data-agentless-reading className="mb-3 flex items-center gap-2 rounded-lg border border-[#CFE0EE] bg-[#F3F8FC] px-3 py-2 text-[12.5px] text-[#014A81]">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+      Still reading this PC: deep details, every program and its AI tools. This page fills in as they arrive (usually 2–3 minutes).
+    </p>
   );
 }

@@ -21,10 +21,12 @@ Safety / isolation:
 from __future__ import annotations
 
 from grc.services.asset_change_log import change_source
+import copy
 import ipaddress
 import logging
 import os
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
@@ -37,10 +39,6 @@ from grc.models import (
 
 logger = logging.getLogger(__name__)
 
-# Cap authenticated logins per run. A sweep can find thousands of hosts; deep-
-# collecting all of them synchronously in one pass would be abusive. The rest
-# get collected on the next run (or an on-demand probe).
-MAX_DEEP_COLLECT_PER_RUN = 512
 
 
 def transport_for_observation(obs: DiscoveryObservation) -> Optional[str]:
@@ -380,7 +378,8 @@ def promote_observation(db: Session, obs: DiscoveryObservation,
                 asset.is_internet_facing = exposed
     db.flush()
     try:
-        collect_host(db, asset, profile, transport)
+        # login, software, hardware now; the rest is read once the caller commits (bulk connect stays fast too)
+        collect_host_finish_after_commit(db, asset, transport, collect_host_first(db, asset, profile, transport))
     except Exception:
         # Undo ONLY a row we created this call — never delete a pre-existing asset.
         if created:
@@ -499,6 +498,17 @@ def select_credential(db: Session, tenant_id: int, ip: Optional[str],
     return tenant_wide
 
 
+def credential_for_asset(db: Session, asset: ITAsset, transport: str) -> Optional[CredentialProfile]:
+    """The login to re-read a known PC with: the one it was last read with (still active, right kind), else the best
+    login covering its address. Trying a broader account first would fail on a PC with its own login and repeated
+    wrong logins can lock a domain account."""
+    kind = "winrm" if transport == "windows" else "ssh"
+    linked = db.get(CredentialProfile, asset.credential_profile_id) if asset.credential_profile_id else None
+    if linked is not None and linked.tenant_id == asset.tenant_id and linked.kind == kind and linked.is_active:
+        return linked
+    return select_credential(db, asset.tenant_id, asset.ip_address, transport)
+
+
 def winrm_port_for(ip: Optional[str], explicit: Optional[int] = None) -> int:
     """The WinRM port that is actually open on `ip`. An explicit port always
     wins; otherwise prefer HTTPS 5986, fall back to HTTP 5985 when only that
@@ -590,11 +600,17 @@ def _ensure_integration_connection(db: Session, asset: ITAsset,
         IntegrationConnection.assigned_collector_agent_id.is_(None),
     ).first()
     if conn is None:
+        name = f"Discovery — {host}"
+        # names are unique per tenant: two machines can share a hostname (e.g. a PC and the Linux VM on it)
+        if asset.ip_address and db.query(IntegrationConnection.id).filter(
+                IntegrationConnection.tenant_id == asset.tenant_id,
+                IntegrationConnection.connection_name == name).first() is not None:
+            name = f"{name} ({asset.ip_address})"
         db.add(IntegrationConnection(
             tenant_id=asset.tenant_id,
             integration_type=itype,
             category="compliance",
-            connection_name=f"Discovery — {host}",
+            connection_name=name,
             console_url=host,
             console_port=port,
             auth_method="basic",
@@ -753,29 +769,6 @@ def _sync_ai_findings(db: Session, asset: ITAsset) -> None:
     sync_after_commit(db, [asset])
 
 
-def _collect_ai(db: Session, asset: ITAsset, creds: Dict[str, Any], transport: str) -> None:
-    """Agentless AI discovery → ai_inventory ingest. Best-effort in its own savepoint:
-    an AI failure never touches the host collect. Skipped when the tenant turned
-    ai_discovery_enabled off, or when the ai_inventory module is not installed."""
-    try:
-        from grc.modules.ai_inventory.service import ingest_ai_items
-    except ImportError:
-        return
-    try:
-        try:
-            from grc.modules.ai_inventory.service import ai_discovery_enabled
-        except ImportError:
-            ai_discovery_enabled = None
-        if ai_discovery_enabled is not None and not ai_discovery_enabled(db, asset.tenant_id):
-            return
-        from grc.modules.compliance_plugins.services.ai_agentless import collect_ai
-        result = collect_ai(creds, transport)
-        with db.begin_nested():
-            ingest_ai_items(db, asset, result["ai_items"], "agentless", gpu=result["gpu"])
-    except Exception:  # noqa: BLE001 — AI discovery must never fail the collect
-        logger.info("deep_collect: AI discovery failed for %s", asset.ip_address, exc_info=True)
-
-
 def _start_ai_usage(db: Session, asset: ITAsset, creds: Dict[str, Any], transport: str) -> None:
     """AI usage (the AI programs' session files) is read after the collect, in the background with its own DB session:
     it can take minutes and commits as it goes, so it must neither hold the rescan nor commit the collect half-done."""
@@ -804,19 +797,39 @@ def _start_ai_keys(db: Session, asset: ITAsset, creds: Dict[str, Any], transport
         logger.info("deep_collect: AI keys not started for %s", asset.ip_address, exc_info=True)
 
 
+def agent_managed(asset: ITAsset) -> bool:
+    """The CAIVA agent made this asset and keeps it current: agentless never logs in to it (owner rule)."""
+    return (getattr(asset, "origin_source", None) or "") == "agent"
+
+
+def agent_managed_message(asset: ITAsset) -> str:
+    return (f"{asset.name or asset.ip_address} is already connected by its CAIVA agent (asset #{asset.id}); "
+            "agentless leaves it alone.")
+
+
 @change_source("discovery")
 def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
                  transport: str) -> Dict[str, Any]:
     """Authenticate to one host, inventory it, and write the result onto the
     asset (software + hardware + security posture). Raises RuntimeError with a
-    human cause on transport/auth failure."""
+    human cause on transport/auth failure. Both parts in one go; a caller that wants the first part shown at once
+    commits between collect_host_first and collect_host_rest (see collect_host_finish_after_commit)."""
+    first = collect_host_first(db, asset, profile, transport)
+    collect_host_rest(db, asset, transport, first)
+    return {"software": first["software"], "posture": asset.security_posture}
+
+
+@change_source("discovery")
+def collect_host_first(db: Session, asset: ITAsset, profile: CredentialProfile, transport: str) -> Dict[str, Any]:
+    """Part 1 (seconds): log in, software + hardware + OS, and mark the host connected. Raises on login failure."""
+    if agent_managed(asset):
+        raise RuntimeError(agent_managed_message(asset))
     from grc.modules.compliance_plugins.services.agentless_inventory import (
         collect_windows, collect_linux,
     )
     from grc.modules.compliance_plugins.services.software_normaliser import (
         enrich_inventory, preserve_promotions,
     )
-    from grc.modules.compliance_plugins.services.security_classifier import apply_posture
 
     ip = asset.ip_address
     if not ip:
@@ -902,6 +915,7 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
         logger.info("deep_collect: software profiling failed for %s",
                     asset.ip_address, exc_info=True)
 
+    before = _software_fingerprint(asset.detected_software_json)
     asset.detected_software_json = preserve_promotions(asset.detected_software_json, enriched)
 
     # OS profile — the network sweep and the hardware probe never set it, but the
@@ -935,88 +949,6 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
     except Exception:
         logger.info("deep_collect: OS detection failed for %s", asset.ip_address, exc_info=True)
 
-    # Deep, OS-appropriate structured inventory → asset.platform_properties.
-    # This is the AUTHORITATIVE hardware/components collector: rich per-DIMM /
-    # per-disk / per-NIC / GPU / CPU-model / services / security detail, each
-    # section status-wrapped (discovered / permission_denied / not_supported /
-    # error …). The flat columns above are DERIVED from these sections
-    # (_fill_columns_from_deep) so the summary card and the deep card can never
-    # disagree — one source of truth. Best-effort for the OVERALL collect (a
-    # failure here never fails the promote), but NEVER silent: a hard failure is
-    # recorded as a visible `_collect` error section instead of vanishing.
-    deep_sections: Dict[str, Any] = {}
-    try:
-        from grc.modules.compliance_plugins.services.agentless_inventory import (
-            collect_windows_deep, collect_windows_wmi_deep, collect_linux_deep,
-        )
-        deep_sections = (collect_windows_deep(creds) if transport == "windows"
-                         else collect_windows_wmi_deep(creds) if transport == "wmi"
-                         else collect_linux_deep(creds))
-    except Exception as exc:  # noqa: BLE001 — deep inventory must never fail the collect
-        logger.info("deep_collect: deep platform inventory failed for %s",
-                    asset.ip_address, exc_info=True)
-        from grc.modules.asset_discovery.services.platform_collectors import (
-            section as _sec, classify_error as _ce,
-        )
-        deep_sections = {"collection_status": _sec(_ce(exc), None, note=f"{type(exc).__name__}: {exc}"[:300])}
-
-    if deep_sections:
-        props = dict(asset.platform_properties or {})
-        props.update(deep_sections)  # merge/refresh sections; keep unrelated keys
-        asset.platform_properties = props
-        _fill_columns_from_deep(asset, deep_sections)
-    # Every no-login product on the host, read with the same recipe the CAIVA agent runs (owner rule 2026-12-07):
-    # kept on the host (shown under it, counted only once tracked); tracked ones take the fresh read.
-    if transport == "windows":
-        try:
-            import winrm  # type: ignore
-            from grc.services.agentless_apps import read_windows_apps
-            from grc.services.software_track import refresh_tracked_from_host
-            sess = winrm.Session(creds["winrm_endpoint"], auth=(creds["winrm_username"], creds["winrm_password"]),
-                                 transport=(creds.get("winrm_transport") or "ntlm").lower(),
-                                 server_cert_validation=(creds.get("winrm_server_cert_validation") or "validate").lower(),
-                                 read_timeout_sec=130, operation_timeout_sec=120)
-            if read_windows_apps(sess, asset):
-                refresh_tracked_from_host(db, asset, "the credentialed scan")
-            # and every program in depth: the same file agent 1.3.6 runs (agent/details/windows.ps1)
-            from grc.services.agentless_apps import run_ps_stdin
-            from grc.services.software_details import read_agentless
-            read_agentless(lambda s: run_ps_stdin(sess, s, timeout=110), asset, "windows")
-        except Exception:  # noqa: BLE001 — app reads must never fail the collect
-            logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
-    elif transport != "wmi":
-        try:
-            from grc.modules.compliance_plugins.runners.ssh_runner import _is_command_safe
-            from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client
-            from grc.services.agentless_apps import read_linux_apps
-            from grc.services.software_track import refresh_tracked_from_host
-            client = _ssh_client(creds, 30)   # one login for every product; full output (the check runner keeps 8 KB)
-
-            def _ssh(script: str) -> str:
-                safe, why = _is_command_safe(script)   # the same read-only gate every SSH check passes
-                if not safe:
-                    raise RuntimeError(why)
-                _in, out, _err = client.exec_command(script, timeout=120)
-                return out.read().decode("utf-8", errors="replace")
-            try:
-                if read_linux_apps(_ssh, asset):
-                    refresh_tracked_from_host(db, asset, "the credentialed scan")
-                # and every program in depth: the same file agent 1.3.6 runs (agent/details/linux.sh / macos.sh)
-                from grc.services.software_details import read_agentless
-                _os = "darwin" if "darwin" in str(asset.os_family or "").lower() or "mac" in str(asset.os_family or "").lower() else "linux"
-                read_agentless(_ssh, asset, _os)
-            finally:
-                client.close()
-        except Exception:  # noqa: BLE001 — app reads must never fail the collect
-            logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
-    # AI discovery (F3) over the same credential. WMI has no shell.
-    if transport != "wmi":
-        _collect_ai(db, asset, creds, transport)
-        _start_ai_usage(db, asset, creds, transport)
-        _start_ai_net(db, asset, creds, transport)
-        _start_ai_keys(db, asset, creds, transport)
-    # After the deep merge: the posture reads THIS run's defender/security_products.
-    apply_posture(asset)
     # platform_kind stays "server" for an agentless OS host (the UI routes the
     # detail card off it); set it if nothing else has.
     if not getattr(asset, "platform_kind", None):
@@ -1043,12 +975,222 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
     # credential can also RUN the CIS benchmark against it — no second, separate
     # Connect-Wizard login for the same machine. Best-effort.
     try:
-        _ensure_integration_connection(db, asset, profile, transport)
+        with db.begin_nested():   # a failure here undoes only the registration, never the collect it follows
+            _ensure_integration_connection(db, asset, profile, transport)
     except Exception:
         logger.info("deep_collect: connection registration failed for %s",
                     asset.ip_address, exc_info=True)
 
-    return {"software": len(enriched), "posture": asset.security_posture}
+
+    return {"software": len(enriched), "creds": creds, "at": asset.last_seen_at,
+            "software_changed": before != _software_fingerprint(asset.detected_software_json)}
+
+
+DETAILS_EVERY = timedelta(hours=6)   # the agent's detailsEvery: programs change slowly
+
+
+def _software_fingerprint(rows) -> frozenset:
+    return frozenset((str(r.get("name") or ""), str(r.get("version") or ""))
+                     for r in (rows or []) if isinstance(r, dict))
+
+
+def _details_due(asset: ITAsset, software_changed: bool) -> bool:
+    """Read every program in depth again only when a program changed or the last read is older than the agent's 6 h."""
+    sd = getattr(asset, "software_details_json", None)
+    read_at = sd.get("read_at") if isinstance(sd, dict) else None
+    if software_changed or not read_at:
+        return True
+    try:
+        last = datetime.fromisoformat(str(read_at).replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return True
+    return datetime.utcnow() - last >= DETAILS_EVERY
+
+
+def _read_deep(ip: Optional[str], creds: Dict[str, Any], transport: str) -> Dict[str, Any]:
+    """Deep, OS-appropriate structured inventory (rich per-DIMM / per-disk / per-NIC / GPU / services / security
+    detail, each section status-wrapped). Never raises: a hard failure comes back as a visible `_collect` error
+    section instead of vanishing. Reads only, so it runs beside the other reads."""
+    try:
+        from grc.modules.compliance_plugins.services.agentless_inventory import (
+            collect_windows_deep, collect_windows_wmi_deep, collect_linux_deep,
+        )
+        return (collect_windows_deep(creds) if transport == "windows"
+                else collect_windows_wmi_deep(creds) if transport == "wmi"
+                else collect_linux_deep(creds))
+    except Exception as exc:  # noqa: BLE001 — deep inventory must never fail the collect
+        logger.info("deep_collect: deep platform inventory failed for %s", ip, exc_info=True)
+        from grc.modules.asset_discovery.services.platform_collectors import (
+            section as _sec, classify_error as _ce,
+        )
+        return {"collection_status": _sec(_ce(exc), None, note=f"{type(exc).__name__}: {exc}"[:300])}
+
+
+def _ai_on(db: Session, asset: ITAsset) -> bool:
+    """AI discovery runs unless the tenant turned ai_discovery_enabled off or the ai_inventory module is missing."""
+    try:
+        from grc.modules.ai_inventory.service import ingest_ai_items  # noqa: F401
+    except ImportError:
+        return False
+    try:
+        from grc.modules.ai_inventory.service import ai_discovery_enabled
+    except ImportError:
+        return True
+    try:
+        return bool(ai_discovery_enabled(db, asset.tenant_id))
+    except Exception:  # noqa: BLE001 — AI discovery must never fail the collect
+        logger.info("deep_collect: AI switch unreadable for %s", asset.ip_address, exc_info=True)
+        return False
+
+
+def _read_ai(ip: Optional[str], creds: Dict[str, Any], transport: str) -> Optional[Dict[str, Any]]:
+    """Agentless AI discovery over the same login. Reads only; None on failure (never fails the collect)."""
+    try:
+        from grc.modules.compliance_plugins.services.ai_agentless import collect_ai
+        return collect_ai(creds, transport)
+    except Exception:  # noqa: BLE001
+        logger.info("deep_collect: AI discovery failed for %s", ip, exc_info=True)
+        return None
+
+
+def _store_ai(db: Session, asset: ITAsset, result: Dict[str, Any]) -> None:
+    """→ ai_inventory ingest, in its own savepoint: an AI failure never touches the host collect."""
+    try:
+        from grc.modules.ai_inventory.service import ingest_ai_items
+        with db.begin_nested():
+            ingest_ai_items(db, asset, result["ai_items"], "agentless", gpu=result["gpu"])
+    except Exception:  # noqa: BLE001
+        logger.info("deep_collect: AI discovery failed for %s", asset.ip_address, exc_info=True)
+
+
+def _read_apps(asset: ITAsset, creds: Dict[str, Any], transport: str, details_due: bool) -> bool:
+    """Remote reads only (no database): True when the no-login product list changed (tracked copies refresh after)."""
+    changed = False
+    # Every no-login product on the host, read with the same recipe the CAIVA agent runs (owner rule 2026-12-07):
+    # kept on the host (shown under it, counted only once tracked); tracked ones take the fresh read.
+    if transport == "windows":
+        try:
+            import winrm  # type: ignore
+            from grc.services.agentless_apps import read_windows_apps
+            sess = winrm.Session(creds["winrm_endpoint"], auth=(creds["winrm_username"], creds["winrm_password"]),
+                                 transport=(creds.get("winrm_transport") or "ntlm").lower(),
+                                 server_cert_validation=(creds.get("winrm_server_cert_validation") or "validate").lower(),
+                                 read_timeout_sec=130, operation_timeout_sec=120)
+            changed = bool(read_windows_apps(sess, asset))
+            # and every program in depth: the same file agent 1.3.6 runs (agent/details/windows.ps1)
+            from grc.services.agentless_apps import run_ps_stdin
+            from grc.services.software_details import read_agentless
+            if details_due:
+                read_agentless(lambda s: run_ps_stdin(sess, s, timeout=110), asset, "windows")
+        except Exception:  # noqa: BLE001 — app reads must never fail the collect
+            logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
+    elif transport != "wmi":
+        try:
+            from grc.modules.compliance_plugins.runners.ssh_runner import _is_command_safe
+            from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client
+            from grc.services.agentless_apps import read_linux_apps
+            client = _ssh_client(creds, 30)   # one login for every product; full output (the check runner keeps 8 KB)
+
+            def _ssh(script: str) -> str:
+                safe, why = _is_command_safe(script)   # the same read-only gate every SSH check passes
+                if not safe:
+                    raise RuntimeError(why)
+                _in, out, _err = client.exec_command(script, timeout=120)
+                return out.read().decode("utf-8", errors="replace")
+            try:
+                changed = bool(read_linux_apps(_ssh, asset))
+                # and every program in depth: the same file agent 1.3.6 runs (agent/details/linux.sh / macos.sh)
+                from grc.services.software_details import read_agentless
+                _os = "darwin" if "darwin" in str(asset.os_family or "").lower() or "mac" in str(asset.os_family or "").lower() else "linux"
+                if details_due:
+                    read_agentless(_ssh, asset, _os)
+            finally:
+                client.close()
+        except Exception:  # noqa: BLE001 — app reads must never fail the collect
+            logger.info("deep_collect: app reads failed for %s", asset.ip_address, exc_info=True)
+    return changed
+
+
+@change_source("discovery")
+def collect_host_rest(db: Session, asset: ITAsset, transport: str, first: Dict[str, Any], release: bool = False) -> None:
+    """Part 2 (minutes): the deep sections and the AI tools are read beside the per-program reads (each on its own
+    remote shell; only this thread touches the database), then written; then the background AI jobs are queued.
+    release=True (part 1 already committed): the transaction is closed during the minutes of remote reads, so no
+    connection or table lock is held meanwhile (a held lock stalls any schema change and every read queued behind it)."""
+    from grc.modules.compliance_plugins.services.security_classifier import apply_posture
+    creds = first["creds"]
+    ip = asset.ip_address
+    ai_on = transport != "wmi" and _ai_on(db, asset)
+    details_due = _details_due(asset, first.get("software_changed", True))
+    _ = asset.os_family, asset.detected_software_json   # loaded now, not mid-read
+    pp_before = copy.deepcopy(asset.platform_properties or {})
+    if release:
+        db.commit()
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="host-read") as ex:
+        deep_f = ex.submit(_read_deep, ip, creds, transport)
+        ai_f = ex.submit(_read_ai, ip, creds, transport) if ai_on else None
+        apps_changed = _read_apps(asset, creds, transport, details_due)
+        deep_sections = deep_f.result()
+        ai = ai_f.result() if ai_f is not None else None
+    if release:   # no row lock was held while reading: put only this read's sections on top of what is saved now
+        # shortcut: a section both this read and another writer changed keeps this read's copy; fine while only scans write host sections
+        mine = {k: v for k, v in (asset.platform_properties or {}).items() if pp_before.get(k) != v}
+        db.refresh(asset, ["platform_properties"])
+        asset.platform_properties = {**(asset.platform_properties or {}), **mine}
+    if apps_changed:
+        try:
+            from grc.services.software_track import refresh_tracked_from_host
+            refresh_tracked_from_host(db, asset, "the credentialed scan")
+        except Exception:  # noqa: BLE001 — app reads must never fail the collect
+            logger.info("deep_collect: tracked refresh failed for %s", asset.ip_address, exc_info=True)
+    if deep_sections:
+        props = dict(asset.platform_properties or {})
+        props.update(deep_sections)  # merge/refresh sections; keep unrelated keys
+        asset.platform_properties = props
+        # the flat columns are DERIVED from these sections, so the summary card and the deep card never disagree
+        _fill_columns_from_deep(asset, deep_sections)
+    if ai is not None:
+        _store_ai(db, asset, ai)
+    if transport != "wmi":
+        _start_ai_usage(db, asset, creds, transport)
+        _start_ai_net(db, asset, creds, transport)
+        _start_ai_keys(db, asset, creds, transport)
+    # After the deep merge: the posture reads THIS run's defender/security_products.
+    apply_posture(asset)
+    db.add(asset)
+    db.flush()
+
+
+def _part1_saved(asset: ITAsset, first: Dict[str, Any]) -> bool:
+    at = first.get("at")
+    return asset.last_seen_at is not None and (at is None or asset.last_seen_at >= at - timedelta(seconds=1))
+
+
+def collect_host_finish_after_commit(db: Session, asset: ITAsset, transport: str, first: Dict[str, Any]) -> None:
+    """Queue part 2 once the caller commits part 1 (so the screen shows part 1 at once and part 2 reads the saved
+    row). Nothing is queued if the caller rolls back."""
+    from sqlalchemy import event
+    from grc.services import agentless_jobs
+    bind, tenant_id, asset_id = db.get_bind(), asset.tenant_id, asset.id
+
+    def _finish() -> None:
+        from sqlalchemy.orm import Session as _S
+        s = _S(bind=bind, expire_on_commit=False)
+        try:
+            a = s.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.id == asset_id).first()
+            if a is None or not _part1_saved(a, first):   # a listener left by a rolled-back part 1: nothing to finish
+                return
+            s.commit()   # no open transaction (and no held connection) while the PC is read
+            collect_host_rest(s, a, transport, first, release=True)
+            s.commit()
+            _sync_ai_findings(s, a)
+        except Exception:  # noqa: BLE001 — part 1 is already saved; the next scan reads the rest again
+            s.rollback()
+            logger.warning("deep_collect: second part failed for host %s", asset_id, exc_info=True)
+        finally:
+            s.close()
+
+    event.listen(db, "after_commit", lambda _s: agentless_jobs.submit("host", asset_id, _finish), once=True)
 
 
 def deep_collect_run(db: Session, run_id: int) -> Dict[str, int]:
@@ -1073,34 +1215,44 @@ def deep_collect_run(db: Session, run_id: int) -> Dict[str, int]:
         DiscoveryObservation.resolved_asset_id.isnot(None),
     ).all()
 
-    collected = failed = skipped = 0
-    seen_assets: set = set()
+    # Every resolved host, no cap: the shared workers read several at once (AGENTLESS_HOST_WORKERS), each in its own
+    # database session; part 1 is committed before part 2, so each host shows on screen within seconds.
+    host_ids, seen_assets = [], set()
     for obs in obs_rows:
-        if collected + failed >= MAX_DEEP_COLLECT_PER_RUN:
-            logger.info("deep_collect: run %s hit the per-run cap", run_id)
-            break
-        if obs.resolved_asset_id in seen_assets:
-            continue
-        seen_assets.add(obs.resolved_asset_id)
-        asset = db.get(ITAsset, obs.resolved_asset_id)
-        if asset is None:
-            continue
-        transport = _transport_for_host(asset, obs)
-        if transport is None:
-            skipped += 1
-            continue
-        profile = select_credential(db, run.tenant_id, asset.ip_address, transport)
+        if obs.resolved_asset_id not in seen_assets:
+            seen_assets.add(obs.resolved_asset_id)
+            host_ids.append((obs.resolved_asset_id, obs.id))
+    bind, tenant_id = db.get_bind(), run.tenant_id
+    from grc.services.agentless_jobs import workers
+    with ThreadPoolExecutor(max_workers=workers("host"), thread_name_prefix="run-host") as ex:
+        outcomes = list(ex.map(lambda ids: _collect_run_host(bind, tenant_id, run_id, *ids), host_ids))
+    return {k: outcomes.count(k) for k in ("collected", "failed", "skipped")}
+
+
+def _collect_run_host(bind, tenant_id: int, run_id: int, asset_id: int, obs_id: int) -> str:
+    """One host of a run, in its own session: collected | failed | skipped. Never raises."""
+    from sqlalchemy.orm import Session as _S
+    db = _S(bind=bind, expire_on_commit=False)   # after part 1's commit no connection is held while the PC is read
+    saved = False
+    try:
+        asset = db.get(ITAsset, asset_id)
+        if asset is None or agent_managed(asset):
+            return "skipped"
+        transport = _transport_for_host(asset, db.get(DiscoveryObservation, obs_id))
+        profile = credential_for_asset(db, asset, transport) if transport else None
         if profile is None:
-            skipped += 1
-            continue
-        try:
-            with db.begin_nested():
-                collect_host(db, asset, profile, transport)
-            db.commit()
-            collected += 1
-            _sync_ai_findings(db, asset)
-        except Exception as exc:  # noqa: BLE001
-            db.rollback()
-            failed += 1
-            logger.info("deep_collect: host %s failed: %s", asset.ip_address, exc)
-    return {"collected": collected, "failed": failed, "skipped": skipped}
+            return "skipped"
+        first = collect_host_first(db, asset, profile, transport)
+        db.commit()                      # part 1 on screen now
+        saved = True
+        collect_host_rest(db, asset, transport, first, release=True)
+        db.commit()
+        _sync_ai_findings(db, asset)
+        return "collected"
+    except Exception as exc:  # noqa: BLE001 — one host never stops the run
+        db.rollback()
+        logger.info("deep_collect: run %s host %s failed%s: %s", run_id, asset_id,
+                    " after its software and hardware were saved" if saved else "", exc)
+        return "collected" if saved else "failed"
+    finally:
+        db.close()

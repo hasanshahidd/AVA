@@ -2304,7 +2304,8 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
   // The device the popup explainer is open for (from the full list, so it
   // survives filter/segment changes while the modal is up).
   const explainDev = explainFor != null ? devices.find((d: any) => d.observation_id === explainFor && !d.in_inventory) : null;
-  const connectDev = openFor != null ? devices.find((d: any) => d.observation_id === openFor && awaitingLogin(d)) : null;
+  // an in-inventory row matched to its asset is 'review' but still shows Connect (re-login onto that asset)
+  const connectDev = openFor != null ? devices.find((d: any) => d.observation_id === openFor && (awaitingLogin(d) || (d.in_inventory && !credInv(d)))) : null;
 
   return (
     <div className="cq-workspace" style={{ flex: '1 1 auto', minHeight: 0, gridTemplateRows: 'minmax(0, 1fr)' }}>
@@ -2463,8 +2464,9 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
               {shown.map((d) => {
                 const st2 = qStatus(d);
                 const pillCls = st2 === 'inventory' ? 'pill-green' : st2 === 'ready' ? 'pill-blue' : (st2 === 'review' || st2 === 'attempt' || st2 === 'uncred') ? 'pill-amber' : 'pill-gray';
-                const pillTxt = st2 === 'inventory' ? (d.identity_match ? 'Already an asset' : 'In inventory') : st2 === 'uncred' ? 'Uncredentialed' : st2 === 'ready' ? 'Ready for login' : st2 === 'attempt' ? 'Login not confirmed' : st2 === 'review' ? 'Needs review' : st2 === 'silent' ? 'Silent · IP only' : 'No login service';
-                const pillTip = st2 === 'inventory' && d.identity_match ? `This is a machine you already have in inventory (asset #${d.asset_id}) — recognised by its ${d.identity_match === 'mac' ? 'MAC address, which does not change when the IP or name changes' : d.identity_match === 'ip' ? 'known IP' : 'hostname'}. Adopting it again will not create a duplicate.`
+                const pillTxt = st2 === 'inventory' ? (d.agent_managed ? 'Connected by agent' : d.identity_match ? 'Already an asset' : 'In inventory') : st2 === 'uncred' ? 'Uncredentialed' : st2 === 'ready' ? 'Ready for login' : st2 === 'attempt' ? 'Login not confirmed' : st2 === 'review' ? 'Needs review' : st2 === 'silent' ? 'Silent · IP only' : 'No login service';
+                const pillTip = st2 === 'inventory' && d.agent_managed ? `Already asset #${d.asset_id}, connected by its CAIVA agent. The agent keeps it up to date, so agentless does not log in to it.`
+                  : st2 === 'inventory' && d.identity_match ? `This is a machine you already have in inventory (asset #${d.asset_id}) — recognised by its ${d.identity_match === 'mac' ? 'MAC address, which does not change when the IP or name changes' : d.identity_match === 'ip' ? 'known IP' : 'hostname'}. Adopting it again will not create a duplicate.`
                   : st2 === 'uncred' ? `In inventory as asset #${d.asset_id} WITHOUT a login — not scannable and no CIS rules run. Tick it, pick a saved login and Connect to make it credentialed.`
                   : st2 === 'ready' ? 'A login door (WinRM, SSH, WMI or SNMP) was confirmed open at the last scan.'
                   : st2 === 'attempt' ? 'This looks like a Windows/Linux host, but its login port (WinRM/SSH) was NOT seen open at the last scan. You can still try a saved login — it fast-fails as "unreachable" if the port is closed (never a bad-password lockout). If it keeps failing, enable remote management on that host, then re-scan.'

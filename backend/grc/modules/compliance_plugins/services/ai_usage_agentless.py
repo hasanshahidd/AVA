@@ -251,8 +251,9 @@ class _Remote:
                     transport=(c.get("winrm_transport") or "ntlm").lower(),
                     server_cert_validation=(c.get("winrm_server_cert_validation") or "validate").lower(),
                     ca_trust_path=c.get("winrm_ca_trust_path"), read_timeout_sec=timeout + 10, operation_timeout_sec=timeout)
-            r = self.session.run_ps(script)
-            return (r.std_out or b"").decode("utf-8", errors="replace")
+            # stdin, not run_ps: the listing script is longer than the ~8 KB Windows command line
+            from grc.services.agentless_apps import run_ps_stdin
+            return run_ps_stdin(self.session, script, timeout=timeout)
         from grc.modules.compliance_plugins.services.ai_agentless import _ssh_exec
         return _ssh_exec(self.creds, script, timeout)
 
@@ -714,11 +715,10 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
 
 
 def start_in_background(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], transport: str) -> None:
-    import threading
+    from grc.services import agentless_jobs
     if transport == "wmi":
         return
-    threading.Thread(target=run_for_host, args=(bind, tenant_id, host_id, creds, transport), daemon=True,
-                     name=f"ai-usage-{host_id}").start()
+    agentless_jobs.submit("ai_usage", host_id, run_for_host, bind, tenant_id, host_id, creds, transport)
 
 
 def read_now(db: Session, tenant_id: int, host_id: int) -> bool:
@@ -726,14 +726,14 @@ def read_now(db: Session, tenant_id: int, host_id: int) -> bool:
     saved login covers it (the next scan reads it). Never raises: the page that asked must still load."""
     try:
         from grc.models import ITAsset
-        from grc.modules.asset_discovery.services.deep_collect import _credentials_dict, select_credential
+        from grc.modules.asset_discovery.services.deep_collect import _credentials_dict, credential_for_asset
         host = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.id == host_id).first()
         if host is None or not host.ip_address:
             return False
         fam = (host.os_family or "").lower()       # as the asset rescan picks it
         transport = "linux" if fam.startswith(("linux", "ubuntu", "debian", "rhel", "centos", "fedora", "darwin", "mac")) \
             else "windows"
-        prof = select_credential(db, tenant_id, host.ip_address, transport)
+        prof = credential_for_asset(db, host, transport)
         if prof is None:
             return False
         start_in_background(db.get_bind(), tenant_id, host_id, _credentials_dict(prof, host.ip_address, transport),

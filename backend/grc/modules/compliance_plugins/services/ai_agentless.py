@@ -22,7 +22,7 @@ import io
 import json
 import logging
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -37,21 +37,6 @@ _DEFAULT_FP_PATHS = ("/api/version", "/api/tags", "/v1/models")
 _PKG_RE = "@?[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?(@[A-Za-z0-9._-]+)?"
 _PKG_OK = re.compile(_PKG_RE)
 _WIN_BATCH_MAX = 2400  # same WinRM command-line budget as agentless_inventory._win_deep_batches
-
-# Model-file roots: (root_label, linux globs, windows globs). The label doubles as the
-# catalogue key the files belong to; files under a label the catalogue lacks are dropped.
-# shortcut: fixed root list, move it into the catalogue when F1 grows a model-dir field.
-_MODEL_ROOTS = (
-    ("huggingface", ("/root/.cache/huggingface", "/home/*/.cache/huggingface"),
-     (r"C:\Users\*\.cache\huggingface",)),
-    ("lmstudio", ("/root/.lmstudio/models", "/home/*/.lmstudio/models", "/home/*/.cache/lm-studio/models"),
-     (r"C:\Users\*\.lmstudio\models", r"C:\Users\*\.cache\lm-studio\models")),
-    ("gpt4all", ("/root/.local/share/nomic.ai/GPT4All", "/home/*/.local/share/nomic.ai/GPT4All"),
-     (r"C:\Users\*\AppData\Local\nomic.ai\GPT4All",)),
-)
-
-# Hugging Face weights are local model files (the agent files them the same way); "huggingface" is the cloud service.
-_MODEL_KEY = {"huggingface": "model-files"}
 
 # MCP client configs: (client label, catalogue keys to attach to, linux globs, windows globs).
 _MCP_CLIENTS = (
@@ -137,6 +122,35 @@ def _norm_proc(name: str) -> str:
     return n[:-4] if n.endswith(".exe") else n
 
 
+def _norm_path(path: str) -> str:
+    return (path or "").replace("\\", "/").rstrip("/").lower()
+
+
+_GENERIC_PROCS = {"server", "chat", "app", "main"}
+
+
+def _proc_keys(name: str, exe: str, multi: Dict[str, List[str]], locs: Dict[str, List[str]],
+               entries: Dict[str, dict]) -> List[str]:
+    """The agent's procKeys: the catalogue keys a running process is. A name several products share, or a generic
+    one, counts only when the program sits in the product's found install folder or its path names the product
+    (folder = the key, the name, or holds a needle); otherwise not counted (no guessing). locs: lower-case,
+    '/'-separated install folder globs, as the agent expands every catalogue path whether or not it exists."""
+    x = _norm_path(exe)
+    out: List[str] = []
+    for n in dict.fromkeys(filter(None, (_norm_proc(name), _norm_proc(exe)))):
+        cands = multi.get(n) or []
+        hit = [k for k in cands if x and any(fnmatch.fnmatchcase(x, loc + "/*") for loc in locs.get(k, []))]
+        if not hit and len(cands) == 1 and not (len(n) < 4 or n in _GENERIC_PROCS):
+            hit = cands
+        if not hit:
+            segs = [sg[:-4] if sg.endswith(".app") else sg for sg in x.split("/")[:-1]] if x else []
+            hit = [k for k in cands if any(
+                sg == k or sg == str(entries[k].get("name") or "").lower()
+                or any(nd and nd.lower() in sg for nd in _strs(entries[k].get("needles"))) for sg in segs)]
+        out += [k for k in hit if k not in out]
+    return out
+
+
 def _norm_pip(name: str) -> str:
     return re.sub(r"[-_.]+", "-", (name or "").strip().lower())
 
@@ -185,6 +199,57 @@ def _win_globs(pattern: str) -> List[str]:
     return [p] if re.match(r"^[A-Za-z]:\\", p) else []
 
 
+_GENERIC_CATEGORIES = ("model_file", "mcp_config")
+_MODEL_MAX_FILES = 200        # the agent's aiMaxModelFiles; files at most 4 folders down (aiMaxDepth)
+_MODEL_MAX_ITEMS = 100        # the agent's aiMaxModels per product
+
+
+def _root_label(glob: str) -> str:
+    """The agent's RootLabel: relative to the owner's home (".ollama/models"), else the path without its volume."""
+    p = glob.replace("\\", "/")
+    for home in ("/root/", "/home/*/", "c:/users/*/"):
+        if p.lower().startswith(home):
+            return p[len(home):].strip("/")
+    return (p[2:] if len(p) > 1 and p[1] == ":" else p).strip("/")
+
+
+def _model_roots(entries: Dict[str, dict], osname: str) -> List[Tuple[str, str, str, List[str]]]:
+    """[(key, glob, root label, extensions)] from the catalogue's model_dirs (the agent's modelRoots): a folder
+    listed by several entries belongs to the generic one (the shared Hugging Face cache is not proof of vLLM)."""
+    expand, ok = (_win_globs, _WIN_PATH_OK) if osname == "win" else (_linux_globs, _LINUX_PATH_OK)
+    out: List[Tuple[str, str, str, List[str]]] = []
+    at: Dict[str, int] = {}
+    for key, e in entries.items():
+        dirs = e.get("model_dirs") if isinstance(e.get("model_dirs"), dict) else {}
+        for pat in _strs(dirs.get("win" if osname == "win" else "linux")):
+            for g in expand(pat):
+                if not ok.match(g):
+                    continue
+                o = (key, g, _root_label(g), [x.lower() for x in _strs(e.get("model_ext")) if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", x)])
+                k = g.lower()
+                if k not in at:
+                    at[k] = len(out)
+                    out.append(o)
+                elif (e.get("category") in _GENERIC_CATEGORIES
+                      and (entries.get(out[at[k]][0]) or {}).get("category") not in _GENERIC_CATEGORIES):
+                    out[at[k]] = o
+    return out
+
+
+def _model_name(kind: str, rel: str) -> str:
+    """The agent's OllamaManifestName (kind O: a path under Ollama's manifests) / HFModelName (any other file)."""
+    p = rel.replace("\\", "/").split("/")
+    if kind == "O":
+        if len(p) != 4 or not all(p):
+            return ""
+        if p[0] == "registry.ollama.ai":
+            return f"{p[2]}:{p[3]}" if p[1] == "library" else f"{p[1]}/{p[2]}:{p[3]}"
+        return f"{p[0]}/{p[1]}/{p[2]}:{p[3]}"
+    if len(p) >= 4 and p[0].startswith("models--") and p[1] == "snapshots":
+        return p[0][len("models--"):].replace("--", "/") + "/" + "/".join(p[3:])
+    return p[-1]
+
+
 def _path_index(entries: Dict[str, dict], osname: str) -> List[tuple]:
     """[(glob, key)] install-path globs for an OS, validated for safe interpolation."""
     expand, ok = (_win_globs, _WIN_PATH_OK) if osname == "win" else (_linux_globs, _LINUX_PATH_OK)
@@ -207,9 +272,14 @@ _MCP_PY = (
     '   continue\n'
     '  if not isinstance(d,dict):\n'
     '   continue\n'
-    '  s=d.get("mcpServers") or d.get("servers") or (d.get("mcp") or {}).get("servers") or {}\n'
+    '  m=d.get("mcp") if isinstance(d.get("mcp"),dict) else {}\n'
+    '  pr=d.get("projects") if isinstance(d.get("projects"),dict) else {}\n'
+    '  S=[d.get("mcpServers"),d.get("servers"),m.get("servers")]+[(pr[k] or {}).get("mcpServers") for k in sorted(pr) if isinstance(pr[k],dict)]\n'
     '  u=p.split("/")[2] if p.startswith("/home/") else "root"\n'
-    '  for n,v in list(s.items())[:50] if isinstance(s,dict) else []:\n'
+    '  R=[(n,v) for s in S if isinstance(s,dict) for n,v in sorted(s.items())][:200]\n'
+    '  if not R:\n'
+    '   print("\\t".join([c,u,"","",""]))\n'
+    '  for n,v in R:\n'
     '   v=v if isinstance(v,dict) else {}\n'
     '   m=os.path.basename(str(v.get("command") or ("url" if v.get("url") else "")))\n'
     '   a=[x for x in (v.get("args") or []) if isinstance(x,str) and not x.startswith("-")'
@@ -226,21 +296,52 @@ _DIST_INFO = re.compile(r"^(?P<name>.+?)-(?P<ver>\d[^-]*)\.dist-info$")
 
 
 def _venv_rows(names: Iterable[str]) -> List[Dict[str, str]]:
-    """'langchain_core-0.2.1.dist-info' -> {"name": "langchain_core", "version": "0.2.1"}."""
+    """'langchain_core-0.2.1.dist-info<TAB>alice' -> {"name": "langchain_core", "version": "0.2.1", "user": "alice"}
+    (the user, of the home it lies in, may be missing)."""
     rows = []
-    for n in names:
-        m = _DIST_INFO.match((n or "").strip())
+    for line in names:
+        n, _, user = (line or "").strip().partition("\t")
+        m = _DIST_INFO.match(n.strip())
         if m:
-            rows.append({"name": m.group("name"), "version": m.group("ver")})
+            rows.append({"name": m.group("name"), "version": m.group("ver"), "user": user.strip()})
     return rows
+
+
+def _install_rows(lines: Iterable[str]) -> List[Tuple[str, str, str, str, List[str]]]:
+    """The agent's ParseWinInstalls: 'src\\x1fname\\x1fversion\\x1fpublisher\\x1fu1,u2' -> tuples; users lose any domain."""
+    rows = []
+    for line in lines:
+        f = (line or "").rstrip("\r").split("\x1f")
+        if len(f) < 5 or not f[1].strip():
+            continue
+        users = [u.strip().rsplit("\\", 1)[-1] for u in f[4].split(",")]
+        rows.append((f[0], f[1].strip(), f[2].strip(), f[3].strip(), [u for u in users if u]))
+    return rows
+
+
+def _match_install(src: str, name: str, publisher: str, entries: Dict[str, dict]) -> Optional[str]:
+    """The agent's MatchInstall. Appx names are identifiers ("Microsoft.Copilot"): tried as words and
+    without the vendor prefix, and the publisher is the certificate subject's CN."""
+    if src == "appx":
+        cn = next((p.strip()[3:].strip('"') for p in publisher.split(",") if p.strip()[:3].upper() == "CN="), "")
+        tries = [(name.replace(".", " "), None)] + ([(name.split(".", 1)[1], None)] if "." in name else []) + [(name, cn)]
+    else:
+        tries = [(name, publisher)]
+    for n, p in tries:
+        key = next((k for k in _match_software(n, p) if k in entries), None)
+        if key:
+            return key
+    return None
 
 
 def build_linux_script(entries: Dict[str, dict]) -> str:
     """One read-only, marker-fenced POSIX script. Every block is time- and size-capped."""
     parts = [
         "echo '===AI_PROC==='",
-        # owner, short name, basename(argv[0]); never the argument line
-        "ps -eo user=,comm=,args= 2>/dev/null | awk '{n=split($3,a,\"/\"); print $1\"\\t\"$2\"\\t\"a[n]}' | head -n 3000",
+        # owner, short name, basename(argv[0]), program path (/proc/<pid>/exe); never the argument line
+        "{ for d in /proc/[0-9]*; do x=$(readlink \"$d/exe\" 2>/dev/null ) && printf 'X\\t%s\\t%s\\n' \"${d#/proc/}\" \"$x\"; done; "
+        "ps -eo pid=,user=,comm=,args= 2>/dev/null | awk '{n=split($4,a,\"/\"); print \"P\\t\"$1\"\\t\"$2\"\\t\"$3\"\\t\"a[n]}'; } "
+        "| awk -F '\\t' '$1 == \"X\" { e[$2] = $3; next } { print $3\"\\t\"$4\"\\t\"$5\"\\t\"e[$2] }' | head -n 3000",
         "echo '===AI_LISTEN==='",
         "ss -ltnpH 2>/dev/null | head -n 500",
         "echo '===AI_HTTP==='",
@@ -255,11 +356,16 @@ def build_linux_script(entries: Dict[str, dict]) -> str:
     if globs:
         parts.append("for f in " + " ".join(globs) + '; do [ -e "$f" ] && echo "$f"; done | head -n 200')
     parts.append("echo '===AI_MODELS==='")
-    for label, lin, _win in _MODEL_ROOTS:
+    # the agent's aiWalkModels: an Ollama store by its manifest paths, else the product's model files, by their
+    # path under the root (never above it) and size; the user is the home the root is in
+    for i, (_key, glob, _label, exts) in enumerate(_model_roots(entries, "linux")):
+        names = " -o ".join(f"-iname '*{x}'" for x in exts) or "-false"
         parts.append(
-            f'for d in {" ".join(lin)}; do [ -d "$d" ] && timeout 15 find -L "$d" -xdev -maxdepth 6 -type f '
-            f"\\( -name '*.gguf' -o -name '*.safetensors' -o -name '*.bin' \\) -size +50M "
-            f"-printf '{label}\\t%s\\t%f\\n' 2>/dev/null ; done | head -n 200")
+            f'for d in {glob}; do [ -d "$d" ] || continue; case "$d" in /home/*) u=${{d#/home/}}; u=${{u%%/*}};; '
+            f'/root/*) u=root;; *) u=;; esac; r=$(readlink -f "$d"); if [ -d "$r/manifests" ]; then '
+            f'timeout 20 find "$r/manifests" -mindepth 4 -maxdepth 4 -type f -printf "M\\t{i}\\tO\\t0\\t$u\\t%P\\n" ; '
+            f'else timeout 20 find -L "$r" -maxdepth 4 -type f \\( {names} \\) -printf "M\\t{i}\\tF\\t%s\\t$u\\t%P\\n" ; '
+            f'fi 2>/dev/null | head -n {_MODEL_MAX_FILES}; done')
     parts += [
         "echo '===AI_PIP==='",
         "command -v python3 1>/dev/null 2>/dev/null && timeout 20 python3 -m pip list --format=json "
@@ -268,7 +374,9 @@ def build_linux_script(entries: Dict[str, dict]) -> str:
         # *.dist-info directory NAME only (package-version), never its path.
         "echo '===AI_VENV==='",
         "for d in " + " ".join(_VENV_ROOTS_LINUX) + "; do [ -d \"$d\" ] && timeout 20 find \"$d\" -xdev "
-        "-maxdepth 10 -type d -name '*.dist-info' -path '*-packages/*' -printf '%f\\n' 2>/dev/null ; done "
+        "-maxdepth 10 -type d -name '*.dist-info' -path '*-packages/*' -printf '%f\\t%h\\n' 2>/dev/null ; done "
+        # the folder only names its user: /home/<user>/... or /root/...; it is dropped here
+        "| awk -F '\\t' '{ n = split($2, a, \"/\"); u = (a[2] == \"home\" ? a[3] : (a[2] == \"root\" ? \"root\" : \"\")); print $1\"\\t\"u }' "
         "| sort -u | head -n 5000",
         "echo '===AI_MCP==='",
         "command -v python3 1>/dev/null 2>/dev/null && timeout 10 python3 -c '"
@@ -284,18 +392,36 @@ def build_linux_script(entries: Dict[str, dict]) -> str:
 
 
 # ───────────────────────────── Windows batches ─────────────────────────────
-_PS_HEAD = "$ErrorActionPreference='SilentlyContinue';$ProgressPreference='SilentlyContinue';$o=@{}\n"
+_PS_HEAD = ("$ErrorActionPreference='SilentlyContinue';$ProgressPreference='SilentlyContinue';$o=@{}\n"
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8\n")  # WinRM returns the legacy code page otherwise: accented names garble
 _PS_FOOT = "\n$o | ConvertTo-Json -Depth 5 -Compress"
 
 _PS_PROC = (
     # -IncludeUserName needs an elevated session; without it, names only.
-    "$o.proc=@(Get-Process -IncludeUserName | ForEach-Object { @{n=$_.ProcessName;u=\"$($_.UserName)\"} })\n"
-    "if(-not $o.proc){$o.proc=@(Get-Process | ForEach-Object { @{n=$_.ProcessName;u=''} })}\n"
+    "$o.proc=@(Get-Process -IncludeUserName | ForEach-Object { @{n=$_.ProcessName;u=\"$($_.UserName)\";x=\"$($_.Path)\"} })\n"
+    "if(-not $o.proc){$o.proc=@(Get-Process | ForEach-Object { @{n=$_.ProcessName;u='';x=\"$($_.Path)\"} })}\n"
     "$pn=@{};Get-Process | ForEach-Object { $pn[[int]$_.Id]=$_.ProcessName }\n"
     "$o.listen=@(Get-NetTCPConnection -State Listen | ForEach-Object "
-    "{ @{a=\"$($_.LocalAddress)\";p=[int]$_.LocalPort;n=$pn[[int]$_.OwningProcess]} })\n"
-    "$o.appx=@(Get-AppxPackage -AllUsers | Select-Object -ExpandProperty Name -Unique)\n"
-    "if(-not $o.appx){$o.appx=@(Get-AppxPackage | Select-Object -ExpandProperty Name -Unique)}"
+    "{ @{a=\"$($_.LocalAddress)\";p=[int]$_.LocalPort;n=$pn[[int]$_.OwningProcess]} })"
+)
+# The agent's aiWinInstallsPS: HKLM (64 + 32 bit), every loaded user hive (user = its profile folder)
+# and Appx for all users (current user when not elevated). Row: source, name, version, publisher, users.
+_PS_INST = (
+    "$s=[char]31;$u='Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*';"
+    "$w='Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'\n"
+    "$o.inst=@(foreach($k in @(\"HKLM:\\$u\",\"HKLM:\\$w\")){Get-ItemProperty $k | Where-Object {$_.DisplayName} | "
+    "ForEach-Object {\"reg$s$($_.DisplayName)$s$($_.DisplayVersion)$s$($_.Publisher)$s\"}})\n"
+    "foreach($h in @(Get-ChildItem Registry::HKEY_USERS | Where-Object {$_.PSChildName -match '^S-1-5-21-[\\d-]+$'})){"
+    "$sid=$h.PSChildName;$n='';"
+    "$pp=(Get-ItemProperty \"HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\$sid\").ProfileImagePath;"
+    "if($pp){$n=Split-Path $pp -Leaf}\n"
+    "foreach($k in @(\"Registry::HKEY_USERS\\$sid\\$u\",\"Registry::HKEY_USERS\\$sid\\$w\")){"
+    "$o.inst+=@(Get-ItemProperty $k | Where-Object {$_.DisplayName} | "
+    "ForEach-Object {\"reg$s$($_.DisplayName)$s$($_.DisplayVersion)$s$($_.Publisher)$s$n\"})}}\n"
+    "$ax=@(Get-AppxPackage -AllUsers | Where-Object {-not $_.IsFramework})\n"
+    "if(-not $ax){$ax=@(Get-AppxPackage | Where-Object {-not $_.IsFramework})}\n"
+    "$o.inst+=@($ax | ForEach-Object {$us=@($_.PackageUserInformation | ForEach-Object {$_.UserSecurityId.Username}) -join ',';"
+    "\"appx$s$($_.Name)$s$($_.Version)$s$($_.Publisher)$s$us\"})"
 )
 # [Net.WebRequest], not Invoke-RestMethod: the WinRM read-only filter refuses every
 # Invoke-* cmdlet (they can POST). This is a GET to 127.0.0.1 only, from our own script.
@@ -307,32 +433,47 @@ _PS_HTTP = (
     "@{{p=[int]$q[0];u=$q[1];b=$b.Substring(0,[Math]::Min($b.Length,{cap}))}}}}catch{{}}}}}})"
 )
 _PS_PATHS = "$o.paths=@(foreach($g in {globs}){{Get-Item -Path $g -Force | Select-Object -ExpandProperty FullName}})"
+# "index|glob|.ext,.ext": the agent's aiWalkModels per root, as in the Linux block
 _PS_MODELS = (
-    "$o.models=@(foreach($t in {roots}){{$q=$t.Split('|');Get-ChildItem -Path $q[1] -Recurse -Depth 5 -File -Force "
-    "-Include *.gguf,*.safetensors,*.bin | Where-Object {{$_.Length -gt 50MB}} | Select-Object -First 100 | "
-    "ForEach-Object {{@{{r=$q[0];n=$_.Name;s=[long]$_.Length}}}}}})"
+    "$o.models=@(foreach($t in {roots}){{$q=$t.Split('|');$x=@($q[2].Split(',') | Where-Object {{$_}});"
+    "foreach($d in @(Get-Item -Path $q[1] -Force | Where-Object {{$_.PSIsContainer}})){{$r=$d.FullName;"
+    "$u=$(if($r -match '^[A-Za-z]:\\\\Users\\\\([^\\\\]+)\\\\'){{$matches[1]}}else{{''}});$mf=Join-Path $r 'manifests';"
+    "if(Test-Path -LiteralPath $mf -PathType Container){{$b=$mf;$k='O'}}else{{$b=$r;$k='F'}};"
+    "Get-ChildItem -LiteralPath $b -Recurse -Depth 3 -File -Force | Where-Object {{$nm=$_.Name.ToLower();"
+    "$k -eq 'O' -or @($x | Where-Object {{$nm.EndsWith($_)}}).Count}} | Select-Object -First 200 | ForEach-Object {{"
+    "@{{i=[int]$q[0];k=$k;s=$(if($k -eq 'F'){{[long]$_.Length}}else{{0}});u=$u;p=$_.FullName.Substring($b.Length+1)}}}}}}}})"
 )
 _PS_MISC = (
     "$py=Get-Command python,py | Select-Object -First 1\n"
+    "if($py.Source -match '^[A-Za-z]:\\\\Users\\\\([^\\\\]+)\\\\'){{$o.pyuser=$matches[1]}}\n"
     # 15 s cap. Process.Kill() is refused by the read-only filter (the `kill` alias rule),
     # so a pip that overruns is abandoned; WinRM ends it when it closes the shell.
     "if($py){{$i=[Diagnostics.ProcessStartInfo]::new($py.Source,'-m pip list --format=json');"
     "$i.RedirectStandardOutput=$true;$i.UseShellExecute=$false;$i.CreateNoWindow=$true;"
     "$p=[Diagnostics.Process]::Start($i);$t=$p.StandardOutput.ReadToEndAsync();"
     "if($p.WaitForExit(15000)){{$o.pip=$t.Result}}}}\n"
-    "$o.mcp=@(foreach($t in {clients}){{$q=$t.Split('|');Get-Item -Path $q[1] -Force | ForEach-Object {{"
-    "$u=$_.FullName.Split('\\')[2];$d=$null;try{{$d=Get-Content -Raw $_.FullName | ConvertFrom-Json}}catch{{}};"
-    "$s=$d.mcpServers;if(-not $s){{$s=$d.servers}};if($s){{$s.PSObject.Properties | Select-Object -First 50 | "
-    "ForEach-Object {{$c=\"$($_.Value.command)\";if(-not $c -and $_.Value.url){{$c='url'}};"
-    "$a=@($_.Value.args | Where-Object {{\"$_\" -match '^" + _PKG_RE + "$' -and \"$_\" -match '^@|mcp|server'}})[0];"
-    "@{{c=$q[0];u=$u;n=$_.Name;m=(Split-Path $c -Leaf);a=\"$a\"}}}}}}}}}})\n"
     "$g=Get-Command nvidia-smi | Select-Object -First 1\n"
     "if($g){{$o.gpu=(& $g.Source --query-gpu=name,memory.total --format=csv,noheader,nounits) -join \"`n\";"
     "$o.gpuproc=(& $g.Source --query-compute-apps=process_name --format=csv,noheader) -join \"`n\"}}"
 )
+_PS_MCP = (
+    # .NET's reader: PowerShell 5.1's ConvertFrom-Json refuses keys differing only in case (~/.claude.json's "C:/x" and "c:/x")
+    "[void][Reflection.Assembly]::LoadWithPartialName('System.Web.Extensions');$js=[Web.Script.Serialization.JavaScriptSerializer]::new();$js.MaxJsonLength=[int]::MaxValue\n"
+    "function Srv($s){{if($s -is [Collections.IDictionary]){{$ks=[string[]]@($s.Keys);[Array]::Sort($ks,[StringComparer]::Ordinal);foreach($n in $ks){{"
+    "$v=$s[$n];$c='';$a='';if($v -is [Collections.IDictionary]){{$c=\"$($v['command'])\";if(-not $c -and $v['url']){{$c='url'}};"
+    "$a=@($v['args'] | Where-Object {{\"$_\" -match '^" + _PKG_RE + "$' -and \"$_\" -match '^@|mcp|server'}})[0]}};"
+    "@{{n=$n;m=$(if($c){{Split-Path $c -Leaf}}else{{''}});a=\"$a\"}}}}}}}}\n"
+    "$o.mcp=@(foreach($t in {clients}){{$q=$t.Split('|');Get-Item -Path $q[1] -Force | ForEach-Object {{"
+    "$u=$_.FullName.Split('\\')[2];$d=$null;try{{$d=$js.DeserializeObject([IO.File]::ReadAllText($_.FullName))}}catch{{}};"
+    "if($d -is [Collections.IDictionary]){{$ss=@($d['mcpServers'],$d['servers']);if($d['mcp'] -is [Collections.IDictionary]){{$ss+=,$d['mcp']['servers']}};"
+    "$pr=$d['projects'];if($pr -is [Collections.IDictionary]){{$pk=[string[]]@($pr.Keys);[Array]::Sort($pk,[StringComparer]::Ordinal);"
+    "foreach($k in $pk){{if($pr[$k] -is [Collections.IDictionary]){{$ss+=,$pr[$k]['mcpServers']}}}}}};"
+    "$rs=@(@(foreach($s in $ss){{Srv $s}}) | Select-Object -First 200);if(-not $rs){{$rs=@(@{{n='';m='';a=''}})}};"
+    "$rs | ForEach-Object {{@{{c=$q[0];u=$u;n=$_.n;m=$_.m;a=$_.a}}}}}}}}}})\n"
+)
 _PS_VENV = (
-    "$o.venv=@(Get-ChildItem -Path {globs} -Directory -Filter *.dist-info | "
-    "Select-Object -ExpandProperty Name -Unique | Select-Object -First 5000)"
+    "$o.venv=@(Get-ChildItem -Path {globs} -Directory -Filter *.dist-info | ForEach-Object {{$_.Name+[char]9+"
+    "$(if($_.FullName -match '^[A-Za-z]:\\\\Users\\\\([^\\\\]+)\\\\'){{$matches[1]}}else{{''}})}} | Select-Object -Unique -First 5000)"
 )
 
 
@@ -357,13 +498,14 @@ def _chunked(template: str, values: List[str], key: str) -> List[str]:
 def build_win_batches(entries: Dict[str, dict]) -> List[str]:
     """Read-only PowerShell scripts, each under the WinRM command-line budget."""
     clients = [f"{c}|{g}" for c, _k, _l, win in _MCP_CLIENTS for g in win]
-    roots = [f"{label}|{g}" for label, _l, win in _MODEL_ROOTS for g in win]
+    roots = [f"{i}|{g}|{','.join(x)}" for i, (_k, g, _l, x) in enumerate(_model_roots(entries, "win"))]
     return (
-        [_PS_HEAD + _PS_PROC + _PS_FOOT]
+        [_PS_HEAD + _PS_PROC + _PS_FOOT, _PS_HEAD + _PS_INST + _PS_FOOT]
         + _chunked(_PS_HTTP, [f"{p}|{u}" for p, u in _http_targets(entries)], "targets")
         + _chunked(_PS_PATHS, sorted({g for g, _k in _path_index(entries, "win")}), "globs")
         + _chunked(_PS_MODELS, roots, "roots")
-        + [_PS_HEAD + _PS_MISC.format(clients=_ps_list(clients)) + _PS_FOOT]
+        + [_PS_HEAD + _PS_MISC.format() + _PS_FOOT]
+        + [_PS_HEAD + _PS_MCP.format(clients=_ps_list(clients)) + _PS_FOOT]
         + [_PS_HEAD + _PS_VENV.format(globs=_ps_list(_VENV_GLOBS_WIN)) + _PS_FOOT]
     )
 
@@ -479,11 +621,12 @@ def _redact(path: str) -> str:
 def parse_ai_linux(stdout: str, entries: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
     entries = entries if entries is not None else _entries()
     s = _sections(stdout)
-    obs: Dict[str, Any] = {"proc": [], "listen": [], "http": [], "paths": [], "packages": [],
+    obs: Dict[str, Any] = {"proc": [], "listen": [], "http": [], "paths": [], "installs": [],
                            "models": [], "pip": "", "venv": [], "mcp": [], "gpu": [], "gpuproc": []}
     for line in s.get("PROC", "").splitlines():
-        parts = line.split("\t")  # user, comm, basename(argv[0])
-        obs["proc"] += [(p, parts[0].strip()) for p in parts[1:3] if p]
+        parts = line.split("\t")  # user, comm, basename(argv[0]), program path (may be empty)
+        exe = parts[3].strip() if len(parts) > 3 else ""
+        obs["proc"] += [(p, parts[0].strip(), exe) for p in parts[1:3] if p]
     for line in s.get("LISTEN", "").splitlines():
         f = line.split()
         if len(f) >= 5:
@@ -496,9 +639,9 @@ def parse_ai_linux(stdout: str, entries: Optional[Dict[str, dict]] = None) -> Di
         obs["http"].append((int(m.group(1)), m.group(2), m.group(3).strip()))
     obs["paths"] = [x.strip() for x in s.get("PATHS", "").splitlines() if x.strip()]
     for line in s.get("MODELS", "").splitlines():
-        f = line.split("\t")
-        if len(f) == 3 and f[1].isdigit():
-            obs["models"].append((f[0], f[2], int(f[1])))
+        f = line.split("\t", 5)
+        if len(f) == 6 and f[0] == "M" and f[1].isdigit() and f[3].isdigit():
+            obs["models"].append((int(f[1]), f[2], int(f[3]), f[4], f[5]))
     obs["pip"] = s.get("PIP", "")
     obs["venv"] = _venv_rows(s.get("VENV", "").splitlines())
     for line in s.get("MCP", "").splitlines():
@@ -529,17 +672,18 @@ def parse_ai_windows(stdouts: List[str], entries: Optional[Dict[str, dict]] = No
         return v if isinstance(v, list) else ([v] if v not in (None, "") else [])
 
     obs: Dict[str, Any] = {
-        "proc": [(str(x.get("n") or ""), str(x.get("u") or "").rsplit("\\", 1)[-1]) if isinstance(x, dict)
-                 else (str(x), "") for x in _lst(d.get("proc"))],
+        "proc": [(str(x.get("n") or ""), str(x.get("u") or "").rsplit("\\", 1)[-1], str(x.get("x") or ""))
+                 if isinstance(x, dict) else (str(x), "", "") for x in _lst(d.get("proc"))],
         "listen": [(str(x.get("a") or "0.0.0.0"), int(x.get("p") or 0), x.get("n"))
                    for x in _lst(d.get("listen")) if isinstance(x, dict) and x.get("p")],
         "http": [(int(x.get("p") or 0), str(x.get("u") or ""), str(x.get("b") or ""))
                  for x in _lst(d.get("http")) if isinstance(x, dict)],
         "paths": [str(x) for x in _lst(d.get("paths"))],
-        "packages": [str(x) for x in _lst(d.get("appx"))],
-        "models": [(str(x.get("r")), str(x.get("n")), int(x.get("s") or 0))
-                   for x in _lst(d.get("models")) if isinstance(x, dict)],
+        "installs": _install_rows(str(x) for x in _lst(d.get("inst"))),
+        "models": [(int(x.get("i") or 0), str(x.get("k") or ""), int(x.get("s") or 0), str(x.get("u") or ""),
+                    str(x.get("p") or "")) for x in _lst(d.get("models")) if isinstance(x, dict)],
         "pip": d.get("pip") or "",
+        "pyuser": str(d.get("pyuser") or ""),
         "venv": _venv_rows(str(x) for x in _lst(d.get("venv"))),
         "mcp": [(str(x.get("c") or ""), str(x.get("u") or ""), str(x.get("n") or "")[:80],
                  str(x.get("m") or "")[:40], str(x.get("a") or "")[:80])
@@ -563,10 +707,13 @@ def _parse_gpu_csv(text: str) -> List[Dict[str, Any]]:
 def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[str, Any]:
     """Raw host observations → §3 items (one per catalogue key) + gpu list."""
     proc_idx: Dict[str, str] = {}
+    proc_multi: Dict[str, List[str]] = {}            # every key a process name can be (the agent's x.procs)
     pip_idx: Dict[str, str] = {}
     for key, e in entries.items():
         for p in [key] + _sig(e, osname, "process"):
             proc_idx.setdefault(_norm_proc(p), key)
+            if key not in proc_multi.setdefault(_norm_proc(p), []):
+                proc_multi[_norm_proc(p)].append(key)
         for p in _sig(e, osname, "pip"):
             pip_idx.setdefault(_norm_pip(p), key)
     items: Dict[str, dict] = {}
@@ -579,6 +726,17 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
                           "models": [], "users": [], "mcp_servers": [], "source": SOURCE}
         return items[key]
 
+    def add_models(it: dict, ms: List[dict]) -> None:
+        for m in ms:
+            have = next((h for h in it["models"] if h.get("name") == m.get("name")), None)
+            if have is None:
+                if len(it["models"]) < _MODEL_MAX_ITEMS:
+                    it["models"].append(dict(m))
+                continue
+            have["size_bytes"] = have.get("size_bytes") if have.get("size_bytes") is not None else m.get("size_bytes")
+            if m.get("root_label") and not have.get("root_label"):
+                have["root_label"] = m["root_label"]
+
     def ev(it: dict, s: str) -> None:
         if s not in it["evidence"] and len(it["evidence"]) < 25:
             it["evidence"].append(s)
@@ -588,9 +746,14 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
         if u and u not in it["users"] and len(it["users"]) < 50:
             it["users"].append(u)
 
-    for name, user in obs["proc"]:
-        key = proc_idx.get(_norm_proc(name))
-        if key:
+    globs = _path_index(entries, osname)
+    locs: Dict[str, List[str]] = {}                  # key -> its catalogue install folders (globs), found or not
+    for g, k in globs:
+        loc = _norm_path(g) if g.lower().endswith(".app") else _norm_path(g).rsplit("/", 1)[0]
+        if loc and loc not in locs.setdefault(k, []):
+            locs[k].append(loc)
+    for name, user, exe in obs["proc"]:
+        for key in _proc_keys(name, exe, proc_multi, locs, entries):
             it = item(key)
             it["running"] = True
             ev(it, f"process:{_norm_proc(name)}")
@@ -621,9 +784,7 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
         for path, parsed in answers.items():
             ev(it, f"loopback:{port}{path}")
             it["version"] = it["version"] or parsed.get("version")
-            for m in parsed.get("models") or []:
-                if m not in it["models"]:
-                    it["models"].append(m)
+            add_models(it, parsed.get("models") or [])
         port_key[port] = key
 
     for port, key in port_key.items():
@@ -633,7 +794,6 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
             if {"port": port, "bind": b} not in it["listen"]:
                 it["listen"].append({"port": port, "bind": b})
 
-    globs = _path_index(entries, osname)
     for path in obs["paths"]:
         p = path.lower() if osname == "win" else path
         key = next((k for g, k in globs if fnmatch.fnmatchcase(p, g.lower() if osname == "win" else g)), None)
@@ -642,19 +802,26 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
             ev(it, f"path:{_redact(path)}")
             seen_by(it, _user_of(path))
 
-    for name in obs["packages"]:
-        for key in _match_software(name):
-            if key in entries:
-                ev(item(key), f"package:{name[:80]}")
+    for src, name, version, publisher, users in obs["installs"]:  # the agent's aiAttribute over installs
+        key = _match_install(src, name, publisher, entries)
+        if key:
+            it = item(key)
+            ev(it, f"install:{name[:80]}")
+            it["version"] = it["version"] or (version[:40] or None)  # a loopback version (read above) wins, as in the agent
+            for u in users:
+                seen_by(it, u)
 
-    for label, fname, size in obs["models"]:
-        label = _MODEL_KEY.get(label, label)
-        if label in entries:
-            it = item(label)
-            m = {"name": fname[:160], "size_bytes": size, "root_label": label}
-            if m not in it["models"] and len(it["models"]) < 200:
-                it["models"].append(m)
-            ev(it, f"models:{label}")
+    roots = _model_roots(entries, osname)
+    for i, kind, size, user, rel in obs["models"]:
+        if not 0 <= i < len(roots) or roots[i][0] not in entries:
+            continue
+        name = _model_name(kind, rel)
+        if name:
+            it = item(roots[i][0])
+            add_models(it, [{"name": name[:160], "size_bytes": size if kind == "F" else None,
+                             "root_label": roots[i][2]}])
+            ev(it, f"models:{roots[i][2]}")
+            seen_by(it, user)
 
     try:
         pip_rows = json.loads(obs["pip"]) if str(obs["pip"]).strip() else []
@@ -665,24 +832,36 @@ def _build(obs: Dict[str, Any], entries: Dict[str, dict], osname: str) -> Dict[s
         if key:
             it = item(key)
             ev(it, f"pip:{row['name']}")
+            seen_by(it, obs.get("pyuser"))
             it["version"] = it["version"] or (str(row.get("version"))[:40] if row.get("version") else None)
     for row in obs.get("venv") or []:
         key = pip_idx.get(_norm_pip(row["name"]))
         if key:
             it = item(key)
             ev(it, f"venv:{row['name']}")
+            seen_by(it, row.get("user"))
             it["version"] = it["version"] or row["version"][:40]
 
     for client, user, name, cmd, pkg in obs["mcp"]:
         key = next((k for c, keys, _l, _w in _MCP_CLIENTS if c == client for k in keys if k in entries), None)
-        if not key or not name:
+        if not key or (not name and entries[key].get("category") in ("model_file", "mcp_config")):
             continue
         it = item(key)
+        if not name:                                 # the product's own config file, no servers in it
+            ev(it, f"mcp:{client}")
+            seen_by(it, user)
+            continue
         srv = {"name": name, "command": f"{cmd} {pkg if _PKG_OK.fullmatch(pkg or '') else ''}".strip()}
         if srv not in it["mcp_servers"] and len(it["mcp_servers"]) < 50:
             it["mcp_servers"].append(srv)
         ev(it, f"mcp:{client}")
         seen_by(it, user)
+
+    for key, it in items.items():
+        procs = [_norm_proc(p) for p in _sig(entries.get(key) or {}, osname, "process")]
+        if not it["running"] and not (locs.get(key) or any(
+                len(proc_multi.get(n) or []) == 1 and not (len(n) < 4 or n in _GENERIC_PROCS) for n in procs)):
+            it["running"] = None                     # no process of its own to look for: cannot tell
 
     ai_procs = sorted({proc_idx[_norm_proc(p)] for p in obs["gpuproc"] if _norm_proc(p) in proc_idx})
     gpu = [dict(g, ai_processes=ai_procs) for g in obs["gpu"]]

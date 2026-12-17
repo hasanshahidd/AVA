@@ -119,10 +119,13 @@ def run_ps_stdin(session, script: str, timeout: int = _PER_APP_TIMEOUT_S) -> str
     p = session.protocol
     shell = p.open_shell()
     try:
+        # quoted: WinRM runs this through cmd.exe, which would split an unquoted line at the '&'
         cmd = p.run_command(shell, "powershell", ["-NoProfile", "-NonInteractive", "-Command",
-                                                  "& ([scriptblock]::Create([Console]::In.ReadToEnd()))"])
+                                                  '"& ([scriptblock]::Create([Console]::In.ReadToEnd()))"'])
         try:
-            p.send_command_input(shell, cmd, script.encode("utf-8"), end=True)
+            # UTF-8 out: WinRM otherwise returns the console's legacy code page (accented names garble)
+            body = "[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + script
+            p.send_command_input(shell, cmd, body.encode("utf-8"), end=True)
             out, _err, _rc = p.get_command_output(shell, cmd)
         finally:
             p.cleanup_command(shell, cmd)

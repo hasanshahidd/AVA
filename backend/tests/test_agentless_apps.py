@@ -76,7 +76,7 @@ def test_linux_reads_skip_a_failing_product(monkeypatch):
 
 
 def test_one_failing_product_does_not_stop_the_next(monkeypatch):
-    host = NS(ip_address="10.0.0.9", platform_properties={}, detected_software_json=[
+    host = NS(ip_address="10.0.0.9", platform_properties={}, software_details_json=None, detected_software_json=[
         {"name": "Google Chrome", "version": "130"}, {"name": "Microsoft Edge", "version": "131"}, {"name": "PostgreSQL 16"}])
     seen = []
 
@@ -91,3 +91,59 @@ def test_one_failing_product_does_not_stop_the_next(monkeypatch):
     assert len(seen) == 2
     rows = {r["name"]: r for r in untracked_software(host)}
     assert rows["Microsoft Edge"]["read_by"] == "credentialed_scan" and host.platform_properties[FACTS]["edge"]["version"] == "131"
+
+
+def test_stdin_runner_quotes_its_command_for_cmd():
+    """WinRM runs the command through cmd.exe: an unquoted '&' splits it and PowerShell never starts
+    ("The pipe has been ended"), so every Windows stdin read failed."""
+    seen = {}
+
+    class Proto:
+        def open_shell(self): return "s"
+        def run_command(self, shell, cmd, args): seen["args"] = args; return "c"
+        def send_command_input(self, shell, cmd, data, end=True): seen["in"] = data
+        def get_command_output(self, shell, cmd): return b"ok", b"", 0
+        def cleanup_command(self, *a): pass
+        def close_shell(self, *a): pass
+
+    class S:
+        protocol = Proto()
+
+    assert aa.run_ps_stdin(S(), "Get-Date") == "ok"
+    assert seen["args"][-1].startswith('"&') and seen["args"][-1].endswith('"')
+    assert seen["in"].startswith(b"[Console]::OutputEncoding=[Text.Encoding]::UTF8\n")   # accented names arrive intact
+    assert seen["in"].endswith(b"Get-Date")
+
+
+def test_windows_software_keeps_publisher():
+    """The probe reads Publisher; the parser kept only name/version/source, so every agentless row showed "—"."""
+    from grc.modules.compliance_plugins.services import agentless_inventory as inv
+    out = '{"installed_software": [{"name": "Outils de vérification", "version": "16.0", "publisher": "Microsoft Corporation", "source": "registry"}, {"name": "x", "publisher": ""}]}'
+    rows = inv._parse_windows(out)
+    assert rows[0] == {"name": "Outils de vérification", "version": "16.0", "publisher": "Microsoft Corporation", "source": "registry"}
+    assert rows[1]["publisher"] is None
+    assert "[Console]::OutputEncoding=[Text.Encoding]::UTF8" in inv._WIN_PROBE_PS
+
+
+def test_ai_usage_reads_windows_through_stdin(monkeypatch):
+    """The AI chat-session listing is longer than the ~8 KB Windows command line, so it goes through stdin."""
+    from grc.modules.compliance_plugins.services import ai_usage_agentless as U
+    sent = []
+    monkeypatch.setattr(aa, "run_ps_stdin", lambda session, script, timeout=0: sent.append(script) or "out")
+    r = U._Remote({}, "windows")
+    r.session = object()
+    assert r.run("Get-Date") == "out" and sent == ["Get-Date"]
+
+
+def test_every_windows_script_fits_the_winrm_command_line():
+    """WinRM sends run_ps scripts as `powershell -encodedcommand <base64 UTF-16>`; past 8191 characters Windows answers
+    "The command line is too long" and the whole read fails (the UTF-8 line once pushed the probe over)."""
+    import base64
+    from grc.modules.compliance_plugins.services import agentless_inventory as inv, ai_agentless as ai, ai_net_agentless as an
+
+    def size(s):
+        return len("powershell -encodedcommand " + base64.b64encode(s.encode("utf-16-le")).decode())
+
+    scripts = [inv._compact_ps(inv._WIN_PROBE_PS), an.WIN_SCRIPT, *inv._win_deep_batches(), *ai.build_win_batches(ai._entries())]
+    assert max(size(s) for s in scripts) < 7900          # margin below 8191
+    assert "$ErrorActionPreference" in inv._compact_ps(inv._WIN_PROBE_PS)

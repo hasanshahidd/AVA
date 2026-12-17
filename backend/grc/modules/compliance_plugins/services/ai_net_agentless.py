@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import socket
 import threading
 import time
@@ -27,6 +28,7 @@ _RESOLVE_LOCK = threading.Lock()
 
 # one round trip each; outputs are split on the @ marker lines
 WIN_SCRIPT = """$ErrorActionPreference='SilentlyContinue'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
 '@netstat'; netstat -ano
 '@dns'; ipconfig /displaydns
 '@procs'
@@ -34,7 +36,22 @@ $ps=@(); try { $ps=@(Get-Process -IncludeUserName) } catch { }
 if ($ps.Count -eq 0) { $ps=@(Get-Process) }
 foreach ($p in $ps) { "$($p.Id)|$($p.ProcessName)|$($p.UserName)|$($p.Path)" }"""
 UNIX_SCRIPT = ("echo @conns; if command -v ss >/dev/null 2>&1 ; then ss -tnp state established 2>/dev/null ; "
-               "else lsof -nP -iTCP -sTCP:ESTABLISHED +c 0 2>/dev/null ; fi; echo @procs; ps -axo pid=,user= 2>/dev/null")
+               "else lsof -nP -iTCP -sTCP:ESTABLISHED +c 0 2>/dev/null ; fi; echo @procs; ps -axo pid=,user= 2>/dev/null ; "
+               # the program path, as the agent reports it (Linux: /proc/<pid>/exe; own processes unless root)
+               "echo @exes; for d in /proc/[0-9]*; do x=$(readlink \"$d/exe\" 2>/dev/null ) && "
+               "printf '%s|%s\\n' \"${d#/proc/}\" \"$x\"; done")
+
+_NAME_OK = re.compile(r"^[a-z0-9][a-z0-9.-]{0,252}$")
+HOST_RESOLVE_SECONDS = 20         # the agent's netResolveTotal
+
+
+def unix_script(names: List[str]) -> str:
+    """UNIX_SCRIPT plus the agent's own lookups on the host (Linux getent; the agent's netResolveAll): the addresses
+    the host itself gets for the AI names. shortcut: macOS has no getent, so it keeps the server's lookups."""
+    ok = [n for n in names if _NAME_OK.match(n)]
+    return (UNIX_SCRIPT + " ; echo @resolve; command -v getent >/dev/null 2>&1 && { S=$(date +%s); for n in "
+            + " ".join(ok) + "; do [ $(( $(date +%s) - S )) -lt " + str(HOST_RESOLVE_SECONDS)
+            + " ] || break; timeout 3 getent ahosts \"$n\" 2>/dev/null | awk -v n=\"$n\" '{ print n\" \"$1 }' | sort -u; done; }")
 
 
 # ─── parsing (mirror of agent/ai_net.go) ─────────────────────────────────────
@@ -133,7 +150,7 @@ def _sections(text: str) -> Dict[str, str]:
     out: Dict[str, List[str]] = {}
     cur = None
     for line in text.splitlines():
-        if line.strip() in ("@netstat", "@dns", "@procs", "@conns"):
+        if line.strip() in ("@netstat", "@dns", "@procs", "@conns", "@exes", "@resolve"):
             cur = line.strip()[1:]
             out[cur] = []
         elif cur:
@@ -217,11 +234,19 @@ def sample(text: str, windows: bool, minute: int, resolved: Dict[str, Tuple[str,
     else:
         raw = sec.get("conns", "")
         conns = parse_lsof(raw) if "->" in raw else parse_ss(raw)
-        addrs = resolved
+        found: Dict[str, List[str]] = {}
+        for line in sec.get("resolve", "").splitlines():
+            f = line.split()
+            if len(f) == 2:
+                found.setdefault(f[0], []).append(f[1])
+        # the host's own lookups, as the agent's; the server's only where the host could not look up (no getent)
+        addrs = classify([([n], ips) for n, ips in found.items()], "ip") if found else resolved
+        exes = {int(a): b.strip() for a, _, b in (ln.partition("|") for ln in sec.get("exes", "").splitlines())
+                if a.strip().isdigit()}
         for line in sec.get("procs", "").splitlines():
             f = line.split()
             if len(f) == 2 and f[0].isdigit():
-                procs[int(f[0])] = ("", f[1], "")
+                procs[int(f[0])] = ("", f[1], exes.get(int(f[0]), ""))
     return rows_from(conns, addrs, procs, minute)
 
 
@@ -231,7 +256,8 @@ def collect(db, host, creds: Dict[str, Any], transport: str) -> Dict[str, Any]:
     from grc.modules.ai_observability.net_usage import minute_of, store_push
     from grc.modules.compliance_plugins.services.ai_usage_agentless import _Remote
     windows = transport == "windows"
-    text = _Remote(creds, transport).run(WIN_SCRIPT if windows else UNIX_SCRIPT, SCRIPT_SECONDS)
+    from grc.modules.ai_observability.net_usage import resolve_names
+    text = _Remote(creds, transport).run(WIN_SCRIPT if windows else unix_script(resolve_names()), SCRIPT_SECONDS)
     rows = sample(text, windows, minute_of(datetime.utcnow()), server_resolved())
     return store_push(db, host.tenant_id, host, {"rows": rows}, "agentless")
 
@@ -242,7 +268,7 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
     from grc.models import ITAsset
     from grc.modules.ai_inventory.service import ai_discovery_enabled
     from grc.modules.compliance_plugins.services.ai_usage_agentless import ASSET_WAIT_SECONDS, _agent_reads
-    db = _S(bind=bind)
+    db = _S(bind=bind, expire_on_commit=False)
     try:
         host, waited = None, 0
         while host is None and waited <= ASSET_WAIT_SECONDS:     # a host first created by this collect: after its commit
@@ -253,6 +279,7 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
                 db.rollback()
         if host is None or not ai_discovery_enabled(db, tenant_id) or _agent_reads(db, tenant_id, host_id):
             return None
+        db.commit()   # gives the connection back while the PC is read; the store takes one again
         out = collect(db, host, creds, transport)
         logger.info("AI network watch (agentless) for host %s: %s", host_id, out)
         return out
@@ -267,5 +294,5 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
 def start_in_background(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], transport: str) -> None:
     if transport == "wmi":                                       # no shell over WMI
         return
-    threading.Thread(target=run_for_host, args=(bind, tenant_id, host_id, creds, transport), daemon=True,
-                     name=f"ai-net-{host_id}").start()
+    from grc.services import agentless_jobs
+    agentless_jobs.submit("ai_net", host_id, run_for_host, bind, tenant_id, host_id, creds, transport)

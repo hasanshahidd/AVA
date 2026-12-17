@@ -21,7 +21,7 @@ import { registerUrl } from './describe';
 import type { EntityDef, Facet, GroupCount } from './types';
 
 export type HostRow = {
-  observation_id: number; asset_id?: number | null; in_inventory?: boolean; managed?: boolean | null; resolution?: string | null;
+  observation_id: number; asset_id?: number | null; in_inventory?: boolean; managed?: boolean | null; agent_managed?: boolean; resolution?: string | null;
   device_type?: string | null; os_guess?: string | null; vendor?: string | null; name?: string | null; host_name?: string | null;
   ip_address?: string | null; mac_address?: string | null; os_family?: string | null; transport?: string | null;
   connectable?: boolean; login_methods?: string[]; service_suggestions?: unknown[]; open_ports?: number[]; discovery_sources?: string[];
@@ -30,8 +30,9 @@ export type HostRow = {
 };
 
 /* ---------- the page's own rules (asset-discovery/page.tsx imports these, so they cannot drift) ---------- */
-/** In inventory AND credential-managed (an uncredentialed sweep adoption is in inventory but still awaits a login). */
-export const credInv = (d: HostRow) => !!d.in_inventory && d.managed !== false;
+/** In inventory AND credential-managed (an uncredentialed sweep adoption is in inventory but still awaits a login).
+ *  An agent-managed host counts as done: its CAIVA agent keeps it current, agentless never logs in to it. */
+export const credInv = (d: HostRow) => !!d.in_inventory && (d.managed !== false || !!d.agent_managed);
 /** A host login can be attempted: Windows / Linux, or a typed service door. */
 export const attemptable = (d: HostRow) => d.transport === 'windows' || d.transport === 'linux' || (d.service_suggestions || []).length > 0;
 const nonTerminal = (d: HostRow) => !d.in_inventory && d.resolution !== 'review';

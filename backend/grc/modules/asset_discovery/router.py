@@ -1081,7 +1081,7 @@ def list_discovered_devices(
     from grc.modules.asset_discovery.services.deep_collect import (
         transport_for_observation, agentless_port_state,
         service_suggestions_for as _svc_suggest,
-        login_methods_for_observation, login_methods_from,
+        login_methods_for_observation, login_methods_from, agent_managed,
     )
 
     # ── Recognise already-inventoried machines the moment they are re-discovered ──
@@ -1174,6 +1174,8 @@ def list_discovered_devices(
             # In inventory WITH a working login (credentialed). An adopted-but-uncredentialed
             # sweep host is in_inventory yet not managed — it still waits for a password.
             "managed": bool(asset and (getattr(asset, "discovery_state", None) or "") == "managed"),
+            # its CAIVA agent keeps it current: agentless never logs in to it
+            "agent_managed": bool(asset and agent_managed(asset)),
             # Defensive: if the asset a device was merged/created into has since
             # been deleted, the row is orphaned — report it as 'unclaimed' so it
             # counts as "needs login", never a ghost "in inventory".
@@ -1546,6 +1548,22 @@ _TYPED_ITYPE = {
 }
 
 
+@router.get("/assets/{asset_id}/reading")
+def asset_reading(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """Is the rest of this PC's agentless read (deep details, programs, AI tools) still running? The asset page shows
+    a note while it is, and reloads when it is done."""
+    tid = get_user_primary_tenant(current_user, db)
+    if not db.query(ITAsset.id).filter(ITAsset.id == asset_id, ITAsset.tenant_id == tid).first():
+        raise HTTPException(404, "Asset not found")
+    from grc.services.agentless_jobs import busy
+    since = busy("host", asset_id)
+    return {"reading": since is not None, "since": since.isoformat() + "Z" if since else None}
+
+
 @router.post("/assets/{asset_id}/reconnect")
 def reconnect_asset(
     asset_id: int,
@@ -1564,6 +1582,9 @@ def reconnect_asset(
     a = db.query(ITAsset).filter(ITAsset.id == asset_id, ITAsset.tenant_id == tid).first()
     if not a:
         raise HTTPException(404, "Asset not found")
+    from grc.modules.asset_discovery.services.deep_collect import agent_managed, agent_managed_message
+    if agent_managed(a):   # before any login is saved
+        raise HTTPException(409, agent_managed_message(a))
     ip = a.ip_address
     if not ip:
         raise HTTPException(400, "Asset has no IP address to connect to")
@@ -1592,11 +1613,14 @@ def reconnect_asset(
     )
     result: Dict[str, Any] = {"credential_id": prof.id, "collected": False, "asset_id": a.id}
     try:
-        from grc.modules.asset_discovery.services.deep_collect import collect_host
-        info = collect_host(db, a, prof, transport)
+        from grc.modules.asset_discovery.services.deep_collect import (
+            collect_host_finish_after_commit, collect_host_first,
+        )
+        first = collect_host_first(db, a, prof, transport)       # login, software, hardware: seconds
+        collect_host_finish_after_commit(db, a, transport, first)  # the rest fills in on screen after this answer
         db.commit()
         result.update({"collected": True, "os_family": a.os_family,
-                       "software": info.get("software")})
+                       "software": first.get("software"), "reading": True})
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         result["error"] = str(exc)[:300]

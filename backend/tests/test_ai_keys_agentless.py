@@ -100,5 +100,84 @@ def test_collect_stores_the_parsed_items_as_agentless(monkeypatch):
 
 
 def test_wmi_never_starts_a_read(monkeypatch):
-    monkeypatch.setattr(ak.threading, "Thread", lambda *a, **k: pytest.fail("no thread over WMI"))
+    from grc.services import agentless_jobs
+    monkeypatch.setattr(agentless_jobs, "submit", lambda *a, **k: pytest.fail("no read over WMI"))
     ak.start_in_background(None, 1, 1, {}, "wmi")
+
+
+# ─── the keys sweep: the cases of agent/ai_keys_test.go TestKeysSweep, run through both scripts ──────────────────
+_SWEEP_KEY = "sk-proj-Ab3dE6gH9kLm2nP5qR8sT1vW4yZ7"
+_ENV = "OPENAI_API_KEY=" + _SWEEP_KEY + "\n"
+SWEEP_CASES = [
+    ("project env found", {"bankproject/.env": _ENV, "bankproject/app/main.py": "k = '" + _SWEEP_KEY + "'"},
+     [("", "")], 100, 6, ["bankproject/.env machine ", "bankproject/app/main.py machine "]),
+    ("skipped folders", {"app/node_modules/x/.env": _ENV, "app/.git/config.json": _ENV, "app/.venv/lib/a.py": _ENV,
+                         "Windows/a.py": _ENV, "app/Windows/a.py": _ENV}, [("", "")], 100, 6, ["app/Windows/a.py machine "]),
+    ("large file skipped", {"app/.env": _ENV + "#" * ak.rules()["max_bytes"]}, [("", "")], 100, 6, []),
+    ("other files and placeholders", {"app/notes.md": _ENV, "app/photo.png": _ENV,
+                                      "app/.env.local": "OPENAI_API_KEY=sk-proj-your-key-here-123456789\nGROQ=gsk_aaaaaaaaaaaaaaaaaaaaaaaa\n"},
+     [("", "")], 100, 6, []),
+    ("depth cap", {"d/" * 5 + ".env": _ENV, "d/" * 6 + ".env": _ENV}, [("", "")], 100, 6, ["d/" * 5 + ".env machine "]),
+    ("file cap", {"a/.env": _ENV, "b/.env": _ENV, "c/.env": _ENV, "d/.env": _ENV}, [("", "")], 2, 6,
+     ["a/.env machine ", "b/.env machine "]),
+    ("config files before code", {"a/a.py": _ENV, "b/.env": _ENV}, [("", "")], 1, 6, ["b/.env machine "]),
+    ("profile inside a drive root keeps its user; fixed files not twice",
+     {"Users/alice/work/.env": _ENV, "Users/alice/.env": _ENV, "top/.env": _ENV},
+     [("Users/alice", "alice"), ("", "")], 100, 6, ["Users/alice/work/.env user alice", "top/.env machine "]),
+]
+
+
+def _sweep_setup(files, roots, tmp_path, posix):
+    base = tmp_path / "k"
+    for rel, body in files.items():
+        p = base / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(body.encode("utf-8"))
+    def path(rel):
+        p = base / rel if rel else base
+        return p.as_posix() if posix else str(p)
+    sweep_roots = [(path(d), u) for d, u in roots]
+    homes = [(u, path(d)) for d, u in roots if u]
+    return base, sweep_roots, homes
+
+
+def _sweep_got(items, base, posix):
+    got = []
+    for i in items:
+        if i["where"].startswith("~/"):       # the fixed-list read, not the sweep
+            continue
+        assert (i["provider"], i["kind"], i["hint"], i["app"]) == ("openai", "file", _SWEEP_KEY[-4:], None)
+        rel = Path(i["where"]).relative_to(base.as_posix() if posix else base).as_posix()
+        got.append(f"{rel} {i['scope']} {i['user'] or ''}")
+    assert _SWEEP_KEY not in json.dumps(items)
+    return sorted(got)
+
+
+@pytest.mark.skipif(shutil.which("powershell") is None, reason="needs Windows PowerShell")
+@pytest.mark.parametrize("name,files,roots,max_files,depth,want", SWEEP_CASES, ids=[c[0] for c in SWEEP_CASES])
+def test_powershell_sweep_matches_the_agent(name, files, roots, max_files, depth, want, tmp_path):
+    base, sweep_roots, homes = _sweep_setup(files, roots, tmp_path, posix=False)
+    script = tmp_path / "keys.ps1"
+    script.write_text(ak.win_script(homes=homes, env=[], sweep=(sweep_roots, max_files, depth, 60)), encoding="utf-8-sig")
+    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                         capture_output=True, timeout=120)
+    assert _sweep_got(ak.parse(out.stdout.decode("utf-8", "replace")), base, False) == sorted(want)
+
+
+@pytest.mark.skipif(_sh() is None, reason="needs a POSIX sh")
+@pytest.mark.parametrize("name,files,roots,max_files,depth,want", SWEEP_CASES, ids=[c[0] for c in SWEEP_CASES])
+def test_sh_sweep_matches_the_agent(name, files, roots, max_files, depth, want, tmp_path):
+    base, sweep_roots, homes = _sweep_setup(files, roots, tmp_path, posix=True)
+    etc = tmp_path / "etc_environment"
+    etc.write_bytes(b"")
+    script = ak.unix_script(homes=homes, etc=etc.as_posix(), os_key="linux", sweep=(sweep_roots, max_files, depth, 60))
+    # stdin: Windows would mangle this script's quotes on a command line (ssh sends it as one string)
+    out = subprocess.run([_sh()], input=script.encode("utf-8"), capture_output=True, timeout=180)
+    assert _sweep_got(ak.parse(out.stdout.decode("utf-8", "replace")), base, True) == sorted(want), out.stdout[-600:] + out.stderr[-600:]
+
+
+def test_parse_leaves_out_places_the_server_would_refuse():
+    fp = "0" * 32
+    ok = "K\topenai\t%s\tabcd\tfile\t/home/a/app/.env\tuser\ta\t\n" % fp
+    bad = "K\topenai\t%s\tabcd\tfile\t/home/a/sk-proj-Ab3dE6gH9kLm2nP5/.env\tuser\ta\t\n" % fp
+    assert [i["where"] for i in ak.parse(ok + bad)] == ["/home/a/app/.env"]

@@ -6,17 +6,20 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from grc.modules.compliance_plugins.services.ai_usage_agentless import _q_ps, _q_sh
+from grc.modules.ai_keys.service import MAX_ITEMS, MAX_WHERE, _secretish
 
 logger = logging.getLogger(__name__)
 
-SCRIPT_SECONDS = 120
+SCRIPT_SECONDS = 240                # the sweep's time (below) plus the env and fixed-file reads
+# PowerShell / sh walk and read about 3x slower than the agent's Go (measured: a 26,000-folder home in 41 s vs 15 s):
+# the same reach as the agent's sweep needs 3x its time. Every other rule and cap is the agent's.
+SWEEP_SLOWER = 3
 RULES_FILE = Path(__file__).resolve().parents[5] / "agent" / "ai_keys_rules.json"
 _SKIP_HOMES = ("public", "default", "default user", "all users", "shared", "defaultapppool", "guest")
 
@@ -31,6 +34,17 @@ def rules() -> Dict[str, Any]:
 def _files(os_key: str) -> List[Dict[str, str]]:
     r = rules()
     return r["files"]["all"] + r["files"][os_key]
+
+
+def _prefix_re(posix: bool) -> str:
+    """Where a reported key can start: a token run beginning with a provider's fixed prefix (sk-, AIza, ...). A text
+    with no such place and no named match holds no key: the slow per-token matching is skipped (most files)."""
+    import re
+    heads = [re.match(r"\^([A-Za-z0-9_-]*)", rx).group(1) for _name, rx in rules()["providers"]]
+    if not all(heads):        # a provider with no fixed prefix: every token run may be a key
+        return rules()["token"]
+    alts = "|".join(sorted(set(heads)))     # [A-Za-z0-9_-] only: nothing to escape (grep -E warns on "\-")
+    return ("(^|[^A-Za-z0-9_-])(" if posix else "(?<![A-Za-z0-9_-])(?:") + alts + ")"
 
 
 def _union() -> str:
@@ -53,7 +67,7 @@ function ProvOf($t){ foreach($p in $PV){ if($p[1].IsMatch($t)){ if($p[0] -eq '' 
 function Emit($p,$k,$kind,$where,$scope,$user,$app){
   $h=($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($k))|ForEach-Object{ $_.ToString('x2') }) -join ''
   $o.Add("K`t$p`t$($h.Substring(0,32))`t$($k.Substring($k.Length-4))`t$kind`t$where`t$scope`t$user`t$app") }
-function Scan($text,$kind,$where,$scope,$user,$app){
+function Scan($text,$kind,$where,$scope,$user,$app){ if(-not ($PRE.IsMatch($text) -or $NR.IsMatch($text))){ return }
   foreach($m in $NR.Matches($text)){ $v=$m.Value; $n=$v.Substring(0,$v.IndexOfAny([char[]]"`"' `t=:")).ToUpperInvariant()
     $k=$TAIL.Match($v).Value; if((ProvOf $k) -ne '' -or (IsPh $k)){ continue }; Emit $R.named.$n $k $kind $where $scope $user $app }
   foreach($m in $TOK.Matches($text)){ $p=ProvOf $m.Value; if($p -ne '' -and $p -ne '-'){ Emit $p $m.Value $kind $where $scope $user $app } } }
@@ -89,7 +103,50 @@ foreach($h in $HL){ foreach($f in $FL){ $p=[IO.Path]::Combine($h[1],$f[0].Replac
   $t=[Text.Encoding]::UTF8.GetString($b); if($t -eq ''){ continue }
   if($f[2]){ $t=(([regex]$f[2]).Matches($t) | ForEach-Object{ $_.Value }) -join "`n" }
   Scan $t 'file' ('~/'+$f[0]) 'user' $h[0] $f[1] } }
-$o -join "`n"
+"""
+
+# The agent's keys sweep (agent/ai_keys_sweep.go keysSweep), same rules ("sweep"), same order and caps: every root
+# ($SR: (folder, user); user '' = a drive root, machine scope) gets an equal share of the files and time left;
+# config files are read while walking, code files after every walk. shortcut: in a folder its files come before its
+# subfolders (the agent: one name order), which only matters past the file or time cap. Junctions / symlinks are never entered or read,
+# cloud-only (OneDrive Files On-Demand) files and folders are left alone, a root inside another is walked as itself.
+_WIN_REAL_SWEEP_ROOTS = r"""
+$SR=@(); foreach($h in $HL){ $SR+=,@($h[1],$h[0]) }
+foreach($d in [IO.DriveInfo]::GetDrives()){ if([string]$d.DriveType -eq 'Fixed'){ $SR+=,@($d.RootDirectory.FullName,'') } }
+"""
+
+# PowerShell names ignore case: never $r here, it would be the rules $R
+_WIN_SWEEP = r"""
+$SW=$R.sweep; $SKD=@{}; foreach($n in $SW.skip_dirs){ $SKD[$n]=1 }; $SKR=@{}; foreach($n in $SW.skip_root_dirs){ $SKR[$n]=1 }
+$ISR=@{}; foreach($s in $SR){ $ISR[$s[0].Replace('\','/').ToLowerInvariant().TrimEnd('/')]=1 }
+$SKF=@{}; foreach($h in $HL){ foreach($f in $FL){ $SKF[[IO.Path]::Combine($h[1],$f[0].Replace('/','\')).Replace('\','/').ToLowerInvariant()]=1 } }
+$CLOUD=0x1000 -bor 0x40000 -bor 0x400000; $ORD=[Collections.IComparer][StringComparer]::Ordinal
+$ctr=@{n=0}; $code=[Collections.Generic.List[object]]::new(); $clk=[Diagnostics.Stopwatch]::StartNew(); $budget=1000*[double]$SWS
+function ReadKeys($p,$who){ $ctr.n++
+  try { $fs=[IO.File]::Open($p,'Open','Read','ReadWrite'); try { $b=[IO.BinaryReader]::new($fs).ReadBytes($R.max_bytes) } finally { $fs.Dispose() } } catch { return }
+  $t=[Text.Encoding]::UTF8.GetString($b); if($t -ne ''){ Scan $t 'file' $p $who[0] $who[1] '' } }
+# checked when read: a cloud-only file, a link, an over-size file or a fixed-list file is not read and not counted
+function Want($p,$who){ try { $e=[IO.FileInfo]::new($p); $a=[int]$e.Attributes
+    if(($a -band $CLOUD) -or (($a -band 1024) -and $e.LinkType) -or $e.Length -gt $R.max_bytes -or $SKF.ContainsKey($p.Replace('\','/').ToLowerInvariant())){ return }
+    ReadKeys $p $who } catch { } }
+function Walk($dir,$depth,$who,$lim,$dl){
+  try { $fl=[IO.Directory]::GetFiles($dir); $ds=[IO.DirectoryInfo]::new($dir).GetDirectories() } catch { return $true }
+  if($fl.Count){ [Array]::Sort($fl,$ORD); $j=[string]::Join("`n",$fl)
+    foreach($m in $RXF.Matches($j)){ if($ctr.n -ge $lim -or $clk.ElapsedMilliseconds -ge $dl){ return $false }; Want $m.Value $who }
+    if($code.Count -lt $SWF){ foreach($m in $RXC.Matches($j)){ if($code.Count -ge $SWF){ break }; $code.Add(@($m.Value,$who)) } } }
+  if($ds.Count -gt 1){ $ks=[string[]]$ds.Name; [Array]::Sort([Array]$ks,[Array]$ds,$ORD) }
+  foreach($e in $ds){ try {
+    if($ctr.n -ge $lim -or $clk.ElapsedMilliseconds -ge $dl){ return $false }
+    $a=[int]$e.Attributes; $nm=$e.Name.ToLowerInvariant()
+    if(($a -band $CLOUD) -or (($a -band 1024) -and $e.LinkType) -or $depth -ge $SWD -or $SKD.ContainsKey($nm) -or ($depth -eq 1 -and $SKR.ContainsKey($nm)) -or $ISR.ContainsKey($e.FullName.Replace('\','/').ToLowerInvariant())){ continue }
+    if(-not (Walk $e.FullName ($depth+1) $who $lim $dl)){ return $false } } catch { continue } }
+  return $true }
+for($i=0; $i -lt $SR.Count; $i++){ $left=$SR.Count-$i; $now=$clk.ElapsedMilliseconds
+  if($ctr.n -ge $SWF -or $now -ge $budget){ break }
+  $lim=$ctr.n+[Math]::Floor(($SWF-$ctr.n+$left-1)/$left); $dl=$now+($budget-$now)/$left
+  $who=@('machine',''); if($SR[$i][1]){ $who=@('user',$SR[$i][1]) }
+  [void](Walk $SR[$i][0] 1 $who $lim $dl) }
+foreach($q in $code){ if($ctr.n -ge $SWF -or $clk.ElapsedMilliseconds -ge $budget){ break }; Want $q[0] $q[1] }
 """
 
 
@@ -97,11 +154,29 @@ def _ps_rows(var: str, rows: Sequence[Sequence[str]]) -> str:
     return "$" + var + "=@();" + "".join("$" + var + "+=,@(" + ",".join(_q_ps(x) for x in r) + ");" for r in rows) + "\n"
 
 
+Sweep = Tuple[Sequence[Tuple[str, str]], int, int, int]   # ([(folder, user '' = machine)], max files, depth, seconds)
+
+
+def _glob_re(globs: Sequence[str]) -> str:
+    """The file-name globs as one .NET regex over a folder's newline-joined full paths: a match is a wanted file's full
+    path (the name after the last backslash fits a glob). No '>' in it: the read-only filter reads that as a write."""
+    import re
+    alts = ["".join("[^\\\\\\n]*" if c == "*" else "[^\\\\\\n]" if c == "?" else re.escape(c) for c in g) for g in globs]
+    return "(?m)^[^\\n]*\\\\(?:" + "|".join(alts) + ")$"
+
+
+def _sweep_caps(sweep: Optional[Sweep]) -> Tuple[int, int, int]:
+    s = rules()["sweep"]
+    return ((int(s["max_files"]), int(s["max_depth"]), int(s["max_seconds"]) * SWEEP_SLOWER) if sweep is None
+            else tuple(sweep[1:]))
+
+
 def win_script(homes: Optional[Sequence[Tuple[str, str]]] = None,
-               env: Optional[Sequence[Tuple[str, str, str, str]]] = None) -> str:
-    """homes [(user, folder)] / env [(scope, user, name, value)] replace the PC's own (tests only)."""
+               env: Optional[Sequence[Tuple[str, str, str, str]]] = None, sweep: Optional[Sweep] = None) -> str:
+    """homes [(user, folder)] / env [(scope, user, name, value)] / sweep replace the PC's own (tests only). With homes
+    given and no sweep, nothing is swept."""
     head = ("$ErrorActionPreference='SilentlyContinue'\n[Console]::OutputEncoding=[Text.Encoding]::UTF8\n"
-            "$R=(@'\n" + json.dumps(rules()) + "\n'@ | ConvertFrom-Json)\n"
+            "$R=(@'\n" + json.dumps(rules()) + "\n'@ | ConvertFrom-Json)\n$PRE=[regex]::new(" + _q_ps(_prefix_re(False)) + ")\n"
             "$SKIP=@(" + ",".join(_q_ps(s) for s in _SKIP_HOMES) + ")\n"
             + _ps_rows("FL", [(f["path"], f["app"], f.get("only", "")) for f in _files("windows")]))
     if env is None:
@@ -109,7 +184,15 @@ def win_script(homes: Optional[Sequence[Tuple[str, str]]] = None,
     else:
         env_part = _ps_rows("EV", env) + "foreach($e in $EV){ Scan ($e[2]+'='+$e[3]) 'env' $e[2] $e[0] $e[1] '' }\n"
     homes_part = _WIN_REAL_HOMES if homes is None else _ps_rows("HL", homes)
-    return head + _WIN_BODY + env_part + homes_part + _WIN_FILES
+    sweep_part = ""
+    if homes is None or sweep is not None:
+        files, depth, seconds = _sweep_caps(sweep)
+        sweep_part = ((_WIN_REAL_SWEEP_ROOTS if sweep is None else _ps_rows("SR", sweep[0]))
+                      + f"$SWF={files}; $SWD={depth}; $SWS={seconds}\n"
+                      + "$RXF=[regex]::new(" + _q_ps(_glob_re(rules()["sweep"]["files"])) + ",'IgnoreCase')\n"
+                      + "$RXC=[regex]::new(" + _q_ps(_glob_re(rules()["sweep"]["code_files"])) + ",'IgnoreCase')\n"
+                      + _WIN_SWEEP)
+    return head + _WIN_BODY + env_part + homes_part + _WIN_FILES + sweep_part + "$o -join \"`n\"\n"
 
 
 # ─── Linux / macOS (POSIX sh: grep -E, sed -E, sha256sum or shasum) ─────────────────────────────────────────────
@@ -139,10 +222,59 @@ _SH_ENV_RE = "^[[:blank:]]*(export[[:blank:]]+)?[A-Za-z_][A-Za-z0-9_]*="
 _SH_RC_RE = "^[[:blank:]]*export[[:blank:]]+[A-Za-z_][A-Za-z0-9_]*="
 
 
+# The keys sweep in sh (see _WIN_SWEEP): SR lists "folder<TAB>user" (user '' = machine scope). find never follows a
+# link and -type f is never a link; files are listed in byte order and only the ones holding a key-like match are read.
+# NX drops what lies in another root inside this one (walked as itself). shortcut: a capped walk takes files in
+# sorted-path order, not folder-by-folder like the agent, and the fixed files are skipped under every root (the agent:
+# under homes only); both only matter past the file cap or for a machine root, which Linux / macOS do not have.
+_SH_SWEEP = r"""
+TB="$(printf '\t')"; SEND=$(( $(date +%s) + SWS )); SWN=0; SWC=''
+RK() { printf '%s\n' "$1" | grep . | cut -f1 | tr '\n' '\000' | xargs -0 grep -laiE -e "$NRE" -e "$PRE" 2>/dev/null | while IFS= read -r f; do
+  [ "$(date +%s)" -lt "$SEND" ] || break
+  u=$(printf '%s\n' "$1" | awk -F "$TB" -v p="$f" '$1 == p { print $2; exit }'); sc=user; [ -n "$u" ] || sc=machine
+  S "$(head -c "$MB" "$f")" file "$f" "$sc" "$u" ""; done; }
+NX() { awk -v c="$1" 'BEGIN { n = split(ENVIRON["SRL"], a, "\n"); for (i = 1; i <= n; i++) { split(a[i], b, "\t"); if (index(b[1], c "/") == 1) R[++m] = b[1] } } { for (i = 1; i <= m; i++) if (index($0, R[i] "/") == 1) next; print }'; }
+SRL=$(SR); export SRL; NRT=$(printf '%s\n' "$SRL" | grep -c .); I=0
+while IFS="$TB" read -r SD SU; do
+  [ -n "$SD" ] || continue; LEFT=$((NRT - I)); I=$((I + 1))
+  if [ "$SWN" -ge "$SWF" ] || [ "$(date +%s)" -ge "$SEND" ]; then break; fi
+  L=$(LC "$SD" | head -n $(( (SWF - SWN + LEFT - 1) / LEFT )) | while IFS= read -r f; do printf '%s\t%s\n' "$f" "$SU"; done)
+  [ -n "$L" ] && SWN=$((SWN + $(printf '%s\n' "$L" | grep -c .)))
+  RK "$L"
+  SWC="$SWC
+$(LK "$SD" | head -n "$SWF" | while IFS= read -r f; do printf '%s\t%s\n' "$f" "$SU"; done)"
+done <<EOF
+$SRL
+EOF
+if [ $((SWF - SWN)) -gt 0 ]; then RK "$(printf '%s\n' "$SWC" | grep . | head -n $((SWF - SWN)))"; fi
+"""
+
+
+def _sh_sweep(sweep: Optional[Sweep]) -> str:
+    r, s = rules(), rules()["sweep"]
+    files, depth, seconds = _sweep_caps(sweep)
+
+    def names(globs: Sequence[str]) -> str:
+        return "\\( " + " -o ".join("-iname " + _q_sh(g) for g in globs) + " \\)"
+    skip = " -o ".join(["-iname " + _q_sh(d) for d in s["skip_dirs"]]
+                       + ["-ipath \"$1\"/" + _q_sh(d) for d in s["skip_root_dirs"]])
+    fixed = " -o ".join("-path \"$1\"/" + _q_sh(f["path"]) for k in ("all", "linux", "darwin") for f in r["files"][k])
+    # -size -Nk = at most N-1 KiB (find rounds up): max_bytes is a whole number of KiB
+    walk = ("find \"$1\" -mindepth 1 -maxdepth " + str(depth) + " \\( -type d \\( " + skip + " \\) -prune \\) -o \\( "
+            "-type f -size -" + str(int(r["max_bytes"]) // 1024 + 1) + "k {names} ! \\( " + fixed
+            + " \\) -print \\) 2>/dev/null | sort | NX \"$1\"; }\n")
+    roots = ("SR() { HL | while IFS=\"$(printf '\\t')\" read -r u d; do printf '%s\\t%s\\n' \"$d\" \"$u\"; done; }\n"
+             if sweep is None else
+             "SR() { " + " ".join("printf '%s\\t%s\\n' " + _q_sh(d) + " " + _q_sh(u) + ";" for d, u in sweep[0]) + " :; }\n")
+    return (roots + f"SWF={files}; SWD={depth}; SWS={seconds}\n"
+            + "LC() { " + walk.replace("{names}", names(s["files"])) + "LK() { " + walk.replace("{names}", names(s["code_files"]))
+            + _SH_SWEEP)
+
+
 def unix_script(homes: Optional[Sequence[Tuple[str, str]]] = None, etc: Optional[str] = None,
-                os_key: Optional[str] = None) -> str:
-    """homes [(user, folder)], etc (the /etc/environment path) and os_key (linux / darwin) replace the PC's own
-    (tests only)."""
+                os_key: Optional[str] = None, sweep: Optional[Sweep] = None) -> str:
+    """homes [(user, folder)], etc (the /etc/environment path), os_key (linux / darwin) and sweep replace the PC's own
+    (tests only). With homes given and no sweep, nothing is swept."""
     r = rules()
     provs = list(r["providers"])
     classify = "C() { " + " el".join(
@@ -157,15 +289,16 @@ def unix_script(homes: Optional[Sequence[Tuple[str, str]]] = None, etc: Optional
                   + " user \"$HU\";" for n in r["unix_env"]["user"])
     os_test = ("[ \"$(uname -s)\" = Darwin ]" if os_key is None else ("true" if os_key == "darwin" else "false"))
     homes_part = _SH_REAL_HOMES if homes is None else (
-        "HL() { " + " ".join("printf '%s\\t%s\\n' " + _q_sh(u) + " " + _q_sh(d) + ";" for u, d in homes) + " }\n")
+        "HL() { " + " ".join("printf '%s\\t%s\\n' " + _q_sh(u) + " " + _q_sh(d) + ";" for u, d in homes) + " :; }\n")
     return ("export LC_ALL=C\nTK=" + _q_sh(r["token"]) + "; UN=" + _q_sh(_union()) + "; NRE=" + _q_sh(r["named_re"])
-            + "; PW=" + _q_sh("|".join(r["placeholder_words"])) + "; MD=" + str(int(r["min_distinct"]))
+            + "; PRE=" + _q_sh(_prefix_re(True)) + "; PW=" + _q_sh("|".join(r["placeholder_words"])) + "; MD=" + str(int(r["min_distinct"]))
             + "; MB=" + str(int(r["max_bytes"])) + "\n" + classify + named + _SH_BODY + homes_part
             + "E " + _q_sh(etc or r["unix_env"]["machine"]) + " " + _q_sh(_SH_ENV_RE) + " "
             + _q_sh("s/^[[:blank:]]*(export[[:blank:]]+)?//") + " machine \"\"\n"
             + "if " + os_test + "; then D=1; else D=0; fi\n"
             + "HL | while IFS=\"$(printf '\\t')\" read -r HU HD; do " + rc
-            + " if [ $D = 1 ]; then " + calls("darwin") + " else " + calls("linux") + " fi; done\n")
+            + " if [ $D = 1 ]; then " + calls("darwin") + " else " + calls("linux") + " fi; done\n"
+            + (_sh_sweep(sweep) if homes is None or sweep is not None else ""))
 
 
 # ─── the script's output → items (sorted, one per (fp, kind, where): the agent's keysDedupe) ────────────────────
@@ -182,10 +315,17 @@ def parse(text: str) -> List[Dict[str, Any]]:
     out, seen = [], set()
     for i in items:
         k = (i["fp"], i["kind"], i["where"])
-        if k not in seen:
+        if k not in seen and not _refused(i):
             seen.add(k)
             out.append(i)
-    return out
+    return out[:MAX_ITEMS]   # past the server's cap the rest (by kind, place) is left out, as the agent does
+
+
+def _refused(item: Dict[str, Any]) -> bool:
+    """A place the server would refuse (a swept path too long or looking like a key) would refuse every item: left
+    out, as the agent's sweep leaves such a file out (keysServerRefuses)."""
+    return any(isinstance(v, str) and (len(v) > MAX_WHERE or (len(v) > 4 and _secretish(v)))
+               for v in (item["where"], item["user"], item["app"]))
 
 
 # ─── one scan ────────────────────────────────────────────────────────────────
@@ -225,7 +365,7 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
     from grc.models import ITAsset
     from grc.modules.ai_inventory.service import ai_discovery_enabled
     from grc.modules.compliance_plugins.services.ai_usage_agentless import ASSET_WAIT_SECONDS, _agent_reads
-    db = _S(bind=bind)
+    db = _S(bind=bind, expire_on_commit=False)
     try:
         host, waited = None, 0
         while host is None and waited <= ASSET_WAIT_SECONDS:     # a host first created by this collect: after its commit
@@ -236,6 +376,7 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
                 db.rollback()
         if host is None or not ai_discovery_enabled(db, tenant_id) or _agent_reads(db, tenant_id, host_id):
             return None
+        db.commit()   # gives the connection back while the PC is read; the store takes one again
         out = collect(db, host, creds, transport)
         logger.info("AI keys (agentless) for host %s: %s", host_id, out)
         return out
@@ -250,5 +391,5 @@ def run_for_host(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], tran
 def start_in_background(bind, tenant_id: int, host_id: int, creds: Dict[str, Any], transport: str) -> None:
     if transport == "wmi":                                       # no shell over WMI
         return
-    threading.Thread(target=run_for_host, args=(bind, tenant_id, host_id, creds, transport), daemon=True,
-                     name=f"ai-keys-{host_id}").start()
+    from grc.services import agentless_jobs
+    agentless_jobs.submit("ai_keys", host_id, run_for_host, bind, tenant_id, host_id, creds, transport)

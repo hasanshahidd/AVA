@@ -167,3 +167,44 @@ def discovery_scheduled_fan_out(self) -> dict:
 
     logger.info("discovery_scheduled_fan_out DONE dispatched=%d", total)
     return {"status": "ok", "dispatched": total}
+
+
+@celery_app.task(
+    bind=True,
+    name="grc.tasks.discovery.agentless_ai_usage_refresh",
+    queue="parsing",
+    max_retries=0,
+)
+def agentless_ai_usage_refresh(self) -> dict:
+    """Beat tick (10 min): new AI chat lines from every PC agentless reads, so its chats keep updating between scans.
+    Only what is new since the last read; queued on the shared AI-usage workers (a PC still being read is not queued
+    twice). PCs with an agent are skipped by the read itself (the agent sends its own every minute)."""
+    from ..db import MasterSession, get_tenant_session_factory
+    from sqlalchemy import or_
+    from ..models import ITAsset, Tenant
+    from ..modules.compliance_plugins.services.ai_usage_agentless import read_now
+
+    master = MasterSession()
+    try:
+        slugs = [t.slug for t in master.query(Tenant.slug).filter(Tenant.is_active.is_(True)).all() if t.slug]
+    finally:
+        master.close()
+    queued = 0
+    for slug in slugs:
+        try:
+            db = get_tenant_session_factory(slug)()
+        except Exception:
+            logger.exception("agentless AI usage refresh: tenant session failed slug=%s", slug)
+            continue
+        try:
+            rows = db.query(ITAsset.tenant_id, ITAsset.id).filter(
+                ITAsset.discovery_state == "managed", ITAsset.last_seen_source == "agentless",
+                ITAsset.ip_address.isnot(None),
+                or_(ITAsset.status.is_(None), ITAsset.status != "decommissioned")).all()
+            queued += sum(1 for tid, hid in rows if read_now(db, tid, hid))
+        except Exception:
+            logger.exception("agentless AI usage refresh: per-tenant failed slug=%s", slug)
+        finally:
+            db.close()
+    logger.info("agentless_ai_usage_refresh queued=%d", queued)
+    return {"status": "ok", "queued": queued}

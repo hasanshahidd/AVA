@@ -61,8 +61,17 @@ except Exception:  # noqa: BLE001
 # emitting one compact JSON object with the 3-layer software inventory. Kept
 # in sync deliberately as a copy so the backend has no import dependency on
 # the agent package.
+def _compact_ps(script: str) -> str:
+    """Leading spaces, blank lines and whole-line # comments dropped: PowerShell ignores them, and WinRM sends the
+    script on a command line capped near 8 KB once encoded. Only for scripts without here-strings or continuations."""
+    return "\n".join(t for t in (line.strip() for line in script.splitlines()) if t and not t.startswith("#"))
+
+
+# The probe writes UTF-8 (WinRM otherwise returns the legacy code page: accented names garble). It must stay under
+# the WinRM command-line limit once encoded (tests/test_agentless_apps.py checks every Windows script).
 _WIN_PROBE_PS = r"""
 $ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
 $ProgressPreference = 'SilentlyContinue'
 $uninstallPaths = @(
   'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -159,7 +168,7 @@ def _parse_windows(stdout: str) -> list[dict[str, Any]]:
         raw = []
     return [
         {"name": e.get("name"), "version": (e.get("version") or None),
-         "source": e.get("source")}
+         "publisher": (e.get("publisher") or None), "source": e.get("source")}
         for e in raw if isinstance(e, dict) and e.get("name")
     ]
 
@@ -292,7 +301,7 @@ def collect_windows(credentials: dict, timeout: int = 60) -> tuple[list[dict[str
         read_timeout_sec=timeout + 5,
         operation_timeout_sec=timeout,
     )
-    r = session.run_ps(_WIN_PROBE_PS)
+    r = session.run_ps(_compact_ps(_WIN_PROBE_PS))
     if int(r.status_code) != 0:
         err = (r.std_err or b"").decode("utf-8", errors="replace")[:300]
         raise RuntimeError(f"WinRM inventory probe failed (rc={r.status_code}): {err}")
@@ -464,6 +473,7 @@ def _ssh_client(credentials: dict, timeout: int = 30):
 # error and the rest still return. Read-only CIM/registry queries only.
 _WIN_DEEP_PS = r"""
 $ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
 $ProgressPreference = 'SilentlyContinue'
 function S([ScriptBlock]$b) {
   $d = $null; $e = $null

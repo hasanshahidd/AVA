@@ -316,6 +316,12 @@ celery_app.conf.update(
             "schedule": 5 * 60,
             "options": {"queue": "parsing"},
         },
+        # Agentless PCs' new AI chat lines between scans (the agent sends its own every minute).
+        "agentless-ai-usage-refresh": {
+            "task": "grc.tasks.discovery.agentless_ai_usage_refresh",
+            "schedule": 10 * 60,
+            "options": {"queue": "parsing"},
+        },
         # Help Desk CMDB ← inventory auto-sync. Every 6h; per-tenant, non-fatal,
         # skips tenants without the CMDB tables (spec §7).
         "helpdesk-cmdb-inventory-sync": {

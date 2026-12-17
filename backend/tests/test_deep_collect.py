@@ -93,8 +93,25 @@ def test_executor_runs_deep_collect_after_resolve():
     assert "deep_collect_run" in src, "execute_run must attempt deep-collection after resolving"
 
 
-def test_deep_collect_is_bounded_per_run():
-    assert isinstance(dc.MAX_DEEP_COLLECT_PER_RUN, int) and dc.MAX_DEEP_COLLECT_PER_RUN > 0
+def test_deep_collect_reads_every_host_no_cap(monkeypatch):
+    """No per-run cap (owner: as many PCs as there are); each host once, through the shared workers."""
+    from types import SimpleNamespace as NS
+    obs = [NS(id=i, resolved_asset_id=i % 700) for i in range(1400)]   # 700 hosts, each seen twice
+
+    class Q:
+        def filter(self, *a): return self
+        def first(self): return 1
+        def all(self): return obs
+
+    class DB:
+        def get(self, model, rid): return NS(tenant_id=1)
+        def query(self, *a): return Q()
+        def get_bind(self): return None
+
+    seen = []
+    monkeypatch.setattr(dc, "_collect_run_host", lambda bind, t, r, a, o: seen.append(a) or ("skipped" if a == 3 else "collected"))
+    assert dc.deep_collect_run(DB(), 5) == {"collected": 699, "failed": 0, "skipped": 1}
+    assert sorted(seen) == list(range(700))
 
 
 def test_wmi_collect_stays_windows_and_reads_defender(monkeypatch):
@@ -150,3 +167,52 @@ def test_blank_defender_status_is_unreadable_not_antivirus_off():
     secs = ai._wmi_security_sections(lambda ns, wql: [blank] if "MpComputerStatus" in wql else [])
     assert secs["defender"]["status"] != "discovered" and not secs["defender"].get("data")
     assert "MSFT_MpComputerStatus" in ai._WIN_DEEP_PS and "Defender status unreadable" in ai._WIN_DEEP_PS
+
+
+# ── Owner rule: a PC its CAIVA agent connected is never logged into by agentless ──
+
+def test_agent_managed_host_is_never_logged_into(monkeypatch):
+    from grc.models import ITAsset
+    from grc.modules.compliance_plugins.services import agentless_inventory as ai
+    called = []
+    monkeypatch.setattr(ai, "collect_windows", lambda c: called.append("login") or ([], {}))
+    monkeypatch.setattr(dc, "decrypt_secret", lambda s: "pw")
+
+    class P:
+        id = 1; username = "svc"; domain = None; secret_encrypted = "x"; port = None
+
+    a = ITAsset(id=359, name="HP-PC", ip_address="10.0.0.7", origin_source="agent")
+    with pytest.raises(RuntimeError, match=r"already connected by its CAIVA agent \(asset #359\)"):
+        dc.collect_host(object(), a, P(), "windows")
+    assert called == []
+
+
+# ── Two machines with one hostname: the second's CIS connection must not clash (it rolled the scan back) ──
+
+class _Q:
+    def __init__(self, result): self.result = result
+    def filter(self, *a): return self
+    def first(self): return self.result
+
+
+class _ConnDB:
+    def __init__(self, results): self.results, self.added = list(results), []
+    def query(self, *a): return _Q(self.results.pop(0))
+    def add(self, o): self.added.append(o)
+    def flush(self): pass
+
+
+def test_connection_name_already_taken_gets_the_ip():
+    from grc.models import ITAsset
+
+    class P:
+        username = "HP"; domain = None; secret_encrypted = "enc"; port = 5985
+
+    a = ITAsset(tenant_id=1, host_name="HP-PC", ip_address="10.11.10.116")
+    db = _ConnDB([None, (7,)])           # no connection for this host yet; the name is taken by another HP-PC
+    dc._ensure_integration_connection(db, a, P(), "windows")
+    assert db.added[0].connection_name == "Discovery — HP-PC (10.11.10.116)"
+
+    db = _ConnDB([None, None])           # name free: unchanged
+    dc._ensure_integration_connection(db, a, P(), "windows")
+    assert db.added[0].connection_name == "Discovery — HP-PC"

@@ -4,6 +4,8 @@ Parsers are fed canned host output (Linux + Windows); the collect_host hook runs
 with every collector monkeypatched; the probe hits a stub HTTP server on 127.0.0.1
 (loopback allowed only here)."""
 import json
+import shutil
+import subprocess
 import sys
 import threading
 import types
@@ -20,9 +22,13 @@ ENTRIES = [
     {"key": "ollama", "name": "Ollama", "category": "local_model_server", "ports": [11434],
      "fingerprint_paths": ["/api/version", "/api/tags"],
      "linux": {"processes": ["ollama"], "paths": ["/usr/local/bin/ollama", "~/.ollama"]},
-     "win": {"processes": ["ollama"], "paths": [r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"]}},
+     "win": {"processes": ["ollama"], "paths": [r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"]},
+     "model_dirs": {"linux": ["~/.ollama/models"]}, "model_ext": [".gguf"]},
     {"key": "lmstudio", "name": "LM Studio", "category": "local_model_server", "ports": [1234],
-     "fingerprint_paths": ["/v1/models"], "linux": {"processes": ["lm-studio"]}, "win": {"processes": ["LM Studio"]}},
+     "fingerprint_paths": ["/v1/models"], "linux": {"processes": ["lm-studio"]}, "win": {"processes": ["LM Studio"]},
+     "model_dirs": {"linux": ["~/.lmstudio/models"]}, "model_ext": [".gguf", ".safetensors"]},
+    {"key": "model-files", "name": "Local model files", "category": "model_file", "ports": [],
+     "model_dirs": {"linux": ["~/.cache/huggingface/hub"]}, "model_ext": [".gguf", ".safetensors"]},
     {"key": "open-webui", "name": "Open WebUI", "category": "ai_web_ui", "ports": [8080, 3000],
      "fingerprint_paths": []},
     {"key": "claude", "name": "Claude", "category": "desktop_assistant", "ports": [],
@@ -56,6 +62,13 @@ def _by_key(result):
 
 
 # ───────────────────────── Linux ─────────────────────────
+def _root(glob: str, entries=None) -> int:
+    """The index of a model folder in the script's Linux root list (the catalogue's model_dirs; default the fake one)."""
+    if entries is None:
+        entries = {e["key"]: e for e in ENTRIES}
+    return next(i for i, r in enumerate(aa._model_roots(entries, "linux")) if r[1] == glob)
+
+
 LINUX_OUT = """===AI_PROC===
 ollama\tollama\tollama
 alice\tpython3\tpython3
@@ -77,8 +90,9 @@ LISTEN 0 100 [::]:8080 [::]:* users:(("java",pid=9,fd=4))
 /usr/local/bin/ollama
 /home/alice/.ollama
 ===AI_MODELS===
-lmstudio\t4920000000\tqwen2.5-7b-instruct-q4.gguf
-huggingface\t500000000\tmodel.safetensors
+M\tLMS\tF\t4920000000\talice\tqwen2.5-7b-instruct-q4.gguf
+M\tHUB\tF\t500000000\talice\tmodels--org--repo/snapshots/abc/model.safetensors
+M\tOLL\tO\t0\talice\tregistry.ollama.ai/library/llama3/8b
 ===AI_PIP===
 [{"name": "transformers", "version": "4.46.0"}, {"name": "requests", "version": "2.32"}]
 ===AI_MCP===
@@ -90,17 +104,21 @@ NVIDIA GeForce RTX 4090, 24564
 /usr/local/bin/ollama
 ===AI_END===
 """
+LINUX_OUT = (LINUX_OUT.replace("M\tLMS", f"M\t{_root('/home/*/.lmstudio/models')}")
+    .replace("M\tHUB", f"M\t{_root('/home/*/.cache/huggingface/hub')}")
+    .replace("M\tOLL", f"M\t{_root('/home/*/.ollama/models')}"))
 
 
 def test_parse_ai_linux_builds_contract_items():
     res = aa.parse_ai_linux(LINUX_OUT, aa._entries())
     items = _by_key(res)
-    assert set(items) == {"ollama", "lmstudio", "transformers", "claude"}  # Tomcat on 8080 is not AI
+    assert set(items) == {"ollama", "lmstudio", "transformers", "claude", "model-files"}  # Tomcat on 8080 is not AI
 
     o = items["ollama"]
     assert o["source"] == "agentless" and o["running"] is True and o["version"] == "0.5.7"
     assert o["listen"] == [{"port": 11434, "bind": "0.0.0.0"}]
-    assert o["models"] == [{"name": "llama3:8b", "size_bytes": 4661224676}]
+    # one row per name, as the agent: the API gives the size, the model store its folder
+    assert o["models"] == [{"name": "llama3:8b", "size_bytes": 4661224676, "root_label": ".ollama/models"}]
     assert "path:/usr/local/bin/ollama" in o["evidence"] and "path:~/.ollama" in o["evidence"]
     assert o["users"] == ["ollama", "alice"]  # process owner + home-dir owner, one item
     assert not any("/home/alice" in e for e in o["evidence"])  # user paths redacted
@@ -108,7 +126,10 @@ def test_parse_ai_linux_builds_contract_items():
     lm = items["lmstudio"]  # port owned by no visible process → attributed via its fingerprint
     assert lm["listen"] == [{"port": 1234, "bind": "127.0.0.1"}] and lm["users"] == ["alice"]
     assert {"name": "qwen2.5-7b-instruct", "size_bytes": None} in lm["models"]
-    assert {"name": "qwen2.5-7b-instruct-q4.gguf", "size_bytes": 4920000000, "root_label": "lmstudio"} in lm["models"]
+    # the agent's aiWalkModels: file name + size + the folder relative to the home; Ollama by its manifest path
+    assert {"name": "qwen2.5-7b-instruct-q4.gguf", "size_bytes": 4920000000, "root_label": ".lmstudio/models"} in lm["models"]
+    assert {"name": "org/repo/model.safetensors", "size_bytes": 500000000, "root_label": ".cache/huggingface/hub"} in \
+        items["model-files"]["models"]
 
     assert items["transformers"]["version"] == "4.46.0"
     assert res["gpu"] == [{"model": "NVIDIA GeForce RTX 4090", "vram_mb": 24564, "ai_processes": ["ollama"]}]
@@ -120,7 +141,8 @@ def test_mcp_servers_keep_name_and_package_only():
     c = _by_key(aa.parse_ai_linux(LINUX_OUT, aa._entries()))["claude"]  # MCP config → the client's item
     assert c["mcp_servers"] == [{"name": "filesystem", "command": "npx @modelcontextprotocol/server-filesystem"},
                                 {"name": "local", "command": "node"}]  # a path arg never survives
-    assert c["running"] is False and "mcp:claude" in c["evidence"] and c["users"] == ["alice"]
+    # no install folder found and "claude" is also Claude Code's process: cannot tell (the agent's detectable())
+    assert c["running"] is None and "mcp:claude" in c["evidence"] and c["users"] == ["alice"]
 
 
 def test_linux_script_is_read_only_and_bounded():
@@ -128,8 +150,8 @@ def test_linux_script_is_read_only_and_bounded():
     assert ssh_safe(sh) == (True, "")
     assert "curl -s -m 2 http://127.0.0.1:11434/api/tags" in sh
     assert "-X" not in sh and "POST" not in sh and "--data" not in sh
-    assert "timeout 15 find" in sh and "-maxdepth 6" in sh and "%f" in sh and "%p" not in sh
-    assert "ps -eo user=,comm=,args=" in sh and "split($3,a" in sh  # argv[0] basename only
+    assert "timeout 20 find" in sh and "-maxdepth 4" in sh and "%P" in sh and "%p" not in sh  # paths under the root only
+    assert "ps -eo pid=,user=,comm=,args=" in sh and "split($4,a" in sh  # argv[0] basename only (+ /proc/<pid>/exe)
     for hostile in ("/a b", "/x;rm -rf /", "/x$(id)", "/x`id`", "/x'y"):  # unsafe catalogue values are dropped
         bad = aa._entries()
         bad["ollama"] = dict(bad["ollama"], linux={"paths": [hostile]}, fingerprint_paths=[hostile])
@@ -146,7 +168,8 @@ def test_ssh_exec_refuses_unsafe_script_before_connecting():
 WIN_OUTS = [
     json.dumps({"proc": [{"n": "ollama", "u": "DESKTOP-1\\bob"}, {"n": "claude", "u": ""}, "svchost"],
                 "listen": [{"a": "127.0.0.1", "p": 11434, "n": "ollama"}, {"a": "0.0.0.0", "p": 445, "n": "System"}],
-                "appx": "Claude"}),  # ConvertTo-Json collapses a 1-element array
+                "appx": "Claude"}),  # an older reader's key: ignored
+    json.dumps({"inst": "appx\x1fClaude\x1f1.2.3.0\x1fCN=Anthropic, O=Anthropic\x1fDESKTOP-1\\bob"}),  # 1-element collapse
     json.dumps({"http": {"p": 11434, "u": "/api/tags", "b": json.dumps({"models": [{"name": "phi3", "size": 2}]})}}),
     json.dumps({"paths": [r"C:\Users\bob\AppData\Local\Programs\Ollama\ollama.exe"]}),
     json.dumps({"models": []}),
@@ -166,7 +189,7 @@ def test_parse_ai_windows_builds_contract_items():
     assert r"path:~\AppData\Local\Programs\Ollama\ollama.exe" in o["evidence"] and o["users"] == ["bob"]
     assert items["claude"]["users"] == ["bob"]  # from the MCP config's home dir
     c = items["claude"]
-    assert "package:Claude" in c["evidence"] and c["mcp_servers"] == [{"name": "shell", "command": "uvx mcp-server-shell"}]
+    assert "install:Claude" in c["evidence"] and c["version"] == "1.2.3.0" and c["mcp_servers"] == [{"name": "shell", "command": "uvx mcp-server-shell"}]
     assert items["transformers"]["version"] == "4.40.1"
 
 
@@ -246,7 +269,7 @@ def _run_collect_host(monkeypatch, transport="linux"):
 def test_collect_host_ingests_agentless_ai_items(monkeypatch):
     calls = _fake_service(monkeypatch)
     a, seen, nested = _run_collect_host(monkeypatch)
-    assert seen == ["linux"] and nested == 1
+    assert seen == ["linux"] and nested == 2   # the AI ingest + the CIS connection registration, each in its own savepoint
     assert calls == [(a, [{"key": "ollama"}], "agentless", [{"model": "g"}])]
     assert a.discovery_state == "managed"
 
@@ -431,11 +454,12 @@ def test_apply_surface_keeps_ai_services():
 
 # ───────────────────────── application virtualenvs ─────────────────────────
 def test_linux_venv_packages_are_found_by_name_only():
-    out = LINUX_OUT.replace("===AI_MCP===", "===AI_VENV===\ntransformers-4.47.1.dist-info\nrequests-2.31.0.dist-info\n"
+    out = LINUX_OUT.replace("===AI_MCP===", "===AI_VENV===\ntransformers-4.47.1.dist-info\tbob\nrequests-2.31.0.dist-info\n"
                             "not-a-dist-info\n===AI_MCP===")
     out = out.replace('[{"name": "transformers", "version": "4.46.0"}, ', "[")  # only the venv has it
     t = _by_key(aa.parse_ai_linux(out, aa._entries()))["transformers"]
     assert "venv:transformers" in t["evidence"] and t["version"] == "4.47.1"
+    assert "bob" in t["users"]                              # the home the library sits in, as the agent reports it
 
 
 def test_linux_venv_block_is_read_only_and_ships_no_paths():
@@ -443,17 +467,19 @@ def test_linux_venv_block_is_read_only_and_ships_no_paths():
     assert ssh_safe(sh) == (True, "")
     venv = sh.split("===AI_VENV===")[1].split("===AI_MCP===")[0]
     assert "-name '*.dist-info'" in venv and "%f" in venv and "%p" not in venv and "timeout 20 find" in venv
+    assert 'print $1"\\t"u' in venv                         # the folder (%h) only names the user; it never leaves the host
 
 
 def test_windows_venv_batch_is_read_only_and_parsed():
     b = aa.build_win_batches(aa._entries())[-1]
     assert "dist-info" in b and ps_safe(b) == (True, "") and len(b) < 2400
-    items = _by_key(aa.parse_ai_windows([json.dumps({"venv": "Transformers-4.40.2.dist-info"})], aa._entries()))
+    items = _by_key(aa.parse_ai_windows([json.dumps({"venv": "Transformers-4.40.2.dist-info\tcarol"})], aa._entries()))
     assert items["transformers"]["version"] == "4.40.2" and "venv:Transformers" in items["transformers"]["evidence"]
+    assert items["transformers"]["users"] == ["carol"]
 
 
 REAL_LINUX_OUT = """===AI_PROC===
-alice\tlms\tlms
+alice\tlms\tlms\t/home/alice/.lmstudio/bin/lms
 root\tollama_llama_server\tollama_llama_server
 ===AI_LISTEN===
 LISTEN 0 4096 0.0.0.0:1234 0.0.0.0:* users:(("lms",pid=7,fd=3))
@@ -467,12 +493,13 @@ LISTEN 0 100 0.0.0.0:8080 0.0.0.0:* users:(("java",pid=9,fd=4))
 ===AI_PATHS===
 /usr/local/bin/ollama
 ===AI_MODELS===
-huggingface\t500000000\tmodel.safetensors
+M\tHUB\tF\t500000000\talice\tmodel.safetensors
 ===AI_MCP===
 claude_code\talice\tfilesystem\tnpx\t@modelcontextprotocol/server-filesystem
 vscode\talice\tgit\tuvx\tmcp-server-git
 ===AI_END===
 """
+REAL_LINUX_OUT = REAL_LINUX_OUT.replace("M\tHUB", "M\t{hub}")   # filled in against the shipped catalogue
 
 
 def test_real_catalogue_matches_like_the_agent(monkeypatch):
@@ -480,7 +507,8 @@ def test_real_catalogue_matches_like_the_agent(monkeypatch):
     and MCP / model files filed under the same keys the agent uses."""
     from grc.modules.ai_inventory import catalogue
     monkeypatch.setattr(aa, "_cat", lambda: catalogue)
-    items = _by_key(aa.parse_ai_linux(REAL_LINUX_OUT, aa._entries()))
+    real = REAL_LINUX_OUT.replace("{hub}", str(_root("/home/*/.cache/huggingface/hub", aa._entries())))
+    items = _by_key(aa.parse_ai_linux(real, aa._entries()))
     lm = items["lmstudio"]                                  # "lms" is an alias, not the key
     assert lm["running"] is True and {"port": 1234, "bind": "0.0.0.0"} in lm["listen"] and "alice" in lm["users"]
     ol = items["ollama"]                                    # helper process alias + install path + its own /api/tags
@@ -489,9 +517,75 @@ def test_real_catalogue_matches_like_the_agent(monkeypatch):
     # 8080 answered /v1/models with a model list: claimed only by a product whose own fingerprint is (8080, /v1/models)
     owners = [k for k, it in items.items() if {"port": 8080, "bind": "0.0.0.0"} in it["listen"]]
     assert len(owners) == 1 and (8080, "/v1/models") in {(f["port"], f["path"]) for f in aa._entries()[owners[0]]["fingerprints"]}
-    web = _by_key(aa.parse_ai_linux(REAL_LINUX_OUT.replace('{"data":[{"id":"some-model","object":"model"}]}', "<html>Tomcat</html>"),
+    web = _by_key(aa.parse_ai_linux(real.replace('{"data":[{"id":"some-model","object":"model"}]}', "<html>Tomcat</html>"),
                                     aa._entries()))
     assert not any({"port": 8080, "bind": "0.0.0.0"} in it["listen"] for it in web.values())   # a web page is no AI server
     assert [m["name"] for m in items["model-files"]["models"]] == ["model.safetensors"] and "huggingface" not in items
     assert items["claude-code"]["mcp_servers"][0]["name"] == "filesystem"
     assert items["mcp-config"]["mcp_servers"][0]["name"] == "git"
+
+
+def test_shared_process_name_counts_only_with_the_products_path():
+    """The agent's procKeys: "claude" is Claude (desktop) and Claude Code; the program's folder decides."""
+    entries = {"claude": {"name": "Claude", "procs": ["claude"], "needles": []},
+               "claude-code": {"name": "Claude Code", "procs": ["claude"], "needles": ["claude code", "claude-code"]}}
+    multi = {"claude": ["claude", "claude-code"]}
+    ext = r"C:\Users\HP\.vscode\extensions\anthropic.claude-code-2.1.348-win32-x64\resources\native-binary\claude.exe"
+    assert aa._proc_keys("claude", ext, multi, {}, entries) == ["claude-code"]
+    desk = r"C:\Users\HP\AppData\Local\AnthropicClaude\app-1.0\claude.exe"
+    assert aa._proc_keys("claude", desk, multi, {"claude": ["c:/users/hp/appdata/local/anthropicclaude/app-1.0"]},
+                         entries) == ["claude"]
+    assert aa._proc_keys("claude", "", multi, {}, entries) == []          # no path: no guessing
+    assert aa._proc_keys("ollama", "", {"ollama": ["ollama"]}, {}, {"ollama": {"name": "Ollama"}}) == ["ollama"]
+
+
+@pytest.mark.skipif(shutil.which("powershell") is None, reason="needs Windows PowerShell")
+def test_windows_model_walk_matches_the_agent(tmp_path, monkeypatch):
+    """The agent's aiWalkModels on Windows: an Ollama store by its manifest paths, other roots by their model files
+    (catalogue extensions, at most 4 folders down), names as the agent gives them, the user from C:\\Users\\<user>."""
+    files = {"oll/manifests/registry.ollama.ai/library/llama3/8b": b"{}", "oll/blobs/sha256-1": b"x",
+             "lms/org/repo/model-q4.gguf": b"0123456789", "lms/readme.txt": b"x", "lms/a/b/c/d/too-deep.gguf": b"x",
+             "hub/models--org--repo/snapshots/abc/model.safetensors": b"01234"}
+    for rel, data in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(data)
+    roots = [("ollama", str(tmp_path / "oll"), ".ollama/models", [".gguf"]),
+             ("lmstudio", str(tmp_path / "lms"), ".lmstudio/models", [".gguf", ".safetensors"]),
+             ("model-files", str(tmp_path / "hub"), ".cache/huggingface/hub", [".safetensors"])]
+    monkeypatch.setattr(aa, "_model_roots", lambda entries, osname: roots)
+    script = aa._PS_HEAD + aa._PS_MODELS.format(roots=aa._ps_list(
+        f"{i}|{g}|{','.join(x)}" for i, (_k, g, _l, x) in enumerate(roots))) + aa._PS_FOOT
+    assert ps_safe(script) == (True, "")
+    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"], input=script,
+                         capture_output=True, text=True, timeout=120).stdout
+    items = _by_key(aa.parse_ai_windows([out], {e["key"]: e for e in ENTRIES}))
+    assert items["ollama"]["models"] == [{"name": "llama3:8b", "size_bytes": None, "root_label": ".ollama/models"}]
+    assert items["lmstudio"]["models"] == [{"name": "model-q4.gguf", "size_bytes": 10, "root_label": ".lmstudio/models"}]
+    assert items["model-files"]["models"] == [
+        {"name": "org/repo/model.safetensors", "size_bytes": 5, "root_label": ".cache/huggingface/hub"}]
+    user = str(tmp_path).split("\\")[2] if str(tmp_path)[1:].lower().startswith(":\\users\\") else None
+    assert items["lmstudio"]["users"] == ([user] if user else [])
+
+
+def test_installs_match_like_the_agent():
+    """The agent's ParseWinInstalls + MatchInstall: per-user programs carry their user and version,
+    Appx identifiers match as words or without the vendor prefix, the domain is dropped from users."""
+    rows = aa._install_rows(["reg\x1fOllama version 0.5.1\x1f0.5.1\x1fOllama\x1fcarol",
+                             "appx\x1fMicrosoft.Copilot\x1f1.0.0.0\x1fCN=Microsoft Corporation, O=Microsoft\x1fPC\\dave,erin",
+                             "reg\x1f\x1f1\x1fx\x1f", "short\x1frow"])
+    assert rows == [("reg", "Ollama version 0.5.1", "0.5.1", "Ollama", ["carol"]),
+                    ("appx", "Microsoft.Copilot", "1.0.0.0", "CN=Microsoft Corporation, O=Microsoft", ["dave", "erin"])]
+    entries = {"ollama": {"key": "ollama"}, "copilot": {"key": "copilot"}}
+    matched = {"Ollama version 0.5.1": ["ollama"], "Copilot": ["copilot"]}
+    orig = aa._match_software
+    try:
+        aa._match_software = lambda n, p=None: matched.get(n, [])
+        assert aa._match_install("reg", "Ollama version 0.5.1", "Ollama", entries) == "ollama"
+        assert aa._match_install("appx", "Microsoft.Copilot", "CN=Microsoft Corporation", entries) == "copilot"
+        assert aa._match_install("reg", "Notepad++", "Don Ho", entries) is None
+    finally:
+        aa._match_software = orig
+    items = _by_key(aa.parse_ai_windows([json.dumps({"inst": ["reg\x1fOllama version 0.5.1\x1f0.5.1\x1fOllama\x1fcarol"]})],
+                                        aa._entries()))
+    assert items["ollama"]["version"] == "0.5.1" and items["ollama"]["users"] == ["carol"]
+    assert "install:Ollama version 0.5.1" in items["ollama"]["evidence"]

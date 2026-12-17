@@ -2874,17 +2874,20 @@ def probe_asset_inventory(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
     if not asset.ip_address:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Asset has no IP address to probe")
-    from grc.modules.asset_discovery.services.deep_collect import select_credential, collect_host
+    from grc.modules.asset_discovery.services.deep_collect import (
+        collect_host_finish_after_commit, collect_host_first, credential_for_asset,
+    )
     fam = (asset.os_family or "").lower()
     transport = "linux" if fam.startswith(("linux", "ubuntu", "debian", "rhel", "centos", "fedora")) else "windows"
-    prof = select_credential(db, asset.tenant_id, asset.ip_address, transport)
+    prof = credential_for_asset(db, asset, transport)
     if prof is None:
         return {"collected": False, "error": "No saved login covers this host — connect it once first."}
     try:
-        info = collect_host(db, asset, prof, transport)
+        first = collect_host_first(db, asset, prof, transport)        # login, software, hardware: seconds
+        collect_host_finish_after_commit(db, asset, transport, first)  # the rest fills in after this answer
         db.commit()
         return {"collected": True, "asset_id": asset.id, "os_family": asset.os_family,
-                "software": info.get("software")}
+                "software": first.get("software"), "reading": True}
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         return {"collected": False, "error": str(exc)[:300]}

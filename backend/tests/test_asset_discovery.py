@@ -335,3 +335,26 @@ def test_run_endpoint_has_a_db_backed_concurrency_guard():
     src = _inspect.getsource(router.trigger_run)
     assert "queued" in src and "running" in src and "DiscoveryRun.status" in src, \
         "trigger_run must reject when a run is already queued/running in the DB"
+
+
+def test_tracked_programs_never_match_a_sighting():
+    """A program tracked as its own asset copies its PC's host name and IP. Matching it made the PC "ambiguous"
+    (review queue) on every later sweep, so the PC was never re-read (HP-PC #368 with Git/Bluefin tracked)."""
+    from sqlalchemy.dialects import postgresql
+    from grc.modules.asset_discovery.services import resolver
+    seen = []
+
+    class Q:
+        def filter(self, *c):
+            seen.extend(str(x.compile(dialect=postgresql.dialect())) for x in c)
+            return self
+        def limit(self, n): return self
+        def all(self): return []
+
+    class DB:
+        def query(self, *a): return Q()
+
+    obs = type("O", (), {"raw": {}, "source": "network", "mac_address": None, "fqdn": None,
+                         "host_name": "HP-PC", "ip_address": "192.168.1.3"})()
+    assert resolver._candidates(DB(), 1, obs) == ("", [])
+    assert any("parent_asset_id IS NULL" in s and "asset_type" in s for s in seen)

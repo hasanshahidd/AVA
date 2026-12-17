@@ -196,8 +196,23 @@ def test_agentless_sample_windows_and_linux():
     rows = A.sample(lin, False, m, {"104.18.32.47": ("openai", "ip"), "160.79.104.10": ("anthropic", "ip")})
     assert sorted((r["user"], r["process"], r["service"], r["match"]) for r in rows) == [
         ("alice", "chrome", "openai", "ip"), ("svc", "node", "anthropic", "ip")]
+    lin_exe = lin + "@exes\n2211|/opt/google/chrome/chrome\n"      # Linux: the program path, as the agent gives it
+    assert {r["process"]: r["path"] for r in A.sample(lin_exe, False, m, {"104.18.32.47": ("openai", "ip")})} == {
+        "chrome": "/opt/google/chrome/chrome"}
     mac = f"@conns\n{LSOF}\n@procs\n"
     assert A.sample(mac, False, m, {"104.18.32.47": ("openai", "ip")})[0]["user"] == "alice"
+
+
+def test_agentless_linux_uses_the_hosts_own_lookups_like_the_agent():
+    m = 29_000_000
+    lin = f"@conns\n{SS}\n@procs\n 2211 alice\n  900 svc\n@resolve\napi.openai.com 104.18.32.47\n"
+    server = {"104.18.32.47": ("openai", "ip"), "160.79.104.10": ("anthropic", "ip")}
+    # the host resolved the names itself: only its own addresses count (the server's 160.79.104.10 is not the host's)
+    assert [(r["process"], r["service"]) for r in A.sample(lin, False, m, server)] == [("chrome", "openai")]
+    # no getent on the host (an empty @resolve): the server's lookups stand in
+    assert len(A.sample(lin.split("@resolve")[0], False, m, server)) == 2
+    sh = A.unix_script(["api.openai.com", "bad name;rm -rf /", "claude.ai"])
+    assert ssh_safe(sh) == (True, "") and "getent ahosts" in sh and "rm -rf" not in sh and "claude.ai" in sh
 
 
 def test_agentless_scripts_pass_the_read_only_filters():

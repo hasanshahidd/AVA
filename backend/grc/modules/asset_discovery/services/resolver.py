@@ -65,6 +65,11 @@ def _candidates(db: Session, tenant_id: int, obs: DiscoveryObservation) -> Tuple
     # Ad-hoc pentest targets (status='adhoc', host_name=IP) are not inventory — never merge a sighting into one.
     from grc.modules.vuln_management._adhoc_filter import inventory_assets_only
     base = db.query(ITAsset.id).filter(ITAsset.tenant_id == tenant_id, *inventory_assets_only())
+    # A program tracked as its own asset copies its PC's host name and IP: it is not a machine, so a sighting never
+    # matches it (else the PC itself went to review as "ambiguous" and was never re-read after a program was tracked).
+    from sqlalchemy import or_ as _or_
+    base = base.filter(_or_(ITAsset.parent_asset_id.is_(None), ITAsset.asset_type.is_(None),
+                            ITAsset.asset_type != "application"))
 
     # 1 — external identity (only for sourced observations that carry one)
     src = raw.get("source_system") or obs.source
