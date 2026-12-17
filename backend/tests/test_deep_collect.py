@@ -187,6 +187,26 @@ def test_agent_managed_host_is_never_logged_into(monkeypatch):
     assert called == []
 
 
+
+def test_a_swept_pc_that_got_the_agent_later_is_agent_managed(monkeypatch):
+    """Owner rule (one method per PC): a PC a sweep or connector found first, with an ACTIVE agent bound now, is the
+    agent's; agentless refuses it. A revoked agent hands it back. List pages pass the preloaded ids."""
+    from grc.models import ITAsset
+    from sqlalchemy.orm import Session as _S
+    swept = ITAsset(id=296, tenant_id=1, name="DESKTOP-CE3EFJB", ip_address="10.11.11.212", origin_source="network_sweep")
+    assert dc.agent_managed(swept, {296}) is True
+    assert dc.agent_managed(swept, {5}) is False
+    assert dc.agent_managed(swept) is False                       # not in a session: nothing to ask
+
+    class _Db(_S):
+        def __init__(self, active): super().__init__(); self.active = active
+        def query(self, *a): return _Q((1,) if self.active else None)
+    import sqlalchemy.orm as _orm
+    monkeypatch.setattr(_orm, "object_session", lambda o: _Db(True))
+    assert dc.agent_managed(swept) is True
+    monkeypatch.setattr(_orm, "object_session", lambda o: _Db(False))
+    assert dc.agent_managed(swept) is False
+
 # ── Two machines with one hostname: the second's CIS connection must not clash (it rolled the scan back) ──
 
 class _Q:

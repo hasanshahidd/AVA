@@ -726,9 +726,10 @@ def read_now(db: Session, tenant_id: int, host_id: int) -> bool:
     saved login covers it (the next scan reads it). Never raises: the page that asked must still load."""
     try:
         from grc.models import ITAsset
-        from grc.modules.asset_discovery.services.deep_collect import _credentials_dict, credential_for_asset
+        from grc.modules.asset_discovery.services.deep_collect import (
+            _credentials_dict, agent_managed, credential_for_asset)
         host = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.id == host_id).first()
-        if host is None or not host.ip_address:
+        if host is None or not host.ip_address or agent_managed(host):    # its agent sends its own chats
             return False
         fam = (host.os_family or "").lower()       # as the asset rescan picks it
         transport = "linux" if fam.startswith(("linux", "ubuntu", "debian", "rhel", "centos", "fedora", "darwin", "mac")) \

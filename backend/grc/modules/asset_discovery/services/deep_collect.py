@@ -27,7 +27,7 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -797,9 +797,29 @@ def _start_ai_keys(db: Session, asset: ITAsset, creds: Dict[str, Any], transport
         logger.info("deep_collect: AI keys not started for %s", asset.ip_address, exc_info=True)
 
 
-def agent_managed(asset: ITAsset) -> bool:
-    """The CAIVA agent made this asset and keeps it current: agentless never logs in to it (owner rule)."""
-    return (getattr(asset, "origin_source", None) or "") == "agent"
+def agent_managed(asset: ITAsset, active_agent_ids: Optional[Set[int]] = None) -> bool:
+    """The CAIVA agent keeps this asset current: agentless never logs in to it (owner rule: one method per PC).
+    True when the agent made it, or an active agent is bound to it now (a swept / connector PC that got the agent
+    later). active_agent_ids: the tenant's active-agent asset ids, preloaded by list pages (no query per row)."""
+    if (getattr(asset, "origin_source", None) or "") == "agent":
+        return True
+    if active_agent_ids is not None:
+        return asset.id in active_agent_ids
+    from sqlalchemy.orm import object_session
+    from grc.models import ComplianceAgent
+    db = object_session(asset)
+    if db is None or asset.id is None:
+        return False
+    return db.query(ComplianceAgent.id).filter(
+        ComplianceAgent.tenant_id == asset.tenant_id, ComplianceAgent.asset_id == asset.id,
+        ComplianceAgent.status == "active").first() is not None
+
+
+def active_agent_asset_ids(db: Session, tenant_id: int) -> Set[int]:
+    from grc.models import ComplianceAgent
+    return {r[0] for r in db.query(ComplianceAgent.asset_id).filter(
+        ComplianceAgent.tenant_id == tenant_id, ComplianceAgent.status == "active",
+        ComplianceAgent.asset_id.isnot(None)).all()}
 
 
 def agent_managed_message(asset: ITAsset) -> str:

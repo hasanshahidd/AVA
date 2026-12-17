@@ -1081,8 +1081,9 @@ def list_discovered_devices(
     from grc.modules.asset_discovery.services.deep_collect import (
         transport_for_observation, agentless_port_state,
         service_suggestions_for as _svc_suggest,
-        login_methods_for_observation, login_methods_from, agent_managed,
+        login_methods_for_observation, login_methods_from, agent_managed, active_agent_asset_ids,
     )
+    _agent_ids = active_agent_asset_ids(db, tid)
 
     # ── Recognise already-inventoried machines the moment they are re-discovered ──
     # A PC's IP and even its shown name change between sweeps; what does not
@@ -1175,7 +1176,7 @@ def list_discovered_devices(
             # sweep host is in_inventory yet not managed — it still waits for a password.
             "managed": bool(asset and (getattr(asset, "discovery_state", None) or "") == "managed"),
             # its CAIVA agent keeps it current: agentless never logs in to it
-            "agent_managed": bool(asset and agent_managed(asset)),
+            "agent_managed": bool(asset and agent_managed(asset, _agent_ids)),
             # Defensive: if the asset a device was merged/created into has since
             # been deleted, the row is orphaned — report it as 'unclaimed' so it
             # counts as "needs login", never a ghost "in inventory".
