@@ -3186,6 +3186,13 @@ export const reportingApi = {
     apiClient.post<{ column: string | null; points: { month: string; count: number }[] }>('/reporting/timeline', body),
   /** Assets per Report Builder asset category (credential, uncredential, easm, pci, adhoc). */
   assetCategoryCounts: () => apiClient.get<{ counts: Record<string, number> }>('/reporting/asset-categories'),
+  /** Assets for the builder's picker, scoped to the chosen categories so the picker respects the
+   *  category selection (ad-hoc AI-pentest targets appear only when 'adhoc' is selected). */
+  reportAssets: (categories?: string[]) =>
+    apiClient.get<{ assets: { id: number; name: string; ip_address?: string | null; host_name?: string | null }[] }>(
+      '/reporting/report-assets',
+      { params: categories?.length ? { categories: categories.join(',') } : {} },
+    ),
   exportReport: (body: {
     dataset: string;
     columns: string[];
