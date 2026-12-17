@@ -149,7 +149,16 @@ def test_network_and_database_lanes_are_left_to_the_rescan_button(eng, db, monke
             "asset": {"ip": "10.0.0.1"}, "credentials": {"action": "reuse", "mode": "optional"},
             "routing": {"lane": _l, "selected_find": "nmap"}})
         monkeypatch.setattr(pt, "_is_agent_managed", lambda *x: False)
-        assert afs._vuln(db, 1, a.id)["vuln"].startswith(f"skipped: the {lane} lane is scanned on request only")
+        assert afs._vuln(db, 1, a.id)["vuln"] == afs.MANUAL_ONLY
     assert started == []
     # the Rescan button (no refuse_lanes) still scans the same asset
     assert scan._launch_find_scan(db, a.id, [1], allow_uncredentialed=False, coverage="auto") == {"job_id": 1}
+
+
+def test_a_manual_only_asset_with_cis_done_is_not_reattempted(eng, db, calls, monkeypatch):
+    a = _host(db)
+    monkeypatch.setattr(afs, "_vuln", lambda *x: {"vuln": afs.MANUAL_ONLY})
+    afs._run(eng, 1, a.id, "connect_wizard:snmp", None)
+    afs._run(eng, 1, a.id, "reconnect", None)
+    db.expire_all()
+    assert calls["cis"] == [a.id] and afs.skip_reason(db, db.get(ITAsset, a.id)) == "scanned_before"

@@ -39,6 +39,7 @@ _TERMINAL = ("done", "failed", "cancelled", "canceled")
 # can lock accounts or trip alarms. Their CIS check still runs; their vuln scan stays on the Rescan button.
 # shortcut: lane-level opt-out, until those lanes get a gentle profile; then empty this.
 MANUAL_ONLY_LANES = ("network", "database", "databases")
+MANUAL_ONLY = "manual only (network device / database lane)"
 
 _pool_lock = threading.Lock()
 _pool: Optional[ThreadPoolExecutor] = None
@@ -121,10 +122,12 @@ def _needed(db, asset) -> Dict[str, bool]:
     surprise scans on assets that were connected and scanned before this existed."""
     from grc.models import PentestScanJob
     from grc.models._37_artifact_catalog_tenant_artifacts import CompliancePluginRun
+    pp = asset.platform_properties if isinstance(asset.platform_properties, dict) else {}
+    manual = isinstance(pp.get(KEY), dict) and pp[KEY].get("vuln") == MANUAL_ONLY   # settled: never auto
     return {
         "cis": db.query(CompliancePluginRun.id).filter(CompliancePluginRun.tenant_id == asset.tenant_id,
                                                        CompliancePluginRun.asset_id == asset.id).first() is None,
-        "vuln": db.query(PentestScanJob.id).filter(PentestScanJob.tenant_id == asset.tenant_id,
+        "vuln": not manual and db.query(PentestScanJob.id).filter(PentestScanJob.tenant_id == asset.tenant_id,
                                                    PentestScanJob.asset_id == asset.id).first() is None,
     }
 
@@ -218,6 +221,8 @@ def _vuln(db, tenant_id: int, asset_id: int) -> Dict[str, Any]:
         job = _launch_find_scan(db, asset_id, [tenant_id], allow_uncredentialed=False, coverage="auto",
                                 refuse_lanes=MANUAL_ONLY_LANES)
     except HTTPException as e:   # 409 agent-managed / login required, 422 no scanner or address: honest skip
+        if "scanned on request only" in str(e.detail):
+            return {"vuln": MANUAL_ONLY}
         return {"vuln": f"skipped: {e.detail}"[:300]}
     job_id = (job or {}).get("job_id") or (job or {}).get("id")
     if not job_id:
