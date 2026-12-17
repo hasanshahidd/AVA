@@ -354,13 +354,15 @@ class SettingsIn(BaseModel):
     ai_discovery_enabled: Optional[StrictBool] = None   # omitted = keep
     ai_saas_named_users: Optional[StrictBool] = None
     ai_block_rejected_on_pcs: Optional[StrictBool] = None   # pc_block.py; off by default
+    ai_block_on_linux_mac: Optional[StrictBool] = None      # pc_block.py; off by default, needs the switch above
 
 
 def _settings_view(t) -> Dict[str, bool]:
     s = t.settings or {}
     return {"ai_discovery_enabled": s.get("ai_discovery_enabled", True) is not False,   # same reads as the jobs
             "ai_saas_named_users": s.get("ai_saas_named_users") is True,
-            "ai_block_rejected_on_pcs": s.get("ai_block_rejected_on_pcs") is True}
+            "ai_block_rejected_on_pcs": s.get("ai_block_rejected_on_pcs") is True,
+            "ai_block_on_linux_mac": s.get("ai_block_on_linux_mac") is True}
 
 
 def _tenant_row(db: Session, user: GRCUser):

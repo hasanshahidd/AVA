@@ -43,7 +43,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.5.0"
+const agentVersion = "1.5.1"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -917,12 +917,14 @@ func cisRun(apiToken string) {
 		Software []swReq      `json:"software"`
 		AiUsage  bool         `json:"ai_usage"` // a user asked for older AI history than read so far: read now
 		AiBlock  *[]blockWant `json:"ai_block"` // 1.5.0: rejected AI tools to block here; nil = server did not say
+		// 1.5.1: the tenant turned on "Also block on Linux and Mac"; absent (an older server) = off
+		AiBlockUnix bool `json:"ai_block_unix"`
 	}
 	if json.Unmarshal(rb, &jr) != nil {
 		return
 	}
 	if jr.AiBlock != nil {
-		blockRun(apiToken, *jr.AiBlock) // quick unless the list changed or 5 minutes passed (ai_block.go)
+		blockRun(apiToken, *jr.AiBlock, jr.AiBlockUnix) // quick unless the list changed or 5 minutes passed (ai_block.go)
 	}
 	if jr.AiUsage {
 		usageStart(apiToken)

@@ -7,8 +7,10 @@ the whole wanted state: a tool approved again, an unticked box or the switch tur
 removes its block.
 
 The Windows agent (1.5.0+) stops the tool's processes and adds one outbound Windows Firewall block rule per program,
-named CAIVA-AI-Block-<key>; it never uninstalls or deletes files. Linux and macOS agents only report "not supported"
-for now, and an agentless PC shows the same: an agentless scan cannot block. Each block and unblock a PC reports is
+named CAIVA-AI-Block-<key>; it never uninstalls or deletes files. Linux and macOS agents (1.5.1+) block only when the
+second switch Tenant.settings["ai_block_on_linux_mac"] is on too (off by default; sent to the agent as "ai_block_unix"):
+they stop the tool's processes and remove the execute permission from its program files, putting the exact mode back on
+unblock (no per-program outbound firewall exists there). An agentless PC only reports: an agentless scan cannot block. Each block and unblock a PC reports is
 audit-logged. The rejected tools' web domains export as a CSV block list for the bank's proxy.
 """
 from __future__ import annotations
@@ -25,7 +27,9 @@ from .catalogue import entry
 from .models import AiApproval, AiPcBlock
 
 SETTING = "ai_block_rejected_on_pcs"
-AGENT_MIN = (1, 5, 0)          # first agent that blocks
+SETTING_UNIX = "ai_block_on_linux_mac"
+AGENT_MIN = (1, 5, 0)          # first agent that blocks (Windows)
+UNIX_MIN = (1, 5, 1)           # first agent that blocks on Linux and macOS
 STATES = ("blocked", "unblocked", "failed", "not_supported", "not_found")
 _AUDITED = {"blocked": "ai_inventory.pc_block", "failed": "ai_inventory.pc_block",
             "unblocked": "ai_inventory.pc_unblock"}
@@ -33,15 +37,23 @@ MAX_RESULTS = 200
 
 NO_AGENT = "An agentless scan cannot block programs. Install the CAIVA agent on this PC to block it."
 OLD_AGENT = "The agent on this PC is older than 1.5.0. It blocks once it updates."
-NOT_WINDOWS = "Blocking works on Windows PCs only for now. This PC reports the tool but does not block it."
+UNIX_OFF = ("Blocking on Linux and Mac is off. Turn on \"Also block on Linux and Mac\" in Discovery settings to block "
+            "it on this computer.")
+OLD_UNIX = "The agent on this Linux or Mac computer is older than 1.5.1. It blocks once it updates."
 WAITING = "Waiting for the PC. Its agent checks in every 15 seconds while it is on."
 REMOVING = "No longer blocked here. Waiting for the PC to remove the block."
 
 
-def enabled(db: Session, tenant_id: int) -> bool:
+def enabled(db: Session, tenant_id: int, setting: str = SETTING) -> bool:
     from grc.models import Tenant
     t = db.query(Tenant).filter(Tenant.id == tenant_id).first()
-    return bool(t and (t.settings or {}).get(SETTING) is True)
+    return bool(t and (t.settings or {}).get(setting) is True)
+
+
+def unix_enabled(db: Session, tenant_id: int) -> bool:
+    """ "Also block on Linux and Mac": the job poll's "ai_block_unix"; a 1.5.1 Linux/macOS agent blocks only when it
+    is true (an older server never sends it, so such an agent never blocks by mistake)."""
+    return enabled(db, tenant_id, SETTING_UNIX)
 
 
 def _blockable(key: str) -> bool:
@@ -161,20 +173,31 @@ def _agents_by_asset(db: Session, tenant_id: int, asset_ids: List[int]) -> Dict[
     return out
 
 
-def _pc_state(wanted: bool, row: Optional[AiPcBlock], agent) -> Optional[Dict[str, Any]]:
-    """What the screen shows for one tool on one PC, or None (nothing to show)."""
-    if not wanted:
-        if row is not None and row.state in ("blocked", "failed"):
-            return {"state": "pending", "detail": REMOVING}
-        return None
-    if row is not None and row.state != "unblocked":
-        return {"state": row.state, "detail": row.detail}
+def _cannot_block(agent, unix_on: bool) -> Optional[str]:
+    """Why this PC's agent does not block, or None when it does."""
     if agent is None:
-        return {"state": "not_supported", "detail": NO_AGENT}
-    if _version_tuple(agent.agent_version) < AGENT_MIN:
-        return {"state": "not_supported", "detail": OLD_AGENT}
-    if (agent.os_family or "").lower() not in ("windows", ""):
-        return {"state": "not_supported", "detail": NOT_WINDOWS}
+        return NO_AGENT
+    version = _version_tuple(agent.agent_version)
+    if version < AGENT_MIN:
+        return OLD_AGENT
+    if (agent.os_family or "").lower() in ("windows", ""):
+        return None
+    if version < UNIX_MIN:
+        return OLD_UNIX
+    return None if unix_on else UNIX_OFF
+
+
+def _pc_state(wanted: bool, row: Optional[AiPcBlock], agent, unix_on: bool = False) -> Optional[Dict[str, Any]]:
+    """What the screen shows for one tool on one PC, or None (nothing to show)."""
+    blocked_here = row is not None and row.state in ("blocked", "failed")
+    if not wanted:
+        return {"state": "pending", "detail": REMOVING} if blocked_here else None
+    reason = _cannot_block(agent, unix_on)
+    if reason is not None:
+        # e.g. the Linux/Mac switch was turned off: the agent removes what it did
+        return {"state": "pending", "detail": REMOVING} if blocked_here else {"state": "not_supported", "detail": reason}
+    if row is not None and row.state not in ("unblocked", "not_supported"):
+        return {"state": row.state, "detail": row.detail}
     return {"state": "pending", "detail": WAITING}
 
 
@@ -184,6 +207,7 @@ def pc_status(db: Session, tenant_id: int, key: Optional[str] = None, asset_id: 
     from .service import hosts_with_ai
     key = (key or "").strip().lower() or None
     on = enabled(db, tenant_id)
+    unix_on = enabled(db, tenant_id, SETTING_UNIX)
     amap = approval_map(db, tenant_id)
     rows_q = db.query(AiPcBlock).filter(AiPcBlock.tenant_id == tenant_id)
     if key:
@@ -210,14 +234,14 @@ def pc_status(db: Session, tenant_id: int, key: Optional[str] = None, asset_id: 
         if aid not in wanted_by:
             wanted_by[aid] = set(wanted_keys(db, tenant_id, aid, amap, on))
         row = rows.get((aid, k))
-        st = _pc_state(k in wanted_by[aid], row, agents.get(aid))
+        st = _pc_state(k in wanted_by[aid], row, agents.get(aid), unix_on)
         if st is None:
             continue
         out.append({"host_asset_id": aid, "host_name": names.get(aid), "key": k, "name": (entry(k) or {}).get("name", k),
                     **st, "programs": (row.programs if row else None) or [],
                     "updated_at": row.updated_at.isoformat() if row and row.updated_at and st["state"] == row.state else None})
     dec = _decision(amap, key, None) if key else None
-    return {"enabled": on, "blockable": _blockable(key) if key else None,
+    return {"enabled": on, "unix_enabled": unix_on, "blockable": _blockable(key) if key else None,
             "block_on_pcs": (dec.block_on_pcs is not False) if dec is not None and dec.status == "rejected" else None,
             "pcs": out}
 

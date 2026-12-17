@@ -152,7 +152,8 @@ export function AiApprovalDialog({ target, initial, onClose }: { target: AiAppro
                   : blocks.isError ? 'Whether PCs can block it could not be checked.'
                   : blocks.data?.blockable === false ? 'This item has no program to stop (a library or a file), so it cannot be blocked on PCs.'
                   : !blocks.data?.enabled ? 'Off for your organization. An administrator turns on "Block rejected AI tools on PCs" in Discovery settings.'
-                  : 'Windows PCs with the CAIVA agent stop its programs and block them from the network. Nothing is uninstalled. Linux and Mac PCs and agentless scans only report it.'}
+                  : blocks.data?.unix_enabled ? 'PCs with the CAIVA agent stop its programs: Windows also blocks them from the network, Linux and Mac remove their permission to run. Nothing is uninstalled. Agentless scans only report it.'
+                  : 'Windows PCs with the CAIVA agent stop its programs and block them from the network. Nothing is uninstalled. Linux and Mac computers only report it until "Also block on Linux and Mac" is on.'}
               </span>
             </span>
           </label>

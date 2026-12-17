@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.5.0"
+AGENT_VERSION = "1.5.1"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -1286,10 +1286,11 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
            "ai_usage": bool(agent.asset_id) and wants_reading(db, agent.tenant_id, agent.asset_id)}
     # rejected AI tools this PC's agent (>= 1.5.0) must block: the whole wanted list, so a dropped tool is unblocked;
     # left out when it cannot be read, so the agent changes nothing (ai_inventory/pc_block.py)
-    from grc.modules.ai_inventory.pc_block import wanted_for_agent
+    from grc.modules.ai_inventory.pc_block import unix_enabled, wanted_for_agent
     block = wanted_for_agent(db, agent)
     if block is not None:
         out["ai_block"] = block
+        out["ai_block_unix"] = unix_enabled(db, agent.tenant_id)   # 1.5.1: Linux/macOS block only when this is true
     return out
 
 

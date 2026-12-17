@@ -257,7 +257,7 @@ export function aiTrackEntry(r: AiItem, inventory?: any[] | null): { softwareKey
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 /** Tenant switches (admin:settings:edit): AI discovery on / off, and cloud-AI use under people's names (default: pseudonyms). */
-export type AiSettings = { ai_discovery_enabled: boolean; ai_saas_named_users: boolean; ai_block_rejected_on_pcs: boolean };
+export type AiSettings = { ai_discovery_enabled: boolean; ai_saas_named_users: boolean; ai_block_rejected_on_pcs: boolean; ai_block_on_linux_mac: boolean };
 export const aiSettingsKey = ['ai-inventory', 'settings'] as const;
 export const aiSettings = async () => (await apiClient.get<AiSettings>('/ai-inventory/settings')).data;
 export const saveAiSettings = async (body: Partial<AiSettings>) => (await apiClient.put<AiSettings>('/ai-inventory/settings', body)).data;
@@ -276,8 +276,8 @@ export const PC_BLOCK_LABEL: Record<AiPcBlockState, string> = {
 /** One tool on one PC. programs are file names only. */
 export type AiPcBlock = { host_asset_id: number; host_name: string | null; key: string; name: string; state: AiPcBlockState;
   detail: string | null; programs: string[]; updated_at: string | null };
-/** enabled: the tenant switch; block_on_pcs: the tool's rejection blocks it (null: not rejected for the organization) */
-export type AiPcBlocks = { enabled: boolean; blockable: boolean | null; block_on_pcs: boolean | null; pcs: AiPcBlock[] };
+/** enabled: the tenant switch; unix_enabled: also on Linux and Mac; block_on_pcs: the tool's rejection blocks it (null: not rejected for the organization) */
+export type AiPcBlocks = { enabled: boolean; unix_enabled?: boolean; blockable: boolean | null; block_on_pcs: boolean | null; pcs: AiPcBlock[] };
 export const aiPcBlocksKey = (p: { key?: string; asset_id?: number }) => ['ai-inventory', 'pc-blocks', p.key ?? null, p.asset_id ?? null] as const;
 export const aiPcBlocks = async (p: { key?: string; asset_id?: number }) =>
   (await apiClient.get<AiPcBlocks>('/ai-inventory/pc-blocks', { params: p })).data;

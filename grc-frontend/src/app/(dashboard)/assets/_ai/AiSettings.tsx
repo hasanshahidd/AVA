@@ -13,8 +13,11 @@ const ROWS: { key: keyof AiSettings; label: string; help: string; warn?: string 
     help: 'Off: each person is kept as a pseudonym that cannot be reversed without the server secret.',
     warn: 'Turning this on stores who uses which AI service under their real name. Check your privacy policy and works agreements first.' },
   { key: 'ai_block_rejected_on_pcs', label: 'Block rejected AI tools on PCs',
-    help: "On Windows PCs with the CAIVA agent (1.5.0 or later), a rejected AI tool's programs are stopped and blocked from the network by a Windows Firewall rule. Nothing is uninstalled or deleted. Approving the tool again, or turning this off, removes the block. Linux and Mac PCs and agentless scans only report the tool for now.",
+    help: "On Windows PCs with the CAIVA agent (1.5.0 or later), a rejected AI tool's programs are stopped and blocked from the network by a Windows Firewall rule. Nothing is uninstalled or deleted. Approving the tool again, or turning this off, removes the block. Agentless scans only report the tool.",
     warn: "Turning this on stops people's running programs on their PCs. Each rejection can leave it out with \"Also block on PCs\"." },
+  { key: 'ai_block_on_linux_mac', label: 'Also block on Linux and Mac',
+    help: "Needs the switch above. On Linux and Mac computers with the CAIVA agent (1.5.1 or later, running as root), a rejected AI tool's programs are stopped and their permission to run is removed. These systems cannot block one program from the network, so this is how it is kept from starting again. Nothing is uninstalled or deleted, and the system's own programs are never touched. Approving the tool again, or turning this off, puts each program's permission back exactly as it was.",
+    warn: 'Linux and Mac computers are often servers. Turn this on only when stopping a rejected AI tool on them is agreed.' },
 ];
 
 export function AiSettingsCard() {

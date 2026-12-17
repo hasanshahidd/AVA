@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"avaagent/collectors"
@@ -136,8 +137,8 @@ func TestBlockNotFoundAndNotSupported(t *testing.T) {
 
 func TestBlockInstallExesMatchesOnlyTheToolsNames(t *testing.T) {
 	dir := t.TempDir()
-	for _, p := range []string{`app-1.2\Cursor.exe`, `app-1.2\Updater.exe`, `server.exe`, `a\b\c\d\Cursor.exe`} {
-		full := filepath.Join(dir, p)
+	for _, p := range []string{"app-1.2/Cursor.exe", "app-1.2/Updater.exe", "server.exe", "a/b/c/d/Cursor.exe"} {
+		full := filepath.Join(dir, filepath.FromSlash(p))
 		_ = os.MkdirAll(filepath.Dir(full), 0o755)
 		_ = os.WriteFile(full, []byte("x"), 0o644)
 	}
@@ -150,6 +151,9 @@ func TestBlockInstallExesMatchesOnlyTheToolsNames(t *testing.T) {
 }
 
 func TestBlockSafeNeverWindowsOrSelf(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows paths; Linux and macOS: TestBlockSafeUnixNeverSystemOrSelf")
+	}
 	self, _ := os.Executable()
 	if blockSafe(self) || blockSafe(`C:\Windows\System32\svchost.exe`) || blockSafe(`C:\x\notes.txt`) {
 		t.Fatal("unsafe program accepted")

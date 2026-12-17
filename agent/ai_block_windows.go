@@ -3,6 +3,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -35,3 +37,16 @@ func blockProcs() ([]collectors.AIProc, error) {
 	}
 	return out, nil
 }
+
+// posixBlocker is the Linux/macOS blocker (ai_block_other.go); on Windows it is never used.
+type posixBlocker struct{ err error }
+
+func newPosixBlocker(string) (posixBlocker, error) {
+	return posixBlocker{}, errors.New("not Linux or macOS")
+}
+func (posixBlocker) find([]string) (unixFound, error) {
+	return unixFound{}, errors.New("not Linux or macOS")
+}
+func (posixBlocker) stop([]int)                       {}
+func (posixBlocker) mode(string) (fs.FileMode, error) { return 0, errors.New("not Linux or macOS") }
+func (posixBlocker) chmod(string, fs.FileMode) error  { return errors.New("not Linux or macOS") }

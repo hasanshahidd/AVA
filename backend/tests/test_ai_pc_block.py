@@ -143,3 +143,67 @@ def test_block_list_csv_has_estate_rejections_only(db):
     assert rows[0][0] == "domain"
     assert {r[0] for r in rows[1:]} == {"cursor.com", "cursor.sh"}
     assert rows[1][4] == "'=cmd()"          # a spreadsheet does not run it
+
+
+def test_block_list_keeps_ai_apis_open(db):
+    """Rejecting the chat apps blocks their web chat, never the vendor API the bank's apps and the AI gateway use."""
+    for key in ("chatgpt", "claude", "mistral", "deepseek", "gemini"):
+        db.add(AiApproval(tenant_id=1, catalogue_key=key, asset_id=None, status="rejected", conditions="chat app"))
+    db.commit()
+    domains = {r[0] for r in list(csv.reader(io.StringIO(pc_block.blocklist_csv(db, 1))))[1:]}
+    assert {"chatgpt.com", "claude.ai", "chat.mistral.ai", "chat.deepseek.com", "gemini.google.com"} <= domains
+    assert not domains & {"openai.com", "anthropic.com", "mistral.ai", "deepseek.com", "generativelanguage.googleapis.com"}
+
+
+def _unix(db, on=True):
+    t = db.get(Tenant, 1)
+    t.settings = {**(t.settings or {}), pc_block.SETTING_UNIX: on}
+    db.commit()
+
+
+def test_linux_and_mac_block_only_with_their_own_switch_and_agent_1_5_1(db):
+    _switch(db)
+    _reject(db)
+    assert pc_block.unix_enabled(db, 1) is False                    # off by default
+    old, mac, lin = (host(db, name=n, host_name=n) for n in ("old-mac", "mac", "lin"))
+    for h in (old, mac, lin):
+        collect(db, h, [{"key": "cursor", "user": "alice"}], "agent")
+    _agent(db, old.id, "1.5.0", "darwin")
+    mac_agent = _agent(db, mac.id, "1.5.1", "darwin")
+    _agent(db, lin.id, "1.5.1", "linux")
+
+    by = {p["host_name"]: p for p in pc_block.pc_status(db, 1, key="cursor")["pcs"]}
+    assert by["old-mac"]["detail"] == pc_block.OLD_UNIX
+    assert by["mac"]["state"] == by["lin"]["state"] == "not_supported" and by["mac"]["detail"] == pc_block.UNIX_OFF
+    assert pc_block.pc_status(db, 1, key="cursor")["unix_enabled"] is False
+
+    _unix(db)
+    assert pc_block.unix_enabled(db, 1) is True
+    by = {p["host_name"]: p for p in pc_block.pc_status(db, 1, key="cursor")["pcs"]}
+    assert by["mac"]["state"] == by["lin"]["state"] == "pending" and by["old-mac"]["detail"] == pc_block.OLD_UNIX
+    pc_block.record_results(db, mac_agent, [{"key": "cursor", "state": "blocked", "programs": ["Cursor"]}])
+    assert pc_block.pc_status(db, 1, asset_id=mac.id)["pcs"][0]["state"] == "blocked"
+
+    # switch turned off: shown as being removed until the agent reports it put the permission back
+    _unix(db, False)
+    assert pc_block.pc_status(db, 1, asset_id=mac.id)["pcs"][0]["detail"] == pc_block.REMOVING
+    pc_block.record_results(db, mac_agent, [{"key": "cursor", "state": "unblocked"}])
+    assert pc_block.pc_status(db, 1, asset_id=mac.id)["pcs"][0]["detail"] == pc_block.UNIX_OFF
+
+
+def test_the_job_poll_tells_the_agent_whether_linux_and_mac_block(db, monkeypatch):
+    from grc.models import CompliancePlugin, CompliancePluginRun
+    from grc.routers import agents_router
+    import grc.modules.ai_observability.local_usage as lu
+    for m in (CompliancePlugin, CompliancePluginRun):
+        m.__table__.create(db.get_bind(), checkfirst=True)
+    _switch(db)
+    _reject(db)
+    ag = _agent(db, host(db).id, "1.5.1", "linux")
+    monkeypatch.setattr(agents_router, "_agent_by_api_token", lambda *a, **k: ag)
+    monkeypatch.setattr(agents_router, "_software_requests", lambda *a, **k: [])
+    monkeypatch.setattr(lu, "wants_reading", lambda *a, **k: False)
+    out = agents_router.agent_jobs("Bearer x", db)
+    assert out["ai_block"] == [{"key": "cursor", "name": "Cursor"}] and out["ai_block_unix"] is False
+    _unix(db)
+    assert agents_router.agent_jobs("Bearer x", db)["ai_block_unix"] is True

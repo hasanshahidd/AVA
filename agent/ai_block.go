@@ -7,7 +7,9 @@
 // Windows: stop the tool's running processes, and add one outbound Windows Firewall block rule per program, all
 // named CAIVA-AI-Block-<key>. Unblock deletes the rules of that name. Nothing is ever uninstalled or deleted.
 // Programs are the tool's running processes (matched exactly as the AI sweep matches them) plus .exe files named
-// like its processes in its catalogue install folders. Linux and macOS report "not_supported" (report-only).
+// like its processes in its catalogue install folders. Linux and macOS (1.5.1, only when the server says the
+// "Also block on Linux and Mac" switch is on) stop the processes and remove the execute permission from the tool's
+// program files, putting the saved mode back exactly on unblock (ai_block_posix.go).
 //
 // What was done is kept next to agent.json (ai-block.json, with full program paths: they stay on this PC) and only
 // changes are posted to /api/agents/ai-block-results (program FILE names only). A pass runs when the list changes,
@@ -52,9 +54,10 @@ type blockWant struct {
 
 // blockApplied is what this PC did for one key (persisted).
 type blockApplied struct {
-	State    string   `json:"state"`
-	Detail   string   `json:"detail,omitempty"`
-	Programs []string `json:"programs,omitempty"` // full paths: never sent
+	State    string            `json:"state"`
+	Detail   string            `json:"detail,omitempty"`
+	Programs []string          `json:"programs,omitempty"` // full paths: never sent
+	Modes    map[string]uint32 `json:"modes,omitempty"`    // Linux/macOS: path -> its mode before the block
 }
 
 type blockResult struct {
@@ -238,18 +241,35 @@ func blockUniq(paths []string) []string {
 
 func blockStatePath() string { return filepath.Join(filepath.Dir(statePath()), "ai-block.json") }
 
-func blockLoad() map[string]blockApplied {
+// blockLoad: a state file that cannot be read stops the pass: on Linux/macOS it holds the modes to put back, and
+// starting over would record already-changed modes as the originals.
+func blockLoad() (map[string]blockApplied, error) {
 	m := map[string]blockApplied{}
-	if b, err := os.ReadFile(blockStatePath()); err == nil {
-		_ = json.Unmarshal(b, &m)
+	b, err := os.ReadFile(blockStatePath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return m, nil
 	}
-	return m
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("%s is damaged: %w", blockStatePath(), err)
+	}
+	return m, nil
 }
 
+// blockSave writes a new file and renames it over the old one, so a crash never leaves half a file.
 func blockSave(m map[string]blockApplied) error {
-	b, _ := json.Marshal(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
 	_ = os.MkdirAll(filepath.Dir(blockStatePath()), 0o700)
-	return os.WriteFile(blockStatePath(), b, 0o600)
+	tmp := blockStatePath() + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, blockStatePath())
 }
 
 var (
@@ -258,40 +278,55 @@ var (
 	blockLastAt time.Time
 )
 
-func blockSig(want []blockWant) string {
+func blockSig(want []blockWant, unixOn bool) string {
 	ks := make([]string, 0, len(want))
 	for _, w := range want {
 		ks = append(ks, w.Key)
 	}
 	sort.Strings(ks)
-	return strings.Join(ks, ",")
+	return fmt.Sprintf("%t|%s", unixOn, strings.Join(ks, ","))
 }
 
-// blockRun applies the poll's list when it changed, or every blockEvery while it is not empty.
-func blockRun(apiToken string, want []blockWant) {
+// blockRun applies the poll's list when it (or the Linux/Mac switch) changed, or every blockEvery while it is not empty.
+func blockRun(apiToken string, want []blockWant, unixOn bool) {
 	blockMu.Lock()
 	defer blockMu.Unlock()
-	sig := blockSig(want)
+	sig := blockSig(want, unixOn)
 	if sig == blockLast && (len(want) == 0 || time.Since(blockLastAt) < blockEvery) {
 		return
 	}
-	applied := blockLoad()
+	applied, err := blockLoad()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "AI block: nothing changed:", err)
+		return
+	}
 	if len(want) == 0 && len(applied) == 0 {
 		blockLast, blockLastAt = sig, time.Now()
 		return
 	}
-	var b blocker = noBlocker{}
-	if runtime.GOOS == "windows" && len(want) > 0 {
-		wb, err := newWinBlocker(apiToken)
-		if err != nil {
-			b = noBlocker{err: err}
-		} else {
-			b = wb
+	var next map[string]blockApplied
+	var results []blockResult
+	if runtime.GOOS == "windows" {
+		var b blocker = winBlocker{} // unblock only: no catalogue needed
+		if len(want) > 0 {
+			if wb, err := newWinBlocker(apiToken); err != nil {
+				b = noBlocker{err: err}
+			} else {
+				b = wb
+			}
 		}
-	} else if runtime.GOOS == "windows" {
-		b = winBlocker{} // unblock only: no catalogue needed
+		next, results = blockReconcile(runtime.GOOS, want, applied, b)
+	} else {
+		var b unixBlocker = posixBlocker{} // unblock only: no catalogue needed
+		if len(want) > 0 && unixOn {
+			if pb, err := newPosixBlocker(apiToken); err != nil {
+				b = posixBlocker{err: err}
+			} else {
+				b = pb
+			}
+		}
+		next, results = blockReconcileUnix(want, applied, unixOn, b, blockSave)
 	}
-	next, results := blockReconcile(runtime.GOOS, want, applied, b)
 	if len(results) > 0 {
 		_, code, err := post(base()+"/api/agents/ai-block-results", apiToken, map[string]any{"results": results})
 		if err != nil || code != 200 {
@@ -341,8 +376,11 @@ func newWinBlocker(apiToken string) (winBlocker, error) {
 		procs: blockProcs}, nil
 }
 
-// blockSafe: never this agent, never Windows itself.
+// blockSafe: never this agent, never the operating system itself.
 func blockSafe(exe string) bool {
+	if runtime.GOOS != "windows" {
+		return blockSafeUnix(exe)
+	}
 	if exe == "" || !strings.HasSuffix(strings.ToLower(exe), ".exe") {
 		return false
 	}
@@ -398,12 +436,7 @@ func blockInstallExes(loc string, e *collectors.AIEntry) []string {
 	if e == nil {
 		return nil
 	}
-	names := map[string]bool{}
-	for _, p := range e.Procs {
-		if n := collectors.ProcName(p); n != "" && !aiGenericName(n) {
-			names[n] = true
-		}
-	}
+	names := blockToolNames(e)
 	root := loc
 	if strings.HasSuffix(strings.ToLower(loc), ".exe") {
 		root = filepath.Dir(loc)
