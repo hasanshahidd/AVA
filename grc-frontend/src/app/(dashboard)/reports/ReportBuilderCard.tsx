@@ -41,6 +41,19 @@ const ASSET_CATEGORIES: { value: string; label: string }[] = [
 ];
 
 
+// Asset names are often long URLs (repo / web pentest targets) that all share a
+// `https://github.com/…` prefix, so the picker truncates them to the same text. Show
+// the distinguishing part — the path (owner/repo) or host — first, so rows stay legible.
+function readableAssetName(name: string): string {
+  try {
+    const u = new URL(name);
+    const path = u.pathname.replace(/^\/+|\/+$/g, '');
+    return path ? `${path} · ${u.hostname}` : u.hostname;
+  } catch {
+    return name;
+  }
+}
+
 // Operators offered per filter UI-type — a safe subset of what the backend
 // (_build_condition) accepts for each column kind.
 const OPS: Record<ReportFilterType, { value: string; label: string }[]> = {
@@ -97,7 +110,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
 
   const [dataset, setDataset] = useState('');
   const [assetCategories, setAssetCategories] = useState<string[]>(['credential', 'uncredential', 'easm', 'pci']);
-  const showScope = dataset === 'assets' || dataset === 'sbp_inventory';
+  const showScope = dataset === 'assets' || dataset === 'sbp_inventory' || dataset === 'vulnerabilities';
   // How Ava sees each asset, with the live count the report would include for it.
   const { data: categoryCounts } = useQuery({
     queryKey: ['report-asset-category-counts'],
@@ -127,9 +140,14 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
   // across dataset switches so one asset's SBP row, vulns, CIS results… can be pulled in turn.
   const showAssets = !!meta?.asset_scoped;
   const [assetIds, setAssetIds] = useState<string[]>([]);
+  // The picker respects the category selection: when categories are shown, pull assets
+  // scoped to them (so ad-hoc targets appear only when 'adhoc' is ticked), else all assets.
   const { data: assetList, isLoading: assetsLoading } = useQuery({
-    queryKey: ['report-assets'],
-    queryFn: async () => (await assetsApi.getAll({ limit: 2000 })).data,
+    queryKey: ['report-assets', showScope ? assetCategories.join(',') : 'all'],
+    queryFn: async (): Promise<ITAsset[]> =>
+      showScope
+        ? ((await reportingApi.reportAssets(assetCategories)).data.assets as unknown as ITAsset[])
+        : (await assetsApi.getAll({ limit: 2000 })).data,
     enabled: showAssets,
   });
   const assetOptions = useMemo(
@@ -141,7 +159,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
           || !['uncredential', 'easm'].includes(String((a as any).scan_mode || '')))
         .map((a: ITAsset) => ({
         value: String(a.id),
-        label: [a.name || `Asset ${a.id}`, a.ip_address || a.host_name].filter(Boolean).join(' · '),
+        label: [readableAssetName(a.name || `Asset ${a.id}`), a.ip_address || a.host_name].filter(Boolean).join(' · '),
       })),
     [assetList, dataset],
   );
@@ -226,7 +244,9 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
       filters: [],
       logic: 'AND',
       assetCategories:
-        meta.key === 'assets' || meta.key === 'sbp_inventory' ? assetCategories : undefined,
+        meta.key === 'assets' || meta.key === 'sbp_inventory' || meta.key === 'vulnerabilities'
+          ? assetCategories
+          : undefined,
       assetIds: pickedAssets,
       labels: meta.labels,
     });

@@ -1501,12 +1501,35 @@ def _asset_scan_mode(obj: Any) -> Optional[str]:
     return None
 
 
+def _apply_vuln_asset_categories(q, categories: Optional[List[str]]):
+    """Scope the Vulnerabilities dataset by asset category (the same marks as the
+    assets report): a finding is kept when it is linked to an asset in a selected
+    category. The ad-hoc category admits the AI-pentest targets the register hides
+    by default (see _default_scope, which skips exclude_adhoc when 'adhoc' is chosen).
+
+    Non-regressive: empty, the full inventory set, or all categories apply NO link
+    narrowing, so manual (unlinked) register entries survive exactly as before. Only
+    a strict subset narrows to that subset's assets."""
+    db = q.session
+    cats = {c.strip().lower() for c in (categories or [])
+            if isinstance(c, str) and c.strip().lower() in _ASSET_CATEGORIES}
+    inv = cats & set(_INVENTORY_CATEGORIES)
+    if not cats or inv == set(_INVENTORY_CATEGORIES):
+        return q  # default scope governs the ad-hoc dimension and keeps unlinked manual entries
+    asset_ids = _apply_asset_categories(db.query(ITAsset.id), ITAsset, list(cats))
+    linked = (db.query(VulnerabilityAssetLink.vulnerability_id)
+              .filter(VulnerabilityAssetLink.asset_id.in_(asset_ids)))
+    return q.filter(Vulnerability.id.in_(linked))
+
+
 def _apply_asset_categories(q, model: Any, categories: Optional[List[str]]):
     """Scope an ITAsset report dataset to a UNION of discovery categories the user
     marks in the report builder: credential | uncredential | easm | pci | adhoc.
     None/empty = inventory default (all categories except ad-hoc pentest targets).
     Ad-hoc are transient AI-pentest targets (status/last_seen_source), never
     inventory. The scan-mode predicates mirror assets_router.list_assets exactly."""
+    if model is Vulnerability:
+        return _apply_vuln_asset_categories(q, categories)
     if model is not ITAsset:
         return q
     A = ITAsset
@@ -1552,6 +1575,24 @@ def asset_category_counts(db: Session = Depends(get_db), user=Depends(require_au
                        for c in _ASSET_CATEGORIES}}
 
 
+@router.get("/report-assets")
+def report_assets(categories: Optional[str] = None, db: Session = Depends(get_db),
+                  user=Depends(require_auth)) -> Dict[str, Any]:
+    """Assets the report builder's asset picker may offer, scoped to the chosen
+    categories (comma-separated) so one picker respects the other: ad-hoc AI-pentest
+    targets appear only when 'adhoc' is selected, inventory otherwise. Reuses the
+    exact category predicate the report applies, so the picker never offers an asset
+    the category selection would exclude."""
+    if not _user_can(user, db, SERVER_DATASETS["assets"].permissions):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to asset reports.")
+    cats = [c.strip() for c in (categories or "").split(",") if c.strip()] or None
+    q = _tenant_scope(db.query(ITAsset), ITAsset, user, db)
+    q = _apply_asset_categories(q, ITAsset, cats)
+    rows = q.order_by(ITAsset.name).limit(2000).all()
+    return {"assets": [{"id": a.id, "name": a.name, "ip_address": a.ip_address,
+                        "host_name": a.host_name} for a in rows]}
+
+
 def _asset_key_col(model: Any):
     """The column that ties a dataset row to an ITAsset id, else None (not asset-based)."""
     if model is ITAsset:
@@ -1591,7 +1632,10 @@ def _default_scope(q, model: Any, body: Any):
         # not findings; open by default, closed reachable with a Status filter.
         from ..modules.vuln_management._adhoc_filter import exclude_adhoc
         from ..modules.vuln_management.dedup_count import real_findings_only, RESOLVED_STATUSES
-        q = q.filter(exclude_adhoc(db), real_findings_only())
+        cats = {str(c).strip().lower() for c in (getattr(body, "asset_categories", None) or [])}
+        q = q.filter(real_findings_only())
+        if "adhoc" not in cats:  # register hides AI-pentest targets by default; the ad-hoc category admits them
+            q = q.filter(exclude_adhoc(db))
         if not has_status_filter:
             q = q.filter(or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES)))
         return q
