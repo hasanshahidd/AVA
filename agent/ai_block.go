@@ -375,13 +375,12 @@ func (w winBlocker) find(keys []string) (map[string][]string, map[string][]int, 
 			continue
 		}
 		for _, k := range w.idx.procKeys(p) {
-			if !want[k] || (p.Path != "" && !blockSafe(p.Path)) {
+			// an unreadable path (a protected process) is never stopped: blockSafe can't vouch for it
+			if !want[k] || p.Path == "" || !blockSafe(p.Path) {
 				continue
 			}
 			pids[k] = append(pids[k], p.PID)
-			if p.Path != "" {
-				exes[k] = append(exes[k], p.Path)
-			}
+			exes[k] = append(exes[k], p.Path)
 		}
 	}
 	for _, o := range w.idx.installPaths {

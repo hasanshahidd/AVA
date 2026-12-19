@@ -264,7 +264,7 @@ def post_approval(body: ApprovalIn, db: Session = Depends(get_db), user: GRCUser
         raise HTTPException(400, str(e))
 
 
-@router.get("/pc-blocks")
+@router.get("/pc-blocks", dependencies=[Depends(require_tenant_permission(GOVERNANCE))])
 def pc_blocks(key: Optional[str] = Query(None, max_length=64), asset_id: Optional[int] = None,
               db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     """Blocking of rejected AI tools on PCs: per PC and tool, blocked / failed / not supported / not found / pending,
@@ -275,7 +275,7 @@ def pc_blocks(key: Optional[str] = Query(None, max_length=64), asset_id: Optiona
     return pc_status(db, _tenant(db, user), key=key, asset_id=asset_id)
 
 
-@router.get("/block-list.csv")
+@router.get("/block-list.csv", dependencies=[Depends(require_tenant_permission(GOVERNANCE))])
 def block_list_csv(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     """The web domains of the AI tools rejected for the whole organization, as a CSV block list for a proxy."""
     from fastapi.responses import Response
