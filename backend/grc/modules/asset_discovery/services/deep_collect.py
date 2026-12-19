@@ -1107,7 +1107,7 @@ def _read_apps(asset: ITAsset, creds: Dict[str, Any], transport: str, details_du
     elif transport != "wmi":
         try:
             from grc.modules.compliance_plugins.runners.ssh_runner import _is_command_safe
-            from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client
+            from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client, with_sudo
             from grc.services.agentless_apps import read_linux_apps
             client = _ssh_client(creds, 30)   # one login for every product; full output (the check runner keeps 8 KB)
 
@@ -1115,7 +1115,7 @@ def _read_apps(asset: ITAsset, creds: Dict[str, Any], transport: str, details_du
                 safe, why = _is_command_safe(script)   # the same read-only gate every SSH check passes
                 if not safe:
                     raise RuntimeError(why)
-                _in, out, _err = client.exec_command(script, timeout=120)
+                _in, out, _err = client.exec_command(with_sudo(script), timeout=120)
                 return out.read().decode("utf-8", errors="replace")
             try:
                 changed = bool(read_linux_apps(_ssh, asset))

@@ -518,10 +518,10 @@ def _ssh_exec(credentials: dict, script: str, timeout: int = 90) -> str:
     safe, reason = _is_command_safe(script)
     if not safe:
         raise RuntimeError(reason)
-    from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client
+    from grc.modules.compliance_plugins.services.agentless_inventory import _ssh_client, with_sudo
     client = _ssh_client(credentials, min(timeout, 30))   # the house SSH login (host-key policy, keys)
     try:
-        _in, out, _err = client.exec_command(script, timeout=timeout)
+        _in, out, _err = client.exec_command(with_sudo(script), timeout=timeout)
         return out.read().decode("utf-8", errors="replace")
     finally:
         try:

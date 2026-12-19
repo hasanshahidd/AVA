@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import re
+import shlex
 from typing import Any, Optional
 
 from sqlalchemy.orm import Session
@@ -402,7 +403,7 @@ def collect_linux(credentials: dict, timeout: int = 30) -> tuple[list[dict[str, 
     or raises RuntimeError on connection/auth failure."""
     client = _ssh_client(credentials, timeout)
     try:
-        _in, out, _err = client.exec_command(_LINUX_PROBE_SH, timeout=timeout)
+        _in, out, _err = client.exec_command(with_sudo(_LINUX_PROBE_SH), timeout=timeout)
         stdout = out.read().decode("utf-8", errors="replace")
     finally:
         try:
@@ -410,6 +411,14 @@ def collect_linux(credentials: dict, timeout: int = 30) -> tuple[list[dict[str, 
         except Exception:  # noqa: BLE001
             pass
     return _parse_linux(stdout), _parse_hardware_linux(stdout)
+
+
+def with_sudo(script: str) -> str:
+    """`script` as root when the login has passwordless sudo, else as the login, unchanged.
+    Root reads what the agent (root) reads: `sshd -T`, other users' home folders. `sudo -n`
+    fails fast and never prompts (the oscap runner's probe); a requiretty sudoers fails it too."""
+    return ("if sudo -n true 2>/dev/null; then exec sudo -n \"$(command -v bash || echo /bin/sh)\" -c "
+            + shlex.quote(script) + "; fi\n" + script)
 
 
 def _ssh_client(credentials: dict, timeout: int = 30):
@@ -1598,35 +1607,9 @@ def collect_linux_deep(credentials: dict, timeout: int = 45) -> dict[str, dict]:
     if not host or not user or not (password or pkey_pem):
         return {}
 
-    client = paramiko.SSHClient()
+    client = _ssh_client(credentials, timeout)
     try:
-        client.load_system_host_keys()
-    except Exception:  # noqa: BLE001
-        pass
-    if credentials.get("ssh_known_hosts"):
-        try:
-            client.get_host_keys().load(io.StringIO(credentials["ssh_known_hosts"]))
-        except Exception:  # noqa: BLE001
-            pass
-    accept_unknown = str(credentials.get("ssh_accept_unknown_hosts", "")).lower() in ("1", "true", "yes")
-    client.set_missing_host_key_policy(
-        paramiko.AutoAddPolicy() if accept_unknown else paramiko.RejectPolicy()
-    )
-    try:
-        kwargs: dict[str, Any] = dict(
-            hostname=host, port=int(credentials.get("ssh_port") or 22),
-            username=user, timeout=timeout, banner_timeout=timeout,
-            auth_timeout=timeout, look_for_keys=False, allow_agent=False,
-        )
-        if pkey_pem:
-            try:
-                kwargs["pkey"] = paramiko.RSAKey.from_private_key(io.StringIO(pkey_pem))
-            except paramiko.SSHException:
-                kwargs["pkey"] = paramiko.Ed25519Key.from_private_key(io.StringIO(pkey_pem))
-        else:
-            kwargs["password"] = password
-        client.connect(**kwargs)
-        _in, out, _err = client.exec_command(_LINUX_DEEP_SH, timeout=timeout)
+        _in, out, _err = client.exec_command(with_sudo(_LINUX_DEEP_SH), timeout=timeout)
         stdout = out.read().decode("utf-8", errors="replace")
         stderr = _err.read().decode("utf-8", errors="replace")
     finally:
