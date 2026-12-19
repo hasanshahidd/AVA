@@ -1246,6 +1246,11 @@ def deep_collect_run(db: Session, run_id: int) -> Dict[str, int]:
     from grc.services.agentless_jobs import workers
     with ThreadPoolExecutor(max_workers=workers("host"), thread_name_prefix="run-host") as ex:
         outcomes = list(ex.map(lambda ids: _collect_run_host(bind, tenant_id, run_id, *ids), host_ids))
+    # first CIS + vuln scan of each host logged in to, as every other agentless connect (each host committed above)
+    from grc.services import agentless_first_scans
+    for (asset_id, _obs_id), outcome in zip(host_ids, outcomes):
+        if outcome == "collected":
+            agentless_first_scans.fire_first_scans_for(db, asset_id, "discovery_campaign")
     return {k: outcomes.count(k) for k in ("collected", "failed", "skipped")}
 
 
