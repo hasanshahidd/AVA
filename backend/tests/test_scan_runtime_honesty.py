@@ -48,6 +48,30 @@ def test_nothing_recorded_outside_a_scan_job():
     assert svc._scan_gap_verdict(0) == (None, None)
 
 
+def test_tool_self_reported_partial_coverage_lands_on_the_job_note():
+    (st, note), _ = _run([{"error": None, "stdout": "{}", "stderr":
+                           "noise\nAVA-PARTIAL: semgrep scanned 900 of 2500 in-scope files within its 900s budget"}])
+    assert st is None and "Partial coverage" in note and "semgrep scanned 900 of 2500" in note
+
+
+def test_tool_cut_off_by_a_cap_is_reported_partial_not_missing():
+    svc._scan_watch_start()
+    try:
+        svc._scan_watch_note({"error": None, "stdout": "x"})
+        svc._scan_watch_partial("detect-secrets timed out at its 900s cap")
+        st, note = svc._scan_gap_verdict(5)
+        assert st is None and "detect-secrets timed out at its 900s cap" in note
+    finally:
+        svc._scan_watch_stop()
+
+
+def test_partial_outside_a_scan_job_is_ignored():
+    svc._scan_watch_stop()
+    svc._scan_watch_partial("semgrep scanned 1 of 2")
+    svc._scan_watch_note({"error": None, "stderr": "AVA-PARTIAL: semgrep scanned 1 of 2"})
+    assert svc._scan_gap_verdict(0) == (None, None)
+
+
 def test_wrapper_keeps_the_tool_result_and_records(monkeypatch):
     monkeypatch.setattr(svc, "_lane_container_run_raw", lambda *a, **k: {"stdout": "", "stderr": "", "rc": 127,
                                                                           "error": "docker: command not found"})
@@ -58,3 +82,20 @@ def test_wrapper_keeps_the_tool_result_and_records(monkeypatch):
         assert svc._scan_gap_verdict(0)[0] == "failed"
     finally:
         svc._scan_watch_stop()
+
+def test_saved_github_credential_reaches_the_clone(monkeypatch):
+    # _repo_token_for hands a saved GitHub PAT over as "gh_token"; the clone must use it (private repos).
+    seen = {}
+
+    def fake_run(argv, env=None, **kw):
+        seen["token"] = env.get("AVA_GIT_TOKEN")
+        seen["askpass"] = env.get("GIT_ASKPASS")
+        class R:
+            returncode, stderr = 1, "fatal: nope"
+        return R()
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(svc.subprocess, "run", fake_run)
+    assert svc._clone_repo_target("https://github.com/o/private", {"type": "token", "gh_token": "ghp_test"}) is None
+    assert seen == {"token": "ghp_test", "askpass": seen["askpass"]} and seen["askpass"]
