@@ -461,10 +461,13 @@ def enrich_inventory(db: Session, raw_items: list) -> list:
     # Prefix dedup: when both 'postgresql-18' (registry, versioned) and
     # 'postgresql' (bare listening process) survive, keep only the
     # versioned one — they're the same product detected by two layers.
+    # Only a listening process folds: installed entries (dpkg/rpm/registry)
+    # are each a real package ('apt' next to 'apt-utils').
     keys = {e["software_key"] for e in staged}
     deduped = [
         e for e in staged
-        if not any(k != e["software_key"] and k.startswith(e["software_key"] + "-")
+        if e["source"] != "listening_process"
+        or not any(k != e["software_key"] and k.startswith(e["software_key"] + "-")
                    for k in keys)
     ]
     enriched: list = []
