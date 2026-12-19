@@ -799,7 +799,7 @@ elif command -v nft >/dev/null 2>&1; then echo "tool=nftables"; echo "rules=$(nf
 elif command -v iptables >/dev/null 2>&1; then echo "tool=iptables"; echo "rules=$(iptables -S 2>&1 | grep -c .)"; fi
 sec selinux; { command -v getenforce >/dev/null 2>&1 && getenforce 2>/dev/null; } || echo '__NA__'
 sec apparmor; { command -v aa-status >/dev/null 2>&1 && aa-status 2>&1 | head -n 3; } || echo '__NA__'
-sec sshd; { command -v sshd >/dev/null 2>&1 && sshd -T 2>&1 | grep -iE '^(permitrootlogin|passwordauthentication|permitemptypasswords|x11forwarding|port|protocol) '; } || echo '__NA__'
+sec sshd; if command -v sshd >/dev/null 2>&1; then o=$(sshd -T 2>&1); printf '%s\n' "$o" | grep -iE '^(permitrootlogin|passwordauthentication|permitemptypasswords|x11forwarding|port|protocol) ' || printf '%s\n' "$o" | head -n 3; else echo '__NA__'; fi
 sec users; getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<65534 {print $1":"$3":"$7}'
 sec sudoers; { test -d /etc/sudoers.d && ls /etc/sudoers.d 2>/dev/null | grep -vc '^README$'; } || echo 0
 sec sec_updates
@@ -1096,7 +1096,9 @@ def collect_windows_wmi_deep(credentials: dict) -> dict[str, dict]:
 
 # ── Linux deep-probe parsing ────────────────────────────────────────────────
 _PERM_HINTS = ("permission denied", "must be root", "operation not permitted",
-               "/dev/mem", "are you root", "access denied", "not permitted")
+               "/dev/mem", "are you root", "access denied", "not permitted",
+               "no hostkeys available")   # `sshd -T` as a non-root login
+_SSHD_KEYS = ("permitrootlogin", "passwordauthentication", "permitemptypasswords", "x11forwarding", "port", "protocol")
 _LSBLK_KV_RE = re.compile(r'(\w+)="([^"]*)"')
 
 
@@ -1392,7 +1394,7 @@ def _parse_deep_linux(stdout: str) -> dict[str, dict]:
         parsed_sshd: dict[str, str] = {}
         for line in sshd_body.splitlines():
             k, _, v = line.strip().partition(" ")
-            if k:
+            if k.lower() in _SSHD_KEYS:   # never an error line ("no hostkeys available") as a setting
                 parsed_sshd[k.lower()] = v.strip()
         sshd_data = parsed_sshd or None
     result["ssh_config"] = _lin_wrap(sshd_body, sshd_data)

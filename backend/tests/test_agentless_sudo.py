@@ -73,3 +73,27 @@ def test_deep_probe_tries_sudo(sent):
 def test_ai_reads_try_sudo(sent):
     ai_agentless._ssh_exec({"ssh_host": "h"}, "ls /home")
     assert sent == [ai.with_sudo("ls /home")]
+
+
+# sshd present but `sshd -T` refused without root: "requires elevated privileges", never "tool not present".
+def test_sshd_without_root_is_permission_denied_not_missing():
+    out = ai._parse_deep_linux("@@SEC:sshd@@\nno hostkeys available -- exiting.\n")
+    assert out["ssh_config"]["status"] == ai.PERMISSION_DENIED and not out["ssh_config"].get("data")
+
+
+def test_sshd_as_root_keeps_only_the_settings():
+    out = ai._parse_deep_linux("@@SEC:sshd@@\nport 22\npermitrootlogin no\n")
+    assert out["ssh_config"]["data"] == {"port": "22", "permitrootlogin": "no"}
+
+
+@pytest.mark.skipif(not _POSIX_BASH, reason="needs a POSIX bash")
+def test_probe_keeps_the_sshd_error_text(tmp_path):
+    line = next(l for l in ai._LINUX_DEEP_SH.splitlines() if l.startswith("sec sshd;"))
+    fake = tmp_path / "sshd"
+    fake.write_text("#!/bin/sh\necho 'no hostkeys available -- exiting.' >&2\nexit 1\n", newline="\n")
+    fake.chmod(0o755)
+    p = subprocess.run([_BASH, "-c", "cygpath -u '%s' 2>/dev/null || echo '%s'" % (tmp_path, tmp_path)],
+                       capture_output=True, text=True).stdout.strip()
+    script = 'sec() { echo "@@SEC:$1@@"; }; PATH="%s:/usr/bin:/bin"; %s' % (p, line)
+    out = subprocess.run([_BASH, "-c", script], capture_output=True, text=True, timeout=20).stdout
+    assert "no hostkeys available" in out and "__NA__" not in out
