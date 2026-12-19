@@ -500,7 +500,10 @@ def _fill_agent_columns(asset: ITAsset, inventory: Dict[str, Any], pp: Dict[str,
     cols = _clean_hw({"cpu_cores": hw.get("cpu_count"), "memory_gb": _memory_gb(hw.get("memory")),
                       "storage_gb": _storage_gb(pp.get("storage")), "fqdn": idn.get("fqdn"),
                       "primary_mac": _linux_mac(pp.get("network"), asset.ip_address)})
-    cols["vendor"] = asset.manufacturer   # discovery sets both to the same maker
+    if not asset.manufacturer:   # no DMI (a VM, WSL): discovery's MAC-vendor lookup, as on the agentless asset
+        from grc.modules.asset_discovery.services.executor import _oui_vendor
+        cols["manufacturer"] = _oui_vendor(asset.primary_mac or cols.get("primary_mac"))
+    cols["vendor"] = asset.manufacturer or cols.get("manufacturer")   # discovery sets both to the same maker
     cols["platform_kind"] = "server"      # the agentless host default (deep_collect)
     cols["asset_role"] = "host"
     fill_empty(asset, cols)
@@ -616,7 +619,9 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
         if iis:
             _sw.append(iis)
         # a new inventory replaces the list: keep the tracked-software links and keys we stored on its entries
-        from grc.modules.compliance_plugins.services.software_normaliser import preserve_promotions
+        from grc.modules.compliance_plugins.services.software_normaliser import (
+            annotate_agent_inventory, preserve_promotions)
+        _sw = annotate_agent_inventory(db, _sw, (body.recon or {}).get("open_ports"))
         asset.detected_software_json = preserve_promotions(asset.detected_software_json, _sw)
     asset.last_seen_at = now
     asset.last_seen_source = "agent"

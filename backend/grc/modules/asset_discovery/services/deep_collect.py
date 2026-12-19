@@ -876,6 +876,8 @@ def collect_host_first(db: Session, asset: ITAsset, profile: CredentialProfile, 
     real_host = (hardware or {}).get("host_name")
     if real_host and (asset.host_name or "").strip() in ("", (asset.ip_address or "").strip()):
         asset.host_name = real_host
+    from grc.modules.compliance_plugins.services.agentless_inventory import name_from_hostname
+    name_from_hostname(asset, hardware, {"", (asset.ip_address or "").strip()})
 
     # Exposure: a public (globally-routable) IP is internet-reachable by
     # definition, but a wizard-added host defaulted to internet_facing=False and

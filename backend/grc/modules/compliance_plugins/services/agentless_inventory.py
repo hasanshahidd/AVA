@@ -1670,6 +1670,14 @@ def resolve_connection_for_asset(
     )
 
 
+def name_from_hostname(asset: ITAsset, hardware: Optional[dict], placeholder: set) -> None:
+    """A host named by its IP (wizard / discovery placeholder) takes the hostname the login read, as the
+    agent names its asset; a name an operator typed (not the IP) is kept."""
+    real = ((hardware or {}).get("host_name") or "").strip()
+    if real and (asset.name or "").strip() in placeholder:
+        asset.name = real
+
+
 @change_source("scan")
 def probe_and_store(
     db: Session, asset: ITAsset, connection: IntegrationConnection,
@@ -1692,8 +1700,10 @@ def probe_and_store(
 
     # Persist auto-discovered hardware specs (vCPU/RAM/disk/OEM/serial) — only
     # non-junk values survive _clean_hw, and we never overwrite with a blank.
+    placeholder = {"", (asset.ip_address or "").strip()}
     for _col, _val in (hardware or {}).items():
         setattr(asset, _col, _val)
+    name_from_hostname(asset, hardware, placeholder)
 
     enriched = enrich_inventory(db, raw)
     # Preserve promoted_asset_id links so a re-probe doesn't forget which

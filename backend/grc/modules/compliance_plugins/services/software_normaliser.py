@@ -486,6 +486,28 @@ def enrich_inventory(db: Session, raw_items: list) -> list:
     return enriched
 
 
+def annotate_agent_inventory(db: Session, items: list, open_ports: Optional[list] = None) -> list:
+    """The agent's list in the agentless row shape: every row the agent reported is kept (advisory and
+    license matching read them; enrich_inventory's Windows noise filter would drop runtimes), each gets
+    software_key / benchmark_available / benchmark_name / promoted_asset_id, and the TCP listening
+    processes agentless reads with ``ss -tlnp`` are added by enrich_inventory's own rules."""
+    rows = []
+    for r in items:
+        name = (r.get("name") or "").strip()
+        key = normalise_software(name, r.get("version")) if name else None
+        bench = benchmark_for_software_key(db, key) if key else None
+        rows.append({**r, "publisher": r.get("publisher"), "software_key": key or _slug(name), "benchmark_available": bench is not None,
+                     "benchmark_name": bench, "promoted_asset_id": r.get("promoted_asset_id")})
+    listen = [{"name": str(p.get("service")).strip(), "version": None, "source": "listening_process"}
+              for p in (open_ports or []) if isinstance(p, dict) and p.get("service")
+              and str(p.get("proto") or "tcp").lower().startswith("tcp")]
+    if listen:
+        have = {r["software_key"] for r in rows}
+        extra = [e for e in enrich_inventory(db, rows + listen) if e["source"] == "listening_process"]
+        rows += [e for e in extra if e["software_key"] not in have]
+    return rows
+
+
 def preserve_promotions(previous: Optional[list], enriched: list) -> list:
     """Carry `promoted_asset_id` links across a re-inventory.
 
