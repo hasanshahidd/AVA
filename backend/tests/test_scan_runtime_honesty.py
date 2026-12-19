@@ -48,6 +48,30 @@ def test_nothing_recorded_outside_a_scan_job():
     assert svc._scan_gap_verdict(0) == (None, None)
 
 
+def test_tool_self_reported_partial_coverage_lands_on_the_job_note():
+    (st, note), _ = _run([{"error": None, "stdout": "{}", "stderr":
+                           "noise\nAVA-PARTIAL: semgrep scanned 900 of 2500 in-scope files within its 900s budget"}])
+    assert st is None and "Partial coverage" in note and "semgrep scanned 900 of 2500" in note
+
+
+def test_tool_cut_off_by_a_cap_is_reported_partial_not_missing():
+    svc._scan_watch_start()
+    try:
+        svc._scan_watch_note({"error": None, "stdout": "x"})
+        svc._scan_watch_partial("detect-secrets timed out at its 900s cap")
+        st, note = svc._scan_gap_verdict(5)
+        assert st is None and "detect-secrets timed out at its 900s cap" in note
+    finally:
+        svc._scan_watch_stop()
+
+
+def test_partial_outside_a_scan_job_is_ignored():
+    svc._scan_watch_stop()
+    svc._scan_watch_partial("semgrep scanned 1 of 2")
+    svc._scan_watch_note({"error": None, "stderr": "AVA-PARTIAL: semgrep scanned 1 of 2"})
+    assert svc._scan_gap_verdict(0) == (None, None)
+
+
 def test_wrapper_keeps_the_tool_result_and_records(monkeypatch):
     monkeypatch.setattr(svc, "_lane_container_run_raw", lambda *a, **k: {"stdout": "", "stderr": "", "rc": 127,
                                                                           "error": "docker: command not found"})
