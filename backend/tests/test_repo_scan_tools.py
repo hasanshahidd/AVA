@@ -497,7 +497,9 @@ _WRITE_TOKENS = ("git push", "git commit", "git add", "git-push", " push ", "--w
 def test_argv_is_bounded_and_read_only():
     for spec in rst.REPO_SCAN_TOOLS:
         assert callable(spec["argv"]) and callable(spec["parse"])
-        assert isinstance(spec["timeout"], int) and 0 < spec["timeout"] <= 900
+        # semgrep's outer cap = its scan budget + 120 s to merge finished batches (still bounded)
+        cap = rst._SEMGREP_BUDGET_S + 120 if spec["name"] == "semgrep" else 900
+        assert isinstance(spec["timeout"], int) and 0 < spec["timeout"] <= cap
         argv = spec["argv"](T, U)
         assert isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)
         joined = " ".join(argv)
