@@ -135,7 +135,7 @@ def test_grype():
         {"vulnerability": {"id": "GHSA-xxxx", "severity": "Critical"},
          "artifact": {"name": "lodash", "version": "4.17.11"}},
     ]})
-    rows = rst.parse_tool("grype", out, T, A, U)
+    rows = rst._parse_grype(out, T, A, U)
     _assert_shape(rows)
     by = {r["fields"]["severity"]: r for r in rows}
     assert set(by) == {"high", "critical"}
@@ -153,7 +153,7 @@ def test_trivy_handles_null_vulns():
              "InstalledVersion": "4.17.15", "Title": "Prototype pollution"}]},
         {"Target": "empty", "Vulnerabilities": None},
     ]})
-    rows = rst.parse_tool("trivy", out, T, A, U)
+    rows = rst._parse_trivy(out, T, A, U)
     _assert_shape(rows)
     assert len(rows) == 1 and rows[0]["cve_id"] == "CVE-2020-8203"
     assert rows[0]["affected_component"] == "lodash@4.17.15" and rows[0]["fields"]["severity"] == "high"
@@ -180,13 +180,13 @@ def test_pip_audit_both_shapes():
             {"id": "CVE-2020-28493", "fix_versions": ["2.11.3"], "description": "ReDoS"}]},
         {"name": "clean", "version": "1.0", "vulns": []},
     ]})
-    rows = rst.parse_tool("pip-audit", d, T, A, U)
+    rows = rst._parse_pip_audit(d, T, A, U)
     _assert_shape(rows)
     assert len(rows) == 1 and rows[0]["cve_id"] == "CVE-2020-28493"
     assert "2.11.3" in rows[0]["fields"]["evidence"]
     # older bare-list shape parses too
     lst = json.dumps([{"name": "pyyaml", "version": "5.1", "vulns": [{"id": "CVE-2020-14343"}]}])
-    rows2 = rst.parse_tool("pip-audit", lst, T, A, U)
+    rows2 = rst._parse_pip_audit(lst, T, A, U)
     assert len(rows2) == 1 and rows2[0]["cve_id"] == "CVE-2020-14343"
 
 
@@ -195,7 +195,7 @@ def test_snyk_gated_tool_parses_when_fed():
         {"id": "SNYK-JS-LODASH-567746", "severity": "medium", "packageName": "lodash",
          "version": "4.17.15", "title": "Prototype Pollution", "identifiers": {"CVE": ["CVE-2019-10744"]}},
     ]})
-    rows = rst.parse_tool("snyk", out, T, A, U)
+    rows = rst._parse_snyk(out, T, A, U)
     _assert_shape(rows)
     assert len(rows) == 1 and rows[0]["fields"]["severity"] == "medium"
     assert rows[0]["cve_id"] == "CVE-2019-10744" and rows[0]["affected_component"] == "lodash@4.17.15"
@@ -518,8 +518,16 @@ def test_argv_handles_url_target_without_crashing():
 
 
 def test_gated_tools_marked_needs_creds():
-    snyk = next(s for s in rst.REPO_SCAN_TOOLS if s["name"] == "snyk")
-    assert snyk.get("needs_creds") is True
+    gato = next(s for s in rst.REPO_SCAN_TOOLS if s["name"] == "gato-x")
+    assert gato.get("needs_creds") is True
+
+
+def test_one_sca_scanner_is_wired():
+    # 79a9be3e (21 Oct): osv-scanner is the ONE dependency-CVE scanner; grype/trivy/pip-audit were duplicates
+    # and snyk never fired without a token. Their parsers stay (tested directly above); they are not run.
+    names = {s["name"] for s in rst.REPO_SCAN_TOOLS}
+    assert "osv-scanner" in names and "syft" in names
+    assert not names & {"grype", "trivy", "pip-audit", "snyk"}
 
 
 def test_no_wired_tool_is_also_deferred_or_missing():
