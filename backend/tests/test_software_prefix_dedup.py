@@ -45,3 +45,17 @@ def test_installed_registry_apps_are_never_folded_into_each_other(db):
         {"name": "Git LFS", "version": "3.5", "source": "registry"},
     ])
     assert len(out) == 2
+
+
+# The 34 packages agentless dropped on WSL Ubuntu 24.04 (541 dpkg -> 507), each next to its longer sibling.
+_LOST_ON_UBUNTU = ("apport apt bash binutils console-setup cron dbus debconf distro-info e2fsprogs fontconfig git "
+                   "gnupg gpg init libcap2 libgl1 libpam-modules libpam-runtime libsasl2-modules libxmlsec1t64 "
+                   "mesa-vulkan-drivers openssh-server packagekit perl python3 python3-distro python3-pyasn1 "
+                   "python3.12 systemd ubuntu-pro-client uuid-runtime vim vim-runtime").split()
+
+
+def test_the_34_ubuntu_packages_agentless_lost_are_kept(db):
+    names = sorted({n for p in _LOST_ON_UBUNTU for n in (p, p + "-extra", p + "-common")})
+    out = enrich_inventory(db, [{"name": n, "version": "1", "source": "dpkg"} for n in names])
+    kept = {e["name"] for e in out}
+    assert [p for p in _LOST_ON_UBUNTU if p not in kept] == []

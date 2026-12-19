@@ -437,10 +437,12 @@ def enrich_inventory(db: Session, raw_items: list) -> list:
     seen_keys: set = set()
     for item in raw_items or []:
         name = (item.get("name") or "").strip()
-        if not name or _NOISE_RE.search(name):
-            continue
         version = item.get("version")
         source = item.get("source")
+        # The noise words are Windows uninstall-key names; on a dpkg/rpm list they are real packages
+        # (uuid-runtime, vim-runtime, mesa-vulkan-drivers), which the agent keeps too.
+        if not name or (source not in ("dpkg", "rpm") and _NOISE_RE.search(name)):
+            continue
         # Bare system / service-host processes aren't applications.
         if source == "listening_process" and name.lower() in _SYS_PROC:
             continue
