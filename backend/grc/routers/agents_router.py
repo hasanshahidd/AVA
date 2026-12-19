@@ -443,6 +443,64 @@ def _apply_deep_identity(asset: ITAsset, pp: Dict[str, Any]) -> None:
         asset.primary_mac = mac
 
 
+_UNIT_BYTES = {"": 1, "B": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40, "P": 1 << 50}
+
+
+def _storage_gb(storage: Any) -> Optional[int]:
+    """Total disk size from the deep probe's storage section, in agentless units: Windows size_gb
+    (bytes/1GiB, like the WinRM probe); Linux/mac lsblk sizes "1T"/"476.9G" as bytes/1e9 (like `lsblk -b`)."""
+    data = (storage or {}).get("data") if isinstance(storage, dict) else None
+    disks = data.get("physical_disks") if isinstance(data, dict) else None
+    gib, byts = 0, 0
+    for d in disks if isinstance(disks, list) else []:
+        if not isinstance(d, dict):
+            continue
+        if isinstance(d.get("size_gb"), (int, float)):
+            gib += d["size_gb"]
+            continue
+        m = _re.match(r"\s*([\d.]+)\s*([BKMGTP]?)", str(d.get("size") or ""), _re.I)
+        if m:
+            byts += float(m.group(1)) * _UNIT_BYTES[m.group(2).upper()]
+    total = round(gib + byts / 1_000_000_000)
+    return total or None
+
+
+def _memory_gb(mem: Any) -> Optional[int]:
+    """The agent inventory's memory string: "16303152 kB" (Linux /proc/meminfo) or "31.7 GB" (Windows/mac)."""
+    m = _re.match(r"\s*([\d.]+)\s*([kMG])B", str(mem or ""), _re.I)
+    if not m:
+        return None
+    return round(float(m.group(1)) / {"k": 1 << 20, "m": 1 << 10, "g": 1}[m.group(2).lower()]) or None
+
+
+def _linux_mac(network: Any, ip: Optional[str]) -> Optional[str]:
+    """MAC of the Linux interface that holds the host's address (agentless reads the default-route NIC's)."""
+    from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
+    data = (network or {}).get("data") if isinstance(network, dict) else None
+    ifaces = data.get("interfaces") if isinstance(data, dict) else None
+    for nic in ifaces if isinstance(ifaces, list) and ip else []:
+        if isinstance(nic, dict) and any(str(a).split("/")[0] == ip for a in nic.get("ipv4") or []):
+            return normalize_mac(nic.get("mac"))
+    return None
+
+
+def _fill_agent_columns(asset: ITAsset, inventory: Dict[str, Any], pp: Dict[str, Any]) -> None:
+    """The columns agentless fills from its probe, from the agent's own report: empty columns only
+    (upsert_reported_asset's rule), so a curated or connector value is never replaced."""
+    from grc.modules.compliance_plugins.services.agentless_inventory import _clean_hw
+    from grc.services.connector_asset import fill_empty
+    hw = inventory.get("hardware") if isinstance(inventory.get("hardware"), dict) else {}
+    idn = (pp.get("identity") or {}).get("data") if isinstance(pp.get("identity"), dict) else None
+    idn = idn if isinstance(idn, dict) else {}
+    cols = _clean_hw({"cpu_cores": hw.get("cpu_count"), "memory_gb": _memory_gb(hw.get("memory")),
+                      "storage_gb": _storage_gb(pp.get("storage")), "fqdn": idn.get("fqdn"),
+                      "primary_mac": _linux_mac(pp.get("network"), asset.ip_address)})
+    cols["vendor"] = asset.manufacturer   # discovery sets both to the same maker
+    cols["platform_kind"] = "server"      # the agentless host default (deep_collect)
+    cols["asset_role"] = "host"
+    fill_empty(asset, cols)
+
+
 @change_source("agent")
 def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportIn, now: datetime) -> int:
     """Land the agent's locally-collected inventory on an ITAsset — additive,
@@ -521,6 +579,7 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
         except Exception:
             pass
         _apply_deep_identity(asset, pp)
+    _fill_agent_columns(asset, body.inventory or {}, pp)
     # Local recon (ground truth from the host itself): namespaced under 'recon'
     # so the pentest arming can read authoritative open ports/services. Projected
     # to the agreed keys (evidence is dropped here — it rides the finding rows).
