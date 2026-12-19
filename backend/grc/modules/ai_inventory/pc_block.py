@@ -246,6 +246,12 @@ def pc_status(db: Session, tenant_id: int, key: Optional[str] = None, asset_id: 
             "pcs": out}
 
 
+# Catalogue domains that also carry the vendor's API (api.openai.com, api.anthropic.com...). Rejecting the chat app must not
+# cut the bank's apps or the AI gateway off the API, so the proxy list names the chat host instead (None: covered elsewhere).
+API_PARENT_TO_CHAT = {"openai.com": None, "anthropic.com": None, "generativelanguage.googleapis.com": None,
+                      "mistral.ai": "chat.mistral.ai", "deepseek.com": "chat.deepseek.com"}
+
+
 def blocklist_csv(db: Session, tenant_id: int) -> str:
     """The web domains of every AI tool rejected for the whole organization, one row per domain, for a proxy block list.
     Per-PC rejections are left out: a proxy rule applies to everyone."""
@@ -259,7 +265,8 @@ def blocklist_csv(db: Session, tenant_id: int) -> str:
         if asset is not None or row.status != "rejected" or e is None:
             continue
         for d in e["domains"]:
-            if d in seen:
+            d = API_PARENT_TO_CHAT.get(d, d)
+            if d is None or d in seen:
                 continue
             seen.add(d)
             w.writerow([d, e["name"], key, e["provider"], _cell(row.conditions),

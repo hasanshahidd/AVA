@@ -158,9 +158,10 @@ def _call(db, fn, *args):
 def test_settings_defaults_change_and_audit(db):
     from grc.modules.ai_inventory import router as r
     assert _call(db, r.get_settings) == {"ai_discovery_enabled": True, "ai_saas_named_users": False,
-                                         "ai_block_rejected_on_pcs": False}     # blocking on PCs: off by default
+                                         "ai_block_rejected_on_pcs": False, "ai_block_on_linux_mac": False}     # blocking on PCs: off by default
     out = _call(db, r.put_settings, r.SettingsIn(ai_saas_named_users=True))
-    assert out == {"ai_discovery_enabled": True, "ai_saas_named_users": True, "ai_block_rejected_on_pcs": False}
+    assert out == {"ai_discovery_enabled": True, "ai_saas_named_users": True, "ai_block_rejected_on_pcs": False,
+                   "ai_block_on_linux_mac": False}
     assert su.named_users(db, 1) is True
     (log,) = db.query(AuditLog).all()
     assert log.resource_type == "ai_discovery_settings" and log.user_id == 7 and "Changed the AI discovery settings" in str(log.changes)
