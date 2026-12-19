@@ -15,6 +15,7 @@ import re
 import logging
 import threading
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Dict, Iterator, Optional
 
 from fastapi import HTTPException, Request, status
@@ -28,6 +29,16 @@ logger = logging.getLogger(__name__)
 # Paired with hashtext(slug) so concurrent uvicorn workers serialize
 # create_all / column ensures per tenant DB and avoid pg_type races.
 _SCHEMA_INIT_LOCK_CLASS = 0x47524353
+
+# When this process started (naive UTC, like the models' created_at). Every uvicorn worker (--workers N) runs the start-up resume steps
+# itself, and a worker's start-up can end minutes after a sibling began serving, so those steps must leave a row a live sibling made.
+PROCESS_STARTED_AT = datetime.utcnow()
+
+
+def made_after_this_process_started(created_at: Optional[datetime]) -> bool:
+    """True for a row created after this process started: a live sibling worker made it, so it is not left over from a restart.
+    shortcut: a worker that crashes and is respawned still treats older rows of a live sibling as left over; an owner id on the row would fix that."""
+    return created_at is not None and created_at >= PROCESS_STARTED_AT
 
 
 def _normalize_pg_url(url: str) -> str:

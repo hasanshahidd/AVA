@@ -437,7 +437,7 @@ def resume_inflight_hosted_scans(slug: str) -> int:
     survive a restart, so without this a scan that finishes while the backend is
     down (or restarted) never syncs and the row is stuck 'running'. Best-effort;
     returns how many runs were resumed."""
-    from grc.db import open_tenant_session
+    from grc.db import made_after_this_process_started, open_tenant_session
     try:
         db = open_tenant_session(slug)
     except Exception:  # noqa: BLE001
@@ -450,6 +450,8 @@ def resume_inflight_hosted_scans(slug: str) -> int:
             HostedScanRun.nessus_scan_id.isnot(None),
         ).all()
         for run in runs:
+            if made_after_this_process_started(run.created_at):
+                continue   # a sibling uvicorn worker launched it after this one booted and is polling it
             conn = db.query(IntegrationConnection).filter(
                 IntegrationConnection.id == run.connection_id,
                 IntegrationConnection.is_active == True,  # noqa: E712
