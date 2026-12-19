@@ -25,6 +25,7 @@ import copy
 import ipaddress
 import logging
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -704,6 +705,27 @@ def _hw_blank(asset: ITAsset, col: str) -> bool:
             and cur == fp.get("vendor"))
 
 
+_UNIT_BYTES = {"": 1, "B": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40, "P": 1 << 50}
+
+
+def disks_total_gb(disks: Any) -> Optional[int]:
+    """Total size of a deep probe's disk list, shared by agent and agentless: Windows size_gb
+    (bytes/1GiB, like the WinRM probe); Linux/mac lsblk sizes "1T"/"476.9G" as bytes/1e9 (like `lsblk -b`)."""
+    gib, byts = 0.0, 0.0
+    for d in disks if isinstance(disks, list) else []:
+        if not isinstance(d, dict):
+            continue
+        try:
+            gib += float(d["size_gb"])
+            continue
+        except (KeyError, TypeError, ValueError):
+            pass
+        m = re.match(r"\s*([\d.]+)\s*([BKMGTP]?)", str(d.get("size") or d.get("SIZE") or ""), re.I)
+        if m:
+            byts += float(m.group(1)) * _UNIT_BYTES[m.group(2).upper()]
+    return round(gib + byts / 1_000_000_000) or None
+
+
 def _fill_columns_from_deep(asset: ITAsset, sections: Dict[str, Any]) -> None:
     """Derive the flat hardware columns from the RICH deep sections so the
     summary card and the deep card are always in agreement — the deep collector
@@ -741,16 +763,12 @@ def _fill_columns_from_deep(asset: ITAsset, sections: Dict[str, Any]) -> None:
         _set("memory_gb", _to_int(mem.get("total_gb")))
 
     # Storage: Windows → {physical_disks:[{size_gb}]}; Linux storage_disks → list.
-    total_disk = 0
+    all_disks: List[Any] = []
     for key in ("storage", "storage_disks"):
         sd = _data(key)
         disks = sd.get("physical_disks") if isinstance(sd, dict) else (sd if isinstance(sd, list) else None)
-        for d in (disks or []):
-            n = _to_int(isinstance(d, dict) and (d.get("size_gb") or d.get("SIZE")))
-            if n:
-                total_disk += n
-    if total_disk:
-        _set("storage_gb", total_disk)
+        all_disks += disks or []
+    _set("storage_gb", disks_total_gb(all_disks))
 
     idn = _data("identity")
     if isinstance(idn, dict):

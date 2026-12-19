@@ -56,3 +56,16 @@ def test_agent_maker_from_mac_vendor_when_no_dmi():
     b = ITAsset(primary_mac="00:15:5d:11:d1:bd", manufacturer="HP")
     ar._fill_agent_columns(b, {}, {})
     assert b.manufacturer == "HP" and b.vendor == "HP"
+
+
+def test_linux_agentless_deep_read_sets_the_same_storage_as_the_agent():
+    # lsblk -P prints human sizes ("320G" = 320 GiB); both paths must read them as the agent does
+    from grc.modules.asset_discovery.services.deep_collect import _fill_columns_from_deep
+    disks = [{"name": "vda", "size": "320G", "interface": "virtio"}, {"name": "vdb", "size": "476.9M"}]
+    asset = ITAsset(name="lab", ip_address="10.0.0.5")
+    _fill_columns_from_deep(asset, {"storage_disks": {"status": "discovered", "data": disks}})
+    agent = ar._storage_gb({"status": "discovered", "data": {"physical_disks": disks}})
+    assert asset.storage_gb == agent == 344
+    win = ITAsset(name="win", ip_address="10.0.0.6")
+    _fill_columns_from_deep(win, {"storage": {"status": "discovered", "data": {"physical_disks": [{"size_gb": 238}]}}})
+    assert win.storage_gb == 238

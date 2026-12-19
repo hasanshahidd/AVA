@@ -448,26 +448,13 @@ def _apply_deep_identity(asset: ITAsset, pp: Dict[str, Any]) -> None:
         asset.primary_mac = mac
 
 
-_UNIT_BYTES = {"": 1, "B": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40, "P": 1 << 50}
 
 
 def _storage_gb(storage: Any) -> Optional[int]:
-    """Total disk size from the deep probe's storage section, in agentless units: Windows size_gb
-    (bytes/1GiB, like the WinRM probe); Linux/mac lsblk sizes "1T"/"476.9G" as bytes/1e9 (like `lsblk -b`)."""
+    """Total disk size from the deep probe's storage section, read as the agentless deep read reads it."""
+    from grc.modules.asset_discovery.services.deep_collect import disks_total_gb
     data = (storage or {}).get("data") if isinstance(storage, dict) else None
-    disks = data.get("physical_disks") if isinstance(data, dict) else None
-    gib, byts = 0, 0
-    for d in disks if isinstance(disks, list) else []:
-        if not isinstance(d, dict):
-            continue
-        if isinstance(d.get("size_gb"), (int, float)):
-            gib += d["size_gb"]
-            continue
-        m = _re.match(r"\s*([\d.]+)\s*([BKMGTP]?)", str(d.get("size") or ""), _re.I)
-        if m:
-            byts += float(m.group(1)) * _UNIT_BYTES[m.group(2).upper()]
-    total = round(gib + byts / 1_000_000_000)
-    return total or None
+    return disks_total_gb(data.get("physical_disks") if isinstance(data, dict) else None)
 
 
 def _memory_gb(mem: Any) -> Optional[int]:
