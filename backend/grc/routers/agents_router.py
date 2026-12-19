@@ -253,6 +253,11 @@ def revoke_agent(agent_id: int, reason: Optional[str] = None,
     agent.api_token_hash = None          # the agent can no longer report
     agent.enrollment_token_hash = None   # and the install link is dead
     agent.updated_at = now
+    # its connection goes too (as on a re-install): it would keep winning the host's scans over its agentless login
+    from grc.models import IntegrationConnection
+    (db.query(IntegrationConnection)
+     .filter(IntegrationConnection.assigned_collector_agent_id == agent.id)
+     .update({"is_active": False, "status": "revoked"}, synchronize_session=False))
     db.commit()
     return {"ok": True, "id": agent_id, "status": "revoked"}
 
@@ -724,8 +729,10 @@ def _first_cis_scan(wdb, tenant_id: int, asset_id: int, agent_id: Optional[int] 
             log.warning("agent auto-CIS: asset %s has no benchmark key yet; no first scan", asset_id)
             mark("no_benchmark_key")
             return "no_benchmark_key"
+        # runs that only errored (an agentless login that never worked) are not a scan
         prior = None if agent_id else (wdb.query(CompliancePluginRun.id)
-                 .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.asset_id == asset_id).first())
+                 .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.asset_id == asset_id,
+                         CompliancePluginRun.status != "error").first())
         if prior is not None:
             log.info("agent auto-CIS: asset %s already scanned; no first scan", asset_id)
             return "already_scanned"

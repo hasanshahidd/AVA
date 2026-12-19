@@ -171,8 +171,11 @@ def pick_for_asset(asset, connections):
     """THE connection a per-asset scan binds to (and the asset page names as its saved login): among the
     connections targeting the asset (candidates_for_asset), the one of the runner the asset needs
     (preferred_runner_for_asset: a PostgreSQL child of a Windows host -> its postgres_sql login, not the host's
-    WinRM login), else the best-key match. None when nothing targets the asset."""
-    cands = candidates_for_asset(asset, build_index(connections))
+    WinRM login), else the best-key match. None when nothing targets the asset.
+    One PC = one method: once an agent took the host over, its connection wins over an older agentless login
+    ("Discovery — <host>"); a revoked agent's connection is inactive, so the agentless one serves again."""
+    cands = sorted(candidates_for_asset(asset, build_index(connections)),
+                   key=lambda c: not getattr(c, "assigned_collector_agent_id", None))   # stable: agent first
     want = preferred_runner_for_asset(asset)
     fit = next((c for c in cands if c.integration_type == want), None) if want else None
     return fit or (cands[0] if cands else None)
