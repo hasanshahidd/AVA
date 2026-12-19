@@ -431,7 +431,8 @@ func (w winBlocker) find(keys []string) (map[string][]string, map[string][]int, 
 }
 
 // blockInstallExes: .exe files under an install location whose name is one of the tool's process names (a generic
-// name such as "server" never counts). An .exe location is searched from its folder.
+// name such as "server" never counts). An .exe location is searched from its folder. The catalogue's exact install
+// FILE, when it is a program, is the tool itself even if its name is too short to count (LM Studio's Linux "lms").
 func blockInstallExes(loc string, e *collectors.AIEntry) []string {
 	if e == nil {
 		return nil
@@ -441,10 +442,14 @@ func blockInstallExes(loc string, e *collectors.AIEntry) []string {
 	if strings.HasSuffix(strings.ToLower(loc), ".exe") {
 		root = filepath.Dir(loc)
 	}
-	if len(names) == 0 {
-		return nil
-	}
 	var out []string
+	exact := blockExactProgram(loc)
+	if exact {
+		out = append(out, loc)
+	}
+	if len(names) == 0 {
+		return out
+	}
 	seen := 0
 	base := strings.Count(filepath.Clean(root), string(filepath.Separator))
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -460,12 +465,22 @@ func blockInstallExes(loc string, e *collectors.AIEntry) []string {
 			}
 			return nil
 		}
-		if d.Type().IsRegular() && names[collectors.ProcName(d.Name())] && blockSafe(p) {
+		if d.Type().IsRegular() && names[collectors.ProcName(d.Name())] && blockSafe(p) && !(exact && filepath.Clean(p) == filepath.Clean(loc)) {
 			out = append(out, p)
 		}
 		return nil
 	})
 	return out
+}
+
+// blockExactProgram: the catalogue location is itself a program file (Windows: an .exe; Linux/macOS: runnable by
+// someone) that blockSafe allows. A config or data file at a catalogue path is never a program.
+func blockExactProgram(loc string) bool {
+	fi, err := os.Stat(loc)
+	if err != nil || !fi.Mode().IsRegular() || !blockSafe(loc) {
+		return false
+	}
+	return runtime.GOOS == "windows" || fi.Mode()&0o111 != 0
 }
 
 func (winBlocker) kill(pid int) error {

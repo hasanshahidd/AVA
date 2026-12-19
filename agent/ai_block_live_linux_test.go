@@ -101,3 +101,42 @@ func TestBlockLiveLinux(t *testing.T) {
 const fs4755 = os.ModeSetuid | 0o755
 
 func noSave(map[string]blockApplied) error { return nil }
+
+// Live: LM Studio's Linux program is "lms" at ~/.lmstudio/bin/lms (catalogue path), too short to match by name.
+// Not running, it is still blocked by its exact catalogue file and its permission comes back exactly on unblock.
+func TestBlockLiveLinuxShortNamedCatalogueFile(t *testing.T) {
+	if os.Getenv("CAIVA_BLOCK_LIVE") != "1" || os.Geteuid() != 0 {
+		t.Skip("set CAIVA_BLOCK_LIVE=1 and run as root")
+	}
+	home := t.TempDir()
+	bin := filepath.Join(home, ".lmstudio", "bin", "lms")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	cat := &collectors.AICatalogue{Enabled: &on, Entries: []collectors.AIEntry{{Key: "lmstudio", Name: "LM Studio",
+		Procs: []string{"lm studio", "lms"}, Paths: map[string][]string{"linux": {"~/.lmstudio/bin/lms"}}}}}
+	pb := posixBlocker{idx: newAIIndex(cat, "linux", []aiHome{{User: "tester", Dir: home}})}
+	want := []blockWant{{Key: "lmstudio", Name: "LM Studio"}}
+
+	st, res := blockReconcileUnix(want, nil, true, pb, noSave)
+	t.Logf("block: %+v", res)
+	if len(res) != 1 || res[0].State != "blocked" {
+		t.Fatalf("block: %+v", res)
+	}
+	if err := exec.Command(bin).Run(); err == nil {
+		t.Fatal("the blocked lms could still start")
+	}
+	st, res = blockReconcileUnix(nil, st, true, pb, noSave)
+	fi, _ := os.Stat(bin)
+	t.Logf("unblock: %+v mode now %v", res, fi.Mode())
+	if len(res) != 1 || res[0].State != "unblocked" || len(st) != 0 || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("unblock: %+v %v", res, fi.Mode())
+	}
+	if err := exec.Command(bin).Run(); err != nil {
+		t.Fatalf("lms cannot start after unblock: %v", err)
+	}
+}
