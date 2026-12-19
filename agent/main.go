@@ -26,6 +26,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -810,10 +811,12 @@ func mapOscap(r string) string {
 // fetchDatastream downloads the server's SCAP datastream to a temp file so the
 // agent runs oscap against the exact same content the cloud uses (rule IDs
 // align). Streams straight to disk — datastreams are multi-MB.
-func fetchDatastream(apiToken, dsPath string) (string, bool) {
+var errDatastreamMissing = errors.New("benchmark content (SCAP datastream) missing on the server")
+
+func fetchDatastream(apiToken, dsPath string) (string, error) {
 	req, err := http.NewRequest("GET", base()+"/api/agents/datastream?p="+url.QueryEscape(dsPath), nil)
 	if err != nil {
-		return "", false
+		return "", fmt.Errorf("datastream fetch failed: %w", err)
 	}
 	if t := os.Getenv("AVA_TENANT"); t != "" {
 		req.Header.Set("X-Tenant-Slug", t)
@@ -821,39 +824,42 @@ func fetchDatastream(apiToken, dsPath string) (string, bool) {
 	req.Header.Set("Authorization", "Bearer "+apiToken)
 	resp, err := httpc.Do(req)
 	if err != nil {
-		return "", false
+		return "", fmt.Errorf("datastream fetch failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", errDatastreamMissing
+	}
 	if resp.StatusCode != 200 {
-		return "", false
+		return "", fmt.Errorf("datastream fetch failed: HTTP %d", resp.StatusCode)
 	}
 	tmp, err := os.CreateTemp("", "ds-*.xml")
 	if err != nil {
-		return "", false
+		return "", fmt.Errorf("datastream fetch failed: %w", err)
 	}
 	n, err := io.Copy(tmp, io.LimitReader(resp.Body, 128<<20))
 	tmp.Close()
 	if err != nil || n < 1000 {
 		os.Remove(tmp.Name())
-		return "", false
+		return "", fmt.Errorf("datastream fetch failed: empty or truncated download (%d bytes)", n)
 	}
-	return tmp.Name(), true
+	return tmp.Name(), nil
 }
 
 // runOscap fetches the (server-side) datastream, runs one `oscap xccdf eval` for
 // a (datastream, profile), and returns {rule-idref: xccdf-result}. oscap exits
 // non-zero when any rule fails — normal, so the exit code is ignored; only the
-// results XML matters.
-func runOscap(apiToken, datastream, profile string) map[string]string {
+// results XML matters. A non-nil error means the datastream never arrived.
+func runOscap(apiToken, datastream, profile string) (map[string]string, error) {
 	out := map[string]string{}
-	localDS, ok := fetchDatastream(apiToken, datastream)
-	if !ok {
-		return out // no content → caller marks these rules "error"
+	localDS, err := fetchDatastream(apiToken, datastream)
+	if err != nil {
+		return out, err // no content → caller marks these rules "error" with this reason
 	}
 	defer os.Remove(localDS)
 	tmp, err := os.CreateTemp("", "oscap-*.xml")
 	if err != nil {
-		return out
+		return out, nil
 	}
 	tmp.Close()
 	defer os.Remove(tmp.Name())
@@ -861,7 +867,7 @@ func runOscap(apiToken, datastream, profile string) map[string]string {
 	_ = exec.Command("oscap", args...).Run()
 	data, err := os.ReadFile(tmp.Name())
 	if err != nil || len(data) == 0 {
-		return out
+		return out, nil
 	}
 	type ruleResult struct {
 		Idref  string `xml:"idref,attr"`
@@ -880,7 +886,7 @@ func runOscap(apiToken, datastream, profile string) map[string]string {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // cisRun pulls this agent's pending CIS rules, runs the benchmark locally with
@@ -1095,12 +1101,15 @@ func runLinuxOscap(apiToken string, jobs []cisJob) []cisResult {
 	}
 	var results []cisResult
 	for k, js := range groups {
-		verdicts := runOscap(apiToken, k.ds, k.prof)
+		verdicts, fetchErr := runOscap(apiToken, k.ds, k.prof)
 		for _, j := range js {
 			v, ok := verdicts[j.Oscap.RuleID]
 			st := mapOscap(v)
 			if !ok {
 				st, v = "error", "rule not present in oscap results"
+				if fetchErr != nil {
+					v = fetchErr.Error()
+				}
 			}
 			results = append(results, cisResult{
 				RunID: j.RunID, Status: st, Summary: "oscap: " + v,
