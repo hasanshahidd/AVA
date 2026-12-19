@@ -37,7 +37,9 @@ def test_gitleaks():
     ])
     rows = rst.parse_tool("gitleaks", out, T, A, U)
     _assert_shape(rows)
-    assert len(rows) == 2 and all(r["fields"]["severity"] == "high" for r in rows)
+    # AWS's documented example key (...EXAMPLE) is a placeholder -> info, the reason kept on the evidence
+    assert len(rows) == 2 and [r["fields"]["severity"] for r in rows] == ["info", "high"]
+    assert "placeholder/example" in rows[0]["fields"]["evidence"]
     r0 = rows[0]
     assert r0["affected_component"] == "src/config.py"
     # the raw secret is REDACTED, never dumped verbatim
@@ -68,7 +70,8 @@ def test_detect_secrets():
     rows = rst.parse_tool("detect-secrets", out, T, A, U)
     _assert_shape(rows)
     assert len(rows) == 1
-    assert rows[0]["fields"]["severity"] == "medium" and rows[0]["affected_component"] == "settings.py"
+    # a keyword-only detect-secrets hit (no value to check) is low; a second tool on the file keeps its own
+    assert rows[0]["fields"]["severity"] == "low" and rows[0]["affected_component"] == "settings.py"
 
 
 # ======================================================================================================

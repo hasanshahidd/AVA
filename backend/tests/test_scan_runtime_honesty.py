@@ -99,3 +99,12 @@ def test_saved_github_credential_reaches_the_clone(monkeypatch):
     monkeypatch.setattr(svc.subprocess, "run", fake_run)
     assert svc._clone_repo_target("https://github.com/o/private", {"type": "token", "gh_token": "ghp_test"}) is None
     assert seen == {"token": "ghp_test", "askpass": seen["askpass"]} and seen["askpass"]
+
+def test_repo_secret_downgraded_to_info_is_never_armed():
+    # test/fixture path or placeholder value -> scanner sets info; the exploit decision must not arm it
+    base = {"source": "ai-pentest:gitleaks", "vuln_id": "AIPT-REPO-1-gitleaks-abc123",
+            "title": "Hardcoded secret (aws) in web/page.tsx:9", "affected_component": "web/page.tsx"}
+    noise = dict(base, severity="info")
+    assert svc._decide_exploitability(noise, svc._exploit_tool_for(noise), "internal")[1] == "not-exploitable"
+    real = dict(base, severity="high")
+    assert svc._exploit_tool_for(real)[0] == "trufflehog"        # a real-severity secret keeps its prover
