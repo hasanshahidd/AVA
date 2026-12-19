@@ -82,3 +82,20 @@ def test_wrapper_keeps_the_tool_result_and_records(monkeypatch):
         assert svc._scan_gap_verdict(0)[0] == "failed"
     finally:
         svc._scan_watch_stop()
+
+def test_saved_github_credential_reaches_the_clone(monkeypatch):
+    # _repo_token_for hands a saved GitHub PAT over as "gh_token"; the clone must use it (private repos).
+    seen = {}
+
+    def fake_run(argv, env=None, **kw):
+        seen["token"] = env.get("AVA_GIT_TOKEN")
+        seen["askpass"] = env.get("GIT_ASKPASS")
+        class R:
+            returncode, stderr = 1, "fatal: nope"
+        return R()
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(svc.subprocess, "run", fake_run)
+    assert svc._clone_repo_target("https://github.com/o/private", {"type": "token", "gh_token": "ghp_test"}) is None
+    assert seen == {"token": "ghp_test", "askpass": seen["askpass"]} and seen["askpass"]
