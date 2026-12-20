@@ -97,7 +97,7 @@ def _scan(db, monkeypatch, nginx, conn):
     monkeypatch.setattr(rs, "run_check", lambda rt, cd, creds: ran.append(rt) or SimpleNamespace(status="passed"))
     monkeypatch.setattr(rs, "resolve_credentials_for_connection", lambda c, asset_ip=None: {"conn": c.id})
     monkeypatch.setattr(rs, "_finalize_run", lambda db, run, result, **k: (run, result))
-    plugin = SimpleNamespace(id=9, remediation=None, runner_type="linux_ssh", check_definition={"command": "nginx -V"})
+    plugin = SimpleNamespace(id=9, rule_id="1", benchmark="CIS_NGINX", remediation=None, runner_type="linux_ssh", check_definition={"command": "nginx -V"})
     run, result = rs.execute_plugin(db, tenant_id=1, user_id=1, plugin=plugin, asset=nginx, connection=conn)
     return run, result, ran
 
@@ -127,6 +127,6 @@ def test_a_current_agent_still_gets_the_job(db, monkeypatch):
     db.query(ComplianceAgent).update({"agent_version": "1.3.3"})
     db.commit()
     monkeypatch.setattr(rs, "run_check", lambda *a: pytest.fail("the agent runs it"))
-    plugin = SimpleNamespace(id=9, remediation=None, runner_type="linux_ssh", check_definition={"command": "nginx -V"})
+    plugin = SimpleNamespace(id=9, rule_id="1", benchmark="CIS_NGINX", remediation=None, runner_type="linux_ssh", check_definition={"command": "nginx -V"})
     run = rs.execute_plugin(db, tenant_id=1, user_id=1, plugin=plugin, asset=nginx, connection=conn)
     assert run.status == "pending" and run.executed_by_agent_id is not None

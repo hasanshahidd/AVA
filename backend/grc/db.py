@@ -550,6 +550,20 @@ def _ensure_rhel_rebuild_benchmarks(engine: Engine) -> None:
                 "AND NOT EXISTS (SELECT 1 FROM grc_benchmark_os_mappings WHERE lower(os_pattern) = :p)"), {"p": pattern, "b": benchmark})
 
 
+def _ensure_selection_control_id_width(engine: Engine) -> None:
+    """Installs made before the column grew to 512 still have 128: one longer CIS rule key then fails the whole result
+    batch. Only widens, so it does nothing on a second start or on a new install."""
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        width = conn.execute(text(
+            "SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = 'grc_asset_security_compliance_selections' AND column_name = 'control_id'")).scalar()
+        if width is not None and width < 512:
+            conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+            conn.execute(text("ALTER TABLE grc_asset_security_compliance_selections ALTER COLUMN control_id TYPE VARCHAR(512)"))
+
+
 def _ensure_ai_gateway_columns(engine: Engine) -> None:
     """Additive columns on the customer AI gateway tables (create_all only makes new tables). PostgreSQL uses
     ADD COLUMN IF NOT EXISTS; other databases (the tests' sqlite) add only the columns the table lacks."""
@@ -742,6 +756,10 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_rhel_rebuild_benchmarks(engine)
         except Exception:
             logger.exception("Rocky/CentOS benchmark mapping ensure failed for slug=%s", slug)
+        try:
+            _ensure_selection_control_id_width(engine)
+        except Exception:
+            logger.exception("compliance selection control_id width ensure failed for slug=%s", slug)
         try:
             _ensure_ai_gateway_columns(engine)
         except Exception:

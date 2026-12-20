@@ -75,7 +75,7 @@ def test_record_result_writes_a_finished_row(monkeypatch):
 def test_agentless_scan_marks_a_linux_rule_on_windows_not_applicable(monkeypatch):
     monkeypatch.setattr(rs, "run_check", lambda *a, **k: pytest.fail("a Linux-only rule must not run on Windows"))
     monkeypatch.setattr(rs, "_finalize_run", lambda db, run, result, **k: result)
-    plugin = SimpleNamespace(id=5, remediation=None, runner_type="linux_ssh", check_definition={"command": "ls /etc"})
+    plugin = SimpleNamespace(id=5, rule_id="1", benchmark="CIS_Ubuntu", remediation=None, runner_type="linux_ssh", check_definition={"command": "ls /etc"})
     host = SimpleNamespace(id=144, os_family="windows", ip_address=None)
     out = rs.execute_plugin(_DB(), tenant_id=1, user_id=2, plugin=plugin, asset=host, connection=None)
     assert out.status == "skipped" and "this host runs Windows" in out.summary

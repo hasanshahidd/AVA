@@ -66,6 +66,9 @@ def _resolve_host_family(asset: Optional[ITAsset]) -> Optional[str]:
     parent_id = getattr(asset, "parent_asset_id", None)
     if parent_id and hasattr(asset, "parent") and asset.parent is not None:
         return _resolve_host_family(asset.parent)
+    from ..runners.database_rules import product_label
+    if product_label(norm):     # a database reached only by its own login: the system under it is unknown
+        return None
     return fam or None
 
 
@@ -397,11 +400,14 @@ def execute_plugin(
     run_asset = attributed_to_asset or asset
     # A shell rule routed to a Linux OS agent that cannot run shell checks (before 1.3.3) would wait forever: run it
     # over an SSH login for the host instead, else record why it was not checked.
-    not_checked = None
+    from ..runners.database_rules import not_checked_reason
+    not_checked, _code = not_checked_reason(plugin), "not_checked"
+    if not_checked:
+        collector_agent_id = None
     _cd = plugin.check_definition if isinstance(plugin.check_definition, dict) else {}
     if collector_agent_id and plugin.runner_type in ("linux_ssh", "netdev_ssh") and not _cd.get("oscap"):
         from grc.models import ComplianceAgent
-        not_checked = agent_shell_gap(db.get(ComplianceAgent, collector_agent_id))
+        not_checked, _code = agent_shell_gap(db.get(ComplianceAgent, collector_agent_id)), "agent_cannot_run_shell"
         if not_checked:
             alt = ssh_fallback_connection(db, tenant_id, connection, run_asset)
             if alt is not None:
@@ -425,7 +431,7 @@ def execute_plugin(
     db.refresh(run)
     if not_checked:
         return _finalize_run(db, run, RunnerResult(status="error", summary=not_checked,
-                                                   error_message="agent_cannot_run_shell"),
+                                                   error_message=_code),
                              plugin=plugin, tenant_id=tenant_id, user_id=user_id, triggered_by=triggered_by)
 
     # Collector path: don't execute here. Return the pending row, the

@@ -183,6 +183,8 @@ def typed_credentials_dict(kind: str, ip: str, port: int, username: str,
          f"{kind}_username": username, f"{kind}_password": password}
     if database:
         d[f"{kind}_database"] = database
+        if kind == "oracle":    # the collector and the CIS checks log in to a service
+            d["oracle_service_name"] = database
     return d
 
 
@@ -678,6 +680,13 @@ def promote_observation_typed(db: Session, obs: DiscoveryObservation,
         # directory run credentialed instead of falling back to surface (as BUG-20 for hosts).
         if credential_profile_id:
             asset.credential_profile_id = credential_profile_id
+            if platform_kind == "database":
+                from .database_login import register_database
+                try:
+                    with db.begin_nested():     # CIS + DB Health for this database
+                        register_database(db, asset, kind, creds, db.get(CredentialProfile, credential_profile_id))
+                except Exception:  # noqa: BLE001 - the login worked: keep the asset, a rescan registers it again
+                    logger.exception("database asset %s: version / login not registered", asset.id)
     except Exception:
         if created:
             db.delete(asset)

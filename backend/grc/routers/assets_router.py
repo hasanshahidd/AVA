@@ -791,6 +791,10 @@ def _purge_asset_references(db: Session, asset: "ITAsset") -> None:
                 "UPDATE grc_integration_connections SET password=NULL, encrypted_credentials=NULL, oauth_tokens=NULL "
                 f"WHERE tenant_id = :t AND console_url = :h AND integration_type IN {_types}"),
                 {"h": _host, "t": asset.tenant_id})
+    # a login saved for this asset alone (a database's): off, and its password copies go with the asset
+    from ..modules.asset_discovery.services.database_login import bound_connections, forget_login
+    for _conn in bound_connections(db, asset.tenant_id, [aid]):
+        forget_login(_conn)
     # Self-references from other assets.
     db.execute(_sql("UPDATE grc_it_assets SET parent_asset_id = NULL WHERE parent_asset_id = :aid"), {"aid": aid})
     db.execute(_sql("UPDATE grc_it_assets SET replacement_asset_id = NULL WHERE replacement_asset_id = :aid"), {"aid": aid})

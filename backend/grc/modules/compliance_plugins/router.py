@@ -1168,6 +1168,7 @@ def match_preview(
     # mapping table. The UI keeps showing the same "stage1 / stage2" fields
     # so existing dashboards don't break, but they now report the strict
     # result.
+    from .runners.database_rules import no_score_reason
     from .services.strict_matcher import applicable_plugins_for_asset, pick_benchmark_for_os
 
     mapping = pick_benchmark_for_os(db, tenant_id, os_normalized or "")
@@ -1222,6 +1223,7 @@ def match_preview(
             "criticality": asset.criticality,
             "os_knowledge": os_entry,
         },
+        "no_score_reason": no_score_reason(os_normalized, picked_bench),
         "total_plugins": total,
         "matcher_mode": "strict_single_stage",
         "matcher_mapping": {
@@ -1316,6 +1318,10 @@ def re_detect_asset_os(
         IntegrationConnection.is_active.is_(True),
     ).order_by(IntegrationConnection.id.desc()).all()
     candidates = candidates_for_asset(asset, build_index(_active_conns))
+    if not candidates:
+        from grc.modules.asset_discovery.services.database_login import bound_connections, register_from_saved_login
+        if register_from_saved_login(db, asset):
+            candidates = bound_connections(db, tenant_id, [asset.id])
     if not candidates:
         raise HTTPException(
             400,
@@ -3711,6 +3717,16 @@ def scan_all(
             ).first()
             if _preflight_asset is None:
                 raise HTTPException(404, "Asset not found in this tenant")
+            from grc.modules.asset_discovery.services.database_login import register_from_saved_login
+            if register_from_saved_login(db, _preflight_asset):
+                db.commit()
+            if not include_peer_asset_ids:
+                from .runners.database_rules import no_score_reason
+                from .services.strict_matcher import _os_benchmark_name
+                _why = no_score_reason(_preflight_asset.os_normalized,
+                                       _os_benchmark_name(db, tenant_id, _preflight_asset.os_normalized))
+                if _why:
+                    raise HTTPException(400, _why)
             if not _preflight_asset.os_normalized:
                 raise HTTPException(
                     400,
@@ -4162,6 +4178,8 @@ def _do_scan_all(
     # ATTRIBUTED to? Host's benchmark → host. Each peer's benchmark → that
     # peer. This is what makes the per-asset compliance history page show
     # "scanned, X%" for every selected peer after a single room-scan.
+    from .runners.database_rules import no_score_reason, not_released
+    plugins = [p for p in plugins if p.runner_type == "manual" or not not_released(p.benchmark)]
     benchmark_to_attributed_asset: dict[str, ITAsset] = {}
     allowed_benchmarks: set[str] = set()
     if asset is not None:
@@ -4442,6 +4460,8 @@ def _do_scan_all(
                 f"Use 'Re-detect OS' on the Compliance tab, or set os_normalized "
                 f"manually via the Edit dialog, then retry."
             )
+        elif no_score_reason(asset.os_normalized, picked_bench_by_os.get(asset.os_normalized)):
+            hint = no_score_reason(asset.os_normalized, picked_bench_by_os.get(asset.os_normalized))
         elif skipped_wrong_os_version > 0 and skipped_ai_refinement == 0:
             hint = (
                 f"No CIS benchmark mapped for OS '{asset.os_normalized}'. "

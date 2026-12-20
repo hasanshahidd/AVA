@@ -1008,6 +1008,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                   {(manualCount ?? 0) > 0 && <>{' + '}<button type="button" data-cis-part="manual" data-count={manualCount ?? 0} onClick={() => setCTab('manual')} title={`Open the ${(manualCount ?? 0).toLocaleString()} manual attestation checks of this asset`} className={PART}>manual attestations {(manualCount ?? 0).toLocaleString()} ({manualAssessed.toLocaleString()} assessed)</button></>}
                   {cov.low && <span className="ml-1.5 inline-flex items-center rounded-full border border-[#E4E8EC] bg-[#F1F4F6] px-2 py-[1px] text-[10px] font-semibold text-[#5B6673] align-middle" title={cov.note}>Provisional</span>} · last scan {lastRun ? relTime(parseTs(lastRun.started_at || lastRun.created_at).getTime()) : '—'}
                 </>
+              ) : preview.no_score_reason ? (
+                <span data-cis-no-score-reason>{preview.no_score_reason}</span>
               ) : (
                 <>
                   <span className={MONO}><a href={`/compliance-plugins/asset/${asset.id}`} title="The CIS rules that apply to this asset (none run yet)" className="underline decoration-dotted underline-offset-[3px]">{ruleCount.toLocaleString()}</a></span> rules · <b className="text-[#9A6410] font-semibold">Not scanned</b> · agent scans every 30s when installed, or via scheduled cron

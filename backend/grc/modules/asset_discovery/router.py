@@ -1681,6 +1681,12 @@ def disconnect_discovered_device(
             conn.is_active = False
             conn.status = "disconnected"
             deactivated_conns += 1
+    if a.platform_kind == "database" and not a.parent_asset_id:
+        from .services.database_login import bound_connections
+        for conn in bound_connections(db, tid, [a.id]):
+            conn.is_active = False
+            conn.status = "disconnected"
+            deactivated_conns += 1
 
     db.commit()
     return {
@@ -2555,7 +2561,15 @@ def delete_credential(
     ).first()
     if not c:
         raise HTTPException(404, "Credential not found")
+    from .services.database_login import forget_login, own_connections
+    from .services.login_edit import DB_KINDS
     try:
+        # a database's own connection: an edit of the login encrypts its copy anew, so it is found by its asset
+        kind = (c.kind or "").lower()
+        if kind in DB_KINDS:
+            used_by = [i for (i,) in db.query(ITAsset.id).filter(ITAsset.credential_profile_id == c.id, ITAsset.tenant_id == tid)]
+            for conn in own_connections(db, tid, used_by, DB_KINDS[kind][0]):
+                forget_login(conn)
         # assets that scanned with this login fall back to a scan without one (they keep their data)
         db.query(ITAsset).filter(ITAsset.credential_profile_id == c.id, ITAsset.tenant_id == tid) \
             .update({ITAsset.credential_profile_id: None}, synchronize_session=False)

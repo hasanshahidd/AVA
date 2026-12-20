@@ -739,11 +739,8 @@ def detect_for_runner_full(
                     row = cur.fetchone()
                     banner = (row[0] if row else "Oracle Database") or "Oracle Database"
             # Pick a build hint from the banner (12c, 19c, 21c, 23c, …).
-            build = None
-            for tag in ("23c", "21c", "19c", "18c", "12c", "11g"):
-                if tag in banner:
-                    build = tag
-                    break
+            m = re.search(r"Database (\d{2}(?:c|g|ai))\b", banner)     # 11g, 19c, 23ai, 26ai
+            build = m.group(1) if m else None
             normalized = f"oracle-db-{build}" if build else "oracle-db"
             return _family_fallback(("oracle_db", banner[:200], normalized, build, None))
         except Exception as exc:  # noqa: BLE001
@@ -822,7 +819,7 @@ def detect_for_runner_full(
             finally:
                 cn.close()
             # ProductMajorVersion → year. 13=2016, 14=2017, 15=2019, 16=2022.
-            edition_year_by_major = {"13": "2016", "14": "2017", "15": "2019", "16": "2022"}
+            edition_year_by_major = {"13": "2016", "14": "2017", "15": "2019", "16": "2022", "17": "2025"}
             year = edition_year_by_major.get(str(major or "").strip())
             normalized = f"mssql-{year}" if year else "mssql"
             return _family_fallback(("mssql", banner[:200], normalized, year, None))
