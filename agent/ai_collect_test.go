@@ -292,7 +292,7 @@ func TestAICoreErrMeansNoBlock(t *testing.T) {
 	if (&aiRaw{gpuErr: errors.New("NVML mismatch")}).coreErr() != nil {
 		t.Fatal("a GPU failure is not a failed sweep")
 	}
-	for _, r := range []*aiRaw{{procErr: errors.New("x")}, {listenErr: errors.New("x")}, {installErr: errors.New("x")}} {
+	for _, r := range []*aiRaw{{procErr: errors.New("x")}, {installErr: errors.New("x")}} {
 		if r.coreErr() == nil {
 			t.Fatalf("%+v must fail the sweep", r)
 		}

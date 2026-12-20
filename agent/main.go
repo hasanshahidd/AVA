@@ -44,7 +44,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.5.2"
+const agentVersion = "1.5.3"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -268,26 +268,35 @@ func detectDomain() (string, bool) {
 // address the OS would use for outbound traffic (a UDP "dial" sends no packets);
 // otherwise the first up, non-loopback, non-link-local IPv4. Link-local 169.254.x
 // is what a disconnected Windows adapter carries — never the host's real address.
-func netInfo() (string, []string) {
+// The third value is the MAC of the adapter that holds it.
+func netInfo() (string, []string, string) {
 	ip := routedIPv4()
 	var macs []string
+	primary := ""
 	ifaces, _ := net.Interfaces()
 	for _, i := range ifaces {
 		if i.Flags&net.FlagLoopback != 0 || i.HardwareAddr.String() == "" {
 			continue
 		}
 		macs = append(macs, i.HardwareAddr.String())
-		if ip == "" && i.Flags&net.FlagUp != 0 {
-			addrs, _ := i.Addrs()
-			for _, a := range addrs {
-				if ipn, ok := a.(*net.IPNet); ok && usableIPv4(ipn.IP) {
-					ip = ipn.IP.String()
-					break
-				}
+		if i.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := i.Addrs()
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok || !usableIPv4(ipn.IP) {
+				continue
+			}
+			if ip == "" {
+				ip = ipn.IP.String()
+			}
+			if primary == "" && ipn.IP.String() == ip {
+				primary = i.HardwareAddr.String()
 			}
 		}
 	}
-	return ip, macs
+	return ip, macs, primary
 }
 
 func usableIPv4(ip net.IP) bool {
@@ -308,14 +317,14 @@ func routedIPv4() string {
 
 func collectInventory() (map[string]any, string, string) {
 	host, _ := os.Hostname()
-	ip, macs := netInfo()
+	ip, macs, mac := netInfo()
 	inv := map[string]any{
 		"os": map[string]any{"family": runtime.GOOS, "name": osName(), "arch": runtime.GOARCH},
 		"hardware": map[string]any{
 			"cpu_count": runtime.NumCPU(),
 			"memory":    memInfo(),
 		},
-		"network": map[string]any{"primary_ip": ip, "macs": macs},
+		"network": map[string]any{"primary_ip": ip, "macs": macs, "primary_mac": mac},
 	}
 	return inv, host, ip
 }
@@ -582,7 +591,7 @@ func enroll() (string, error) {
 		return "", fmt.Errorf("no AVA_ENROLL token and no saved api_token — nothing to authenticate with")
 	}
 	host, _ := os.Hostname()
-	ip, _ := netInfo()
+	ip, _, _ := netInfo()
 	dom, joined := detectDomain()
 	rb, code, err := post(base()+"/api/agents/enroll", "", map[string]any{
 		"enrollment_token": tok, "hostname": host, "os_family": runtime.GOOS,

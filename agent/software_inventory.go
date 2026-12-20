@@ -26,6 +26,12 @@ type sw struct {
 	InstallDate     string `json:"install_date,omitempty"`
 	Scope           string `json:"scope,omitempty"`
 	Source          string `json:"source,omitempty"`
+	// Linux packages (agent >= 1.5.3): the CVE feeds are keyed by source package and need rpm's full version.
+	Release       string `json:"release,omitempty"`
+	Epoch         string `json:"epoch,omitempty"`
+	SourcePackage string `json:"source_package,omitempty"`
+	SourceVersion string `json:"source_version,omitempty"`
+	Module        string `json:"module,omitempty"`
 }
 
 const winSoftwarePS = `$ErrorActionPreference='SilentlyContinue'
@@ -51,10 +57,14 @@ func software() []sw {
 		list := parseMacApps(runFor(120*time.Second, "system_profiler", "SPApplicationsDataType", "-json", "-detailLevel", "mini"))
 		return append(list, parseLines(run("brew", "list", "--versions"), " ", "homebrew")...)
 	}
-	if out := run("dpkg-query", "-W", "-f=${Package}\t${Version}\t${Maintainer}\t${db:Status-Status}\n"); out != "" {
+	if out := run("dpkg-query", "-W", "-f=${Package}\t${Version}\t${Maintainer}\t${db:Status-Status}\t${source:Package}\t${source:Version}\n"); out != "" {
 		return parseDpkg(out)
 	}
-	return parseRpm(run("rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}\t%{VENDOR}\t%{INSTALLTIME}\n"))
+	const q = "%{NAME}\t%{VERSION}\t%{VENDOR}\t%{INSTALLTIME}\t%{RELEASE}\t%{EPOCH}\t%{SOURCERPM}"
+	if out := run("rpm", "-qa", "--qf", q+"\t%{MODULARITYLABEL}\n"); out != "" {
+		return parseRpm(out)
+	}
+	return parseRpm(run("rpm", "-qa", "--qf", q+"\n")) // an old rpm rejects a query that names MODULARITYLABEL
 }
 
 // runFor is run() with a time limit (a hung inventory query must not stall the hourly report).
@@ -118,6 +128,9 @@ func parseDpkg(out string) []sw {
 		if len(p) >= 3 {
 			s.Publisher = p[2]
 		}
+		if len(p) >= 6 {
+			s.SourcePackage, s.SourceVersion = p[4], p[5]
+		}
 		list = append(list, s)
 	}
 	return list
@@ -140,9 +153,27 @@ func parseRpm(out string) []sw {
 		if len(p) >= 4 {
 			s.InstallDate = normDate(p[3])
 		}
+		if len(p) >= 7 {
+			s.Release, s.Epoch = notNone(p[4]), notNone(p[5])
+			if src := strings.Split(strings.TrimSuffix(p[6], ".src.rpm"), "-"); len(src) >= 3 { // openssl-1.1.1k-5.el8
+				n := len(src)
+				s.SourcePackage, s.SourceVersion = strings.Join(src[:n-2], "-"), src[n-2]+"-"+src[n-1]
+			}
+		}
+		if len(p) >= 8 {
+			s.Module = notNone(p[7])
+		}
 		list = append(list, s)
 	}
 	return list
+}
+
+// notNone: rpm prints "(none)" for a tag the package does not have.
+func notNone(v string) string {
+	if v == "(none)" {
+		return ""
+	}
+	return v
 }
 
 var signerName = regexp.MustCompile(`^(?:Developer ID Application|Apple Mac OS Application Signing|Apple Development):\s*(.*?)\s*(?:\([A-Z0-9]+\))?$`)

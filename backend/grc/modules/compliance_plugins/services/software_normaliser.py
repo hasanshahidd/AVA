@@ -109,6 +109,10 @@ _NOISE_RE = re.compile(
     r"\bexecutables\b|licensing component|extensibility component|click-to-run",
     re.I,
 )
+# The sources that are the machine's own installed list, and what each row of it may also say.
+_INSTALLED_SOURCES = ("registry", "dpkg", "rpm")
+_PACKAGE_FIELDS = ("scope", "install_location", "install_date", "release", "epoch", "source_package",
+                   "source_version", "module")
 # Back-compat alias (older imports referenced _IGNORE_RE).
 _IGNORE_RE = _NOISE_RE
 
@@ -430,8 +434,8 @@ def enrich_inventory(db: Session, raw_items: list) -> list:
       • recognized, no benchmark → addable asset (e.g. redis)
       • unrecognized but real    → addable asset under a slug key (git, chrome,
                                     office, vscode, …)
-    Only true noise (runtimes, redistributables, drivers, patch components,
-    multi-row sub-packages) and bare system processes are dropped.
+    An installed list (registry / dpkg / rpm) is kept whole, one row per version, as the agent
+    keeps it: a runtime or redistributable carries vulnerabilities too. The noise filter is for the other sources.
     """
     staged: list = []
     seen_keys: set = set()
@@ -439,9 +443,8 @@ def enrich_inventory(db: Session, raw_items: list) -> list:
         name = (item.get("name") or "").strip()
         version = item.get("version")
         source = item.get("source")
-        # The noise words are Windows uninstall-key names; on a dpkg/rpm list they are real packages
-        # (uuid-runtime, vim-runtime, mesa-vulkan-drivers), which the agent keeps too.
-        if not name or (source not in ("dpkg", "rpm") and _NOISE_RE.search(name)):
+        installed = source in _INSTALLED_SOURCES
+        if not name or (not installed and _NOISE_RE.search(name)):
             continue
         # Bare system / service-host processes aren't applications.
         if source == "listening_process" and name.lower() in _SYS_PROC:
@@ -454,12 +457,14 @@ def enrich_inventory(db: Session, raw_items: list) -> list:
             if source == "listening_process":
                 continue
             key = _slug(name)
-        if not key or key in seen_keys:
+        row_id = (name, version, item.get("release")) if installed else key
+        if not key or row_id in seen_keys:
             continue  # registry + listening often double-report
-        seen_keys.add(key)
+        seen_keys.update((row_id, key))
         staged.append({"name": name, "version": version, "source": source,
                        "publisher": (item.get("publisher") or "").strip() or None,
-                       "software_key": key, "recognized": recognized})
+                       "software_key": key, "recognized": recognized,
+                       "extra": {k: item[k] for k in _PACKAGE_FIELDS if item.get(k)}})
     # Prefix dedup: when both 'postgresql-18' (registry, versioned) and
     # 'postgresql' (bare listening process) survive, keep only the
     # versioned one — they're the same product detected by two layers.
@@ -477,7 +482,7 @@ def enrich_inventory(db: Session, raw_items: list) -> list:
         bench = benchmark_for_software_key(db, e["software_key"]) if e["recognized"] else None
         enriched.append({
             "name": e["name"], "version": e["version"], "source": e["source"],
-            "publisher": e.get("publisher"),
+            "publisher": e.get("publisher"), **e["extra"],
             "software_key": e["software_key"],
             "benchmark_available": bench is not None,
             "benchmark_name": bench,
@@ -488,7 +493,7 @@ def enrich_inventory(db: Session, raw_items: list) -> list:
 
 def annotate_agent_inventory(db: Session, items: list, open_ports: Optional[list] = None) -> list:
     """The agent's list in the agentless row shape: every row the agent reported is kept (advisory and
-    license matching read them; enrich_inventory's Windows noise filter would drop runtimes), each gets
+    license matching read them), each gets
     software_key / benchmark_available / benchmark_name / promoted_asset_id, and the TCP listening
     processes agentless reads with ``ss -tlnp`` are added by enrich_inventory's own rules."""
     rows = []

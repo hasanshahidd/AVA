@@ -450,14 +450,23 @@ type aiRaw struct {
 }
 
 // coreErr: the first failure that makes this collection partial (GPU and file reads are not core:
-// a missing nvidia-smi or an unreadable folder is "nothing there", not a failed sweep).
+// a missing nvidia-smi or an unreadable folder is "nothing there", not a failed sweep). A port list that
+// could not be read (no ss or netstat) does not cost the other results: withNotes tells the server.
 func (r *aiRaw) coreErr() error {
-	for _, err := range []error{r.procErr, r.listenErr, r.installErr} {
+	for _, err := range []error{r.procErr, r.installErr} {
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// withNotes marks what this sweep could not read, so the server keeps the ports it already knows.
+func (r *aiRaw) withNotes(block map[string]any) map[string]any {
+	if r.listenErr != nil {
+		block["listen_error"] = r.listenErr.Error()
+	}
+	return block
 }
 
 func aiSweep(ctx context.Context, cat *collectors.AICatalogue, pkgs []sw) (map[string]any, error) {
@@ -484,7 +493,7 @@ func aiSweep(ctx context.Context, cat *collectors.AICatalogue, pkgs []sw) (map[s
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("sweep did not finish within %s: %w", aiSweepTimeout, err)
 	}
-	return aiPayload(idx, accs, raw.gpus), nil
+	return raw.withNotes(aiPayload(idx, accs, raw.gpus)), nil
 }
 
 // aiGo runs f in a goroutine; a panic becomes its error, so a crashed collector is never "found nothing".

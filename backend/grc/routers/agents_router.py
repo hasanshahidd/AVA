@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.5.2"
+AGENT_VERSION = "1.5.3"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -476,6 +476,14 @@ def _linux_mac(network: Any, ip: Optional[str]) -> Optional[str]:
     return None
 
 
+def _reported_mac(network: Any) -> Optional[str]:
+    """The agent's own MAC list (it needs no tool on the host): the primary adapter's (agent >= 1.5.3), or the only one."""
+    from grc.modules.asset_discovery.services.dhcp_enrich import normalize_mac
+    net = network if isinstance(network, dict) else {}
+    macs = [m for m in net.get("macs") or [] if m]
+    return normalize_mac(net.get("primary_mac") or (macs[0] if len(macs) == 1 else None))
+
+
 def _fill_agent_columns(asset: ITAsset, inventory: Dict[str, Any], pp: Dict[str, Any]) -> None:
     """The columns agentless fills from its probe, from the agent's own report: empty columns only
     (upsert_reported_asset's rule), so a curated or connector value is never replaced."""
@@ -486,7 +494,9 @@ def _fill_agent_columns(asset: ITAsset, inventory: Dict[str, Any], pp: Dict[str,
     idn = idn if isinstance(idn, dict) else {}
     cols = _clean_hw({"cpu_cores": hw.get("cpu_count"), "memory_gb": _memory_gb(hw.get("memory")),
                       "storage_gb": _storage_gb(pp.get("storage")), "fqdn": idn.get("fqdn"),
-                      "primary_mac": _linux_mac(pp.get("network"), asset.ip_address)})
+                      "primary_mac": _linux_mac(pp.get("network"), asset.ip_address) or _reported_mac(inventory.get("network"))})
+    if asset.ip_address and not asset.known_ips:   # discovery records the address it saw; the agent is that proof here
+        asset.known_ips = [asset.ip_address]
     if not asset.manufacturer:   # no DMI (a VM, WSL): discovery's MAC-vendor lookup, as on the agentless asset
         from grc.modules.asset_discovery.services.executor import _oui_vendor
         cols["manufacturer"] = _oui_vendor(asset.primary_mac or cols.get("primary_mac"))
@@ -597,7 +607,7 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
         # the raw list can carry the same (name, version) twice. Collapse to one.
         _seen, _sw = set(), []
         for s in body.software:
-            k = (s.get("name"), s.get("version"))
+            k = (s.get("name"), s.get("version"), s.get("release"))   # rpm: two kernels can share a version
             if k in _seen:
                 continue
             _seen.add(k)
@@ -980,8 +990,13 @@ def agent_report(body: ReportIn, authorization: Optional[str] = Header(default=N
         if _a3 is not None and ai_discovery_enabled(db, agent.tenant_id):
             _ai = body.ai if isinstance(body.ai, dict) else None
             _ar = ingest_ai_items(db, _a3, (_ai.get("ai_items") or []) if _ai is not None else None, "agent",
-                                  gpu=_ai.get("gpu") if _ai is not None else None)
+                                  gpu=_ai.get("gpu") if _ai is not None else None,
+                                  listen_read=not (_ai or {}).get("listen_error"))
             db.commit()
+            if (_ai or {}).get("listen_error"):
+                import logging
+                logging.getLogger(__name__).warning("AI inventory: asset %s sent no port list (%s); known ports kept",
+                                                    asset_id, str(_ai["listen_error"])[:200])
             if _ar.get("findings_due"):
                 sync_ai_findings(db, _a3)
     except Exception:

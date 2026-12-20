@@ -644,10 +644,12 @@ def _store(db: Session, host, items: List[Dict[str, Any]], amap, now: datetime) 
 
 
 def ingest_ai_items(db: Session, host_asset, items: Optional[List[Any]], source: str, *, gpu: Any = None,
-                    now: Optional[datetime] = None, not_collected: Iterable[str] = ()) -> Dict[str, Any]:
+                    now: Optional[datetime] = None, not_collected: Iterable[str] = (),
+                    listen_read: bool = True) -> Dict[str, Any]:
     """Merge one collection into the host's AI items. `items=None` = this source did not collect (nothing is
     counted missing); a list (even empty) = a full collection, except the catalogue keys in `not_collected`
-    (a part the collector could not read this time: kept as they are, no miss). Derived items from the host's
+    (a part the collector could not read this time: kept as they are, no miss). `listen_read=False` = the host's
+    port list could not be read: each item keeps the ports known before. Derived items from the host's
     installed software are refreshed on every call. NEVER commits (flush only), so it is safe inside a caller's
     begin_nested(); the caller commits, then runs sync_ai_findings(db, host) at a top-level point when
     findings_due. Returns {created, updated, removed, ids, findings_due}."""
@@ -664,6 +666,9 @@ def ingest_ai_items(db: Session, host_asset, items: Optional[List[Any]], source:
                          "models": {m.get("name") for m in i.get("models") or [] if isinstance(m, dict)}}
               for i in existing}
     collected = None if items is None else _collect(items if isinstance(items, list) else [], source, gpu)
+    if not listen_read:
+        for it in (collected or {}).values():
+            it["listen"] = (by.get(it["key"]) or {}).get("listen") or []
     derived = derive_items(host_asset.detected_software_json,
                            (host_asset.platform_properties or {}).get("software_facts")
                            if isinstance(host_asset.platform_properties, dict) else None)

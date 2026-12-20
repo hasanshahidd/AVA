@@ -24,6 +24,7 @@ import json
 import logging
 import re
 import shlex
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy.orm import Session
@@ -74,17 +75,12 @@ _WIN_PROBE_PS = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 $ProgressPreference = 'SilentlyContinue'
-$uninstallPaths = @(
-  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
-)
-$apps = foreach ($p in $uninstallPaths) {
-  Get-ItemProperty $p | Where-Object { $_.DisplayName } | ForEach-Object {
-    # Publisher comes from the same registry key we are already reading — not
-    # asking for it is why the Publisher column rendered as a wall of dashes.
-    [pscustomobject]@{ name = "$($_.DisplayName)"; version = "$($_.DisplayVersion)"; publisher = "$($_.Publisher)"; source = 'registry' }
-  }
+# The agent's own list: 64-bit, 32-bit and every loaded user's hive (agent/software_inventory.go winSoftwarePS).
+$u = 'Microsoft\Windows\CurrentVersion\Uninstall\*'
+$k = @("HKLM:\SOFTWARE\$u","HKLM:\SOFTWARE\WOW6432Node\$u")
+Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { $k += "Registry::$($_.Name)\Software\$u" }
+$apps = Get-ItemProperty $k | Where-Object { $_.DisplayName } | ForEach-Object {
+  [pscustomobject]@{ name = "$($_.DisplayName)"; version = "$($_.DisplayVersion)"; publisher = "$($_.Publisher)"; l = "$($_.InstallLocation)"; d = "$($_.InstallDate)"; u = [int]($_.PSPath -match 'HKEY_USERS'); source = 'registry' }
 }
 $roles = @()
 if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
@@ -131,8 +127,12 @@ try {
 # One round-trip Linux probe: os-release + packages (dpkg|rpm) + listening
 # sockets, fenced by markers we split on. Read-only.
 _LINUX_PROBE_SH = (
-    "echo '===DPKG==='; dpkg-query -W -f='${Package}\\t${Version}\\n' 2>/dev/null; "
-    "echo '===RPM==='; rpm -qa --qf '%{NAME}\\t%{VERSION}\\n' 2>/dev/null; "
+    # The agent's own queries (agent/software_inventory.go): the source package and, on rpm, release, epoch and
+    # module are what the CVE feeds are keyed by. An old rpm rejects a query that names MODULARITYLABEL.
+    "echo '===DPKG==='; dpkg-query -W -f='${Package}\\t${Version}\\t${Maintainer}\\t${db:Status-Status}"
+    "\\t${source:Package}\\t${source:Version}\\n' 2>/dev/null; "
+    "echo '===RPM==='; Q='%{NAME}\\t%{VERSION}\\t%{VENDOR}\\t%{INSTALLTIME}\\t%{RELEASE}\\t%{EPOCH}\\t%{SOURCERPM}'; "
+    "rpm -qa --qf \"$Q\\t%{MODULARITYLABEL}\\n\" 2>/dev/null || rpm -qa --qf \"$Q\\n\" 2>/dev/null; "
     "echo '===LISTEN==='; { ss -tlnpH 2>/dev/null || ss -tlnp 2>/dev/null; }; "
     # Hardware inventory — no root needed (nproc / /proc / lsblk / DMI sysfs).
     "echo '===HARDWARE==='; "
@@ -167,11 +167,45 @@ def _parse_windows(stdout: str) -> list[dict[str, Any]]:
         raw = [raw]
     elif not isinstance(raw, list):
         raw = []
-    return [
-        {"name": e.get("name"), "version": (e.get("version") or None),
-         "publisher": (e.get("publisher") or None), "source": e.get("source")}
-        for e in raw if isinstance(e, dict) and e.get("name")
-    ]
+    rows = []
+    for e in raw:
+        if not isinstance(e, dict) or not e.get("name"):
+            continue
+        row = {"name": e.get("name"), "version": (e.get("version") or None),
+               "publisher": (e.get("publisher") or None), "source": e.get("source")}
+        if "u" in e:   # an uninstall entry: the agent's field names
+            row.update(_present(install_location=str(e.get("l") or "").strip().rstrip("\\"), install_date=_iso_day(e.get("d")),
+                                scope="per-user" if e["u"] else "machine"))
+        rows.append(row)
+    return rows
+
+
+def _present(**fields) -> dict[str, Any]:
+    return {k: v for k, v in fields.items() if v}
+
+
+def _iso_day(v: Any) -> Optional[str]:
+    """20241105 (Windows) or epoch seconds (rpm) -> 2024-11-05, as the agent writes it."""
+    v = str(v or "").strip()
+    if not v.isdigit():
+        return v[:10] if re.match(r"\d{4}-\d\d-\d\d", v) else None
+    if len(v) == 8:
+        return f"{v[:4]}-{v[4:6]}-{v[6:]}"
+    return datetime.fromtimestamp(int(v), timezone.utc).strftime("%Y-%m-%d") if len(v) in (9, 10) else None
+
+
+def _package_row(line: str, src: str) -> Optional[dict[str, Any]]:
+    """One dpkg / rpm query line in the agent's row shape; None for a blank line or a removed package."""
+    c = ["" if v.strip() == "(none)" else v.strip() for v in line.split("\t")] + [""] * 8
+    row = {"name": c[0], "version": c[1] or None, "source": src, "scope": "package", **_present(publisher=c[2])}
+    if not c[0]:
+        return None
+    if src == "dpkg":
+        return None if c[3] not in ("", "installed") else {**row, **_present(source_package=c[4], source_version=c[5])}
+    source = c[6].removesuffix(".src.rpm").rsplit("-", 2)   # openssl-1.1.1k-5.el8.src.rpm
+    if len(source) == 3:
+        row.update(source_package=source[0], source_version=f"{source[1]}-{source[2]}")
+    return {**row, **_present(install_date=_iso_day(c[3]), release=c[4], epoch=c[5], module=c[7])}
 
 
 def _parse_linux(stdout: str) -> list[dict[str, Any]]:
@@ -193,11 +227,9 @@ def _parse_linux(stdout: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for tool, src in (("DPKG", "dpkg"), ("RPM", "rpm")):
         for line in _section(tool).splitlines():
-            name, _, ver = line.partition("\t")
-            name = name.strip()
-            if name:
-                items.append({"name": name, "version": (ver.strip() or None),
-                              "source": src})
+            row = _package_row(line, src)
+            if row:
+                items.append(row)
     seen: set = set()
     for line in _section("LISTEN").splitlines():
         for m in _SS_PROC_RE.finditer(line):
