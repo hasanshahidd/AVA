@@ -500,12 +500,14 @@ def test_the_builder_knows_rollups_from_security_only_updates():
             ("2021-04", _r2_release(("CVE-2021-0002", [("5000200", "Monthly Rollup", None)]))),
             # named a rollup for one CVE and only "Security Update" for another: still a rollup
             ("2021-05", _r2_release(("CVE-2021-0003", [("5000300", "Security Update", "6.3.9600.20050")]),
-                                    ("CVE-2021-0004", [("5000300", "Monthly Rollup", "6.3.9600.20050")])))):
+                                    ("CVE-2021-0004", [("5000300", "Monthly Rollup", "6.3.9600.20050")]),
+                                    ("CVE-2021-0005", [("5000400", "Security Update", "6.3.9600.20060")])))):
         builder.add_release(doc, month, products, cves, unnumbered)
     out = builder.finish(products, cves, "2021-05", unnumbered)["products"]["S9600"]
     assert out["rollups"] == {"5000100": 20000, "5000200": 20000, "5000300": 20050}
     assert out["cves"] == {"CVE-2021-0001": [20000, "5000100", ["5000101"], ""],
-                           "CVE-2021-0003": [20050, "5000300", [], ""], "CVE-2021-0004": [20050, "5000300", [], ""]}
+                           "CVE-2021-0003": [20050, "5000300", [], ""], "CVE-2021-0004": [20050, "5000300", [], ""],
+                           "CVE-2021-0005": [20060, "5000400", ["5000400"], ""]}      # out of band, no rollup named
 
 
 @pytest.mark.skipif(not wp._DEFAULT_DATA.exists(), reason="the Microsoft data file is built locally, never committed")
@@ -539,3 +541,15 @@ def test_real_microsoft_data_for_rollup_versions(monkeypatch, edition, build, ne
     print(edition, newest, len(good["missing"]), old, len(bad["missing"]), good["notes"])
     assert good["checked"] and good["missing"] == [] and good["notes"]
     assert len(bad["missing"]) > 20
+
+
+@pytest.mark.skipif(not wp._DEFAULT_DATA.exists(), reason="the Microsoft data file is built locally, never committed")
+def test_real_microsoft_data_has_the_out_of_band_wsus_fix(monkeypatch):
+    monkeypatch.delenv("AVA_WIN_PATCH_DATA", raising=False)
+    product = wp.load_data()["products"].get("S9600") or pytest.skip("data file from before this version was added")
+    wsus = "CVE-2025-59287"
+    fixed = product["cves"][wsus][0]
+    before = max((r, kb) for kb, r in product["rollups"].items() if r < fixed)[1]
+    after = min((r, kb) for kb, r in product["rollups"].items() if r >= fixed)[1]
+    missing = lambda *kbs: {m["cve"] for m in wp.judge(_win("9600", R2, ["KB" + k for k in kbs]))["missing"]}
+    assert wsus in missing(before) and wsus not in missing(before, "5070886") and wsus not in missing(after)

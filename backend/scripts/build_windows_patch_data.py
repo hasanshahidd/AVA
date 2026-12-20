@@ -91,7 +91,8 @@ def add_release(doc: dict, month: str, products: dict, cves: dict, unnumbered: d
 
 def _finish_rollups(p: dict, unnumbered: dict) -> dict:
     """Server 2008-2012 R2: {kb: revision} of every Monthly Rollup, and per CVE [revision of the first rollup that
-    has it, that rollup, the other KBs that fix it, severity]."""
+    has it, that rollup, the other KBs that fix it, severity]. Microsoft lists a few fixes without a rollup (the
+    out-of-band WSUS update of October 2025): then that update itself, which every later rollup contains."""
     rollups = dict(p["rollups"])
     for kb in set().union(*(unnumbered.get(n, set()) for n in p["names"])) - set(rollups):
         # the CVEs of such a month have no build either, so the rollup before it stands for it
@@ -100,9 +101,8 @@ def _finish_rollups(p: dict, unnumbered: dict) -> dict:
             raise ValueError(f"KB{kb} has no build, and the KB numbers around it do not show its place")
     cves = {}
     for cve, fixes in p["fixes"].items():
-        first = min(((r, k) for k, r in fixes.items() if k in p["rollups"]), default=None)
-        if first:
-            cves[cve] = [*first, sorted(set(fixes) - set(p["rollups"])), p["cves"][cve][3]]
+        first = min([(r, k) for k, r in fixes.items() if k in p["rollups"]] or [(r, k) for k, r in fixes.items()])
+        cves[cve] = [*first, sorted(set(fixes) - set(p["rollups"])), p["cves"][cve][3]]
     return {"last": p["last"], "hotpatch_kbs": [], "rollups": rollups, "cves": cves}
 
 
