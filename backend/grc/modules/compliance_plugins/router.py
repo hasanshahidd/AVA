@@ -740,8 +740,11 @@ def assets_overview(
 
     # Pull every run in tenant ordered newest-first; fold to latest per
     # (asset_id, plugin_id) so we count each rule once per asset.
+    # Only the four columns the fold reads: full rows carried every run's output/evidence JSON (bank scale:
+    # assets x rules x history).
     runs = (
-        db.query(CompliancePluginRun)
+        db.query(CompliancePluginRun.asset_id, CompliancePluginRun.plugin_id, CompliancePluginRun.status,
+                 CompliancePluginRun.started_at)
         .filter(
             CompliancePluginRun.tenant_id == tenant_id,
             CompliancePluginRun.is_leaked.is_(False),
@@ -788,12 +791,16 @@ def assets_overview(
     # retired ARCHIVE benchmark — so the headline compliance % blended a live
     # scan with a stale one.
     applicable_ids_by_asset: dict[int, set] = {}
+    # The match depends only on (tenant, OS): resolve each OS once, not once per asset (2,000 assets: 23 s,
+    # every asset re-loading its benchmark's full rule rows).
+    _by_os: dict[str, tuple] = {}
     for a in assets:
         if a.os_normalized:
-            plugins_for_a, bench_for_a = applicable_plugins_for_asset(
-                db, tenant_id, a.os_normalized,
-            )
-            _ids = {p.id for p in plugins_for_a}
+            if a.os_normalized not in _by_os:
+                _pl, _bn = applicable_plugins_for_asset(db, tenant_id, a.os_normalized)
+                _by_os[a.os_normalized] = (frozenset(p.id for p in _pl), _bn)
+            _os_ids, bench_for_a = _by_os[a.os_normalized]
+            _ids = set(_os_ids)
             if _ids and a.id in per_asset_latest:   # manual attestations are verdicts too (one combined score)
                 _ids |= manual_plugin_ids_for_asset(db, tenant_id, a)
             applicable_count_by_asset[a.id] = len(_ids)

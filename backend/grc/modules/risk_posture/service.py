@@ -109,44 +109,59 @@ def _prefetched(db, asset_id: int) -> Optional[Dict[str, Any]]:
     return pre if pre is not None and asset_id in pre["ids"] else None
 
 
-def _prefetch(db: Session, tenant_id: int, asset_ids: List[int]) -> None:
-    """Read each per-asset input of the score once for the whole tenant instead of once per asset (2,000 assets:
-    22,000 queries, 165 s). Same rows and the same filters as the per-asset queries, grouped by asset, so every
-    score is unchanged. Request-scoped; compute_tenant_posture drops it when the sweep ends."""
+_PREFETCH_CHUNK = 100   # assets whose inputs are held at once: a tenant's vulns as ORM rows would not fit
+
+
+def _prefetch_tenant(db: Session, tenant_id: int) -> Dict[str, Any]:
+    """The small tenant-wide inputs: assets by IP (the CIS room blend) and control-link counts per asset."""
+    from collections import defaultdict
+    by_ip: Dict[str, list] = defaultdict(list)
+    for a in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id):
+        by_ip[a.ip_address].append(a)
+    controls: Dict[int, int] = defaultdict(int)
+    for model in (AssetControlLink, AssetFrameworkControlLink, AssetInternalControlLink):
+        for aid, n in db.query(model.asset_id, func.count(model.id)).group_by(model.asset_id):
+            controls[aid] += n
+    return {"by_ip": by_ip, "controls": controls}
+
+
+def _prefetch_chunk(db: Session, tenant_id: int, chunk: list, base: Dict[str, Any]) -> None:
+    """Read the per-asset inputs of a chunk of assets (and their same-IP peers, which the room blend scores
+    too) in one query each instead of one per asset (2,000 assets: 22,000 queries, 165 s). Same rows, filters and
+    order as the per-asset queries, grouped by asset, so every score is unchanged. Replaces the previous chunk."""
     from collections import Counter, defaultdict
+    ids = {a.id for a in chunk}
+    for a in chunk:
+        if _is_groupable_ip(a.ip_address):
+            ids.update(p.id for p in base["by_ip"].get(a.ip_address, []))
     bench: Dict[int, Counter] = defaultdict(Counter)
     for aid, b, n in (db.query(CompliancePluginRun.asset_id, CompliancePlugin.benchmark, func.count())
                       .join(CompliancePlugin, CompliancePluginRun.plugin_id == CompliancePlugin.id)
-                      .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.is_leaked.is_(False))
+                      .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.is_leaked.is_(False),
+                              CompliancePluginRun.asset_id.in_(ids))
                       .group_by(CompliancePluginRun.asset_id, CompliancePlugin.benchmark)):
         if b:
             bench[aid][b] += n
     latest: Dict[int, Dict[int, str]] = defaultdict(dict)
     # newest run per (asset, rule): the order the per-asset query walks, first one wins (Postgres DISTINCT ON)
     for aid, pid, st in (db.query(CompliancePluginRun.asset_id, CompliancePluginRun.plugin_id, CompliancePluginRun.status)
-                         .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.is_leaked.is_(False))
+                         .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.is_leaked.is_(False),
+                                 CompliancePluginRun.asset_id.in_(ids))
                          .distinct(CompliancePluginRun.asset_id, CompliancePluginRun.plugin_id)
                          .order_by(CompliancePluginRun.asset_id, CompliancePluginRun.plugin_id,
                                    CompliancePluginRun.started_at.desc().nullslast(), CompliancePluginRun.id.desc())):
         latest[aid][pid] = st
-    by_ip: Dict[str, list] = defaultdict(list)
-    for a in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id):
-        by_ip[a.ip_address].append(a)
     vulns: Dict[int, list] = defaultdict(list)
     for aid, v in (db.query(VulnerabilityAssetLink.asset_id, Vulnerability)
                    .join(Vulnerability, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
-                   .filter(Vulnerability.tenant_id == tenant_id)):
+                   .filter(Vulnerability.tenant_id == tenant_id, VulnerabilityAssetLink.asset_id.in_(ids))):
         vulns[aid].append(v)
-    controls: Dict[int, int] = defaultdict(int)
-    for model in (AssetControlLink, AssetFrameworkControlLink, AssetInternalControlLink):
-        for aid, n in db.query(model.asset_id, func.count(model.id)).group_by(model.asset_id):
-            controls[aid] += n
     risks: Dict[int, list] = defaultdict(list)
     for aid, r in (db.query(RiskAssetLink.asset_id, Risk).join(Risk, RiskAssetLink.risk_id == Risk.id)
-                   .filter(Risk.tenant_id == tenant_id)):
+                   .filter(Risk.tenant_id == tenant_id, RiskAssetLink.asset_id.in_(ids))):
         risks[aid].append(r)
-    _session_cache(db)[_PREFETCH] = {"ids": set(asset_ids), "bench": bench, "latest": latest, "by_ip": by_ip,
-                                     "vulns": vulns, "controls": controls, "risks": risks}
+    _session_cache(db)[_PREFETCH] = {**base, "ids": ids, "bench": bench, "latest": latest,
+                                     "vulns": vulns, "risks": risks}
 
 
 def resolve_weights_for_tenant(db, tenant_id: int) -> dict:
@@ -1488,16 +1503,20 @@ def compute_tenant_posture(
             or_(ITAsset.owner_id == owner_id, ITAsset.owner_id.is_(None))
         )
     assets = asset_q.all()
-    _prefetch(db, tenant_id, [a.id for a in assets])
+    base = _prefetch_tenant(db, tenant_id)
     try:
-        return _tenant_posture_rows(db, tenant_id, assets, weights)
+        return _tenant_posture_rows(db, tenant_id, assets, weights, base)
     finally:
         _session_cache(db).pop(_PREFETCH, None)
 
 
-def _tenant_posture_rows(db: Session, tenant_id: int, assets: list, weights: dict) -> Dict[str, Any]:
+def _tenant_posture_rows(db: Session, tenant_id: int, assets: list, weights: dict,
+                         base: Dict[str, Any]) -> Dict[str, Any]:
     rows: List[Dict[str, Any]] = []
-    for a in assets:
+    for i, a in enumerate(assets):
+        if i % _PREFETCH_CHUNK == 0:
+            # replaces the previous chunk's inputs; the session's identity map is weak, so those rows are freed
+            _prefetch_chunk(db, tenant_id, assets[i:i + _PREFETCH_CHUNK], base)
         # persist=False. This loop runs once per asset on every dashboard load,
         # and the page polls every 30 seconds — so it was issuing a write and a
         # commit per asset, every half minute, per viewer.

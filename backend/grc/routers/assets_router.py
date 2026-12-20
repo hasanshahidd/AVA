@@ -11,7 +11,7 @@ from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query, UploadFile, File, Request, Cookie, Body
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import text, func
+from sqlalchemy import text, func, or_
 from pydantic import BaseModel, Field
 
 from ..models import (
@@ -774,15 +774,23 @@ def _purge_asset_references(db: Session, asset: "ITAsset") -> None:
         ("grc_asset_relationships", "target_asset_id"),
     ):
         db.execute(_sql(f"DELETE FROM {table} WHERE {col} = :aid"), {"aid": aid})
-    # Deactivate agentless connections pinned to this host, and drop the password they hold: a deactivated row
-    # kept the login's encrypted secret after the asset (and often the login) was gone.
+    # Deactivate agentless connections pinned to this host.
     _host = (asset.host_name or asset.ip_address or "").strip()
     if _host:
+        _types = "('windows_winrm','windows_wmi','linux_ssh','netdev_ssh')"
         db.execute(_sql(
-            "UPDATE grc_integration_connections SET is_active=false, status='disconnected', "
-            "password=NULL, encrypted_credentials=NULL, oauth_tokens=NULL "
-            "WHERE tenant_id = :t AND console_url = :h AND integration_type IN "
-            "('windows_winrm','windows_wmi','linux_ssh','netdev_ssh')"), {"h": _host, "t": asset.tenant_id})
+            "UPDATE grc_integration_connections SET is_active=false, status='disconnected' "
+            f"WHERE tenant_id = :t AND console_url = :h AND integration_type IN {_types}"),
+            {"h": _host, "t": asset.tenant_id})
+        # ...and drop the password they hold, unless another asset still answers to this host (a host-collapse
+        # fold, a software child): a deactivated row kept the login's secret after the asset was gone.
+        if db.query(ITAsset.id).filter(
+                ITAsset.tenant_id == asset.tenant_id, ITAsset.id != aid,
+                or_(ITAsset.host_name == _host, ITAsset.ip_address == _host)).first() is None:
+            db.execute(_sql(
+                "UPDATE grc_integration_connections SET password=NULL, encrypted_credentials=NULL, oauth_tokens=NULL "
+                f"WHERE tenant_id = :t AND console_url = :h AND integration_type IN {_types}"),
+                {"h": _host, "t": asset.tenant_id})
     # Self-references from other assets.
     db.execute(_sql("UPDATE grc_it_assets SET parent_asset_id = NULL WHERE parent_asset_id = :aid"), {"aid": aid})
     db.execute(_sql("UPDATE grc_it_assets SET replacement_asset_id = NULL WHERE replacement_asset_id = :aid"), {"aid": aid})

@@ -59,16 +59,22 @@ def _count_sql(db):
     return n
 
 
-def test_prefetched_scores_equal_per_asset_scores(monkeypatch):
+import pytest
+
+
+@pytest.mark.parametrize("chunk", [100, 2])   # 2: chunks split the room peers and the assets
+def test_prefetched_scores_equal_per_asset_scores(monkeypatch, chunk):
     from grc.models import ITAsset
+    monkeypatch.setattr(svc, "_PREFETCH_CHUNK", chunk)
     with scratch_session(full_schema=True) as db:
         _seed(db)
         db.expire_all()
         fast = svc.compute_tenant_posture(db, 1)
         db.expire_all()
         svc._session_cache(db).clear()
-        monkeypatch.setattr(svc, "_prefetch", lambda *a, **k: None)
-        slow = svc.compute_tenant_posture(db, 1)
+        with monkeypatch.context() as m:
+            m.setattr(svc, "_prefetched", lambda *a, **k: None)   # every helper takes its per-asset query
+            slow = svc.compute_tenant_posture(db, 1)
 
         def key(res):
             return sorted((r for r in res["assets"]), key=lambda r: r["id"])

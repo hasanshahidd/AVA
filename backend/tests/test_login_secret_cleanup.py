@@ -76,7 +76,25 @@ def test_deletes_drop_the_password_copy(monkeypatch):
         db.expire_all()
         assert c_asset.password is None and c_asset.is_active is False
 
+        # deactivate keeps its secrets: the UI promises it can be re-activated (delete sends purge=true)
         integ.delete_connection(c_manual.id, purge=False, db=db, current_user=_User(), _perm=True)
         db.expire_all()
-        assert c_manual.password is None and c_manual.encrypted_credentials is None
+        assert c_manual.password == "ENC4" and c_manual.encrypted_credentials == "BLOB"
         assert c_manual.status == "deactivated"
+
+
+def test_asset_delete_keeps_the_password_while_another_asset_uses_the_host(monkeypatch):
+    from grc.models import IntegrationConnection, ITAsset
+    with scratch_session(full_schema=True) as db:
+        _setup(db, monkeypatch)
+        c = IntegrationConnection(tenant_id=1, connection_name="wizard", category="compliance",
+                                  integration_type="linux_ssh", console_url="srv1", auth_method="basic",
+                                  username="u", password="ENC9", is_active=True, status="connected")
+        keep = ITAsset(tenant_id=1, name="srv1", host_name="srv1", asset_type="infrastructure", status="active")
+        fold = ITAsset(tenant_id=1, name="srv1 dup", host_name="srv1", asset_type="infrastructure", status="active")
+        db.add_all([c, keep, fold])
+        db.commit()
+        assets_router._purge_asset_references(db, fold)   # host-collapse folds a duplicate into `keep`
+        db.commit()
+        db.expire_all()
+        assert c.password == "ENC9"
