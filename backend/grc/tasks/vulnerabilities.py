@@ -24,6 +24,7 @@ import time
 from typing import Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import inspect as sa_inspect
 
 from sqlalchemy.orm import Session
 
@@ -70,8 +71,11 @@ def enrich_vuln(self, tenant_slug: str, vuln_id: int, db: Session = None) -> dic
     return {"status": "ok", "vuln_id": vuln_id, "summary": summary}
 
 
-# The daily bulk tasks stop on their own well inside Celery's 15-min soft limit; the next day continues where it stopped.
-BULK_BUDGET_SECONDS = 10 * 60
+# The daily bulk tasks work in short passes: the worker may run one job at a time (help desk mail, discovery, backups),
+# so a pass stops after a minute and queues the next one at the back; at most MAX_PASSES more (~10 min a tenant a day).
+# Never-synced/oldest first means each pass, and the next day, continues where the last one stopped.
+PASS_SECONDS = 60
+MAX_PASSES = 10
 
 
 def rows_oldest_sync_first(db: Session, query, stamp, chunk: int = 200):
@@ -89,9 +93,11 @@ def rows_oldest_sync_first(db: Session, query, stamp, chunk: int = 200):
     return len(ids), walk()
 
 
-def walk_within_budget(rows, budget_seconds: float, step, on_error) -> tuple:
+def walk_within_budget(db: Session, rows, budget_seconds: float, step, on_error) -> tuple:
     """Run step(row) for each row until the budget is spent: (done, stopped_early). Celery's soft limit is let
-    through (an `except Exception` around a row would swallow it and the hard limit would then kill the worker)."""
+    through (an `except Exception` around a row would swallow it and the hard limit would then kill the worker).
+    A failed row: roll back first, then hand on_error the row's id read from the identity map, never from the
+    database (after a failed flush, or for a row deleted meanwhile, touching vuln.id raises again)."""
     deadline = time.monotonic() + budget_seconds
     done = 0
     for row in rows:
@@ -102,9 +108,18 @@ def walk_within_budget(rows, budget_seconds: float, step, on_error) -> tuple:
         except SoftTimeLimitExceeded:
             raise
         except Exception:
-            on_error(row)
+            db.rollback()
+            on_error(sa_inspect(row).identity[0])
         done += 1
     return done, False
+
+
+def queue_next_pass(task, stopped: bool, passes_left: int, **kwargs) -> bool:
+    """A pass that stopped at its budget queues one more at the back of the queue, while passes are left."""
+    if not stopped or passes_left <= 0:
+        return False
+    task.apply_async(kwargs={**kwargs, "passes_left": passes_left - 1})
+    return True
 
 
 @celery_app.task(
@@ -115,7 +130,7 @@ def walk_within_budget(rows, budget_seconds: float, step, on_error) -> tuple:
     max_retries=0,
 )
 def bulk_enrich_open_vulns(self, tenant_slug: str, only_with_cve: bool = True, db: Session = None,
-                           budget_seconds: float = BULK_BUDGET_SECONDS) -> dict:
+                           budget_seconds: float = PASS_SECONDS, passes_left: int = MAX_PASSES) -> dict:
     """Walk every open vuln in the tenant and re-run enrichment.
 
     The daily Celery-beat refresh calls this with `only_with_cve=True` so
@@ -140,17 +155,19 @@ def bulk_enrich_open_vulns(self, tenant_slug: str, only_with_cve: bool = True, d
 
     failed = []
 
-    def on_error(vuln):
-        failed.append(vuln.id)
-        db.rollback()
-        logger.exception("bulk_enrich_open_vulns: row failed tenant=%s vuln=%s", tenant_slug, vuln.id)
+    def on_error(vuln_id):
+        failed.append(vuln_id)
+        logger.exception("bulk_enrich_open_vulns: row failed tenant=%s vuln=%s", tenant_slug, vuln_id)
 
     total, rows = rows_oldest_sync_first(db, query, Vulnerability.nvd_last_synced_at)
-    done, stopped = walk_within_budget(rows, budget_seconds, lambda v: enrich_vulnerability(v, db), on_error)
-    logger.info("bulk_enrich_open_vulns tenant=%s: %d of %d done (failed %d)%s", tenant_slug, done, total,
-                len(failed), "; stopped at the time budget, the next run continues" if stopped else "")
+    done, stopped = walk_within_budget(db, rows, budget_seconds, lambda v: enrich_vulnerability(v, db), on_error)
+    next_pass = queue_next_pass(self, stopped, passes_left, tenant_slug=tenant_slug, only_with_cve=only_with_cve)
+    # a failed row isn't stamped, so it stays at the front tomorrow: name the first few so it gets noticed
+    logger.info("bulk_enrich_open_vulns tenant=%s: %d of %d done (failed %d%s)%s", tenant_slug, done, total,
+                len(failed), f", first ids {failed[:5]}" if failed else "",
+                "; pass budget spent, next pass queued" if next_pass else "; stopped, tomorrow continues" if stopped else "")
     return {"status": "ok", "total": total, "done": done, "enriched": done - len(failed),
-            "failed": len(failed), "stopped_early": stopped}
+            "failed": len(failed), "stopped_early": stopped, "next_pass_queued": next_pass}
 
 
 @celery_app.task(

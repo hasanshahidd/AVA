@@ -84,7 +84,7 @@ def sync_msrc_vuln(self, tenant_slug: str, vuln_id: int, db: Session = None) -> 
     max_retries=0,
 )
 def bulk_sync_msrc(self, tenant_slug: str, force: bool = False, db: Session = None,
-                   budget_seconds: Optional[float] = None) -> dict:
+                   budget_seconds: Optional[float] = None, passes_left: Optional[int] = None) -> dict:
     """Walk every open CVE-bearing vuln in the tenant and sync MSRC patch info.
 
     `force=False` (default) skips rows synced within MIN_RESYNC_DAYS so the
@@ -112,25 +112,35 @@ def bulk_sync_msrc(self, tenant_slug: str, force: bool = False, db: Session = No
             | (Vulnerability.psirt_synced_at < cutoff)
         )
 
-    from grc.tasks.vulnerabilities import BULK_BUDGET_SECONDS, rows_oldest_sync_first, walk_within_budget
-    counts = {"synced": 0, "non_microsoft": 0, "failed": 0}
+    from grc.tasks.vulnerabilities import (MAX_PASSES, PASS_SECONDS, queue_next_pass, rows_oldest_sync_first,
+                                           walk_within_budget)
+    counts = {"synced": 0, "non_microsoft": 0, "msrc_unavailable": 0, "failed": 0}
+    failed_ids = []
 
     def step(vuln):
         summary = sync_patch_intel(vuln, db)
-        counts["non_microsoft" if "not_a_microsoft_cve" in (summary.get("errors") or []) else "synced"] += 1
+        errors = summary.get("errors") or []   # msrc_unavailable = network error: not stamped, retried tomorrow
+        counts["non_microsoft" if "not_a_microsoft_cve" in errors else "msrc_unavailable" if "msrc_unavailable" in errors
+               else "synced"] += 1
 
-    def on_error(vuln):
+    def on_error(vuln_id):
         counts["failed"] += 1
-        db.rollback()
-        logger.exception("bulk_sync_msrc: row failed tenant=%s vuln=%s", tenant_slug, vuln.id)
+        failed_ids.append(vuln_id)
+        logger.exception("bulk_sync_msrc: row failed tenant=%s vuln=%s", tenant_slug, vuln_id)
 
     total, rows = rows_oldest_sync_first(db, query, Vulnerability.psirt_synced_at)
-    done, stopped = walk_within_budget(rows, BULK_BUDGET_SECONDS if budget_seconds is None else budget_seconds,
+    done, stopped = walk_within_budget(db, rows, PASS_SECONDS if budget_seconds is None else budget_seconds,
                                        step, on_error)
-    logger.info("bulk_sync_msrc tenant=%s: %d of %d done (synced %d, non-Microsoft %d, failed %d)%s", tenant_slug,
-                done, total, counts["synced"], counts["non_microsoft"], counts["failed"],
-                "; stopped at the time budget, the next run continues" if stopped else "")
-    return {"status": "ok", "total": total, "done": done, **counts, "stopped_early": stopped}
+    next_pass = queue_next_pass(self, stopped, MAX_PASSES if passes_left is None else passes_left,
+                                tenant_slug=tenant_slug, force=force)
+    # a failed row isn't stamped, so it stays at the front tomorrow: name the first few so it gets noticed
+    logger.info("bulk_sync_msrc tenant=%s: %d of %d done (synced %d, non-Microsoft %d, MSRC unreachable %d, failed %d%s)%s",
+                tenant_slug, done, total, counts["synced"], counts["non_microsoft"], counts["msrc_unavailable"],
+                counts["failed"],
+                f", first ids {failed_ids[:5]}" if failed_ids else "",
+                "; pass budget spent, next pass queued" if next_pass else "; stopped, tomorrow continues" if stopped else "")
+    return {"status": "ok", "total": total, "done": done, **counts, "stopped_early": stopped,
+            "next_pass_queued": next_pass}
 
 
 @celery_app.task(
