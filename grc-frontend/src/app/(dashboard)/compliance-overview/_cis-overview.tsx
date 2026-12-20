@@ -288,7 +288,7 @@ export default function ComplianceOverviewPage() {
 // asset risk. Built to read top-to-bottom for execs, not just operators.
 type OverviewTotals = {
   assets: number; scanned: number; passed: number; failed: number; errored: number;
-  passRate: number; assetsActuallyScanned: number; assetsWithBenchmark: number;
+  assetsActuallyScanned: number; assetsWithBenchmark: number;
 };
 
 function scoreHex(pct: number): string {
@@ -309,6 +309,11 @@ const RISK_BANDS: Array<{ key: string; label: string; color: string }> = [
 ];
 
 // ── Design SVG ring (Redesign kit): track + arc, % or N/S centred ──────────
+/** The server's ONE CIS rule (compliance_plugins/router.py): passed / (passed + failed); null when nothing was assessed. */
+function assessedRate(passed: number, failed: number): number | null {
+  return passed + failed > 0 ? Math.round((passed / (passed + failed)) * 100) : null;
+}
+
 function ringHex(pct: number): string {
   if (pct >= 85) return '#7CB342';   // green
   if (pct >= 55) return '#E2B33C';   // amber
@@ -365,8 +370,8 @@ function ExecutiveSummary({ totals }: { totals: OverviewTotals }) {
     staleTime: 60_000,
   });
 
-  const hasScans = totals.scanned > 0;
-  const passRate = totals.passRate;
+  const passRate = assessedRate(totals.passed, totals.failed);
+  const notAssessed = Math.max(0, totals.scanned - totals.passed - totals.failed - totals.errored);
   const awaiting = Math.max(0, totals.assetsWithBenchmark - totals.assetsActuallyScanned);
   const unmapped = Math.max(0, totals.assets - totals.assetsWithBenchmark);
   const bands = riskQ.data?.summary?.by_band || {};
@@ -385,9 +390,12 @@ function ExecutiveSummary({ totals }: { totals: OverviewTotals }) {
       <div style={CIS_CARD}>
         <div style={CIS_LBL}>Compliant</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginTop: 8 }}>
-          <Ring pct={hasScans ? passRate : null} size={60} fs={15} />
+          <Ring pct={passRate} size={60} fs={15} />
           <div style={{ fontSize: 11, color: '#9BA6B2', lineHeight: 1.5 }}>
-            <b className="num" style={{ color: '#0F1F2B', fontSize: 13 }}>{totals.passed.toLocaleString()}</b> of {totals.scanned.toLocaleString()}<br />security checks passed
+            {passRate === null ? <>No checks assessed yet</> : (
+              <><b className="num" style={{ color: '#0F1F2B', fontSize: 13 }}>{totals.passed.toLocaleString()}</b> of {(totals.passed + totals.failed).toLocaleString()} assessed<br />checks passed</>
+            )}
+            {notAssessed > 0 && <><br />{notAssessed.toLocaleString()} not assessed or not applicable</>}
           </div>
         </div>
       </div>
@@ -486,8 +494,7 @@ export function OverviewTabContent() {
         errored += a.errored || 0;
       });
     });
-    const passRate = scanned > 0 ? Math.round((passed / scanned) * 100) : 0;
-    return { assets, scanned, passed, failed, errored, passRate, assetsActuallyScanned, assetsWithBenchmark };
+    return { assets, scanned, passed, failed, errored, assetsActuallyScanned, assetsWithBenchmark };
   }, [buckets]);
 
   const isLoading = overviewQ.isLoading || connectionsQ.isLoading;
@@ -539,9 +546,9 @@ export function OverviewTabContent() {
             const passed = rows.reduce((a, r) => a + (r.passed || 0), 0);
             const failed = rows.reduce((a, r) => a + (r.failed || 0), 0);
             const scannedDevices = rows.filter((r) => (r.scanned_rules || 0) > 0).length;
-            const passRate = scanned > 0 ? Math.round((passed / scanned) * 100) : null;
-            const dim = passRate === null;
-            const accent = dim ? '#E8ECEE' : ringHex(passRate);
+            const passRate = assessedRate(passed, failed);
+            const dim = scanned === 0;
+            const accent = passRate === null ? '#E8ECEE' : ringHex(passRate);
             const isOpen = expandedCat === cat.key;
             return (
               <button key={cat.key} type="button"
@@ -554,7 +561,7 @@ export function OverviewTabContent() {
                     <b style={{ fontSize: 12.5, display: 'block' }}>{cat.label}</b>
                     <span style={{ fontSize: 10, color: '#9BA6B2', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cat.description}</span>
                   </div>
-                  <Ring pct={dim ? null : passRate} size={48} fs={10.5} />
+                  <Ring pct={passRate} size={48} fs={10.5} />
                 </div>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, margin: '12px 0 4px' }}>
                   <b className="num" style={{ fontSize: 18, fontWeight: 600 }}>{rows.length}</b>
@@ -562,7 +569,7 @@ export function OverviewTabContent() {
                 </div>
                 <div style={{ fontSize: 10.5, color: '#7A8590' }}>
                   {dim ? 'Not scanned yet' : (
-                    <>{scannedDevices}/{rows.length} scanned · <b style={{ color: '#1F7A54' }}>{passed.toLocaleString()} pass</b>{failed > 0 && <> · <b style={{ color: '#B23A3A' }}>{failed.toLocaleString()} fail</b></>}</>
+                    <>{scannedDevices}/{rows.length} scanned · <b style={{ color: '#1F7A54' }}>{passed.toLocaleString()} pass</b>{failed > 0 && <> · <b style={{ color: '#B23A3A' }}>{failed.toLocaleString()} fail</b></>}{scanned - passed - failed > 0 && <> · {(scanned - passed - failed).toLocaleString()} not assessed</>}</>
                   )}
                 </div>
               </button>
