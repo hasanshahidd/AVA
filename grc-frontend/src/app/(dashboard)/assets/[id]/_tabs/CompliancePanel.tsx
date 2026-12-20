@@ -762,7 +762,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   // Scored if the host scan ran OR any manual attestation exists — either yields
   // a real verdict for the blended score.
   const scored = scanStats.scanned > 0 || scanStats.evaluated > 0;
-  const headScore = scored ? scanStats.passRate : null;
+  const headScore = scanStats.evaluated > 0 ? scanStats.passRate : null;   // nothing assessed: "—", never a 0% that reads as failing
+  const nothingChecked = scanStats.scanned > 0 && scanStats.evaluated === 0 && scanStats.errored === 0;
   // How much of the benchmark the score rests on: 2 manual passes out of 562 rules is "100%" but not "compliant".
   const cov = cisCoverage(scanStats.evaluated, blendedRuleCount);
   const manualAssessed = scanStats.manualPassed + scanStats.manualFailed;
@@ -988,13 +989,20 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                   title={`Scan did NOT execute — all ${scanStats.errored} rules errored, meaning the scanner never ran the checks on the host (SSH connect/auth/host-key failed). Fix the connection, then rescan.`}
                 >⚠ Not executed</span>
               )}
+              {nothingChecked && (
+                <span
+                  data-cis-nothing-checked
+                  className="ml-2 inline-flex items-center gap-1 rounded-full bg-[#FBF2DF] border border-[#EAD9AE] px-2 py-[1px] text-[10px] font-semibold text-[#9A6410] align-middle"
+                  title={`All ${scanStats.skipped.toLocaleString()} rules came back "not applicable" on this host, so there is no score.`}
+                >No rule of this benchmark could be checked. This is not a pass.</span>
+              )}
             </b>
             <div className="text-[11px] text-[#8A95A1] mt-0.5">
               {scored ? (
                 <>
                   <b className={'text-[#1F7A54] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset" variant="text" as="span">{scanStats.passed}</Drill></b> pass ·{' '}
                   <b className={'text-[#B23A3A] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'failed' }} count={scanStats.failed} label="Failed CIS checks on this asset" variant="text" as="span">{scanStats.failed}</Drill></b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'error' }} count={scanStats.errored} label="Errored CIS checks on this asset" variant="text" as="span">{scanStats.errored}</Drill></b> error</>}{scanStats.skipped > 0 && <> · <b className={'text-[#5B6673] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'skipped' }} count={scanStats.skipped} label="Not applicable CIS checks on this asset (outside the pass rate)" variant="text" as="span">{scanStats.skipped}</Drill></b> not applicable</>} ·{' '}
-                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset (the pass rate's numerator)" variant="text" as="span">{scanStats.passRate}%</Drill></b> of <Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed,failed' }} count={scanStats.evaluated} label="Assessed CIS checks on this asset (pass or fail)" variant="text" as="span">{scanStats.evaluated.toLocaleString()}</Drill> assessed · {cov.text}</span>
+                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset (the pass rate's numerator)" variant="text" as="span">{headScore == null ? '—' : `${headScore}%`}</Drill></b> of <Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed,failed' }} count={scanStats.evaluated} label="Assessed CIS checks on this asset (pass or fail)" variant="text" as="span">{scanStats.evaluated.toLocaleString()}</Drill> assessed · {cov.text}</span>
                   {/* the parts of that total, so the 537 on the host row reconciles; each part opens its rules */}
                   {' · '}<button type="button" data-cis-part="benchmark" data-count={ruleCount} onClick={() => setCTab('bench')} title={`Open the ${ruleCount.toLocaleString()} rules of ${bench.title} that run on this asset`} className={PART}>host benchmark {ruleCount.toLocaleString()} ({(scanStats.evaluated - manualAssessed).toLocaleString()} assessed)</button>
                   {(manualCount ?? 0) > 0 && <>{' + '}<button type="button" data-cis-part="manual" data-count={manualCount ?? 0} onClick={() => setCTab('manual')} title={`Open the ${(manualCount ?? 0).toLocaleString()} manual attestation checks of this asset`} className={PART}>manual attestations {(manualCount ?? 0).toLocaleString()} ({manualAssessed.toLocaleString()} assessed)</button></>}
@@ -1077,7 +1085,9 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                 {[osNormalized || 'os unknown', benchmark || 'no benchmark', `${ruleCount.toLocaleString()} rules`].join(' · ')}
               </span>
             </div>
-            {scored
+            {scored && headScore == null
+              ? <Pill tone="neutral" title={cov.text}>No score</Pill>
+              : scored
               ? <Pill tone={cov.low ? 'neutral' : scanStats.passRate >= 75 ? 'ok' : 'warn'} title={cov.low ? `${cov.note} ${cov.text}.` : cov.text}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset (the pass rate's numerator)" variant="text" as="span">{scanStats.passRate}%</Drill>{cov.low ? ' · provisional' : ''}</Pill>
               : <Pill tone="warn">Not scanned</Pill>}
             {scanBtn(scored ? 'Rescan' : 'Set up scan', true)}

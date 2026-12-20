@@ -319,10 +319,9 @@ export default function ComplianceAssetDashboardPage() {
       {totals.total_rules > 0 && (totals.skipped ?? 0) > 0 &&
         totals.passed + totals.failed + totals.error === 0 && (totals.running ?? 0) === 0 && totals.last_scan_at && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <span className="font-semibold">No rule applies to this host — this is not a pass. </span>
-          None of the {totals.total_rules} rules in {totals.matched_benchmark || 'the matched benchmark'} apply to
-          {' '}{totals.os_normalized || 'this OS version'}: the library has no CIS benchmark for this exact OS
-          version, so the host was checked against a different one.
+          <span className="font-semibold">No rule of this benchmark could be checked. This is not a pass. </span>
+          All {totals.skipped} rules of {totals.matched_benchmark || 'the matched benchmark'} that were tried came
+          back &quot;not applicable&quot; on {totals.os_normalized || 'this OS version'}, so there is no score.
         </div>
       )}
 
