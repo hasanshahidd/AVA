@@ -3597,6 +3597,18 @@ _SCAN_LOCK = threading.Lock()
 _ACTIVE_SCANS: dict[tuple[int, Optional[int]], str] = {}
 
 
+def _end_read_transaction(db) -> None:
+    """Commit the coordinator's session before it waits on the rule workers, keeping the rows it already loaded.
+    Left open, it sits idle-in-transaction holding table locks for the whole scan: a schema self-heal ALTER from
+    another process then queues behind it, every worker's read queues behind the ALTER, and the scan never ends."""
+    keep = db.expire_on_commit
+    db.expire_on_commit = False   # the queued plugin/asset/connection objects stay loaded for the workers
+    try:
+        db.commit()
+    finally:
+        db.expire_on_commit = keep
+
+
 def _scan_lock_acquire(tenant_id: int, asset_id: Optional[int]) -> bool:
     """Returns True if lock acquired, False if already running."""
     from datetime import datetime
@@ -4388,6 +4400,7 @@ def _do_scan_all(
 
     max_workers = int(os.environ.get("AVA_SCAN_CONCURRENCY", "10"))
     if _work_queue:
+        _end_read_transaction(db)
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = [pool.submit(_one, p, ea, aa, c) for (p, ea, aa, c) in _work_queue]
             for fut in as_completed(futures):
