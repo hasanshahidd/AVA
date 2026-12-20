@@ -69,6 +69,20 @@ def test_the_next_scan_uses_the_new_release_without_a_restart(tmp_path, monkeypa
     assert "2026-12-20" in _run(monkeypatch, GRYPE)[0][0]
 
 
+def test_a_refresh_during_a_scan_does_not_mix_two_versions(tmp_path, monkeypatch, use):
+    asked = []
+    real = vd.mounts
+    monkeypatch.setattr(vd, "mounts", lambda argv, rel=...: (asked.append(rel), real(argv, rel))[1])
+    old = use(_release(tmp_path, "2026-11-20"))
+    monkeypatch.setattr(service.subprocess, "run", lambda *a, **k: type("P", (), {"returncode": 0, "stdout": "{}", "stderr": ""})())
+    service._scan_watch_start()
+    service._lane_container_run("repo", GRYPE, timeout=5, phase="scan")
+    use(_release(tmp_path, "2026-12-20"))
+    service._lane_container_run("repo", TRIVY, timeout=5, phase="scan")
+    service._scan_watch_stop()
+    assert len(asked) >= 2 and {str(r) for r in asked} == {str(old)}
+
+
 def test_without_the_folder_the_built_in_databases_are_used(tmp_path, monkeypatch):
     for root in (tmp_path / "absent", tmp_path):              # never made / made empty by docker
         monkeypatch.setenv("AVA_VULNDATA", str(root))
@@ -82,7 +96,8 @@ def test_without_the_folder_the_built_in_databases_are_used(tmp_path, monkeypatc
     (lambda r: (r / "manifest.json").write_text("{"), "damaged"),
     (lambda r: (r / "manifest.json").write_text("[]"), "damaged"),
     (lambda r: (r / "manifest.json").write_text((r / "manifest.json").read_text().replace('"schema": 6', '"schema": 7')),
-     "schema 7")])
+     "schema 7"),
+    (lambda r: (r / "manifest.json").write_text((r / "manifest.json").read_text().replace('"built"', '"made"')), "damaged")])
 def test_damaged_data_stops_the_tool_and_is_named_on_the_job(tmp_path, monkeypatch, use, harm, said):
     harm(use(_release(tmp_path, "2026-12-20")))
     started, res, notes = _run(monkeypatch, GRYPE)
@@ -92,8 +107,8 @@ def test_damaged_data_stops_the_tool_and_is_named_on_the_job(tmp_path, monkeypat
 
 def test_old_data_is_named_on_the_job(tmp_path, monkeypatch, use):
     use(_release(tmp_path, "r", built="2026-12-20T00:00:00Z"))
-    assert vd.stale(GRYPE, date(2027, 1, 20)) == ""
-    assert "60 days old (2026-12-20)" in vd.stale(GRYPE, date(2027, 2, 18))
+    assert vd.stale(GRYPE, today=date(2027, 1, 20)) == ""
+    assert "60 days old (2026-12-20)" in vd.stale(GRYPE, today=date(2027, 2, 18))
     use(_release(tmp_path, "old", built="2020-01-01T00:00:00Z"))
     _, res, notes = _run(monkeypatch, GRYPE)
     assert not res["error"] and "days old (2020-01-01)" in notes[0]

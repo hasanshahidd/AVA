@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from datetime import datetime
 from typing import Dict, Optional
 
@@ -27,7 +28,9 @@ logger = logging.getLogger(__name__)
 _kev_lock = threading.Lock()
 _kev_data: Dict[str, dict] = {}
 _kev_last_loaded: Optional[datetime] = None
-_load_attempted = False
+_kev_checked_at: Optional[float] = None
+_RELOAD_AFTER = 24 * 3600
+_RETRY_AFTER = 3600                       # while an older copy is in use, or nothing at all
 _kev_copy_date: Optional[str] = None      # set when the download failed and an older copy is in use
 
 
@@ -69,17 +72,22 @@ def _fetch_kev_catalogue() -> Optional[Dict[str, dict]]:
     return out
 
 
+def _due() -> bool:
+    live = _kev_last_loaded is not None and _kev_copy_date is None
+    return _kev_checked_at is None or time.monotonic() - _kev_checked_at > (_RELOAD_AFTER if live else _RETRY_AFTER)
+
+
 def _ensure_loaded() -> None:
-    """First-access loader. Safe to call repeatedly — only the first call
-    that observes an unloaded cache will actually download.
+    """Loads on first access and again when due, so a long-running process
+    gets a new list or a refreshed data bundle without a restart.
     """
-    global _kev_data, _kev_last_loaded, _load_attempted
-    if _load_attempted:
+    global _kev_data, _kev_last_loaded, _kev_checked_at
+    if not _due():
         return
     with _kev_lock:
-        if _load_attempted:
+        if not _due():
             return
-        _load_attempted = True
+        _kev_checked_at = time.monotonic()
         data = _fetch_kev_catalogue()
         if data is not None:
             _kev_data = data
@@ -91,14 +99,14 @@ def refresh_kev_cache() -> bool:
     """Force a re-download. Used by the daily Celery refresh task. Returns
     True on success, False on failure (cache stays at last good copy).
     """
-    global _kev_data, _kev_last_loaded, _load_attempted
+    global _kev_data, _kev_last_loaded, _kev_checked_at
     data = _fetch_kev_catalogue()
     if data is None:
         return False
     with _kev_lock:
         _kev_data = data
         _kev_last_loaded = datetime.utcnow()
-        _load_attempted = True
+        _kev_checked_at = time.monotonic()
     logger.info("KEV cache refreshed: %d entries", len(data))
     return True
 

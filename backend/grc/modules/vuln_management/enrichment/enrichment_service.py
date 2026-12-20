@@ -17,7 +17,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from ....models import Vulnerability, VulnerabilityAssetLink, ITAsset
-from .epss_client import fetch_epss, last_live_epss
+from .epss_client import fetch_epss, last_epss_day
 from .github_poc_client import fetch_github_poc
 from .kev_cache import is_kev, kev_cache_status, kev_metadata
 from .nvd_client import fetch_nvd
@@ -330,10 +330,9 @@ def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000)
 
 
 def _stored_is_newer(vuln, copy_date: str) -> bool:
-    """Was this finding's EPSS score fetched live after the copy was made? Without a live score since then, the
-    stored one came from a copy too, and the newer copy wins."""
+    """Was this finding's EPSS score stored from newer data (the live service or a newer copy)?"""
     synced = vuln.nvd_last_synced_at
-    return bool(synced and synced.strftime("%Y-%m-%d") > copy_date and last_live_epss() > copy_date)
+    return bool(synced and synced.strftime("%Y-%m-%d") > copy_date and last_epss_day() > copy_date)
 
 
 def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
@@ -496,7 +495,8 @@ def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
             vuln.kev_date_added = meta["date_added"]
         # CISA KEV ships a "known ransomware campaign use" sub-flag — sharper than
         # bare KEV membership. The cache already parses it; just record it.
-        vuln.kev_ransomware_flag = bool(meta and meta.get("known_ransomware_campaign_use") == "Known")
+        known = bool(meta and meta.get("known_ransomware_campaign_use") == "Known")
+        vuln.kev_ransomware_flag = known or bool(kev["copy_date"] and vuln.kev_ransomware_flag)   # a copy may be older
         summary["kev_ransomware"] = vuln.kev_ransomware_flag
     elif not kev["loaded"]:
         # Unknown is not "not exploited": keep what an earlier check found.

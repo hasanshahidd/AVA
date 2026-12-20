@@ -27,7 +27,8 @@ def _bundled(name: str):
 
 def _kev_document(raw) -> dict:
     doc = json.loads(raw)
-    if not isinstance(doc, dict) or not isinstance(doc.get("vulnerabilities"), list) or not doc["vulnerabilities"]:
+    if not isinstance(doc, dict) or not isinstance(doc.get("vulnerabilities"), list) or not doc["vulnerabilities"] \
+            or not all(isinstance(v, dict) for v in doc["vulnerabilities"]):
         raise ValueError("not a KEV catalogue")
     return doc
 
