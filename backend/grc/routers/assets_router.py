@@ -5217,9 +5217,10 @@ def _scan_benchmark(db: Session, asset: ITAsset) -> Optional[str]:
 
 def _software_checks(db: Session, child: ITAsset) -> Dict[str, Any]:
     from ..models import PentestScanJob
+    from ..modules.pentest.matcher_slots import WAITING
     pp = child.platform_properties if isinstance(child.platform_properties, dict) else {}
     job = (db.query(PentestScanJob).filter(PentestScanJob.tenant_id == child.tenant_id, PentestScanJob.asset_id == child.id,
-                                           PentestScanJob.stage.in_(("software-cve", "host-cve")))
+                                           PentestScanJob.stage.in_(("software-cve", "host-cve", WAITING)))
            .order_by(PentestScanJob.id.desc()).first())
     vuln = ({"status": job.status, "findings": job.findings_count, "started_at": job.started_at.isoformat() if job.started_at else None,
              "finished_at": job.finished_at.isoformat() if job.finished_at else None} if job is not None else None)

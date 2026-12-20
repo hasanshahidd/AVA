@@ -904,7 +904,7 @@ def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> No
     def _worker():
         from sqlalchemy.orm import sessionmaker
         from grc.models import PentestScanJob
-        from grc.modules.pentest import service as _pt
+        from grc.modules.pentest import matcher_slots, service as _pt
         wdb = sessionmaker(bind=tenant_engine, expire_on_commit=False)()
         sj = None
         try:
@@ -913,11 +913,15 @@ def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> No
                 return
             target = asset.host_name or asset.ip_address or ""
             sj = PentestScanJob(tenant_id=tenant_id, asset_id=asset_id, target=target, lane="host",
-                                find_mcp="agent", status="running", stage="software-cve", progress=10,
-                                started_at=datetime.utcnow())
+                                find_mcp="agent", status="queued", stage=matcher_slots.WAITING, progress=0)
             wdb.add(sj)
             wdb.commit()
+            asset = None
+            if not _pt.wait_for_matcher(wdb, sj.id, "software-cve"):
+                sj = None
+                return
             sj.findings_count = _pt._software_cve_findings(wdb, tenant_id, asset_id, target)
+            matcher_slots.slots.give()
             for fn in (_pt._enrich_cve_metadata, _pt._arm_cve_signals):
                 try:
                     fn(wdb, asset_id, tenant_id)
@@ -934,6 +938,7 @@ def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> No
                 except Exception:  # noqa: BLE001
                     pass
         finally:
+            matcher_slots.slots.give()
             wdb.close()
 
     threading.Thread(target=_worker, daemon=True, name=f"sw-agent-vuln-t{tenant_id}-a{asset_id}").start()

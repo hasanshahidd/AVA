@@ -813,7 +813,7 @@ def _auto_vuln_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
 
     def _worker():
         from sqlalchemy.orm import sessionmaker
-        from grc.modules.pentest import service as _pt
+        from grc.modules.pentest import matcher_slots, service as _pt
         Sess = sessionmaker(bind=tenant_engine, expire_on_commit=False)
         wdb = Sess()
         log = logging.getLogger(__name__)
@@ -834,13 +834,20 @@ def _auto_vuln_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
             from grc.models import PentestScanJob as _PSJ
             from datetime import datetime as _dtnow
             sj = _PSJ(tenant_id=tenant_id, asset_id=asset_id, target=target, lane="host",
-                      find_mcp="agent", status="running", stage="host-cve", progress=10,
-                      started_at=_dtnow.utcnow())
+                      find_mcp="agent", status="queued", stage=matcher_slots.WAITING, progress=0)
             wdb.add(sj); wdb.commit()
+            asset = recon = None            # nothing of the host stays in memory, and no connection, while it waits
+            if not _pt.wait_for_matcher(wdb, sj.id, "host-cve"):
+                sj = None                   # another process took it over, or a user removed it
+                return
+            recon = _pt._asset_recon(wdb, asset_id)
+            if not recon:
+                raise LookupError(f"asset {asset_id} is gone")
             job = SimpleNamespace(asset_id=asset_id, tenant_id=tenant_id,
                                   target=target, id=f"agent-vuln-a{asset_id}")
             _pt._scan_watch_start()   # honest verdict when the CVE matchers' containers can't start
             _count = _pt._ingest_agent_recon(wdb, job, recon)
+            matcher_slots.slots.give()
             for _fn in (lambda: _pt._enrich_cve_metadata(wdb, asset_id, tenant_id),
                         lambda: _pt._arm_cve_signals(wdb, asset_id, tenant_id),
                         lambda: _pt._arm_service_version_signals(wdb, asset_id, tenant_id)):
@@ -866,6 +873,7 @@ def _auto_vuln_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
                 except Exception:
                     pass
         finally:
+            matcher_slots.slots.give()
             _pt._scan_watch_stop()
             wdb.close()
 
