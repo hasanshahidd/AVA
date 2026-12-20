@@ -69,7 +69,7 @@ export interface Vulnerability {
   created_at: string;
   epss_score?: number;
   epss_percentile?: number;
-  kev_flag?: boolean;
+  kev_flag?: boolean | null;   // empty = not checked
   kev_date_added?: string;
   public_exploit_count?: number | null;
   exploitdb_count?: number | null;

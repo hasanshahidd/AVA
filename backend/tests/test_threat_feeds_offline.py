@@ -64,11 +64,16 @@ def _answer(body):
     return lambda url, **kw: r
 
 
-def _enrich(**cols):
+def _new_db():
     from grc.models import Vulnerability
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Vulnerability.metadata.create_all(eng)
-    db = sessionmaker(bind=eng, expire_on_commit=False)()
+    return sessionmaker(bind=eng, expire_on_commit=False)()
+
+
+def _enrich(db=None, **cols):
+    from grc.models import Vulnerability
+    db = db or _new_db()
     v = Vulnerability(tenant_id=1, vuln_id="V", title="V", severity="high", source="x", cve_id=HIT, **cols)
     db.add(v)
     db.commit()
@@ -103,6 +108,18 @@ def test_kev_unknown_is_never_not_exploited(net, damaged):
     assert v.kev_flag is None
     with pytest.raises(RuntimeError):
         sources.fetch_cisa_kev()
+
+
+def test_the_api_passes_on_that_nobody_looked(net):
+    from grc.modules.vuln_management.routers.vulnerabilities import _build_vulnerability_response as response
+    db = _new_db()
+    v, _ = _enrich(db)
+    new = type(v)(tenant_id=1, vuln_id="N", title="N", severity="high", source="x")
+    db.add(new)
+    db.commit()
+    assert new.kev_flag is None                            # not enriched yet
+    v.created_at = v.updated_at = datetime.utcnow()
+    assert response(v).kev_flag is None
 
 
 def test_a_copy_sets_the_kev_flag_but_never_clears_it(net):
