@@ -172,7 +172,7 @@ export function RegisterView({
       accessor: (v) => (v.kev_flag ? 1 : 0),
       sortable: true,
       minWidth: '70px',
-      render: (v) => <KevCell kev={v.kev_flag} />,
+      render: (v) => <KevCell kev={!!v.kev_flag} />,
     },
     {
       id: 'assets',
