@@ -96,8 +96,7 @@ def test_without_the_folder_the_built_in_databases_are_used(tmp_path, monkeypatc
     (lambda r: (r / "manifest.json").write_text("{"), "damaged"),
     (lambda r: (r / "manifest.json").write_text("[]"), "damaged"),
     (lambda r: (r / "manifest.json").write_text((r / "manifest.json").read_text().replace('"schema": 6', '"schema": 7')),
-     "schema 7"),
-    (lambda r: (r / "manifest.json").write_text((r / "manifest.json").read_text().replace('"built"', '"made"')), "damaged")])
+     "schema 7")])
 def test_damaged_data_stops_the_tool_and_is_named_on_the_job(tmp_path, monkeypatch, use, harm, said):
     harm(use(_release(tmp_path, "2026-12-20")))
     started, res, notes = _run(monkeypatch, GRYPE)
@@ -112,6 +111,35 @@ def test_old_data_is_named_on_the_job(tmp_path, monkeypatch, use):
     use(_release(tmp_path, "old", built="2020-01-01T00:00:00Z"))
     _, res, notes = _run(monkeypatch, GRYPE)
     assert not res["error"] and "days old (2020-01-01)" in notes[0]
+
+
+def _edit(rel, database, **change):
+    doc = json.loads((rel / "manifest.json").read_text())
+    entry = {k: v for k, v in {**doc["databases"][database], **change}.items() if v is not None}
+    (rel / "manifest.json").write_text(json.dumps({**doc, "databases": {**doc["databases"], database: entry}}))
+
+
+@pytest.mark.parametrize("built", [None, "", "soon", 5])
+def test_an_unknown_age_is_a_note_and_only_for_the_tool_that_uses_the_database(tmp_path, monkeypatch, use, built):
+    _edit(use(_release(tmp_path, "r", built=date.today().isoformat())), "trivy/db", built=built)
+    started, res, notes = _run(monkeypatch, TRIVY)
+    assert started and not res["error"] and notes == ["the age of the vulnerability data is unknown"]
+    started, res, notes = _run(monkeypatch, GRYPE)
+    assert started and not res["error"] and notes == []
+
+
+def test_a_folder_that_goes_away_between_the_two_checks_does_not_raise(tmp_path, monkeypatch, use):
+    rel = use(_release(tmp_path, "r"))
+    real = vd.mounts
+    monkeypatch.setattr(vd, "mounts", lambda argv, r=...: (real(argv, r), (rel / "manifest.json").unlink(missing_ok=True))[0])
+    service._lane_container_run_raw("repo", GRYPE, timeout=5, phase="scan")
+    assert vd.stale(GRYPE) == "the age of the vulnerability data is unknown"
+
+
+def test_an_image_without_the_settings_still_uses_the_folder(tmp_path, monkeypatch, use):
+    use(_release(tmp_path, "r"))
+    assert "TRIVY_CACHE_DIR=/opt/trivy-cache" in _run(monkeypatch, TRIVY)[0][0]
+    assert "GRYPE_DB_VALIDATE_AGE=false" in _run(monkeypatch, GRYPE)[0][0]
 
 
 def test_microsofts_table_is_optional_and_comes_from_the_release(tmp_path, monkeypatch, use):
