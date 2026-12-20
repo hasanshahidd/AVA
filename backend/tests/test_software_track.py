@@ -81,7 +81,7 @@ def test_backfill_finds_the_software_a_login_was_made_for_or_leaves_it():
 
 
 def test_the_cve_matcher_names_tracked_software_by_its_real_vendor():
-    from grc.modules.pentest.service import _software_cpe
-    assert _software_cpe("WinRAR 7.13 (64-bit)", "7.13.0")[0] == "cpe:2.3:a:rarlab:winrar:7.13.0:*:*:*:*:*:*:*"
-    assert _software_cpe("PostgreSQL 18", "18.0")[0].startswith("cpe:2.3:a:postgresql:postgresql:18.0")   # unchanged
-    assert _software_cpe("Inhouse Tool", "1.2")[0].startswith("cpe:2.3:a:inhouse_tool:inhouse_tool:1.2")  # as before
+    from grc.modules.pentest.sw_match import cpes
+    assert cpes({"name": "WinRAR 7.13 (64-bit)", "version": "7.13.0"}) == ["cpe:2.3:a:rarlab:winrar:7.13.0:*:*:*:*:*:*:*"]
+    assert cpes({"name": "PostgreSQL 18", "version": "18.0"})[0].startswith("cpe:2.3:a:postgresql:postgresql:18.0")
+    assert cpes({"name": "Inhouse Tool", "version": "1.2"}) == []                   # never guessed

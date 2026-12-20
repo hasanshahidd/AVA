@@ -93,6 +93,12 @@ const SOURCE_STYLES: Record<string, { bg: string; fg: string }> = {
 function sourceStyle(s: string) {
   return SOURCE_STYLES[s] ?? SOURCE_STYLES.scan;
 }
+/** How this entry is checked for CVEs (detected-software `cve_match`). */
+const CVE_MATCH: Record<string, { label: string; title: string; bg: string; fg: string }> = {
+  matched: { label: 'Checked', title: 'Known product: its version is checked against published CVEs when this asset is scanned', bg: GREEN_BG, fg: GREEN },
+  packages: { label: 'Checked', title: "Checked against the Linux distribution's own security data when this asset is scanned", bg: GREEN_BG, fg: GREEN },
+  not_matched: { label: 'Not matched', title: 'We cannot tell for sure which product or version this is, so it is not checked for CVEs. No CVEs here does not mean it has none.', bg: '#FDF3E3', fg: AMBER },
+};
 function prettySource(s: string) {
   return s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 }
@@ -211,6 +217,7 @@ const SOFTWARE_LIST: ListDef<any> = {
     { key: 'source', label: 'Source', type: 'enum', get: (s) => s.source ?? 'scan' },
     { key: 'publisher', label: 'Publisher', type: 'enum', get: (s) => s.publisher ?? s.vendor },
     { key: 'tracked', label: 'Tracked as its own asset', type: 'bool', trueLabel: 'Tracked as its own asset', falseLabel: 'Not tracked as an asset', get: (s) => !!s.promoted_asset_id },
+    { key: 'cve_match', label: 'CVE check', type: 'enum', get: (s) => CVE_MATCH[s.cve_match]?.label },
     { key: 'no_version', label: 'Version missing', type: 'bool', trueLabel: 'Software with no version recorded', falseLabel: 'Software with a version', get: (s) => !s.version },
   ],
 };
@@ -365,7 +372,7 @@ export default function SoftwarePanel({
                   <table style={{ width: '100%', borderCollapse: 'collapse', }}>
                     <thead>
                       <tr>
-                        {['Name', 'Version', 'Publisher', 'Source', 'Tracked as asset'].map((h, i) => (
+                        {['Name', 'Version', 'Publisher', 'Source', 'CVE check', 'Tracked as asset'].map((h, i) => (
                           <th key={h || i} style={TH}>{h}</th>
                         ))}
                       </tr>
@@ -383,13 +390,20 @@ export default function SoftwarePanel({
                             className="hover:bg-[#F7FBFA]"
                             style={{ borderBottom: `1px solid ${BORDER2}` }}
                           >
-                            <td style={{ padding: '8px 14px', fontSize: 11.8, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{s.name ?? s.product ?? '—'}{s.ai_key && <AiBadge />}</td>
+                            <td style={{ padding: '8px 14px', minWidth: 170, fontSize: 11.8, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{s.name ?? s.product ?? '—'}{s.ai_key && <AiBadge />}</td>
                             <td className="font-mono" style={{ padding: '8px 14px', fontSize: 11.5, color: SEC, overflowWrap: 'anywhere' }}>{s.version ?? '—'}</td>
                             <td style={{ padding: '8px 14px', fontSize: 11.8, color: SEC, overflowWrap: 'anywhere' }}>{s.publisher ?? s.vendor ?? '—'}</td>
                             <td style={{ padding: '8px 14px' }}>
                               <span className="inline-flex items-center rounded-md font-semibold whitespace-nowrap" style={{ fontSize: 10.5, padding: '2px 8px', background: srcStyle.bg, color: srcStyle.fg }}>
                                 {prettySource(src)}
                               </span>
+                            </td>
+                            <td style={{ padding: '8px 14px' }}>
+                              {CVE_MATCH[s.cve_match] ? (
+                                <span className="inline-flex items-center rounded-md font-semibold whitespace-nowrap" title={CVE_MATCH[s.cve_match].title} style={{ fontSize: 10.5, padding: '2px 8px', background: CVE_MATCH[s.cve_match].bg, color: CVE_MATCH[s.cve_match].fg }}>
+                                  {CVE_MATCH[s.cve_match].label}
+                                </span>
+                              ) : '—'}
                             </td>
                             <td style={{ padding: '8px 14px', minWidth: 150 }}>
                               {peerOnly ? (

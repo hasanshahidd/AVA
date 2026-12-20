@@ -4351,6 +4351,9 @@ def get_detected_software(
             if _effective_status(a, _now) == "active"}
         inventory = [{**e, "agent_connected": e.get("promoted_asset_id") in live} if isinstance(e, dict) and e.get("promoted_asset_id") else e
                      for e in inventory]
+    # whether this entry is checked for CVEs at all: "not_matched" must not read as clean
+    from ..modules.pentest import sw_match
+    inventory = [{**e, "cve_match": sw_match.status(e, asset.os_family, asset.os_version)} if isinstance(e, dict) else e for e in inventory]
     promotable = [e for e in inventory if e.get("benchmark_available") and not e.get("promoted_asset_id")]
     # Security posture: prefer the stored value (computed at collection time),
     # but recompute on the fly for assets last inventoried before the posture
@@ -4373,6 +4376,7 @@ def get_detected_software(
             "promotable": len(promotable),
             "promoted": sum(1 for e in inventory if e.get("promoted_asset_id")),
             "no_benchmark": sum(1 for e in inventory if not e.get("benchmark_available")),
+            "cve_not_matched": sum(1 for e in inventory if e.get("cve_match") == "not_matched"),
         },
     }
 
