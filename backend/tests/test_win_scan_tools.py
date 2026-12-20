@@ -545,42 +545,7 @@ def test_nxc_creds_specs_armed_and_gated():
         assert "--local-auth" in joined and "AVA_SMB_DOMAIN" in joined    # domain-aware auth fragment
 
 
-# ---- CREDENTIALED wesng tier (needs_creds) — missing MS patch -> CVE (the Nessus alternative) ----------
-def test_wesng_creds_missing_patch_cves():
-    # REAL wesng -o CSV header (DatePosted,CVE,BulletinKB,Title,AffectedProduct,AffectedComponent,Severity,
-    # Impact,Exploits); a leading banner line is tolerated. argv filters to Critical+Important at the tool,
-    # but the parser itself never filters by severity — it maps Critical->critical / Important->high / else
-    # medium. KB lives in BulletinKB (not "KB"); the Exploits column drives the "public exploit" note.
-    out = (
-        "Windows Exploit Suggester NG banner line (goes to stdout, ignored)\n"
-        "DatePosted,CVE,BulletinKB,Title,AffectedProduct,AffectedComponent,Severity,Impact,Exploits\n"
-        "20210413,CVE-2021-28310,5001330,Win32k Elevation of Privilege,Windows 10,win32k,Critical,"
-        "Elevation of Privilege,Exploited in the wild\n"
-        "20210413,CVE-2021-28437,5001330,Windows Installer Information Disclosure,Windows 10,Installer,"
-        "Important,Information Disclosure,\n"
-        "20210309,CVE-2021-26877,5000822,Windows DNS Server RCE,Windows Server,DNS,Moderate,"
-        "Remote Code Execution,\n"
-    )
-    rows = wst.parse_tool("wesng-creds", out, "10.10.10.5", 30, "http://10.10.10.5")
-    _assert_shape(rows)
-    assert len(rows) == 3
-    assert all(r["source_slug"] == "wesng" for r in rows)
-    crit = next(r for r in rows if r["cve_id"] == "CVE-2021-28310")
-    assert crit["fields"]["severity"] == "critical"
-    assert crit["affected_component"] == "5001330"                 # KB from BulletinKB column
-    assert "CVE-2021-28310" in crit["fields"]["title"] and "missing 5001330" in crit["fields"]["title"]
-    assert "public exploit available" in crit["fields"]["evidence"]   # Exploits column non-empty
-    assert crit["affected_port"] is None                           # host-level missing-patch finding
-    imp = next(r for r in rows if r["cve_id"] == "CVE-2021-28437")
-    assert imp["fields"]["severity"] == "high"                     # Important -> high
-    assert "public exploit available" not in imp["fields"]["evidence"]
-    mod = next(r for r in rows if r["cve_id"] == "CVE-2021-26877")
-    assert mod["fields"]["severity"] == "medium"                   # Moderate (anything else) -> medium
-    # no CSV / no header / garbage -> honest skip
-    assert wst.parse_tool("wesng-creds", "", "h", 30, "http://h") == []
-    assert wst.parse_tool("wesng-creds", "no header here\njust noise\n", "h", 30, "http://h") == []
-
-
+# ---- CREDENTIALED Windows update state (needs_creds); the judgement itself is tested in test_win_patch.py ----
 def test_wesng_creds_spec_armed_gated_and_secret_safe():
     spec = next(s for s in wst.WIN_SCAN_TOOLS if s["name"] == "wesng-creds")
     assert spec["needs_creds"] is True
@@ -588,7 +553,8 @@ def test_wesng_creds_spec_armed_gated_and_secret_safe():
     joined = " ".join(spec["argv"]("10.10.10.5", "http://10.10.10.5"))
     assert '[ -n "${AVA_SMB_USER:-}" ] || exit 0' in joined        # self-gate
     assert '"${AVA_SMB_PASS:-}"' in joined                         # pass only as a quoted shell var
-    assert '-x "ver & systeminfo"' in joined and "--severity Critical Important" in joined
+    assert '-x "ver & systeminfo"' in joined
+    assert "wes " not in joined                                    # the old matcher is not run any more
     assert "AVA_SMB_DOMAIN" in joined and "--local-auth" in joined
 
 
