@@ -49,7 +49,7 @@ interface AssetPayload {
 interface VulnPayload {
   id: number; vuln_id: string | null; title: string;
   severity: string; cvss_score: number | null;
-  composite_priority: number | null; kev_flag: boolean;
+  composite_priority: number | null; kev_flag: boolean | null;
   epss_score: number | null; status: string;
   cve_id: string | null; cwe_id: string | null;
 }
@@ -267,7 +267,7 @@ export function TrajectoryMap({ assetId }: Props) {
 
     // Sort vulns: KEV first, then by composite_priority desc
     const vulnsSorted = [...filtered.vulnerabilities].sort((a, b) => {
-      if (a.kev_flag !== b.kev_flag) return a.kev_flag ? -1 : 1;
+      if (!!a.kev_flag !== !!b.kev_flag) return a.kev_flag ? -1 : 1;
       return (b.composite_priority ?? 0) - (a.composite_priority ?? 0);
     });
     // Sort risks by residual desc
