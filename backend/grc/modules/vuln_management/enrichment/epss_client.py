@@ -32,8 +32,8 @@ EPSS_API_URL = "https://api.first.org/data/v1/epss"
 EPSS_TIMEOUT_SECONDS = 10
 EPSS_RETRY_SECONDS = 600     # without internet, do not wait for a timeout on every single CVE
 _live_again_at = 0.0
-_last_live = ""
-_LAST_LIVE_KEY = "epss:last_live_day"
+_last_day = ""
+_LAST_DAY_KEY = "epss:last_day"
 EPSS_BULK_BATCH_SIZE = 50  # FIRST.org accepts up to ~100 per call; 50 keeps URLs short.
 
 
@@ -64,31 +64,33 @@ def fetch_epss(cve_id: str) -> Optional[EpssResult]:
     return fetch_epss_bulk([cve_id]).get(cve_id.upper().strip())
 
 
-def _note_live() -> None:
-    """Remember the day of the last live answer, for every process: an older copy must not replace those scores."""
-    global _last_live
-    today = datetime.utcnow().strftime("%Y-%m-%d")
-    if _last_live == today:
+def _note_day(day: str) -> None:
+    """Remember the newest EPSS data used so far, for every process: an older copy must not replace those scores."""
+    global _last_day
+    if day <= _last_day or day <= last_epss_day():
         return
-    _last_live = today
+    _last_day = day
     try:
-        _redis_client().set(_LAST_LIVE_KEY, today)
+        _redis_client().set(_LAST_DAY_KEY, day)
     except Exception as exc:  # noqa: BLE001 - no redis: this process still knows
-        logger.info("EPSS: last live day not shared: %s", exc)
+        logger.info("EPSS: day of the data not shared: %s", exc)
 
 
-def last_live_epss() -> str:
-    """Day (YYYY-MM-DD) of the last live EPSS answer, "" when there was none."""
+def last_epss_day() -> str:
+    """Day (YYYY-MM-DD) of the newest EPSS data used so far, "" when there was none."""
+    global _last_day
     try:
-        return max(_last_live, (_redis_client().get(_LAST_LIVE_KEY) or b"").decode())
-    except Exception:  # noqa: BLE001 - no redis: what this process knows
-        return _last_live
+        _last_day = max(_last_day, (_redis_client().get(_LAST_DAY_KEY) or b"").decode())
+    except Exception as exc:  # noqa: BLE001 - no redis: what this process knows
+        logger.info("EPSS: day of the data not read: %s", exc)
+    return _last_day
 
 
 def _from_bundle(batch: list) -> Dict[str, EpssResult]:
     scores, day = bundled_epss(batch)
     if scores:
         logger.info("EPSS: %d scores from the copy of %s", len(scores), day)
+        _note_day(day)
     return {cve: EpssResult(cve, score, pct, day) for cve, (score, pct) in scores.items()}
 
 
@@ -122,10 +124,9 @@ def fetch_epss_bulk(cve_ids: Iterable[str]) -> Dict[str, EpssResult]:
         except Exception as exc:
             logger.info("EPSS bulk network error (batch %d-%d): %s",
                         batch_start, batch_start + len(batch), exc)
-            copied = _from_bundle(batch)
-            if copied:
+            if bundled_epss([])[1]:
                 _live_again_at = time.monotonic() + EPSS_RETRY_SECONDS
-            out.update(copied)
+            out.update(_from_bundle(batch))
             continue
         if response.status_code != 200:
             logger.info("EPSS bulk non-200 (batch %d-%d): %s",
@@ -142,5 +143,5 @@ def fetch_epss_bulk(cve_ids: Iterable[str]) -> Dict[str, EpssResult]:
             if result is not None:
                 out[result.cve_id] = result
         if rows:
-            _note_live()
+            _note_day(datetime.utcnow().strftime("%Y-%m-%d"))
     return out

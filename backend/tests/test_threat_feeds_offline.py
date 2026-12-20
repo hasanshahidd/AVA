@@ -47,13 +47,12 @@ def net(tmp_path, monkeypatch):
     monkeypatch.setattr(tf, "_bundled", files.get)
     monkeypatch.setattr(tf, "KEV_LAST_DOWNLOAD", str(tmp_path / "last.json"))
     monkeypatch.setattr(tf, "_epss", {})
-    for name, value in (("_kev_data", {}), ("_kev_last_loaded", None), ("_load_attempted", False), ("_kev_copy_date", None)):
+    for name, value in (("_kev_data", {}), ("_kev_last_loaded", None), ("_kev_checked_at", None), ("_kev_copy_date", None)):
         monkeypatch.setattr(kev_cache, name, value)
     monkeypatch.setattr(epss_client, "_live_again_at", 0.0)
-    monkeypatch.setattr(epss_client, "_last_live", "")
+    monkeypatch.setattr(epss_client, "_last_day", "")
     monkeypatch.setattr(epss_client, "_redis_client", lambda: SimpleNamespace(
         get=lambda k: state.redis.get(k), set=lambda k, v: state.redis.__setitem__(k, v.encode())))
-    monkeypatch.setattr(service, "_KEV_SET", None)
     monkeypatch.setattr(es, "fetch_nvd", lambda c: None)
     monkeypatch.setattr(es, "fetch_github_poc", lambda c: None)
     return state
@@ -118,11 +117,31 @@ def test_a_copy_sets_the_kev_flag_but_never_clears_it(net):
     assert _enrich(kev_flag=True)[0].kev_flag is False
 
 
+def test_an_old_copy_keeps_the_ransomware_mark(net):
+    net.bundle("kev.json", _kev("2026-12-18", HIT))
+    assert _enrich(kev_flag=True, kev_ransomware_flag=True)[0].kev_ransomware_flag is True
+    net.live = _answer(_kev("2026-12-19", HIT))
+    kev_cache.refresh_kev_cache()
+    assert _enrich(kev_flag=True, kev_ransomware_flag=True)[0].kev_ransomware_flag is False
+
+
+def test_a_running_process_notices_a_new_bundle(net, monkeypatch):
+    assert not kev_cache.is_kev(HIT) and not kev_cache.is_kev(HIT) and len(net.asked) == 1
+    net.bundle("kev.json", _kev("2026-12-18", HIT))
+    monkeypatch.setattr(kev_cache, "_kev_checked_at", kev_cache._kev_checked_at - 3601)
+    assert kev_cache.is_kev(HIT)
+
+
 def test_epss_from_the_bundle_asks_the_internet_once(net):
     net.bundle("epss_scores.csv.gz", _epss("2026-12-20", **{"CVE-2021-0001": 0.5, "CVE-2021-00011": 0.1}))
     r = epss_client.fetch_epss(HIT)
     assert (r.score, r.percentile, r.copy_date) == (0.5, 0.9, "2026-12-20")
     assert epss_client.fetch_epss(OTHER) is None and len(net.asked) == 1
+
+
+def test_no_second_wait_when_the_bundle_lacks_the_cve(net):
+    net.bundle("epss_scores.csv.gz", _epss("2026-12-20", **{HIT: 0.5}))
+    assert epss_client.fetch_epss(OTHER) is None and epss_client.fetch_epss(OTHER) is None and len(net.asked) == 1
 
 
 @pytest.mark.parametrize("damaged", [None, b"not gzip", gzip.compress(b"<html>"), _epss("2026-12-20", **{HIT: 0.5})[:30]])
@@ -136,15 +155,17 @@ def test_epss_unknown_keeps_the_stored_score_and_is_never_zero(net, damaged):
 
 def test_an_old_epss_copy_does_not_replace_a_fresher_live_score(net):
     net.bundle("epss_scores.csv.gz", _epss("2026-12-01", **{HIT: 0.2}))
-    net.redis[epss_client._LAST_LIVE_KEY] = b"2026-12-10"
+    net.redis[epss_client._LAST_DAY_KEY] = b"2026-12-10"                  # live, or from a newer copy
     synced = datetime(2026, 12, 10)
     assert _enrich(epss_score=0.7, nvd_last_synced_at=synced)[0].epss_score == 0.7
     assert _enrich()[0].epss_score == 0.2                  # nothing stored yet: the copy is better than nothing
-    net.redis.clear()                                      # never online: the stored score came from an older copy
-    assert _enrich(epss_score=0.7, nvd_last_synced_at=synced)[0].epss_score == 0.2
+    net.bundle("epss_scores.csv.gz", _epss("2026-12-11", **{HIT: 0.35}))
+    assert _enrich(epss_score=0.7, nvd_last_synced_at=datetime(2026, 12, 12))[0].epss_score == 0.35
+    net.bundle("epss_scores.csv.gz", _epss("2026-12-01", **{HIT: 0.222}))                     # went back a version
+    assert _enrich(epss_score=0.35, nvd_last_synced_at=datetime(2026, 12, 12))[0].epss_score == 0.35
 
 
 def test_a_live_epss_answer_is_remembered(net):
     net.live = _answer(json.dumps({"data": [{"cve": HIT, "epss": "0.3", "percentile": "0.8"}]}).encode())
     assert epss_client.fetch_epss(HIT).copy_date is None
-    assert epss_client.last_live_epss() == datetime.utcnow().strftime("%Y-%m-%d") and net.redis
+    assert epss_client.last_epss_day() == datetime.utcnow().strftime("%Y-%m-%d") and net.redis
