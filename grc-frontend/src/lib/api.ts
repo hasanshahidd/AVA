@@ -582,7 +582,7 @@ export const discoveryApi = {
   createCredential: (data: {
     name: string; kind: string; username: string; secret: string;
     secret_kind?: string; domain?: string; port?: number;
-    applies_to_cidrs?: string[]; priority?: number;
+    applies_to_cidrs?: string[]; try_every_device?: boolean; priority?: number;
   }) => apiClient.post('/discovery/credentials', data),
   deleteCredential: (id: number) => apiClient.delete(`/discovery/credentials/${id}`),
   // edit a saved DATABASE login: tested live before saving; blank password keeps the stored one

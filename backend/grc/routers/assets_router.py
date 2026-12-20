@@ -774,13 +774,15 @@ def _purge_asset_references(db: Session, asset: "ITAsset") -> None:
         ("grc_asset_relationships", "target_asset_id"),
     ):
         db.execute(_sql(f"DELETE FROM {table} WHERE {col} = :aid"), {"aid": aid})
-    # Deactivate agentless connections pinned to this host.
+    # Deactivate agentless connections pinned to this host, and drop the password they hold: a deactivated row
+    # kept the login's encrypted secret after the asset (and often the login) was gone.
     _host = (asset.host_name or asset.ip_address or "").strip()
     if _host:
         db.execute(_sql(
-            "UPDATE grc_integration_connections SET is_active=false, status='disconnected' "
-            "WHERE console_url = :h AND integration_type IN "
-            "('windows_winrm','linux_ssh','netdev_ssh')"), {"h": _host})
+            "UPDATE grc_integration_connections SET is_active=false, status='disconnected', "
+            "password=NULL, encrypted_credentials=NULL, oauth_tokens=NULL "
+            "WHERE tenant_id = :t AND console_url = :h AND integration_type IN "
+            "('windows_winrm','windows_wmi','linux_ssh','netdev_ssh')"), {"h": _host, "t": asset.tenant_id})
     # Self-references from other assets.
     db.execute(_sql("UPDATE grc_it_assets SET parent_asset_id = NULL WHERE parent_asset_id = :aid"), {"aid": aid})
     db.execute(_sql("UPDATE grc_it_assets SET replacement_asset_id = NULL WHERE replacement_asset_id = :aid"), {"aid": aid})

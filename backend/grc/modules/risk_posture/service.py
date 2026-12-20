@@ -99,6 +99,56 @@ def _session_cache(db) -> dict:
     return c
 
 
+_PREFETCH = "tenant_prefetch"
+
+
+def _prefetched(db, asset_id: int) -> Optional[Dict[str, Any]]:
+    """The tenant-wide inputs compute_tenant_posture read once, when they cover this asset; else None (the
+    single-asset paths: asset page, preview) and the helpers query for the one asset as before."""
+    pre = _session_cache(db).get(_PREFETCH)
+    return pre if pre is not None and asset_id in pre["ids"] else None
+
+
+def _prefetch(db: Session, tenant_id: int, asset_ids: List[int]) -> None:
+    """Read each per-asset input of the score once for the whole tenant instead of once per asset (2,000 assets:
+    22,000 queries, 165 s). Same rows and the same filters as the per-asset queries, grouped by asset, so every
+    score is unchanged. Request-scoped; compute_tenant_posture drops it when the sweep ends."""
+    from collections import Counter, defaultdict
+    bench: Dict[int, Counter] = defaultdict(Counter)
+    for aid, b, n in (db.query(CompliancePluginRun.asset_id, CompliancePlugin.benchmark, func.count())
+                      .join(CompliancePlugin, CompliancePluginRun.plugin_id == CompliancePlugin.id)
+                      .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.is_leaked.is_(False))
+                      .group_by(CompliancePluginRun.asset_id, CompliancePlugin.benchmark)):
+        if b:
+            bench[aid][b] += n
+    latest: Dict[int, Dict[int, str]] = defaultdict(dict)
+    # newest run per (asset, rule): the order the per-asset query walks, first one wins (Postgres DISTINCT ON)
+    for aid, pid, st in (db.query(CompliancePluginRun.asset_id, CompliancePluginRun.plugin_id, CompliancePluginRun.status)
+                         .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.is_leaked.is_(False))
+                         .distinct(CompliancePluginRun.asset_id, CompliancePluginRun.plugin_id)
+                         .order_by(CompliancePluginRun.asset_id, CompliancePluginRun.plugin_id,
+                                   CompliancePluginRun.started_at.desc().nullslast(), CompliancePluginRun.id.desc())):
+        latest[aid][pid] = st
+    by_ip: Dict[str, list] = defaultdict(list)
+    for a in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id):
+        by_ip[a.ip_address].append(a)
+    vulns: Dict[int, list] = defaultdict(list)
+    for aid, v in (db.query(VulnerabilityAssetLink.asset_id, Vulnerability)
+                   .join(Vulnerability, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
+                   .filter(Vulnerability.tenant_id == tenant_id)):
+        vulns[aid].append(v)
+    controls: Dict[int, int] = defaultdict(int)
+    for model in (AssetControlLink, AssetFrameworkControlLink, AssetInternalControlLink):
+        for aid, n in db.query(model.asset_id, func.count(model.id)).group_by(model.asset_id):
+            controls[aid] += n
+    risks: Dict[int, list] = defaultdict(list)
+    for aid, r in (db.query(RiskAssetLink.asset_id, Risk).join(Risk, RiskAssetLink.risk_id == Risk.id)
+                   .filter(Risk.tenant_id == tenant_id)):
+        risks[aid].append(r)
+    _session_cache(db)[_PREFETCH] = {"ids": set(asset_ids), "bench": bench, "latest": latest, "by_ip": by_ip,
+                                     "vulns": vulns, "controls": controls, "risks": risks}
+
+
 def resolve_weights_for_tenant(db, tenant_id: int) -> dict:
     """Return the weight map this tenant should use for risk scoring.
 
@@ -260,7 +310,7 @@ def _cis_gap_self(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     # ─── Applicable rule count for THIS asset (Stage 1 family-walk) ─────
     # Fetch the asset's os_normalized; if unset, fall back to whole-library
     # count (preserving previous behavior for unprofiled assets).
-    asset = db.query(ITAsset).filter(ITAsset.id == asset_id).first()
+    asset = db.get(ITAsset, asset_id)
     asset_os = (asset.os_normalized or "").strip() if asset else ""
 
     def _stage1_ok(plugin_os_keys, asset_key):
@@ -318,7 +368,8 @@ def _cis_gap_self(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     # runs exist yet.
     from collections import Counter
     # Column-only selects here and below: full ORM rows decoded every run's JSON (~2 s per dashboard).
-    bench_counter = Counter(
+    pre = _prefetched(db, asset_id)
+    bench_counter = pre["bench"].get(asset_id, Counter()) if pre else Counter(
         bench for (bench,) in
         db.query(CompliancePlugin.benchmark)
         .join(CompliancePluginRun, CompliancePluginRun.plugin_id == CompliancePlugin.id)
@@ -342,7 +393,10 @@ def _cis_gap_self(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
         # the dimension stays "unknown" rather than falling back to a
         # broader (potentially over-counted) candidate set.
         from grc.modules.compliance_plugins.services.strict_matcher import pick_benchmark_for_os
-        mapping = pick_benchmark_for_os(db, tenant_id, asset_os)
+        _mk = ("benchmark_for_os", tenant_id, asset_os)
+        if _mk not in _plugin_cache:
+            _plugin_cache[_mk] = pick_benchmark_for_os(db, tenant_id, asset_os)
+        mapping = _plugin_cache[_mk]
         if mapping:
             applicable_plugin_ids = {
                 p.id for p in all_plugins if p.benchmark == mapping.benchmark_name
@@ -353,7 +407,7 @@ def _cis_gap_self(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
         applicable_plugin_ids = {p.id for p in all_plugins}
     total = len(applicable_plugin_ids)
 
-    runs = (
+    runs = [] if pre else (
         db.query(CompliancePluginRun.plugin_id, CompliancePluginRun.status)
         .filter(
             CompliancePluginRun.tenant_id == tenant_id,
@@ -369,7 +423,8 @@ def _cis_gap_self(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     # Only count runs against applicable plugins. (A run whose plugin isn't
     # in the Stage 1 applicable set is treated as not-counting — that's a
     # leftover from before the matcher fix and should not poison coverage.)
-    latest: Dict[int, str] = {}
+    latest: Dict[int, str] = (
+        {pid: st for pid, st in pre["latest"].get(asset_id, {}).items() if pid in applicable_plugin_ids} if pre else {})
     for r in runs:
         if r.plugin_id not in latest and r.plugin_id in applicable_plugin_ids:
             latest[r.plugin_id] = r.status
@@ -439,9 +494,12 @@ def _resolve_crit_weights(db: Session, tenant_id: int) -> Dict[str, float]:
     editor in the Host-Applications panel.
     """
     from grc.models import Tenant
-    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
-    settings = (tenant.settings or {}) if tenant else {}
-    return settings.get("composite_weights", _RP_CRIT_WEIGHT)
+    cache, ck = _session_cache(db), ("crit_weights", tenant_id)
+    if ck not in cache:
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        settings = (tenant.settings or {}) if tenant else {}
+        cache[ck] = settings.get("composite_weights", _RP_CRIT_WEIGHT)
+    return cache[ck]
 
 
 # Addresses that are NOT a host identity. Loopback in particular is what every
@@ -499,13 +557,14 @@ def _cis_gap(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     """
     self_gap = _cis_gap_self(db, tenant_id, asset_id)
 
-    asset = db.query(ITAsset).filter(ITAsset.id == asset_id).first()
+    asset = db.get(ITAsset, asset_id)
     if asset is None or not _is_groupable_ip(asset.ip_address):
         # No usable address, or a loopback/link-local one. Either way this asset
         # is scored on its own evidence — never on a stranger's.
         return self_gap
 
-    peers = (
+    pre = _prefetched(db, asset_id)
+    peers = [p for p in pre["by_ip"].get(asset.ip_address, []) if p.id != asset.id] if pre else (
         db.query(ITAsset)
         .filter(
             ITAsset.tenant_id == tenant_id,
@@ -615,7 +674,8 @@ def _vuln_score(
     or imported a report yet). This matches the same gate-on-evidence
     rule used by CIS, CIA, and Risk — every dimension is consistent.
     """
-    links = (
+    pre = _prefetched(db, asset_id)
+    links = list(pre["vulns"].get(asset_id, [])) if pre else (
         db.query(Vulnerability)
         .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
         .filter(
@@ -662,7 +722,7 @@ def _vuln_score(
         RiskInputs, compute_effective_risk,
     )
 
-    asset = db.query(ITAsset).filter(ITAsset.id == asset_id).first()
+    asset = db.get(ITAsset, asset_id)
     asset_cia_max = None
     if asset is not None:
         cia_vals = [
@@ -860,17 +920,18 @@ def _control_coverage(db: Session, asset_id: int) -> Dict[str, Any]:
     # Asset-control links live in THREE tables — UI presents them under
     # the same "Controls" tab so users (and operators) treat them as
     # interchangeable. We aggregate all three counts.
-    norm_count = (
+    pre = _prefetched(db, asset_id)
+    norm_count = pre["controls"].get(asset_id, 0) if pre else (
         db.query(func.count(AssetControlLink.id))
         .filter(AssetControlLink.asset_id == asset_id)
         .scalar() or 0
     )
-    fw_count = (
+    fw_count = 0 if pre else (
         db.query(func.count(AssetFrameworkControlLink.id))
         .filter(AssetFrameworkControlLink.asset_id == asset_id)
         .scalar() or 0
     )
-    internal_count = (
+    internal_count = 0 if pre else (
         db.query(func.count(AssetInternalControlLink.id))
         .filter(AssetInternalControlLink.asset_id == asset_id)
         .scalar() or 0
@@ -906,7 +967,8 @@ def _risk_score(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     RISK_SCORE_CAP. Surfaces by_status breakdown so operators see the
     full inventory, not just the "open" subset.
     """
-    risks = (
+    pre = _prefetched(db, asset_id)
+    risks = list(pre["risks"].get(asset_id, [])) if pre else (
         db.query(Risk)
         .join(RiskAssetLink, RiskAssetLink.risk_id == Risk.id)
         .filter(
@@ -1426,6 +1488,14 @@ def compute_tenant_posture(
             or_(ITAsset.owner_id == owner_id, ITAsset.owner_id.is_(None))
         )
     assets = asset_q.all()
+    _prefetch(db, tenant_id, [a.id for a in assets])
+    try:
+        return _tenant_posture_rows(db, tenant_id, assets, weights)
+    finally:
+        _session_cache(db).pop(_PREFETCH, None)
+
+
+def _tenant_posture_rows(db: Session, tenant_id: int, assets: list, weights: dict) -> Dict[str, Any]:
     rows: List[Dict[str, Any]] = []
     for a in assets:
         # persist=False. This loop runs once per asset on every dashboard load,

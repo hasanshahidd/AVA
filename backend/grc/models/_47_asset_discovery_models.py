@@ -340,6 +340,9 @@ class CredentialProfile(Base):
     # CIDRs; empty/null means "any host in the tenant". Lower priority number
     # wins when several profiles apply to the same host.
     applies_to_cidrs = Column(JSON, nullable=True)
+    # True = the operator chose "try on every device" for an empty list. NULL = saved before that choice existed
+    # (an empty list still means every device then); new device logins must have subnets or this choice.
+    try_every_device = Column(Boolean, nullable=True)
     priority = Column(Integer, nullable=False, default=100)
 
     # Full connect integration_type (postgres_sql, aws_readonly, digitalocean_api,

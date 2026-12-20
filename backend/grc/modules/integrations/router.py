@@ -356,9 +356,12 @@ def delete_connection(
                     connection_id, name, tenant_id, user_id)
         return {"message": "Connection deleted", "id": connection_id, "purged": True}
 
-    # DEFAULT — soft deactivate (reversible; keeps config + history).
+    # DEFAULT — soft deactivate (keeps config + history; the secrets go, so reactivating asks for them again).
     connection.is_active = False
     connection.status = "deactivated"
+    connection.password = None
+    connection.encrypted_credentials = None
+    connection.oauth_tokens = None
     connection.updated_at = datetime.utcnow()
     db.commit()
 

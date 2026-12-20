@@ -46,8 +46,10 @@ const PK_LABEL: Record<string, string> = { server: 'Server', database: 'Database
 // fingerprint, else the stored asset_type — never a bare hardcoded "infrastructure".
 function assetTypeLabel(a: any): string {
   const pk = (a?.platform_kind || '').toString().toLowerCase();
-  if (PK_LABEL[pk]) return PK_LABEL[pk];
   const os = `${a?.os_normalized || ''} ${a?.os_family || ''}`.toLowerCase();
+  // agent and agentless both send platform_kind "server" for any OS host: a Windows 10/11 or macOS PC is a workstation
+  if (pk === 'server' && /windows[- ]1[01]|windows[- ][78]\b|macos|mac os|darwin/.test(os) && !/server/.test(os)) return 'Workstation';
+  if (PK_LABEL[pk]) return PK_LABEL[pk];
   if (/ios|nx-os|junos|routeros|cisco|fortinet|network/.test(os)) return 'Network device';
   if (/esxi|vmware|hyper-v|proxmox/.test(os)) return 'Hypervisor';
   if (/windows server|ubuntu|debian|centos|rhel|red hat|\blinux\b|server/.test(os)) return 'Server';

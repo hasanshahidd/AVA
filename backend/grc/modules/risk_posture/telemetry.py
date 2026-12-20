@@ -961,8 +961,13 @@ def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional
     Always attaches `telemetry` (the explanation). Nothing measured and fresh, weight 0 or switched off
     -> the result is exactly the base result."""
     from grc.modules.it_assets.asset_rollup import is_external
+    from .service import _session_cache
     cfg = cfg or resolve_config(db, tenant_id)
-    return apply_uplift(res, asset_telemetry(asset, load_index(db, tenant_id), cfg, is_external=bool(is_external(asset))), cfg)
+    cache = _session_cache(db)
+    if "telemetry_catalog" not in cache:   # built from the static catalog + connector registry: once per request
+        cache["telemetry_catalog"] = catalog()
+    return apply_uplift(res, asset_telemetry(asset, load_index(db, tenant_id), cfg, is_external=bool(is_external(asset)),
+                                             cat=cache["telemetry_catalog"]), cfg)
 
 
 def apply_uplift(res: Dict[str, Any], tel: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:

@@ -1384,11 +1384,13 @@ def list_connections(
             "integration_type": c.integration_type,
             "console_url": c.console_url,
             "status": c.status,
-            "scope_mode": c.scope_mode or "tenant_all",
-            "scope_value": c.scope_value or {},
+            # IntegrationConnection has no scope columns (scope.py treats a missing scope as tenant_all), so read them
+            # softly: reading them as attributes made this list fail with a 500 as soon as one connection existed.
+            "scope_mode": getattr(c, "scope_mode", None) or "tenant_all",
+            "scope_value": getattr(c, "scope_value", None) or {},
             "resolved_asset_count": len(resolved),
-            "last_scope_resolution_count": c.last_scope_resolution_count,
-            "scope_updated_at": c.scope_updated_at.isoformat() if c.scope_updated_at else None,
+            "last_scope_resolution_count": getattr(c, "last_scope_resolution_count", None),
+            "scope_updated_at": getattr(c, "scope_updated_at", None) and c.scope_updated_at.isoformat(),
         })
     return {"connections": out, "tenant_asset_total": len(assets)}
 
@@ -4376,7 +4378,9 @@ def _do_scan_all(
                     _ssh_seed.add((_cr["ssh_host"], int(_cr.get("ssh_port") or 22)))
         if _ssh_seed:
             seed_host_keys(_ssh_seed)
-        # Warm + verify every connection (one serial preflight each)
+        # Warm + verify every connection (one serial preflight each). Unreachable hosts make this slow: close the
+        # read transaction first so it holds no locks while it waits on the network.
+        _end_read_transaction(db)
         for _cid, _cn in _conns_in_scan.items():
             try:
                 _pf = preflight_check((_cn.integration_type or "").lower(), _cr_by_conn[_cid])

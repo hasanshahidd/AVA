@@ -31,7 +31,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-_DB_NAME = re.compile(r"^[A-Za-z0-9_]{1,63}$")
+_DB_NAME = re.compile(r"^[A-Za-z0-9_-]{1,63}$")   # tenant databases are grc_<slug>, and slugs may hold "-"; every use is double-quoted
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_DIR = BACKEND_DIR.parent
 

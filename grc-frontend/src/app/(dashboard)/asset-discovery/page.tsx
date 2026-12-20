@@ -1336,7 +1336,7 @@ function Credentials() {
                         </td>
                         <td style={{ ...td, textTransform: 'uppercase', fontSize: 11.5 }}>{c.kind}</td>
                         <td className="as-mono" style={td}>{c.username || '—'}</td>
-                        <td style={td}>{(c.applies_to_cidrs && c.applies_to_cidrs.length) ? c.applies_to_cidrs.join(', ') : (cat.key === 'host' ? 'Any host' : 'Account-wide')}</td>
+                        <td style={td}>{(c.applies_to_cidrs && c.applies_to_cidrs.length) ? c.applies_to_cidrs.join(', ') : c.tried_on_every_device ? <span style={{ color: 'var(--as-orange, #b45309)', fontWeight: 600 }} title="Edit or re-save this login with subnets to limit it">Tried on every device</span> : (cat.key === 'host' ? 'Any host' : 'Account-wide')}</td>
                         <td style={{ ...td, whiteSpace: 'nowrap' }}>
                           <button className="as-btn as-btn-secondary" style={{ padding: '4px 8px', fontSize: 11.5, marginRight: 6 }} data-edit-login={c.id}
                             title={`Edit login "${c.name}": change ${DB_LOGIN_KINDS.includes(c.kind) ? 'host, port, user or password' : 'user, password or port'} (tested before saving)`}
@@ -1402,7 +1402,10 @@ function HostLoginForm({ platform, onSaved }: { platform: 'windows' | 'linux'; o
   });
   const set = (k: string, v: string) => setF((p) => ({ ...p, [k]: v }));
   const [advanced, setAdvanced] = useState(false);
-  const [restrict, setRestrict] = useState(false);
+  // Subnets by default (the campaign ranges); trying the login on every device is an explicit choice.
+  const [everywhere, setEverywhere] = useState(false);
+  const restrict = !everywhere;
+  const noSubnets = restrict && !f.cidrs.trim() && campaignCidrs.length === 0;
   const [saved, setSaved] = useState(false);
   const [sweepMsg, setSweepMsg] = useState<string | null>(null);
 
@@ -1410,10 +1413,11 @@ function HostLoginForm({ platform, onSaved }: { platform: 'windows' | 'linux'; o
     mutationFn: () => discoveryApi.createCredential({
       name: f.name.trim(), kind, username: f.username.trim(), secret: f.secret,
       domain: f.domain.trim() || undefined,
-      // Unrestricted by default — the campaign already decided the range.
+      // Scoped to the campaign ranges unless the operator chose every device (the server refuses an empty list otherwise).
       applies_to_cidrs: restrict
         ? (f.cidrs.trim() ? f.cidrs.split(',').map((s) => s.trim()).filter(Boolean) : campaignCidrs)
         : undefined,
+      try_every_device: everywhere,
       priority: Number(f.priority) || 100,
     }),
     onSuccess: () => {
@@ -1492,23 +1496,20 @@ function HostLoginForm({ platform, onSaved }: { platform: 'windows' | 'linux'; o
       <button
         onClick={() => setAdvanced((v) => !v)}
         style={{ marginTop: 12, background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--as-blue)' }}>
-        {advanced ? '− Hide advanced' : '+ Advanced — restrict which devices this login is tried on'}
+        {advanced ? '− Hide advanced' : '+ Advanced — which devices this login is tried on'}
       </button>
 
       {advanced && (
         <div style={{ marginTop: 10, padding: 14, border: '1px solid var(--as-border)', borderRadius: 10, background: 'var(--as-subtle)' }}>
           <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12.5, color: 'var(--as-secondary)', cursor: 'pointer' }}>
-            <input type="checkbox" checked={restrict} style={{ marginTop: 3 }}
-              onChange={(e) => {
-                setRestrict(e.target.checked);
-                if (e.target.checked && !f.cidrs) set('cidrs', campaignCidrs.join(', '));
-              }} />
+            <input type="checkbox" checked={everywhere} style={{ marginTop: 3 }}
+              onChange={(e) => setEverywhere(e.target.checked)} />
             <span>
-              Only try this login on specific subnets.
+              Try this login on every device discovery finds.
               <span style={{ display: 'block', color: 'var(--as-faint)', fontSize: 11.5, marginTop: 3, lineHeight: 1.5 }}>
-                Leave off and it is tried on every device discovery finds. Turn it on when different
-                subnets use different accounts — a domain account that fails repeatedly can trip
-                account-lockout policy.
+                Off by default: the login is only tried on the subnets below. A domain account that
+                fails on many devices can trip account-lockout policy, and the password is offered to
+                every device found.
               </span>
             </span>
           </label>
@@ -1533,11 +1534,16 @@ function HostLoginForm({ platform, onSaved }: { platform: 'windows' | 'linux'; o
 
       <div style={{ display: 'flex', gap: 8, marginTop: 16, alignItems: 'center', flexWrap: 'wrap' }}>
         <button className="as-btn as-btn-primary"
-          disabled={!f.name.trim() || !f.username.trim() || !f.secret || create.isPending}
+          disabled={!f.name.trim() || !f.username.trim() || !f.secret || noSubnets || create.isPending}
           onClick={() => create.mutate()}>
           {create.isPending ? 'Saving…' : 'Save login'}
         </button>
         <span style={{ fontSize: 11.5, color: 'var(--as-faint)' }}>Encrypted on save and never shown again.</span>
+        {noSubnets && (
+          <button onClick={() => setAdvanced(true)} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 12.5, color: 'var(--as-danger-text)' }}>
+            Add the subnets this login is for, or choose every device (Advanced).
+          </button>
+        )}
         {create.isError && <span style={{ fontSize: 12.5, color: 'var(--as-danger-text)' }}>{(create.error as any)?.response?.data?.detail || 'Could not save.'}</span>}
       </div>
     </div>

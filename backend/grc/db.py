@@ -425,6 +425,17 @@ def _ensure_asset_dns_aliases(engine: Engine) -> None:
         ))
 
 
+def _ensure_credential_everywhere(engine: Engine) -> None:
+    """Saved login: the operator's explicit "try on every device" choice (NULL = saved before the choice existed)."""
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import inspect as sa_inspect
+    if not sa_inspect(engine).has_table("grc_credential_profiles"):
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE grc_credential_profiles ADD COLUMN IF NOT EXISTS try_every_device BOOLEAN"))
+
+
 def _ensure_hosted_scan_columns(engine: Engine) -> None:
     """Flow 1 two-way-closure counts: vulns_closed / vulns_reopened were added to
     the existing grc_hosted_scan_runs table. create_all only makes tables, so an
@@ -683,6 +694,10 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_asset_ephi_environment(engine)
         except Exception:
             logger.exception("asset ephi_environment ensure failed for slug=%s", slug)
+        try:
+            _ensure_credential_everywhere(engine)
+        except Exception:
+            logger.exception("credential try_every_device ensure failed for slug=%s", slug)
         try:
             _ensure_hosted_scan_columns(engine)
         except Exception:

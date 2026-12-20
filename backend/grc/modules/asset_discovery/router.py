@@ -2284,8 +2284,13 @@ class CredentialIn(BaseModel):
     winrm_transport: Optional[str] = None
     ssh_accept_unknown_hosts: bool = False
     applies_to_cidrs: Optional[List[str]] = None
+    try_every_device: bool = False             # explicit choice needed when a device login has no subnets
     priority: int = 100
 
+
+# Logins discovery tries on the devices it finds: with no subnets they are tried everywhere (account lockout,
+# a password offered to hosts that are not yours), so that has to be chosen, never the default.
+_DEVICE_LOGIN_KINDS = {"winrm", "ssh"}
 
 # kind → coarse category the UI groups saved logins by.
 _CRED_CATEGORY = {
@@ -2312,6 +2317,9 @@ def _credential_dict(c: CredentialProfile) -> dict:
         "domain": c.domain, "port": c.port, "winrm_transport": c.winrm_transport,
         "ssh_accept_unknown_hosts": c.ssh_accept_unknown_hosts,
         "applies_to_cidrs": c.applies_to_cidrs, "priority": c.priority,
+        # a device login with no subnets is tried on every device discovery finds (chosen, or saved before the choice)
+        "tried_on_every_device": c.kind in _DEVICE_LOGIN_KINDS and not c.applies_to_cidrs,
+        "try_every_device": getattr(c, "try_every_device", None),
         "is_active": c.is_active,
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "created_by_name": c.created_by_name,
@@ -2402,6 +2410,9 @@ def create_credential(
             ipaddress.ip_network(cidr, strict=False)
         except ValueError:
             raise HTTPException(400, f"'{cidr}' is not a valid CIDR.")
+    everywhere = body.kind in _DEVICE_LOGIN_KINDS and not body.applies_to_cidrs
+    if everywhere and not body.try_every_device:
+        raise HTTPException(422, "Pick the subnets this login is for, or choose 'Try on every device'.")
     if db.query(CredentialProfile.id).filter(
         CredentialProfile.tenant_id == tid, CredentialProfile.name == body.name,
     ).first():
@@ -2414,6 +2425,7 @@ def create_credential(
         domain=body.domain, port=body.port, winrm_transport=body.winrm_transport,
         ssh_accept_unknown_hosts=body.ssh_accept_unknown_hosts,
         applies_to_cidrs=body.applies_to_cidrs, priority=body.priority,
+        try_every_device=True if everywhere else None,
         created_by_id=current_user.id,
         created_by_name=(getattr(current_user, "display_name", None)
                          or getattr(current_user, "username", None)),
@@ -2547,6 +2559,13 @@ def delete_credential(
         # assets that scanned with this login fall back to a scan without one (they keep their data)
         db.query(ITAsset).filter(ITAsset.credential_profile_id == c.id, ITAsset.tenant_id == tid) \
             .update({ITAsset.credential_profile_id: None}, synchronize_session=False)
+        # discovery copied this login's encrypted secret into a CIS connection per host
+        # (deep_collect._ensure_integration_connection): the copies go with the login
+        if c.secret_encrypted:
+            db.query(IntegrationConnection).filter(
+                IntegrationConnection.tenant_id == tid, IntegrationConnection.password == c.secret_encrypted,
+            ).update({IntegrationConnection.password: None, IntegrationConnection.is_active: False,
+                      IntegrationConnection.status: "disconnected"}, synchronize_session=False)
         db.delete(c)
         db.commit()
     except Exception as exc:  # noqa: BLE001

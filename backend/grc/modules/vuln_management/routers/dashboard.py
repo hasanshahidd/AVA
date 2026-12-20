@@ -1745,7 +1745,7 @@ def _render_pdf_report(payload: dict) -> bytes:
         _kpi_cell("Total open", total_open, BRAND_DARK),
         _kpi_cell("Actively exploited (KEV)", kev_count, BRAND_RED if kev_count else BRAND_MUTED),
         _kpi_cell("Critical / High severity",
-                  (int(sev.get("critical", 0)) + int(sev.get("high", 0))),
+                  (int(sev.get("critical") or 0) + int(sev.get("high") or 0)),
                   BRAND_ORANGE),
         _kpi_cell("MTTR (days)",
                   mttr if mttr is not None else "—",
@@ -1778,8 +1778,8 @@ def _render_pdf_report(payload: dict) -> bytes:
     sev_order = ["critical", "high", "medium", "low", "info"]
     sev_rows = [["Severity", "Count"]]
     for k in sev_order:
-        if int(sev.get(k, 0)):
-            sev_rows.append([k.title(), int(sev.get(k, 0))])
+        if int(sev.get(k) or 0):
+            sev_rows.append([k.title(), int(sev.get(k) or 0)])
     by_status = posture.get("by_status") or {}
     if len(sev_rows) > 1:
         story.append(Paragraph("By severity", sub_section_style))
@@ -1803,10 +1803,10 @@ def _render_pdf_report(payload: dict) -> bytes:
                 continue
             sla_rows.append([
                 str(k).title(),
-                int(v.get("total", 0)),
-                int(v.get("resolved", 0)),
-                int(v.get("on_time", 0)),
-                f"{round(float(v.get('compliance_rate', 0)))}%",
+                int(v.get("total") or 0),
+                int(v.get("resolved") or 0),
+                int(v.get("on_time") or 0),
+                f"{round(float(v.get('compliance_rate') or 0))}%",
             ])
         sla_t = Table(sla_rows, hAlign="LEFT", colWidths=[1.2 * inch] + [0.9 * inch] * 4)
         sla_t.setStyle(_header_table_style(BRAND_BORDER, BRAND_BG_LIGHT))
@@ -1816,13 +1816,13 @@ def _render_pdf_report(payload: dict) -> bytes:
     story.append(Paragraph("Threat Intelligence", section_style))
 
     enriched_pct = (
-        round((int(cov.get("enriched", 0)) / total_open) * 100)
+        round((int(cov.get("enriched") or 0) / total_open) * 100)
         if total_open else 0
     )
     cov_para = (
-        f"Threat-intel enrichment covers <b>{int(cov.get('enriched', 0))} of {total_open}</b> "
+        f"Threat-intel enrichment covers <b>{int(cov.get('enriched') or 0)} of {total_open}</b> "
         f"open vulnerabilities ({enriched_pct}%). Of these, <b>{kev_count}</b> are "
-        f"flagged by CISA as actively exploited and <b>{int(cov.get('epss_count', 0))}</b> "
+        f"flagged by CISA as actively exploited and <b>{int(cov.get('epss_count') or 0)}</b> "
         f"have EPSS exploit-probability scores."
     )
     story.append(Paragraph(cov_para, body_style))
@@ -1831,11 +1831,11 @@ def _render_pdf_report(payload: dict) -> bytes:
     story.append(Paragraph("Composite priority distribution", sub_section_style))
     pri_rows = [
         ["Priority bucket", "Open vulnerabilities", "Definition"],
-        ["Critical", int(pri.get("critical", 0)), "Composite ≥ 9.0 — patch within days"],
-        ["High",     int(pri.get("high", 0)),     "7.0 – 8.99 — patch within standard SLA"],
-        ["Medium",   int(pri.get("medium", 0)),   "4.0 – 6.99 — routine cycle"],
-        ["Low",      int(pri.get("low", 0)),      "< 4.0 — track only"],
-        ["Unscored", int(pri.get("unscored", 0)), "Not yet enriched"],
+        ["Critical", int(pri.get("critical") or 0), "Composite ≥ 9.0 — patch within days"],
+        ["High",     int(pri.get("high") or 0),     "7.0 – 8.99 — patch within standard SLA"],
+        ["Medium",   int(pri.get("medium") or 0),   "4.0 – 6.99 — routine cycle"],
+        ["Low",      int(pri.get("low") or 0),      "< 4.0 — track only"],
+        ["Unscored", int(pri.get("unscored") or 0), "Not yet enriched"],
     ]
     pri_t = Table(pri_rows, hAlign="LEFT", colWidths=[1.0 * inch, 1.5 * inch, 4.0 * inch])
     pri_t.setStyle(_header_table_style(BRAND_BORDER, BRAND_BG_LIGHT))
@@ -1845,12 +1845,12 @@ def _render_pdf_report(payload: dict) -> bytes:
     epss = ti.get("epss_bands") or {}
     epss_rows = [
         ["EPSS band", "Open vulnerabilities", "What it means"],
-        ["Very High (≥0.50)", int(epss.get("very_high", 0)), "Extremely likely to be exploited in next 30 days"],
-        ["High (0.10–0.50)",  int(epss.get("high", 0)),      "Meaningfully elevated chance"],
-        ["Moderate (0.01–0.10)", int(epss.get("moderate", 0)), "Some exploit signal"],
-        ["Low (<0.01)",       int(epss.get("low", 0)),       "Unlikely to be exploited soon"],
-        ["Negligible (0)",    int(epss.get("negligible", 0)), "No exploit signal"],
-        ["Unscored",          int(epss.get("unscored", 0)),  "EPSS not yet pulled"],
+        ["Very High (≥0.50)", int(epss.get("very_high") or 0), "Extremely likely to be exploited in next 30 days"],
+        ["High (0.10–0.50)",  int(epss.get("high") or 0),      "Meaningfully elevated chance"],
+        ["Moderate (0.01–0.10)", int(epss.get("moderate") or 0), "Some exploit signal"],
+        ["Low (<0.01)",       int(epss.get("low") or 0),       "Unlikely to be exploited soon"],
+        ["Negligible (0)",    int(epss.get("negligible") or 0), "No exploit signal"],
+        ["Unscored",          int(epss.get("unscored") or 0),  "EPSS not yet pulled"],
     ]
     story.append(Paragraph("Exploit likelihood (EPSS) distribution", sub_section_style))
     epss_t = Table(epss_rows, hAlign="LEFT", colWidths=[1.6 * inch, 1.5 * inch, 3.4 * inch])
@@ -1878,7 +1878,7 @@ def _render_pdf_report(payload: dict) -> bytes:
                 f"{float(v.get('composite_priority')):.2f}" if isinstance(v.get("composite_priority"), (int, float)) else "—",
                 f"{float(v.get('cvss_score')):.1f}" if isinstance(v.get("cvss_score"), (int, float)) else "—",
                 f"{float(v.get('epss_score')):.3f}" if isinstance(v.get("epss_score"), (int, float)) else "—",
-                int(v.get("linked_asset_count", 0)),
+                int(v.get("linked_asset_count") or 0),
                 "Yes" if v.get("kev_flag") else "—",
             ])
         top_t = Table(
@@ -1924,11 +1924,11 @@ def _render_pdf_report(payload: dict) -> bytes:
             total_in_row = sum(int(row.get(k, 0) or 0) for k in ("critical", "high", "medium", "low", "info"))
             m_rows.append([
                 str(row.get("asset_criticality", "")).title(),
-                int(row.get("critical", 0)),
-                int(row.get("high", 0)),
-                int(row.get("medium", 0)),
-                int(row.get("low", 0)),
-                int(row.get("info", 0)),
+                int(row.get("critical") or 0),
+                int(row.get("high") or 0),
+                int(row.get("medium") or 0),
+                int(row.get("low") or 0),
+                int(row.get("info") or 0),
                 total_in_row,
             ])
         m_t = Table(m_rows, hAlign="LEFT", colWidths=[1.4 * inch] + [0.75 * inch] * 6)
@@ -1940,10 +1940,10 @@ def _render_pdf_report(payload: dict) -> bytes:
     story.append(Paragraph("Activity in Reporting Window", section_style))
     activity_rows = [
         ["Metric", "Value"],
-        ["Total discovered", int(s.get("total_discovered", 0))],
-        ["Total resolved", int(s.get("total_resolved", 0))],
-        ["Net change (open delta)", int(s.get("net_change", 0))],
-        ["Status changes", int(s.get("total_status_changes", 0))],
+        ["Total discovered", int(s.get("total_discovered") or 0)],
+        ["Total resolved", int(s.get("total_resolved") or 0)],
+        ["Net change (open delta)", int(s.get("net_change") or 0)],
+        ["Status changes", int(s.get("total_status_changes") or 0)],
         ["MTTR (days, in window)",
          s.get("mttr_days_within_window") if s.get("mttr_days_within_window") is not None else "—"],
         ["Fixed-vs-new ratio",
@@ -1960,7 +1960,7 @@ def _render_pdf_report(payload: dict) -> bytes:
         task_rows = [["Status", "Count"]]
         for st, cnt in (tp.get("by_status") or {}).items():
             task_rows.append([str(st).title(), int(cnt)])
-        task_rows.append(["Total", int(tp.get("total", 0))])
+        task_rows.append(["Total", int(tp.get("total") or 0)])
         story.append(_styled_kv_table(task_rows, BRAND_BORDER, BRAND_BG_LIGHT, bold_last=True))
 
     # ── Section 8: Appendix — full time-series ─────────────────────────
@@ -1982,7 +1982,7 @@ def _render_pdf_report(payload: dict) -> bytes:
                 return
             rows = [["Date", "Count"]]
             for p in series:
-                rows.append([p.get("date", ""), int(p.get("count", 0))])
+                rows.append([p.get("date", ""), int(p.get("count") or 0)])
             tt = Table(rows, hAlign="LEFT", colWidths=[2.0 * inch, 1.0 * inch], repeatRows=1)
             tt.setStyle(_header_table_style(BRAND_BORDER, BRAND_BG_LIGHT))
             story.append(tt)
@@ -2103,7 +2103,7 @@ def _render_text_report(payload: dict) -> str:
             lines.append("  (no data)")
         else:
             for p in series:
-                lines.append(f"  {p.get('date',''):12s}{int(p.get('count', 0)):>6d}")
+                lines.append(f"  {p.get('date',''):12s}{int(p.get('count') or 0):>6d}")
         lines.append("")
 
     _block("DISCOVERED OVER TIME", payload.get("discovered") or [])
