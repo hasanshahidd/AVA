@@ -129,6 +129,100 @@ def test_no_answer_is_not_zero_findings():
     assert pm.rows(json.dumps({"matches": []}), "lab", 7) == []
 
 
+# ── the kernel: thousands of CVEs, several copies installed ─────────────────────────────────────────────
+def _k(name, version, src, sv=None, **kw):
+    return {"name": name, "version": version, "source": "dpkg", "source_package": src, "source_version": sv or version, **kw}
+
+
+def _purls(packages, os_name):
+    return [c["purl"] for c in json.loads(pm.sbom(packages, os_name, "linux"))["components"]]
+
+
+def test_only_the_newest_kernel_itself_is_matched():
+    packages = [_k("linux-image-6.8.0-9-generic", "6.8.0-9.9", "linux-signed"),
+                _k("linux-image-6.8.0-90-generic", "6.8.0-90.91", "linux-signed"),
+                _k("linux-modules-6.8.0-90-generic", "6.8.0-90.91", "linux"), _k("linux-headers-6.8.0-90", "6.8.0-90.91", "linux"),
+                _k("linux-libc-dev", "6.8.0-90.91", "linux"), _k("linux-generic", "6.8.0-90.91", "linux-meta"),
+                _k("linux-firmware", "20240318", "linux-firmware"), _k("libatm1t64", "1:2.5.1-5.1build1", "linux-atm")]
+    assert _purls(packages, "Ubuntu 24.04.1 LTS") == [
+        "pkg:deb/ubuntu/linux-firmware@20240318?distro=ubuntu-24.04&upstream=linux-firmware%4020240318",
+        "pkg:deb/ubuntu/libatm1t64@1:2.5.1-5.1build1?distro=ubuntu-24.04&upstream=linux-atm%401%3A2.5.1-5.1build1",
+        "pkg:deb/ubuntu/linux-image-6.8.0-90-generic@6.8.0-90.91?distro=ubuntu-24.04&upstream=linux"]
+
+
+@pytest.mark.parametrize("name, src, os_name, upstream", [
+    ("linux-image-6.8.0-1021-aws", "linux-signed-aws", "Ubuntu 24.04", "linux-aws"),
+    ("linux-image-6.8.0-45-generic", "linux-signed-hwe-6.8", "Ubuntu 22.04", "linux-hwe-6.8"),
+    ("linux-image-6.1.0-18-amd64", "linux-signed-amd64", "Debian GNU/Linux 12", "linux")])
+def test_a_signed_kernel_is_matched_under_the_name_the_feed_knows(name, src, os_name, upstream):
+    assert _purls([_k(name, "6.1.76-1", src, "6.1.76+1")], os_name)[0].endswith(f"&upstream={upstream}")
+
+
+def test_rpm_kernel_is_matched_once():
+    packages = [_k(n, "4.18.0", "kernel", "4.18.0-" + r, release=r) for n in ("kernel", "kernel-core", "kernel-modules", "kernel-devel")
+                for r in ("372.9.1.el8", "553.el8_10")] + [_k("python3-perf", "4.18.0", "kernel", release="553.el8_10")]
+    assert [p.split("?")[0] for p in _purls(packages, "Rocky Linux 8.6")] == ["pkg:rpm/rocky/kernel-core@4.18.0-553.el8_10"]
+
+
+def test_a_cve_the_kernel_shares_with_another_package_is_never_left_out():
+    many = [_match(f"CVE-2026-{i}", "kernel-core", "kernel", sev="High") for i in range(1000, 1600)]
+    shared = [_match("CVE-2022-3606", n, n2, sev="Low") for n, n2 in (("kernel-core", "kernel"), ("libbpf", "libbpf"))]
+    kept, left_out = pm.top(pm.rows(_grype(*many, *shared)["stdout"], "lab", 7))
+    assert left_out == 100 and kept[-1]["cve_id"] == "CVE-2022-3606" and kept[-1]["affected_component"] == "libbpf"
+
+
+def test_epoch_zero_reads_the_same_as_no_epoch():
+    p = {"name": "perl-IO", "version": "1.38", "release": "423.el8", "source_package": "perl"}
+    assert _purl({**p, "epoch": "0"}, "Rocky Linux 8.6") == _purl(p, "Rocky Linux 8.6")
+
+
+def test_several_kernels_are_named_on_the_scan():
+    two = [_k(f"linux-image-6.8.0-{n}-generic", f"6.8.0-{n}.{n}", "linux-signed") for n in (9, 90)]
+    assert "(6.8.0-90.90)" in pm.kernel_note(two) and pm.kernel_note(two[:1]) == "" and pm.kernel_note([None, {}]) == ""
+
+
+def test_trivy_lists_the_packages_when_its_cve_check_dies():
+    first, second = lst._trivy_creds_argv("10.0.0.5")[2].split("|| trivy ")
+    assert "--scanners vuln" in first and "--ignore-policy" in first and "--scanners license" in second
+
+
+def test_no_kernel_installed_means_no_kernel_cves():
+    assert pm.sbom([_k("linux-libc-dev", "6.8.0-90.91", "linux")], "Ubuntu 24.04", "linux") == ""
+
+
+def test_the_worst_kernel_cves_are_stored_and_the_rest_stay_open(host, monkeypatch):
+    db, job = host
+    low = [_match(f"CVE-2026-{i}", "linux-image-6.8.0-90-generic", "linux", sev="Low") for i in range(1000, 1600)]
+    db.add(Vulnerability(id=5, tenant_id=1, vuln_id="AIPT-LINUX-7-pkg-CVE-2026-1599", title="old", cve_id="CVE-2026-1599",
+                         status="open", source=pm.SOURCE, severity="low"))
+    db.add(pt.VulnerabilityAssetLink(asset_id=7, vulnerability_id=5)); db.commit()
+    _age(db)
+    known = _match("CVE-2026-9999", "linux-image-6.8.0-90-generic", "linux", sev="Low")
+    known["vulnerability"]["knownExploited"] = [{"cve": "CVE-2026-9999"}]
+    monkeypatch.setattr(pt, "_lane_container_run", lambda *a, **k: _grype(*low, known, _match("CVE-2026-1")))
+    pt._scan_watch_start()
+    try:
+        pt._ingest_agent_recon(db, job, {"os_family": "linux", "packages": [SSL]})
+        note = pt._scan_gap_verdict(1)[1]
+    finally:
+        pt._scan_watch_stop()
+    stored = {v.cve_id: v.status for v in db.query(Vulnerability)}
+    assert len(stored) == pm.KERNEL_MAX + 2 and {"CVE-2026-9999", "CVE-2026-1"} <= set(stored)   # + the package CVE + the old one
+    assert stored["CVE-2026-1599"] == "open"
+    assert "worst 500 of 601" in note
+
+
+def test_a_matcher_that_gives_no_answer_is_said_on_the_job(host, monkeypatch):
+    db, job = host
+    monkeypatch.setattr(pt, "_lane_container_run", lambda *a, **k: {"stdout": "", "error": "timed out"})
+    pt._scan_watch_start()
+    try:
+        assert pt._agent_pkg_cve_findings(db, job, {"os_family": "linux", "packages": [SSL]}) == 0
+        assert "could not be fully checked" in pt._scan_gap_verdict(0)[1]
+    finally:
+        pt._scan_watch_stop()
+
+
 # ── both scan paths ─────────────────────────────────────────────────────────────────────────────────────
 
 def _snap(db):
