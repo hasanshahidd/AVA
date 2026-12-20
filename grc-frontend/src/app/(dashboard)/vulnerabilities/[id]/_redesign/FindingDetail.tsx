@@ -55,6 +55,8 @@ const TONE: Record<ExploitVerdictKey, { fg: string; bar: string; bg: string; sof
 // fall back to mapping exploit_status locally (older cached rows / defensive).
 const verdictKeyOf = (v: any): ExploitVerdictKey =>
   ((v?.exploit_verdict as ExploitVerdictKey) || exploitVerdict(v?.exploit_status));
+// Empty = nobody looked yet (for example no internet and no local KEV copy), which is not the same as "not on the list".
+const kevText = (flag: boolean | null | undefined, yes: string, no: string) => (flag == null ? 'not checked' : flag ? yes : no);
 const normSev = (s?: string) => { const k = (s || '').toLowerCase(); return (k in SEVMETA ? k : 'info'); };
 
 const card: React.CSSProperties = { background: '#fff', border: `1px solid ${BORDER}`, borderRadius: 14, boxShadow: '0 1px 2px rgba(16,24,40,.04)' };
@@ -107,7 +109,7 @@ function computeScore(v: any, asset: any) {
     { key: 'exploit', label: "Exploitability — likelihood it's used", c: '#C0682F', rows: [
       { label: 'Exploit probability', evidence: epss != null ? `EPSS ${(epss * 100).toFixed(1)}%` : 'not enriched', pts: epssPts, max: 20 },
       { label: 'Exploit maturity', evidence: exploitMaturity(v)?.label || (hasExp ? 'public exploit' : 'none'), pts: matPts, max: 15 },
-      { label: 'Known exploited', evidence: v?.kev_flag ? 'on CISA KEV' : 'not in KEV', pts: kevPts, max: 15 },
+      { label: 'Known exploited', evidence: kevText(v?.kev_flag, 'on CISA KEV', 'not in KEV'), pts: kevPts, max: 15 },
     ] },
     { key: 'context', label: 'Context & reachability — on this host', c: '#2E63A8', rows: [
       { label: 'Attack vector (reachability)', evidence: /AV:N/.test(vector) ? 'network' : vector ? 'not network' : 'no vector', pts: avPts, max: 10 },
@@ -130,7 +132,7 @@ function computeScore(v: any, asset: any) {
       { key: 'exploit', label: "Exploitability — likelihood it's used", c: '#C0682F', rows: [
         row('epss', 'Exploit probability', epss != null ? `EPSS ${(epss * 100).toFixed(1)}%` : 'not enriched'),
         row('maturity', 'Exploit maturity', String(inp.exploit_maturity || 'unknown (moderate default)').replace(/_/g, ' ')),
-        row('kev', 'Known exploited', v?.kev_flag ? 'on CISA KEV' : 'not in KEV'),
+        row('kev', 'Known exploited', kevText(v?.kev_flag, 'on CISA KEV', 'not in KEV')),
         ...(pb.kev_floor_applied ? [{ label: 'KEV minimum applied', evidence: 'known-exploited findings never score below 80', pts: +(pb.total - pb.subtotal).toFixed(1), max: +(pb.total - pb.subtotal).toFixed(1) }] : []),
       ] },
       { key: 'context', label: 'Context & reachability — on this host', c: '#2E63A8', rows: [
@@ -587,7 +589,7 @@ function Analysis({ v, asset, score, vTone, verdictKey, hasAsset, onExploit }: a
           <SrcBlock title="Scanner" c="#2E63A8" rows={[['CVSS', v.cvss_score != null ? `${v.cvss_score} / 10` : '—'], ['Affected', v.affected_component || v.plugin_family || '—'], ['First detected', fmt(v.first_detected || v.created_at)]]} />
           <SrcBlock title="NVD" c="#6A54C9" rows={[['CVE', v.cve_id || '—'], ['CVSS vector', v.cvss_vector || v.nvd_cvss_vector || '—'], ['Published', fmt(v.nvd_published_at)]]} />
           <SrcBlock title="EPSS · FIRST.org" c="#9A6410" rows={[['Probability', v.epss_score != null ? `${(v.epss_score * 100).toFixed(1)}%` : 'not enriched'], ['Percentile', v.epss_percentile != null ? `${Math.round(v.epss_percentile * 100)}th` : '—']]} />
-          <SrcBlock title="CISA KEV" c="#C2453F" rows={[['Listed', v.kev_flag ? 'Yes' : 'No'], ['Date added', fmt(v.kev_date_added)]]} />
+          <SrcBlock title="CISA KEV" c="#C2453F" rows={[['Listed', kevText(v.kev_flag, 'Yes', 'No')], ['Date added', fmt(v.kev_date_added)]]} />
           <SrcBlock title="Exploit intel" c="#C0682F" rows={[['Exploit-DB', String(v.exploitdb_count ?? 0)], ['Public exploits', String(v.public_exploit_count ?? 0)], ['Maturity', exploitMaturity(v)?.label || '—']]} />
         </div>
       </details>
@@ -695,7 +697,7 @@ function ExploitTest({ intel, vTone, verdictKey, hasAsset, v, score }: any) {
         <div style={{ fontSize: 11.5, color: FAINT, marginBottom: 12 }}>supporting signals — the verdict above comes from the pentest engine, not these counts</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 10 }}>
           {[
-            ['CISA KEV', v?.kev_flag ? 'Listed — exploited in the wild' : 'Not listed', !!v?.kev_flag],
+            ['CISA KEV', kevText(v?.kev_flag, 'Listed — exploited in the wild', 'Not listed'), !!v?.kev_flag],
             ['Public exploit', proofCount > 0 ? `${proofCount} reference${proofCount === 1 ? '' : 's'}` : 'None found', proofCount > 0],
             ['Exploit-DB', String(v?.exploitdb_count ?? 0), (v?.exploitdb_count ?? 0) > 0],
             ['EPSS', v?.epss_score != null ? `${(v.epss_score * 100).toFixed(1)}%` : 'n/a', (v?.epss_score ?? 0) >= 0.1],
