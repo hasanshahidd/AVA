@@ -46,6 +46,14 @@ def test_a_failed_run_is_not_nothing_found(monkeypatch, stdout, error):
     assert rows == [] and "could not be checked" in notes[0] and incomplete == {"ai-pentest:trivy"}
 
 
+def test_a_full_list_keeps_the_worst_and_says_how_many_there_are(monkeypatch):
+    low = [{"VulnerabilityID": f"CVE-2020-{n}", "PkgName": "p", "Severity": "LOW"} for n in range(1000, 1600)]
+    doc = {"Resources": [{"Kind": "Deployment", "Name": "web", "Results": [{"Vulnerabilities": [*low, CVE]}]}]}
+    rows, notes, incomplete = _scan(monkeypatch, json.dumps(doc))
+    assert len(rows) == 500 and rows[0]["fields"]["cve_id"] == CVE["VulnerabilityID"]
+    assert notes == ["trivy found 601 problems in the cluster, the worst 500 are listed"] and incomplete
+
+
 def test_a_complete_run_leaves_no_note(monkeypatch):
     rows, notes, incomplete = _scan(monkeypatch, _report())
     assert rows and notes == [] and incomplete == set()
