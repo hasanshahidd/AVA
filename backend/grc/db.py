@@ -526,6 +526,30 @@ _AI_GATEWAY_COLUMNS = {     # columns added after the gateway tables first shipp
 }
 
 
+# The CIS library has no Rocky or CentOS Stream benchmark that can run; the same-major AlmaLinux / RHEL one checks the same settings.
+RHEL_REBUILD_BENCHMARKS = (
+    ("rockylinux-8", "CIS_ALMALINUX_OS_8_v4.0.0"),
+    ("rockylinux-10", "CIS_ALMALINUX_OS_10_v1.0.0"),
+    ("centos-8", "CIS_Red_Hat_Enterprise_Linux_8_Benchmark_v4.0.0"),
+    ("centos-9", "CIS_Red_Hat_Enterprise_Linux_9_Benchmark_v2.0.0"),
+    ("centos-10", "CIS_Red_Hat_Enterprise_Linux_10_Benchmark_v1.0.1"),
+)
+
+
+def _ensure_rhel_rebuild_benchmarks(engine: Engine) -> None:
+    """Rocky / CentOS Stream hosts now carry their own name, so they need their own benchmark rows. Only a pattern
+    that has no row at all is added: a customer's own choice, also a switched-off one, stays."""
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        for pattern, benchmark in RHEL_REBUILD_BENCHMARKS:
+            conn.execute(text(
+                "INSERT INTO grc_benchmark_os_mappings (os_pattern, benchmark_name, priority, is_active, notes, created_at, updated_at) "
+                "SELECT CAST(:p AS varchar), CAST(:b AS varchar), 50, true, 'same-major rebuild', now(), now() "
+                "WHERE EXISTS (SELECT 1 FROM grc_compliance_plugins WHERE benchmark = :b) "
+                "AND NOT EXISTS (SELECT 1 FROM grc_benchmark_os_mappings WHERE lower(os_pattern) = :p)"), {"p": pattern, "b": benchmark})
+
+
 def _ensure_ai_gateway_columns(engine: Engine) -> None:
     """Additive columns on the customer AI gateway tables (create_all only makes new tables). PostgreSQL uses
     ADD COLUMN IF NOT EXISTS; other databases (the tests' sqlite) add only the columns the table lacks."""
@@ -714,6 +738,10 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_tenant_profile_columns(engine)
         except Exception:
             logger.exception("tenant profile columns ensure failed for slug=%s", slug)
+        try:
+            _ensure_rhel_rebuild_benchmarks(engine)
+        except Exception:
+            logger.exception("Rocky/CentOS benchmark mapping ensure failed for slug=%s", slug)
         try:
             _ensure_ai_gateway_columns(engine)
         except Exception:

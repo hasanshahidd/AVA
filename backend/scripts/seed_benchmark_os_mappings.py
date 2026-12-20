@@ -46,7 +46,7 @@ from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
-from grc.db import open_tenant_session  # noqa: E402
+from grc.db import RHEL_REBUILD_BENCHMARKS, open_tenant_session  # noqa: E402
 from grc.models import BenchmarkOsMapping, CompliancePlugin, Tenant, SessionLocal  # noqa: E402
 
 # (os_pattern, [candidate benchmark names — first available wins], priority)
@@ -86,8 +86,7 @@ MAPPINGS: List[Tuple[str, List[str], int]] = [
     ("oraclelinux-9", ["CIS_Oracle_Linux_9_Benchmark_v2.0.0"], 50),
     ("oraclelinux-8", ["CIS_Oracle_Linux_8_Benchmark_v4.0.0", "CIS_Red_Hat_Enterprise_Linux_8_Benchmark_v4.0.0"], 80),
     ("rockylinux-9", ["CIS_AlmaLinux_OS_9_Benchmark_v2.0.0", "CIS_Rocky_Linux_9_Benchmark_v2.0.0"], 50),
-    ("rockylinux-8", ["CIS_Rocky_Linux_8_Benchmark_v3.0.0"], 50),
-    ("rockylinux-10", ["CIS_Rocky_Linux_10_Benchmark_v1.0.0"], 50),
+    *[(pattern, [benchmark], 50) for pattern, benchmark in RHEL_REBUILD_BENCHMARKS],
     # ── Amazon Linux / SUSE ──
     ("amazonlinux-2023", ["CIS_Amazon_Linux_2023_Benchmark_v1.0.0"], 50),
     # AL2 is RHEL7-era, NOT AL2023 — map it to its own benchmark, never the

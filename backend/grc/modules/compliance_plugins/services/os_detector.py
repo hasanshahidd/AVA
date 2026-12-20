@@ -46,11 +46,12 @@ _UBUNTU_RE  = re.compile(r"ubuntu\s+(?P<v>\d+\.\d+)", re.IGNORECASE)
 _DEBIAN_RE  = re.compile(r"debian.*?\b(\d+)\b", re.IGNORECASE)
 _ALMA_RE    = re.compile(r"alma\s*linux.*?\b(\d+)\b", re.IGNORECASE)
 _ORACLE_RE  = re.compile(r"oracle\s*linux.*?\b(\d+)\b", re.IGNORECASE)
-_AMAZON_RE  = re.compile(r"amazon\s*linux\s*(?P<v>\d{4})", re.IGNORECASE)
+_AMAZON_RE  = re.compile(r"amazon\s*linux\s*(?P<v>\d{4}|2\b)", re.IGNORECASE)
 _RHEL_RE    = re.compile(r"red\s*hat.*?\b(\d+)\b", re.IGNORECASE)
 _CENTOS_RE  = re.compile(r"cent[o0]s.*?\b(\d+)\b", re.IGNORECASE)
 _ROCKY_RE   = re.compile(r"rocky\s*linux.*?\b(\d+)\b", re.IGNORECASE)
 _SUSE_RE    = re.compile(r"suse|sles", re.IGNORECASE)
+_SLES_RE    = re.compile(r"(?:suse\s*linux\s*enterprise\D*|sles\D*)(\d+)(?:\.(\d+)|\s*SP\s*(\d+))?", re.IGNORECASE)
 _OPENSUSE_RE = re.compile(r"opensuse", re.IGNORECASE)
 _FEDORA_RE  = re.compile(r"fedora", re.IGNORECASE)
 _ALPINE_RE  = re.compile(r"alpine", re.IGNORECASE)
@@ -132,6 +133,10 @@ def normalise_linux(raw: str) -> Optional[str]:
     """
     if not raw:
         return None
+    # An os-release file: its own name only. ID_LIKE and the support URLs name the distro it is BUILT FROM,
+    # which made every Rocky and CentOS Stream host "rhel".
+    if re.search(r"^ID=", raw, re.M):
+        raw = "\n".join(re.findall(r"^(?:ID|NAME|VERSION_ID)=.*", raw, re.M))
     low = raw.lower()
     if "ubuntu" in low:
         m = _UBUNTU_RE.search(raw) or re.search(r'VERSION_ID="?(\d+\.\d+)"?', raw)
@@ -176,7 +181,10 @@ def normalise_linux(raw: str) -> Optional[str]:
         return f"opensuse-{m.group(1)}" if m else "opensuse"
     if "suse linux enterprise" in low or "sles" in low:
         m = re.search(r'VERSION_ID="?(\d+(?:\.\d+)?)', raw)
-        return f"sles-{m.group(1)}" if m else "sles"
+        if m:
+            return f"sles-{m.group(1)}"
+        m = _SLES_RE.search(raw)      # "SUSE Linux Enterprise Server 15 SP5": the service pack is the minor version
+        return "sles-" + ".".join(p for p in m.groups() if p) if m else "sles"
     if "fedora" in low:
         m = re.search(r'VERSION_ID="?(\d+)', raw)
         return f"fedora-{m.group(1)}" if m else "fedora"
