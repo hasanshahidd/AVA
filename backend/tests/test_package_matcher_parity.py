@@ -364,6 +364,26 @@ def test_a_distro_the_matcher_does_not_know_keeps_trivys_findings(host, monkeypa
     assert {(v.cve_id, v.status) for v in db.query(Vulnerability)} == {("CVE-2023-0001", "open"), ("CVE-2023-9", "open")}
 
 
+@pytest.mark.parametrize("os_name, status", [("ubuntu 22.04", "open"), ("alpine 3.19", "auto_closed_fixed")])
+def test_a_scan_that_did_not_check_the_kernel_does_not_call_it_fixed(host, monkeypatch, os_name, status):
+    """trivy leaves the kernel to the matcher on a distro it knows; the matcher gave no answer. On other distros trivy
+    checks the kernel itself, so what it no longer reports is fixed."""
+    db, job = host
+    fam, ver = os_name.split()
+    trivy = json.dumps({**json.loads(TRIVY), "Metadata": {"OS": {"Family": fam, "Name": ver}}})
+    old = lst._lrow(7, "lab", "trivy", "old kernel", "high", component="linux-image-5.15.0-25-generic", cve="CVE-2022-1", key="CVE-2022-1:k")
+    gone = lst._lrow(7, "lab", "trivy", "old curl", "high", component="curl", cve="CVE-2022-2", key="CVE-2022-2:curl")
+    pt._write_rows(db, 1, 7, [old, gone])
+    _age(db)
+    start = datetime.utcnow()
+    monkeypatch.setattr(pt, "_lane_container_run", lambda *a, **k: {"stdout": "", "error": "timeout"})
+    pt._write_rows(db, 1, 7, pt._with_pkg_matcher(db, job, lst._parse_trivy(trivy, "lab", 7, ""), trivy))
+    pt._close_fixed_agent_findings(db, 1, 7, start, _src_filter=None)
+    db.expire_all()
+    by = {v.cve_id: v.status for v in db.query(Vulnerability)}
+    assert by["CVE-2022-1"] == status and by["CVE-2022-2"] == "auto_closed_fixed"
+
+
 def test_severity_is_the_cvss_rating_when_there_is_one():
     m = _match("CVE-2023-1", sev="Low")
     m["vulnerability"]["cvss"] = [{"version": "3.1", "vector": "CVSS:3.1/AV:N", "metrics": {"baseScore": 9.8}}]
