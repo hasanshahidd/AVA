@@ -820,6 +820,7 @@ def remove_asset(db: Session, asset: "ITAsset", _depth: int = 0) -> None:
     asset_purge.purge_asset_data(db, asset)   # reads the vuln links first, so before _purge_asset_references
     _purge_asset_references(db, asset)
     db.delete(asset)
+    db.flush()   # sessions run autoflush=False: the next asset's "is this host still used?" check must not see this one
 
 
 @router.post("/bulk-delete")

@@ -5,6 +5,7 @@ import importlib
 import pytest
 from fastapi import HTTPException
 
+from sqlalchemy.orm import sessionmaker
 from tests.pg_scratch import scratch_session
 
 disc = importlib.import_module("grc.modules.asset_discovery.router")
@@ -98,3 +99,29 @@ def test_asset_delete_keeps_the_password_while_another_asset_uses_the_host(monke
         db.commit()
         db.expire_all()
         assert c.password == "ENC9"
+
+
+@pytest.mark.parametrize("autoflush", [True, False])
+@pytest.mark.parametrize("case", ["host+program", "bulk twins"])
+def test_deleting_the_last_assets_on_a_host_drops_the_password(autoflush, case):
+    """The app's sessions are autoflush=False: a host with its program, or two twins deleted together, still drop it."""
+    ar = assets_router
+    from grc.models import ITAsset, IntegrationConnection, Tenant
+    from sqlalchemy import text
+    with scratch_session(full_schema=True) as s:
+        s.execute(text("CREATE TABLE IF NOT EXISTS grc_license_assignments (asset_id integer)")); s.commit()
+        db = sessionmaker(bind=s.get_bind(), autoflush=autoflush, future=True)()
+        db.add(Tenant(id=1, name="t", slug="t")); db.flush()
+        h = ITAsset(tenant_id=1, name="pc", asset_type="infrastructure", status="active", ip_address="10.0.0.5"); db.add(h); db.flush()
+        c = ITAsset(tenant_id=1, name="postgres", asset_type="application", status="active", ip_address="10.0.0.5",
+                    **({"asset_role": "application", "parent_asset_id": h.id} if case == "host+program" else {})); db.add(c)
+        db.add(IntegrationConnection(tenant_id=1, connection_name="c", category="compliance", auth_method="basic", username="u", status="connected", integration_type="windows_winrm", console_url="10.0.0.5", password="SECRET", is_active=True))
+        db.commit()
+        ar.remove_asset(db, h)
+        if case == "bulk twins":
+            ar.remove_asset(db, c)
+        db.commit()
+        left = db.execute(text("select password from grc_integration_connections")).scalar()
+        n = db.execute(text("select count(*) from grc_it_assets")).scalar()
+        db.close()
+        assert n == 0 and left is None, (n, "password left" if left else "")
