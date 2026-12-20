@@ -49,6 +49,11 @@ DATA = _table(
                      "CVE-2026-0003": [9487, "5000005", None, "Important"]}),
     C19045=_product({"CVE-2025-0001": [6456, "5000006", None, "Important"],
                      "CVE-2026-0002": [7943, "5000007", None, "Critical"]}),
+    # serviced by Monthly Rollups: third value = the other updates that fix the CVE
+    S9600={"last": "2026-12", "hotpatch_kbs": [], "rollups": {"5030001": 20100, "5030002": 20200, "5030003": 20300},
+           "cves": {"CVE-2023-0001": [20100, "5030001", ["5039001"], "Important"],
+                    "CVE-2023-0002": [20200, "5030002", ["5039002"], "Important"],
+                    "CVE-2023-0003": [20300, "5030003", ["5039003"], "Critical"]}},
     C22000=_product({"CVE-2023-0001": [2538, "5000008", None, "Important"]}, last="2023-10"),
 )
 
@@ -239,6 +244,7 @@ def test_agent_and_agentless_give_the_same_rows(host, monkeypatch):
     key = lambda rs: [(r["vid"], r["title"], r["cve_id"], r["fields"]["severity"], r["fields"]["evidence"]) for r in rs]
     assert key(kept[0]) == key(rows) and len(rows) == 3
     assert "Windows 11 Pro build 26300.9974" in rows[0]["fields"]["evidence"]
+    assert {pt._finding_category(r) for r in kept[0] + rows} == {"Host / Service CVE"}
 
 
 def test_updating_the_host_closes_its_findings(host):
@@ -361,26 +367,68 @@ def test_agentless_prefers_winrm_then_smb_then_the_saved_inventory(host, monkeyp
     assert title(arsenal=[]) == ["Windows updates: 3 missing fixes"]
 
 
-def test_windows_before_10_still_goes_by_its_update_list(host, monkeypatch):
-    db, job = host
-    seen = []
-    csv = ("DatePosted,CVE,BulletinKB,Title,AffectedProduct,AffectedComponent,Severity,Impact,Exploits\n"
-           "20240101,CVE-2024-0001,5031419,Flaw,Windows Server 2012 R2,,Important,RCE,\n")
+R2 = "Windows Server 2012 R2 Standard"
 
-    def lane(_lane, argv, **kw):
-        seen.append(Path(kw["workdir"], "si.txt").read_text(encoding="utf-8"))
-        return {"stdout": csv}
-    monkeypatch.setattr(pt, "_lane_container_run", lane)
-    win = _win("9600.20000", "Windows Server 2012 R2 Standard", kbs=["KB5031407"])
-    pt._ingest_agent_recon(db, job, _recon(win))
-    assert "OS Name:                   Microsoft Windows Server 2012 R2 Standard" in seen[0]
-    assert "6.3.9600 N/A Build 9600" in seen[0] and "[01]: KB5031407" in seen[0]
-    assert _state(db)["CVE-2024-0001"] == "open"
+
+def _r2(*kbs, build="9600.20000", edition=R2):
+    return _win(build, edition, kbs)
+
+
+def test_server_2012_is_judged_by_its_newest_monthly_rollup():
+    """The registry revision stays a little below the fixed build even when the rollup is in (seen on a real host)."""
+    ask = lambda *kbs, **k: wp.judge(_r2(*kbs, **k), data=DATA, today=TODAY)
+    cves = lambda v: [m["cve"] for m in v["missing"]]
+    newest = ask("KB5030003", build="9600.20296")
+    assert newest["checked"] and cves(newest) == [] and "KB5030003" in newest["basis"]
+    assert any("ended all support" in n for n in newest["notes"])
+    assert cves(ask("KB5030002", build="9600.20190")) == ["CVE-2023-0003"]
+    assert cves(ask("KB5030002", "KB5030003")) == []              # an older rollup may still be listed
+    assert cves(ask("KB5030002", build="9600")) == ["CVE-2023-0003"]        # no revision in the registry
+
+
+def test_a_security_only_update_fixes_its_own_month_and_nothing_before():
+    """It carries the same fixed build as the rollup of its month, so the build would call the host clean."""
+    v = wp.judge(_r2("KB5030001", "KB5039003", build="9600.20095"), data=DATA, today=TODAY)
+    assert [m["cve"] for m in v["missing"]] == ["CVE-2023-0002"]
+
+
+@pytest.mark.parametrize("win,said", [
+    (_r2("KB5039003", build="9600.20150"), "do not show which Monthly Rollup"),       # security-only updates alone
+    (_r2("KB5030001", build="9600.20250"), "do not show which Monthly Rollup"),       # the registry says newer
+    (_r2("KB4000000", build="9600"), "do not show which Monthly Rollup"),
+    ({**_r2(), "hotfixes": None}, "list of installed updates"), (_r2(), "list of installed updates")])
+def test_server_2012_without_a_clear_rollup_is_could_not_check(win, said):
+    v = wp.judge(win, data=DATA, today=TODAY)
+    assert not v["checked"] and said in v["reason"]
+
+
+def test_server_2012_older_than_every_rollup_misses_them_all():
+    v = wp.judge(_r2("KB3000001", build="9600.17031"), data=DATA, today=TODAY)
+    assert v["checked"] and len(v["missing"]) == 3 and v["older_than_data"]
+
+
+def test_a_cut_off_update_list_is_not_used():
+    text = ("Microsoft Windows [Version 6.3.9600]\nOS Name:   Microsoft Windows Server 2012 R2 Standard\n"
+            "Hotfix(s):                 3 Hotfix(s) Installed.\n                           [01]: KB5030001\n"
+            "                           [02]: KB3000001\n")
+    assert wp.parse_systeminfo(text)["hotfixes"] is None
+    whole = wp.parse_systeminfo(text + "                           [03]: KB5030002\n")
+    assert whole == _win("9600", R2, ["KB3000001", "KB5030001", "KB5030002"])
+    assert [m["cve"] for m in wp.judge(whole, data=DATA, today=TODAY)["missing"]] == ["CVE-2023-0003"]
+
+
+def test_server_2012_on_both_scan_paths(host, monkeypatch):
+    db, job = host
+    pt._ingest_agent_recon(db, job, _recon(_r2("KB5030002", build="9600.20190")))
+    assert _state(db)["CVE-2023-0003"] == "open"
     _later(db)
-    monkeypatch.setattr(pt, "_lane_container_run", lambda *a, **k: {"stdout": "", "error": "lane image not built"})
-    pt._ingest_agent_recon(db, job, _recon(win))
-    assert _state(db)["CVE-2024-0001"] == "open"               # the tool failed: not fixed
-    assert "could not be checked" in _status_title(db)
+    pt._ingest_agent_recon(db, job, _recon(_r2("KB5039003", build="9600.20190")))
+    assert _state(db)["CVE-2023-0003"] == "open" and "could not be checked" in _status_title(db)
+    _later(db)
+    # the live read has no revision, the saved inventory has one but is older: the live read decides
+    _agentless(db, job, monkeypatch, live=_sections("9600", "", "Microsoft " + R2, ("KB5030003",)),
+               saved=_sections("9600", "20190", "Microsoft " + R2, ("KB5030002",)))
+    assert _state(db)["CVE-2023-0003"] == "auto_closed_fixed"
 
 
 def test_the_whole_agentless_job_updated_then_unreadable(host, monkeypatch):
@@ -428,13 +476,36 @@ def test_the_builder_reads_a_microsoft_release():
                 {"Description": {"Value": "5000003"}, "SubType": "Security Update", "FixedBuild": "10.0.26100.900", "ProductID": ["2"]},
                 {"Description": {"Value": "5000004"}, "SubType": "Security Update", "FixedBuild": "4.8.9300.0", "ProductID": ["4"]}]}]}
     products, cves = {}, {}
-    builder.add_release(doc, "2026-12", products, cves)
-    out = builder.finish(products, cves, "2026-12")
+    builder.add_release(doc, "2026-12", products, cves, {})
+    out = builder.finish(products, cves, "2026-12", {})
     assert out["products"] == {
         "C26100": {"last": "2026-12", "hotpatch_kbs": ["5000002"], "cves": {"CVE-2026-0001": [100, "5000001", 90, "Critical"]}},
         "S26100": {"last": "2026-12", "hotpatch_kbs": [], "cves": {"CVE-2026-0001": [900, "5000003", None, "Critical"]}}}
     assert out["cves"] == {"CVE-2026-0001": ["Flaw", 1]}
     assert builder.release_month("2026-Dec") == "2026-12" and builder.release_month("Dec-2026") is None
+
+
+def _r2_release(*updates):
+    return {"ProductTree": {"FullProductName": [{"ProductID": "1", "Value": "Windows Server 2012 R2"}]},
+            "Vulnerability": [{"CVE": cve, "Title": {"Value": "Flaw"}, "Threats": [], "Remediations": [
+                {"Description": {"Value": kb}, "SubType": kind, "FixedBuild": fixed, "ProductID": ["1"]}
+                for kb, kind, fixed in fixes]} for cve, fixes in updates]}
+
+
+def test_the_builder_knows_rollups_from_security_only_updates():
+    products, cves, unnumbered = {}, {}, {}
+    for month, doc in (
+            ("2021-03", _r2_release(("CVE-2021-0001", [("5000100", "Monthly Rollup", "6.3.9600.20000"),
+                                                       ("5000101", "Security Only", "6.3.9600.20000")]))),
+            ("2021-04", _r2_release(("CVE-2021-0002", [("5000200", "Monthly Rollup", None)]))),
+            # named a rollup for one CVE and only "Security Update" for another: still a rollup
+            ("2021-05", _r2_release(("CVE-2021-0003", [("5000300", "Security Update", "6.3.9600.20050")]),
+                                    ("CVE-2021-0004", [("5000300", "Monthly Rollup", "6.3.9600.20050")])))):
+        builder.add_release(doc, month, products, cves, unnumbered)
+    out = builder.finish(products, cves, "2021-05", unnumbered)["products"]["S9600"]
+    assert out["rollups"] == {"5000100": 20000, "5000200": 20000, "5000300": 20050}
+    assert out["cves"] == {"CVE-2021-0001": [20000, "5000100", ["5000101"], ""],
+                           "CVE-2021-0003": [20050, "5000300", [], ""], "CVE-2021-0004": [20050, "5000300", [], ""]}
 
 
 @pytest.mark.skipif(not wp._DEFAULT_DATA.exists(), reason="the Microsoft data file is built locally, never committed")
@@ -453,3 +524,18 @@ def test_real_microsoft_data(monkeypatch, edition, patched, old):
     print(edition, patched, len(good["missing"]), old, len(bad["missing"]), sum(m["exploited"] for m in bad["missing"]), bad["notes"])
     assert good["checked"] and good["missing"] == []
     assert len(bad["missing"]) > 300
+
+
+@pytest.mark.skipif(not wp._DEFAULT_DATA.exists(), reason="the Microsoft data file is built locally, never committed")
+@pytest.mark.parametrize("edition,build,newest,old", [
+    (R2, "9600", "KB5126836", "KB5039294"), ("Windows Server 2012 Standard", "9200", "KB5126835", "KB5039260"),
+    ("Windows Server 2008 R2 Standard", "7601", "KB5073695", "KB5066872"),
+    ("Windows Server 2008 Standard", "6003", "KB5073697", "KB5066874")])
+def test_real_microsoft_data_for_rollup_versions(monkeypatch, edition, build, newest, old):
+    monkeypatch.delenv("AVA_WIN_PATCH_DATA", raising=False)
+    if "S" + build not in wp.load_data()["products"]:
+        pytest.skip("data file from before these versions were added")
+    good, bad = wp.judge(_win(build, edition, [newest])), wp.judge(_win(build, edition, [old]))
+    print(edition, newest, len(good["missing"]), old, len(bad["missing"]), good["notes"])
+    assert good["checked"] and good["missing"] == [] and good["notes"]
+    assert len(bad["missing"]) > 20
