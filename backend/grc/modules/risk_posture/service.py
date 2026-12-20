@@ -23,6 +23,7 @@ Weights (default — tunable later via tenant settings):
 """
 from __future__ import annotations
 
+from collections import namedtuple
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import func, or_, cast, String
 from sqlalchemy.orm import Session
@@ -109,6 +110,10 @@ def _prefetched(db, asset_id: int) -> Optional[Dict[str, Any]]:
     return pre if pre is not None and asset_id in pre["ids"] else None
 
 
+_VULN_SCORE_COLS = tuple(getattr(Vulnerability, c) for c in (
+    "id", "status", "severity", "cvss_score", "epss_score", "kev_flag", "cve_id", "title",
+    "affected_url", "affected_component", "source"))
+_VulnRow = namedtuple("_VulnRow", [c.key for c in _VULN_SCORE_COLS])
 _PREFETCH_CHUNK = 100   # assets whose inputs are held at once: a tenant's vulns as ORM rows would not fit
 
 
@@ -152,10 +157,12 @@ def _prefetch_chunk(db: Session, tenant_id: int, chunk: list, base: Dict[str, An
                                    CompliancePluginRun.started_at.desc().nullslast(), CompliancePluginRun.id.desc())):
         latest[aid][pid] = st
     vulns: Dict[int, list] = defaultdict(list)
-    for aid, v in (db.query(VulnerabilityAssetLink.asset_id, Vulnerability)
+    # Only the columns the read-only score reads: full rows parse a dozen JSON columns each (2,000 assets x 300
+    # findings: 80 of 185 s). Rows answer v.<column> like the model; nothing is written through them.
+    for aid, *cols in (db.query(VulnerabilityAssetLink.asset_id, *_VULN_SCORE_COLS)
                    .join(Vulnerability, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
                    .filter(Vulnerability.tenant_id == tenant_id, VulnerabilityAssetLink.asset_id.in_(ids))):
-        vulns[aid].append(v)
+        vulns[aid].append(_VulnRow(*cols))
     risks: Dict[int, list] = defaultdict(list)
     for aid, r in (db.query(RiskAssetLink.asset_id, Risk).join(Risk, RiskAssetLink.risk_id == Risk.id)
                    .filter(Risk.tenant_id == tenant_id, RiskAssetLink.asset_id.in_(ids))):
@@ -689,7 +696,7 @@ def _vuln_score(
     or imported a report yet). This matches the same gate-on-evidence
     rule used by CIS, CIA, and Risk — every dimension is consistent.
     """
-    pre = _prefetched(db, asset_id)
+    pre = None if persist else _prefetched(db, asset_id)   # prefetched rows are read-only; persist writes to models
     links = list(pre["vulns"].get(asset_id, [])) if pre else (
         db.query(Vulnerability)
         .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
