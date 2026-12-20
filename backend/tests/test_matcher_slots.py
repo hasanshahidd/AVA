@@ -13,6 +13,7 @@ from grc.modules.pentest import matcher_slots as ms
 from grc.modules.pentest import service as pt
 from grc.routers import agents_router as ar
 
+OLD = datetime.utcnow() - timedelta(minutes=10)       # before this process started
 RECON = {"recon": {"os_family": "linux", "packages": [
     {"name": "openssl", "version": "3.0.2", "source_package": "openssl", "source_version": "3.0.2"}]}}
 
@@ -101,7 +102,7 @@ def fleet(tmp_path, monkeypatch):
 
 def _rows(Sess):
     with Sess() as db:
-        return [(j.status, j.stage, j.started_at) for j in db.query(PentestScanJob)]
+        return [(j.status, j.stage, j.started_at) for j in db.query(PentestScanJob).order_by(PentestScanJob.id)]
 
 
 @pytest.mark.parametrize("path", ["first report", "rescan"])
@@ -147,7 +148,7 @@ def test_after_a_restart_only_what_never_started_runs_again_and_only_once(fleet,
     engine, Sess, state = fleet
     import grc.db
     monkeypatch.setattr(grc.db, "open_tenant_session", lambda slug: Sess())
-    monkeypatch.setattr(grc.db, "made_after_this_process_started", lambda created_at: False)
+    monkeypatch.setattr(grc.db, "PROCESS_STARTED_AT", datetime.utcnow())
     with Sess() as db:
         db.add(ITAsset(id=20, tenant_id=1, name="no agent", asset_type="server"))
         for id_, asset, status, stage in ((1, 1, "queued", ms.WAITING),          # an agent host that still waited
@@ -155,16 +156,63 @@ def test_after_a_restart_only_what_never_started_runs_again_and_only_once(fleet,
                                           (3, 20, "queued", ms.WAITING),         # a host without an agent report
                                           (4, 3, "queued", ms.WAITING), (5, 3, "queued", ms.WAITING)):     # two of one host
             db.add(PentestScanJob(id=id_, tenant_id=1, asset_id=asset, target="x", lane="host", find_mcp="agent",
-                                  status=status, stage=stage))
+                                  status=status, stage=stage, created_at=OLD, started_at=OLD if status == "running" else None))
         db.commit()
     state["release"].set()
     for _ in range(2):                                                # two backend processes start
         pt.resume_inflight_scans("t")
-    done = lambda: {j[0]: j[1] for j in Sess().query(PentestScanJob.id, PentestScanJob.status)}
-    assert _wait(lambda: done() == {1: "done", 2: "failed", 3: "failed", 4: "failed", 5: "done"}), done()
+    assert _wait(lambda: [j[0] for j in _rows(Sess)] == ["done", "failed", "failed", "failed", "done"]), _rows(Sess)
     assert _wait(lambda: ms.slots._used == 0) and state["ran"] == 2 and state["most"] <= 2
     with Sess() as db:
         assert "newer scan" in db.get(PentestScanJob, 4).error
+
+
+def test_a_job_one_process_took_from_the_queue_is_not_failed_by_the_next_one(fleet, monkeypatch):
+    engine, Sess, state = fleet
+    import grc.db
+    monkeypatch.setattr(grc.db, "open_tenant_session", lambda slug: Sess())
+    monkeypatch.setattr(grc.db, "PROCESS_STARTED_AT", datetime.utcnow())
+    with Sess() as db:
+        db.add(PentestScanJob(id=1, tenant_id=1, asset_id=1, target="x", lane="host", find_mcp="agent", status="queued",
+                              stage=ms.WAITING, created_at=OLD))
+        db.add(PentestScanJob(id=2, tenant_id=1, asset_id=2, target="x", lane="host", find_mcp="agent", status="running",
+                              stage="host-cve", created_at=OLD, started_at=OLD))
+        db.commit()
+    pt.resume_inflight_scans("t")                       # process A
+    assert _wait(lambda: state["now"] == 1)
+    pt.resume_inflight_scans("t")                       # process B, a moment later
+    pt._run_scan_job(engine, 1)                         # and even if B had already taken it from its own list
+    assert [r[0] for r in _rows(Sess)] == ["running", "failed"] and state["ran"] == 1
+    state["release"].set()
+    assert _wait(lambda: [r[0] for r in _rows(Sess)] == ["done", "failed"] and ms.slots._used == 0)
+
+
+@pytest.mark.parametrize("newer, older", [("queued", "failed"), ("done", "failed"), ("failed", "done")])
+def test_after_a_restart_an_older_waiting_scan_only_gives_way_to_one_that_counts(fleet, monkeypatch, newer, older):
+    engine, Sess, state = fleet
+    import grc.db
+    monkeypatch.setattr(grc.db, "open_tenant_session", lambda slug: Sess())
+    monkeypatch.setattr(grc.db, "PROCESS_STARTED_AT", datetime.utcnow())
+    with Sess() as db:
+        db.add(PentestScanJob(id=1, tenant_id=1, asset_id=1, target="x", lane="host", find_mcp="agent", status="queued", stage=ms.WAITING,
+                              created_at=OLD))
+        db.add(PentestScanJob(id=2, tenant_id=1, asset_id=1, target="x", lane="host", find_mcp="agent", status=newer, created_at=OLD,
+                              stage=ms.WAITING if newer == "queued" else "done"))
+        db.commit()
+    state["release"].set()
+    pt.resume_inflight_scans("t")
+    assert _wait(lambda: [j[0] for j in _rows(Sess)] == [older, "done" if newer == "queued" else newer]), _rows(Sess)
+    assert _wait(lambda: ms.slots._used == 0)
+
+
+def test_a_job_left_waiting_for_days_by_a_dead_worker_is_closed(fleet):
+    _, Sess, _ = fleet
+    with Sess() as db:
+        for id_, days in ((1, 1), (2, pt.MATCHER_WAIT_MAX_DAYS + 1)):
+            db.add(PentestScanJob(id=id_, tenant_id=1, asset_id=id_, status="queued", stage=ms.WAITING,
+                                  created_at=datetime.utcnow() - timedelta(days=days)))
+        db.commit()
+        assert pt.reconcile_zombie_scans(db) == 1 and db.get(PentestScanJob, 1).status == "queued"
 
 
 def test_one_waiting_job_is_run_by_one_process_only(fleet):
