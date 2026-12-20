@@ -32,3 +32,6 @@ manual-checks-rhel9.png
 backend/_cis_library.json
 agent-dist/
 /backups/
+
+# Microsoft patch data built by backend/scripts/build_windows_patch_data.py - not ours to publish, never commit
+backend/data/windows_fixed_builds.*
