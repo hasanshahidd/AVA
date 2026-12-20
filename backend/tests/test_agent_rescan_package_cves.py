@@ -64,3 +64,33 @@ def test_rescan_closes_only_the_ports_that_are_gone(host, monkeypatch):
     status = {v.title: v.status for v in db.query(Vulnerability).all()}
     assert status["Open port 22/tcp: sshd"] == "open"
     assert status["Open port 23/tcp: telnetd"] == "auto_closed_fixed"
+
+
+def _grype_finds(*cves):
+    matches = [{"vulnerability": {"id": c, "severity": "Medium", "namespace": "ubuntu:distro:ubuntu:22.04"},
+                "artifact": {"name": "wget", "version": "1.21.2-2ubuntu1", "type": "deb"}} for c in cves]
+    return lambda *a, **kw: {"stdout": json.dumps({"matches": matches})}
+
+
+def test_rescan_closes_a_fixed_package_cve_and_keeps_a_present_one(host, monkeypatch):
+    db, job = host
+    monkeypatch.setattr(pt, "_lane_container_run", _grype_finds("CVE-2024-38428", "CVE-2021-31879"))
+    assert pt._ingest_agent_recon(db, job, RECON) == 2
+    db.query(Vulnerability).update({Vulnerability.last_seen: datetime.utcnow() - timedelta(minutes=40)})
+    db.commit()
+    monkeypatch.setattr(pt, "_lane_container_run", _grype_finds("CVE-2021-31879"))
+    pt._ingest_agent_recon(db, job, RECON)
+    status = {v.cve_id: v.status for v in db.query(Vulnerability).all()}
+    assert status == {"CVE-2024-38428": "auto_closed_fixed", "CVE-2021-31879": "open"}
+
+
+def test_a_host_with_no_known_os_is_not_matched_and_closes_nothing(host, monkeypatch):
+    db, job = host
+    monkeypatch.setattr(pt, "_lane_container_run", _grype_finds("CVE-2024-38428"))
+    pt._ingest_agent_recon(db, job, RECON)
+    db.query(Vulnerability).update({Vulnerability.last_seen: datetime.utcnow() - timedelta(minutes=40)})
+    db.get(ITAsset, 7).os_version = None
+    db.commit()
+    monkeypatch.setattr(pt, "_lane_container_run", _grype_finds("CVE-1999-0001"))   # must not be asked
+    assert pt._ingest_agent_recon(db, job, RECON) == 0
+    assert [(v.cve_id, v.status) for v in db.query(Vulnerability).all()] == [("CVE-2024-38428", "open")]
