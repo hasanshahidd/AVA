@@ -2,6 +2,7 @@
 findings, whichever way the host was read."""
 import json
 import os
+import re
 
 os.environ.setdefault("SESSION_SECRET", "test-package-matcher")
 
@@ -36,7 +37,9 @@ def _match(vid, name="libssl3", src="openssl", related=(), sev="Medium", fix="3.
 
 
 def _grype(*matches):
-    return {"stdout": json.dumps({"matches": list(matches)})}
+    """grype's answer; like the real one it flags the probe package that goes into every list."""
+    probe = {"vulnerability": {"id": "CVE-2000-1", "severity": "High"}, "artifact": {"name": "openssl", "version": "0-0.ava"}}
+    return {"stdout": json.dumps({"matches": [probe, *matches]})}
 
 
 @pytest.fixture
@@ -126,7 +129,8 @@ def test_every_match_is_kept_on_an_unpatched_host():
 
 def test_no_answer_is_not_zero_findings():
     assert pm.rows("", "lab", 7) is None and pm.rows("grype: db missing", "lab", 7) is None
-    assert pm.rows(json.dumps({"matches": []}), "lab", 7) == []
+    assert pm.rows(json.dumps({"matches": []}), "lab", 7) is None      # the probe was not flagged: no data for the distro
+    assert pm.rows(_grype()["stdout"], "lab", 7) == []
 
 
 # ── the kernel: thousands of CVEs, several copies installed ─────────────────────────────────────────────
@@ -134,8 +138,8 @@ def _k(name, version, src, sv=None, **kw):
     return {"name": name, "version": version, "source": "dpkg", "source_package": src, "source_version": sv or version, **kw}
 
 
-def _purls(packages, os_name):
-    return [c["purl"] for c in json.loads(pm.sbom(packages, os_name, "linux"))["components"]]
+def _purls(packages, os_name, kernel=""):
+    return [c["purl"] for c in json.loads(pm.sbom(packages, os_name, "linux", kernel))["components"][:-1]]      # without the probe
 
 
 def test_only_the_newest_kernel_itself_is_matched():
@@ -164,11 +168,86 @@ def test_rpm_kernel_is_matched_once():
     assert [p.split("?")[0] for p in _purls(packages, "Rocky Linux 8.6")] == ["pkg:rpm/rocky/kernel-core@4.18.0-553.el8_10"]
 
 
+def test_a_kernel_cve_with_an_update_comes_before_one_without():
+    none, some = _match("CVE-2026-1", "kernel", "kernel", fix=""), _match("CVE-2026-2", "kernel", "kernel")
+    none["vulnerability"]["epss"] = [{"epss": 0.9}]
+    worse = _match("CVE-2026-3", "kernel", "kernel", sev="High", fix="")
+    assert [r["cve_id"] for r in pm.rows(_grype(none, some, worse)["stdout"], "lab", 7)] == ["CVE-2026-3", "CVE-2026-2", "CVE-2026-1"]
+
+
+UBU = [_k(f"linux-image-6.8.0-{n}-generic", f"6.8.0-{n}.{n}", "linux-signed") for n in (9, 90)]
+ORA = [_k(n, v, n, release=r) for n, v, r in (("kernel-core", "4.18.0", "553.el8_10"), ("kernel-uek-core", "5.15.0", "327.el8uek"),
+                                               ("kernel-uek-core", "5.15.0", "400.el8uek"))]
+
+
+@pytest.mark.parametrize("packages, os_name, running, matched, note", [
+    (UBU, "Ubuntu 24.04", "6.8.0-9-generic", "@6.8.0-9.9?", "runs Linux kernel 6.8.0-9.9, the newer 6.8.0-90.90 is installed: restart"),
+    (UBU, "Ubuntu 24.04", "6.8.0-90-generic", "@6.8.0-90.90?", ""),
+    (UBU, "Ubuntu 24.04", "6.6.1-microsoft-standard-WSL2", "@6.8.0-90.90?", "6.6.1-microsoft-standard-WSL2 is not among the installed"),
+    (UBU, "Ubuntu 24.04", "", "@6.8.0-90.90?", "only the newest installed Linux kernel (6.8.0-90.90)"),
+    (ORA, "Oracle Linux Server 8.10", "4.18.0-553.el8_10.x86_64", "kernel-core@4.18.0-553.el8_10?", ""),      # UEK is another kernel, not its update
+    (ORA, "Oracle Linux Server 8.10", "5.15.0-327.el8uek.x86_64", "kernel-uek-core@5.15.0-327.el8uek?", "the newer 5.15.0-400.el8uek is installed"),
+    ([_k("kernel-default", "5.14.21", "kernel-default", release="150500.55.7.1")], "SUSE Linux Enterprise Server 15 SP5",
+     "5.14.21-150500.55.7-default", "kernel-default@5.14.21-150500.55.7.1?", "")])
+def test_the_running_kernel_is_the_one_matched(packages, os_name, running, matched, note):
+    purls = _purls(packages, os_name, running)
+    assert len(purls) == 1 and matched in purls[0]
+    assert (note in pm.kernel_note(packages, running)) if note else pm.kernel_note(packages, running) == ""
+
+
+def test_both_paths_read_the_running_kernel(host, monkeypatch):
+    db, job = host
+    asked = []
+
+    def run(lane, argv, **kw):
+        asked.append(open(os.path.join(kw["workdir"], "sbom.json"), encoding="utf-8").read())
+        return _grype()
+    monkeypatch.setattr(pt, "_lane_container_run", run)
+    trivy = json.dumps({"Metadata": {"OS": {"Family": "ubuntu", "Name": "22.04"}}, "Results": [{"Class": "os-pkgs", "Packages": [
+        {"Name": p["name"], "Version": p["version"], "SrcName": "linux-signed", "SrcVersion": p["version"]} for p in UBU]}]})
+    pt._agent_pkg_cve_findings(db, job, {"os_family": "linux", "packages": UBU, "kernel": "6.8.0-9-generic"})
+    pt._with_pkg_matcher(db, job, [], trivy + "\nAVA-KERNEL 6.8.0-9-generic\n")
+    db.get(ITAsset, 7).platform_properties = {"identity": {"status": "discovered", "data": {"kernel": "6.8.0-9-generic"}}}
+    pt._with_pkg_matcher(db, job, [], trivy)
+    assert "6.8.0-9.9" in asked[0] and asked[0] == asked[1] == asked[2]
+
+
+OLD_OK = {"os_family": "linux", "packages": [{**SSL, "name": "openssl-libs", "release": "5.el9", "source": "rpm"}]}
+
+
+@pytest.mark.parametrize("answer, packages, os_name, status", [
+    ("none left", OLD_OK["packages"], "Oracle Linux Server 9.4", "auto_closed_fixed"),
+    ("no data", OLD_OK["packages"], "Oracle Linux Server 9.4", "open"),            # the probe was not flagged
+    ("no answer", OLD_OK["packages"], "Oracle Linux Server 9.4", "open"),
+    ("none left", [{"name": "openssl-libs", "version": "3.0.2"}], "Oracle Linux Server 9.4", "open"),      # an older agent's short list
+    ("none left", OLD_OK["packages"], "Alpine Linux 3.19", "open")])
+@pytest.mark.parametrize("path", ["agent", "agentless"])
+def test_a_fully_patched_host_closes_its_old_findings(host, monkeypatch, path, answer, packages, os_name, status):
+    db, job = host
+    db.add(Vulnerability(id=5, tenant_id=1, vuln_id="AIPT-LINUX-7-pkg-CVE-2024-1", title="old", cve_id="CVE-2024-1", status="open",
+                         source=pm.SOURCE, severity="high"))
+    db.add(pt.VulnerabilityAssetLink(asset_id=7, vulnerability_id=5))
+    db.get(ITAsset, 7).os_version = os_name
+    db.get(ITAsset, 7).detected_software_json = packages
+    db.commit(); _age(db)
+    start = datetime.utcnow()
+    run = {"none left": _grype() if "Alpine" not in os_name else {"stdout": json.dumps({"matches": []})},
+           "no data": {"stdout": json.dumps({"matches": []})}, "no answer": {"stdout": "", "error": "killed"}}[answer]
+    monkeypatch.setattr(pt, "_lane_container_run", lambda *a, **k: run)
+    if path == "agent":
+        pt._ingest_agent_recon(db, job, {"os_family": "linux", "packages": packages})
+    else:
+        pt._with_pkg_matcher(db, job, [], "")
+        pt._close_fixed_agent_findings(db, 1, 7, start, _src_filter=None)
+    db.expire_all()
+    assert db.get(Vulnerability, 5).status == status
+
+
 def test_a_cve_the_kernel_shares_with_another_package_is_never_left_out():
     many = [_match(f"CVE-2026-{i}", "kernel-core", "kernel", sev="High") for i in range(1000, 1600)]
     shared = [_match("CVE-2022-3606", n, n2, sev="Low") for n, n2 in (("kernel-core", "kernel"), ("libbpf", "libbpf"))]
     kept, left_out = pm.top(pm.rows(_grype(*many, *shared)["stdout"], "lab", 7))
-    assert left_out == 100 and kept[-1]["cve_id"] == "CVE-2022-3606" and kept[-1]["affected_component"] == "libbpf"
+    assert len(left_out) == 100 and kept[-1]["cve_id"] == "CVE-2022-3606" and kept[-1]["affected_component"] == "libbpf"
 
 
 def test_epoch_zero_reads_the_same_as_no_epoch():
@@ -186,8 +265,14 @@ def test_trivy_lists_the_packages_when_its_cve_check_dies():
     assert "--scanners vuln" in first and "--ignore-policy" in first and "--scanners license" in second
 
 
+@pytest.mark.parametrize("os_id, known", [("ubuntu", True), ('"rocky"', True), ('"ol"', True), ('"opensuse-leap"', False), ("alpine", False)])
+def test_trivy_keeps_the_kernel_on_a_distro_the_matcher_does_not_know(os_id, known):
+    rx = re.search(r'grep -qsE "([^"]+)"', lst._trivy_creds_argv("10.0.0.5")[2]).group(1)
+    assert bool(re.search(rx, f"NAME=x\nID={os_id}\nVERSION_ID=1", re.M)) is known
+
+
 def test_no_kernel_installed_means_no_kernel_cves():
-    assert pm.sbom([_k("linux-libc-dev", "6.8.0-90.91", "linux")], "Ubuntu 24.04", "linux") == ""
+    assert _purls([_k("linux-libc-dev", "6.8.0-90.91", "linux")], "Ubuntu 24.04") == []
 
 
 def test_the_worst_kernel_cves_are_stored_and_the_rest_stay_open(host, monkeypatch):
@@ -209,7 +294,7 @@ def test_the_worst_kernel_cves_are_stored_and_the_rest_stay_open(host, monkeypat
     stored = {v.cve_id: v.status for v in db.query(Vulnerability)}
     assert len(stored) == pm.KERNEL_MAX + 2 and {"CVE-2026-9999", "CVE-2026-1"} <= set(stored)   # + the package CVE + the old one
     assert stored["CVE-2026-1599"] == "open"
-    assert "worst 500 of 601" in note
+    assert "worst 500 of 601 CVEs are listed; 101 of the others have an update available" in note
 
 
 def test_a_matcher_that_gives_no_answer_is_said_on_the_job(host, monkeypatch):
@@ -272,7 +357,7 @@ def test_a_distro_the_matcher_does_not_know_keeps_trivys_findings(host, monkeypa
     pt._write_rows(db, 1, 7, pt._with_pkg_matcher(db, job, [], TRIVY))
     _age(db)
     start = datetime.utcnow()
-    monkeypatch.setattr(pt, "_lane_container_run", lambda *a, **k: _grype())
+    monkeypatch.setattr(pt, "_lane_container_run", lambda *a, **k: {"stdout": json.dumps({"matches": []})})
     kept = pt._with_pkg_matcher(db, job, lst._parse_trivy(TRIVY, "lab", 7, ""), TRIVY)
     pt._write_rows(db, 1, 7, kept)
     pt._close_fixed_agent_findings(db, 1, 7, start, _src_filter=None)
@@ -361,7 +446,7 @@ def test_an_unknown_distro_is_left_to_trivy(host, monkeypatch):
 
 
 def test_odd_rows_in_the_agents_list_do_not_stop_the_scan():
-    assert len(json.loads(pm.sbom(["x", None, 3, ["y"], SSL], "Ubuntu 22.04", "linux"))["components"]) == 1
+    assert len(_purls(["x", None, 3, ["y"], SSL], "Ubuntu 22.04")) == 1
 
 
 def test_a_package_update_that_keeps_the_cve_keeps_the_finding(host, monkeypatch):

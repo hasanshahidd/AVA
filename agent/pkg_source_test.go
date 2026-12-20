@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +41,19 @@ func TestAIResultsSurviveAMissingPortList(t *testing.T) {
 	}
 	if _, ok := (&aiRaw{}).withNotes(map[string]any{})["listen_error"]; ok {
 		t.Fatal("no note when the list was read")
+	}
+}
+
+func TestReconNamesTheRunningKernel(t *testing.T) {
+	want, err := os.ReadFile("/proc/sys/kernel/osrelease")
+	got, _ := recon(nil)["kernel"].(string)
+	if err != nil { // not Linux: no kernel field
+		if got != "" {
+			t.Fatalf("kernel = %q on a system without one", got)
+		}
+		return
+	}
+	if got != strings.TrimSpace(string(want)) {
+		t.Fatalf("kernel = %q, want %q", got, want)
 	}
 }

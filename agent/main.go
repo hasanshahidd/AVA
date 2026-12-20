@@ -370,6 +370,10 @@ func recon(pkgs []sw) map[string]any {
 		"packages":     pkgs,
 		"collected_at": time.Now().UTC().Format(time.RFC3339),
 	}
+	// the RUNNING kernel: a patched server that was not restarted still runs the old one
+	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
+		r["kernel"] = strings.TrimSpace(string(b))
+	}
 	if runtime.GOOS == "windows" {
 		if w := windowsSurface(); w != nil {
 			r["windows"] = w
