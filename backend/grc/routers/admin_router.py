@@ -23,6 +23,7 @@ from ..models import (
     get_db,
 )
 from ..db import open_tenant_session
+from ..tenant_manager import ensure_administrator_role
 
 # Per-database-per-tenant: each tenant DB carries the full schema. The legacy
 # `OrganizationProfile` model lived in a now-deleted per-schema base; the
@@ -341,19 +342,10 @@ def get_current_tenant_user(
 
 def _ensure_default_roles(tenant_db: Session) -> None:
     """Make sure the tenant DB has the baseline 'Administrator' system role.
-    Idempotent — only inserts when missing. Tenant DBs aren't pre-seeded
-    with roles, so without this the role list is empty and there's no way
-    to grant a user full admin rights through the UI."""
-    admin_role = tenant_db.query(Role).filter(Role.name == "Administrator").first()
-    if admin_role:
-        return
-    tenant_row = tenant_db.query(Tenant).first()
-    tenant_db.add(Role(
-        tenant_id=tenant_row.id if tenant_row else None,
-        name="Administrator",
-        description="Full system access. Assignees bypass per-permission checks.",
-        is_system_role=True,
-    ))
+    Idempotent — only inserts when missing. Registration creates it; tenants
+    registered before 2026-12-20 may still lack it, and without it there's no
+    way to grant a user full admin rights through the UI."""
+    ensure_administrator_role(tenant_db)
     tenant_db.commit()
 
 

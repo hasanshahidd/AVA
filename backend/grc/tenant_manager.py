@@ -6,7 +6,9 @@ A tenant's lifecycle:
   2. CREATE DATABASE grc_{slug} on the Postgres server.
   3. Run `Base.metadata.create_all` against the new database.
   4. Seed the new database with frameworks, normalized controls, and workflow defaults.
-  5. Create the first user (the admin who registered the org) inside the new database.
+  5. Create the first user (the admin who registered the org) inside the new database,
+     with the Administrator role.
+  6. Fill its Help Desk, as a backend start does for every existing tenant.
 
 If any step after CREATE DATABASE fails, we drop the database and remove the
 master row to avoid orphaned state.
@@ -150,10 +152,28 @@ def _create_tenant_self_row(session: Session, *, tenant_id: int, name: str, slug
     session.flush()
 
 
-def _create_tenant_admin_user(session: Session, *, username: str, email: str,
+def ensure_administrator_role(session: Session):
+    """The tenant DB's baseline 'Administrator' system role, created when missing."""
+    from .models import Role, Tenant
+
+    role = session.query(Role).filter(Role.name == "Administrator").first()
+    if role is None:
+        tenant_row = session.query(Tenant).first()
+        role = Role(
+            tenant_id=tenant_row.id if tenant_row else None,
+            name="Administrator",
+            description="Full system access. Assignees bypass per-permission checks.",
+            is_system_role=True,
+        )
+        session.add(role)
+        session.flush()
+    return role
+
+
+def _create_tenant_admin_user(session: Session, *, tenant_id: int, username: str, email: str,
                               password_hash: str, display_name: str) -> int:
-    """Create the first admin user inside the tenant's own DB. Returns user id."""
-    from .models import GRCUser
+    """Create the first user inside the tenant's own DB, as its Administrator. Returns user id."""
+    from .models import GRCUser, UserRole
 
     admin = GRCUser(
         username=username,
@@ -164,7 +184,20 @@ def _create_tenant_admin_user(session: Session, *, username: str, email: str,
     )
     session.add(admin)
     session.flush()
+    session.add(UserRole(user_id=admin.id, role_id=ensure_administrator_role(session).id,
+                         tenant_id=tenant_id, source="registration"))
+    session.flush()
     return admin.id
+
+
+def _fill_help_desk(slug: str, tenant_id: int) -> None:
+    """Never fails the registration: the next backend start runs the same heal again."""
+    try:
+        from .modules.helpdesk_native.itsm_seed import heal_tenant
+        with tenant_session(slug) as ts:
+            heal_tenant(ts, tenant_id, slug)
+    except Exception:
+        logger.exception("Help Desk seed failed for new tenant %s; the next backend start retries it", slug)
 
 
 def hash_password(password: str) -> str:
@@ -249,6 +282,7 @@ def full_tenant_provisioning(
             )
             admin_user_id = _create_tenant_admin_user(
                 ts,
+                tenant_id=tenant_id,
                 username=admin_username,
                 email=admin_email,
                 password_hash=admin_password_hash,
@@ -256,6 +290,7 @@ def full_tenant_provisioning(
             )
             _seed_tenant_database(ts)
 
+        _fill_help_desk(slug, tenant_id)
         logger.info("Tenant %s (id=%s) fully provisioned: db=%s, admin_user_id=%s",
                     slug, tenant_id, db_name, admin_user_id)
 

@@ -12,6 +12,7 @@ is pure (matrix + SLA target table) and needs no DB.
 from __future__ import annotations
 
 import logging
+import os
 import re
 
 from fastapi import APIRouter, Depends
@@ -1495,6 +1496,30 @@ def seed_if_empty(db: Session, tid: int) -> bool:
         return False
 
 
+def _enabled(disable_env: str) -> bool:
+    return os.getenv(disable_env, "").strip().lower() not in ("1", "true", "yes", "on")
+
+
+def heal_tenant(sess: Session, tid: int, slug: str) -> None:
+    """One tenant's Help Desk heal: at every boot, and once when an organization registers."""
+    schema_on = _enabled("DISABLE_HELPDESK_SCHEMA_SYNC")
+    if schema_on:
+        try:
+            _add_columns(sess)
+        except Exception:  # noqa: BLE001
+            sess.rollback()
+            logger.warning("helpdesk schema sync failed tenant=%s", slug, exc_info=True)
+    if _enabled("DISABLE_HELPDESK_DATA_SEED"):
+        try:
+            seed_if_empty(sess, tid)
+        except Exception:  # noqa: BLE001
+            sess.rollback()
+            logger.warning("helpdesk data seed failed tenant=%s", slug, exc_info=True)
+    if schema_on:
+        from .script_reports import ensure_views  # r5-insight: rpt_hd_* views + read-only role
+        ensure_views(sess, force=True)
+
+
 def run_boot_heal() -> None:
     """Per-tenant Help Desk boot heal, invoked from the ROOT app's startup.
 
@@ -1507,10 +1532,8 @@ def run_boot_heal() -> None:
       * data/governance/dept heal (seed_if_empty) — gated by DISABLE_HELPDESK_DATA_SEED.
     include_inactive=True so a tenant whose is_active is NULL still heals. Never
     raises — one tenant (or either concern) failing must not block startup."""
-    import os as _os
-    off = ("1", "true", "yes", "on")
-    schema_on = _os.getenv("DISABLE_HELPDESK_SCHEMA_SYNC", "").strip().lower() not in off
-    data_on = _os.getenv("DISABLE_HELPDESK_DATA_SEED", "").strip().lower() not in off
+    schema_on = _enabled("DISABLE_HELPDESK_SCHEMA_SYNC")
+    data_on = _enabled("DISABLE_HELPDESK_DATA_SEED")
     if not (schema_on or data_on):
         logger.info("helpdesk boot heal: schema sync AND data seed both disabled by env; skipping")
         return
@@ -1522,21 +1545,7 @@ def run_boot_heal() -> None:
     n = 0
     for tid, slug, sess in iter_tenant_sessions(include_inactive=True):
         n += 1
-        if schema_on:
-            try:
-                _add_columns(sess)
-            except Exception:  # noqa: BLE001
-                sess.rollback()
-                logger.warning("helpdesk schema sync failed tenant=%s", slug, exc_info=True)
-        if data_on:
-            try:
-                seed_if_empty(sess, tid)
-            except Exception:  # noqa: BLE001
-                sess.rollback()
-                logger.warning("helpdesk data seed failed tenant=%s", slug, exc_info=True)
-        if schema_on:
-            from .script_reports import ensure_views  # r5-insight: rpt_hd_* views + read-only role
-            ensure_views(sess, force=True)
+        heal_tenant(sess, tid, slug)
     logger.warning("helpdesk boot heal: processed %d tenant(s) (schema_sync=%s data_seed=%s)",
                    n, schema_on, data_on)
 
