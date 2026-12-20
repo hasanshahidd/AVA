@@ -38,3 +38,17 @@ def test_both_forms_give_the_hosts_own_name(id_, name, pretty, version, like, ke
 def test_a_plain_name_without_a_readable_version_keeps_the_family(id_, name, pretty, version, like, key, plain):
     assert normalise_linux(_file(id_, name, pretty, version, like)) == key
     assert normalise_linux(pretty) == plain
+
+
+@pytest.mark.parametrize("id_, name, version, like, key", [
+    ('"cloudlinux"', "CloudLinux", "8.10", "rhel fedora centos", "rhel-8"),
+    ("pop", "Pop!_OS", "22.04", "ubuntu debian", "ubuntu-22.04"),
+    ("linuxmint", "Linux Mint", "22", "ubuntu debian", "ubuntu"),
+])
+def test_a_distro_we_have_no_name_for_still_counts_as_the_one_it_is_built_from(id_, name, version, like, key):
+    assert normalise_linux(_file(id_, name, name, version, like)) == key
+
+
+def test_raspbian_still_counts_as_debian():
+    assert normalise_linux('PRETTY_NAME="Raspbian GNU/Linux 12 (bookworm)"\nNAME="Raspbian GNU/Linux"\nVERSION_ID="12"\n'
+                           'ID=raspbian\nID_LIKE=debian\n') == "debian-12"

@@ -133,10 +133,13 @@ def normalise_linux(raw: str) -> Optional[str]:
     """
     if not raw:
         return None
-    # An os-release file: its own name only. ID_LIKE and the support URLs name the distro it is BUILT FROM,
-    # which made every Rocky and CentOS Stream host "rhel".
-    if re.search(r"^ID=", raw, re.M):
-        raw = "\n".join(re.findall(r"^(?:ID|NAME|VERSION_ID)=.*", raw, re.M))
+    # An os-release file: its own name first. ID_LIKE and the support URLs name the distro it is BUILT FROM, which
+    # made every Rocky and CentOS Stream host "rhel"; they only count for a distro we have no name for (Mint, Pop!_OS).
+    own = "\n".join(re.findall(r"^(?:ID|NAME|VERSION_ID)=.*", raw, re.M))
+    return (_linux_key(own) if own else None) or _linux_key(raw)
+
+
+def _linux_key(raw: str) -> Optional[str]:
     low = raw.lower()
     if "ubuntu" in low:
         m = _UBUNTU_RE.search(raw) or re.search(r'VERSION_ID="?(\d+\.\d+)"?', raw)
