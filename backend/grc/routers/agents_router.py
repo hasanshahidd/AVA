@@ -817,10 +817,6 @@ def _auto_vuln_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
                 return
             if not (recon.get("packages") or recon.get("windows")):
                 return  # nothing to match → don't spin up grype for an empty set
-            # recon carries os_family, not the OS caption; feed the asset's OS name so
-            # _agent_purl_maker distro-qualifies Linux purls (brew/windows ignore it).
-            recon = dict(recon)
-            recon.setdefault("os", asset.os_version or asset.os_normalized or "")
             target = (asset.host_name or asset.ip_address or "") or ""
             # Trackable scan-job row so the asset Vulnerabilities tab can show a "scanning"
             # state (parity with CIS) instead of a misleading empty list while this background
