@@ -65,11 +65,19 @@ finds trivy -v "$new/trivy/db:/opt/trivy-cache/db:ro" -v "$new/trivy/java-db:/op
 
 name="$(cat "$new/VERSION")"; old="$(name_of current)"
 [[ "$name" =~ ^[0-9A-Za-z][0-9A-Za-z.-]*$ ]] || die "the bundle has no valid version"
-[ "$name" != "$old" ] || { say "$name is already installed"; exit 0; }
+keep="$old"
+if [ "${old%_repaired}" = "$name" ]; then                          # the same version: repair it when it is damaged
+  if cmp -s "$new/SHA256SUMS" "$ROOT/current/SHA256SUMS" && (cd "$ROOT/current/" && sha256sum --quiet --strict -c SHA256SUMS); then
+    say "$name is already installed and undamaged"; exit 0
+  fi
+  say "the installed $name is damaged, replacing it"
+  [ "$old" != "$name" ] || name="${name}_repaired"                 # its own folder, so that `current` always points at one
+  keep="$(name_of previous)"                                       # never go back to the damaged one
+fi
 rm -rf "$ROOT/releases/$name"; mv "$new" "$ROOT/releases/$name"
-[ -z "$old" ] || point previous "$old"
+[ -z "$keep" ] || point previous "$keep"
 point current "$name"
 for d in "$ROOT"/releases/*/; do                                   # keep the live version and one to go back to
-  d="$(basename "$d")"; [ "$d" = "$name" ] || [ "$d" = "$old" ] || rm -rf "$ROOT/releases/$d"
+  d="$(basename "$d")"; [ "$d" = "$name" ] || [ "$d" = "$keep" ] || rm -rf "$ROOT/releases/$d"
 done
 say "switched"; status

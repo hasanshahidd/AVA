@@ -55,4 +55,13 @@ refresh "$t/v3.tar.gz"; check "works after a killed run" "$? $(live) $(ls -A "$A
 check "a running scan keeps its data" "$(cat <&8)" v2
 exec 8<&-
 bundle v4; refresh "$t/v4.tar.gz"; check "two versions are kept" "$(ls -A "$AVA_VULNDATA/releases" | tr '\n' ' ')" "v3 v4 "
+for n in 1 2; do                                                         # damaged, repaired, damaged again
+  echo x >> "$AVA_VULNDATA/current/trivy/db/trivy.db"; refresh "$t/v4.tar.gz"
+  check "repair $n: data is good again" "$? $(cat "$AVA_VULNDATA/current/trivy/db/trivy.db")" "0 v4"
+  check "repair $n: the version before stays" "$(cat "$AVA_VULNDATA/previous/VERSION") $(ls -A "$AVA_VULNDATA/releases" | wc -l)" "v3 2"
+  refresh "$t/v4.tar.gz"; check "repair $n: nothing left to repair" "$? $(grep -c undamaged "$t/log")" "0 1"
+done
+rm "$AVA_VULNDATA/current/manifest.json"; TRIVY_BAD=1 refresh "$t/v4.tar.gz"; check "a repair that fails changes nothing" "$? $(live)" "1 v4"
+refresh "$t/v4.tar.gz"; check "a missing file is repaired too" "$(ls "$AVA_VULNDATA/current/manifest.json" | wc -l)" 1
+
 echo; [ "$fails" = 0 ] && echo "all checks passed" || { echo "$fails wrong"; exit 1; }
