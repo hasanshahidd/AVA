@@ -451,6 +451,7 @@ def execute_plugin(
     credentials = resolve_credentials_for_connection(
         connection, asset_ip=getattr(_tgt_asset, "ip_address", None)
     ) if connection else {}
+    credentials = {**credentials, "host_os": getattr(_tgt_asset, "os_normalized", None)}
     # Manual (attestation) rules carry no executable check — the operator's
     # pass/fail/N-A decision is injected onto the check_definition so the
     # `manual` runner can turn it into a result through the same pipeline.

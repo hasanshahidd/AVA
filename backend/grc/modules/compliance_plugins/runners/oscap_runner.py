@@ -44,6 +44,7 @@ import time
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, Optional, Tuple
 
+from . import scap_content
 from .registry import register, RunnerResult
 
 # ── result cache: one oscap run serves every rule in a scan ──────────────────
@@ -280,7 +281,7 @@ def _get_scan_verdicts(host: Optional[str], creds: Dict[str, Any],
 def run_oscap(check_definition: Dict[str, Any], credentials: Dict[str, Any]) -> RunnerResult:
     spec = check_definition.get("oscap") or {}
     rule_id = spec.get("rule_id")
-    datastream = spec.get("datastream")
+    datastream = scap_content.path_for_host(spec.get("datastream"), credentials.get("host_os"))
     profile = spec.get("profile")
     if not (rule_id and datastream and profile):
         return RunnerResult(

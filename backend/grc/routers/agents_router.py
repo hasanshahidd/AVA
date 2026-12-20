@@ -1614,11 +1614,14 @@ def download_datastream(p: str, authorization: Optional[str] = Header(default=No
                         db: Session = Depends(get_db)):
     """Stream a SCAP datastream to an enrolled agent. Whitelisted to the SCAP
     content dirs and realpath-checked, so `p` can't traverse out."""
-    _agent_by_api_token(db, authorization)  # token-gated
+    agent = _agent_by_api_token(db, authorization)  # token-gated
     real = os.path.realpath(p)
     if not any(real.startswith(d + os.sep) for d in _SCAP_DIRS) or not os.path.isfile(real):
         raise HTTPException(404, "datastream not available")
-    return FileResponse(real, media_type="application/xml", filename=os.path.basename(real))
+    from grc.modules.compliance_plugins.runners import scap_content
+    host = db.get(ITAsset, agent.asset_id) if agent.asset_id else None
+    path = scap_content.path_for_host(real, host.os_normalized if host else None)
+    return FileResponse(path, media_type="application/xml", filename=os.path.basename(real))
 
 
 # ── Installer download (the "Download agent" buttons) ───────────────────────
