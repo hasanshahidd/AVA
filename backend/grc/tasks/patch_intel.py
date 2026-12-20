@@ -83,7 +83,8 @@ def sync_msrc_vuln(self, tenant_slug: str, vuln_id: int, db: Session = None) -> 
     queue="parsing",
     max_retries=0,
 )
-def bulk_sync_msrc(self, tenant_slug: str, force: bool = False, db: Session = None) -> dict:
+def bulk_sync_msrc(self, tenant_slug: str, force: bool = False, db: Session = None,
+                   budget_seconds: Optional[float] = None) -> dict:
     """Walk every open CVE-bearing vuln in the tenant and sync MSRC patch info.
 
     `force=False` (default) skips rows synced within MIN_RESYNC_DAYS so the
@@ -111,37 +112,25 @@ def bulk_sync_msrc(self, tenant_slug: str, force: bool = False, db: Session = No
             | (Vulnerability.psirt_synced_at < cutoff)
         )
 
-    total = 0
-    synced = 0
-    failed = 0
-    skipped_not_msft = 0
-    from grc.tasks.vulnerabilities import rows_by_id
-    for vuln in rows_by_id(db, query):
-        total += 1
-        try:
-            summary = sync_patch_intel(vuln, db)
-            if "not_a_microsoft_cve" in (summary.get("errors") or []):
-                skipped_not_msft += 1
-            else:
-                synced += 1
-        except Exception:
-            failed += 1
-            logger.exception(
-                "bulk_sync_msrc: row failed tenant=%s vuln=%s",
-                tenant_slug, vuln.id,
-            )
+    from grc.tasks.vulnerabilities import BULK_BUDGET_SECONDS, rows_oldest_sync_first, walk_within_budget
+    counts = {"synced": 0, "non_microsoft": 0, "failed": 0}
 
-    logger.info(
-        "bulk_sync_msrc DONE tenant=%s total=%d synced=%d non_msft=%d failed=%d",
-        tenant_slug, total, synced, skipped_not_msft, failed,
-    )
-    return {
-        "status": "ok",
-        "total": total,
-        "synced": synced,
-        "non_microsoft": skipped_not_msft,
-        "failed": failed,
-    }
+    def step(vuln):
+        summary = sync_patch_intel(vuln, db)
+        counts["non_microsoft" if "not_a_microsoft_cve" in (summary.get("errors") or []) else "synced"] += 1
+
+    def on_error(vuln):
+        counts["failed"] += 1
+        db.rollback()
+        logger.exception("bulk_sync_msrc: row failed tenant=%s vuln=%s", tenant_slug, vuln.id)
+
+    total, rows = rows_oldest_sync_first(db, query, Vulnerability.psirt_synced_at)
+    done, stopped = walk_within_budget(rows, BULK_BUDGET_SECONDS if budget_seconds is None else budget_seconds,
+                                       step, on_error)
+    logger.info("bulk_sync_msrc tenant=%s: %d of %d done (synced %d, non-Microsoft %d, failed %d)%s", tenant_slug,
+                done, total, counts["synced"], counts["non_microsoft"], counts["failed"],
+                "; stopped at the time budget, the next run continues" if stopped else "")
+    return {"status": "ok", "total": total, "done": done, **counts, "stopped_early": stopped}
 
 
 @celery_app.task(
