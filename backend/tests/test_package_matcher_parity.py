@@ -548,3 +548,42 @@ def test_ai_items_without_a_port_list_keep_the_ports_known_before(host):
     assert items["lmstudio"]["listen"] == []
     ingest_ai_items(db, a, [{**ollama, "listen": []}], "agent")
     assert next(i for i in a.platform_properties["ai_items"] if i["key"] == "ollama")["listen"] == []
+
+
+# ── trivy could not check the host ──────────────────────────────────────────────────────────────────────
+
+LIST_ONLY = json.dumps({"Metadata": {"OS": {"Family": "ubuntu", "Name": "22.04"}}, "Results": [
+    {k: v for k, v in r.items() if k != "Vulnerabilities"} for r in json.loads(TRIVY)["Results"]]})
+
+
+@pytest.mark.parametrize("trivy_answer", [{"stdout": "", "error": "container exited non-zero with no output"},
+                                          {"stdout": LIST_ONLY, "error": None}], ids=["no login", "packages listed only"])
+@pytest.mark.parametrize("matcher_answers", [True, False])
+def test_a_failed_trivy_is_only_a_gap_when_the_matcher_failed_too(host, monkeypatch, trivy_answer, matcher_answers):
+    db, job = host
+    db.get(ITAsset, 7).detected_software_json = [SSL]
+    db.commit()
+    old = [lst._lrow(7, "lab", "trivy", "old", "high", component=c, cve=cve, key=cve)
+           for c, cve in (("curl", "CVE-2022-2"), ("linux-image-5.15.0-25-generic", "CVE-2022-1"))]
+    pt._write_rows(db, 1, 7, old)
+    _age(db)
+
+    def run(lane, argv, **kw):
+        if argv[0] == "grype":
+            return _grype(_match("CVE-2023-1")) if matcher_answers else {"stdout": "", "error": "timed out at its 300s cap"}
+        return trivy_answer if "trivy" in " ".join(argv) else {"stdout": "", "error": None}
+    monkeypatch.setattr(pt, "_lane_container_run", run)
+    start, out = datetime.utcnow(), {}
+    pt._scan_watch_start()
+    rows = pt._lane_scan_arsenal_rows("internal", "linux", "lab", 7, "http://lab", creds_available=True,
+                                      cred={"username": "u", "private_key": "k"}, sink=out)
+    pt._write_rows(db, 1, 7, pt._with_pkg_matcher(db, job, rows, out.get("trivy")))
+    notes, skip = pt._scan_tool_watch.partial, pt._scan_tool_watch.incomplete
+    pt._scan_watch_stop()
+    pt._close_fixed_agent_findings(db, 1, 7, start, _src_filter=Vulnerability.source.notin_(skip or ()))
+    states = {v.cve_id: v.status for v in db.query(Vulnerability) if v.cve_id}
+    if matcher_answers:       # it checked the same packages: what it no longer reports is fixed
+        assert not notes and states == {"CVE-2023-1": "open", "CVE-2022-1": "auto_closed_fixed", "CVE-2022-2": "auto_closed_fixed"}
+    else:
+        assert notes == {"installed packages could not be fully checked for CVEs"}
+        assert states == {"CVE-2022-1": "open", "CVE-2022-2": "open"}
