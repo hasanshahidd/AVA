@@ -23,6 +23,7 @@ def test_a_failed_backup_alerts_active_administrators_only(monkeypatch):
                     UserRole(user_id=viewer.id, role_id=viewer_role.id, tenant_id=1)])
         db.commit()
         monkeypatch.setattr(grc.db, "open_tenant_session", lambda slug: _Kept(db))
+        monkeypatch.setattr(service, "read_status", lambda tenant, bid: {"id": bid, "status": "queued"})
         monkeypatch.setattr(service, "run_backup", lambda tenant, bid: {
             "id": bid, "status": "failed", "trigger": "daily", "started_at": "2026-12-19T21:00:00+00:00",
             "error": "Not enough disk space for the backup."})
@@ -37,6 +38,7 @@ def test_a_failed_backup_alerts_active_administrators_only(monkeypatch):
 
 def test_a_backup_that_worked_alerts_nobody(monkeypatch):
     called = []
+    monkeypatch.setattr(service, "read_status", lambda tenant, bid: {"id": bid, "status": "queued"})
     monkeypatch.setattr(service, "run_backup", lambda tenant, bid: {"id": bid, "status": "done"})
     monkeypatch.setattr(tasks, "alert_failed", lambda *a: called.append(a))
     assert tasks.run_platform_backup("ava", "b1")["status"] == "done" and called == []
@@ -58,3 +60,12 @@ def test_a_backup_whose_worker_died_is_stored_failed_and_alerted_once(tmp_path, 
 
     assert alerted == [("ava", st["id"], "failed")]
     assert service.read_status("ava", st["id"])["status"] == "failed"
+
+
+def test_a_redelivered_message_of_an_already_failed_backup_alerts_nobody(monkeypatch):
+    stored = {"id": "b1", "status": "failed", "error": "The backup stopped (its worker was restarted). Start a new one."}
+    monkeypatch.setattr(service, "read_status", lambda tenant, bid: stored)
+    monkeypatch.setattr(service, "run_backup", lambda tenant, bid: stored)   # run_backup hands the stored status back
+    called = []
+    monkeypatch.setattr(tasks, "alert_failed", lambda *a: called.append(a))
+    assert tasks.run_platform_backup("ava", "b1")["status"] == "failed" and called == []

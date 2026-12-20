@@ -21,8 +21,9 @@ logger = logging.getLogger(__name__)
 def run_platform_backup(tenant: str, backup_id: str = "") -> dict:
     if not backup_id:   # an old one-argument message queued before per-bank backups: nothing to run
         return {"id": tenant, "status": "skipped"}
+    ran = (service.read_status(tenant, backup_id) or {}).get("status") == "queued"   # a redelivered message runs nothing
     st = service.run_backup(tenant, backup_id)
-    if st.get("status") == "failed":
+    if ran and st.get("status") == "failed":
         alert_failed(tenant, st)
     return {"tenant": tenant, "id": backup_id, "status": st.get("status")}
 
