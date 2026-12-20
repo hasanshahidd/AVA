@@ -38,7 +38,6 @@ logger = logging.getLogger(__name__)
 
 _TIMEOUT = 20
 _UA = {"User-Agent": "caiva-advisory-sync/1.0"}
-_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 _GITHUB_URL = "https://api.github.com/advisories"
 _REDHAT_URL = "https://access.redhat.com/hydra/rest/securitydata/cve.json"
 _NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
@@ -111,10 +110,11 @@ def fetch_cisa_kev(limit: int = 50) -> List[AdvisoryDraft]:
     # the year hierarchy is populated end-to-end. `limit` is ignored: a re-sync
     # re-pulls the whole catalogue, picking up newly-added CVEs (future years
     # included) automatically. Published date comes from each entry's dateAdded.
-    resp = requests.get(_KEV_URL, headers=_UA, timeout=_TIMEOUT)
-    resp.raise_for_status()
-    vulns = resp.json().get("vulnerabilities") or []
-    return [d for d in (kev_entry_to_draft(v) for v in vulns) if d]
+    from grc.modules.vuln_management.enrichment.threat_feeds import kev_catalogue
+    doc, _ = kev_catalogue()
+    if doc is None:
+        raise RuntimeError("the CISA KEV list could not be downloaded and there is no local copy")
+    return [d for d in (kev_entry_to_draft(v) for v in doc["vulnerabilities"]) if d]
 
 
 # ── GitHub advisory database (GHSA) ─────────────────────────────────────────

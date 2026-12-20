@@ -302,7 +302,7 @@ def sync_patch_intel(vuln: Vulnerability, db: Session) -> dict:
         # by 2021-12-24" or "Disconnect product from networks").
         if not vuln.remediation_guidance and bool(vuln.kev_flag):
             try:
-                from ..enrichment.kev_cache import kev_metadata
+                from ..enrichment.kev_cache import kev_cache_status, kev_metadata
                 meta = kev_metadata(vuln.cve_id or "") or {}
                 kev_text_parts: list[str] = []
                 if meta.get("required_action"):
@@ -321,6 +321,9 @@ def sync_patch_intel(vuln: Vulnerability, db: Session) -> dict:
                         )
                     except Exception:
                         pass
+                copy_date = kev_cache_status()["copy_date"]
+                if kev_text_parts and copy_date:
+                    kev_text_parts.append(f"From the CISA list of {copy_date}; it could not be updated online.")
                 if kev_text_parts:
                     vuln.remediation_guidance = "\n\n".join(kev_text_parts)
                     summary["remediation_guidance"] = vuln.remediation_guidance

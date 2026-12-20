@@ -17,9 +17,9 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from ....models import Vulnerability, VulnerabilityAssetLink, ITAsset
-from .epss_client import fetch_epss
+from .epss_client import fetch_epss, last_live_epss
 from .github_poc_client import fetch_github_poc
-from .kev_cache import is_kev, kev_metadata
+from .kev_cache import is_kev, kev_cache_status, kev_metadata
 from .nvd_client import fetch_nvd
 from .priority import compute_composite_priority
 
@@ -329,6 +329,13 @@ def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000)
     return scored
 
 
+def _stored_is_newer(vuln, copy_date: str) -> bool:
+    """Was this finding's EPSS score fetched live after the copy was made? Without a live score since then, the
+    stored one came from a copy too, and the newer copy wins."""
+    synced = vuln.nvd_last_synced_at
+    return bool(synced and synced.strftime("%Y-%m-%d") > copy_date and last_live_epss() > copy_date)
+
+
 def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
     """Pull NVD + EPSS + KEV for `vuln.cve_id`, write back, commit.
 
@@ -465,7 +472,9 @@ def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
     except Exception:
         epss = None
         summary["errors"].append("epss_exception")
-    if epss is not None:
+    if epss is not None and epss.copy_date and vuln.epss_score is not None and _stored_is_newer(vuln, epss.copy_date):
+        summary["errors"].append("epss_unavailable")       # the stored score is fresher than the copy
+    elif epss is not None:
         vuln.epss_score = epss.score
         vuln.epss_percentile = epss.percentile
         summary["epss_score"] = epss.score
@@ -479,9 +488,9 @@ def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
     except Exception:
         kev_match = False
         summary["errors"].append("kev_exception")
-    vuln.kev_flag = bool(kev_match)
-    summary["kev_flag"] = bool(kev_match)
+    kev = kev_cache_status()
     if kev_match:
+        vuln.kev_flag = True
         meta = kev_metadata(cve_id)
         if meta and meta.get("date_added"):
             vuln.kev_date_added = meta["date_added"]
@@ -489,11 +498,20 @@ def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
         # bare KEV membership. The cache already parses it; just record it.
         vuln.kev_ransomware_flag = bool(meta and meta.get("known_ransomware_campaign_use") == "Known")
         summary["kev_ransomware"] = vuln.kev_ransomware_flag
+    elif not kev["loaded"]:
+        # Unknown is not "not exploited": keep what an earlier check found.
+        summary["errors"].append("kev_unavailable")
+        if vuln.nvd_last_synced_at is None and not vuln.kev_flag:
+            vuln.kev_flag = None
+    elif kev["copy_date"] and vuln.kev_flag:
+        summary["errors"].append("kev_unavailable")        # the copy may be older than the list that set the flag
     else:
+        vuln.kev_flag = False
         # Explicitly clear stale KEV metadata when the CVE has been removed
         # from the catalogue (rare but happens during CISA cleanups).
         vuln.kev_date_added = None
         vuln.kev_ransomware_flag = False
+    summary["kev_flag"] = bool(vuln.kev_flag)
 
     vuln.nvd_last_synced_at = datetime.utcnow()
 
