@@ -588,7 +588,7 @@ def test_wesng_creds_spec_armed_gated_and_secret_safe():
     joined = " ".join(spec["argv"]("10.10.10.5", "http://10.10.10.5"))
     assert '[ -n "${AVA_SMB_USER:-}" ] || exit 0' in joined        # self-gate
     assert '"${AVA_SMB_PASS:-}"' in joined                         # pass only as a quoted shell var
-    assert "-x systeminfo" in joined and "--severity Critical Important" in joined
+    assert '-x "ver & systeminfo"' in joined and "--severity Critical Important" in joined
     assert "AVA_SMB_DOMAIN" in joined and "--local-auth" in joined
 
 

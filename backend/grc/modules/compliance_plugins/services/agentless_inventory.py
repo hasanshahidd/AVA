@@ -550,6 +550,7 @@ $out.os = S {
     edition        = "$($os.Caption)"
     version        = "$($os.Version)"
     build          = "$($os.BuildNumber)"
+    ubr            = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).UBR)"
     architecture   = "$($os.OSArchitecture)"
     install_date   = "$($os.InstallDate)"
     last_boot      = "$($os.LastBootUpTime)"
@@ -956,10 +957,13 @@ def _split_win_deep_sections() -> tuple[str, list[str]]:
                     for i, s in enumerate(starts)]
 
 
-def _win_deep_batches(max_chars: int = 2400) -> list[str]:
+def _win_deep_batches(max_chars: int = 2400, only: tuple = ()) -> list[str]:
     """Group deep sections into scripts small enough to survive WinRM's base64
-    command-line limit (~8 KB → ~2.4 KB of source once UTF-16LE + base64)."""
+    command-line limit (~8 KB → ~2.4 KB of source once UTF-16LE + base64).
+    `only`: just these sections."""
     header, blocks = _split_win_deep_sections()
+    if only:
+        blocks = [b for b in blocks if b.startswith(tuple(f"$out.{n} = " for n in only))]
     if not blocks:
         return [_WIN_DEEP_PS]
     base = len(header) + len(_DEEP_FOOTER) + 4
@@ -977,7 +981,7 @@ def _win_deep_batches(max_chars: int = 2400) -> list[str]:
     return [header + "\n\n" + "\n\n".join(batch) + "\n" + _DEEP_FOOTER for batch in batches]
 
 
-def collect_windows_deep(credentials: dict, timeout: int = 120) -> dict[str, dict]:
+def collect_windows_deep(credentials: dict, timeout: int = 120, only: tuple = ()) -> dict[str, dict]:
     """Run the deep Windows inventory probe over WinRM and return status-wrapped
     sections for asset.platform_properties. Never raises for a partial/denied
     section (those degrade to tagged-empty sections); only a hard connect/auth
@@ -1003,7 +1007,7 @@ def collect_windows_deep(credentials: dict, timeout: int = 120) -> dict[str, dic
     # never discards the batches that succeeded.
     merged: dict[str, dict] = {}
     errors: list[str] = []
-    for script in _win_deep_batches():
+    for script in _win_deep_batches(only=only):
         r = session.run_ps(script)
         out = (r.std_out or b"").decode("utf-8", errors="replace")
         frag = _parse_deep_windows(out)
