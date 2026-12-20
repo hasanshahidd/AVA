@@ -60,6 +60,8 @@ def alert_failed(tenant: str, st: dict) -> None:
 def platform_backup_daily_tick() -> dict:
     started = []
     for tenant in service.active_tenants():
+        for st in service.fail_stale(tenant):   # a worker that died never reports its own failure
+            alert_failed(tenant, st)
         if not service.daily_due(tenant):
             continue
         try:

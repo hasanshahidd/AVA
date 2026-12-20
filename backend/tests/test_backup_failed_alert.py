@@ -40,3 +40,21 @@ def test_a_backup_that_worked_alerts_nobody(monkeypatch):
     monkeypatch.setattr(service, "run_backup", lambda tenant, bid: {"id": bid, "status": "done"})
     monkeypatch.setattr(tasks, "alert_failed", lambda *a: called.append(a))
     assert tasks.run_platform_backup("ava", "b1")["status"] == "done" and called == []
+
+
+def test_a_backup_whose_worker_died_is_stored_failed_and_alerted_once(tmp_path, monkeypatch):
+    import datetime as dt
+    monkeypatch.setattr(service, "BACKUP_DIR", tmp_path / "backups")
+    monkeypatch.setattr(service, "active_tenants", lambda: ["ava"])
+    monkeypatch.setattr(service, "daily_due", lambda tenant: False)
+    st = service.start_backup("ava", trigger="daily", by="Daily schedule")   # queued, then the worker dies
+    later = service._now() + dt.timedelta(seconds=service.STALE_SECONDS + 60)
+    monkeypatch.setattr(service, "_now", lambda: later)
+    alerted = []
+    monkeypatch.setattr(tasks, "alert_failed", lambda tenant, s: alerted.append((tenant, s["id"], s["status"])))
+
+    tasks.platform_backup_daily_tick()
+    tasks.platform_backup_daily_tick()
+
+    assert alerted == [("ava", st["id"], "failed")]
+    assert service.read_status("ava", st["id"])["status"] == "failed"

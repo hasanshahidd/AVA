@@ -387,12 +387,27 @@ def list_backups(tenant: str) -> List[Dict[str, Any]]:
     return sorted(out, key=lambda s: (s.get("started_at") or "", s.get("seq") or 0), reverse=True)
 
 
+def fail_stale(tenant: str) -> List[Dict[str, Any]]:
+    """Store as failed every backup whose worker died (memory kill, reboot): until now it was only SHOWN as failed, so
+    nobody was told. Returns the backups changed by this call (each is reported once)."""
+    d = tenant_dir(tenant)
+    out = []
+    for p in (d.glob("*.json") if d.exists() else ()):
+        st = read_status(tenant, p.stem)
+        if st and st.get("status") in ("queued", "running") and _with_liveness(st)["status"] == "failed":
+            out.append(_update(st, status="failed", step="Failed", finished_at=_iso(_now()), error=_STOPPED))
+    return out
+
+
+_STOPPED = "The backup stopped (its worker was restarted). Start a new one."
+
+
 def _with_liveness(st: Dict[str, Any]) -> Dict[str, Any]:
     """A backup still "running" long after its last update died with its worker: show it as failed."""
     if st.get("status") in ("queued", "running"):
         last = dt.datetime.fromisoformat(st.get("updated_at") or st["started_at"])
         if (_now() - last).total_seconds() > STALE_SECONDS:
-            return {**st, "status": "failed", "error": "The backup stopped (its worker was restarted). Start a new one."}
+            return {**st, "status": "failed", "error": _STOPPED}
     return st
 
 
