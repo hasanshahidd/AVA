@@ -235,6 +235,7 @@ def test_agent_and_agentless_give_the_same_rows(host, monkeypatch):
     pt._agent_wesng_findings(db, job, _recon(win), set())
     monkeypatch.setattr(pt, "_read_windows_live", lambda *a: _sections(edition="Microsoft Windows 11 Pro"))
     rows = pt._agentless_patch_rows(db, job, [], None, set())
+    assert {r["fields"]["source"] for r in kept[0]} == {"agent:patches"}
     key = lambda rs: [(r["vid"], r["title"], r["cve_id"], r["fields"]["severity"], r["fields"]["evidence"]) for r in rs]
     assert key(kept[0]) == key(rows) and len(rows) == 3
     assert "Windows 11 Pro build 26300.9974" in rows[0]["fields"]["evidence"]
@@ -258,6 +259,48 @@ def test_a_failed_check_closes_nothing_on_an_agent_host(host, win):
     pt._ingest_agent_recon(db, job, _recon(win))
     assert set(_state(db).values()) == {"open"}
     assert _status_title(db).startswith("Windows updates could not be checked")
+
+
+def _old(db, vid, source, cve=None, evidence="x"):
+    v = Vulnerability(tenant_id=1, vuln_id=vid, title=vid, cve_id=cve, severity="high", status="open", source=source,
+                      evidence=evidence, last_seen=datetime.utcnow() - timedelta(days=1))
+    db.add(v)
+    db.flush()
+    db.add(VulnerabilityAssetLink(vulnerability_id=v.id, asset_id=7))
+    db.commit()
+
+
+def _status(db, vid):
+    db.expire_all()
+    return db.query(Vulnerability).filter_by(vuln_id=vid).one().status
+
+
+@pytest.mark.parametrize("old_source", ["agent:recon", "ai-pentest:wesng"])
+@pytest.mark.parametrize("path", ["agent", "agentless"])
+def test_nothing_missing_closes_the_old_patch_findings_and_only_those(host, monkeypatch, path, old_source):
+    """A fully updated host writes no CVE row at all: the "up to date" row alone says the check ran. Rows saved by an
+    older release or by the other scan path close too; another check's finding with the old source name stays."""
+    db, job = host
+    _old(db, "AIPT-WIN-7-wesng-old", old_source, "CVE-2020-9999")
+    _old(db, "AIPT-WINRECON-7-smbv1", "agent:recon")
+    _old(db, "AIPT-WIN-7-nxc-x", "ai-pentest:nxc")
+    if path == "agent":
+        start, still = datetime.utcnow(), set()
+        pt._agent_wesng_findings(db, job, _recon(_win("26300.10251")), still)
+        pt._close_fixed_agent_findings(db, 1, 7, start, _still_there=still)
+    else:
+        _agentless(db, job, monkeypatch, live=_sections(ubr="10251"))
+    assert _status_title(db) == "Windows updates: up to date"
+    assert _status(db, "AIPT-WIN-7-wesng-old") == "auto_closed_fixed"
+    assert _status(db, "AIPT-WINRECON-7-smbv1") == "open" and _status(db, "AIPT-WIN-7-nxc-x") == "open"
+
+
+def test_an_agent_report_without_windows_details_closes_no_other_finding(host):
+    db, job = host
+    _old(db, "AIPT-WINRECON-7-smbv1", "agent:recon")
+    pt._ingest_agent_recon(db, job, _recon(None))
+    assert _status_title(db).startswith("Windows updates could not be checked")
+    assert _status(db, "AIPT-WINRECON-7-smbv1") == "open"
 
 
 def test_a_failed_check_closes_nothing_agentless_and_marks_the_scan(host, monkeypatch):
