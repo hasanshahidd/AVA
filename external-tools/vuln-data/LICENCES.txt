@@ -1,0 +1,21 @@
+Where the data in this folder comes from, and its terms as found on 20 December 2026. This is not legal advice.
+
+KEV (kev.json), CISA Known Exploited Vulnerabilities catalogue
+  Creative Commons CC0 1.0. The CISA logo and the DHS seal may not be used.
+  https://www.cisa.gov/sites/default/files/licenses/kev/license.txt
+
+EPSS (epss_scores.csv.gz), Exploit Prediction Scoring System, FIRST.org, scores by Empirical Security
+  Free to use; attribution is requested: "EPSS data from https://www.first.org/epss".
+
+trivy databases (trivy/), Aqua Security
+  The projects trivy-db and trivy-java-db are under the Apache License 2.0. The data comes from many sources, see
+  https://trivy.dev/latest/docs/scanner/vulnerability/ , among them:
+  GitHub Advisory Database, Creative Commons CC BY 4.0, https://github.com/advisories
+  GitLab Advisories Community, MIT, copyright GitLab B.V.
+
+grype database (grype/), Anchore
+  The projects grype-db and vunnel are under the Apache License 2.0. No separate statement about the finished
+  database was found. It also contains GitHub Advisory Database data (CC BY 4.0).
+
+windows_fixed_builds.json.gz (optional), made from Microsoft's Security Update Guide data
+  No licence or permission to redistribute was found. To be decided before it is given to others.
