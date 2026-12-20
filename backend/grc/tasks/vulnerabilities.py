@@ -67,6 +67,15 @@ def enrich_vuln(self, tenant_slug: str, vuln_id: int, db: Session = None) -> dic
     return {"status": "ok", "vuln_id": vuln_id, "summary": summary}
 
 
+def rows_by_id(db: Session, query, chunk: int = 200):
+    """The query's rows, `chunk` at a time by id. yield_per held a server-side cursor that the per-row commit of the
+    enrich/sync step closed ("named cursor isn't valid anymore"), so the bulk task died after its first rows."""
+    model = query.column_descriptions[0]["entity"]
+    ids = [i for (i,) in query.with_entities(model.id).order_by(model.id)]
+    for k in range(0, len(ids), chunk):
+        yield from db.query(model).filter(model.id.in_(ids[k:k + chunk])).order_by(model.id).all()
+
+
 @celery_app.task(
     base=TenantTask,
     bind=True,
@@ -100,7 +109,7 @@ def bulk_enrich_open_vulns(self, tenant_slug: str, only_with_cve: bool = True, d
     total = 0
     enriched = 0
     failed = 0
-    for vuln in query.yield_per(50):
+    for vuln in rows_by_id(db, query):
         total += 1
         try:
             enrich_vulnerability(vuln, db)

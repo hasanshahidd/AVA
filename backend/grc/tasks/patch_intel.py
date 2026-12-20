@@ -115,7 +115,8 @@ def bulk_sync_msrc(self, tenant_slug: str, force: bool = False, db: Session = No
     synced = 0
     failed = 0
     skipped_not_msft = 0
-    for vuln in query.yield_per(50):
+    from grc.tasks.vulnerabilities import rows_by_id
+    for vuln in rows_by_id(db, query):
         total += 1
         try:
             summary = sync_patch_intel(vuln, db)
