@@ -43,6 +43,8 @@ export type AssetRec = Partial<Omit<ITAsset, 'id' | 'name'>> & {
   reported_by?: { provider: string; label?: string | null; category?: string | null }[] | null;
   /** hosts: names of the software on it that is not an asset yet (GET /assets), so search finds a host by what it runs */
   software_names?: string[] | null;
+  /** tracked software: the host it runs on (the register nests it there) */
+  parent_asset_id?: number | null;
 };
 
 /* ---------- derivations (moved here from the register so both sides share them) ---------- */
@@ -53,8 +55,13 @@ export const exposed = (a: AssetRec) => !!(a.internet_facing || a.is_internet_fa
 const REPO_RE = /(github\.com|gitlab\.com|bitbucket\.org)|\.git(\/|$)/i;
 const IP_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+/** Software tracked on a host (nested under it in the register): not a host itself (backend it_assets/hosts.py). */
+export const runsOnHost = (a: AssetRec) => a.parent_asset_id != null;
+const DB_RE = /postgres|mysql|mariadb|sql server|mssql|oracle|mongo|redis|db2/i;
 /** Scan lane — derived from real signals, because the stored asset_type is unreliable. */
 export const laneOf = (a: AssetRec): string => {
+  // software on a host is never a Host row: a database is its own lane, the rest reads as software
+  if (runsOnHost(a)) return DB_RE.test(`${a.os_normalized || ''} ${a.name || ''}`) ? 'database' : 'software';
   const t = String(a.asset_type || '').toLowerCase();
   const name = a.name || ''; const host = a.host_name || '';
   const ports: number[] = a.open_ports || [];
@@ -66,7 +73,7 @@ export const laneOf = (a: AssetRec): string => {
   if (t === 'web' || a.scan_mode === 'easm' || (!!a.internet_facing && DOMAIN_RE.test(name) && !IP_RE.test(name))) return 'web';
   return 'host';
 };
-export const LANE_LABEL: Record<string, string> = { web: 'External / Web', host: 'Host', database: 'Database', ad: 'Active Directory', cloud: 'Cloud', repo: 'Code / Repo', container: 'Container / K8s' };
+export const LANE_LABEL: Record<string, string> = { web: 'External / Web', host: 'Host', database: 'Database', ad: 'Active Directory', cloud: 'Cloud', repo: 'Code / Repo', container: 'Container / K8s', software: 'Software on a host' };
 /** 3-mode discovery bucket; a null scan_mode (manual / import) folds into Credential. */
 export const modeOf = (a: AssetRec): 'easm' | 'credential' | 'uncredential' =>
   a.scan_mode === 'easm' ? 'easm' : a.scan_mode === 'uncredential' ? 'uncredential' : 'credential';
@@ -119,6 +126,7 @@ const DIMS: Dim[] = [
   { key: 'band', label: 'Risk band', type: 'enum', get: (a) => riskBands?.get(a.id) ?? 'unknown', options: BANDS.map(([value, label]) => ({ value, label })) },
   { key: 'status', label: 'Status', type: 'enum', get: (a) => a.status, options: opts('active', 'inactive', 'decommissioned') },
   { key: 'agent', label: 'Agent', type: 'bool', get: agentManaged, trueLabel: 'Agent-managed', falseLabel: 'No agent' },
+  { key: 'on_host', label: 'Software on a host', type: 'bool', get: runsOnHost, trueLabel: 'Software on a host', falseLabel: 'Host / device' },
   { key: 'internet_facing', label: 'Internet-facing', type: 'bool', get: exposed, trueLabel: 'Internet-facing', falseLabel: 'Not internet-facing' },
   { key: 'pci', label: 'PCI scope', type: 'bool', get: (a) => !!a.cde_environment, trueLabel: 'In PCI scope', falseLabel: 'Not in PCI scope' },
   { key: 'hipaa', label: 'HIPAA scope', type: 'bool', get: (a) => !!a.ephi_environment, trueLabel: 'In HIPAA scope', falseLabel: 'Not in HIPAA scope' },
@@ -155,7 +163,7 @@ const DIMS: Dim[] = [
   { key: 'environment', label: 'Environment', type: 'enum', get: (a) => a.tags?.env ?? a.environment ?? 'unset', options: opts('production', 'staging', 'development', 'test', ['dr', 'DR'], 'other', ['unset', 'Not set']) },
   { key: 'data_class', label: 'Data class', type: 'enum', get: (a) => a.tags?.dclass ?? a.data_classification ?? 'unset', options: opts('restricted', 'confidential', 'internal', 'public', ['unset', 'Not set']) },
   { key: 'origin', label: 'Origin', type: 'enum', get: (a) => a.tags?.origin ?? a.origin_source ?? 'unknown', options: opts(['easm', 'External discovery'], ['network_sweep', 'Network discovery'], ['connect', 'Credentialed connect'], ['agent', 'Endpoint agent'], ['import', 'Imported register'], ['manual', 'Manual entry'], 'unknown') },
-  { key: 'mgmt', label: 'Management', type: 'enum', get: tag('mgmt'), options: opts(['managed', 'Operator-confirmed'], ['discovered', 'Auto-discovered'], ['baseline', 'Pre-existing / manual']) },
+  { key: 'mgmt', label: 'Management', type: 'enum', get: tag('mgmt'), options: opts(['managed', 'Managed (agent or login)'], ['discovered', 'Auto-discovered'], ['baseline', 'Pre-existing / manual']) },
   { key: 'in_scope', label: 'Regulatory scope', type: 'bool', get: tag('in_scope'), trueLabel: 'In a regulatory scope', falseLabel: 'In no regulatory scope' },
   { key: 'regulated', label: 'Regulated data', type: 'enum', get: tag('regulated') },
   { key: 'hw', label: 'Hardware', type: 'bool', get: tag('hw'), trueLabel: 'Hardware profiled', falseLabel: 'Hardware not profiled' },

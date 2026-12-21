@@ -269,7 +269,7 @@ export default function InventoryRedesign(p: Props) {
   const c = useMemo(() => {
     const n = (datum: Filters) => applyAssetFilters(all, merge(pf.filters, { ...R, ...datum })).length;
     return {
-      total: n({}), external: n({ side: 'external' }), internal: n({ side: 'internal' }),
+      total: n({}), external: n({ side: 'external' }), internal: n({ side: 'internal' }), sw: n({ on_host: '1' }),
       critical: n({ criticality: 'critical' }), cde: n({ pci: '1' }), internet: n({ internet_facing: '1' }),
       unowned: n({ owned: '0' }), needcia: n({ assessed: '0' }), stale: n({ stale: '1' }),
       easmN: n({ scan_mode: 'easm' }), credN: n({ scan_mode: 'credential' }), agentlessN: n({ scan_mode: 'credential', agent: '0' }),
@@ -396,7 +396,9 @@ export default function InventoryRedesign(p: Props) {
         </div>
         <div className="rib-tot">
           <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>Total assets</div><div style={{ margin: '3px 0' }}><Num f={R} n={c.total} label="All assets" /></div>
-            <div style={{ fontSize: 10.5, color: 'var(--faint)' }}><Num small f={{ ...R, side: 'internal' }} n={c.internal} label="Internal assets" /> internal · <Num small f={{ ...R, side: 'external' }} n={c.external} label="External assets" /> external</div></div>
+            <div style={{ fontSize: 10.5, color: 'var(--faint)' }}><Num small f={{ ...R, side: 'internal' }} n={c.internal} label="Internal assets" /> internal · <Num small f={{ ...R, side: 'external' }} n={c.external} label="External assets" /> external
+              {/* the register nests software under its host: say so, so the total matches the rows on screen */}
+              {c.sw > 0 && <> · <Num small f={{ ...R, on_host: '0' }} n={c.total - c.sw} label="Hosts and devices" /> hosts (+<Num small f={{ ...R, on_host: '1' }} n={c.sw} label="Software tracked on a host" /> software)</>}</div></div>
           <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>Critical</div><div style={{ margin: '3px 0' }}><Num f={{ ...R, criticality: 'critical' }} n={c.critical} label="Critical assets" color="#A32B2B" /></div><div style={{ fontSize: 10.5, color: 'var(--faint)' }}>highest tier</div></div>
           <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>PCI scope</div><div style={{ margin: '3px 0' }}><Num f={{ ...R, pci: '1' }} n={c.cde} label="Assets in PCI scope" color="#28578F" /></div><div style={{ fontSize: 10.5, color: 'var(--faint)' }}>marked PCI</div></div>
         </div>

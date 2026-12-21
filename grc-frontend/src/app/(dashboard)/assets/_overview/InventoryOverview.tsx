@@ -430,7 +430,7 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
     const n = (f: Filters) => applyAssetFilters(rows, { ...sc.f, rollup: '1', ...f }).length;
     // each coverage tile: managed count, and the same count over every row (sweep-only included) for the "not managed" part
     const pair = (f: Filters) => ({ m: n(f), all: n({ ...f, scope: 'all' }) });
-    return { total: n({}), internal: n({ side: 'internal' }), external: n({ side: 'external' }), all: n({ scope: 'all' }),
+    return { total: n({}), internal: n({ side: 'internal' }), external: n({ side: 'external' }), all: n({ scope: 'all' }), sw: n({ on_host: '1' }),
       seen: pair({ seen30: '1' }), owner: pair({ owned: '1' }), active: pair({ lifecycle: 'active' }) };
   } });
   const m = mg.data;
@@ -439,7 +439,7 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
       // one registrable domain = one asset (the register's basis); the not-managed rest stays visible in the sub line
       value: m ? nfmt(m.total) : '—',
       sub: m ? <span title={`${nfmt(m.all - m.total)} more found by a network sweep without credentials (cameras, printers, bare IPs): not managed until onboarded from IT Asset Discovery. The other cards on this page count them too.`}>
-        {nfmt(m.internal)} internal<Dot c={EXT_C} />{nfmt(m.external)} external<Dot c={GREY} />{nfmt(m.all - m.total)} not managed</span> : mg.isError ? 'unavailable' : '' },
+        {m.sw ? <>{nfmt(m.total - m.sw)} hosts (+{nfmt(m.sw)} software on them)<Dot c={GREY} /></> : null}{nfmt(m.internal)} internal<Dot c={EXT_C} />{nfmt(m.external)} external<Dot c={GREY} />{nfmt(m.all - m.total)} not managed</span> : mg.isError ? 'unavailable' : '' },
     { key: 'health', label: 'Inventory health', href: '/risk-posture', loading: inv.isLoading,
       value: p?.score != null ? <span className="inline-flex items-baseline gap-2">{p.score.toFixed(1)}<span className="text-[12px] font-medium text-[#64748B]">/ 100</span><Pill tone={tone}>{tone.label}</Pill></span> : '—',
       sub: p?.score != null ? 'target 85 · see Risk posture' : inv.data ? 'not scored yet' : 'unavailable' },
@@ -1383,7 +1383,7 @@ function ProvenanceCard({ q, className }: { q: Q<Estate>; className: string }) {
         const p = d.provenance;
         const managed = p?.managed ?? 0, discovered = p?.discovered ?? 0, baseline = p?.baseline ?? 0;
         const parts: Datum[] = [
-          { key: 'managed', label: 'Operator-confirmed', n: managed, c: T.base, filters: { ...ALL, mgmt: 'managed' } },
+          { key: 'managed', label: 'Managed (agent or login)', n: managed, c: T.base, filters: { ...ALL, mgmt: 'managed' } },
           { key: 'disc', label: 'Auto-discovered', n: discovered, c: '#7FA7C9', filters: { ...ALL, mgmt: 'discovered' } },
           { key: 'base', label: 'Pre-existing / manual', n: baseline, c: GREY, filters: { ...ALL, mgmt: 'baseline' } },
         ];
@@ -1398,7 +1398,7 @@ function ProvenanceCard({ q, className }: { q: Q<Estate>; className: string }) {
             <div className="mt-3 border-t border-[#EEF1F5] pt-3">
               <div className="mb-1.5 flex items-baseline justify-between gap-2">
                 <Eyebrow>Management state</Eyebrow>
-                <span className="text-[11px] text-[#64748B]">{nfmt(managed)} confirmed</span>
+                <span className="text-[11px] text-[#64748B]" title="Software on a host takes its host's state">{nfmt(managed)} managed</span>
               </div>
               <DStackBar entity="assets" parts={parts} label="Management state" />
               <div className="mt-2.5"><DLegendRows entity="assets" parts={parts} total={d.total} /></div>
