@@ -239,6 +239,9 @@ def _infer_from_values(values: List[Any]) -> Optional[str]:
     return None
 
 
+_GENERIC_WORDS = {"date", "name", "no", "number", "id", "type", "level", "code", "status", "of", "by"}
+
+
 def guess_mapping(headers: List[Any], columns: Optional[List[List[Any]]] = None,
                   fields: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Dict[str, Any]]:
     """{source_header: {field, confidence 0..1, why}} — field=None means unmapped."""
@@ -262,7 +265,11 @@ def guess_mapping(headers: List[Any], columns: Optional[List[List[Any]]] = None,
                 stok = set(syn.split())
                 if not stok:
                     continue
-                hit = len(htok & stok)
+                shared = htok & stok
+                # a partial overlap on a generic word alone ("Last Patch Date" ~ "purchase date") is no match
+                if len(shared) < len(stok) and not (shared - _GENERIC_WORDS):
+                    continue
+                hit = len(shared)
                 # more of the synonym covered wins; on a tie the synonym sharing more words
                 # ("confidentiality rating" over "rating") is the more specific match
                 k = (hit / len(stok), hit)

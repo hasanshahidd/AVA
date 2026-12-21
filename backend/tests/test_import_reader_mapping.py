@@ -148,3 +148,10 @@ def test_multi_cve_cell_keeps_the_list():
     rec, extra = {"cve_id": "CVE-2021-0001, CVE-2021-0002"}, {}
     split_multi_cve(rec, extra)
     assert rec["cve_id"] == "CVE-2021-0001" and extra["CVEs"] == "CVE-2021-0001, CVE-2021-0002"
+
+
+def test_a_shared_generic_word_alone_does_not_map_a_column():
+    g = M.guess_mapping(["Last Patch Date", "Purchase Date", "Machine Name"])
+    assert g["Last Patch Date"]["field"] is None          # not purchase_date: kept as an extra column
+    assert g["Purchase Date"]["field"] == "purchase_date"
+    assert g["Machine Name"]["field"] == "host_name"
