@@ -7,11 +7,11 @@
  * `view`. Each view is a self-contained panel (own data fetching + layout).
  */
 
-import CisDashboard from './CisDashboard';
+import CisEstateDashboard from './dash/CisEstateDashboard';
 import CisHierarchy from './CisHierarchy';
 
 type CisView = 'dashboard' | 'hierarchy';
 
 export default function CisBenchmark({ view = 'dashboard' }: { view?: CisView }) {
-  return view === 'dashboard' ? <CisDashboard /> : <CisHierarchy />;
+  return view === 'dashboard' ? <CisEstateDashboard /> : <CisHierarchy />;
 }
