@@ -321,6 +321,8 @@ app.include_router(entity_extras_router.router)
 app.include_router(risk_posture_router)
 app.include_router(onboarding_router)
 app.include_router(asset_discovery_router)
+from .modules.cis_dashboard.router import router as cis_dashboard_router   # noqa: E402 - before the /{plugin_id} routes
+app.include_router(cis_dashboard_router)
 app.include_router(compliance_plugins_router)
 # Automation control library — SOC 2 quantitative + framework-aware control
 # libraries over the SCF catalog. `common` MUST be registered before the
