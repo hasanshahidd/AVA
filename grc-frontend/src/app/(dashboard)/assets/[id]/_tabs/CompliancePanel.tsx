@@ -55,6 +55,7 @@ import { ScanLogins } from '@/components/assets/ScanLogins';
 import { usePermissions } from '@/hooks/usePermissions';
 import { NewTicketDialog } from '../../../helpdesk/_newticket';
 import type { CiLite } from '../../../helpdesk/_ci';
+import AssetCisOverview from './cis/AssetCisOverview';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -833,6 +834,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
 
   return (
     <div className={wrap}>
+      <AssetCisOverview assetId={asset.id} />
       <ScanLogins assetId={asset.id} />
       {/* ── "Connect this asset" CTA — browser variant (scans run through host) ── */}
       {selfIpPeersQ.data && !selfIsConnected && isBrowserAsset && (() => {

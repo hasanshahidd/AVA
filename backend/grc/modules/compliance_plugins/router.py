@@ -3950,6 +3950,8 @@ def _do_scan_all(
     asset whose benchmark it came from (so peer pages show "scanned" too).
     """
     include_peer_asset_ids = include_peer_asset_ids or []
+    import uuid
+    scan_session_id = uuid.uuid4().hex   # every row of this scan (incl. the agent's pending rows) carries it
     from .services.strict_matcher import runnable_check_clauses
     q = db.query(CompliancePlugin).filter(
         (CompliancePlugin.tenant_id.is_(None)) | (CompliancePlugin.tenant_id == tenant_id),
@@ -4313,7 +4315,8 @@ def _do_scan_all(
                 summary=(f"Not checked: this rule needs a {_pl.runner_type} login, and this asset is scanned through "
                          f"its {getattr(_cn, 'integration_type', None) or 'current'} connection."))
             try:
-                _r = record_result(db, tenant_id=tenant_id, user_id=current_user.id, plugin=_pl, asset=_as, result=_res)
+                _r = record_result(db, tenant_id=tenant_id, user_id=current_user.id, plugin=_pl, asset=_as, result=_res,
+                                   scan_session_id=scan_session_id)
                 runs.append(_run_to_dict(_r, _pl, _as, _cn, triggered_by_user=current_user))
             except Exception:  # noqa: BLE001 - one bad row must not stop the scan
                 logger.exception("scan_all: could not record the result of rule %s", _pl.id)
@@ -4354,6 +4357,7 @@ def _do_scan_all(
                 connection=conn,
                 triggered_by="scan_all",
                 attributed_to_asset=attributed_asset,
+                scan_session_id=scan_session_id,
             )
             # Build the response-dict view inside the worker session so
             # all lazy attrs are resolved before we close the session.
