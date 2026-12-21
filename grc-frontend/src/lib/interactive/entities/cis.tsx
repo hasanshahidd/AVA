@@ -1,5 +1,5 @@
 /**
- * CIS hardening — two entities behind the CIS dashboard (assets/_cis/CisDashboard.tsx), which counts
+ * CIS hardening — two entities behind the CIS drills (home dashboard, compliance plugins), which count
  * through the same `applyCisAssetFilters` / `applyCisResultFilters`, so a tile number IS its drawer total.
  *
  * cisAssets  — one row per inventory asset as GET /compliance-plugins/assets-overview lists it.

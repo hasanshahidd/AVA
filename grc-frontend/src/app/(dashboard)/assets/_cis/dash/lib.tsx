@@ -83,7 +83,8 @@ export function when(s?: string | null, withTime = false) {
   return withTime ? `${date} ${t}` : date;
 }
 export const dur = (s?: number | null) => (s == null ? '—' : s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} m ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} m`);
-export const benchShort = (b?: string | null) => (b || '—').replace(/^CIS[_ ]/i, '').replace(/_Benchmark/i, '').replace(/_/g, ' ');
+export const benchShort = (b?: string | null) => (b || '—').replace(/^CIS[_ ]/i, '').replace(/[_ ]Benchmark/i, '').replace(/_/g, ' ')
+  .replace(/^Microsoft /, '').replace(/^Red Hat Enterprise Linux/, 'RHEL');
 export const sectionLabel = (s?: string | null) => (!s || s === '-' ? 'No CIS number' : `Section ${s}`);
 export const TRIGGER: Record<string, string> = {
   scan_all: 'Scan', manual: 'Rescan / answer', agent: 'Agent scan', soc2_automation: 'Automation',
@@ -102,8 +103,10 @@ export function TipLayer() {
     const hide = (e: Event) => { if ((e.target as HTMLElement | null)?.closest?.('[data-tip]')) setTip(null); };
     document.addEventListener('mouseover', show); document.addEventListener('focusin', show);
     document.addEventListener('mouseout', hide); document.addEventListener('focusout', hide);
-    window.addEventListener('scroll', () => setTip(null), true);
+    const off = () => setTip(null);
+    window.addEventListener('scroll', off, true);
     return () => {
+      window.removeEventListener('scroll', off, true);
       document.removeEventListener('mouseover', show); document.removeEventListener('focusin', show);
       document.removeEventListener('mouseout', hide); document.removeEventListener('focusout', hide);
     };

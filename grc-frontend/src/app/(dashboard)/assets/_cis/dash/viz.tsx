@@ -83,8 +83,8 @@ export const Track = ({ v, color, w = '100%', h = 8, tip }: { v: number | null |
 );
 
 /** Every asset's score as a dot on 0-100 (the spread, not only the mean), with a mean tick. */
-export function DotStrip({ scores, mean, onPick }: { scores: [number, number | null, string][]; mean: number | null; onPick?: (id: number) => void }) {
-  const w = 220, h = 26;
+export function DotStrip({ scores, mean, onPick, w = 220 }: { scores: [number, number | null, string][]; mean: number | null; onPick?: (id: number) => void; w?: number }) {
+  const h = 26;
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`${scores.length} asset scores`}>
       <line x1={2} x2={w - 2} y1={h / 2} y2={h / 2} stroke={T.border} />

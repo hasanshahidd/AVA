@@ -19,7 +19,8 @@ export default function CisEstateDashboard() {
   const [rule, setRule] = useState<number | null>(null);
   const summary = useDash<any>('summary', f.params);
   const trend = useDash<{ points: any[] }>('trend', { ...f.params, days: '90' });
-  const bench = useDash<any[]>('by-benchmark', f.params);
+  const benchQ = useDash<{ benchmarks: any[] }>('by-benchmark', f.params);
+  const bench = { data: benchQ.data?.benchmarks, isLoading: benchQ.isLoading };
   const unfiltered = useDash<any>('summary', {}, f.value && Object.keys(f.value).length > 0);
   const groups = useMemo(() => filterGroups({ summary: unfiltered.data ?? summary.data, benchmarks: bench.data }),
     [unfiltered.data, summary.data, bench.data]);

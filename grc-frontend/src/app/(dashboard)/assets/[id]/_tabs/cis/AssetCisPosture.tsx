@@ -25,7 +25,7 @@ export function AssetCisPosture({ assetId }: { assetId: number }) {
   const m = METHOD[p.last_method];
   return (
     <Card title="CIS posture" sub={`${benchShort(p.matched_benchmark)} · ${nfmt(p.applicable)} applicable rules`}>
-      <div className="mt-2 grid grid-cols-1 gap-5 lg:grid-cols-[auto_1fr_1.1fr]">
+      <div className="mt-2 grid grid-cols-1 gap-5 md:grid-cols-[auto_1fr]">
         <div className="flex items-center gap-4">
           <Ring score={p.score} size={118} />
           <div className="flex flex-col gap-1.5 text-[11.5px] text-[#64748B]">
@@ -50,18 +50,18 @@ export function AssetCisPosture({ assetId }: { assetId: number }) {
           <div className="mt-2 flex flex-wrap gap-2">
             {sev?.critical > 0 && <Pill tone={{ label: '', c: '#B91C1C', ink: '#991B1B', bg: '#FDECEC' }}>{sev.critical} critical failing</Pill>}
             {sev?.high > 0 && <Pill tone={{ label: '', c: '#EA580C', ink: '#9A3412', bg: '#FFF1E6' }}>{sev.high} high failing</Pill>}
-            {(errors as any[]).slice(0, 2).map((e) => <Pill key={e.code} tone={STATUS.error}>{e.checks} errors: {e.label}</Pill>)}
+            {(errors as any[]).slice(0, 2).map((e) => <Pill key={e.code} tone={STATUS.error}>{e.checks} {e.checks === 1 ? 'error' : 'errors'}: {e.label}</Pill>)}
           </div>
         </div>
-        <div className="min-w-0">
+        <div className="min-w-0 md:col-span-2">
           <p className="m-0 mb-1 text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#64748B]">By section · tick = before the latest run</p>
           {!sections.length ? <p className="m-0 text-[12px] text-[#94A3B8]">No section data.</p> : (
-            <ul className="m-0 flex max-h-[170px] list-none flex-col gap-1 overflow-y-auto p-0 pr-1">
+            <ul className="m-0 grid list-none grid-cols-1 gap-x-8 gap-y-1 p-0 sm:grid-cols-2">
               {(sections as any[]).map((s) => (
-                <li key={s.section} className="grid grid-cols-[110px_1fr_44px] items-center gap-2 text-[11.5px]"
+                <li key={s.section} className="grid grid-cols-[100px_1fr_36px] items-center gap-2 text-[11.5px]"
                   data-tip={`${sectionLabel(s.section)}: ${s.passed} passed · ${s.failed} failed · ${s.other} other${s.was_score != null && s.was_score !== s.score ? `\nwas ${pct(s.was_score)} before the latest run` : ''}`}>
                   <span className="truncate text-[#334155]">{sectionLabel(s.section)}</span>
-                  <span className="relative"><Track v={s.score} />{s.was_score != null && s.was_score !== s.score && <i className="absolute top-[-2px] h-[12px] w-[2px] bg-[#0F172A]" style={{ left: `${s.was_score}%` }} />}</span>
+                  <div className="relative"><Track v={s.score} />{s.was_score != null && s.was_score !== s.score && <i className="absolute top-[-2px] h-[12px] w-[2px] bg-[#0F172A]" style={{ left: `${s.was_score}%` }} />}</div>
                   <b className="text-right tabular-nums">{s.score == null ? '—' : Math.round(s.score)}</b>
                 </li>
               ))}

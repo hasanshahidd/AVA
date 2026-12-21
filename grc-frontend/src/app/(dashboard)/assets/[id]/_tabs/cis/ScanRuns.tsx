@@ -54,7 +54,7 @@ function RunDiff({ assetId, run }: { assetId: number; run: Run }) {
   return (
     <div className="rounded-[10px] bg-[#F8FAFC] p-3">
       <p className="m-0 mb-2 text-[11.5px] text-[#64748B]">Against each rule's verdict before this run{q.data.previous ? ` (last full picture: run #${q.data.previous.seq}, ${when(q.data.previous.started_at)})` : ' (first run: nothing to compare)'}</p>
-      <div className="flex flex-col gap-4 md:flex-row">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
         {block('Newly failing', q.data.newly_failing, '#991B1B')}
         {block('Newly passing', q.data.newly_passing, '#047857')}
         {block('Other changes', q.data.other_flips.map((r: any) => ({ ...r, title: `${STATUS[r.before]?.label ?? r.before ?? 'none'} → ${STATUS[r.after]?.label ?? r.after}: ${r.title}` })), '#475569')}
@@ -119,9 +119,9 @@ export function ScanRuns({ assetId }: { assetId: number }) {
       {q.isLoading ? <Loading rows={6} /> : !runs.length ? <Empty compact title="No scan yet" body="The first scan starts the history." /> : <>
         <RunsChart runs={runs} />
         <div className="mt-2 overflow-x-auto">
-          <table className="w-full min-w-[980px] border-collapse text-[12px]" aria-label="Scan runs">
+          <table className="w-full min-w-[700px] border-collapse text-[12px]" aria-label="Scan runs">
             <thead><tr className="border-b border-[#E2E5EC] text-left text-[10.5px] font-semibold uppercase tracking-[.06em] text-[#64748B]">
-              {['', 'Run', 'When', 'Method · by', 'Duration', 'Rules', 'Pass · fail · error · N/A', 'Score', 'Change', 'Flips'].map((h) => <th key={h} scope="col" className="py-1.5 pr-2 font-semibold">{h}</th>)}
+              {['', 'Run', 'When · took', 'Method · by', 'Rules', 'Pass · fail · error · N/A', 'Score', 'Change', 'Flips'].map((h) => <th key={h} scope="col" className="py-1.5 pr-2 font-semibold">{h}</th>)}
             </tr></thead>
             <tbody>
               {runs.map((r) => {
@@ -132,17 +132,16 @@ export function ScanRuns({ assetId }: { assetId: number }) {
                       <td className="py-2 pr-1"><button type="button" aria-expanded={isOpen} aria-label={`Show what run ${r.seq} changed`} onClick={(e) => { e.stopPropagation(); setOpen(isOpen ? null : r.session_key); }}
                         className="grid h-6 w-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-[#64748B] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]">{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></td>
                       <td className="pr-2 font-semibold tabular-nums">#{r.seq}{r.is_partial && <span className="ml-1"><Pill tone={STATUS.pending} dot={false}>partial</Pill></span>}{!r.settled && <span className="ml-1"><Pill tone={STATUS.running} dot={false}>running</Pill></span>}</td>
-                      <td className="pr-2">{when(r.started_at, true)}</td>
+                      <td className="pr-2">{when(r.started_at, true)}<div className="text-[11px] text-[#64748B]">{dur(r.duration_s)}</div></td>
                       <td className="pr-2"><span className="inline-flex items-center gap-1"><i className="h-[7px] w-[7px] rounded-full" style={{ background: m?.c }} />{m?.label ?? r.method}{r.mixed_method ? ' + mixed' : ''}</span>
                         <div className="text-[11px] text-[#64748B]">{r.triggered_by_name || TRIGGER[r.triggered_by ?? ''] || (r.inferred ? 'grouped by time' : '—')}{r.connection_name ? ` · ${r.connection_name}` : ''}</div></td>
-                      <td className="pr-2 tabular-nums">{dur(r.duration_s)}</td>
                       <td className="pr-2 tabular-nums">{nfmt(r.rules_checked)}</td>
-                      <td className="pr-2"><MiniStack w={120} parts={[{ k: 'passed', n: r.run_passed }, { k: 'failed', n: r.run_failed }, { k: 'error', n: r.run_error }, { k: 'skipped', n: r.run_na }]} /></td>
+                      <td className="pr-2"><MiniStack w={100} parts={[{ k: 'passed', n: r.run_passed }, { k: 'failed', n: r.run_failed }, { k: 'error', n: r.run_error }, { k: 'skipped', n: r.run_na }]} /></td>
                       <td className="pr-2"><b className="tabular-nums" style={{ color: bandTone(r.score_after).ink }}>{pct(r.score_after)}</b></td>
                       <td className="pr-2"><Delta v={r.change} first={r.seq === 1} /></td>
                       <td className="text-[11px]"><span className="text-[#991B1B]">+{r.newly_failed} failing</span> · <span className="text-[#047857]">{r.newly_fixed} fixed</span>{r.newly_errored ? <> · <span className="text-[#64748B]">{r.newly_errored} errored</span></> : null}</td>
                     </tr>
-                    {isOpen && <tr><td colSpan={10} className="py-2"><RunDiff assetId={assetId} run={r} /></td></tr>}
+                    {isOpen && <tr><td colSpan={9} className="py-2"><RunDiff assetId={assetId} run={r} /></td></tr>}
                   </Fragment>
                 );
               })}

@@ -94,7 +94,7 @@ export function MoversCard({ params }: { params: Record<string, string> }) {
         <div key={r.id} tabIndex={0} role="button" onClick={() => openAsset(router, r.id)} onKeyDown={(e) => e.key === 'Enter' && openAsset(router, r.id)}
           className="grid cursor-pointer grid-cols-[1fr_90px_90px_64px] items-center gap-2 border-b border-[#EEF1F5] py-2 text-[12px] last:border-0 hover:bg-[#F6F7FB] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]">
           <div className="min-w-0"><p className="m-0 truncate font-semibold">{r.name}</p><p className="m-0 truncate text-[11px] text-[#64748B]">{r.os_normalized || '—'} · {r.criticality}</p></div>
-          <Spark values={r.points} w={86} h={24} color={up ? '#047857' : '#B91C1C'} dirColor={false} tip={`Scores in the window: ${r.points.join(' → ')}`} />
+          <Spark values={[r.start_score, ...r.points]} w={86} h={24} color={up ? '#047857' : '#B91C1C'} dirColor={false} tip={`Before the window: ${r.start_score}\nIn the window: ${r.points.join(' → ')}`} />
           <span className="tabular-nums text-[#64748B]">{r.start_score.toFixed(1)} → <Score v={r.end_score} /></span>
           <Delta v={r.change} />
         </div>

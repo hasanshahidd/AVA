@@ -56,7 +56,7 @@ export const LEVELS: Level[] = [
   L('risk-asset', 'Risk Posture', 'Asset detail', /^\/risk-posture\/asset\/(\d+)$/, { mode: 'records', scope: "this asset's open vulnerabilities", noun: 'vulnerabilities on this asset', types: ['findings'], base: (m) => `has:assets(id=${m[1]})` }),
 
   own('inv-register', 'Inventory', 'Register', /^\/assets$/, 'assets in the inventory register', { tab: ['inventory'] }),
-  L('inv-cis-dash', 'Inventory', 'CIS dashboard', /^\/assets$/, { when: { tab: ['cis'], cis: ['', 'dashboard'] }, mode: 'records', pf: 'cisAssets', chips: true, scope: 'the assets behind the CIS dashboard', types: ['cis_rules'] }),
+  L('inv-cis-dash', 'Inventory', 'CIS dashboard', /^\/assets$/, { when: { tab: ['cis'], cis: ['', 'dashboard'] }, scope: 'assets and CIS rules (the dashboard filters with its own Filters button)', types: ['assets', 'cis_rules'] }),
   L('inv-cis', 'Inventory', 'CIS', /^\/assets$/, { when: { tab: ['cis'] }, scope: 'the CIS rule library', noun: 'CIS rules', types: ['cis_rules'] }),
   L('inv-history', 'Inventory', 'History', /^\/assets$/, { when: { tab: ['history'] }, scope: 'assets (open one for its change history)', noun: 'assets', types: ['assets'] }),
   own('inv-software', 'Inventory', 'Software', /^\/assets$/, 'software installed on your assets', { tab: ['software'] }),

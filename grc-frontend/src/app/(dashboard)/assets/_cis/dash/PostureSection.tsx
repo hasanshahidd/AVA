@@ -103,7 +103,8 @@ export function TrendCard({ params }: { params: Record<string, string> }) {
   const y = (v: number) => top + lineH - ((v - lo) / (hi - lo || 1)) * lineH;
   const maxBar = Math.max(1, ...pts.map((p) => p.crit_high));
   const line = pts.map((p, i) => (p.score == null ? null : `${x(i)},${y(p.score)}`)).filter(Boolean).join(' ');
-  const jumps = pts.map((p, i) => ({ i, n: i ? p.scanned - pts[i - 1].scanned : 0 })).filter((j) => j.i > 0 && j.n >= Math.max(2, (pts[j.i - 1]?.scanned || 0) * 0.05));
+  const jumps = pts.map((p, i) => ({ i, n: i ? p.scanned - pts[i - 1].scanned : 0 })).filter((j) => j.i > 0 && j.n >= Math.max(2, (pts[j.i - 1]?.scanned || 0) * 0.05))
+    .reduce<{ i: number; n: number; label: boolean }[]>((acc, j) => [...acc, { ...j, label: !acc.some((k) => k.label && Math.abs(x(k.i) - x(j.i)) < 110) }], []);
   return (
     <Card title="Hardening over time" busy={q.isFetching}
       sub="Line: estate pass %. Bars: failing critical + high checks. Coverage jumps are marked, so newly scanned assets are not read as lost posture."
@@ -112,7 +113,8 @@ export function TrendCard({ params }: { params: Record<string, string> }) {
         <svg viewBox={`0 0 ${W} ${H}`} width="100%" className="mt-2" role="img" aria-label="Estate pass % per day">
           {[lo, (lo + hi) / 2, hi].map((v) => <g key={v}><line x1={left} x2={W - 8} y1={y(v)} y2={y(v)} stroke={T.track} /><text x={0} y={y(v) + 4} fontSize={10} fill={T.faint}>{Math.round(v)}%</text></g>)}
           {jumps.map((j) => <g key={j.i}><line x1={x(j.i)} x2={x(j.i)} y1={top} y2={barTop + barH} stroke={T.faint} strokeDasharray="3 3" />
-            <text x={x(j.i) + 4} y={top + 8} fontSize={10} fill={T.muted}>+{j.n} hosts scanned</text></g>)}
+            {j.label && <text x={x(j.i) + 4} y={top + 8} fontSize={10} fill={T.muted}>+{j.n} hosts scanned</text>}
+            <rect x={x(j.i) - 4} y={top} width={8} height={barTop + barH - top} fill="transparent" data-tip={`${pts[j.i].day}: ${j.n} more hosts scanned (coverage, not posture)`} /></g>)}
           {pts.map((p, i) => <rect key={p.day} x={x(i) - 2} y={barTop + barH - (p.crit_high / maxBar) * barH} width={Math.max(2, (W - left) / pts.length - 2)} height={(p.crit_high / maxBar) * barH} fill="#FCA5A5" opacity={0.7} />)}
           <polyline points={line} fill="none" stroke={T.base} strokeWidth={2} strokeLinejoin="round" />
           {pts.map((p, i) => p.score != null && <rect key={`h${p.day}`} x={x(i) - (W - left) / pts.length / 2} y={top} width={(W - left) / pts.length} height={barTop + barH - top} fill="transparent" tabIndex={-1}

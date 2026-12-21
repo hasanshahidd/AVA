@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { Download, X } from 'lucide-react';
 import { compliancePluginsApi } from '@/lib/api';
 import { Empty, Loading, Pill, nfmt } from '../../../dashboard/_components/kit';
-import { benchShort, cap, critTone, METHOD, sectionLabel, sevTone, STATUS, useDash, when } from './lib';
+import { benchShort, cap, critTone, CRIT_ORDER, METHOD, sectionLabel, sevTone, STATUS, useDash, when } from './lib';
 import { Spark } from './viz';
 import { openAsset } from './AssetsSection';
 
@@ -67,14 +67,14 @@ export function RuleDrawer({ pluginId, params, onClose }: { pluginId: number; pa
               <div key={l} className="rounded-[10px] px-3 py-2" style={{ background: tone.bg }}><p className="m-0 text-[11px]" style={{ color: tone.ink }}>{l}</p><p className="m-0 text-[18px] font-semibold tabular-nums text-[#0F172A]">{nfmt(n)}</p></div>
             ))}
           </div>}
-          {info.data && <div className="mt-4 grid grid-cols-[1fr_200px] gap-4">
+          {info.data && <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-[1fr_190px]">
             <div>
               <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#64748B]">Hosts failing · last 90 days</p>
-              <Spark values={hist.map((h) => h.failing)} w={360} h={56} color="#B91C1C" dirColor={false} tip={`${hist[0]?.day}: ${hist[0]?.failing ?? '—'} failing → today: ${hist[hist.length - 1]?.failing ?? '—'}`} />
+              <Spark values={hist.map((h) => h.failing)} w={330} h={56} color="#B91C1C" dirColor={false} tip={`${hist[0]?.day}: ${hist[0]?.failing ?? '—'} failing → today: ${hist[hist.length - 1]?.failing ?? '—'}`} />
             </div>
             <div>
               <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#64748B]">Failing by criticality</p>
-              {(info.data.by_criticality as any[]).map((c) => (
+              {[...(info.data.by_criticality as any[])].sort((a, b) => CRIT_ORDER.indexOf(a.criticality) - CRIT_ORDER.indexOf(b.criticality)).map((c) => (
                 <div key={c.criticality} className="mt-1 flex items-center gap-2 text-[11.5px]"><span className="w-[70px]"><Pill tone={critTone(c.criticality)} /></span>
                   <b className="tabular-nums">{c.failing}</b><span className="text-[#94A3B8]">/ {c.measured}</span></div>
               ))}
@@ -96,7 +96,7 @@ export function RuleDrawer({ pluginId, params, onClose }: { pluginId: number; pa
                 <li key={a.asset_id} tabIndex={0} onClick={() => openAsset(router, a.asset_id)} onKeyDown={(e) => e.key === 'Enter' && openAsset(router, a.asset_id)}
                   className={`grid cursor-pointer grid-cols-[1fr_92px_110px] items-start gap-2 border-b border-[#EEF1F5] py-2 text-[12px] hover:bg-[#F6F7FB] ${FOCUS}`}>
                   <div className="min-w-0"><p className="m-0 truncate font-semibold">{a.name}</p>
-                    <p className="m-0 truncate text-[11px] text-[#64748B]">{a.os_normalized || '—'} · {cap(a.criticality)}{a.found ? <> · <span data-tip={a.found}>{a.found}</span></> : null}</p></div>
+                    <p className="m-0 truncate text-[11px] text-[#64748B]">{a.os_normalized || '—'} · {a.criticality === 'unset' ? 'Not set' : cap(a.criticality)}{a.found ? <> · <span data-tip={a.found}>{a.found}</span></> : null}</p></div>
                   <Pill tone={STATUS[a.status] ?? STATUS.pending} />
                   <p className="m-0 text-right text-[11px] text-[#64748B]">{when(a.started_at)} · {METHOD[a.method]?.label ?? a.method}
                     {a.prev_status && a.prev_status !== a.status && <><br /><span className="text-[10.5px]">was {STATUS[a.prev_status]?.label ?? a.prev_status} until {when(a.status_changed_at)}</span></>}</p>
