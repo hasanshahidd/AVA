@@ -35,7 +35,7 @@ def test_only_matches_the_current_matcher_rejects_are_closed(monkeypatch):
         _v(1, 286, "Chrome Remote Desktop@1.0"),                      # wrong match: closed
         _v(2, 286, "Google Chrome@120.0.6099.71"),                    # still matched: kept
         _v(3, 286, "WinRAR 6.11@6.11"),                               # program gone: left to the next scan
-        _v(4, 123, "firefox@120.0+build1-0ubuntu1"),                  # distro package via CPE: closed
+        _v(4, 123, "firefox@120.0+build1-0ubuntu1"),                  # distro package: left to the next scan
         _v(5, 286, "Chrome Remote Desktop@1.0", status="accepted"),   # a decision: kept
         _v(6, 286, "Chrome Remote Desktop@1.0", source="agent:recon"),
         _v(7, 286, "Chrome Remote Desktop@1.0", prefix="AIPT-WIN"),
@@ -44,11 +44,18 @@ def test_only_matches_the_current_matcher_rejects_are_closed(monkeypatch):
     db.commit()
 
     assert rc.close_stale_software_matches(db, [1], budget=2) == 1       # bounded: ids 1-2 looked at
-    assert rc.close_stale_software_matches(db, [1], budget=2) == 1       # continues: 3-4
+    assert rc.close_stale_software_matches(db, [1], budget=2) == 0       # continues: 3-4
     assert rc.close_stale_software_matches(db, [1], budget=2) == 0 and rc._DONE[1] is None
     status = {v.id: v.status for v in db.query(Vulnerability).all()}
-    assert status == {1: "auto_closed_fixed", 2: "open", 3: "open", 4: "auto_closed_fixed", 5: "accepted",
+    assert status == {1: "auto_closed_fixed", 2: "open", 3: "open", 4: "open", 5: "accepted",
                       6: "open", 7: "open", 8: "open"}
     v = db.get(Vulnerability, 1)
     assert v.closed_by == "MATCHER_RECHECK" and v.closure_evidence["basis"] == "software_not_matched_any_more"
     assert v.closure_evidence["asset_id"] == 286 and v.closed_at is not None
+
+
+def test_linux_package_lists_are_recognised():
+    from grc.modules.pentest import sw_match
+    assert sw_match.from_distro_list(DEB, "linux")
+    assert sw_match.from_distro_list({"name": "nginx", "version": "1.26.3-3", "source": "agentless"}, "linux")
+    assert not sw_match.from_distro_list(CHROME, "windows")
