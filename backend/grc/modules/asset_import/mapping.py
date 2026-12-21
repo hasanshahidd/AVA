@@ -37,30 +37,45 @@ CANONICAL_FIELDS: Dict[str, Dict[str, Any]] = {
                                 "asset class", "device type"]},
     "criticality":     {"label": "Criticality",
                         "syn": ["criticality", "priority", "importance", "business criticality",
-                                "tier", "rating", "risk rating"]},
+                                "tier", "rating", "risk rating", "criticality level", "asset criticality"]},
+    "criticality_override_reason": {"label": "Criticality reason",
+                        "syn": ["criticality override reason", "override reason", "criticality reason"]},
     "environment":     {"label": "Environment",
                         "syn": ["environment", "env", "stage", "deployment", "zone"]},
     "os_family":       {"label": "Operating system",
                         "syn": ["os", "operating system", "platform", "os family", "os name",
-                                "os version", "firmware"]},
+                                "firmware"]},
+    "os_version":      {"label": "OS version",
+                        "syn": ["os version", "os ver", "os release", "os build", "os level",
+                                "operating system version"]},
+    "internet_facing": {"label": "Internet facing",
+                        "syn": ["internet facing", "public facing", "external facing", "internet exposed",
+                                "exposed to internet"]},
+    "network_segment": {"label": "Network segment",
+                        "syn": ["network segment", "vlan", "network zone", "subnet"]},
+    "compliance_scope": {"label": "Compliance scope",
+                        "syn": ["compliance scope", "compliance", "regulatory scope", "frameworks",
+                                "in scope frameworks"]},
+    "cde_environment": {"label": "Card data environment (CDE)",
+                        "syn": ["cde environment", "cde", "in cde", "pci cde", "cardholder data environment"]},
     "data_classification": {"label": "Data classification",
                         "syn": ["data classification", "classification", "data class", "sensitivity",
                                 "confidentiality level", "info class", "data sensitivity"]},
     "owner":           {"label": "Owner",
                         "syn": ["owner", "asset owner", "responsible", "custodian", "contact",
-                                "owner email", "poc", "steward"]},
+                                "owner email", "poc", "steward", "owner name", "owned by"]},
     "location":        {"label": "Location",
                         "syn": ["location", "site", "datacenter", "data center", "region",
                                 "facility", "building", "rack"]},
     "business_function": {"label": "Business function",
-                        "syn": ["business function", "function", "business unit",
+                        "syn": ["business function", "function",
                                 "service", "role", "application role"]},
     "confidentiality": {"label": "Confidentiality (C)",
-                        "syn": ["confidentiality", "conf", "cia c", "c rating"]},
+                        "syn": ["confidentiality", "conf", "cia c", "c rating", "confidentiality rating"]},
     "integrity":       {"label": "Integrity (I)",
-                        "syn": ["integrity", "cia i", "i rating"]},
+                        "syn": ["integrity", "cia i", "i rating", "integrity rating"]},
     "availability":    {"label": "Availability (A)",
-                        "syn": ["availability", "avail", "cia a", "a rating", "uptime tier"]},
+                        "syn": ["availability", "avail", "cia a", "a rating", "uptime tier", "availability rating"]},
     "status":          {"label": "Status",
                         "syn": ["status", "state", "operational status"]},
     "lifecycle_state": {"label": "Lifecycle",
@@ -76,7 +91,8 @@ CANONICAL_FIELDS: Dict[str, Dict[str, Any]] = {
     "vendor":          {"label": "Vendor",
                         "syn": ["vendor", "supplier", "provider", "reseller"]},
     "department":      {"label": "Department",
-                        "syn": ["department", "dept", "division", "org unit", "organizational unit", "cost center"]},
+                        "syn": ["department", "dept", "division", "org unit", "organizational unit", "cost center",
+                                "business unit", "line of business"]},
     "assigned_user":   {"label": "Assigned user",
                         "syn": ["assigned user", "assigned to", "end user", "primary user", "used by", "assignee", "user"]},
     "owning_team":     {"label": "Owning team",
@@ -122,11 +138,19 @@ VULN_FIELDS: Dict[str, Dict[str, Any]] = {
     "affected_host": {"label": "Affected host / asset",
                     "syn": ["host", "hostname", "host name", "affected host", "ip", "ip address",
                             "asset", "affected asset", "target", "device", "affected system", "fqdn"]},
-    "affected_component": {"label": "Component / port / URL",
-                    "syn": ["component", "affected component", "service", "port", "url", "endpoint", "location"]},
+    "affected_component": {"label": "Component / service",
+                    "syn": ["component", "affected component", "service", "location", "application",
+                            "affected technology"]},
+    "affected_port": {"label": "Port",
+                    "syn": ["port", "affected port", "port number"]},
+    "affected_url": {"label": "URL",
+                    "syn": ["url", "affected url", "uri", "endpoint"]},
     "description": {"label": "Description",
-                    "syn": ["description", "details", "synopsis", "finding description", "summary",
-                            "notes", "note", "comment", "comments", "observation", "finding details"]},
+                    "syn": ["description", "details", "finding description", "summary",
+                            "notes", "note", "comment", "comments", "observation", "finding details",
+                            "vulnerability description"]},
+    "evidence":    {"label": "Evidence / scanner output",
+                    "syn": ["evidence", "proof", "plugin output", "output", "poc"]},
     "recommendation": {"label": "Recommendation / remediation",
                     "syn": ["recommendation", "remediation", "solution", "fix", "mitigation", "resolution"]},
 }
@@ -164,11 +188,12 @@ def _syn_index(fields: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
     return got
 
 
-def detect_header_row(grid: List[List[Any]], scan: int = 15,
-                      fields: Optional[Dict[str, Dict[str, Any]]] = None) -> int:
-    """Index of the row most likely to be the header. Clients prepend titles /
-    logos / blank rows, so header != row 0 in the real world. We score each of
-    the first `scan` rows by how many cells look like known field names."""
+def best_header_row(grid: List[List[Any]], scan: int = 15,
+                    fields: Optional[Dict[str, Dict[str, Any]]] = None) -> tuple:
+    """(index, score) of the row most likely to be the header. Clients prepend
+    titles / logos / blank rows, so header != row 0 in the real world. We score
+    each of the first `scan` rows by how many cells look like known field names;
+    the score also ranks the sheets of a workbook against each other."""
     idx = _syn_index(fields or CANONICAL_FIELDS)
     best_i, best_score = 0, -1.0
     for i, row in enumerate(grid[:scan]):
@@ -181,7 +206,12 @@ def detect_header_row(grid: List[List[Any]], scan: int = 15,
         score = known * 3 + len(cells) * 0.1 + shortish * 0.05
         if score > best_score:
             best_score, best_i = score, i
-    return best_i
+    return best_i, best_score
+
+
+def detect_header_row(grid: List[List[Any]], scan: int = 15,
+                      fields: Optional[Dict[str, Dict[str, Any]]] = None) -> int:
+    return best_header_row(grid, scan, fields)[0]
 
 
 def _infer_from_values(values: List[Any]) -> Optional[str]:
@@ -216,7 +246,6 @@ def guess_mapping(headers: List[Any], columns: Optional[List[List[Any]]] = None,
     idx = _syn_index(fields)
     columns = columns or [[] for _ in headers]
     out: Dict[str, Dict[str, Any]] = {}
-    taken: Dict[str, float] = {}  # field -> best confidence already assigned
     for i, h in enumerate(headers):
         key = str(h)
         nh = _norm(h)
@@ -227,27 +256,35 @@ def guess_mapping(headers: List[Any], columns: Optional[List[List[Any]]] = None,
         if nh in idx:
             field, conf, why = idx[nh], 0.98, "exact header match"
         else:
-            best_f, best_ov = None, 0.0
+            best_f, best_key = None, (0.0, 0)
             htok = set(nh.split())
             for syn, f in idx.items():
                 stok = set(syn.split())
                 if not stok:
                     continue
-                ov = len(htok & stok) / len(stok)
-                if ov > best_ov:
-                    best_ov, best_f = ov, f
-            if best_f and best_ov >= 0.5:
-                field, conf, why = best_f, round(0.5 + 0.3 * best_ov, 2), "header keyword match"
+                hit = len(htok & stok)
+                # more of the synonym covered wins; on a tie the synonym sharing more words
+                # ("confidentiality rating" over "rating") is the more specific match
+                k = (hit / len(stok), hit)
+                if k > best_key:
+                    best_key, best_f = k, f
+            if best_f and best_key[0] >= 0.5:
+                field, conf, why = best_f, round(0.5 + 0.3 * best_key[0], 2), "header keyword match"
             else:
                 inferred = _infer_from_values(columns[i] if i < len(columns) else [])
                 if inferred and inferred in fields:   # only accept an inferred field valid for this kind
                     field, conf, why = inferred, 0.55, "matched by column values"
-        # if two columns claim the same field, keep the stronger one mapped
-        if field and taken.get(field, 0.0) >= conf:
-            field, conf, why = None, 0.0, "duplicate of a stronger column — set manually"
-        elif field:
-            taken[field] = conf
         out[key] = {"field": field, "confidence": conf, "why": why}
+    # two columns claiming one field: the strongest keeps it (first on a tie), the rest
+    # are left unmapped so the user sees them and their data is kept as extra columns
+    best: Dict[str, str] = {}
+    for key, g in out.items():
+        f = g["field"]
+        if f and (f not in best or g["confidence"] > out[best[f]]["confidence"]):
+            best[f] = key
+    for key, g in out.items():
+        if g["field"] and best[g["field"]] != key:
+            out[key] = {"field": None, "confidence": 0.0, "why": "duplicate of a stronger column — set manually"}
     return out
 
 
@@ -379,7 +416,74 @@ def normalize_value(field: str, raw: Any) -> Any:
             return None
     if field in ("purchase_date", "warranty_expiry", "eol_date"):
         return _parse_date(raw)
+    if field in ("internet_facing", "cde_environment"):
+        return _BOOL.get(s.lower())
+    if field == "compliance_scope":
+        return [p.strip() for p in re.split(r"[,;|/\n]", s) if p.strip()] or None
+    if field == "affected_port":
+        m = re.match(r"\d+", s)
+        return int(m.group(0)) if m and 0 < int(m.group(0)) < 65536 else None
     return s
+
+
+_BOOL = {"true": True, "yes": True, "y": True, "1": True, "x": True,
+         "false": False, "no": False, "n": False, "0": False}
+
+# Our own import template (GET /assets/template/download): header, description, example.
+# Its headers must map 1:1 and its description + example rows must never become assets.
+TEMPLATE_COLUMNS = [
+    # ── Identity ────────────────────────────────────────────────────
+    ("name",                   "Asset Name (Required)", "ERP System"),
+    ("description",            "Description", "Enterprise Resource Planning system for finance and operations"),
+    ("asset_type",             "Asset Type (Required: application/infrastructure/data/cloud/third_party)", "application"),
+    ("host_name",              "Host Name / FQDN", "erp-prod-01.example.com"),
+    ("ip_address",             "IP Address", "10.20.30.40"),
+    ("vendor",                 "Vendor", "SAP"),
+    ("location",               "Location", "Primary Data Center"),
+    # ── OS (drives CIS rule matching) ───────────────────────────────
+    ("operating_system",       "Operating System (e.g. 'Microsoft Windows Server 2019', 'Ubuntu 22.04', 'VMware ESXi 7.0') — used to match CIS benchmark rules", "Microsoft Windows Server 2019"),
+    # ── CIA ratings (drive criticality) ─────────────────────────────
+    ("confidentiality_rating", "Confidentiality Rating (1-5)", "4"),
+    ("integrity_rating",       "Integrity Rating (1-5)", "5"),
+    ("availability_rating",    "Availability Rating (1-5)", "5"),
+    # ── Exposure metadata (drive criticality) ───────────────────────
+    ("data_classification",    "Data Classification (public/internal/confidential/restricted)", "confidential"),
+    ("internet_facing",        "Internet Facing (true/false)", "true"),
+    ("business_function",      "Business Function (category id — see catalogue, e.g. payment_processing / authentication_iam / customer_data / other)", "payment_processing"),
+    ("network_segment",        "Network Segment", "dmz"),
+    ("compliance_scope",       "Compliance Scope (comma-separated framework short codes, e.g. PCI-DSS,SWIFT)", "PCI-DSS,SWIFT"),
+    # ── Ownership ───────────────────────────────────────────────────
+    ("owner_name",             "Owner Display Name", "Jane Doe"),
+    ("owning_team",            "Owning Team Name", "Payments Engineering"),
+    # ── Business + lifecycle ────────────────────────────────────────
+    ("valuation",              "Valuation (USD)", "500000"),
+    ("status",                 "Status (active/inactive/decommissioned)", "active"),
+    ("lifecycle_state",        "Lifecycle State (planned/active/maintenance/decommissioned/retired)", "active"),
+    ("cde_environment",        "CDE Environment (true/false)", "false"),
+    # ── Optional criticality override ───────────────────────────────
+    ("criticality",            "Criticality OVERRIDE (low/medium/high/critical) — LEAVE BLANK to let the system calculate from CIA + exposure inputs above", ""),
+    ("criticality_override_reason", "Reason for override (required if Criticality column is filled)", ""),
+]
+_TEMPLATE_DESC = {_norm(h): _norm(d) for h, d, _e in TEMPLATE_COLUMNS}
+# example values that are unique to the example row ("application" / "active" are ordinary data)
+_TEMPLATE_EXAMPLE = {_norm(h): _norm(e) for h, _d, e in TEMPLATE_COLUMNS
+                     if h in ("name", "description", "host_name", "ip_address")}
+
+
+def is_template_marker_row(headers: List[Any], row: List[Any]) -> bool:
+    """True for our template's description row or example row, left in by the user:
+    the description row repeats the column descriptions (at least half its cells),
+    the example row carries at least two of the example's identity values."""
+    filled = desc = example = 0
+    for i, h in enumerate(headers):
+        v = _norm(row[i] if i < len(row) else None)
+        if not v:
+            continue
+        filled += 1
+        nh = _norm(h)
+        desc += v == _TEMPLATE_DESC.get(nh)
+        example += v == _TEMPLATE_EXAMPLE.get(nh)
+    return (desc >= 2 and desc * 2 >= filled) or example >= 2
 
 
 def apply_mapping(headers: List[Any], row: List[Any], field_by_col: Dict[str, str]) -> Dict[str, Any]:
