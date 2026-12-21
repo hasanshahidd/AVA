@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAIVA · CIS Benchmark dashboard (mockup v2)</title>
+<style>
+/* App tokens: grc-frontend/src/app/(dashboard)/dashboard/_components/kit.tsx (T, SEV, FONT, cardCls) */
+:root{
+  --base:#005B96;--strong:#014A81;--soft:#EFF5FA;--soft2:#E3EEF7;--canvas:#EDF0F5;--subtle:#F6F7FB;--border:#E2E5EC;--hair:#F1F3F7;
+  --text:#0F172A;--ink2:#334155;--muted:#64748B;--faint:#94A3B8;--track:#EEF1F5;
+  --ok:#047857;--okbg:#E7F5EE;--warn:#B45309;
+  --crit:#991B1B;--critbg:#FDECEC;--high:#EA580C;--highink:#9A3412;--highbg:#FFF1E7;
+  --med:#F59E0B;--medink:#92400E;--medbg:#FEF4E4;--low:#2563EB;--lowink:#1D4ED8;--lowbg:#E9F0FE;
+  --info:#94A3B8;--infoink:#475569;--infobg:#F1F5F9;--violet:#6A54C9;--violetink:#4C3BA0;--violetbg:#EEEBFA;
+  --shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.04);
+  --shadow-h:0 2px 4px rgba(16,24,40,.05),0 8px 20px rgba(16,24,40,.06);
+  --mono:ui-monospace,'Cascadia Code',Consolas,monospace;
+  --ease:cubic-bezier(.2,.8,.2,1);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--canvas);color:var(--text);font-family:'Poppins','Segoe UI',system-ui,sans-serif;font-size:12px;line-height:1.5;-webkit-font-smoothing:antialiased}
+.num{font-variant-numeric:tabular-nums}.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+a{color:var(--base);text-decoration:none}
+button{font-family:inherit}
+:focus-visible{outline:2px solid var(--base);outline-offset:2px;border-radius:6px}
+[data-tip]{cursor:default}
+[tabindex]{outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){
+  .grow{animation:grow .9s var(--ease) both;transform-origin:left center}
+  @keyframes grow{from{transform:scaleX(0)}}
+  .fade{animation:fade .5s var(--ease) both}
+  @keyframes fade{from{opacity:0;transform:translateY(4px)}}
+}
+.wrap{max-width:1540px;margin:0 auto;padding:0 28px 56px}
+
+/* ---------- chrome ---------- */
+.mocknote{background:#0F172A;color:#CBD5E1;font-size:11px;padding:7px 28px;display:flex;gap:16px;justify-content:space-between}
+.mocknote b{color:#fff;font-weight:600}
+.head{background:#fff;border-bottom:1px solid var(--border);position:sticky;top:0;z-index:20}
+.head-in{max-width:1540px;margin:0 auto;padding:16px 28px 0}
+.crumb{font-size:11px;color:var(--muted)}
+.titlerow{display:flex;align-items:center;gap:14px;margin:3px 0 12px}
+.titlerow h1{margin:0;font-size:20px;letter-spacing:-.02em;font-weight:700}
+.titlerow .sp{flex:1}
+.asof{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.asof i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--okbg)}
+.tabs{display:flex;gap:4px;align-items:flex-end}
+.tab{padding:8px 12px 11px;font-size:12.5px;color:var(--muted);font-weight:500;border-bottom:2px solid transparent}
+.tab.on{color:var(--base);border-color:var(--base);font-weight:600}
+.tabs .sp{flex:1}
+.seg{display:inline-flex;background:var(--track);border-radius:10px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;padding:5px 12px;border-radius:8px;font-size:11.5px;font-weight:500;color:var(--muted);cursor:pointer;transition:background .2s,color .2s}
+.seg button:hover{color:var(--text)}
+.seg button.on{background:#fff;color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(15,23,42,.12)}
+.tabs .seg{margin-bottom:8px}
+
+/* toolbar: one Filters button + chips */
+.toolbar{display:flex;align-items:center;gap:10px;padding:16px 0 4px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--border);background:#fff;border-radius:10px;padding:7px 13px;font-size:12px;font-weight:600;color:var(--ink2);cursor:pointer;transition:border-color .2s,background .2s,box-shadow .2s}
+.btn:hover{border-color:#C9D2DE;box-shadow:0 1px 2px rgba(16,24,40,.06)}
+.btn.pri{background:var(--base);border-color:var(--base);color:#fff}
+.btn.pri:hover{background:var(--strong)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--base);padding-left:6px;padding-right:6px}
+.btn.ghost:hover{background:var(--soft);box-shadow:none}
+.btn.sm{padding:4px 10px;font-size:11px;border-radius:8px}
+.badge{min-width:18px;height:18px;border-radius:9px;background:var(--base);color:#fff;font-size:10.5px;font-weight:700;display:inline-grid;place-items:center;padding:0 5px}
+.btn.filters{padding-right:8px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--soft);border:1px solid #CFE0EE;color:var(--strong);border-radius:999px;padding:4px 6px 4px 11px;font-size:11.5px;transition:opacity .2s,transform .2s}
+.chip b{font-weight:600}
+.chip button{border:0;background:transparent;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;color:#5B86A8;cursor:pointer;font-size:12px;line-height:1}
+.chip button:hover{background:#D6E6F3;color:var(--strong)}
+.toolbar .sp{flex:1}
+.scope{font-size:11.5px;color:var(--muted)}
+
+/* ---------- sections + grid + cards ---------- */
+.sec-h{display:flex;align-items:baseline;gap:12px;margin:30px 0 12px}
+.sec-h h3{margin:0;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.09em;color:var(--muted)}
+.sec-h p{margin:0;font-size:11.5px;color:var(--faint)}
+.sec-h:after{content:"";flex:1;height:1px;background:var(--border);align-self:center}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}
+.grid+.grid{margin-top:16px}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
+.card{background:#fff;border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:20px 22px;display:flex;flex-direction:column;min-width:0;transition:box-shadow .25s var(--ease)}
+.card:hover{box-shadow:var(--shadow-h)}
+.ch{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px}
+.ch .t{flex:1;min-width:0}
+.ch h2{margin:0;font-size:14px;font-weight:700;line-height:1.3;letter-spacing:-.005em}
+.ch p{margin:3px 0 0;font-size:11.5px;color:var(--muted);line-height:1.5}
+.ch .act{display:flex;gap:6px;align-items:center}
+.ibtn{width:28px;height:28px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--faint);display:grid;place-items:center;cursor:pointer;transition:background .2s,color .2s}
+.ibtn:hover{background:var(--subtle);color:var(--ink2)}
+.lnk{font-size:12px;font-weight:600;color:var(--base);white-space:nowrap;border-radius:6px;padding:2px 4px}
+.lnk:hover{background:var(--soft)}
+.eyebrow{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin:0}
+.src{margin-top:auto;padding-top:14px;font-size:10px;color:var(--faint)}
+.src>span{display:block;border-top:1px dashed var(--hair);padding-top:8px}
+.src code{font-family:var(--mono);font-size:9.5px;color:var(--muted)}
+.new{display:inline-block;font-size:8.5px;font-weight:700;letter-spacing:.06em;color:var(--violetink);background:var(--violetbg);border-radius:4px;padding:0 4px;margin-left:4px;vertical-align:1px}
+
+.pill{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;border-radius:999px;padding:1px 8px;font-size:10.5px;font-weight:600;line-height:1.6}
+.pill i{width:6px;height:6px;border-radius:50%;display:inline-block}
+.p-crit{background:var(--critbg);color:var(--crit)}.p-crit i{background:var(--crit)}
+.p-high{background:var(--highbg);color:var(--highink)}.p-high i{background:var(--high)}
+.p-med{background:var(--medbg);color:var(--medink)}.p-med i{background:var(--med)}
+.p-low{background:var(--lowbg);color:var(--lowink)}.p-low i{background:var(--low)}
+.p-ok{background:var(--okbg);color:var(--ok)}.p-ok i{background:var(--ok)}
+.p-info{background:var(--infobg);color:var(--infoink)}.p-info i{background:var(--info)}
+.p-vio{background:var(--violetbg);color:var(--violetink)}.p-vio i{background:var(--violet)}
+.dl{display:inline-flex;align-items:center;gap:3px;font-weight:600;font-size:11px;border-radius:6px;padding:1px 6px;white-space:nowrap}
+.dl.up{color:var(--ok);background:var(--okbg)}.dl.dn{color:var(--crit);background:var(--critbg)}.dl.eq{color:var(--muted);background:var(--infobg)}
+
+.bar{position:relative;height:7px;border-radius:4px;background:var(--track);flex:1;min-width:40px;overflow:hidden}
+.bar i{position:absolute;left:0;top:0;bottom:0;border-radius:4px}
+.stack{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--track);gap:2px}
+.stack i{display:block;height:100%;transition:filter .2s}
+.stack i:hover{filter:brightness(1.12)}
+.mini{display:flex;height:7px;width:96px;border-radius:4px;overflow:hidden;gap:1px;background:var(--track)}
+.mini i{display:block;height:100%}
+.muted{color:var(--muted)}.faint{color:var(--faint)}.r{text-align:right}
+
+/* hero + kpis */
+.hero{display:flex;gap:22px;align-items:center}
+.ring{position:relative;flex:none}
+.ring .v{position:absolute;inset:0;display:grid;place-items:center;text-align:center;line-height:1}
+.ring .v b{font-weight:700;letter-spacing:-.03em}
+.ring .v small{display:block;font-size:10.5px;color:var(--muted);margin-top:5px}
+.legend{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px 12px;margin-top:10px}
+.legend div{font-size:10.5px;color:var(--muted);line-height:1.3;border-radius:8px;padding:4px 6px;margin:-4px -6px;transition:background .2s}
+.legend div:hover{background:var(--subtle)}
+.legend div b{display:block;font-size:13.5px;color:var(--text);font-weight:600;margin-top:2px}
+.legend div i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.kpi{padding:12px 16px;border-left:1px solid var(--hair);border-top:1px solid var(--hair);min-width:0;position:relative;border-radius:10px;transition:background .2s}
+.kpi:hover{background:var(--subtle)}
+.kpi:nth-child(3n+1){border-left:0}
+.kpi:nth-child(-n+3){border-top:0}
+.kpi .l{font-size:10.5px;color:var(--muted);font-weight:500}
+.kpi .v{font-size:22px;font-weight:600;letter-spacing:-.02em;margin-top:2px;display:flex;align-items:baseline;gap:6px}
+.kpi .v small{font-size:11px;color:var(--faint);font-weight:500;letter-spacing:0}
+.kpi .s{font-size:10.5px;color:var(--muted);margin-top:2px}
+.kpi svg{position:absolute;right:14px;top:14px}
+
+/* tables */
+table.t{width:100%;border-collapse:separate;border-spacing:0}
+table.t th{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600;text-align:left;padding:0 10px 9px;border-bottom:1px solid var(--border);white-space:nowrap;user-select:none}
+table.t th.sort{cursor:pointer}
+table.t th.sort:hover{color:var(--text)}
+table.t th .ar{display:inline-block;width:10px;color:var(--faint)}
+table.t th[aria-sort] .ar{color:var(--base)}
+table.t td{padding:9px 10px;border-bottom:1px solid var(--hair);vertical-align:middle}
+table.t tr:last-child td{border-bottom:0}
+table.t td:first-child,table.t th:first-child{padding-left:4px}
+table.t td:last-child,table.t th:last-child{padding-right:4px}
+table.t tbody tr{transition:background .15s}
+table.t tbody tr.click{cursor:pointer}
+table.t tbody tr.click:hover{background:#F8FAFC}
+table.t tbody tr.sel{background:var(--soft)}
+table.t tbody tr.sel td:first-child{box-shadow:inset 3px 0 0 var(--base)}
+.rid{font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap}
+.ttl{font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;max-width:100%}
+.sub{font-size:10.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.tk{font-size:10.5px;font-weight:600;white-space:nowrap}
+.tk.open{color:var(--base)}.tk.prog{color:var(--violetink)}.tk.late{color:var(--crit)}
+.ago{font-size:10.5px;color:var(--muted);white-space:nowrap}
+.ago.stale{color:var(--crit);font-weight:600}
+.meth{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--ink2);white-space:nowrap}
+.mdot{width:7px;height:7px;border-radius:2px;display:inline-block;flex:none}
+.m-agent{background:var(--base)}.m-agentless{background:#64748B}.m-manual{background:var(--violet)}
+.tag{display:inline-block;font-size:9.5px;font-weight:600;border-radius:4px;padding:0 5px;margin-left:5px;vertical-align:1px}
+.tag.full{background:var(--infobg);color:var(--infoink)}.tag.part{background:var(--medbg);color:var(--medink)}
+.pager{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:11px;color:var(--muted)}
+.pager .pg{display:flex;gap:2px}
+.pager .pg button{border:0;background:transparent;min-width:26px;height:26px;border-radius:7px;font-size:11px;color:var(--muted);cursor:pointer}
+.pager .pg button.on{background:var(--soft);color:var(--strong);font-weight:600}
+
+/* heatmap */
+.hm{display:grid;gap:4px}
+.hm .hh{font-size:10px;font-weight:600;color:var(--muted);text-align:center;padding:2px 0 6px;text-transform:uppercase;letter-spacing:.05em}
+.hm .hh small{display:block;font-weight:500;text-transform:none;letter-spacing:0;color:var(--faint)}
+.hm .rl{font-size:11.5px;display:flex;align-items:center;gap:10px;padding-right:10px;min-width:0}
+.hm .rl b{font-family:var(--mono);font-size:10.5px;color:var(--muted);font-weight:500;width:20px;text-align:right;flex:none}
+.hm .rl span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.hm .rl em{font-style:normal;font-size:10px;color:var(--faint);flex:none}
+.hm .cell{border-radius:7px;display:grid;place-items:center;font-weight:600;font-size:11.5px;height:32px;cursor:pointer;transition:transform .15s var(--ease),box-shadow .15s}
+.hm .cell:hover,.hm .cell:focus-visible{transform:scale(1.05);box-shadow:0 2px 8px rgba(15,23,42,.14)}
+.ramp{display:flex;gap:2px;align-items:center;font-size:10px;color:var(--muted)}
+.ramp i{display:block;width:22px;height:8px;border-radius:2px}
+
+.rows{display:flex;flex-direction:column}
+.row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--hair)}
+.row:last-child{border-bottom:0}
+
+.lock{background:repeating-linear-gradient(135deg,#fff 0 10px,#FAFBFC 10px 20px)}
+
+/* movers */
+.movers{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.mv{display:grid;grid-template-columns:minmax(0,1fr) 72px 96px 58px;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--hair);border-radius:6px}
+.mv:last-child{border-bottom:0}
+
+/* per-asset */
+.pagebreak{margin:44px 0 0;padding:16px 22px;border-radius:14px;background:linear-gradient(90deg,#0F2E47,#005B96);color:#fff;display:flex;align-items:center;gap:14px}
+.pagebreak h3{margin:0;font-size:15px;font-weight:700}
+.pagebreak p{margin:0;font-size:11.5px;color:#C9DCEC}
+.ahead{display:flex;gap:26px;align-items:center}
+.ahead .meta{flex:1;min-width:0}
+.ahead h2{margin:0;font-size:19px;font-weight:700;letter-spacing:-.02em;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.kv{display:flex;flex-wrap:wrap;gap:6px 34px;margin-top:12px}
+.kv div{font-size:10.5px;color:var(--muted)}
+.kv div b{display:block;color:var(--text);font-size:12px;font-weight:600;margin-top:1px}
+.statstrip{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:18px}
+.st{border:1px solid var(--border);border-radius:11px;padding:9px 13px;display:flex;flex-direction:column;gap:2px;position:relative;overflow:hidden;cursor:pointer;transition:border-color .2s,background .2s}
+.st:hover{border-color:#C9D2DE;background:var(--subtle)}
+.st:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px}
+.st.ok:before{background:var(--ok)}.st.fl:before{background:var(--crit)}.st.er:before{background:var(--info)}.st.na:before{background:#CBD5E1}.st.mp:before{background:var(--violet)}
+.st .l{font-size:10.5px;color:var(--muted)}
+.st .v{font-size:19px;font-weight:600}
+.st .v small{font-size:10.5px;font-weight:500;color:var(--faint)}
+.secrow{display:grid;grid-template-columns:24px minmax(0,1fr) 170px 46px 74px 46px;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--hair)}
+.secrow:last-child{border-bottom:0}
+.split{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:1px;background:var(--track)}
+.split i{display:block;height:100%}
+.difflist{display:flex;flex-direction:column}
+.drow{display:grid;grid-template-columns:96px minmax(0,1fr) 64px 132px;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--hair)}
+.drow:last-child{border-bottom:0}
+#cmpRules .drow{grid-template-columns:92px minmax(0,1fr) 118px}
+#cmpRules .drow .pill{display:none}
+#runTable td:first-child{white-space:nowrap}
+.trans{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:600;white-space:nowrap}
+.sP{color:var(--ok)}.sF{color:var(--crit)}.sE{color:var(--muted)}.sN{color:var(--faint)}
+.sumchips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.sumchips span{border-radius:10px;padding:7px 12px;font-size:10.5px;line-height:1.3}
+.sumchips span b{display:block;font-size:17px;font-weight:600}
+.cmpgrid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:26px}
+.cmphead{display:grid;grid-template-columns:130px 1fr 1fr 64px;gap:8px;align-items:center;font-size:11.5px;padding:7px 0;border-bottom:1px solid var(--hair)}
+.cmphead.h{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600;border-bottom:1px solid var(--border)}
+.cmpsec{display:grid;grid-template-columns:minmax(0,1fr) 120px 46px;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--hair)}
+.dual{display:flex;flex-direction:column;gap:3px}
+.dual span{display:block;height:5px;border-radius:3px;background:var(--track);position:relative;overflow:hidden}
+.dual span i{position:absolute;left:0;top:0;bottom:0;border-radius:3px}
+select.sel{font-family:inherit;font-size:11.5px;border:1px solid var(--border);border-radius:9px;padding:5px 8px;background:#fff;color:var(--text);font-weight:600}
+.evbox{display:grid;grid-template-columns:1.1fr 1.3fr .9fr;gap:18px;border:1px solid var(--border);border-radius:12px;padding:14px 16px;background:#fff}
+.evbox h4{margin:0 0 6px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.fv{display:grid;grid-template-columns:62px 1fr;gap:5px 8px;font-size:11.5px}
+.fv .k{color:var(--muted)}
+.fv .bad{color:var(--crit);font-weight:600;font-family:var(--mono);font-size:11px}
+.fv .good{color:var(--ok);font-weight:600;font-family:var(--mono);font-size:11px}
+.code{font-family:var(--mono);font-size:10.5px;background:var(--subtle);border:1px solid var(--hair);border-radius:7px;padding:7px 9px;color:var(--ink2);line-height:1.55;word-break:break-word}
+.note{font-size:11.5px;color:var(--ink2);line-height:1.6}
+tr.evi td{background:#FBFCFD;padding-top:0}
+
+/* states */
+.sk{background:linear-gradient(90deg,#EEF1F5 0,#F6F8FA 40%,#EEF1F5 80%);background-size:300% 100%;border-radius:6px}
+@media (prefers-reduced-motion:no-preference){.sk{animation:sh 1.4s linear infinite}@keyframes sh{from{background-position:100% 0}to{background-position:-200% 0}}}
+.empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:14px 8px;flex:1;justify-content:center}
+.empty .ic{width:38px;height:38px;border-radius:12px;background:var(--soft);display:grid;place-items:center;color:var(--base);margin-bottom:4px}
+.empty b{font-size:12.5px}
+.empty p{margin:0;font-size:11px;color:var(--muted);max-width:260px;line-height:1.55}
+
+/* tooltip */
+#tip{position:fixed;z-index:100;pointer-events:none;background:#0F172A;color:#F8FAFC;font-size:11px;line-height:1.45;border-radius:8px;padding:7px 10px;box-shadow:0 8px 24px rgba(15,23,42,.25);max-width:280px;opacity:0;transform:translateY(4px);transition:opacity .12s,transform .12s}
+#tip.on{opacity:1;transform:none}
+#tip b{color:#fff}
+#tip .tl{color:#94A3B8;font-size:10px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:2px}
+
+/* drawers */
+.scrim{position:fixed;inset:0;background:rgba(15,23,42,.28);opacity:0;pointer-events:none;transition:opacity .25s;z-index:60}
+.scrim.on{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:440px;max-width:96vw;background:#fff;z-index:70;box-shadow:-12px 0 40px rgba(15,23,42,.16);transform:translateX(104%);transition:transform .32s var(--ease);display:flex;flex-direction:column}
+.drawer.wide{width:720px}
+.drawer.on{transform:none}
+.dh{padding:20px 24px 14px;border-bottom:1px solid var(--border);display:flex;gap:12px;align-items:flex-start}
+.dh h2{margin:0;font-size:16px;font-weight:700;letter-spacing:-.01em}
+.dh p{margin:3px 0 0;font-size:11.5px;color:var(--muted)}
+.db{padding:6px 24px 20px;overflow:auto;flex:1}
+.df{padding:14px 24px;border-top:1px solid var(--border);display:flex;gap:10px;align-items:center;background:#FBFCFD}
+.fgrp{padding:16px 0;border-bottom:1px solid var(--hair)}
+.fgrp:last-child{border-bottom:0}
+.fgrp h4{margin:0 0 10px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.flab{font-size:11px;color:var(--ink2);font-weight:500;margin:10px 0 5px}
+.fgrp>.flab:first-of-type{margin-top:0}
+.inp{width:100%;height:34px;border:1px solid var(--border);border-radius:9px;padding:0 11px;font-family:inherit;font-size:12px;color:var(--text);background:#fff;transition:border-color .2s,box-shadow .2s}
+.inp:focus{outline:0;border-color:var(--base);box-shadow:0 0 0 3px rgba(0,91,150,.12)}
+.opts{display:flex;flex-wrap:wrap;gap:6px}
+.opt{border:1px solid var(--border);background:#fff;border-radius:999px;padding:4px 11px;font-size:11.5px;color:var(--ink2);cursor:pointer;display:inline-flex;gap:6px;align-items:center;transition:all .15s}
+.opt:hover{border-color:#C9D2DE}
+.opt[aria-pressed="true"]{background:var(--soft);border-color:#9EC2DE;color:var(--strong);font-weight:600}
+.opt small{color:var(--faint);font-weight:500}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tgl{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;font-size:12px;color:var(--ink2)}
+.sw{width:34px;height:20px;border-radius:10px;background:#CBD5E1;position:relative;border:0;cursor:pointer;transition:background .2s;flex:none}
+.sw:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .2s var(--ease)}
+.sw[aria-checked="true"]{background:var(--base)}
+.sw[aria-checked="true"]:after{transform:translateX(14px)}
+.foot{margin-top:30px;font-size:10.5px;color:var(--faint)}
+</style>
+</head>
+<body>
+<div id="tip" role="tooltip"></div>
+
+<div class="mocknote"><span><b>Mockup v2 · plan stage.</b> Numbers are invented but shaped like real CAIVA data (31,553 rules · 169 benchmarks · ~2,000 assets). Hover any number or mark for its tooltip · <b>Filters</b>, table headers, rules, heatmap cells and scan runs are clickable · keyboard: Tab / Enter / Esc. <span class="new" style="margin:0">NEW</span> = data the backend must add.</span><span>docs/cis-dashboard/PLAN.md · v1: mockup.html</span></div>
+
+<header class="head">
+  <div class="head-in">
+    <div class="crumb">Cyber Assurance › IT Asset Inventory</div>
+    <div class="titlerow"><h1>IT Asset Inventory</h1><span class="sp"></span><span class="asof"><i></i>Results as of 21 Dec 2026, 09:40 · next agent scans from 22:00</span></div>
+    <nav class="tabs" aria-label="Inventory views">
+      <span class="tab">Overview</span><span class="tab">Inventory</span><span class="tab">Network map</span>
+      <span class="tab on" aria-current="page">CIS Benchmark</span><span class="tab">Software</span><span class="tab">AI</span><span class="tab">Asset history</span>
+      <span class="sp"></span>
+      <span class="seg" role="tablist"><button class="on" role="tab" aria-selected="true">Dashboard</button><button role="tab">Assets</button><button role="tab">Rules</button><button role="tab">Remediation</button><button role="tab">Library</button></span>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <div class="toolbar">
+    <button class="btn filters" id="openFilters" aria-haspopup="dialog" aria-controls="filterDrawer">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 5h18M6 12h12M10 19h4"/></svg>Filters <span class="badge" id="fcount">3</span>
+    </button>
+    <div class="chips" id="chips">
+      <span class="chip" data-k="period">Period: <b>Last 90 days</b><button aria-label="Remove filter Period">✕</button></span>
+      <span class="chip" data-k="life">Lifecycle: <b>excluding retired</b><button aria-label="Remove filter Lifecycle">✕</button></span>
+      <span class="chip" data-k="method">Scan method: <b>Agent, Agentless</b><button aria-label="Remove filter Scan method">✕</button></span>
+      <button class="btn ghost sm" id="clearAll">Clear all</button>
+    </div>
+    <span class="sp"></span>
+    <span class="scope num" id="scopeTxt">1,962 assets in scope</span>
+    <button class="btn">Saved view: Estate ▾</button>
+    <button class="btn">Export</button>
+    <button class="btn pri">Scan estate</button>
+  </div>
+
+  <!-- ===================== POSTURE ===================== -->
+  <div class="sec-h"><h3>Posture</h3><p>How hardened the estate is now, and whether you can trust the number</p></div>
+  <div class="grid">
+    <section class="card c5 fade" aria-labelledby="h-score">
+      <div class="ch"><div class="t"><h2 id="h-score">Estate CIS score</h2><p>Passed ÷ (passed + failed) across every applicable rule on every scanned asset</p></div><div class="act"><button class="ibtn" aria-label="More">⋯</button></div></div>
+      <div class="hero">
+        <div class="ring" style="width:140px;height:140px">
+          <svg viewBox="0 0 120 120" width="140" height="140" style="transform:rotate(-90deg)" aria-hidden="true">
+            <circle cx="60" cy="60" r="52" fill="none" stroke="#EEF1F5" stroke-width="10"/>
+            <circle cx="60" cy="60" r="52" fill="none" stroke="#F59E0B" stroke-width="10" stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="93.4"/>
+            <circle cx="60" cy="60" r="41" fill="none" stroke="#F1F3F7" stroke-width="4"/>
+            <circle cx="60" cy="60" r="41" fill="none" stroke="#047857" stroke-width="4" stroke-linecap="round" stroke-dasharray="257.6" stroke-dashoffset="195.8"/>
+          </svg>
+          <div class="v" tabindex="0" data-tip="<div class='tl'>Estate score</div><b>452,118</b> passed ÷ <b>633,424</b> passed + failed = <b>71.4%</b><br>Errors, N/A and unanswered manual rules are coverage, not failures."><div><b class="num" style="font-size:33px">71.4%</b><small>checks passing</small></div></div>
+        </div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="pill p-med"><i></i>Moderate hardening</span>
+            <span class="dl up num" id="d30" tabindex="0" data-tip="Score 30 days ago vs today">▲ 2.3 pts · 30 d</span>
+          </div>
+          <svg id="heroSpark" width="100%" height="52" viewBox="0 0 300 52" preserveAspectRatio="none" style="margin-top:10px;display:block" aria-label="90-day score trend"></svg>
+          <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--faint);margin-top:3px"><span>22 Sep</span><span>21 Dec</span></div>
+          <div style="margin-top:9px;font-size:11px;color:var(--ink2)" tabindex="0" data-tip="Inner ring: scored assets at or above 85%"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#047857;margin-right:6px"></span><b class="num">24%</b> of scored assets are <b>Strong</b> (402 of 1,684)</div>
+        </div>
+      </div>
+      <div style="margin-top:18px">
+        <div class="stack num" id="estateStack"></div>
+        <div class="legend num" id="estateLegend"></div>
+      </div>
+      <div class="src"><span>Source: <code>cis-dashboard/summary</code> ← <code>grc_cis_asset_posture</code><span class="new">NEW</span> · trend ← <code>grc_cis_posture_daily</code><span class="new">NEW</span></span></div>
+    </section>
+
+    <section class="card c7 fade" aria-labelledby="h-kpi">
+      <div class="ch"><div class="t"><h2 id="h-kpi">Where the estate stands</h2><p>Each number opens the assets or check results behind it · the lines show the last 30 days</p></div></div>
+      <div class="kpis num">
+        <div class="kpi" tabindex="0" data-tip="<b>1,684</b> of <b>1,962</b> assets have at least one CIS scan<br>141 awaiting a scan · 137 have no benchmark"><div class="l">Assets scanned</div><div class="v">1,684 <small>/ 1,962</small></div><div class="s">85.8% coverage · 278 unmeasured</div><svg class="spark" data-s="cov" width="76" height="28"></svg></div>
+        <div class="kpi" tabindex="0" data-tip="Failing checks by severity<br><b>9,874</b> critical · <b>41,203</b> high · <b>128,911</b> medium · <b>1,318</b> low"><div class="l">Failing checks</div><div class="v">181,306</div><div class="s"><span class="pill p-crit" style="padding:0 6px"><i></i>9,874 critical</span> <span class="pill p-high" style="padding:0 6px"><i></i>41,203 high</span></div><svg class="spark" data-s="fail" width="76" height="28"></svg></div>
+        <div class="kpi" tabindex="0" data-tip="Assets scoring under 55%<br><b>61</b> critical · <b>72</b> high · <b>69</b> medium · <b>12</b> low tier"><div class="l">Weak assets (&lt; 55%)</div><div class="v">214 <small>12.7%</small></div><div class="s">61 of them are critical-tier</div><svg class="spark" data-s="weak" width="76" height="28"></svg></div>
+        <div class="kpi" tabindex="0" data-tip="Checks that passed in the previous run and fail in the latest one<br>(last 7 days)"><div class="l">Newly failing · 7 days</div><div class="v" style="color:var(--crit)">1,318 <small>checks</small></div><div class="s">on 211 hosts · 4,902 checks fixed</div><svg class="spark" data-s="drift" width="76" height="28"></svg></div>
+        <div class="kpi" tabindex="0" data-tip="Last scan older than 30 days<br><b>104</b> at 30–90 days · <b>43</b> over 90 days"><div class="l">Stale scans (&gt; 30 days)</div><div class="v">147 <small>assets</small></div><div class="s">43 not scanned for 90+ days</div><svg class="spark" data-s="stale" width="76" height="28"></svg></div>
+        <div class="kpi" tabindex="0" data-tip="Checks with no verdict<br>Top cause: SCAP content missing on the scanner (<b>14,980</b>)"><div class="l">Errored checks</div><div class="v">41,770</div><div class="s">36% from one cause: SCAP content missing</div><svg class="spark" data-s="err" width="76" height="28"></svg></div>
+      </div>
+      <div class="src"><span>Source: <code>cis-dashboard/summary</code> · drift ← <code>grc_cis_latest_result.status_changed_at</code><span class="new">NEW</span></span></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card c8 fade" aria-labelledby="h-trend">
+      <div class="ch"><div class="t"><h2 id="h-trend">Hardening over time</h2><p>Line: estate pass %. Bars: failing critical + high checks. Coverage changes are marked, so newly scanned assets are not read as lost posture.</p></div>
+        <div class="act"><span class="seg"><button>30 d</button><button class="on">90 d</button><button>1 y</button></span></div></div>
+      <svg id="trend" width="100%" height="270" viewBox="0 0 860 270" preserveAspectRatio="none" role="img" aria-label="Estate score over 90 days"></svg>
+      <div style="display:flex;gap:20px;font-size:10.5px;color:var(--muted);margin-top:6px;flex-wrap:wrap">
+        <span><i style="display:inline-block;width:14px;height:2px;background:#005B96;vertical-align:3px;margin-right:6px"></i>Pass %</span>
+        <span><i style="display:inline-block;width:8px;height:8px;background:#F4C7B5;margin-right:6px;border-radius:1px"></i>Failing critical + high</span>
+        <span><i style="display:inline-block;width:7px;height:7px;background:#64748B;transform:rotate(45deg);margin-right:7px"></i>Coverage change</span>
+        <span><i style="display:inline-block;width:8px;height:8px;background:#047857;border-radius:50%;margin-right:6px"></i>Posture change</span>
+      </div>
+      <div class="src"><span>Source: <code>cis-dashboard/trend?days=90</code> ← <code>grc_cis_posture_daily</code><span class="new">NEW</span>, backfilled from <code>grc_compliance_plugin_runs</code> (immutable history)</span></div>
+    </section>
+
+    <section class="card c4 fade" aria-labelledby="h-cov">
+      <div class="ch"><div class="t"><h2 id="h-cov">Coverage &amp; trust</h2><p>Compliance can only be claimed for what was checked</p></div></div>
+      <div class="stack" style="height:12px" id="covStack"></div>
+      <div class="rows num" style="margin-top:8px">
+        <div class="row"><span class="mdot" style="background:#005B96"></span><span style="flex:1">Scanned</span><b>1,684</b><span class="faint" style="width:44px;text-align:right">85.8%</span></div>
+        <div class="row"><span class="mdot" style="background:#F59E0B"></span><span style="flex:1">Benchmark matched, awaiting scan</span><b>141</b><span class="faint" style="width:44px;text-align:right">7.2%</span></div>
+        <div class="row"><span class="mdot" style="background:#CBD5E1"></span><span style="flex:1">No benchmark for this OS</span><b>137</b><span class="faint" style="width:44px;text-align:right">7.0%</span></div>
+      </div>
+      <p class="eyebrow" style="margin-top:16px">Scan method · scanned assets</p>
+      <div style="display:flex;gap:8px;margin-top:7px" class="num">
+        <div style="flex:1206;background:var(--soft);border-radius:10px;padding:8px 11px" tabindex="0" data-tip="Latest run came from the CAIVA agent (<code>executed_by_agent_id</code> set)"><div style="font-size:10.5px;color:var(--strong)">Agent</div><b style="font-size:16px">1,206</b> <span class="faint" style="font-size:10.5px">72%</span></div>
+        <div style="flex:640;background:var(--subtle);border-radius:10px;padding:8px 11px" tabindex="0" data-tip="Latest run came over a saved login (WinRM, SSH, database)"><div style="font-size:10.5px;color:var(--muted)">Agentless</div><b style="font-size:16px">478</b> <span class="faint" style="font-size:10.5px">28%</span></div>
+      </div>
+      <p class="eyebrow" style="margin-top:16px">Age of the last scan</p>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px;align-items:end;height:84px" class="num" id="ageBars"></div>
+      <div class="src"><span>Source: <code>summary</code> ← posture <code>last_scan_at</code>, <code>method_mix</code></span></div>
+    </section>
+  </div>
+
+  <!-- ===================== ASSETS ===================== -->
+  <div class="sec-h"><h3>Assets</h3><p>Every asset's scan history: how often it was scanned, where it is now, and which way it is moving</p></div>
+  <div class="grid">
+    <section class="card c12 fade" aria-labelledby="h-assets">
+      <div class="ch"><div class="t"><h2 id="h-assets">Assets and their scan history</h2><p>One row per scanned asset. Latest vs previous run, the change, and every run's score as a line. Click a header to sort; click a row to open the asset.</p></div>
+        <div class="act"><span class="seg"><button class="on">All scanned · 1,684</button><button>Declining · 318</button><button>Never rescanned · 96</button></span></div></div>
+      <table class="t num" id="assetTable" aria-label="Assets and their scan history">
+        <thead><tr>
+          <th class="sort" data-k="name" style="width:19%">Asset <span class="ar">↕</span></th>
+          <th style="width:16%">Benchmark</th>
+          <th class="sort r" data-k="scans" style="width:6%">Scans <span class="ar">↕</span></th>
+          <th class="sort" data-k="lastd" style="width:11%">Last scan <span class="ar">↕</span></th>
+          <th class="sort r" data-k="latest" style="width:7%">Latest <span class="ar">↕</span></th>
+          <th class="sort r" data-k="prev" style="width:7%">Previous <span class="ar">↕</span></th>
+          <th class="sort" data-k="delta" aria-sort="ascending" style="width:8%">Change <span class="ar">↑</span></th>
+          <th style="width:13%">Every run's score</th>
+          <th style="width:11%">Pass · fail · error · N/A</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="pager"><span class="num">1–12 of 1,684 scanned assets · sorted by change, largest drop first</span><span class="pg"><button>‹</button><button class="on">1</button><button>2</button><button>3</button><button>…</button><button>141</button><button>›</button></span></div>
+      <div class="src"><span>Source: <code>cis-dashboard/assets</code><span class="new">NEW</span> ← <code>grc_cis_scan_session</code><span class="new">NEW</span> (scan count, latest/previous score, the score line) ⨝ <code>grc_cis_asset_posture</code> · uses the page filters</span></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card c12 fade" aria-labelledby="h-movers">
+      <div class="ch"><div class="t"><h2 id="h-movers">Biggest movers</h2><p>Assets whose score moved most. Only assets scanned in the window count, so a stale asset never "holds steady".</p></div>
+        <div class="act"><span class="seg"><button>Since previous run</button><button class="on">Last 30 days</button><button>Last 90 days</button></span></div></div>
+      <div class="movers num">
+        <div><p class="eyebrow" style="color:var(--ok);margin-bottom:4px">Top improving</p><div id="mvUp"></div></div>
+        <div><p class="eyebrow" style="color:var(--crit);margin-bottom:4px">Top declining</p><div id="mvDn"></div></div>
+      </div>
+      <div class="src"><span>Source: <code>cis-dashboard/movers?days=30</code><span class="new">NEW</span> ← <code>grc_cis_scan_session</code>: last score in the window minus the score at the window's start</span></div>
+    </section>
+  </div>
+
+  <!-- ===================== WHERE IT'S WEAK ===================== -->
+  <div class="sec-h"><h3>Where it is weak</h3><p>Benchmarks, business context and benchmark sections</p></div>
+  <div class="grid">
+    <section class="card c8 fade" aria-labelledby="h-bench">
+      <div class="ch"><div class="t"><h2 id="h-bench">Score by benchmark</h2><p>Bar = pass %. Each dot is one asset's own score, so the spread shows, not just the average.</p></div><div class="act"><a class="lnk" href="#">All 31 benchmarks →</a></div></div>
+      <table class="t num" id="benchTable">
+        <thead><tr><th style="width:31%">Benchmark</th><th class="r" style="width:7%">Assets</th><th style="width:16%">Pass %</th><th style="width:25%">Asset spread <span class="faint" style="font-weight:500;text-transform:none;letter-spacing:0">0 → 100%</span></th><th class="r">Crit + high fail</th><th class="r">Δ 30 d</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="src"><span>Source: <code>cis-dashboard/by-benchmark</code> ← posture grouped by <code>matched_benchmark</code> + per-asset scores (≤ 2,000 numbers)</span></div>
+    </section>
+
+    <section class="card c4 fade" aria-labelledby="h-ctx">
+      <div class="ch"><div class="t"><h2 id="h-ctx">Score by business context</h2><p>The same score, grouped by asset fields</p></div></div>
+      <span class="seg" style="align-self:flex-start;margin-bottom:10px"><button class="on">Criticality</button><button>Department</button><button>Environment</button><button>OS family</button></span>
+      <div class="rows num" id="ctxRows"></div>
+      <div style="margin-top:14px;background:var(--subtle);border-radius:11px;padding:11px 13px;font-size:11.5px;color:var(--ink2);line-height:1.55">
+        <b>The most critical assets are the least hardened.</b> Critical-tier hosts score 12 points below low-tier hosts, and 61 of the 214 weak assets are critical.
+      </div>
+      <p class="eyebrow" style="margin-top:16px">Scored assets by hardening band</p>
+      <div class="stack" style="margin-top:7px;height:12px" id="bandStack"></div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px" class="num">
+        <div style="font-size:10.5px;color:var(--muted)">Strong · ≥ 85%<b style="display:block;font-size:15px;color:var(--text)">402</b></div>
+        <div style="font-size:10.5px;color:var(--muted)">Moderate · 55–84%<b style="display:block;font-size:15px;color:var(--text)">1,068</b></div>
+        <div style="font-size:10.5px;color:var(--muted)">Weak · &lt; 55%<b style="display:block;font-size:15px;color:var(--crit)">214</b></div>
+      </div>
+      <div class="src"><span>Source: <code>summary</code> ← posture ⨝ <code>grc_it_assets</code> · "Department" stays hidden while it is filled on fewer than half the assets (31% today)</span></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card c12 fade" aria-labelledby="h-heat">
+      <div class="ch"><div class="t"><h2 id="h-heat">Section heatmap · CIS Microsoft Windows 11 Enterprise v5.0.1</h2><p>Pass % per benchmark section × asset group. Read across to find hardening that is missing everywhere; read down to find the group that is behind.</p></div>
+        <div class="act"><button class="btn sm">Windows 11 Enterprise v5.0.1 · 812 assets ▾</button><span class="seg"><button class="on">Criticality + build</button><button>Department</button><button>Environment</button></span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 236px;gap:26px">
+        <div class="hm num" id="heat"></div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div><p class="eyebrow">Scale</p><div class="ramp" style="margin-top:6px"><span>&lt;40</span><i style="background:#F3C4C4"></i><i style="background:#F9DCC8"></i><i style="background:#FCEBCB"></i><i style="background:#F6F0CF"></i><i style="background:#D7EEDD"></i><i style="background:#B9E3C9"></i><span>≥85</span></div></div>
+          <div style="background:var(--critbg);border-radius:11px;padding:11px 13px"><p class="eyebrow" style="color:var(--crit)">Biggest gap</p><div style="font-size:12px;font-weight:600;margin-top:3px">§17 Advanced Audit Policy</div><div style="font-size:11px;color:var(--ink2);margin-top:3px;line-height:1.55">33% on critical assets. Logon, privilege-use and policy-change auditing are off on most PCs. One GPO fixes all 27 rules.</div></div>
+          <div style="background:var(--okbg);border-radius:11px;padding:11px 13px"><p class="eyebrow" style="color:var(--ok)">Strongest</p><div style="font-size:12px;font-weight:600;margin-top:3px">§5 System Services · 87%</div><div style="font-size:11px;color:var(--ink2);margin-top:2px">Consistent across all builds.</div></div>
+          <div style="font-size:10.5px;color:var(--muted);line-height:1.55">24H2 PCs score 4–6 points above 22H2 in every section, so the 22H2 fleet (164 PCs) is the cheapest place to gain.</div>
+        </div>
+      </div>
+      <div class="src"><span>Source: <code>cis-dashboard/heatmap</code> ← <code>grc_cis_latest_result</code><span class="new">NEW</span> grouped by <code>section</code> · titles ← <code>grc_cis_benchmark_sections</code><span class="new">NEW</span> · rule counts are the real v5.0.1 library counts</span></div>
+    </section>
+  </div>
+
+  <!-- ===================== ACT ===================== -->
+  <div class="sec-h"><h3>Act</h3><p>What to fix first, what just changed, and why some checks gave no answer</p></div>
+  <div class="grid">
+    <section class="card c7 fade" aria-labelledby="h-fix">
+      <div class="ch"><div class="t"><h2 id="h-fix">Fix these first</h2><p>Rules failing on the most hosts, weighted by severity · click a rule to see every asset's result for it</p></div><div class="act"><a class="lnk" href="#">Remediation queue →</a></div></div>
+      <table class="t num">
+        <thead><tr><th style="width:20px">#</th><th>Rule</th><th style="width:78px">Severity</th><th style="width:156px">Hosts failing</th><th style="width:44px" class="r">7 d</th><th style="width:120px">Ticket</th></tr></thead>
+        <tbody id="fixRows"></tbody>
+      </table>
+      <div class="src"><span>Source: <code>cis-dashboard/top-rules</code> ← one <code>GROUP BY plugin_id</code> over latest results (today: one request per asset) · ticket ← <code>grc_hd_ticket.key</code><span class="new">NEW</span> · accepted ← <code>grc_cis_exception</code><span class="new">NEW</span></span></div>
+    </section>
+
+    <section class="card c5 fade" aria-labelledby="h-drift">
+      <div class="ch"><div class="t"><h2 id="h-drift">What changed · last 7 days</h2><p>Checks whose result flipped between two runs</p></div></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px" class="num">
+        <div style="background:var(--critbg);border-radius:11px;padding:10px 13px" tabindex="0" data-tip="passed → failed between an asset's last two runs"><div style="font-size:10.5px;color:var(--crit)">Newly failing</div><b style="font-size:21px;color:var(--crit)">1,318</b><div style="font-size:10.5px;color:var(--ink2)">checks · 211 hosts</div></div>
+        <div style="background:var(--okbg);border-radius:11px;padding:10px 13px" tabindex="0" data-tip="failed → passed between an asset's last two runs"><div style="font-size:10.5px;color:var(--ok)">Newly passing</div><b style="font-size:21px;color:var(--ok)">4,902</b><div style="font-size:10.5px;color:var(--ink2)">checks · 506 hosts</div></div>
+      </div>
+      <p class="eyebrow" style="margin-top:16px">Biggest regressions</p>
+      <div class="rows num" id="regRows"></div>
+      <div class="src"><span>Source: <code>drift?days=7</code> ← <code>status</code> vs <code>prev_status</code>, <code>status_changed_at</code><span class="new">NEW</span></span></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card c6 fade" aria-labelledby="h-err">
+      <div class="ch"><div class="t"><h2 id="h-err">Why checks error</h2><p>41,770 checks returned no verdict. Grouped by cause, each with its fix.</p></div></div>
+      <div class="rows num" id="errRows"></div>
+      <div class="src"><span>Source: <code>errors</code> ← latest results grouped by <code>error_code</code><span class="new">NEW</span> (normalised from <code>error_message</code>, already stored on every run)</span></div>
+    </section>
+    <section class="card c6 fade" aria-labelledby="h-q">
+      <div class="ch"><div class="t"><h2 id="h-q">Remediation queue</h2><p>Help Desk tickets and accepted risk on failing CIS rules</p></div><div class="act"><a class="lnk" href="#">Open →</a></div></div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:0" class="num">
+        <div style="padding:2px 14px 2px 0;border-right:1px solid var(--hair)" tabindex="0" data-tip="Open tickets raised from CIS"><div class="muted" style="font-size:10.5px">Open CIS tickets</div><b style="font-size:22px">38</b><div class="muted" style="font-size:10.5px">14,216 checks</div></div>
+        <div style="padding:2px 14px;border-right:1px solid var(--hair)" tabindex="0" data-tip="Past their resolution SLA"><div class="muted" style="font-size:10.5px">Past SLA</div><b style="font-size:22px;color:var(--crit)">6</b><div class="muted" style="font-size:10.5px">oldest 9 d over</div></div>
+        <div style="padding:2px 14px;border-right:1px solid var(--hair)" tabindex="0" data-tip="Critical rules failing somewhere with no ticket"><div class="muted" style="font-size:10.5px">Critical, no ticket</div><b style="font-size:22px;color:var(--high)">41</b><div class="muted" style="font-size:10.5px">1,906 hosts</div></div>
+        <div style="padding:2px 0 2px 14px" tabindex="0" data-tip="Approved exceptions. They still count as failed in the score."><div class="muted" style="font-size:10.5px">Accepted risk</div><b style="font-size:22px;color:var(--violetink)">12</b><div class="muted" style="font-size:10.5px">3 expire ≤ 30 d</div></div>
+      </div>
+      <p class="eyebrow" style="margin-top:18px">Who owns the failing checks</p>
+      <div class="stack" style="margin-top:7px;height:12px" id="ownStack"></div>
+      <div style="display:flex;gap:16px;font-size:10.5px;color:var(--muted);margin-top:8px" class="num"><span><span class="mdot" style="background:#6A54C9"></span> <b style="color:var(--text)">7.8%</b> ticketed</span><span><span class="mdot" style="background:#A99BE3"></span> <b style="color:var(--text)">2.4%</b> accepted</span><span><span class="mdot" style="background:#E2E5EC"></span> <b style="color:var(--text)">89.8%</b> no owner yet</span></div>
+      <div class="src"><span>Source: latest results ⨝ <code>grc_hd_ticket</code> on <code>key</code><span class="new">NEW</span> ⨝ <code>grc_cis_exception</code><span class="new">NEW</span></span></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card c12 lock" aria-labelledby="h-fw">
+      <div class="ch"><div class="t"><h2 id="h-fw">Framework impact <span class="pill p-info" style="margin-left:6px"><i></i>Not available yet</span></h2><p>Which ISO 27001 / NIST CSF / PCI DSS / regulator control each failing rule affects</p></div></div>
+      <div class="note">Rule-to-framework links: <b>0 rows</b> in <code class="mono">grc_plugin_control_mappings</code>. CIS Controls v8 ids are stored on <b>4 of 31,553</b> rules. To unlock: fix the PDF parser, re-parse the 169 benchmarks, then load the CIS Controls v8 → ISO / NIST / PCI crosswalks (PLAN.md §7).</div>
+    </section>
+  </div>
+
+  <!-- ===================== STATES ===================== -->
+  <div class="sec-h"><h3>States</h3><p>Every card has the same four states: loading, never scanned, nothing matches the filters, and partial data</p></div>
+  <div class="grid">
+    <section class="card c3" aria-label="Loading state">
+      <div class="ch"><div class="t"><h2>Score by benchmark</h2><p>Loading</p></div></div>
+      <div style="display:flex;flex-direction:column;gap:11px" aria-busy="true">
+        <div style="display:flex;gap:10px;align-items:center"><div class="sk" style="height:10px;width:38%"></div><div class="sk" style="height:8px;flex:1"></div></div>
+        <div style="display:flex;gap:10px;align-items:center"><div class="sk" style="height:10px;width:30%"></div><div class="sk" style="height:8px;flex:1"></div></div>
+        <div style="display:flex;gap:10px;align-items:center"><div class="sk" style="height:10px;width:42%"></div><div class="sk" style="height:8px;flex:1"></div></div>
+        <div style="display:flex;gap:10px;align-items:center"><div class="sk" style="height:10px;width:26%"></div><div class="sk" style="height:8px;flex:1"></div></div>
+        <div class="faint" style="font-size:10.5px">Skeletons keep the card's real shape, so nothing jumps when the data arrives.</div>
+      </div>
+    </section>
+    <section class="card c3" aria-label="Empty state">
+      <div class="empty"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg></div><b>No CIS scan has run yet</b><p>1,825 assets are matched to a benchmark and ready. Hardening is <b>unmeasured</b>, not passing.</p><button class="btn pri sm" style="margin-top:6px">Scan estate</button></div>
+    </section>
+    <section class="card c3" aria-label="No match state">
+      <div class="empty"><div class="ic" style="background:var(--subtle);color:var(--muted)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5h18M6 12h12M10 19h4"/></svg></div><b>No assets match these 4 filters</b><p>"Environment: DR" has no scanned assets. Remove it or widen the period.</p><div style="display:flex;gap:6px;margin-top:6px"><button class="btn sm">Edit filters</button><button class="btn ghost sm">Clear all</button></div></div>
+    </section>
+    <section class="card c3" aria-label="Partial state">
+      <div class="ch"><div class="t"><h2>Hardening over time</h2><p>Partial data</p></div></div>
+      <div style="background:var(--medbg);border-radius:11px;padding:11px 13px;font-size:11.5px;color:var(--medink);line-height:1.55"><b>History is still being rebuilt: 62%.</b> The trend shows data from 3 Nov onward. Older days appear as the backfill completes. Today's numbers are final.</div>
+      <div class="bar" style="margin-top:12px;height:6px"><i style="width:62%;background:var(--med)"></i></div>
+    </section>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- ============================ PER-ASSET ============================== -->
+  <!-- ===================================================================== -->
+  <div class="pagebreak"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M7 20h10M12 16v4"/></svg><div><h3>Per-asset view: WS-FIN-0412 › Compliance</h3><p>/assets/1287?tab=compliance · replaces today's Compliance tab layout and /compliance-plugins/asset/[id]</p></div></div>
+
+  <div class="grid" style="margin-top:16px">
+    <section class="card c12" aria-labelledby="h-asset">
+      <div class="ahead">
+        <div class="ring" style="width:124px;height:124px">
+          <svg viewBox="0 0 120 120" width="124" height="124" style="transform:rotate(-90deg)" aria-hidden="true">
+            <circle cx="60" cy="60" r="52" fill="none" stroke="#EEF1F5" stroke-width="10"/>
+            <circle cx="60" cy="60" r="52" fill="none" stroke="#F59E0B" stroke-width="10" stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="118.3"/>
+            <circle cx="60" cy="60" r="52" fill="none" stroke="#0F172A" stroke-width="12" stroke-dasharray="1.6 330" stroke-dashoffset="-222.2"/>
+          </svg>
+          <div class="v" tabindex="0" data-tip="<b>301</b> passed ÷ <b>472</b> passed + failed = <b>63.8%</b><br>Black tick: previous run, 68.0%"><div><b class="num" style="font-size:28px">63.8%</b><small>301 of 472</small></div></div>
+        </div>
+        <div class="meta">
+          <h2 id="h-asset">WS-FIN-0412 <span class="pill p-high"><i></i>High criticality</span><span class="dl dn num" tabindex="0" data-tip="Run #14 (21 Dec) vs run #13 (18 Dec)<br>24 newly failing · 4 fixed">▼ 4.2 pts since the previous run</span></h2>
+          <div class="muted" style="margin-top:4px">Windows 11 Enterprise 23H2 · 10.20.14.37 · Finance · owner: desktop team</div>
+          <div class="kv num">
+            <div>Benchmark<b>CIS Microsoft Windows 11 Enterprise v5.0.1</b></div>
+            <div>Applicable rules<b>530 <span class="muted" style="font-weight:500">· 500 automated · 30 manual</span></b></div>
+            <div>Scanned<b>14 times since 14 Oct <span class="muted" style="font-weight:500">· 9 agent · 4 agentless · 1 attestation</span></b></div>
+            <div>Last run<b><span class="meth"><span class="mdot m-agent"></span>Agent · today 07:42 · 3 m 41 s</span></b></div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px;align-self:flex-start">
+          <button class="btn pri">Rescan now</button>
+          <button class="btn">Raise ticket · 24 new fails</button>
+          <button class="btn">Export evidence</button>
+        </div>
+      </div>
+      <div class="statstrip num">
+        <div class="st ok" tabindex="0" data-tip="Open the 301 passing rules"><span class="l">Passed</span><span class="v">301</span></div>
+        <div class="st fl" tabindex="0" data-tip="14 critical · 38 high · 116 medium · 3 low"><span class="l">Failed</span><span class="v" style="color:var(--crit)">171 <small>· 14 crit · 38 high</small></span></div>
+        <div class="st er" tabindex="0" data-tip="All 12: WinRM access denied reading HKLM\SOFTWARE\Policies\…\WindowsUpdate"><span class="l">Error</span><span class="v">12 <small>· WinRM read denied</small></span></div>
+        <div class="st na" tabindex="0" data-tip="Rule does not apply on this edition or role (stored as status 'skipped')"><span class="l">Not applicable</span><span class="v">28</span></div>
+        <div class="st mp" tabindex="0" data-tip="Manual rules no person has answered yet"><span class="l">Manual, awaiting answer</span><span class="v" style="color:var(--violetink)">18 <small>· answer now</small></span></div>
+      </div>
+      <div class="src"><span>Source: <code>GET /compliance-plugins/asset/{id}/posture</code><span class="new">NEW</span> · the five tiles add up to the 530 applicable rules · scan count ← <code>grc_cis_scan_session</code><span class="new">NEW</span></span></div>
+    </section>
+  </div>
+
+  <div class="sec-h"><h3>Scan runs</h3><p>Every run on this asset: what was checked, how, by whom, and what changed</p></div>
+  <div class="grid">
+    <section class="card c12" aria-labelledby="h-runs">
+      <div class="ch"><div class="t"><h2 id="h-runs">Score over runs</h2><p>Each dot is one run. Filled = full scan, hollow = partial (a recheck or attestation). Colour shows the method. Click a dot or a row to see what changed in that run.</p></div>
+        <div class="act"><span class="meth"><span class="mdot m-agent"></span>Agent</span><span class="meth" style="margin-left:10px"><span class="mdot m-agentless"></span>Agentless</span><span class="meth" style="margin-left:10px"><span class="mdot m-manual"></span>Attestation</span></div></div>
+      <svg id="runChart" width="100%" height="190" viewBox="0 0 1400 190" preserveAspectRatio="none" role="img" aria-label="Score at each run"></svg>
+      <table class="t num" id="runTable" style="margin-top:14px" aria-label="Scan runs">
+        <thead><tr><th style="width:74px">Run</th><th style="width:118px">Date</th><th style="width:150px">Method</th><th>Triggered by</th><th class="r" style="width:68px">Duration</th><th class="r" style="width:56px">Rules</th><th style="width:110px">Pass · fail · err · N/A</th><th class="r" style="width:58px">Score</th><th style="width:72px">Change</th><th class="r" style="width:66px">New fails</th><th class="r" style="width:54px">Fixed</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="src"><span>Source: <code>GET /compliance-plugins/asset/{id}/scan-runs</code><span class="new">NEW</span> ← <code>grc_cis_scan_session</code><span class="new">NEW</span>, built from <code>grc_compliance_plugin_runs</code> (<code>started_at</code>, <code>completed_at</code>, <code>status</code>, <code>executed_by_agent_id</code>, <code>connection_id</code>, <code>triggered_by</code>, <code>triggered_by_user_id</code>)</span></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card c5" aria-labelledby="h-diff">
+      <div class="ch"><div class="t"><h2 id="h-diff">What changed in run #14</h2><p id="diffSub">vs run #13 · 18 Dec 07:40</p></div></div>
+      <div class="sumchips num" id="diffSum"></div>
+      <p class="eyebrow">Newly failing</p>
+      <div class="difflist num" id="diffFail"></div>
+      <p class="eyebrow" style="margin-top:14px">Newly passing</p>
+      <div class="difflist num" id="diffFix"></div>
+      <div class="src"><span>Source: <code>…/scan-runs/{n}/diff</code><span class="new">NEW</span>: each rule's status in this run vs its latest status before the run (<code>grc_compliance_plugin_runs</code>, same asset)</span></div>
+    </section>
+
+    <section class="card c7" aria-labelledby="h-cmp">
+      <div class="ch"><div class="t"><h2 id="h-cmp">Compare two runs</h2><p>Side by side: totals, sections, and every rule whose result differs</p></div>
+        <div class="act"><select class="sel" id="cmpA" aria-label="Run A"></select><span class="faint">vs</span><select class="sel" id="cmpB" aria-label="Run B"></select></div></div>
+      <div class="cmpgrid">
+        <div>
+          <div class="cmphead h"><span></span><span id="cAh">Run A</span><span id="cBh">Run B</span><span class="r">Δ</span></div>
+          <div id="cmpTot"></div>
+          <p class="eyebrow" style="margin-top:14px">Sections <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:500">· upper bar = A, lower bar = B</span></p>
+          <div id="cmpSec"></div>
+        </div>
+        <div>
+          <p class="eyebrow" id="cmpRulesH">Rules that differ</p>
+          <div class="difflist num" id="cmpRules"></div>
+        </div>
+      </div>
+      <div class="src"><span>Source: <code>…/scan-runs/compare?a=&amp;b=</code><span class="new">NEW</span> ← the rule results of both runs from <code>grc_compliance_plugin_runs</code> (grouped by <code>scan_session_id</code><span class="new">NEW</span>)</span></div>
+    </section>
+  </div>
+
+  <div class="sec-h"><h3>Rules</h3><p>Where this asset fails now</p></div>
+  <div class="grid">
+    <section class="card c7" aria-labelledby="h-secs">
+      <div class="ch"><div class="t"><h2 id="h-secs">By benchmark section</h2><p>Pass / fail / other per section · change vs the previous run</p></div></div>
+      <div id="secs" class="num"></div>
+      <div style="display:flex;gap:16px;font-size:10.5px;color:var(--muted);margin-top:10px"><span><span class="mdot" style="background:#047857"></span> Passed</span><span><span class="mdot" style="background:#991B1B"></span> Failed</span><span><span class="mdot" style="background:#94A3B8"></span> Error</span><span><span class="mdot" style="background:#CBD5E1"></span> N/A</span><span><span class="mdot" style="background:#6A54C9"></span> Manual pending</span></div>
+      <div class="src"><span>Source: <code>grc_cis_latest_result</code><span class="new">NEW</span> for this asset, grouped by <code>section</code></span></div>
+    </section>
+    <section class="card c5" aria-labelledby="h-act">
+      <div class="ch"><div class="t"><h2 id="h-act">Open work on this asset</h2><p>Tickets, exceptions and manual rules still to answer</p></div></div>
+      <div class="rows num">
+        <div class="row"><span class="tk late" style="width:76px">HD-4790</span><span style="flex:1" class="ttl">UAC restrictions on network logons · 18.4.1</span><span class="pill p-crit"><i></i>SLA 2 d over</span></div>
+        <div class="row"><span class="tk prog" style="width:76px">HD-4821</span><span style="flex:1" class="ttl">Firewall Public state · 9.3.1 (estate ticket)</span><span class="pill p-vio"><i></i>In progress</span></div>
+        <div class="row"><span class="tk prog" style="width:76px">HD-4911</span><span style="flex:1" class="ttl">Audit Logon · 17.5.4 (estate ticket)</span><span class="pill p-vio"><i></i>In progress</span></div>
+        <div class="row"><span class="tk" style="width:76px;color:var(--violetink)">EXC-012</span><span style="flex:1" class="ttl">Password history 1.1.1 · domain policy owns it</span><span class="pill p-info"><i></i>to 31 Mar</span></div>
+        <div class="row"><span class="tk" style="width:76px;color:var(--muted)">Manual</span><span style="flex:1" class="ttl">18 manual rules have no answer yet</span><button class="btn sm">Answer</button></div>
+      </div>
+      <div class="src"><span>Source: <code>grc_hd_ticket.key</code><span class="new">NEW</span> · <code>grc_cis_exception</code><span class="new">NEW</span> · existing <code>/asset/{id}/manual-checks</code></span></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card c12" aria-labelledby="h-rules">
+      <div class="ch"><div class="t"><h2 id="h-rules">Rules on this asset</h2><p>530 applicable · click a row for its evidence · the same Filters panel pattern as the estate view</p></div>
+        <div class="act"><button class="btn sm"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5h18M6 12h12M10 19h4"/></svg>Filters <span class="badge">2</span></button><span class="chip">Result: <b>Failed, Error</b><button aria-label="Remove">✕</button></span><span class="chip">Severity: <b>Critical, High</b><button aria-label="Remove">✕</button></span></div></div>
+      <table class="t num">
+        <thead><tr><th style="width:74px">Result</th><th style="width:118px">Rule</th><th>Title · what was found</th><th style="width:78px">Severity</th><th style="width:40px">§</th><th style="width:124px">Failing since</th><th style="width:156px">Ticket / exception</th></tr></thead>
+        <tbody>
+          <tr class="click sel"><td><span class="trans sF">● Failed</span></td><td class="rid">17.5.4</td><td><span class="ttl">Ensure 'Audit Logon' is set to 'Success and Failure'</span><span class="sub">Found: Success · CIS expects: Success and Failure</span></td><td><span class="pill p-high"><i></i>High</span></td><td class="muted">17</td><td><span class="pill p-crit" style="padding:0 6px">new</span> <span class="ago">run #14</span></td><td><span class="tk prog">HD-4911 · estate</span></td></tr>
+          <tr class="evi"><td colspan="7">
+            <div class="evbox">
+              <div><h4>Found vs expected</h4>
+                <div class="fv"><span class="k">Found</span><span class="bad">Success</span><span class="k">Expected</span><span class="good">Success and Failure</span><span class="k">Before</span><span>Passed in run #13 · 18 Dec 07:40</span></div>
+                <h4 style="margin-top:12px">Evidence</h4>
+                <div class="code">auditpol /get /subcategory:"Logon"<br>Logon/Logoff → Logon : Success<br>rule run #901377 · agent · 412 ms · sha256 9f2c…e41a</div></div>
+              <div><h4>How to fix</h4>
+                <div class="note">Set to <b>Success and Failure</b>:<br><span class="mono" style="font-size:10.5px">Computer Configuration\Policies\Windows Settings\Security Settings\Advanced Audit Policy Configuration\Audit Policies\Logon/Logoff\Audit Logon</span></div>
+                <h4 style="margin-top:12px">Why it matters</h4>
+                <div class="note">Failed logons are the earliest sign of password guessing and lateral movement. Without failure auditing, they are not recorded.</div></div>
+              <div><h4>On the estate</h4>
+                <div class="note">Failing on <b>655 / 812</b> Windows 11 PCs · in this asset's history it failed in runs #1–#6, passed #7–#13, failed again in #14.</div>
+                <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn sm" data-rule="17.5.4">Open rule across estate</button><button class="btn sm">Request exception</button><button class="btn sm">Recheck</button></div></div>
+            </div>
+          </td></tr>
+          <tr class="click"><td><span class="trans sF">● Failed</span></td><td class="rid">18.4.1</td><td><span class="ttl">Apply UAC restrictions to local accounts on network logons</span><span class="sub">Found: registry value not set · CIS expects: 0</span></td><td><span class="pill p-crit"><i></i>Critical</span></td><td class="muted">18</td><td class="ago">02 Dec · since run #9</td><td><span class="tk late">HD-4790 · SLA 2 d over</span></td></tr>
+          <tr class="click"><td><span class="trans sF">● Failed</span></td><td class="rid">18.10.43.6.1.2</td><td><span class="ttl">Configure Attack Surface Reduction rules: set the state for each ASR rule</span><span class="sub">Found: 4 of 16 ASR rules in Block mode · CIS expects: all listed rules = 1</span></td><td><span class="pill p-high"><i></i>High</span></td><td class="muted">18</td><td><span class="pill p-crit" style="padding:0 6px">new</span> <span class="ago">run #14</span></td><td><span class="muted" style="font-size:10.5px">—</span></td></tr>
+          <tr class="click"><td><span class="trans sF">● Failed</span></td><td class="rid">2.2.39</td><td><span class="ttl">Ensure 'Log on as a service' is set to 'No One'</span><span class="sub">Found: NT VIRTUAL MACHINE\Virtual Machines, S-1-5-99-0 · CIS expects: no principals</span></td><td><span class="pill p-high"><i></i>High</span></td><td class="muted">2</td><td class="ago">14 Oct · every run</td><td><span class="muted" style="font-size:10.5px">—</span></td></tr>
+          <tr class="click"><td><span class="trans sF">● Failed</span></td><td class="rid">9.3.1</td><td><span class="ttl">Windows Firewall: Public: Firewall state is 'On (recommended)'</span><span class="sub">Found: 0 (Off) · CIS expects: 1</span></td><td><span class="pill p-high"><i></i>High</span></td><td class="muted">9</td><td><span class="pill p-crit" style="padding:0 6px">new</span> <span class="ago">run #14</span></td><td><span class="tk prog">HD-4821 · estate</span></td></tr>
+          <tr class="click"><td><span class="trans sE">● Error</span></td><td class="rid">18.10.92.2.1</td><td><span class="ttl">Configure Windows Update for Business: select when Preview Builds are received</span><span class="sub">WinRM: access denied reading HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate</span></td><td><span class="pill p-high"><i></i>High</span></td><td class="muted">18</td><td class="ago">—</td><td><span class="muted" style="font-size:10.5px">fix the login, then recheck</span></td></tr>
+        </tbody>
+      </table>
+      <div class="pager"><span class="num">6 of 64 matching rules (52 failed + 12 error, critical + high)</span><span class="pg"><button>‹</button><button class="on">1</button><button>2</button><button>…</button><button>11</button><button>›</button></span></div>
+      <div class="src"><span>Source: <code>grc_cis_latest_result</code><span class="new">NEW</span> (server-paged) · "found / expects" ← <code>result_summary</code> · evidence ← <code>GET /compliance-plugins/runs/{run_id}</code> (<code>raw_output</code>, <code>evidence_hash</code>) · history line ← that rule's runs on this asset</span></div>
+    </section>
+  </div>
+
+  <div class="foot">Mockup only: static HTML, inline SVG and a little script for interaction, no network. Uses the app's kit tokens (Poppins, #005B96, 14 px cards on #EDF0F5, SEV palette). Asset names and numbers are invented and shaped like real data.</div>
+</div>
+
+<!-- ===================== FILTER DRAWER ===================== -->
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="filterDrawer" role="dialog" aria-modal="true" aria-labelledby="fdh" aria-hidden="true">
+  <div class="dh"><div style="flex:1"><h2 id="fdh">Filters</h2><p>Every card, table and drill on this page follows these filters</p></div><button class="ibtn" data-close aria-label="Close filters">✕</button></div>
+  <div class="db">
+    <div class="fgrp"><h4>Search</h4><input class="inp" placeholder="Asset, host name, IP, rule id or title…" aria-label="Search"></div>
+    <div class="fgrp"><h4>What is checked</h4>
+      <div class="flab">Benchmark</div><input class="inp" value="Any benchmark (31 in use)" aria-label="Benchmark">
+      <div class="flab">OS family</div><div class="opts"><button class="opt" aria-pressed="false">Windows <small>1,189</small></button><button class="opt" aria-pressed="false">Linux <small>412</small></button><button class="opt" aria-pressed="false">Network <small>37</small></button><button class="opt" aria-pressed="false">Database <small>27</small></button><button class="opt" aria-pressed="false">Cloud <small>19</small></button></div>
+      <div class="flab">Benchmark section</div><input class="inp" value="Any section" aria-label="Section">
+    </div>
+    <div class="fgrp"><h4>Business context</h4>
+      <div class="flab">Criticality</div><div class="opts"><button class="opt" aria-pressed="false">Critical <small>312</small></button><button class="opt" aria-pressed="false">High <small>540</small></button><button class="opt" aria-pressed="false">Medium <small>701</small></button><button class="opt" aria-pressed="false">Low <small>131</small></button></div>
+      <div class="two"><div><div class="flab">Department</div><input class="inp" value="Any" aria-label="Department"></div><div><div class="flab">Environment</div><input class="inp" value="Any" aria-label="Environment"></div></div>
+      <div class="tgl">Exclude retired assets <button class="sw" role="switch" aria-checked="true" aria-label="Exclude retired assets"></button></div>
+    </div>
+    <div class="fgrp"><h4>Results</h4>
+      <div class="flab">Result status</div><div class="opts"><button class="opt" aria-pressed="false">Passed</button><button class="opt" aria-pressed="false">Failed</button><button class="opt" aria-pressed="false">Error</button><button class="opt" aria-pressed="false">Not applicable</button><button class="opt" aria-pressed="false">Manual pending</button></div>
+      <div class="flab">Severity</div><div class="opts"><button class="opt" aria-pressed="false">Critical</button><button class="opt" aria-pressed="false">High</button><button class="opt" aria-pressed="false">Medium</button><button class="opt" aria-pressed="false">Low</button></div>
+      <div class="flab">Asset score</div><div class="opts"><button class="opt" aria-pressed="false">Strong ≥ 85%</button><button class="opt" aria-pressed="false">Moderate 55–84%</button><button class="opt" aria-pressed="false">Weak &lt; 55%</button></div>
+      <div class="tgl">Only results that changed in the last run <button class="sw" role="switch" aria-checked="false" aria-label="Only changed"></button></div>
+      <div class="tgl">Has a Help Desk ticket <button class="sw" role="switch" aria-checked="false" aria-label="Has ticket"></button></div>
+      <div class="tgl">Accepted risk (exception) <button class="sw" role="switch" aria-checked="false" aria-label="Accepted risk"></button></div>
+    </div>
+    <div class="fgrp"><h4>Scanning</h4>
+      <div class="flab">Scan method</div><div class="opts"><button class="opt" aria-pressed="true">Agent <small>1,206</small></button><button class="opt" aria-pressed="true">Agentless <small>478</small></button><button class="opt" aria-pressed="false">Attestation</button></div>
+      <div class="flab">Period (trend, drift, movers, runs)</div><div class="opts"><button class="opt" aria-pressed="false">7 d</button><button class="opt" aria-pressed="false">30 d</button><button class="opt" aria-pressed="true">90 d</button><button class="opt" aria-pressed="false">1 y</button><button class="opt" aria-pressed="false">Custom</button></div>
+      <div class="two" style="margin-top:8px"><input class="inp" value="22 Sep 2026" aria-label="From"><input class="inp" value="21 Dec 2026" aria-label="To"></div>
+      <div class="flab">Last scan age</div><div class="opts"><button class="opt" aria-pressed="false">&lt; 7 d</button><button class="opt" aria-pressed="false">7–30 d</button><button class="opt" aria-pressed="false">30–90 d</button><button class="opt" aria-pressed="false">&gt; 90 d</button><button class="opt" aria-pressed="false">Never</button></div>
+    </div>
+  </div>
+  <div class="df"><button class="btn ghost" id="fClear">Clear all</button><span style="flex:1"></span><span class="scope num" id="fPreview">1,962 assets match</span><button class="btn pri" data-close>Show results</button></div>
+</aside>
+
+<!-- ===================== RULE DRAWER ===================== -->
+<aside class="drawer wide" id="ruleDrawer" role="dialog" aria-modal="true" aria-labelledby="rdh" aria-hidden="true">
+  <div class="dh"><div style="flex:1"><div class="rid" id="rdId">18.10.43.6.1.2</div><h2 id="rdh">Configure Attack Surface Reduction rules: set the state for each ASR rule</h2><p id="rdMeta">CIS Microsoft Windows 11 Enterprise v5.0.1 · §18 Administrative Templates (Computer) · Level 1 · runner: windows_winrm</p></div><button class="ibtn" data-close aria-label="Close rule">✕</button></div>
+  <div class="db">
+    <div style="display:flex;gap:10px;margin:14px 0 4px;flex-wrap:wrap" class="num" id="rdTiles"></div>
+    <div class="grid" style="grid-template-columns:1fr 1fr;gap:18px;margin-top:14px">
+      <div><p class="eyebrow">Hosts failing over time</p><svg id="rdSpark" width="100%" height="70" viewBox="0 0 300 70" preserveAspectRatio="none"></svg><div class="faint" style="font-size:10.5px">Jumped from 606 to 702 hosts on 18 Dec (Defender platform update reset the ASR policy)</div></div>
+      <div><p class="eyebrow">Failing by criticality</p><div class="rows num" style="margin-top:4px">
+        <div class="row" style="padding:5px 0"><span class="pill p-crit" style="width:68px"><i></i>Critical</span><span class="bar"><i style="width:90%;background:#991B1B"></i></span><b style="width:70px" class="r">106 / 118</b></div>
+        <div class="row" style="padding:5px 0"><span class="pill p-high" style="width:68px"><i></i>High</span><span class="bar"><i style="width:87%;background:#991B1B"></i></span><b style="width:70px" class="r">229 / 263</b></div>
+        <div class="row" style="padding:5px 0"><span class="pill p-med" style="width:68px"><i></i>Medium</span><span class="bar"><i style="width:85%;background:#991B1B"></i></span><b style="width:70px" class="r">316 / 371</b></div>
+        <div class="row" style="padding:5px 0"><span class="pill p-low" style="width:68px"><i></i>Low</span><span class="bar"><i style="width:85%;background:#991B1B"></i></span><b style="width:70px" class="r">51 / 60</b></div></div></div>
+    </div>
+    <p class="eyebrow" style="margin-top:18px">Every asset's result for this rule <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:500">· 812 applicable · sorted: failing, critical first</span></p>
+    <table class="t num" style="margin-top:6px">
+      <thead><tr><th>Asset</th><th style="width:74px">Result</th><th>Found</th><th style="width:96px">Since</th><th style="width:84px">Method</th></tr></thead>
+      <tbody>
+        <tr><td><span class="ttl" style="font-weight:600">WS-FIN-0412</span><span class="sub">Win 11 23H2 · High</span></td><td><span class="trans sF">● Failed</span></td><td class="sub" style="color:var(--ink2)">4 of 16 rules in Block mode</td><td class="ago">run #14 · today</td><td><span class="meth"><span class="mdot m-agent"></span>Agent</span></td></tr>
+        <tr><td><span class="ttl" style="font-weight:600">SRV-TS-03</span><span class="sub">Win 11 Ent multi-session · Critical</span></td><td><span class="trans sF">● Failed</span></td><td class="sub" style="color:var(--ink2)">0 of 16 rules configured</td><td class="ago">14 Oct · always</td><td><span class="meth"><span class="mdot m-agentless"></span>Agentless</span></td></tr>
+        <tr><td><span class="ttl" style="font-weight:600">WS-OPS-0731</span><span class="sub">Win 11 23H2 · Medium</span></td><td><span class="trans sF">● Failed</span></td><td class="sub" style="color:var(--ink2)">12 of 16 in Block mode, 4 in Audit</td><td class="ago">18 Dec</td><td><span class="meth"><span class="mdot m-agent"></span>Agent</span></td></tr>
+        <tr><td><span class="ttl" style="font-weight:600">WS-FIN-0119</span><span class="sub">Win 11 22H2 · High</span></td><td><span class="trans sF">● Failed</span></td><td class="sub" style="color:var(--ink2)">registry value not set</td><td class="ago">18 Dec</td><td><span class="meth"><span class="mdot m-agent"></span>Agent</span></td></tr>
+        <tr><td><span class="ttl" style="font-weight:600">WS-HR-0207</span><span class="sub">Win 11 24H2 · Medium</span></td><td><span class="trans sP">● Passed</span></td><td class="sub" style="color:var(--ink2)">16 of 16 in Block mode</td><td class="ago">19 Dec</td><td><span class="meth"><span class="mdot m-agent"></span>Agent</span></td></tr>
+        <tr><td><span class="ttl" style="font-weight:600">WS-MKT-0044</span><span class="sub">Win 11 23H2 · Low</span></td><td><span class="trans sE">● Error</span></td><td class="sub" style="color:var(--ink2)">WinRM timed out</td><td class="ago">—</td><td><span class="meth"><span class="mdot m-agentless"></span>Agentless</span></td></tr>
+      </tbody>
+    </table>
+    <div class="pager"><span>6 of 812 · Export CSV</span><span class="pg"><button class="on">1</button><button>2</button><button>…</button><button>136</button></span></div>
+    <div class="grid" style="grid-template-columns:1fr 1fr;gap:18px;margin-top:18px">
+      <div><p class="eyebrow">How to fix</p><div class="note" style="margin-top:5px">Computer Configuration\Policies\Administrative Templates\Windows Components\Microsoft Defender Antivirus\Microsoft Defender Exploit Guard\Attack Surface Reduction\Configure Attack Surface Reduction rules → <b>Enabled</b>, each listed rule = <b>1 (Block)</b>.</div></div>
+      <div><p class="eyebrow">Why it matters</p><div class="note" style="margin-top:5px">ASR rules block common malware behaviour, such as Office macros starting child processes or credential theft from LSASS.</div>
+        <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap"><button class="btn pri sm">Raise ticket · 702 hosts</button><button class="btn sm">Request exception</button><button class="btn sm">Recheck all</button></div></div>
+    </div>
+    <div class="src" style="margin-top:16px"><span>Source: <code>cis-dashboard/rule/{plugin_id}</code><span class="new">NEW</span> ← <code>grc_cis_latest_result WHERE plugin_id</code> · line ← that rule's runs (index <code>plugin_id, asset_id</code> exists) · text ← <code>remediation</code>, <code>rationale</code></span></div>
+  </div>
+</aside>
+
+<script>
+(function(){
+  /* ---------- helpers ---------- */
+  let seed=7;const rnd=()=>{seed=(seed*16807)%2147483647;return (seed-1)/2147483646};
+  const gauss=()=>{let u=0,v=0;while(!u)u=rnd();while(!v)v=rnd();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
+  const band=r=>r>=85?'#047857':r>=55?'#F59E0B':'#991B1B';
+  const NS='http://www.w3.org/2000/svg';
+  const el=(n,a,p)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);p&&p.appendChild(e);return e};
+  const fmt=n=>n.toLocaleString('en-US');
+  const $=s=>document.querySelector(s);
+  const dlt=d=>d==null?'<span class="dl eq">first run</span>':d>0?`<span class="dl up">▲ ${d.toFixed(1)}</span>`:d<0?`<span class="dl dn">▼ ${Math.abs(d).toFixed(1)}</span>`:'<span class="dl eq">0.0</span>';
+  const stackHTML=(parts,tot,cls='grow')=>parts.filter(p=>p[1]).map(([lab,n,c])=>`<i class="${cls}" style="width:${n/tot*100}%;background:${c}" tabindex="0" data-tip="<b>${lab}</b><br>${fmt(n)} · ${(n/tot*100).toFixed(1)}%"></i>`).join('');
+
+  /* ---------- tooltip ---------- */
+  const tip=$('#tip');
+  const show=(t,x,y)=>{tip.innerHTML=t;tip.classList.add('on');const w=tip.offsetWidth,h=tip.offsetHeight;tip.style.left=Math.min(window.innerWidth-w-8,Math.max(8,x-w/2))+'px';tip.style.top=(y-h-12<4?y+18:y-h-12)+'px'};
+  const hide=()=>tip.classList.remove('on');
+  document.addEventListener('mouseover',e=>{const t=e.target.closest('[data-tip]');if(t)show(t.getAttribute('data-tip'),e.clientX,e.clientY);else hide()});
+  document.addEventListener('mousemove',e=>{const t=e.target.closest('[data-tip]');if(t&&tip.classList.contains('on'))show(t.getAttribute('data-tip'),e.clientX,e.clientY)});
+  document.addEventListener('focusin',e=>{const t=e.target.closest('[data-tip]');if(t){const r=t.getBoundingClientRect();show(t.getAttribute('data-tip'),r.left+r.width/2,r.top)}else hide()});
+  document.addEventListener('scroll',hide,true);
+
+  /* ---------- drawers ---------- */
+  const scrim=$('#scrim');let lastFocus=null;
+  const openD=d=>{lastFocus=document.activeElement;d.classList.add('on');d.setAttribute('aria-hidden','false');scrim.classList.add('on');setTimeout(()=>d.querySelector('input,button:not([data-close])')?.focus({preventScroll:true}),60)};
+  const closeAll=()=>{document.querySelectorAll('.drawer.on').forEach(d=>{d.classList.remove('on');d.setAttribute('aria-hidden','true')});scrim.classList.remove('on');lastFocus&&lastFocus.focus()};
+  $('#openFilters').onclick=()=>openD($('#filterDrawer'));
+  scrim.onclick=closeAll;document.querySelectorAll('[data-close]').forEach(b=>b.onclick=closeAll);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')closeAll()});
+  document.querySelectorAll('.opt').forEach(o=>o.onclick=()=>{o.setAttribute('aria-pressed',o.getAttribute('aria-pressed')!=='true');$('#fPreview').textContent=fmt(1962-Math.floor(rnd()*900))+' assets match'});
+  document.querySelectorAll('.sw').forEach(s=>s.onclick=()=>s.setAttribute('aria-checked',s.getAttribute('aria-checked')!=='true'));
+  /* chips */
+  const upd=()=>{const n=document.querySelectorAll('#chips .chip').length;$('#fcount').textContent=n;$('#fcount').style.display=n?'':'none';$('#clearAll').style.display=n?'':'none'};
+  document.querySelectorAll('#chips .chip button').forEach(b=>b.onclick=()=>{const c=b.parentElement;c.style.opacity=0;c.style.transform='scale(.9)';setTimeout(()=>{c.remove();upd()},180)});
+  $('#clearAll').onclick=()=>{document.querySelectorAll('#chips .chip').forEach(c=>c.remove());upd()};
+  $('#fClear').onclick=()=>{document.querySelectorAll('#filterDrawer .opt').forEach(o=>o.setAttribute('aria-pressed','false'));document.querySelectorAll('#filterDrawer .sw').forEach(o=>o.setAttribute('aria-checked','false'));$('#fPreview').textContent='1,962 assets match'};
+
+  /* ---------- estate stacks ---------- */
+  const est=[['Passed',452118,'#047857'],['Failed',181306,'#991B1B'],['Error',41770,'#94A3B8'],['Not applicable',88940,'#CBD5E1'],['Manual pending',27346,'#6A54C9']];
+  const tot=est.reduce((a,b)=>a+b[1],0);
+  $('#estateStack').innerHTML=stackHTML(est,tot);
+  $('#estateLegend').innerHTML=est.map(([l,n,c])=>`<div tabindex="0" data-tip="<b>${l}</b>: ${fmt(n)} checks (${(n/tot*100).toFixed(1)}%)"><i style="background:${c}"></i>${l}<b>${fmt(n)}</b></div>`).join('');
+  $('#covStack').innerHTML=stackHTML([['Scanned',1684,'#005B96'],['Awaiting scan',141,'#F59E0B'],['No benchmark',137,'#CBD5E1']],1962);
+  $('#bandStack').innerHTML=stackHTML([['Strong ≥ 85%',402,'#047857'],['Moderate 55–84%',1068,'#F59E0B'],['Weak < 55%',214,'#991B1B']],1684);
+  $('#ownStack').innerHTML=stackHTML([['Ticketed',14216,'#6A54C9'],['Accepted risk',4351,'#A99BE3'],['No owner yet',162739,'#E2E5EC']],181306);
+  $('#ageBars').innerHTML=[['< 7 d',1322,'#047857'],['7–30 d',215,'#6FB596'],['30–90 d',104,'#F59E0B'],['> 90 d',43,'#991B1B']].map(([l,n,c])=>`<div tabindex="0" data-tip="Last scan ${l}: <b>${fmt(n)}</b> assets"><div style="height:${Math.max(4,n/1322*52)}px;background:${c};border-radius:5px 5px 0 0"></div><b style="font-size:12.5px;${c==='#991B1B'?'color:var(--crit)':''}">${fmt(n)}</b><div class="faint" style="font-size:10px">${l}</div></div>`).join('');
+  $('#ctxRows').innerHTML=[['p-crit','Critical',66.1,312],['p-high','High',70.3,540],['p-med','Medium',73.0,701],['p-low','Low',78.2,131]].map(([c,l,r,n])=>`<div class="row" tabindex="0" data-tip="<b>${l}</b> · ${r}% across ${n} scanned assets"><span class="pill ${c}" style="width:70px"><i></i>${l}</span><span class="bar"><i class="grow" style="width:${r}%;background:${band(r)}"></i></span><b style="width:46px" class="r">${r.toFixed(1)}%</b><span class="faint" style="width:66px;text-align:right">${n} assets</span></div>`).join('');
+
+  /* ---------- 90-day series ---------- */
+  const N=90,s=[],ch=[],days=[];const d0=new Date(2026,8,23);
+  for(let i=0;i<N;i++){let v=64.2+i*0.052+Math.sin(i/5)*0.25+gauss()*0.18;if(i>=38)v-=0.9;if(i>=65)v+=2.1;if(i>=87)v-=0.9;s.push(v);const d=new Date(d0);d.setDate(d0.getDate()+i);days.push(d.toLocaleDateString('en-GB',{day:'numeric',month:'short'}))}
+  const sh=71.4-s[N-1];for(let i=0;i<N;i++)s[i]+=sh;
+  for(let i=0;i<N;i++)ch.push(Math.round(61200-(10123)*(i/(N-1))+Math.sin(i/4)*600+gauss()*350+(i>=87?1300:0)));ch[N-1]=51077;
+  $('#d30').innerHTML='▲ '+(s[N-1]-s[N-31]).toFixed(1)+' pts · 30 d';
+  (function(){const g=$('#heroSpark'),W=300,H=52,mn=Math.min(...s)-.6,mx=Math.max(...s)+.4;const p=s.map((v,i)=>[i/(N-1)*W,H-(v-mn)/(mx-mn)*H]);
+    el('path',{d:'M'+p.map(q=>q.join(',')).join('L')+`L${W},${H}L0,${H}Z`,fill:'#E8F1F8'},g);el('path',{d:'M'+p.map(q=>q.join(',')).join('L'),fill:'none',stroke:'#005B96','stroke-width':1.7,'vector-effect':'non-scaling-stroke'},g);el('circle',{cx:W-2,cy:p[N-1][1],r:2.8,fill:'#005B96'},g)})();
+  (function(){const g=$('#trend'),W=860,H=270,L=38,R=48,T=14,B=26,iw=W-L-R,ih=H-T-B,mn=60,mx=76,cmn=40000,cmx=65000;
+    for(let v=60;v<=76;v+=4){const y=T+ih-(v-mn)/(mx-mn)*ih;el('line',{x1:L,x2:W-R,y1:y,y2:y,stroke:'#F1F3F7'},g);el('text',{x:L-7,y:y+3,'text-anchor':'end','font-size':9.5,fill:'#94A3B8'},g).textContent=v+'%'}
+    [45000,55000,65000].forEach(k=>{const y=T+ih-(k-cmn)/(cmx-cmn)*ih*.34;el('text',{x:W-R+7,y:y+3,'font-size':9.5,fill:'#C2A496'},g).textContent=(k/1000)+'k'});
+    const bw=iw/N*.6;const p=s.map((v,i)=>[L+i/(N-1)*iw,T+ih-(v-mn)/(mx-mn)*ih]);
+    ch.forEach((c,i)=>{const h=(c-cmn)/(cmx-cmn)*ih*.34;el('rect',{x:p[i][0]-bw/2,y:T+ih-h,width:bw,height:h,fill:'#F4C7B5',rx:1},g)});
+    el('path',{d:'M'+p.map(q=>q.join(',')).join('L'),fill:'none',stroke:'#005B96','stroke-width':2.2,'stroke-linejoin':'round'},g);
+    const lab=[[0,'22 Sep'],[14,'6 Oct'],[28,'20 Oct'],[42,'3 Nov'],[56,'17 Nov'],[70,'1 Dec'],[89,'21 Dec']];
+    lab.forEach(([i,t],j)=>el('text',{x:p[i][0],y:H-8,'text-anchor':j==0?'start':j==lab.length-1?'end':'middle','font-size':9.5,fill:'#94A3B8'},g).textContent=t);
+    [[38,'+38 hosts scanned','#64748B','d'],[65,'Baseline GPO pushed','#047857','c'],[87,'ASR regression','#991B1B','c']].forEach(([i,t,c,k])=>{const [x,y]=p[i];
+      el('line',{x1:x,x2:x,y1:T,y2:T+ih,stroke:c,'stroke-dasharray':'2 3','stroke-opacity':.45},g);
+      if(k==='d')el('rect',{x:x-4,y:y-4,width:8,height:8,fill:c,transform:`rotate(45 ${x} ${y})`},g);else el('circle',{cx:x,cy:y,r:4.5,fill:c,stroke:'#fff','stroke-width':1.5},g);
+      el('text',{x:x+(i>80?-6:6),y:T+10,'font-size':10,'font-weight':600,fill:c,'text-anchor':i>80?'end':'start'},g).textContent=t});
+    // hover hit areas: one per day
+    const cw=iw/(N-1);s.forEach((v,i)=>{const r=el('rect',{x:p[i][0]-cw/2,y:T,width:cw,height:ih,fill:'transparent'},g);r.setAttribute('data-tip',`<div class='tl'>${days[i]}</div>Score <b>${v.toFixed(1)}%</b><br>Failing critical + high <b>${fmt(ch[i])}</b>`)});
+    const l=p[N-1];el('circle',{cx:l[0],cy:l[1],r:4.5,fill:'#005B96',stroke:'#fff','stroke-width':1.5},g);el('text',{x:l[0]-6,y:l[1]+18,'text-anchor':'end','font-size':11,'font-weight':700,fill:'#0F172A'},g).textContent='71.4%'})();
+
+  /* KPI sparklines */
+  const sp={cov:[1590,1596,1601,1601,1610,1622,1630,1634,1640,1640,1645,1651,1655,1660,1662,1668,1670,1671,1675,1676,1677,1680,1680,1681,1682,1683,1684,1684,1684,1684],fail:ch.slice(-30),weak:[262,260,258,257,251,246,244,240,236,234,231,230,228,226,224,222,221,220,218,216,215,214,213,212,211,212,214,215,214,214],drift:[120,140,90,160,110,130,170,95,150,130,110,90,140,180,160,130,120,110,150,140,160,130,180,220,410,380,290,260,240,230],stale:[171,170,168,166,165,166,164,160,158,157,156,155,154,152,151,152,150,149,149,148,148,147,148,148,147,147,147,147,147,147],err:[52100,51800,51700,51200,50500,50100,49800,49400,48200,47600,46900,46100,45800,45200,44900,44100,43800,43400,43200,42900,42700,42400,42300,42100,42000,41950,41900,41850,41800,41770]};
+  const sc={cov:'#005B96',fail:'#991B1B',weak:'#991B1B',drift:'#991B1B',stale:'#B45309',err:'#64748B'};
+  const spark=(g,d,c,W,H)=>{const mn=Math.min(...d),mx=Math.max(...d);const p=d.map((v,i)=>[i/(d.length-1)*(W-6)+3,H-4-(v-mn)/((mx-mn)||1)*(H-8)]);el('path',{d:'M'+p.map(q=>q.join(',')).join('L'),fill:'none',stroke:c,'stroke-width':1.5,'stroke-linejoin':'round'},g);const l=p[p.length-1];el('circle',{cx:l[0],cy:l[1],r:2.2,fill:c},g);return p};
+  document.querySelectorAll('svg.spark').forEach(g=>spark(g,sp[g.dataset.s],sc[g.dataset.s],76,28));
+
+  /* ---------- Assets table ---------- */
+  const A=[
+    ['WS-FIN-0412','Windows 11 23H2','Win 11 Ent v5.0.1',14,'2026-12-21','today 07:42','agent',[53.5,58.1,58.1,59,61.2,61.2,64,66.3,66.5,67.1,67.5,68,68,63.8],[301,171,12,28],'high'],
+    ['SRV-APP-07','Windows Server 2019','Win Server 2019 v4.0.0',22,'2026-12-19','19 Dec','agent',[49,50.2,51.5,52,53.1,53.9,53.4,54,54.8,55.2,55.1,54.9,53.8,53.2,54,54.7,53.9,54,53.6,52.4,51.2,44.6],[188,234,4,31],'crit'],
+    ['ios-xe-edge-03','Cisco IOS XE 17.9','Cisco IOS XE 17.x v2.1.0',6,'2026-12-18','18 Dec','agentless',[36.2,35.9,37.5,37.5,33,31.4],[71,155,0,12],'crit'],
+    ['WS-OPS-0731','Windows 11 23H2','Win 11 Ent v5.0.1',11,'2026-12-20','20 Dec','agent',[44.1,45.5,46.2,46.0,46.6,46.3,46.0,45.1,43.8,41.6,41.0],[186,268,9,30],'med'],
+    ['SRV-FS-02','Windows Server 2022','Win Server 2022 v4.0.0',4,'2026-09-16','16 Sep · 96 d','agentless',[51.2,54.6,55.0,53.9],[244,209,18,26],'crit'],
+    ['ubuntu24-ci-02','Ubuntu 24.04','Ubuntu 24.04 LTS v1.0.0',17,'2026-12-21','today 06:10','agent',[84,85.2,86,87.4,88.1,88.9,89.5,90.2,90.2,90.6,91,91.3,91.3,91.3,91.3,91.3,91.3],[318,30,6,54],'low'],
+    ['WS-HR-0207','Windows 11 24H2','Win 11 Ent v5.0.1',1,'2026-12-19','19 Dec','agent',[70.2],[336,143,4,29],'med'],
+    ['rhel8-batch-02','RHEL 8.9','RHEL 8 v4.0.0',3,'2026-11-10','10 Nov · 41 d','agentless',[35.1,36.9,38.2],[156,252,22,47],'high'],
+    ['SRV-DC-01','Windows Server 2022 (DC)','Win Server 2022 v4.0.0',30,'2026-12-21','today 05:00','agent',[71,72.4,73,74.8,75.5,76,77.2,78,78.5,79,79.4,80,80.9,81.4,82,82.6,83,83.3,84,84.1,84.5,85,85.4,85.9,86,86,86,86.4,86,88.4],[401,53,2,41],'crit'],
+    ['ubuntu22-web-11','Ubuntu 22.04','Ubuntu 22.04 LTS v3.0.0',9,'2026-12-20','20 Dec','agent',[41,42.6,44,45.1,46.2,47,48.9,49.8,52.7],[211,190,12,46],'med'],
+    ['rocky9-api-04','Rocky Linux 9.4','Rocky Linux 9 v2.0.0',12,'2026-12-21','today 06:42','agent',[58.4,60,61.2,62.6,63,65.3,66.4,68.1,70.5,71.2,71.2,79.5],[322,83,3,31],'high'],
+    ['pg16-reporting-01','PostgreSQL 16','PostgreSQL 16 v1.0.0',5,'2026-12-16','16 Dec','agentless',[33.3,36.1,39.0,39.0,48.9],[44,46,2,14],'high'],
+  ];
+  const crit={crit:['p-crit','Critical'],high:['p-high','High'],med:['p-med','Medium'],low:['p-low','Low']};
+  let rows=A.map(a=>{const sc=a[7];return {name:a[0],os:a[1],bench:a[2],scans:a[3],lastd:a[4],last:a[5],m:a[6],series:sc,latest:sc[sc.length-1],prev:sc.length>1?sc[sc.length-2]:null,delta:sc.length>1?+(sc[sc.length-1]-sc[sc.length-2]).toFixed(1):null,res:a[8],c:a[9]}});
+  const mlab={agent:'Agent',agentless:'Agentless',manual:'Attestation'};
+  const renderAssets=()=>{const tb=$('#assetTable tbody');tb.innerHTML='';rows.forEach(r=>{const tr=document.createElement('tr');tr.className='click';tr.tabIndex=0;
+    const rt=r.res.reduce((a,b)=>a+b,0);const stale=/·/.test(r.last);
+    tr.innerHTML=`<td><span class="ttl" style="font-weight:600">${r.name}</span><span class="sub">${r.os} · <span class="pill ${crit[r.c][0]}" style="padding:0 5px;font-size:9.5px"><i></i>${crit[r.c][1]}</span></span></td>
+      <td><span class="sub" style="color:var(--ink2);font-size:11px">${r.bench}</span></td>
+      <td class="r"><b tabindex="0" data-tip="<b>${r.scans}</b> scan runs on this asset">${r.scans}</b></td>
+      <td><span class="ago${stale?' stale':''}">${r.last}</span><span class="meth" style="display:flex;margin-top:1px"><span class="mdot m-${r.m}"></span>${mlab[r.m]}</span></td>
+      <td class="r"><b style="color:${band(r.latest)}">${r.latest.toFixed(1)}</b></td>
+      <td class="r muted">${r.prev==null?'—':r.prev.toFixed(1)}</td>
+      <td>${dlt(r.delta)}</td>
+      <td><svg width="120" height="28" viewBox="0 0 120 28"></svg></td>
+      <td><div class="mini" style="width:100%">${[['Passed',r.res[0],'#047857'],['Failed',r.res[1],'#991B1B'],['Error',r.res[2],'#94A3B8'],['N/A',r.res[3],'#CBD5E1']].map(([l,n,c])=>`<i style="width:${n/rt*100}%;background:${c}" data-tip="${l}: <b>${n}</b>"></i>`).join('')}</div><span class="sub">${r.res[0]} · ${r.res[1]} · ${r.res[2]} · ${r.res[3]}</span></td>`;
+    tb.appendChild(tr);
+    const g=tr.querySelector('svg');const d=r.series;
+    if(d.length===1){el('circle',{cx:60,cy:14,r:3,fill:'#005B96'},g);el('text',{x:68,y:17,'font-size':9,fill:'#94A3B8'},g).textContent='1 run'}
+    else{const mn=Math.min(...d)-1,mx=Math.max(...d)+1;const p=d.map((v,i)=>[i/(d.length-1)*112+4,24-(v-mn)/(mx-mn)*20]);
+      el('path',{d:'M'+p.map(q=>q.join(',')).join('L'),fill:'none',stroke:'#005B96','stroke-width':1.4,'stroke-linejoin':'round'},g);
+      p.forEach((q,i)=>{const last=i===p.length-1;const c=el('circle',{cx:q[0],cy:q[1],r:last?2.8:1.6,fill:last?(r.delta<0?'#991B1B':r.delta>0?'#047857':'#005B96'):'#005B96','fill-opacity':last?1:.55},g);c.setAttribute('data-tip',`Run #${i+1}: <b>${d[i].toFixed(1)}%</b>`)})}
+  })};
+  renderAssets();
+  document.querySelectorAll('#assetTable th.sort').forEach(th=>{th.tabIndex=0;const go=()=>{const k=th.dataset.k;const asc=th.getAttribute('aria-sort')!=='ascending';document.querySelectorAll('#assetTable th.sort').forEach(t=>{t.removeAttribute('aria-sort');t.querySelector('.ar').textContent='↕'});th.setAttribute('aria-sort',asc?'ascending':'descending');th.querySelector('.ar').textContent=asc?'↑':'↓';
+    rows.sort((a,b)=>{let x=a[k],y=b[k];if(x==null)return 1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y):x-y)*(asc?1:-1)});renderAssets()};th.onclick=go;th.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}}});
+  rows.sort((a,b)=>(a.delta??99)-(b.delta??99));renderAssets();
+
+  /* ---------- Movers ---------- */
+  const mv=(id,list,up)=>{$(id).innerHTML=list.map(([n,os,a,b,runs])=>{const d=b-a;return `<div class="mv" tabindex="0" data-tip="<b>${n}</b> · ${runs} runs in 30 days<br>${a.toFixed(1)}% → ${b.toFixed(1)}%"><div><span class="ttl" style="font-weight:600">${n}</span><span class="sub">${os}</span></div>
+    <svg width="72" height="26" viewBox="0 0 72 26"><line x1="6" x2="66" y1="${22-a/100*18}" y2="${22-b/100*18}" stroke="${up?'#047857':'#991B1B'}" stroke-width="2"/><circle cx="6" cy="${22-a/100*18}" r="3" fill="#fff" stroke="#94A3B8" stroke-width="1.5"/><circle cx="66" cy="${22-b/100*18}" r="3.5" fill="${up?'#047857':'#991B1B'}"/></svg>
+    <span class="muted" style="font-size:11px">${a.toFixed(1)} → <b style="color:var(--text)">${b.toFixed(1)}</b></span>${dlt(+d.toFixed(1))}</div>`}).join('')};
+  mv('#mvUp',[['rocky9-api-04','Rocky 9 · High',65.3,79.5,5],['pg16-reporting-01','PostgreSQL 16 · High',39.0,48.9,2],['ubuntu22-web-11','Ubuntu 22.04 · Medium',44.0,52.7,4],['WS-FIN-0119','Windows 11 22H2 · High',38.8,46.3,4],['SRV-DC-01','Server 2022 DC · Critical',82.3,88.4,9]],true);
+  mv('#mvDn',[['SRV-APP-07','Server 2019 · Critical',54.0,44.6,4],['ios-xe-edge-03','IOS XE 17.9 · Critical',37.5,31.4,3],['WS-OPS-0731','Windows 11 23H2 · Medium',46.2,41.0,4],['ubuntu22-db-03','Ubuntu 22.04 · High',71.8,67.4,5],['WS-MKT-0118','Windows 11 23H2 · Low',66.0,62.1,4]],false);
+
+  /* ---------- Benchmarks ---------- */
+  const B=[['CIS Microsoft Windows 11 Enterprise','v5.0.1 · 538 rules',812,68.2,13,24110,'+2.9'],['CIS Microsoft Windows Server 2022','v4.0.0 · Member Server',214,74.9,9,5820,'+1.4'],['CIS Microsoft Windows Server 2019','v4.0.0 · Member Server',163,71.1,11,5130,'+0.6'],['CIS Ubuntu Linux 22.04 LTS','v3.0.0 · Level 1 Server',118,79.3,8,2460,'+1.1'],['CIS Red Hat Enterprise Linux 9','v2.0.0 · Level 1 Server',87,76.4,9,2010,'−0.8'],['CIS Ubuntu Linux 24.04 LTS','v1.0.0 · Level 1 Server',96,81.0,7,1720,'+0.4'],['CIS Red Hat Enterprise Linux 8','v4.0.0 · Level 1 Server',58,64.0,12,1980,'−1.6'],['CIS Cisco IOS XE 17.x','v2.1.0 · Level 1',37,58.6,14,1460,'+0.2'],['CIS Rocky Linux 9','v2.0.0 · Level 1 Server',44,72.5,9,1010,'+3.4'],['CIS PostgreSQL 16','v1.0.0',12,83.1,6,120,'+5.2']];
+  const tb=$('#benchTable tbody');
+  B.forEach(([n,v,a,r,sd,cf,dl])=>{const tr=document.createElement('tr');tr.className='click';tr.tabIndex=0;const dc=dl.startsWith('−')?'var(--crit)':'var(--ok)';
+    tr.innerHTML=`<td><span class="ttl">${n}</span><span class="sub">${v}</span></td><td class="r"><b>${fmt(a)}</b></td><td><div style="display:flex;gap:7px;align-items:center"><span class="bar"><i class="grow" style="width:${r}%;background:${band(r)}"></i></span><b style="width:36px" class="r" data-tip="${n}: <b>${r}%</b> across ${a} assets">${r.toFixed(1)}</b></div></td><td><svg width="100%" height="24" viewBox="0 0 200 24" preserveAspectRatio="none"></svg></td><td class="r" data-tip="Failing critical + high checks">${fmt(cf)}</td><td class="r" style="color:${dc};font-weight:600">${dl}</td>`;
+    tb.appendChild(tr);const g=tr.querySelector('svg');el('rect',{x:0,y:11,width:200,height:2,fill:'#EEF1F5'},g);[55,85].forEach(t=>el('line',{x1:t*2,x2:t*2,y1:2,y2:22,stroke:'#E2E5EC','stroke-dasharray':'2 2'},g));
+    for(let i=0;i<Math.min(a,140);i++){const x=Math.max(8,Math.min(99,r+gauss()*sd));const c=el('circle',{cx:x*2,cy:12+gauss()*3.6,r:a>100?1.7:2.2,fill:band(x),'fill-opacity':a>100?.55:.8},g);c.setAttribute('data-tip',`One asset · <b>${x.toFixed(1)}%</b>`)}
+    el('line',{x1:r*2,x2:r*2,y1:0,y2:24,stroke:'#0F172A','stroke-width':1.6},g)});
+
+  /* ---------- Heatmap ---------- */
+  const cols=[['Critical','118'],['High','263'],['Medium','371'],['Low','60'],null,['22H2','164'],['23H2','412'],['24H2','236']];
+  const hrows=[['1','Account Policies',11,[41,44,47,52,43,46,49]],['2','Local Policies',98,[72,75,78,81,74,77,79]],['5','System Services',44,[84,86,88,90,85,87,89]],['9','Windows Defender Firewall',23,[58,63,69,74,61,66,71]],['17','Advanced Audit Policy Configuration',27,[33,39,46,55,37,42,48]],['18','Administrative Templates (Computer)',322,[61,65,69,73,62,67,71]],['19','Administrative Templates (User)',11,[70,74,79,82,72,76,80]]];
+  const hc=v=>v<40?['#F3C4C4','#7F1D1D']:v<55?['#F9DCC8','#9A3412']:v<65?['#FCEBCB','#92400E']:v<75?['#F6F0CF','#78590E']:v<85?['#D7EEDD','#166534']:['#B9E3C9','#065F46'];
+  const hm=$('#heat');hm.style.gridTemplateColumns='minmax(250px,1.6fr) repeat(4,minmax(58px,1fr)) 10px repeat(3,minmax(58px,1fr))';
+  const add=(cls,html,style,tipT)=>{const d=document.createElement('div');d.className=cls;d.innerHTML=html;if(style)d.style.cssText=style;if(tipT){d.setAttribute('data-tip',tipT);d.tabIndex=0}hm.appendChild(d)};
+  add('hh','Section · rules','text-align:left');cols.forEach(c=>c?add('hh',`${c[0]}<small>${c[1]} PCs</small>`):add('',''));
+  hrows.forEach(([no,t,n,v])=>{add('rl',`<b>${no}</b><span>${t}</span><em>${n}</em>`);let j=0;cols.forEach(c=>{if(!c){add('','');return}const x=v[j++],[bg,fg]=hc(x);const fails=Math.round(n*(100-x)/100*+c[1]);add('cell',x+'%',`background:${bg};color:${fg}`,`<div class='tl'>§${no} ${t} · ${c[0]}</div><b>${x}%</b> passing across ${c[1]} PCs<br>${fmt(fails)} failing checks · click to open`)})});
+
+  /* ---------- Fix first ---------- */
+  const F=[['18.10.43.6.1.2','Configure Attack Surface Reduction rules: set the state for each ASR rule','Windows 11 Ent v5.0.1 · §18','high',702,812,'+96','raise'],['17.5.4',"Ensure 'Audit Logon' is set to 'Success and Failure'",'Windows 11 Ent v5.0.1 · §17','high',655,812,'+12','HD-4911 · In progress|prog'],['18.4.1','Apply UAC restrictions to local accounts on network logons','Windows 11 Ent v5.0.1 · §18','crit',388,812,'0','HD-4790 · SLA 2 d over|late'],['5.1.20','Ensure SSH root login is disabled','Ubuntu 22.04 LTS v3.0.0 · §5','crit',61,118,'−3','raise'],['9.3.1',"Windows Firewall: Public: Firewall state is 'On'",'Windows Server 2022 v4.0.0 · §9','high',141,214,'+41','HD-4821 · In progress|prog'],['1.1.1',"Ensure 'Enforce password history' is set to '24 or more password(s)'",'Windows 11 Ent v5.0.1 · §1','med',811,812,'0','acc'],['1.5.2','Ensure SNMP community strings are not the default','Cisco IOS XE 17.x v2.1.0 · §1','crit',29,37,'0','HD-4802 · Open|open']];
+  const sv={crit:['p-crit','Critical','#991B1B'],high:['p-high','High','#EA580C'],med:['p-med','Medium','#F59E0B']};
+  $('#fixRows').innerHTML=F.map(([id,t,b,s,h,a,d,tk],i)=>{const tkH=tk==='raise'?`<button class="btn sm" onclick="event.stopPropagation()">Raise · ${h} hosts</button>`:tk==='acc'?'<span class="pill p-vio"><i></i>Accepted · to 31 Mar</span>':`<span class="tk ${tk.split('|')[1]}">${tk.split('|')[0]}</span>`;
+    return `<tr class="click" tabindex="0" data-rule="${id}"><td class="faint">${i+1}</td><td><span class="ttl">${t}</span><span class="sub"><span class="mono">${id}</span> · ${b}</span></td><td><span class="pill ${sv[s][0]}"><i></i>${sv[s][1]}</span></td><td><div style="display:flex;gap:7px;align-items:center" data-tip="<b>${h}</b> of ${a} applicable hosts fail (${(h/a*100).toFixed(1)}%)"><span class="bar"><i class="grow" style="width:${h/a*100}%;background:${sv[s][2]}"></i></span><b>${h}</b><span class="faint">/${a}</span></div></td><td class="r" style="${d.startsWith('+')?'color:var(--crit);font-weight:600':'color:var(--faint)'}">${d}</td><td>${tkH}</td></tr>`}).join('');
+  $('#regRows').innerHTML=[['18.10.43.6.1.2','ASR rules · flipped 18 Dec',96,'hosts'],['9.3.1','Firewall Public state · 19 Dec',41,'hosts'],['6.3.2.3','auditd log action · 17 Dec',22,'hosts'],['2.3.7.4','Machine inactivity limit · 16 Dec',18,'hosts'],['2.1.3','service password-encryption · 20 Dec',4,'devices']].map(([id,t,n,u])=>`<div class="row" tabindex="0" data-tip="<b>${n}</b> ${u} went from passed to failed"><span class="rid" style="width:96px">${id}</span><span style="flex:1" class="ttl">${t}</span><b style="color:var(--crit)">${n}</b><span class="faint" style="width:44px">${u}</span></div>`).join('');
+  $('#errRows').innerHTML=[['SCAP datastream missing on the scanner','install SSG content',96,14980],['oscap: rule not present in results','datastream / profile version mismatch',211,9412],['WinRM: access denied or timed out',"check the login's rights",88,7206],['No login for this runner','add a login in Discovery',45,5904],['Agent cannot run shell checks (< 1.3.3)','update the agent',31,4268]].map(([t,f,h,n])=>`<div class="row" style="align-items:flex-start" tabindex="0" data-tip="<b>${fmt(n)}</b> checks on ${h} hosts · ${(n/41770*100).toFixed(1)}% of all errors"><div style="flex:1;min-width:0"><span class="ttl">${t}</span><span class="sub">Fix: ${f} · ${h} hosts</span><span class="bar" style="display:block;margin-top:6px"><i class="grow" style="width:${n/14980*100}%;background:#64748B"></i></span></div><b style="width:56px" class="r">${fmt(n)}</b></div>`).join('');
+
+  /* ---------- Rule drawer ---------- */
+  const openRule=()=>{openD($('#ruleDrawer'))};
+  document.addEventListener('click',e=>{const t=e.target.closest('[data-rule]');if(t)openRule()});
+  document.addEventListener('keydown',e=>{if(e.key==='Enter'){const t=e.target.closest&&e.target.closest('tr[data-rule]');if(t)openRule()}});
+  $('#rdTiles').innerHTML=[['Failing',702,'var(--crit)','var(--critbg)'],['Passing',96,'var(--ok)','var(--okbg)'],['Error',9,'var(--infoink)','var(--infobg)'],['Not applicable',5,'var(--muted)','var(--subtle)'],['New in 7 d',96,'var(--crit)','#fff']].map(([l,n,c,bg])=>`<div style="flex:1;min-width:96px;background:${bg};border:1px solid var(--border);border-radius:11px;padding:8px 12px" tabindex="0" data-tip="${l}: <b>${n}</b> of 812 hosts"><div style="font-size:10.5px;color:${c}">${l}</div><b style="font-size:19px;color:${c}">${n}</b></div>`).join('');
+  (function(){const g=$('#rdSpark');const d=[];for(let i=0;i<90;i++)d.push(610-i*0.05+Math.sin(i/6)*3+(i>=87?96:0));const p=spark(g,d,'#991B1B',300,70);el('path',{d:'M'+p.map(q=>q.join(',')).join('L')+`L${p[p.length-1][0]},70L${p[0][0]},70Z`,fill:'#FDECEC','fill-opacity':.7},g)})();
+
+  /* ---------- Per-asset runs ---------- */
+  const R=[ // n,date,time,method,methodLabel,trig,dur,rules,full,p,f,e,na,score,nf,fx
+    [1,'14 Oct','11:20','agentless','Agentless · WinRM login','Estate scan · sec.admin','7 m 12 s',500,1,219,190,64,27,53.5,null,null],
+    [2,'15 Oct','09:02','agentless','Agentless · WinRM login','Rescan button · desktop.admin','6 m 40 s',500,1,268,193,12,27,58.1,5,19],
+    [3,'30 Oct','18:44','agent','Agent','Recheck 1 rule (2.3.7.4) · a.analyst','4 s',1,0,268,193,12,27,58.1,0,0],
+    [4,'06 Nov','07:39','agent','Agent','Agent weekly scan','3 m 44 s',500,1,272,189,12,27,59.0,1,5],
+    [5,'13 Nov','07:41','agent','Agent','Agent weekly scan','3 m 39 s',500,1,282,179,12,27,61.2,2,12],
+    [6,'20 Nov','07:40','agent','Agent','Agent weekly scan','3 m 41 s',500,1,282,179,12,27,61.2,0,0],
+    [7,'25 Nov','10:02','agentless','Agentless · WinRM login','Estate scan · sec.admin','7 m 05 s',500,1,295,166,12,27,64.0,0,13],
+    [8,'27 Nov','07:38','agent','Agent','Agent weekly scan','3 m 37 s',500,1,306,155,12,27,66.3,1,12],
+    [9,'02 Dec','16:22','agentless','Agentless · WinRM login','Rescan button · desktop.admin','6 m 12 s',500,1,307,154,12,27,66.5,0,1],
+    [10,'04 Dec','07:39','agent','Agent','Agent weekly scan','3 m 40 s',500,1,309,152,12,27,67.1,2,5],
+    [11,'11 Dec','07:41','agent','Agent','Agent weekly scan','3 m 35 s',500,1,311,150,12,27,67.5,1,3],
+    [12,'13 Dec','14:05','manual','Attestation','Manual rules answered · a.analyst','—',12,0,321,151,12,28,68.0,0,0],
+    [13,'18 Dec','07:40','agent','Agent','Agent weekly scan','3 m 38 s',500,1,321,151,12,28,68.0,0,0],
+    [14,'21 Dec','07:42','agent','Agent','Agent weekly scan','3 m 41 s',500,1,301,171,12,28,63.8,24,4],
+  ].map(r=>({n:r[0],d:r[1],t:r[2],m:r[3],ml:r[4],trig:r[5],dur:r[6],rules:r[7],full:!!r[8],p:r[9],f:r[10],e:r[11],na:r[12],s:r[13],nf:r[14],fx:r[15]}));
+  R.forEach((r,i)=>r.dl=i?+(r.s-R[i-1].s).toFixed(1):null);
+  const mcol={agent:'#005B96',agentless:'#64748B',manual:'#6A54C9'};
+  let selRun=14;
+  const runRows=()=>{const tb=$('#runTable tbody');tb.innerHTML='';[...R].reverse().forEach(r=>{const tr=document.createElement('tr');tr.className='click'+(r.n===selRun?' sel':'');tr.tabIndex=0;const t=r.p+r.f+r.e+r.na;
+    tr.innerHTML=`<td><b>#${r.n}</b><span class="tag ${r.full?'full':'part'}">${r.full?'full':'partial'}</span></td><td><span style="font-weight:500">${r.d}</span> <span class="faint">${r.t}</span></td><td><span class="meth"><span class="mdot m-${r.m}"></span>${r.ml}</span></td><td class="muted"><span class="ttl" style="font-weight:400;color:var(--ink2)">${r.trig}</span></td><td class="r muted">${r.dur}</td><td class="r">${r.rules}</td>
+      <td><div class="mini" style="width:100%" data-tip="After this run: passed <b>${r.p}</b> · failed <b>${r.f}</b> · error <b>${r.e}</b> · N/A <b>${r.na}</b>"><i style="width:${r.p/t*100}%;background:#047857"></i><i style="width:${r.f/t*100}%;background:#991B1B"></i><i style="width:${r.e/t*100}%;background:#94A3B8"></i><i style="width:${r.na/t*100}%;background:#CBD5E1"></i></div></td>
+      <td class="r"><b style="color:${band(r.s)}">${r.s.toFixed(1)}</b></td><td>${dlt(r.dl)}</td><td class="r" style="${r.nf?'color:var(--crit);font-weight:600':'color:var(--faint)'}">${r.nf==null?'—':r.nf?'+'+r.nf:'0'}</td><td class="r" style="${r.fx?'color:var(--ok);font-weight:600':'color:var(--faint)'}">${r.fx==null?'—':r.fx}</td>`;
+    tr.onclick=()=>pick(r.n);tr.onkeydown=e=>{if(e.key==='Enter')pick(r.n)};tb.appendChild(tr)})};
+  (function(){const g=$('#runChart'),W=1400,H=190,L=44,Rr=20,T=16,B=30,iw=W-L-Rr,ih=H-T-B,mn=50,mx=72;
+    [50,55,60,65,70].forEach(v=>{const y=T+ih-(v-mn)/(mx-mn)*ih;el('line',{x1:L,x2:W-Rr,y1:y,y2:y,stroke:'#F1F3F7'},g);el('text',{x:L-8,y:y+3,'text-anchor':'end','font-size':10,fill:'#94A3B8'},g).textContent=v+'%'});
+    const p=R.map((r,i)=>[L+i/(R.length-1)*iw,T+ih-(r.s-mn)/(mx-mn)*ih]);
+    el('path',{d:'M'+p.map(q=>q.join(',')).join('L')+`L${p[p.length-1][0]},${T+ih}L${L},${T+ih}Z`,fill:'#EEF5FA'},g);
+    el('path',{d:'M'+p.map(q=>q.join(',')).join('L'),fill:'none',stroke:'#005B96','stroke-width':2},g);
+    R.forEach((r,i)=>{const [x,y]=p[i];el('text',{x,y:H-10,'text-anchor':i===0?'start':i===R.length-1?'end':'middle','font-size':10,fill:'#94A3B8'},g).textContent=`#${r.n} · ${r.d}`;
+      el('text',{x,y:y-11,'text-anchor':'middle','font-size':10.5,'font-weight':600,fill:'#334155'},g).textContent=r.s.toFixed(1);
+      const c=el('circle',{cx:x,cy:y,r:6,fill:r.full?mcol[r.m]:'#fff',stroke:mcol[r.m],'stroke-width':2.2,tabindex:0,style:'cursor:pointer',id:'rp'+r.n},g);
+      c.setAttribute('data-tip',`<div class='tl'>Run #${r.n} · ${r.d} ${r.t}</div>${r.ml} · ${r.trig}<br>Score <b>${r.s.toFixed(1)}%</b> ${r.dl==null?'(first run)':`(${r.dl>0?'+':''}${r.dl.toFixed(1)})`}<br>${r.nf==null?'':`<b>${r.nf}</b> newly failing · <b>${r.fx}</b> fixed`}`);
+      c.addEventListener('click',()=>pick(r.n));c.addEventListener('keydown',e=>{if(e.key==='Enter')pick(r.n)})})})();
+
+  const pool=[['2.3.7.4',"Interactive logon: Machine inactivity limit ≤ 900 s",'med'],['18.9.19.2','Configure registry policy processing: process even if unchanged','med'],['2.3.10.2','Network access: no anonymous enumeration of SAM accounts and shares','high'],['2.3.11.7','LAN Manager authentication level: NTLMv2 only, refuse LM & NTLM','high'],['19.7.8.1','Configure Windows spotlight on lock screen: Disabled','low'],['18.10.57.3.3.3','Do not allow drive redirection: Enabled','med'],['17.9.5','Audit System Integrity: Success and Failure','med'],['9.1.5','Windows Firewall: Domain: Logging: Name','med'],['2.2.21','Deny log on through Remote Desktop Services','high'],['18.5.4','MSS: (DisableIPSourceRouting IPv6) highest protection','med'],['5.27','Remote Registry service: Disabled','high']];
+  const D14={fail:[['18.10.43.6.1.2','Configure ASR rules: set the state for each ASR rule','high'],['18.10.43.16',"Configure detection for potentially unwanted applications: 'Block'",'med'],['18.10.43.6.3.1','Prevent users and apps from accessing dangerous websites: Block','high'],['18.10.43.10.2',"Turn on behavior monitoring = 'Enabled'",'high'],['17.5.4',"Audit Logon: Success and Failure",'high'],['9.3.1',"Windows Firewall: Public: Firewall state 'On'",'high'],['9.3.2','Windows Firewall: Public: Inbound connections = Block','high'],['2.3.7.4','Interactive logon: Machine inactivity limit ≤ 900 s','med']],fix:[['2.3.1.1',"Accounts: Block Microsoft accounts",'med'],['2.3.10.2','No anonymous enumeration of SAM accounts and shares','high'],['2.3.11.7','LAN Manager authentication level: NTLMv2 only','high'],['2.3.1.3',"Accounts: Guest account status = Disabled",'med']]};
+  const sevP=s=>`<span class="pill ${sv[s]?sv[s][0]:'p-low'}" style="padding:0 6px"><i></i>${sv[s]?sv[s][1]:'Low'}</span>`;
+  const drow=(id,t,s,a,b)=>`<div class="drow"><span class="rid">${id}</span><span class="ttl" style="font-weight:400">${t}</span>${sevP(s)}<span class="trans"><span class="s${a[0]}">${a}</span> <span class="faint">→</span> <span class="s${b[0]}">${b}</span></span></div>`;
+  const pick=n=>{selRun=n;runRows();const r=R[n-1],pr=R[n-2];document.querySelectorAll('#runChart circle').forEach(c=>c.setAttribute('r',6));const c=$('#rp'+n);c&&c.setAttribute('r',9);
+    $('#h-diff').textContent=`What changed in run #${n}`;$('#diffSub').textContent=pr?`vs run #${pr.n} · ${pr.d} ${pr.t} · ${r.ml} · ${r.trig}`:'First run on this asset: nothing to compare';
+    $('#diffSum').innerHTML=[['Newly failing',r.nf||0,'var(--crit)','var(--critbg)'],['Newly passing',r.fx||0,'var(--ok)','var(--okbg)'],['Score change',r.dl==null?'—':(r.dl>0?'+':'')+r.dl.toFixed(1),'var(--text)','var(--subtle)'],['Rules checked',r.rules,'var(--text)','var(--subtle)']].map(([l,v,c,bg])=>`<span style="background:${bg}"><span style="color:${c}">${l}</span><b style="color:${c}">${v}</b></span>`).join('');
+    let fl,fx;if(n===14){fl=D14.fail;fx=D14.fix}else{seed=n*97;const sh=[...pool].sort(()=>rnd()-.5);fl=sh.slice(0,Math.min(r.nf||0,4));fx=sh.slice(4,4+Math.min(r.fx||0,4))}
+    $('#diffFail').innerHTML=fl.length?fl.map(x=>drow(x[0],x[1],x[2],'Passed','Failed')).join('')+(r.nf>fl.length?`<div class="faint" style="padding-top:7px;font-size:11px">+ ${r.nf-fl.length} more · <a href="#">show all</a></div>`:''):`<div class="faint" style="padding:8px 0;font-size:11px">${r.full?'Nothing newly failing in this run.':'Partial run: only '+r.rules+' rule'+(r.rules>1?'s':'')+' checked.'}</div>`;
+    $('#diffFix').innerHTML=fx.length?fx.map(x=>drow(x[0],x[1],x[2],'Failed','Passed')).join('')+(r.fx>fx.length?`<div class="faint" style="padding-top:7px;font-size:11px">+ ${r.fx-fx.length} more · <a href="#">show all</a></div>`:''):'<div class="faint" style="padding:8px 0;font-size:11px">Nothing newly passing.</div>'};
+  runRows();pick(14);
+
+  /* compare */
+  const base=[['1','Account Policies',11,55],['2','Local Policies',98,76],['5','System Services',44,83],['9','Windows Defender Firewall',23,68],['17','Advanced Audit Policy',27,40],['18','Admin Templates (Computer)',322,59],['19','Admin Templates (User)',11,68]];
+  const w=[.6,1.3,.4,1.6,2.2,1.1,.7];
+  const secOf=r=>base.map((b,i)=>Math.max(5,Math.min(98,Math.round(b[3]+(r.s-63.8)*w[i]+(r.n===14?0:(i===3||i===4?4:0))))));
+  ['#cmpA','#cmpB'].forEach((id,k)=>{$(id).innerHTML=[...R].reverse().map(r=>`<option value="${r.n}" ${(k===0&&r.n===14)||(k===1&&r.n===9)?'selected':''}>#${r.n} · ${r.d}</option>`).join('');$(id).onchange=cmp});
+  function cmp(){const a=R[$('#cmpA').value-1],b=R[$('#cmpB').value-1];$('#cAh').textContent='#'+a.n+' · '+a.d;$('#cBh').textContent='#'+b.n+' · '+b.d;
+    const line=(l,x,y,dd,fmtd)=>`<div class="cmphead"><span class="muted">${l}</span><span>${x}</span><span>${y}</span><span class="r">${dd}</span></div>`;
+    const dd=(x,y,good)=>{const d=x-y;if(!d)return '<span class="faint">0</span>';const g=good?d>0:d<0;return `<b style="color:${g?'var(--ok)':'var(--crit)'}">${d>0?'+':''}${Number.isInteger(d)?d:d.toFixed(1)}</b>`};
+    $('#cmpTot').innerHTML=line('Method',`<span class="meth"><span class="mdot m-${a.m}"></span>${a.ml.split(' ·')[0]}</span>`,`<span class="meth"><span class="mdot m-${b.m}"></span>${b.ml.split(' ·')[0]}</span>`,'')+line('Triggered by',`<span class="sub" style="color:var(--ink2)">${a.trig}</span>`,`<span class="sub" style="color:var(--ink2)">${b.trig}</span>`,'')+line('Duration',a.dur,b.dur,'')+line('Rules checked',a.rules,b.rules,'')+line('Passed',a.p,b.p,dd(a.p,b.p,true))+line('Failed',a.f,b.f,dd(a.f,b.f,false))+line('Error',a.e,b.e,dd(a.e,b.e,false))+line('Score',`<b style="color:${band(a.s)}">${a.s.toFixed(1)}%</b>`,`<b style="color:${band(b.s)}">${b.s.toFixed(1)}%</b>`,dd(+a.s.toFixed(1),+b.s.toFixed(1),true));
+    const sa=secOf(a),sb=secOf(b);
+    $('#cmpSec').innerHTML=base.map((x,i)=>`<div class="cmpsec" tabindex="0" data-tip="§${x[0]} ${x[1]}<br>#${a.n}: <b>${sa[i]}%</b> · #${b.n}: <b>${sb[i]}%</b>"><span class="ttl" style="font-weight:400"><span class="rid">§${x[0]}</span> ${x[1]}</span><span class="dual"><span><i style="width:${sa[i]}%;background:${band(sa[i])}"></i></span><span><i style="width:${sb[i]}%;background:${band(sb[i])};opacity:.55"></i></span></span><span class="r">${dd(sa[i],sb[i],true)}</span></div>`).join('');
+    seed=a.n*31+b.n;const diff=Math.abs(a.f-b.f)+Math.round(Math.abs(a.n-b.n)*1.6);const list=[...D14.fail.slice(0,4),...pool].sort(()=>rnd()-.5).slice(0,Math.min(8,diff));
+    $('#cmpRulesH').innerHTML=`Rules that differ <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:500">· ${diff} rules · result in #${b.n} → result in #${a.n}</span>`;
+    $('#cmpRules').innerHTML=diff?list.map((x,i)=>{const worse=(a.f>b.f)?i%4!==3:i%4===3;return drow(x[0],x[1],x[2],worse?'Passed':'Failed',worse?'Failed':'Passed').replace('<span class="trans">','<span class="trans" title="#'+b.n+' → #'+a.n+'">')}).join('')+(diff>8?`<div class="faint" style="padding-top:7px;font-size:11px">+ ${diff-8} more · <a href="#">export the full diff</a></div>`:''):'<div class="faint" style="padding:8px 0">The two runs have the same result on every rule.</div>'}
+  cmp();
+
+  /* sections (asset) */
+  const S=[['1','Account Policies',6,5,0,0,0,'0'],['2','Local Policies',71,22,0,0,5,'+3'],['5','System Services',30,6,0,3,0,'0'],['9','Windows Defender Firewall',19,9,0,0,0,'−2'],['17','Advanced Audit Policy Configuration',12,18,0,0,0,'−1'],['18','Administrative Templates (Computer)',150,105,12,23,13,'−20'],['19','Administrative Templates (User)',13,6,0,2,0,'0']];
+  $('#secs').innerHTML=S.map(([no,t,p,f,e,na,mp,dl])=>{const tt=p+f+e+na+mp,r=p/(p+f)*100;const dc=dl.startsWith('−')?'var(--crit)':dl==='0'?'var(--faint)':'var(--ok)';
+    return `<div class="secrow" tabindex="0" data-tip="<div class='tl'>§${no} ${t} · ${tt} rules</div>passed <b>${p}</b> · failed <b>${f}</b>${e?` · error <b>${e}</b>`:''}${na?` · N/A <b>${na}</b>`:''}${mp?` · manual pending <b>${mp}</b>`:''}<br>Change in passing rules vs run #13: <b>${dl==='0'?'none':dl}</b>"><span class="rid">${no}</span><span class="ttl">${t}</span><span class="split">${[[p,'#047857'],[f,'#991B1B'],[e,'#94A3B8'],[na,'#CBD5E1'],[mp,'#6A54C9']].filter(x=>x[0]).map(([x,c])=>`<i class="grow" style="width:${x/tt*100}%;background:${c}"></i>`).join('')}</span><b class="r" style="color:${band(r)}">${r.toFixed(0)}%</b><span class="faint r" style="font-size:10.5px">${p} / ${f}${e?` · ${e}e`:''}</span><span class="r" style="color:${dc};font-weight:600;font-size:11px">${dl==='0'?'—':dl}</span></div>`}).join('');
+})();
+</script>
+</body>
+</html>
