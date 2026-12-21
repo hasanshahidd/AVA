@@ -873,7 +873,7 @@ export default function VulnerabilitiesPage() {
       queryClient.invalidateQueries({ queryKey: ['vulnerabilities'] });
       queryClient.invalidateQueries({ queryKey: ['vuln-dashboard'] });
       setBulkUploadState('done');
-      setBulkUploadMsg(`Successfully imported ${d.created} vulnerabilit${d.created === 1 ? 'y' : 'ies'}${d.skipped ? ` · ${d.skipped} blank/incomplete row${d.skipped === 1 ? '' : 's'} skipped` : ''}${d.errors?.length ? ` · ${d.errors.length} row error${d.errors.length > 1 ? 's' : ''}: ${d.errors.slice(0,2).join('; ')}` : ''}.`);
+      setBulkUploadMsg(`Successfully imported ${d.created} vulnerabilit${d.created === 1 ? 'y' : 'ies'}${d.linked ? ` · ${d.linked} linked to assets` : ''}${d.skipped ? ` · ${d.skipped} row${d.skipped === 1 ? '' : 's'} skipped (blank, or already in the register)` : ''}${d.errors?.length ? ` · ${d.errors.length} row error${d.errors.length > 1 ? 's' : ''}: ${d.errors.slice(0,2).join('; ')}` : ''}.`);
     } catch (err: unknown) {
       setBulkUploadState('error');
       const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
@@ -1084,7 +1084,7 @@ export default function VulnerabilitiesPage() {
         <input
           ref={bulkFileRef}
           type="file"
-          accept=".xlsx,.xls,.csv"
+          accept=".xlsx,.xlsm,.csv,.tsv,.txt"
           className="hidden"
           onChange={handleBulkFileChange}
         />

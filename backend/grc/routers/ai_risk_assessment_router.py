@@ -395,8 +395,10 @@ async def upload_template(
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No tenant available for current user")
 
-    if not file.filename.lower().endswith((".xlsx", ".xls")):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Upload an .xlsx or .xls file")
+    if not file.filename.lower().endswith(".xlsx"):
+        from ..modules.asset_import.reader import XLS_MESSAGE
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=XLS_MESSAGE if file.filename.lower().endswith(".xls") else "Upload an .xlsx file")
 
     raw = await file.read()
     try:

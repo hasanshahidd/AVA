@@ -12,13 +12,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from grc.modules.asset_import import reader
+
 from . import matching as M
 from . import service as S
 from .models import LicenseEntitlement
 
 MAX_ROWS = 5000
 MAX_BYTES = 5 * 1024 * 1024
-MAX_UNCOMPRESSED_BYTES = 60 * 1024 * 1024
 MAX_ERRORS_RETURNED = 100
 
 # canonical field -> accepted header spellings (normalised: lowercase, alphanumerics only),
@@ -99,41 +100,6 @@ def map_headers(headers: List[str]) -> Dict[int, str]:
     return mapping
 
 
-def _read_csv(content: bytes) -> List[List[Any]]:
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = content.decode("latin-1")
-    sample = text[:4096]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
-    except csv.Error:
-        dialect = csv.excel
-    return [list(r) for r in csv.reader(io.StringIO(text), dialect)]
-
-
-def _read_xlsx(content: bytes) -> List[List[Any]]:
-    import zipfile
-    from openpyxl import load_workbook
-    # An .xlsx is a zip: refuse one that would inflate far beyond its upload size.
-    try:
-        with zipfile.ZipFile(io.BytesIO(content)) as z:
-            if sum(i.file_size for i in z.infolist()) > MAX_UNCOMPRESSED_BYTES:
-                raise ValueError("The workbook is too large once unpacked.")
-    except zipfile.BadZipFile:
-        raise ValueError("Not a valid .xlsx workbook.")
-    wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    try:
-        rows: List[List[Any]] = []
-        for r in wb.worksheets[0].iter_rows(values_only=True):
-            rows.append(list(r))
-            if len(rows) > MAX_ROWS + 200:          # header / blank rows allowance
-                raise ValueError(f"Too many rows; the limit is {MAX_ROWS} per import.")
-        return rows
-    finally:
-        wb.close()
-
-
 def _blank(row: List[Any]) -> bool:
     return all(c is None or str(c).strip() == "" for c in row)
 
@@ -145,20 +111,20 @@ def parse_table(content: bytes, filename: str) -> Tuple[List[str], List[Tuple[in
         raise ValueError("File too large (max 5 MB).")
     if not content:
         raise ValueError("Empty file.")
-    name = (filename or "").lower()
-    if name.endswith((".xlsx", ".xlsm")):
-        rows = _read_xlsx(content)
-    elif name.endswith(".xls"):
-        raise ValueError("Legacy .xls is not supported - save the sheet as .xlsx or .csv.")
-    else:
-        rows = _read_csv(content)
-    header_idx = next((i for i, r in enumerate(rows)
-                       if sum(1 for c in r if c is not None and str(c).strip() != "") >= 2), None)
-    if header_idx is None:
+    # shared import reader: any delimiter / encoding, every sheet of a workbook
+    parsed = []
+    for _name, rows in reader.load_sheets(content, filename):
+        header_idx = next((i for i, r in enumerate(rows)
+                           if sum(1 for c in r if c is not None and str(c).strip() != "") >= 2), None)
+        if header_idx is None:
+            continue
+        headers = [str(c).strip() if c is not None else "" for c in rows[header_idx]]
+        body = [(i + 1, r) for i, r in enumerate(rows) if i > header_idx and not _blank(r)]
+        parsed.append((headers, body))
+    if not parsed:
         raise ValueError("No header row found.")
-    headers = [str(c).strip() if c is not None else "" for c in rows[header_idx]]
-    body = [(i + 1, r) for i, r in enumerate(rows) if i > header_idx and not _blank(r)]
-    return headers, body
+    # the first sheet carrying both a publisher and a product column, else the first sheet
+    return next((p for p in parsed if {"publisher", "product"} <= set(map_headers(p[0]).values())), parsed[0])
 
 
 def _natural_key(f: Dict[str, Any]) -> tuple:

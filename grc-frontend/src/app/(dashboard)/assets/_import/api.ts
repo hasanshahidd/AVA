@@ -6,6 +6,8 @@ export type MappingSuggestion = { field: string | null; confidence: number; why:
 
 export type AnalyzeResult = {
   filename: string;
+  sheet?: string | null;   // the workbook sheet read (CSV: "CSV")
+  sheets?: string[];       // every sheet in the file
   header_row: number;
   columns: string[];
   row_count: number;
@@ -32,7 +34,7 @@ export type CommitResult = {
   message: string;
 };
 
-export type CommitOptions = { dupe_strategy: 'skip' | 'update'; header_row?: number };
+export type CommitOptions = { dupe_strategy: 'skip' | 'update'; header_row?: number; sheet?: string | null };
 
 const MULTIPART = { headers: { 'Content-Type': 'multipart/form-data' } };
 
@@ -57,10 +59,10 @@ export type HistoryItem = { batch_id: string; filename: string; count: number; c
 export type HistoryResult = { kind: ImportKind; items: HistoryItem[] };
 
 export const assetImportApi = {
-  analyze: (file: File, kind: ImportKind = 'asset') => {
+  analyze: (file: File, kind: ImportKind = 'asset', sheet?: string) => {
     const fd = new FormData();
     fd.append('file', file);
-    return apiClient.post<AnalyzeResult>('/asset-import/analyze', fd, { ...MULTIPART, params: { kind } });
+    return apiClient.post<AnalyzeResult>('/asset-import/analyze', fd, { ...MULTIPART, params: { kind, ...(sheet ? { sheet } : {}) } });
   },
   commit: (file: File, mapping: Record<string, string | null>, options: CommitOptions, kind: ImportKind = 'asset') => {
     const fd = new FormData();

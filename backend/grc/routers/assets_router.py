@@ -1312,39 +1312,9 @@ def preview_criticality(
     }
 
 
-ASSET_TEMPLATE_COLUMNS = [
-    # ── Identity ────────────────────────────────────────────────────
-    ("name",                   "Asset Name (Required)", "ERP System"),
-    ("description",            "Description", "Enterprise Resource Planning system for finance and operations"),
-    ("asset_type",             "Asset Type (Required: application/infrastructure/data/cloud/third_party)", "application"),
-    ("host_name",              "Host Name / FQDN", "erp-prod-01.example.com"),
-    ("ip_address",             "IP Address", "10.20.30.40"),
-    ("vendor",                 "Vendor", "SAP"),
-    ("location",               "Location", "Primary Data Center"),
-    # ── OS (drives CIS rule matching) ───────────────────────────────
-    ("operating_system",       "Operating System (e.g. 'Microsoft Windows Server 2019', 'Ubuntu 22.04', 'VMware ESXi 7.0') — used to match CIS benchmark rules", "Microsoft Windows Server 2019"),
-    # ── CIA ratings (drive criticality) ─────────────────────────────
-    ("confidentiality_rating", "Confidentiality Rating (1-5)", "4"),
-    ("integrity_rating",       "Integrity Rating (1-5)", "5"),
-    ("availability_rating",    "Availability Rating (1-5)", "5"),
-    # ── Exposure metadata (drive criticality) ───────────────────────
-    ("data_classification",    "Data Classification (public/internal/confidential/restricted)", "confidential"),
-    ("internet_facing",        "Internet Facing (true/false)", "true"),
-    ("business_function",      "Business Function (category id — see catalogue, e.g. payment_processing / authentication_iam / customer_data / other)", "payment_processing"),
-    ("network_segment",        "Network Segment", "dmz"),
-    ("compliance_scope",       "Compliance Scope (comma-separated framework short codes, e.g. PCI-DSS,SWIFT)", "PCI-DSS,SWIFT"),
-    # ── Ownership ───────────────────────────────────────────────────
-    ("owner_name",             "Owner Display Name", "Jane Doe"),
-    ("owning_team",            "Owning Team Name", "Payments Engineering"),
-    # ── Business + lifecycle ────────────────────────────────────────
-    ("valuation",              "Valuation (USD)", "500000"),
-    ("status",                 "Status (active/inactive/decommissioned)", "active"),
-    ("lifecycle_state",        "Lifecycle State (planned/active/maintenance/decommissioned/retired)", "active"),
-    ("cde_environment",        "CDE Environment (true/false)", "false"),
-    # ── Optional criticality override ───────────────────────────────
-    ("criticality",            "Criticality OVERRIDE (low/medium/high/critical) — LEAVE BLANK to let the system calculate from CIA + exposure inputs above", ""),
-    ("criticality_override_reason", "Reason for override (required if Criticality column is filled)", ""),
-]
+# One definition, shared with the import wizard (which must map these headers 1:1
+# and skip the description / example rows when a filled template still has them).
+from ..modules.asset_import.mapping import TEMPLATE_COLUMNS as ASSET_TEMPLATE_COLUMNS  # noqa: E402
 
 
 @router.get("/template/download")
@@ -1397,51 +1367,26 @@ async def upload_assets_file(
             detail="No file provided"
         )
     
-    filename = file.filename.lower()
-    if not (filename.endswith('.csv') or filename.endswith('.xlsx') or filename.endswith('.xls')):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File must be CSV or Excel format (.csv, .xlsx, .xls)"
-        )
-    
     content = await file.read()
-    rows = []
-    
+    # The shared import reader: any delimiter / encoding (BOM, cp1252), every sheet,
+    # header row found even under a title; .xls gets a "save as .xlsx" message.
+    from ..modules.asset_import import mapping as import_mapping, reader as import_reader
+    from ..modules.asset_import.service import find_existing_asset, _stash
     try:
-        if filename.endswith('.csv'):
-            text_content = content.decode('utf-8')
-            reader = csv.DictReader(io.StringIO(text_content))
-            rows = list(reader)
-        else:
-            from openpyxl import load_workbook
-            wb = load_workbook(filename=io.BytesIO(content), read_only=True)
-            ws = wb.active
-            
-            headers = []
-            for idx, row in enumerate(ws.iter_rows(values_only=True)):
-                if idx == 0:
-                    headers = [str(cell).strip() if cell else "" for cell in row]
-                    continue
-                if idx == 1:
-                    first_cell = str(row[0]).lower() if row[0] else ""
-                    if "required" in first_cell or "description" in first_cell or "name" in first_cell:
-                        continue
-                
-                if not any(row):
-                    continue
-                    
-                row_dict = {}
-                for col_idx, cell in enumerate(row):
-                    if col_idx < len(headers) and headers[col_idx]:
-                        row_dict[headers[col_idx]] = cell
-                rows.append(row_dict)
-            wb.close()
+        table = import_reader.read_table(content, file.filename)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Error parsing file: {str(e)}"
         )
-    
+    keys = [h.strip().lower() for h in table["headers"]]
+    rows = [dict(zip(keys, r)) for r in table["rows"]
+            if not import_mapping.is_template_marker_row(table["headers"], r)]
+    template_keys = {c[0] for c in ASSET_TEMPLATE_COLUMNS}
+    extra_cols = [(k, h) for k, h in zip(keys, table["headers"]) if k and k not in template_keys]
+
     if not rows:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1462,6 +1407,7 @@ async def upload_assets_file(
 
     imported = []
     errors = []
+    skipped = []
 
     def _bool(val) -> bool:
         if val is None:
@@ -1579,6 +1525,12 @@ async def upload_assets_file(
             except Exception:  # noqa: BLE001
                 pass
 
+        existing = find_existing_asset(db, tenant_id, name, parse_str(row.get("host_name")),
+                                       parse_str(row.get("ip_address")))
+        if existing:
+            skipped.append({"row": row_num, "error": f"'{name}' is already in the inventory (asset #{existing.id}) — skipped"})
+            continue
+
         try:
             asset = ITAsset(
                 origin_source="manual",  # stamped once at birth; never mutated
@@ -1617,13 +1569,17 @@ async def upload_assets_file(
                 criticality_manual_override=manual_override,
                 criticality_override_reason=override_reason if manual_override else None,
             )
+            # columns the template does not have are kept on the asset, not dropped
+            _stash(asset, {h: import_reader.json_safe(row[k]) for k, h in extra_cols
+                           if parse_str(row.get(k)) is not None}, file.filename)
             # Always run the derived-criticality calculation. When
             # `criticality_manual_override` is True, the service keeps
             # the user's bucket but still writes the audit score; when
             # False, both the bucket and score are system-computed.
             recompute_for_asset(asset)
-            db.add(asset)
-            db.flush()
+            with db.begin_nested():   # a row the DB rejects rolls back alone
+                db.add(asset)
+                db.flush()
             imported.append({"id": asset.id, "name": asset.name})
         except Exception as e:
             errors.append({"row": row_num, "error": str(e)})
@@ -1632,15 +1588,18 @@ async def upload_assets_file(
     
     imported_count = len(imported)
     error_count = len(errors)
-    error_messages = [f"Row {e['row']}: {e['error']}" for e in errors[:20]]
-    
+    error_messages = [f"Row {e['row']}: {e['error']}" for e in (errors + skipped)[:20]]
+
     return {
         "success": True,
         "imported": imported_count,
+        "skipped": len(skipped),
         "total_rows": len(rows),
         "errors": error_messages,
         "total_errors": error_count,
-        "message": f"Successfully imported {imported_count} assets" + (f" with {error_count} errors" if error_count > 0 else "")
+        "message": f"Successfully imported {imported_count} assets"
+                   + (f", skipped {len(skipped)} already in the inventory" if skipped else "")
+                   + (f" with {error_count} errors" if error_count > 0 else "")
     }
 
 

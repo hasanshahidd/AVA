@@ -1,6 +1,4 @@
 from typing import List, Optional
-import io
-import csv
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Request, Response
 from pydantic import BaseModel, Field
@@ -1000,59 +998,24 @@ async def bulk_upload_vulnerabilities(
         tenant_id = user_tenants[0]
 
     filename = file.filename or ""
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext not in ("csv", "xlsx", "xls"):
-        raise HTTPException(status_code=400, detail=f"Unsupported file type '.{ext}'. Please upload a CSV or Excel file.")
-
     contents = await file.read()
 
-    rows: list[dict] = []
+    # The shared import reader: any delimiter / encoding, the sheet that looks like a
+    # findings register (an NCA workbook's Cover Page loses), header row under a title.
+    from ...asset_import import mapping as import_mapping, reader as import_reader
+    from ...asset_import.service import find_duplicate_vuln, link_vuln_to_asset, split_multi_cve
     try:
-        if ext == "csv":
-            decoded = contents.decode("utf-8-sig")
-            reader = csv.DictReader(io.StringIO(decoded))
-            rows = [dict(r) for r in reader]
-        else:
-            import openpyxl
-            wb = openpyxl.load_workbook(io.BytesIO(contents), read_only=True, data_only=True)
-
-            # NCA-style workbooks ship with a Cover Page first; pick the sheet
-            # whose name suggests it is the data register, fall back to active.
-            preferred = None
-            for s in wb.sheetnames:
-                sl = s.lower()
-                if ("vulnerability" in sl or "register" in sl) and "legend" not in sl and "cover" not in sl:
-                    preferred = s
-                    break
-            ws = wb[preferred] if preferred else wb.active
-
-            # Scan first 20 rows for the actual header row — NCA template puts
-            # headers at row 11, generic CSV-style sheets at row 1.
-            all_rows = list(ws.iter_rows(min_row=1, max_row=20, values_only=True))
-            header_row_idx = 0
-            header_keywords = ("title", "vulnerability id", "cve")
-            for r_idx, raw_row in enumerate(all_rows):
-                joined = " ".join(str(c).lower() for c in raw_row if c is not None)
-                if any(k in joined for k in header_keywords):
-                    header_row_idx = r_idx
-                    break
-            headers = [str(c).strip() if c is not None else "" for c in all_rows[header_row_idx]]
-
-            # Iterate the remaining rows after the header
-            for raw_row in ws.iter_rows(min_row=header_row_idx + 2, values_only=True):
-                row_dict: dict = {}
-                for i, v in enumerate(raw_row):
-                    if i >= len(headers):
-                        continue
-                    key = headers[i]
-                    if not key:
-                        continue
-                    row_dict[key] = (str(v).strip() if v is not None else "")
-                if row_dict:
-                    rows.append(row_dict)
-            wb.close()
+        table = import_reader.read_table(contents, filename, fields=import_mapping.VULN_FIELDS)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Could not parse file: {str(e)}. Ensure it matches the template format.")
+    rows: list[dict] = []
+    for raw_row in table["rows"]:
+        row_dict = {h: (str(v).strip() if v is not None else "")
+                    for h, v in zip(table["headers"], raw_row) if h}
+        if any(row_dict.values()):
+            rows.append(row_dict)
 
     if not rows:
         raise HTTPException(status_code=422, detail="The file is empty or contains no data rows.")
@@ -1071,6 +1034,8 @@ async def bulk_upload_vulnerabilities(
     # `Title` / `TITLE` / ` title ` headers all work. Tolerates extra template
     # columns by matching the first key whose normalized form starts with the
     # requested name.
+    used: set = set()   # columns a field was read from; the rest are kept as extras
+
     def _lookup(row: dict, *aliases: str):
         if not row:
             return None
@@ -1081,14 +1046,20 @@ async def bulk_upload_vulnerabilities(
                 if norm == target or norm.startswith(target):
                     val = row.get(orig_key)
                     if val is not None and str(val).strip():
+                        used.add(orig_key)
                         return str(val).strip()
         return None
+
+    from ....models import ITAsset
+    assets = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id).all()
+    linked = 0
 
     # Calculate base count once so each row in this batch gets a unique ID
     existing_count = db.query(Vulnerability).filter(Vulnerability.tenant_id == tenant_id).count()
     id_counter = existing_count
 
     for idx, row in enumerate(rows, start=2):
+        used.clear()
         title = _lookup(row, "title", "vulnerability title", "name", "summary") or ""
         if not title:
             skipped += 1
@@ -1126,6 +1097,20 @@ async def bulk_upload_vulnerabilities(
             sla_days = get_sla_days(tenant_id, severity, db)
             due_date = datetime.utcnow() + timedelta(days=sla_days)
 
+        host = _lookup(row, "affected_host", "host", "hostname", "ip address", "ip", "affected_asset",
+                       "affected assets", "affected_assets")
+        rec = {"cve_id": _lookup(row, "cve_id", "cve number", "cve")}
+        port = import_mapping.normalize_value("affected_port", _lookup(row, "affected_port", "port"))
+        component = _lookup(row, "affected_asset", "affected_component", "affected technology",
+                            "affected_assets", "affected assets")
+        description = _lookup(row, "description", "vulnerability description")
+        recommendation = _lookup(row, "remediation", "recommendation", "threat analysis")
+        extra = {k: v for k, v in row.items() if k not in used and str(v).strip()}
+        split_multi_cve(rec, extra)
+        if find_duplicate_vuln(db, tenant_id, title, host, rec["cve_id"], port):
+            skipped += 1   # already in the register (same title, host, CVE and port)
+            continue
+
         id_counter += 1
         vuln_id_str = f"VULN-{id_counter:05d}"
         # If this ID already exists for the tenant (e.g. from a prior partial import), keep incrementing
@@ -1136,22 +1121,31 @@ async def bulk_upload_vulnerabilities(
             id_counter += 1
             vuln_id_str = f"VULN-{id_counter:05d}"
 
-        vuln = Vulnerability(
-            tenant_id=tenant_id,
-            vuln_id=vuln_id_str,
-            title=title,
-            description=_lookup(row, "description", "vulnerability description"),
-            severity=severity,
-            status=vul_status,
-            cvss_score=cvss_score,
-            cve_id=_lookup(row, "cve_id", "cve number", "cve"),
-            affected_component=_lookup(row, "affected_asset", "affected_component", "affected technology", "affected_assets", "affected assets"),
-            recommendation=_lookup(row, "remediation", "recommendation", "threat analysis"),
-            discovered_at=datetime.utcnow(),
-            due_date=due_date,
-        )
-        db.add(vuln)
-        created += 1
+        try:
+            with db.begin_nested():   # a row the DB rejects rolls back alone
+                vuln = Vulnerability(
+                    tenant_id=tenant_id,
+                    vuln_id=vuln_id_str,
+                    title=title[:500],
+                    description=description,
+                    severity=severity,
+                    status=vul_status,
+                    cvss_score=cvss_score,
+                    cve_id=rec["cve_id"],
+                    affected_host=host[:255] if host else None,
+                    affected_port=port,
+                    affected_component=component[:255] if component else None,
+                    recommendation=recommendation,
+                    template_fields={"import_extra": extra} if extra else None,
+                    discovered_at=datetime.utcnow(),
+                    due_date=due_date,
+                )
+                db.add(vuln)
+                db.flush()
+                linked += link_vuln_to_asset(db, vuln, assets)
+            created += 1
+        except Exception as e:
+            errors.append(f"Row {idx}: could not be saved ({e.__class__.__name__}: {str(e)[:200]})")
 
     try:
         db.commit()
@@ -1159,7 +1153,8 @@ async def bulk_upload_vulnerabilities(
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Database error while saving vulnerabilities: {str(e)}")
 
-    return {"created": created, "skipped": skipped, "errors": errors}
+    return {"created": created, "skipped": skipped, "linked": linked, "errors": errors,
+            "message": f"Imported {created} finding(s), {linked} linked to assets, {skipped} skipped."}
 
 
 @router.get("/vulnerabilities/{vuln_id:int}", response_model=VulnerabilityResponse)

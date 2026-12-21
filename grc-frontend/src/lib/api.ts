@@ -2255,7 +2255,7 @@ export const vulnManagementApi = {
     bulkUpload: (file: File) => {
       const formData = new FormData();
       formData.append('file', file);
-      return apiClient.post<{ message: string; created: number; skipped: number; errors: string[] }>(
+      return apiClient.post<{ message: string; created: number; skipped: number; linked?: number; errors: string[] }>(
         '/vuln-management/vulnerabilities/bulk-upload', formData,
         { headers: { 'Content-Type': 'multipart/form-data' } }
       );

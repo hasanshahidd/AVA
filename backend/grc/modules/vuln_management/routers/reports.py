@@ -5,9 +5,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
-import openpyxl
-import csv
-import io
+import logging
 
 from ....models import (
     VulnerabilityReport, Vulnerability, VulnerabilitySLAConfig,
@@ -20,6 +18,7 @@ from ....schemas import (
 from ....routers.auth_router import require_auth, get_user_tenants, get_user_primary_tenant
 
 router = APIRouter(tags=["Vulnerability Reports"])
+logger = logging.getLogger(__name__)
 
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))), "uploads", "reports")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -87,13 +86,14 @@ async def upload_report(
             tenant_id = user_tenants[0]
     
     file_ext = os.path.splitext(file.filename)[1].lower()
-    if file_ext not in [".xlsx", ".xls", ".csv"]:
-        raise HTTPException(status_code=400, detail="Only Excel (.xlsx, .xls) and CSV files are supported")
-    
+    content = await file.read()
+    try:
+        vulnerabilities = parse_report(content, file.filename)
+    except ValueError as e:   # unreadable / unsupported file: say so, store nothing
+        raise HTTPException(status_code=400, detail=str(e))
+
     file_id = str(uuid.uuid4())
     file_path = os.path.join(UPLOAD_DIR, f"{file_id}{file_ext}")
-    
-    content = await file.read()
     with open(file_path, "wb") as f:
         f.write(content)
     
@@ -115,54 +115,42 @@ async def upload_report(
     db.commit()
     db.refresh(report)
     
-    vulnerabilities = []
+    from datetime import timedelta
+    from ....models import ITAsset
+    from ...asset_import.service import find_duplicate_vuln, link_vuln_to_asset
+    assets = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id).all()
+    created: List[Vulnerability] = []
     try:
-        if file_ext in [".xlsx", ".xls"]:
-            vulnerabilities = parse_excel_report(content, tenant_id, report.id, db)
-        elif file_ext == ".csv":
-            vulnerabilities = parse_csv_report(content, tenant_id, report.id, db)
-        
         for vuln_data in vulnerabilities:
+            if find_duplicate_vuln(db, tenant_id, vuln_data["title"], vuln_data.get("affected_host"),
+                                   vuln_data.get("cve_id"), vuln_data.get("affected_port")):
+                continue   # already in the register (same title, host, CVE and port)
             sla_days = get_sla_days(tenant_id, vuln_data.get("severity", "medium"), db)
-            from datetime import timedelta
-            due_date = datetime.utcnow() + timedelta(days=sla_days)
-            
             vuln = Vulnerability(
                 tenant_id=tenant_id,
                 report_id=report.id,
                 vuln_id=generate_vuln_id(tenant_id, db),
-                title=vuln_data.get("title", "Untitled Vulnerability"),
-                description=vuln_data.get("description"),
-                severity=vuln_data.get("severity", "medium"),
-                cvss_score=vuln_data.get("cvss_score"),
-                cve_id=vuln_data.get("cve_id"),
-                cwe_id=vuln_data.get("cwe_id"),
-                affected_component=vuln_data.get("affected_component"),
-                affected_host=vuln_data.get("affected_host"),
-                affected_port=vuln_data.get("affected_port"),
-                affected_url=vuln_data.get("affected_url"),
-                evidence=vuln_data.get("evidence"),
-                recommendation=vuln_data.get("recommendation"),
                 status="open",
-                due_date=due_date,
-                discovered_at=datetime.utcnow()
+                due_date=datetime.utcnow() + timedelta(days=sla_days),
+                discovered_at=datetime.utcnow(),
+                **vuln_data,
             )
             db.add(vuln)
-        
-        db.commit()
-        
-        report.total_vulnerabilities = len(vulnerabilities)
-        report.critical_count = sum(1 for v in vulnerabilities if v.get("severity") == "critical")
-        report.high_count = sum(1 for v in vulnerabilities if v.get("severity") == "high")
-        report.medium_count = sum(1 for v in vulnerabilities if v.get("severity") == "medium")
-        report.low_count = sum(1 for v in vulnerabilities if v.get("severity") == "low")
-        report.info_count = sum(1 for v in vulnerabilities if v.get("severity") == "info")
+            db.flush()
+            link_vuln_to_asset(db, vuln, assets)
+            created.append(vuln)
+
+        report.total_vulnerabilities = len(created)
+        for sev in ("critical", "high", "medium", "low", "info"):
+            setattr(report, f"{sev}_count", sum(1 for v in created if v.severity == sev))
         report.status = "parsed"
         db.commit()
-        
     except Exception as e:
-        report.status = "uploaded"
+        db.rollback()
+        logger.exception("vuln report %s: import failed", report.id)
+        report.status = "failed"
         db.commit()
+        raise HTTPException(status_code=400, detail=f"The file was read but its findings could not be saved: {e}")
     
     db.refresh(report)
     
@@ -194,110 +182,33 @@ async def upload_report(
     )
 
 
-def parse_excel_report(content: bytes, tenant_id: int, report_id: int, db: Session) -> List[dict]:
-    wb = openpyxl.load_workbook(io.BytesIO(content))
-    ws = wb.active
-    
-    vulnerabilities = []
-    headers = [cell.value.lower() if cell.value else "" for cell in ws[1]]
-    
-    severity_map = {
-        "critical": "critical", "high": "high", "medium": "medium", 
-        "low": "low", "info": "info", "informational": "info",
-        "4": "critical", "3": "high", "2": "medium", "1": "low", "0": "info"
-    }
-    
-    for row in ws.iter_rows(min_row=2, values_only=True):
-        if not any(row):
+def parse_report(content: bytes, filename: str) -> List[dict]:
+    """Findings in a scanner / register export (CSV in any delimiter or encoding, or any
+    sheet of an .xlsx), via the shared import reader and the wizard's column mapping.
+    Columns with no field are kept in template_fields["import_extra"]."""
+    from ...asset_import import mapping as M, reader as R
+    from ...asset_import.service import split_multi_cve
+    t = R.read_table(content, filename, fields=M.VULN_FIELDS)
+    headers = t["headers"]
+    cols = [[r[i] for r in t["rows"][:25] if i < len(r)] for i in range(len(headers))]
+    colmap = {h: g["field"] for h, g in M.guess_mapping(headers, cols, fields=M.VULN_FIELDS).items() if g["field"]}
+    out = []
+    for row in t["rows"]:
+        rec = M.apply_mapping(headers, row, colmap)
+        if not rec.get("title"):
             continue
-        
-        row_dict = dict(zip(headers, row))
-        
-        title = row_dict.get("title") or row_dict.get("vulnerability") or row_dict.get("name") or row_dict.get("finding")
-        if not title:
-            continue
-        
-        severity_raw = str(row_dict.get("severity") or row_dict.get("risk") or "medium").lower()
-        severity = severity_map.get(severity_raw, "medium")
-        
-        cvss = row_dict.get("cvss") or row_dict.get("cvss_score") or row_dict.get("cvss score")
-        try:
-            cvss_score = float(cvss) if cvss else None
-        except:
-            cvss_score = None
-        
-        port = row_dict.get("port") or row_dict.get("affected_port")
-        try:
-            port_int = int(port) if port else None
-        except:
-            port_int = None
-        
-        vulnerabilities.append({
-            "title": str(title),
-            "description": str(row_dict.get("description") or row_dict.get("details") or ""),
-            "severity": severity,
-            "cvss_score": cvss_score,
-            "cve_id": row_dict.get("cve") or row_dict.get("cve_id") or row_dict.get("cve id"),
-            "cwe_id": row_dict.get("cwe") or row_dict.get("cwe_id") or row_dict.get("cwe id"),
-            "affected_component": row_dict.get("component") or row_dict.get("affected_component") or row_dict.get("application"),
-            "affected_host": row_dict.get("host") or row_dict.get("affected_host") or row_dict.get("ip") or row_dict.get("target"),
-            "affected_port": port_int,
-            "affected_url": row_dict.get("url") or row_dict.get("affected_url"),
-            "evidence": row_dict.get("evidence") or row_dict.get("proof"),
-            "recommendation": row_dict.get("recommendation") or row_dict.get("remediation") or row_dict.get("solution")
+        extra = {h: R.json_safe(row[i]) for i, h in enumerate(headers)
+                 if h and h not in colmap and i < len(row) and str(row[i] if row[i] is not None else "").strip()}
+        split_multi_cve(rec, extra)
+        out.append({
+            "title": str(rec["title"])[:500],
+            "severity": rec.get("severity") or "medium",
+            "template_fields": {"import_extra": extra} if extra else None,
+            **{f: rec.get(f) for f in ("description", "cvss_score", "cve_id", "cwe_id", "affected_component",
+                                       "affected_host", "affected_port", "affected_url", "evidence",
+                                       "recommendation")},
         })
-    
-    return vulnerabilities
-
-
-def parse_csv_report(content: bytes, tenant_id: int, report_id: int, db: Session) -> List[dict]:
-    text = content.decode("utf-8-sig")
-    reader = csv.DictReader(io.StringIO(text))
-    
-    vulnerabilities = []
-    severity_map = {
-        "critical": "critical", "high": "high", "medium": "medium", 
-        "low": "low", "info": "info", "informational": "info"
-    }
-    
-    for row in reader:
-        row = {k.lower(): v for k, v in row.items()}
-        
-        title = row.get("title") or row.get("vulnerability") or row.get("name") or row.get("finding")
-        if not title:
-            continue
-        
-        severity_raw = str(row.get("severity") or row.get("risk") or "medium").lower()
-        severity = severity_map.get(severity_raw, "medium")
-        
-        cvss = row.get("cvss") or row.get("cvss_score") or row.get("cvss score")
-        try:
-            cvss_score = float(cvss) if cvss else None
-        except:
-            cvss_score = None
-        
-        port = row.get("port") or row.get("affected_port")
-        try:
-            port_int = int(port) if port else None
-        except:
-            port_int = None
-        
-        vulnerabilities.append({
-            "title": str(title),
-            "description": row.get("description") or row.get("details") or "",
-            "severity": severity,
-            "cvss_score": cvss_score,
-            "cve_id": row.get("cve") or row.get("cve_id") or row.get("cve id"),
-            "cwe_id": row.get("cwe") or row.get("cwe_id") or row.get("cwe id"),
-            "affected_component": row.get("component") or row.get("affected_component") or row.get("application"),
-            "affected_host": row.get("host") or row.get("affected_host") or row.get("ip") or row.get("target"),
-            "affected_port": port_int,
-            "affected_url": row.get("url") or row.get("affected_url"),
-            "evidence": row.get("evidence") or row.get("proof"),
-            "recommendation": row.get("recommendation") or row.get("remediation") or row.get("solution")
-        })
-    
-    return vulnerabilities
+    return out
 
 
 @router.get("/reports", response_model=List[VulnerabilityReportResponse])

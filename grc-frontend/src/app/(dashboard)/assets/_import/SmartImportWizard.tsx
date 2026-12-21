@@ -1,7 +1,8 @@
 'use client';
 
 // Smart asset-import wizard — Upload -> Map columns -> Preview -> Result.
-// Accepts ANY .csv/.xlsx: the backend auto-detects the header row and suggests a
+// Accepts ANY .csv/.tsv/.xlsx (any delimiter, encoding or sheet): the backend picks the
+// sheet, auto-detects the header row and suggests a
 // column mapping (by header names AND by sniffing values); the user confirms,
 // previews, and imports. Provenance batch id enables one-click Undo. Isolated:
 // the only edit to existing code is the Import button in page.tsx pointing here.
@@ -60,20 +61,22 @@ export function SmartImportWizard({ onClose, onSuccess, kind = 'asset' }: { onCl
   // ── step 1: upload + analyze ────────────────────────────────────────────
   const pickFile = (f: File | null) => {
     if (!f) return;
-    if (!/\.(csv|xlsx)$/i.test(f.name)) {
-      setError('Please choose a .csv or .xlsx file (.xls isn’t supported yet — save it as .xlsx).');
+    if (!/\.(csv|tsv|txt|xlsx|xlsm)$/i.test(f.name)) {
+      setError(/\.xls$/i.test(f.name)
+        ? 'Old Excel .xls files can’t be read. Open it in Excel, Save As .xlsx (or CSV), and upload that file.'
+        : 'Please choose a .csv, .tsv or .xlsx file.');
       return;
     }
     setError(null);
     setFile(f);
   };
 
-  const analyze = async () => {
+  const analyze = async (sheet?: string) => {
     if (!file) return;
     setBusy(true);
     setError(null);
     try {
-      const { data } = await assetImportApi.analyze(file, kind);
+      const { data } = await assetImportApi.analyze(file, kind, sheet);
       setAnalysis(data);
       const init: Record<string, string> = {};
       data.columns.forEach((c) => { init[c] = data.suggested_mapping[c]?.field || ''; });
@@ -164,7 +167,7 @@ export function SmartImportWizard({ onClose, onSuccess, kind = 'asset' }: { onCl
       const colmap: Record<string, string | null> = {};
       Object.entries(mapping).forEach(([col, field]) => { colmap[col] = field || null; });
       const { data } = await assetImportApi.validate(
-        file, colmap, { dupe_strategy: strategy, header_row: analysis.header_row }, kind);
+        file, colmap, { dupe_strategy: strategy, header_row: analysis.header_row, sheet: analysis.sheet }, kind);
       setValidation(data);
     } catch { setValidation(null); }
     finally { setValidating(false); }
@@ -201,6 +204,7 @@ export function SmartImportWizard({ onClose, onSuccess, kind = 'asset' }: { onCl
       const { data } = await assetImportApi.commit(file, colmap, {
         dupe_strategy: dupe,
         header_row: analysis.header_row,
+        sheet: analysis.sheet,
       }, kind);
       setResult(data);
       setStep('result');
@@ -278,7 +282,7 @@ export function SmartImportWizard({ onClose, onSuccess, kind = 'asset' }: { onCl
                 onDragLeave={(e) => { e.preventDefault(); setDragActive(false); }}
                 onDrop={(e) => { e.preventDefault(); setDragActive(false); pickFile(e.dataTransfer.files?.[0] || null); }}
               >
-                <input type="file" accept=".csv,.xlsx" onChange={(e) => pickFile(e.target.files?.[0] || null)} className="absolute inset-0 cursor-pointer opacity-0" />
+                <input type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm" onChange={(e) => pickFile(e.target.files?.[0] || null)} className="absolute inset-0 cursor-pointer opacity-0" />
                 {file ? (
                   <div className="flex flex-col items-center">
                     <CheckCircle2 className="mb-2 h-10 w-10 text-green-600" />
@@ -325,7 +329,18 @@ export function SmartImportWizard({ onClose, onSuccess, kind = 'asset' }: { onCl
               <div className="mb-3 flex items-start justify-between gap-3">
                 <p className="text-sm text-gray-600">
                   Found <b>{analysis.row_count}</b> rows. Confirm how your columns map to the {isVuln ? 'vulnerability' : 'inventory'} fields —
-                  we’ve pre-filled our best guess. Set anything you don’t want to <i>Ignore</i>.
+                  we’ve pre-filled our best guess. Set anything you don’t want to <i>Ignore</i> — ignored columns are still
+                  kept with each record as extra fields, so nothing in your file is lost.
+                  {(analysis.sheets?.length ?? 0) > 1 && (
+                    <span className="mt-1 block">
+                      Sheet{' '}
+                      <select value={analysis.sheet || ''} disabled={busy} onChange={(e) => analyze(e.target.value)}
+                        className="rounded border border-gray-300 px-1.5 py-0.5 text-xs" aria-label="Sheet to import">
+                        {analysis.sheets!.map((s) => <option key={s} value={s}>{s}</option>)}
+                      </select>{' '}
+                      of {analysis.sheets!.length} in this workbook.
+                    </span>
+                  )}
                 </p>
                 {analysis.ai_available && (
                   <button onClick={runAiMap} disabled={aiBusy}
@@ -487,7 +502,7 @@ export function SmartImportWizard({ onClose, onSuccess, kind = 'asset' }: { onCl
             {step === 'preview' && <button onClick={() => setStep('map')} className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50"><ArrowLeft size={15} /> Back</button>}
 
             {step === 'upload' && (
-              <button onClick={analyze} disabled={!file || busy} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
+              <button onClick={() => analyze()} disabled={!file || busy} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight size={15} />} Analyze file
               </button>
             )}
