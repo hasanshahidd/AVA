@@ -37,11 +37,12 @@ async def _read_capped(file: UploadFile) -> bytes:
 async def analyze_file(
     file: UploadFile = File(...),
     kind: str = "asset",
+    sheet: Optional[str] = None,       # workbook sheet; default = the one that looks most like the data
     current_user: GRCUser = Depends(require_auth),
 ):
     content = await _read_capped(file)
     try:
-        return service.analyze(content, file.filename or "upload", kind=kind)
+        return service.analyze(content, file.filename or "upload", kind=kind, sheet=sheet)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:  # noqa: BLE001
@@ -52,7 +53,7 @@ async def analyze_file(
 async def commit_file(
     file: UploadFile = File(...),
     mapping: str = Form(...),          # JSON: {source_header: canonical_field|null}
-    options: str = Form("{}"),         # JSON: {dupe_strategy: "skip"|"update", header_row: int}
+    options: str = Form("{}"),         # JSON: {dupe_strategy: "skip"|"update", header_row: int, sheet: str}
     kind: str = Form("asset"),         # "asset" | "vuln"
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
@@ -68,11 +69,11 @@ async def commit_file(
     content = await _read_capped(file)
     fn = file.filename or "upload"
     strat = str(opts.get("dupe_strategy", "skip"))
-    hrow = opts.get("header_row")
+    kw = {"dupe_strategy": strat, "header_row": opts.get("header_row"), "sheet": opts.get("sheet")}
     try:
         if kind == "vuln":
-            return service.commit_vulns(db, tenant_id, content, fn, colmap, dupe_strategy=strat, header_row=hrow)
-        return service.commit(db, tenant_id, content, fn, colmap, dupe_strategy=strat, header_row=hrow)
+            return service.commit_vulns(db, tenant_id, content, fn, colmap, **kw)
+        return service.commit(db, tenant_id, content, fn, colmap, **kw)
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
@@ -119,11 +120,11 @@ async def validate_file(
     content = await _read_capped(file)
     fn = file.filename or "upload"
     strat = str(opts.get("dupe_strategy", "skip"))
-    hrow = opts.get("header_row")
+    kw = {"dupe_strategy": strat, "header_row": opts.get("header_row"), "sheet": opts.get("sheet")}
     try:
         if kind == "vuln":
-            return service.validate_vulns(db, tenant_id, content, fn, colmap, dupe_strategy=strat, header_row=hrow)
-        return service.validate(db, tenant_id, content, fn, colmap, dupe_strategy=strat, header_row=hrow)
+            return service.validate_vulns(db, tenant_id, content, fn, colmap, **kw)
+        return service.validate(db, tenant_id, content, fn, colmap, **kw)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:  # noqa: BLE001

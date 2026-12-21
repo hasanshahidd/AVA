@@ -7,9 +7,8 @@ recompute, OS normalization) but lives here so the existing endpoint is untouche
 """
 from __future__ import annotations
 
-from grc.services.asset_change_log import change_source
-import csv
-import io
+import logging
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -17,7 +16,12 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from grc.models import ITAsset
+from grc.services.asset_change_log import change_source
+from grc.services.asset_criticality import recompute_for_asset
 from . import mapping as M
+from . import reader as R
+
+log = logging.getLogger(__name__)
 
 _VALID_TYPE = {"application", "infrastructure", "data", "cloud", "third_party"}
 _MAX_ROWS = 5000  # ponytail: v1 cap; raise + stream when a client needs more
@@ -49,40 +53,32 @@ def _asset_columns():
 
 
 # ── file parsing ─────────────────────────────────────────────────────────────
-def _load_grid(content: bytes, filename: str) -> List[List[Any]]:
-    """Raw grid (list of rows) of the file's active sheet. CSV + XLSX only."""
-    name = (filename or "").lower()
-    if name.endswith(".csv"):
-        text = content.decode("utf-8-sig", errors="replace")
-        return [list(r) for r in csv.reader(io.StringIO(text))]
-    if name.endswith(".xlsx"):
-        from openpyxl import load_workbook
-        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-        try:
-            ws = wb.active
-            return [list(r) for r in ws.iter_rows(values_only=True)]
-        finally:
-            wb.close()
-    raise ValueError("Unsupported file type — upload .csv or .xlsx (convert .xls to .xlsx first).")
+def _table(content: bytes, filename: str, fields=None, header_row: Optional[int] = None,
+           sheet: Optional[str] = None) -> Dict[str, Any]:
+    """The file's table via the shared reader, minus our template's description /
+    example rows (a filled-in template often still carries them)."""
+    t = R.read_table(content, filename, fields=fields or M.CANONICAL_FIELDS,
+                     sheet=sheet, header_row=header_row)
+    t["rows"] = [r for r in t["rows"] if not M.is_template_marker_row(t["headers"], r)]
+    return t
 
 
-def _clean(grid: List[List[Any]]) -> List[List[Any]]:
-    return [r for r in grid if any(str(c if c is not None else "").strip() for c in r)]
+def _extras(headers: List[str], row: List[Any], field_by_col: Dict[str, str]) -> Dict[str, Any]:
+    """The row's cells in columns that are not mapped to a field: kept, never dropped."""
+    return {h: R.json_safe(row[i]) for i, h in enumerate(headers)
+            if h and not field_by_col.get(h) and i < len(row)
+            and str(row[i] if row[i] is not None else "").strip()}
 
 
 # ── analyze (no writes) ──────────────────────────────────────────────────────
-def analyze(content: bytes, filename: str, kind: str = "asset") -> Dict[str, Any]:
+def analyze(content: bytes, filename: str, kind: str = "asset", sheet: Optional[str] = None) -> Dict[str, Any]:
     fields = M.fields_for(kind)
-    grid = _clean(_load_grid(content, filename))
-    if not grid:
-        raise ValueError("No data rows found in the file.")
-    hidx = M.detect_header_row(grid, fields=fields)
-    headers = [str(c if c is not None else "").strip() for c in grid[hidx]]
-    data = grid[hidx + 1:]
+    t = _table(content, filename, fields=fields, sheet=sheet)
+    headers, data = t["headers"], t["rows"]
     columns = [[row[i] for row in data[:25] if i < len(row)] for i in range(len(headers))]
     suggested = M.guess_mapping(headers, columns, fields=fields)
     samples = [
-        {headers[i]: (row[i] if i < len(row) else None) for i in range(len(headers)) if headers[i]}
+        {headers[i]: R.json_safe(row[i] if i < len(row) else None) for i in range(len(headers)) if headers[i]}
         for row in data[:8]
     ]
     try:
@@ -93,7 +89,9 @@ def analyze(content: bytes, filename: str, kind: str = "asset") -> Dict[str, Any
     return {
         "filename": filename,
         "kind": kind,
-        "header_row": hidx,
+        "sheet": t["sheet"],
+        "sheets": t["sheets"],
+        "header_row": t["header_row"],
         "columns": [h for h in headers if h],
         "row_count": len(data),
         "sample_rows": samples,
@@ -107,30 +105,59 @@ def analyze(content: bytes, filename: str, kind: str = "asset") -> Dict[str, Any
 
 
 # ── commit ───────────────────────────────────────────────────────────────────
-def _stash(asset: ITAsset, key: str, val: Any) -> None:
-    """Extra (unmapped) fields go into platform_properties JSON — no schema change."""
-    if not hasattr(asset, "platform_properties"):
+def _stash(asset: ITAsset, extra: Dict[str, Any], filename: str) -> None:
+    """Columns we have no field for go into platform_properties.import_extra, in the
+    {status, data} shape the asset page renders as a card. Fresh dicts, so the JSON
+    column sees the change."""
+    if not extra or not hasattr(asset, "platform_properties"):
         return
     props = dict(getattr(asset, "platform_properties", None) or {})
-    props.setdefault("import_extra", {})[key] = val
+    old = props.get("import_extra") or {}
+    data = dict(old.get("data") or {}) if isinstance(old, dict) and "data" in old else dict(old)
+    data.update(extra)
+    props["import_extra"] = {"status": "discovered", "data": data, "source_file": filename}
     asset.platform_properties = props
 
 
-def _apply(asset: ITAsset, rec: Dict[str, Any], normalize_os) -> None:
+def _os_fields(rec: Dict[str, Any], normalize_os) -> Dict[str, Any]:
+    """OS + OS-version cells -> the raw string (os_version) and its normalized parts
+    (os_family / os_normalized / os_build / os_edition), as the template importer does.
+    Only parts the normalizer recognised are returned, so an update never blanks them."""
+    os_name = str(rec.pop("os_family", "") or "").strip()
+    os_ver = str(rec.pop("os_version", "") or "").strip()
+    raw = os_name if not os_ver or os_ver.lower() in os_name.lower() else f"{os_name} {os_ver}".strip()
+    if not raw:
+        return {}
+    out: Dict[str, Any] = {"os_version": raw}
+    try:
+        parts = normalize_os(raw)
+    except Exception:  # noqa: BLE001 — an unparseable OS string keeps its raw text
+        log.warning("asset import: could not normalize OS %r", raw, exc_info=True)
+        return out
+    for col, v in zip(("os_family", "os_normalized", "os_build", "os_edition"), parts):
+        if v:
+            out[col] = v
+    return out
+
+
+def _apply(asset: ITAsset, rec: Dict[str, Any], normalize_os, filename: str = "") -> None:
     cols = _asset_columns()
+    rec = dict(rec)
+    rec.update(_os_fields(rec, normalize_os))
+    if rec.get("criticality"):
+        # a criticality written in the file is the customer's own rating: keep it
+        rec["criticality_manual_override"] = True
+        rec.setdefault("criticality_override_reason", f"Imported from {filename or 'file'}")
+    extra: Dict[str, Any] = {}
     for f, v in rec.items():
         if f == "asset_type":
             v = v if v in _VALID_TYPE else "infrastructure"
-        elif f == "os_family" and normalize_os:
-            try:
-                v = normalize_os(str(v)) or v
-            except Exception:  # noqa: BLE001
-                pass
         col = _COLUMN_ALIAS.get(f, f)
         if col in cols:               # only ever set real columns, never relationships
             setattr(asset, col, v)
         else:
-            _stash(asset, f, v)       # unknown/extra field -> platform_properties JSON
+            extra[f] = R.json_safe(v)  # a field without a column is kept, not dropped
+    _stash(asset, extra, filename)
     if "asset_type" in cols and not getattr(asset, "asset_type", None):
         asset.asset_type = "infrastructure"
 
@@ -147,16 +174,33 @@ def _tag(asset: ITAsset, batch: str, filename: str, created: bool) -> None:
     asset.platform_properties = props
 
 
+def _recompute(asset: ITAsset) -> None:
+    try:
+        recompute_for_asset(asset)
+    except Exception:  # noqa: BLE001 — the row is still worth importing; the score is redone on next edit
+        log.exception("asset import: criticality recompute failed for %r", getattr(asset, "name", None))
+
+
+def find_existing_asset(db: Session, tenant_id: int, name: Any = None, host: Any = None, ip: Any = None):
+    """Same asset already in the inventory? Name, then hostname, then IP; names and
+    hostnames compare case-insensitively (DNS is case-insensitive)."""
+    q = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id)
+    for col, val in ((ITAsset.name, name), (ITAsset.host_name, host)):
+        v = str(val or "").strip().lower()
+        if v:
+            hit = q.filter(func.lower(func.trim(col)) == v).first()
+            if hit:
+                return hit
+    v = str(ip or "").strip()
+    return q.filter(func.trim(ITAsset.ip_address) == v).first() if v else None
+
+
 @change_source("import")
 def commit(db: Session, tenant_id: int, content: bytes, filename: str,
            colmap: Dict[str, Optional[str]], dupe_strategy: str = "skip",
-           header_row: Optional[int] = None) -> Dict[str, Any]:
-    grid = _clean(_load_grid(content, filename))
-    if not grid:
-        raise ValueError("No data rows found in the file.")
-    hidx = header_row if header_row is not None else M.detect_header_row(grid)
-    headers = [str(c if c is not None else "").strip() for c in grid[hidx]]
-    data = grid[hidx + 1:]
+           header_row: Optional[int] = None, sheet: Optional[str] = None) -> Dict[str, Any]:
+    t = _table(content, filename, header_row=header_row, sheet=sheet)
+    headers, data = t["headers"], t["rows"]
     if len(data) > _MAX_ROWS:
         raise ValueError(f"File has {len(data)} rows; the limit for one import is {_MAX_ROWS}.")
 
@@ -166,14 +210,8 @@ def commit(db: Session, tenant_id: int, content: bytes, filename: str,
     ):
         raise ValueError("Map at least one column to Asset name (or hostname / IP).")
 
-    try:
-        from grc.services.asset_criticality import recompute_for_asset
-    except Exception:  # noqa: BLE001
-        recompute_for_asset = None
-    try:
-        from grc.modules.compliance_plugins.services.os_detector import normalize_os_string
-    except Exception:  # noqa: BLE001
-        normalize_os_string = None
+    # lazy: the compliance_plugins package pulls in its router on import
+    from grc.modules.compliance_plugins.services.os_detector import normalize_os_string
 
     batch = uuid.uuid4().hex[:12]
     created = updated = skipped = 0
@@ -182,6 +220,7 @@ def commit(db: Session, tenant_id: int, content: bytes, filename: str,
     for rn, row in enumerate(data, start=1):
         try:
             rec = M.apply_mapping(headers, row, field_by_col)
+            extra = _extras(headers, row, field_by_col)
             ident = rec.get("name") or rec.get("host_name") or rec.get("ip_address")
             if not ident:
                 errors.append(f"Row {rn}: no name / hostname / IP — skipped")
@@ -189,41 +228,31 @@ def commit(db: Session, tenant_id: int, content: bytes, filename: str,
             rec.setdefault("name", str(ident))
             # per-row savepoint: a bad row rolls back alone, the batch survives
             with db.begin_nested():
-                q = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id)
-                existing = q.filter(func.lower(ITAsset.name) == str(rec["name"]).lower()).first()
-                if not existing and rec.get("host_name"):
-                    existing = q.filter(ITAsset.host_name == rec["host_name"]).first()
-                if not existing and rec.get("ip_address"):
-                    existing = q.filter(ITAsset.ip_address == rec["ip_address"]).first()
-
+                existing = find_existing_asset(db, tenant_id, rec["name"], rec.get("host_name"),
+                                               rec.get("ip_address"))
                 if existing:
                     if dupe_strategy != "update":
                         skipped += 1
                     else:
-                        _apply(existing, rec, normalize_os_string)
+                        _apply(existing, rec, normalize_os_string, filename)
+                        _stash(existing, extra, filename)
                         _tag(existing, batch, filename, created=False)
+                        _recompute(existing)
                         db.flush()
-                        if recompute_for_asset:
-                            try:
-                                recompute_for_asset(db, existing)
-                            except Exception:  # noqa: BLE001
-                                pass
                         updated += 1
                 else:
                     asset = ITAsset(tenant_id=tenant_id)
-                    _apply(asset, rec, normalize_os_string)
+                    _apply(asset, rec, normalize_os_string, filename)
+                    _stash(asset, extra, filename)
                     if hasattr(asset, "origin_source"):
                         asset.origin_source = "import"
                     _tag(asset, batch, filename, created=True)
+                    _recompute(asset)
                     db.add(asset)
                     db.flush()
-                    if recompute_for_asset:
-                        try:
-                            recompute_for_asset(db, asset)
-                        except Exception:  # noqa: BLE001
-                            pass
                     created += 1
         except Exception as e:  # noqa: BLE001 — one bad row must not kill the batch
+            log.warning("asset import: row %s failed: %s", rn, e)
             errors.append(f"Row {rn}: {e}")
 
     db.commit()
@@ -302,22 +331,18 @@ def _row_issues(rec_pairs, enumish) -> List[Dict[str, str]]:
 
 def validate(db: Session, tenant_id: int, content: bytes, filename: str,
              colmap: Dict[str, Optional[str]], dupe_strategy: str = "skip",
-             header_row: Optional[int] = None) -> Dict[str, Any]:
+             header_row: Optional[int] = None, sheet: Optional[str] = None) -> Dict[str, Any]:
     """Dry-run: what WOULD happen on commit — per-row create/update/skip/error +
     data-quality issues. Writes nothing."""
-    grid = _clean(_load_grid(content, filename))
-    if not grid:
-        raise ValueError("No data rows found in the file.")
-    hidx = header_row if header_row is not None else M.detect_header_row(grid)
-    headers = [str(c if c is not None else "").strip() for c in grid[hidx]]
-    data = grid[hidx + 1:]
+    t = _table(content, filename, header_row=header_row, sheet=sheet)
+    headers, data = t["headers"], t["rows"]
     field_by_col = {h: f for h, f in (colmap or {}).items() if f}
 
     ex = db.query(ITAsset.name, ITAsset.host_name, ITAsset.ip_address).filter(
         ITAsset.tenant_id == tenant_id).all()
-    names = {str(n).lower() for n, _, _ in ex if n}
-    hosts = {str(h).lower() for _, h, _ in ex if h}
-    ips = {str(ip).lower() for _, _, ip in ex if ip}
+    names = {str(n).strip().lower() for n, _, _ in ex if n}
+    hosts = {str(h).strip().lower() for _, h, _ in ex if h}
+    ips = {str(ip).strip().lower() for _, _, ip in ex if ip}
 
     counts = {"create": 0, "update": 0, "skip": 0, "error": 0}
     rows_out: List[Dict[str, Any]] = []
@@ -339,9 +364,13 @@ def validate(db: Session, tenant_id: int, content: bytes, filename: str,
             action = "error"
         else:
             nm = str(rec.get("name") or ident).lower()
-            dup = nm in names or (rec.get("host_name") and str(rec["host_name"]).lower() in hosts) \
-                or (rec.get("ip_address") and str(rec["ip_address"]).lower() in ips)
+            hn = str(rec.get("host_name") or "").lower()
+            ip = str(rec.get("ip_address") or "").lower()
+            dup = nm in names or (hn and hn in hosts) or (ip and ip in ips)
             action = ("update" if dupe_strategy == "update" else "skip") if dup else "create"
+            names.add(nm)   # a later row for the same asset in this file is a duplicate too
+            hosts.update({hn} - {""})
+            ips.update({ip} - {""})
         counts[action] += 1
         if len(rows_out) < _PREVIEW_ROWS:
             rows_out.append({"row": rn, "identity": str(ident) if ident else None,
@@ -353,21 +382,17 @@ def validate(db: Session, tenant_id: int, content: bytes, filename: str,
 
 def validate_vulns(db: Session, tenant_id: int, content: bytes, filename: str,
                    colmap: Dict[str, Optional[str]], dupe_strategy: str = "skip",
-                   header_row: Optional[int] = None) -> Dict[str, Any]:
+                   header_row: Optional[int] = None, sheet: Optional[str] = None) -> Dict[str, Any]:
     """Dry-run for the vuln register: create/skip + which rows auto-link to an asset."""
-    from grc.models import Vulnerability, ITAsset
-    grid = _clean(_load_grid(content, filename))
-    if not grid:
-        raise ValueError("No data rows found in the file.")
-    hidx = header_row if header_row is not None else M.detect_header_row(grid, fields=M.VULN_FIELDS)
-    headers = [str(c if c is not None else "").strip() for c in grid[hidx]]
-    data = grid[hidx + 1:]
+    from grc.models import Vulnerability
+    t = R.read_table(content, filename, fields=M.VULN_FIELDS, sheet=sheet, header_row=header_row)
+    headers, data = t["headers"], t["rows"]
     field_by_col = {h: f for h, f in (colmap or {}).items() if f}
 
     assets = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id).all()
-    existing = {(str(t).lower(), (str(h).lower() if h else "")) for t, h in
-                db.query(Vulnerability.title, Vulnerability.affected_host).filter(
-                    Vulnerability.tenant_id == tenant_id).all()}
+    existing = {vuln_key(*r) for r in db.query(
+        Vulnerability.title, Vulnerability.affected_host, Vulnerability.cve_id, Vulnerability.affected_port,
+    ).filter(Vulnerability.tenant_id == tenant_id).all()}
 
     counts = {"create": 0, "update": 0, "skip": 0, "error": 0, "linked": 0}
     rows_out: List[Dict[str, Any]] = []
@@ -389,11 +414,12 @@ def validate_vulns(db: Session, tenant_id: int, content: bytes, filename: str,
         if not title:
             issues.append({"level": "error", "field": "title", "message": "no title — row will be skipped"})
             action = "error"
-        elif (str(title).lower(), (str(host).lower() if host else "")) in existing:
+        elif vuln_key(title, host, rec.get("cve_id"), rec.get("affected_port")) in existing:
             action = "skip"
         else:
+            existing.add(vuln_key(title, host, rec.get("cve_id"), rec.get("affected_port")))
             action = "create"
-            if _find_asset(assets, host) is not None:
+            if find_asset_for_host(assets, host) is not None:
                 will_link = True
                 counts["linked"] += 1
         counts[action] += 1
@@ -449,7 +475,7 @@ def history(db: Session, tenant_id: int, kind: str = "asset", limit: int = 25) -
 
 
 # ── vulnerabilities (Phase 2) ────────────────────────────────────────────────
-def _find_asset(assets, host):
+def find_asset_for_host(assets, host):
     """Match a finding's affected host/IP to an asset by name/host/ip/fqdn/known_ips."""
     if not host:
         return None
@@ -467,19 +493,64 @@ def _find_asset(assets, host):
     return None
 
 
+def vuln_key(title: Any, host: Any = None, cve: Any = None, port: Any = None) -> tuple:
+    """A finding's identity for import dedupe: one plugin on one host can carry several
+    CVEs (a scanner writes one row per CVE) and several ports, and each is its own row."""
+    def _s(v):
+        return str(v or "").strip().lower()
+    try:
+        p = int(port) if port not in (None, "") else 0
+    except (TypeError, ValueError):
+        p = 0
+    return (_s(title), _s(host), _s(cve), p)
+
+
+def split_multi_cve(rec: Dict[str, Any], extra: Dict[str, Any]) -> None:
+    """One cell listing several CVEs ("CVE-2021-1, CVE-2021-2"): the first becomes the
+    finding's CVE (the column holds one) and the full list is kept with the extras."""
+    cves = [c.upper() for c in re.findall(r"CVE-\d{4}-\d{4,}", str(rec.get("cve_id") or ""), re.I)]
+    if len(cves) > 1:
+        rec["cve_id"] = cves[0]
+        extra["CVEs"] = ", ".join(cves)
+
+
+def find_duplicate_vuln(db: Session, tenant_id: int, title: Any, host: Any = None,
+                        cve: Any = None, port: Any = None):
+    from grc.models import Vulnerability
+    t, h, c, p = vuln_key(title, host, cve, port)
+    return db.query(Vulnerability).filter(
+        Vulnerability.tenant_id == tenant_id,
+        func.lower(func.trim(Vulnerability.title)) == t,
+        func.lower(func.trim(func.coalesce(Vulnerability.affected_host, ""))) == h,
+        func.lower(func.trim(func.coalesce(Vulnerability.cve_id, ""))) == c,
+        func.coalesce(Vulnerability.affected_port, 0) == p,
+    ).first()
+
+
+def link_vuln_to_asset(db: Session, vuln, assets) -> bool:
+    """Auto-link a new finding to the inventory asset its host names. True if linked."""
+    from grc.models import VulnerabilityAssetLink
+    a = find_asset_for_host(assets, vuln.affected_host)
+    if a is None:
+        return False
+    db.add(VulnerabilityAssetLink(vulnerability_id=vuln.id, asset_id=a.id,
+                                  link_source="import", auto_linked=True))
+    db.flush()
+    return True
+
+
+_VULN_TEXT = ("cwe_id", "description", "recommendation", "affected_component", "affected_url", "evidence")
+
+
 def commit_vulns(db: Session, tenant_id: int, content: bytes, filename: str,
                  colmap: Dict[str, Optional[str]], dupe_strategy: str = "skip",
-                 header_row: Optional[int] = None) -> Dict[str, Any]:
+                 header_row: Optional[int] = None, sheet: Optional[str] = None) -> Dict[str, Any]:
     """Create findings from an uploaded sheet, batched under a VulnerabilityReport
     (the provenance/undo unit), auto-linked to assets by affected host/IP."""
-    from grc.models import Vulnerability, VulnerabilityAssetLink, VulnerabilityReport, ITAsset
+    from grc.models import Vulnerability, VulnerabilityReport
 
-    grid = _clean(_load_grid(content, filename))
-    if not grid:
-        raise ValueError("No data rows found in the file.")
-    hidx = header_row if header_row is not None else M.detect_header_row(grid, fields=M.VULN_FIELDS)
-    headers = [str(c if c is not None else "").strip() for c in grid[hidx]]
-    data = grid[hidx + 1:]
+    t = R.read_table(content, filename, fields=M.VULN_FIELDS, sheet=sheet, header_row=header_row)
+    headers, data = t["headers"], t["rows"]
     if len(data) > _MAX_ROWS:
         raise ValueError(f"File has {len(data)} rows; the limit for one import is {_MAX_ROWS}.")
     field_by_col = {h: f for h, f in (colmap or {}).items() if f}
@@ -501,52 +572,39 @@ def commit_vulns(db: Session, tenant_id: int, content: bytes, filename: str,
     for rn, row in enumerate(data, start=1):
         try:
             rec = M.apply_mapping(headers, row, field_by_col)
+            extra = _extras(headers, row, field_by_col)
             title = rec.get("title")
             if not title:
                 errors.append(f"Row {rn}: no title — skipped")
                 continue
             host = rec.get("affected_host")
+            split_multi_cve(rec, extra)
             with db.begin_nested():
-                dup = db.query(Vulnerability).filter(
-                    Vulnerability.tenant_id == tenant_id,
-                    func.lower(Vulnerability.title) == str(title).lower(),
-                    func.coalesce(Vulnerability.affected_host, "") == (host or ""),
-                ).first()
-                if dup:
+                if find_duplicate_vuln(db, tenant_id, title, host, rec.get("cve_id"), rec.get("affected_port")):
                     skipped += 1
-                else:
-                    v = Vulnerability(
-                        tenant_id=tenant_id, report_id=report.id,
-                        vuln_id=f"IMP-{report.id}-{base + created + 1}",
-                        title=str(title)[:500],
-                        severity=(rec.get("severity") or "info"),
-                        cvss_score=rec.get("cvss_score"),
-                        cve_id=rec.get("cve_id"),
-                        cwe_id=rec.get("cwe_id"),
-                        description=rec.get("description"),
-                        recommendation=rec.get("recommendation"),
-                        affected_host=host,
-                        affected_component=rec.get("affected_component"),
-                        status="open",
-                    )
-                    db.add(v)
-                    db.flush()
-                    created += 1
-                    a = _find_asset(assets, host)
-                    if a is not None:
-                        db.add(VulnerabilityAssetLink(
-                            vulnerability_id=v.id, asset_id=a.id,
-                            link_source="import", auto_linked=True,
-                        ))
-                        db.flush()
-                        linked += 1
+                    continue
+                v = Vulnerability(
+                    tenant_id=tenant_id, report_id=report.id,
+                    vuln_id=f"IMP-{report.id}-{base + created + 1}",
+                    title=str(title)[:500],
+                    severity=(rec.get("severity") or "info"),
+                    cvss_score=rec.get("cvss_score"),
+                    cve_id=rec.get("cve_id"),
+                    affected_host=host,
+                    affected_port=rec.get("affected_port"),
+                    status="open",
+                    template_fields={"import_extra": extra} if extra else None,
+                    **{f: rec.get(f) for f in _VULN_TEXT},
+                )
+                db.add(v)
+                db.flush()
+                created += 1
+                linked += link_vuln_to_asset(db, v, assets)
         except Exception as e:  # noqa: BLE001
+            log.warning("vuln import: row %s failed: %s", rn, e)
             errors.append(f"Row {rn}: {e}")
 
-    try:
-        report.total_vulnerabilities = created
-    except Exception:  # noqa: BLE001
-        pass
+    report.total_vulnerabilities = created
     db.commit()
     return {
         "created": created, "updated": 0, "skipped": skipped,

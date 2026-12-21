@@ -14,6 +14,8 @@ class CanonicalField(BaseModel):
 class AnalyzeResponse(BaseModel):
     filename: str
     kind: str = "asset"
+    sheet: Optional[str] = None        # the workbook sheet read (CSV: "CSV")
+    sheets: List[str] = []             # every sheet in the file, for the picker
     header_row: int
     columns: List[str]
     row_count: int
