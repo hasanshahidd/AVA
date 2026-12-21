@@ -13,6 +13,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import text, func, or_
 from pydantic import BaseModel, Field
+
+from grc.services.login_input import LoginText, Password
 from ..models import (
     ITAsset, AssetControlLink, AssetInternalControlLink, AssetRiskAssessment, AssetFrameworkControlLink,
     AssetEvidenceLink, NormalizedControl, FrameworkControl, Evidence, Risk, InternalControl,
@@ -2921,9 +2923,9 @@ def probe_asset_inventory(
 class AssetServiceCollectBody(BaseModel):
     kind: Optional[str] = None       # inferred from the asset when omitted
     connection_id: Optional[int] = None  # pick a specific SAVED login (from the dropdown)
-    username: Optional[str] = None
-    password: Optional[str] = None    # provide only when adding a NEW login
-    host: Optional[str] = None       # defaults to the asset IP; set for a localhost-only service
+    username: Optional[LoginText] = None
+    password: Optional[Password] = None    # provide only when adding a NEW login
+    host: Optional[LoginText] = None       # defaults to the asset IP; set for a localhost-only service
     port: Optional[int] = None
     database: Optional[str] = None
 
@@ -4479,13 +4481,13 @@ class SetupSoftwareIn(BaseModel):
     version: Optional[str] = None
     credential_id: Optional[int] = None
     platform: Optional[str] = None   # the database engine picked in the wizard step (postgres|mssql|mysql|oracle)
-    hostname: Optional[str] = None
+    hostname: Optional[LoginText] = None
     display_label: Optional[str] = None
     port: Optional[int] = None
     database: Optional[str] = None
     oracle_sid: Optional[str] = None
-    username: Optional[str] = None
-    password: Optional[str] = None
+    username: Optional[LoginText] = None
+    password: Optional[Password] = None
 
 
 def _software_platform(software_key: str) -> Optional[str]:

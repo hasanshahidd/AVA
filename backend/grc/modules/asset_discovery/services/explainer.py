@@ -345,7 +345,7 @@ def _attempt_from_note(note: Optional[str]) -> Optional[Dict[str, Any]]:
     note = (note or "")
     if not note:
         return None
-    if note.startswith("login failed"):
+    if note.lower().startswith("login failed"):
         return {"code": "rejected", "detail": note}
     if note.startswith("unreachable") or "is not open on" in note:
         return {"code": "unreachable", "detail": note}
