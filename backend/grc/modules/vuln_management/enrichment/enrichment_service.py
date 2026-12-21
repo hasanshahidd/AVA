@@ -246,6 +246,7 @@ def recompute_composite_priority(vuln: Vulnerability, db: Session, asset_rows=No
         attack_vector=_vector_from_cvss(vuln),
         internet_exposed=exposed,
         proven=(vuln.id in proven_finding_ids(db, [vuln.id])) if proven is None else proven,
+        severity=vuln.severity,
     )
     vuln.composite_priority = priority
     return priority
@@ -261,6 +262,7 @@ def composite_priority_breakdown(vuln: Vulnerability, db: Session) -> dict:
         asset_criticality_score=_resolve_asset_criticality_score(db, vuln),
         exploit_maturity=_maturity_from_exploits(vuln), attack_vector=_vector_from_cvss(vuln),
         internet_exposed=_internet_exposed(db, vuln), proven=vuln.id in proven_finding_ids(db, [vuln.id]),
+        severity=vuln.severity,
     )
 
 
@@ -293,7 +295,47 @@ def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000)
     except Exception:
         logger.exception("composite backfill: query failed")
         return 0
+    scored = _score_batch(db, rows)
+    if len(rows) < limit:
+        scored += _rescore_severity_only(db, tenant_ids, limit - len(rows))
+    return scored
 
+
+# Open findings with a severity but no CVSS were scored before the severity-band estimate existed (CVSS = 0 of
+# 20). Re-scored once per backend process, in id order, inside the same bounded register-load pass: a restart
+# re-checks them (unchanged values), no marker table needed. tenant id -> last id done; None = done.
+_SEVERITY_RESCORE: dict = {}
+_OPEN_EXCLUDED = ("resolved", "remediated", "verified", "closed", "accepted", "false_positive",
+                  "auto_closed_decommissioned", "auto_closed_fixed")
+
+
+def _rescore_severity_only(db: Session, tenant_ids, budget: int) -> int:
+    from sqlalchemy import func
+    from .priority import SEVERITY_CVSS_FLOOR
+    scored = 0
+    for tid in tenant_ids:
+        after = _SEVERITY_RESCORE.get(tid, 0)
+        if after is None or budget <= 0:
+            continue
+        try:
+            rows = (db.query(Vulnerability)
+                    .filter(Vulnerability.tenant_id == tid, Vulnerability.id > after,
+                            Vulnerability.cvss_score.is_(None),
+                            func.lower(Vulnerability.severity).in_(tuple(SEVERITY_CVSS_FLOOR)),
+                            ~Vulnerability.status.in_(_OPEN_EXCLUDED))
+                    .order_by(Vulnerability.id).limit(budget).all())
+        except Exception:
+            logger.exception("composite rescore: query failed")
+            return scored
+        if rows:
+            scored += _score_batch(db, rows)
+        budget -= len(rows)
+        _SEVERITY_RESCORE[tid] = rows[-1].id if rows and budget <= 0 else None
+    return scored
+
+
+def _score_batch(db: Session, rows: list) -> int:
+    """recompute_composite_priority for these rows with one link query and one commit."""
     # One link query for the whole batch instead of three per row (was ~3,000 queries / ~11 s
     # per register load on a tenant whose NULL rows are mostly un-scorable and so never converge).
     asset_rows: dict = {}
@@ -374,6 +416,7 @@ def enrich_vulnerability(vuln: Vulnerability, db: Session) -> dict:
             attack_vector=_vector_from_cvss(vuln),
             internet_exposed=_internet_exposed(db, vuln),
             proven=vuln.id in proven_finding_ids(db, [vuln.id]),
+            severity=vuln.severity,
         )
         vuln.composite_priority = priority
         summary["composite_priority"] = priority

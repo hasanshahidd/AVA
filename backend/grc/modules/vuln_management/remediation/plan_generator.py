@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -56,17 +57,46 @@ def choose_fix_type(asset_type: Optional[str], asset_name: Optional[str], os_fam
 
 # ─── fix artifacts ──────────────────────────────────────────────────────────
 
-def _artifact(fix_type: str, cve: str, asset: str, os_family: Optional[str]) -> str:
+_KB = re.compile(r"\bKB\d{6,8}\b", re.I)
+# "<program> <version>: CVE-…" is how installed-software findings are titled (agent, CPE and package matchers)
+_SOFTWARE_TITLE = re.compile(r"^(?P<name>.+?)\s+v?(?P<ver>\d[\w.+:~-]*)\s*:\s*(?:CVE|GHSA)-", re.I)
+# "CVE-… in [dependency] <program>[@<version>]" (repository / cloud scanners)
+_CVE_IN_TITLE = re.compile(r"^(?:CVE|GHSA)-[\w-]+\s+in\s+(?:dependency\s+)?(?P<name>[^@\s]+)(?:@(?P<ver>\S+))?", re.I)
+_MICROSOFT = re.compile(r"\b(microsoft|windows|ms office|office 365|\.net|sql server|edge|exchange|sharepoint)\b", re.I)
+
+
+def affected_software(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """What the finding is in: {product, version, kb, microsoft}. Microsoft = fixed by a Windows/Microsoft
+    update (a KB, or a Microsoft product); anything else is a third-party program upgraded on its own."""
+    title = str(ctx.get("title") or "")
+    m = _SOFTWARE_TITLE.match(title) or _CVE_IN_TITLE.match(title)
+    product = (m.group("name").strip() if m else None) or (str(ctx.get("component") or "").strip() or None)
+    kb = _KB.search(" ".join(str(ctx.get(k) or "") for k in ("title", "description")))
+    named = product or title
+    return {"product": product, "version": m.group("ver") if m else None, "kb": kb.group(0).upper() if kb else None,
+            "microsoft": bool(kb) or bool(_MICROSOFT.search(named))}
+
+
+def _artifact(fix_type: str, cve: str, asset: str, os_family: Optional[str], sw: Optional[Dict[str, Any]] = None) -> str:
     osf = (os_family or "").lower()
+    sw = sw or {}
+    product = sw.get("product")
 
     if fix_type == "patch":
         # Lead with the package manager the asset actually uses; list the
         # others as comments so the artifact stays useful if we guessed wrong.
-        if "windows" in osf:
+        if "windows" in osf and product and not sw.get("microsoft"):
+            # a third-party program (WinRAR, Firefox, 7-Zip …): Windows Update does not fix it
+            steps = (
+                "3. Upgrade the program:\n"
+                f"     Windows:  upgrade {product} to the vendor's fixed version or later\n"
+                "               (vendor installer, `winget upgrade`, or your software deployment tool)\n"
+            )
+        elif "windows" in osf:
             steps = (
                 "3. Apply the update:\n"
                 "     Windows:  Install the security update via WSUS/Intune, or\n"
-                "               Get-WindowsUpdate -Install -KBArticleID <KB>\n"
+                f"               Get-WindowsUpdate -Install -KBArticleID {sw.get('kb') or '<KB>'}\n"
             )
         elif any(k in osf for k in ("rhel", "centos", "rocky", "alma", "oracle")):
             steps = (
@@ -87,9 +117,11 @@ def _artifact(fix_type: str, cve: str, asset: str, os_family: Optional[str]) -> 
                 "     RHEL family:    sudo yum update <package>\n"
                 "     Windows:        install the vendor security update via WSUS/Intune\n"
             )
+        first = (f"1. The affected software is {product}{' ' + sw['version'] if sw.get('version') else ''}.\n" if product
+                 else f"1. Identify the affected package or component reported for {cve}.\n")
         return (
             f"# Remediation steps for {cve} on {asset}\n"
-            f"1. Identify the affected package or component reported for {cve}.\n"
+            f"{first}"
             f"2. Stage the vendor security update in a change window.\n"
             f"{steps}"
             f"4. Reboot if a kernel or service restart is required.\n"
@@ -218,7 +250,7 @@ def heuristic_plan(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "fix_type": fix_type,
         "title": f"Remediate {cve} on {asset}",
         "summary": summary,
-        "fix_artifact": _artifact(fix_type, cve, asset, ctx.get("os_family")),
+        "fix_artifact": _artifact(fix_type, cve, asset, ctx.get("os_family"), affected_software(ctx)),
         "rationale": rationale,
         "rollback_plan": rollback_for(fix_type),
         "source": "heuristic",

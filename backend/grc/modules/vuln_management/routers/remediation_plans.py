@@ -186,6 +186,7 @@ def _context(vuln: Vulnerability, asset: Optional[ITAsset]) -> Dict[str, Any]:
         "title": vuln.title,
         "description": (vuln.description or "")[:1500],
         "severity": vuln.severity,
+        "component": vuln.affected_component,
         "cvss": vuln.cvss_score,
         "epss": vuln.epss_score,
         "kev": bool(vuln.kev_flag),

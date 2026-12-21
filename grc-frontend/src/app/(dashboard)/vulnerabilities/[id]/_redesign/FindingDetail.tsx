@@ -89,7 +89,7 @@ function computeScore(v: any, asset: any) {
   const cvss = v?.cvss_score ?? null;
   // Before needs a severity floor when no numeric CVSS is stored (pentest / non-CVE
   // findings), else "Before" renders blank. Band midpoints per CVSS v3.1 severity.
-  const SEV_CVSS: Record<string, number> = { critical: 9.5, high: 8, medium: 5.5, low: 2, info: 0 };
+  const SEV_CVSS: Record<string, number> = { critical: 9.5, high: 8, medium: 5.5, low: 2.5, info: 0 };  // = backend SEVERITY_CVSS_FLOOR
   const cvssEff = cvss ?? SEV_CVSS[normSev(v?.severity)];
   const epss = v?.epss_score ?? null;
   const vector = v?.cvss_vector || v?.nvd_cvss_vector || '';
@@ -127,7 +127,8 @@ function computeScore(v: any, asset: any) {
     const row = (k: string, label: string, evidence: string) => ({ label, evidence, pts: +(c[k]?.pts ?? 0), max: +(c[k]?.max ?? 0) });
     const sgroups: any[] = [
       { key: 'severity', label: 'Severity — the flaw itself', c: '#6A54C9', rows: [
-        row('cvss', 'CVSS severity', cvss != null ? `CVSS ${cvss} / 10` : 'no CVSS stored'),
+        row('cvss', 'CVSS severity', cvss != null ? `CVSS ${cvss} / 10`
+          : inp.cvss_estimated ? `no CVSS yet · estimated ${inp.cvss_used} from the ${normSev(v?.severity)} severity band` : 'no CVSS stored'),
       ] },
       { key: 'exploit', label: "Exploitability — likelihood it's used", c: '#C0682F', rows: [
         row('epss', 'Exploit probability', epss != null ? `EPSS ${(epss * 100).toFixed(1)}%` : 'not enriched'),

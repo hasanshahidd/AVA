@@ -53,6 +53,19 @@ KEV_FLOOR = 8.0
 # connected pentest / DAST / bug-bounty tool) outranks "exploited somewhere" (KEV).
 PROVEN_FLOOR = 9.0
 
+# A finding with a severity but no CVSS (no NVD record yet, a scanner/import row, a pentest finding) is scored
+# from its severity band, the same midpoints the finding page's Before card and risk posture use. A real CVSS
+# always wins; info carries no estimate. Without it a Critical CVE with no CVSS scored 0 of 20 and sank.
+SEVERITY_CVSS_FLOOR = {"critical": 9.5, "high": 8.0, "medium": 5.5, "low": 2.5}
+
+
+def cvss_or_severity(cvss_score, severity) -> tuple:
+    """(the CVSS to score with, estimated?): the stored CVSS, else the severity band's midpoint, else None."""
+    if cvss_score is not None:
+        return cvss_score, False
+    floor = SEVERITY_CVSS_FLOOR.get(str(severity or "").strip().lower())
+    return floor, floor is not None
+
 # How weaponised a public exploit is. Unknown gets 0.3 — some latent risk,
 # not zero, because absence of evidence is not evidence of absence.
 _MATURITY_WEIGHT = {
@@ -112,6 +125,7 @@ def compute_composite_priority(
     attack_vector: Optional[str] = None,
     internet_exposed: Optional[bool] = None,
     proven: Optional[bool] = None,
+    severity: Optional[str] = None,
 ) -> Optional[float]:
     """Compute the 0-10 priority score from enrichment fields.
 
@@ -125,6 +139,7 @@ def compute_composite_priority(
            for rows whose linked asset hasn't had its derived score computed.
         3. Default of 5.0 (medium) when neither is supplied.
     """
+    cvss_score, _ = cvss_or_severity(cvss_score, severity)
     # Skip rows where nothing is known — keeps the column honest.
     if (
         cvss_score is None
@@ -183,9 +198,11 @@ def composite_breakdown(
     attack_vector: Optional[str] = None,
     internet_exposed: Optional[bool] = None,
     proven: Optional[bool] = None,
+    severity: Optional[str] = None,
 ) -> dict:
     """The SAME formula as compute_composite_priority, itemised on a 0-100 scale for the
     finding page ("After" card), so the list score and the detail breakdown can never differ."""
+    cvss_score, cvss_estimated = cvss_or_severity(cvss_score, severity)
     if asset_criticality_score is not None:
         asset_score = max(0.0, min(10.0, _safe_float(asset_criticality_score)))
     else:
@@ -216,7 +233,8 @@ def composite_breakdown(
         "total": max(0.0, min(100.0, round(total, 1))),
         "inputs": {"exploit_maturity": _norm(exploit_maturity) or None, "attack_vector": _norm(attack_vector) or None,
                    "asset_criticality": asset_criticality, "asset_score": asset_score,
-                   "internet_exposed": bool(internet_exposed), "proven": bool(proven)},
+                   "internet_exposed": bool(internet_exposed), "proven": bool(proven),
+                   "cvss_estimated": cvss_estimated, "cvss_used": cvss_score},
     }
 
 
