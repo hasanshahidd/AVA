@@ -81,6 +81,8 @@ celery_app = Celery(
         # Pen-test scan-job zombie reconciler — beat-driven server-side sweep so a
         # runaway/hung scan is bounded even when nobody opens the Scan sessions page.
         "grc.tasks.pentest_reconcile",
+        # CIS dashboard tables: nightly rebuild per tenant (scans rebuild their own asset as results land).
+        "grc.tasks.cis_dashboard",
         # Scheduled report e-mails — beat-driven fan-out of due schedules.
         "grc.modules.report_scheduler.tasks",
         "grc.modules.advisories.tasks",
@@ -178,6 +180,7 @@ celery_app.conf.update(
         "grc.tasks.helpdesk_cmdb.*": {"queue": "parsing"},
         # Pen-test scan-job zombie reconciler. Light per-tenant DB sweep; shares `parsing`.
         "grc.tasks.pentest_reconcile.*": {"queue": "parsing"},
+        "grc.tasks.cis_dashboard.*": {"queue": "parsing"},
         "grc.modules.report_scheduler.tasks.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_escalation.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_mail.*": {"queue": "parsing"},
@@ -333,6 +336,11 @@ celery_app.conf.update(
         # in-process backend thread that can die or hang; this server-side sweep
         # fails any job stuck past the wall-clock ceiling without waiting for a human
         # to open the Scan sessions page. Pure DB flip, per tenant, non-fatal.
+        "cis-dashboard-nightly-refresh": {
+            "task": "grc.tasks.cis_dashboard.refresh_sweep",
+            "schedule": 24 * 60 * 60,
+            "options": {"queue": "parsing"},
+        },
         "pentest-zombie-scan-sweep": {
             "task": "grc.tasks.pentest_reconcile.reconcile_zombie_scans_sweep",
             "schedule": 5 * 60,

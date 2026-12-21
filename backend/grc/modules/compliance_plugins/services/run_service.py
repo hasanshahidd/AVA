@@ -258,6 +258,8 @@ def _finalize_run(
     )
     db.commit()
     db.refresh(run)
+    from grc.modules.cis_dashboard.refresh import schedule_refresh
+    schedule_refresh(db.get_bind(), tenant_id, run.asset_id)   # dashboard rows, rebuilt once the asset's results stop
     return run
 
 
@@ -347,13 +349,14 @@ def ssh_fallback_connection(db: Session, tenant_id: int, connection, asset) -> O
 
 
 def record_result(db: Session, *, tenant_id: int, user_id: Optional[int], plugin: CompliancePlugin,
-                  asset: Optional[ITAsset], result: RunnerResult, triggered_by: str = "scan_all") -> CompliancePluginRun:
+                  asset: Optional[ITAsset], result: RunnerResult, triggered_by: str = "scan_all",
+                  scan_session_id: Optional[str] = None) -> CompliancePluginRun:
     """A run row for a rule the scan decided WITHOUT executing it (Not applicable on this OS, or no login here can
     run it). Without the row the scan's progress never reaches its total and the rule keeps an older verdict."""
     now = datetime.utcnow()
     run = CompliancePluginRun(tenant_id=tenant_id, plugin_id=plugin.id, asset_id=asset.id if asset else None,
                               status="running", triggered_by=triggered_by, triggered_by_user_id=user_id,
-                              started_at=now, remediation_shown=plugin.remediation)
+                              started_at=now, remediation_shown=plugin.remediation, scan_session_id=scan_session_id)
     db.add(run)
     db.flush()
     return _finalize_run(db, run, result, plugin=plugin, tenant_id=tenant_id, user_id=user_id, triggered_by=triggered_by)
@@ -371,6 +374,7 @@ def execute_plugin(
     attributed_to_asset: Optional[ITAsset] = None,
     manual_result: Optional[str] = None,
     manual_note: Optional[str] = None,
+    scan_session_id: Optional[str] = None,
 ) -> CompliancePluginRun:
     """Execute a plugin and persist a CompliancePluginRun row.
 
@@ -424,6 +428,7 @@ def execute_plugin(
         executed_by_agent_id=collector_agent_id,
         started_at=started,
         remediation_shown=plugin.remediation,
+        scan_session_id=scan_session_id,   # one id for every row this scan makes (agent rows keep it on upload)
     )
     db.add(run)
     db.flush()

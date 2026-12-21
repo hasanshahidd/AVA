@@ -1,4 +1,5 @@
 from ._36_is_projects_critical_tasks_models import *  # noqa: F401,F403
+from sqlalchemy.orm import deferred as _deferred
 
 # =============================================================================
 # Artifact Catalog & Tenant Artifacts
@@ -1008,6 +1009,10 @@ class CompliancePluginRun(Base):
 
 
     is_leaked = Column(Boolean, nullable=False, server_default="false", default=False, index=True)
+    # One id per scan of an asset (set server-side when the scan starts; the agent never sees it). NULL on rows made
+    # before the CIS dashboard: those are grouped into scans by a 5-minute gap (modules/cis_dashboard/refresh.py).
+    # deferred: plain run reads never select it, so they keep working on a DB whose column add is still pending.
+    scan_session_id = _deferred(Column(String(64), nullable=True))
 
     plugin = relationship("CompliancePlugin", back_populates="runs")
     asset = relationship("ITAsset")
@@ -1016,6 +1021,7 @@ class CompliancePluginRun(Base):
     __table_args__ = (
         Index("ix_plugin_run_tenant_status", "tenant_id", "status"),
         Index("ix_plugin_run_plugin_asset", "plugin_id", "asset_id"),
+        Index("ix_plugin_run_tenant_asset_started", "tenant_id", "asset_id", "started_at"),
     )
 
 

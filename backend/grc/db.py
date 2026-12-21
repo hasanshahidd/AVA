@@ -779,6 +779,11 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_ai_keys_schema(engine)
         except Exception:
             logger.exception("AI keys schema ensure failed for slug=%s", slug)
+        try:
+            from .modules.cis_dashboard.schema import ensure as _ensure_cis_dashboard_schema
+            _ensure_cis_dashboard_schema(engine)
+        except Exception:
+            logger.exception("CIS dashboard schema ensure failed for slug=%s", slug)
         # Ava: compliance schema self-heal removed with the compliance module.
         try:
             from .modules.identity.schema_migrations import (
