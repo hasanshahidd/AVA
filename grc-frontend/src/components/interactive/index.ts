@@ -10,6 +10,7 @@ export { ContextMenu, type MenuItem } from './ContextMenu';
 export { PeekCard } from './PeekCard';
 export { OverlayProvider, useOverlays } from './overlays';
 export { FilterChips } from './FilterChips';
+export { FilterBar, FilterDrawer, type FilterGroup, type FilterField, type FilterOption, type FilterValue } from './FilterDrawer';
 export { TileMenu } from './TileMenu';
 export { Breadcrumbs, type Crumb } from './Breadcrumbs';
 // navigation: Back returns to exactly where the user was (docs/interactive/NAVIGATION.md)

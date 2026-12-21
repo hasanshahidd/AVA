@@ -4020,6 +4020,11 @@ export const compliancePluginsApi = {
     apiClient.get('/compliance-plugins/per-asset-coverage', { params: { asset_id: assetId } }),
   assetManualChecks: (assetId: number) =>
     apiClient.get(`/compliance-plugins/asset/${assetId}/manual-checks`),
+  /** CIS dashboard reads (docs/cis-dashboard/PLAN.md): estate widgets and the asset Compliance tab. */
+  cisDash: (path: string, params?: Record<string, unknown>) =>
+    apiClient.get(`/compliance-plugins/cis-dashboard/${path}`, { params }),
+  cisAsset: (assetId: number, path: string, params?: Record<string, unknown>) =>
+    apiClient.get(`/compliance-plugins/asset/${assetId}/${path}`, { params }),
   reviewBulk: (pluginIds: number[], decision: 'approve' | 'reject') =>
     apiClient.post('/compliance-plugins/review-bulk', { plugin_ids: pluginIds, decision }),
   updateSchedule: (pluginId: number, cron: string | null) =>
