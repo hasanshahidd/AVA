@@ -729,6 +729,15 @@ def list_vulnerabilities(
             logging.getLogger(__name__).exception("composite priority backfill failed")
             db.rollback()
 
+        # Old installed-software matches the current matcher no longer makes, on hosts that are never scanned again.
+        try:
+            from ...pentest.sw_reconcile import close_stale_software_matches
+            close_stale_software_matches(db, user_tenants)
+        except Exception:  # noqa: BLE001 — never let the recheck break the register
+            import logging
+            logging.getLogger(__name__).exception("software match recheck failed")
+            db.rollback()
+
     # Collections via selectinload (one IN query each) — joinedload of three sibling
     # collections multiplies rows per finding, which hurts now the register loads in full.
     query = db.query(Vulnerability).options(
