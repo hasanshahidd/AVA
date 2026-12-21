@@ -1,6 +1,6 @@
 """Bulk contract import / repository migration (CSV or XLSX).
 
-Reuses the asset-import wizard's machinery: its sheet reader (service._load_grid/_clean),
+Reuses the asset-import wizard's machinery: its sheet reader (asset_import.reader: any delimiter / encoding / sheet),
 header-row detection and header auto-mapping (mapping.detect_header_row/guess_mapping,
 driven by FIELDS below) and its date parser. Stateless the same way: the client re-sends
 the file with the confirmed mapping.
@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from grc.models import GRCUser, Team
 from grc.models._60_helpdesk_native_models import HDCustomer, HDDepartment
 from grc.modules.asset_import import mapping as M
-from grc.modules.asset_import import service as asset_import
+from grc.modules.asset_import import reader
 
 from . import service
 from .models import Contract
@@ -88,12 +88,8 @@ def template_csv() -> str:
 
 
 def _grid(content: bytes, filename: str):
-    grid = asset_import._clean(asset_import._load_grid(content, filename))
-    if not grid:
-        raise ValueError("No data rows found in the file.")
-    h = M.detect_header_row(grid, fields=FIELDS)
-    headers = [str(c if c is not None else "").strip() for c in grid[h]]
-    data = grid[h + 1:]
+    t = reader.read_table(content, filename, fields=FIELDS)
+    headers, data = t["headers"], t["rows"]
     if len(data) > _MAX_ROWS:
         raise ValueError(f"Too many rows ({len(data)}); the limit is {_MAX_ROWS} per file.")
     return headers, data
