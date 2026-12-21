@@ -848,10 +848,12 @@ def register_organization(
                 "settings": {"email_domain": email_domain},
             },
         )
-    except Exception as e:
+    except Exception:
+        # the reason stays in the log: it can carry SQL parameters (the new admin's password hash) and DB hosts
+        logging.getLogger(__name__).exception("Organization provisioning failed for slug=%s", slug)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to provision tenant database: {str(e)}",
+            detail="Failed to provision the organization. Contact your administrator.",
         )
 
     token = create_access_token({
@@ -865,10 +867,10 @@ def register_organization(
             "message": "Organization registration successful",
             "access_token": token,
             "token_type": "bearer",
+            # never echo the password the user just typed: they sign in with what they entered
             "admin_credentials": {
                 "username": username,
                 "email": request.email,
-                "password": request.password,
             },
             "tenant": {
                 "id": result["tenant_id"],
