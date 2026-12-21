@@ -104,7 +104,7 @@ export function TrendCard({ params }: { params: Record<string, string> }) {
   const maxBar = Math.max(1, ...pts.map((p) => p.crit_high));
   const line = pts.map((p, i) => (p.score == null ? null : `${x(i)},${y(p.score)}`)).filter(Boolean).join(' ');
   const jumps = pts.map((p, i) => ({ i, n: i ? p.scanned - pts[i - 1].scanned : 0 })).filter((j) => j.i > 0 && j.n >= Math.max(2, (pts[j.i - 1]?.scanned || 0) * 0.05))
-    .reduce<{ i: number; n: number; label: boolean }[]>((acc, j) => [...acc, { ...j, label: !acc.some((k) => k.label && Math.abs(x(k.i) - x(j.i)) < 110) }], []);
+    .reduce<{ i: number; n: number; label: boolean }[]>((acc, j) => [...acc, { ...j, label: !acc.some((k) => k.label && Math.abs(x(k.i) - x(j.i)) < 160) }], []);
   return (
     <Card title="Hardening over time" busy={q.isFetching}
       sub="Line: estate pass %. Bars: failing critical + high checks. Coverage jumps are marked, so newly scanned assets are not read as lost posture."
