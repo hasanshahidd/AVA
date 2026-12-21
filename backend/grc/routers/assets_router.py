@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import text, func, or_
 from pydantic import BaseModel, Field
 
+from grc.services.login_input import LoginText, Password
 from ..models import (
     ITAsset, AssetControlLink, AssetInternalControlLink, AssetRiskAssessment, AssetFrameworkControlLink,
     AssetEvidenceLink, NormalizedControl, FrameworkControl, Evidence, Risk, InternalControl,
@@ -389,6 +390,17 @@ def _fleet_lane(asset):
     asset_type here so a web asset lands on the web lane, not network. Lazy import avoids a circular
     import at module load. Never raises."""
     try:
+        from grc.modules.it_assets.hosts import HOST_LANES, is_host_asset
+        lane = _fleet_lane_any(asset)
+        # owner 2026-12-21: software on a host is not a host, so it is never offered in a host lane's picker
+        return None if lane in HOST_LANES and not is_host_asset(asset) else lane
+    except Exception:
+        return None
+
+
+def _fleet_lane_any(asset):
+    """_fleet_lane before the host-only rule."""
+    try:
         from grc.modules.pentest.service import _lane_for_target, _stored_brain_pick, _asset_type_to_lane
         _ai = _asset_type_to_lane(_stored_brain_pick(asset))   # AI FIRST: brain #1's saved verdict
         if _ai:
@@ -406,7 +418,7 @@ def _fleet_lane(asset):
                 return "web"
         if at == "application" and getattr(asset, "parent_asset_id", None):
             # tracked software: a database is scanned in the Database lane; anything else (a web server too: it has
-            # no URL of its own to give the web lane) is scanned through its host's lane
+            # no URL of its own to give the web lane) is scanned through its host, never listed as a host itself
             from grc.services.software_track import software_kind
             if software_kind(str(getattr(asset, "name", "") or "").split(" @ ")[0], getattr(asset, "os_normalized", None))["kind"] == "database":
                 return "database"
@@ -2911,9 +2923,9 @@ def probe_asset_inventory(
 class AssetServiceCollectBody(BaseModel):
     kind: Optional[str] = None       # inferred from the asset when omitted
     connection_id: Optional[int] = None  # pick a specific SAVED login (from the dropdown)
-    username: Optional[str] = None
-    password: Optional[str] = None    # provide only when adding a NEW login
-    host: Optional[str] = None       # defaults to the asset IP; set for a localhost-only service
+    username: Optional[LoginText] = None
+    password: Optional[Password] = None    # provide only when adding a NEW login
+    host: Optional[LoginText] = None       # defaults to the asset IP; set for a localhost-only service
     port: Optional[int] = None
     database: Optional[str] = None
 
@@ -4469,13 +4481,13 @@ class SetupSoftwareIn(BaseModel):
     version: Optional[str] = None
     credential_id: Optional[int] = None
     platform: Optional[str] = None   # the database engine picked in the wizard step (postgres|mssql|mysql|oracle)
-    hostname: Optional[str] = None
+    hostname: Optional[LoginText] = None
     display_label: Optional[str] = None
     port: Optional[int] = None
     database: Optional[str] = None
     oracle_sid: Optional[str] = None
-    username: Optional[str] = None
-    password: Optional[str] = None
+    username: Optional[LoginText] = None
+    password: Optional[Password] = None
 
 
 def _software_platform(software_key: str) -> Optional[str]:

@@ -622,12 +622,12 @@ def _classify_from_software_key(asset: ITAsset) -> Optional[str]:
 
 
 def _is_application_asset(asset: ITAsset) -> bool:
-    role = (getattr(asset, "asset_role", None) or "").lower().strip()
-    if role == "application":
-        return True
-    if getattr(asset, "parent_asset_id", None):
-        return True
-    return (asset.asset_type or "").lower().strip() == "application"
+    from grc.modules.it_assets.hosts import runs_on_host
+    return runs_on_host(asset)
+
+
+# The overview buckets that are machines / devices: software on a host never lands in one (owner 2026-12-21).
+_HOST_BUCKETS = {"windows_server", "windows_workstation", "linux_server", "vmware_host", "network_device"}
 
 
 def _classify_asset_os(
@@ -646,11 +646,15 @@ def _classify_asset_os(
       4. Keyword scan on name/description/asset_type/vendor.
       5. unclassified.
     """
-    # 1. Applications bucket by what they are, not what host they ride on.
+    # 1. Applications bucket by what they are, not what host they ride on — never under a host bucket.
     if _is_application_asset(asset):
-        from_sw = _classify_from_software_key(asset)
-        if from_sw:
-            return from_sw
+        fam = _classify_from_software_key(asset) or _classify_host_signals(asset, connections_by_host_all)
+        return "unclassified" if fam in _HOST_BUCKETS else fam
+    return _classify_host_signals(asset, connections_by_host_all)
+
+
+def _classify_host_signals(asset: ITAsset, connections_by_host_all: Optional[dict[str, list]]) -> str:
+    """Steps 2-5 of _classify_asset_os."""
 
     # 2/3. Match by host_name → connection(s). Prefer a runner that matches
     # the asset's software signal when several connections share a host

@@ -23,11 +23,12 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
+from grc.services.login_input import LoginText, Password, clean_password
 from grc.crypto import encrypt_secret, decrypt_secret
 from grc.models import (
     GRCUser,
@@ -231,6 +232,16 @@ def _scope_dict(s: DiscoveryScope) -> dict:
             "exclude": s.exclude, "note": s.note}
 
 
+def _connect_error(prof: Any, host: Optional[str], exc: Exception) -> str:
+    """What the operator reads when a connect fails: a rejected SSH / WinRM login is named as one."""
+    from grc.modules.asset_discovery.services.deep_collect import classify_collect_error
+    raw = str(exc)[:250]
+    if classify_collect_error(exc) != "auth":
+        return raw
+    return (f"Login failed for user {getattr(prof, 'username', None) or '(none)'} on host {host or '(unknown)'}: "
+            f"wrong username or password (the host said: {raw})")
+
+
 def _attempt_status(o: DiscoveryObservation) -> Optional[Dict[str, str]]:
     """Classify what happened the last time we tried to connect this device.
 
@@ -241,7 +252,7 @@ def _attempt_status(o: DiscoveryObservation) -> Optional[Dict[str, str]]:
     if o.resolution != "unclaimed":
         return None
     note = o.resolution_note or ""
-    if note.startswith("login failed"):
+    if note.lower().startswith("login failed"):
         return {"code": "rejected", "label": "Login rejected", "detail": note}
     if note.startswith("unreachable") or "is not open on" in note:
         return {"code": "unreachable", "label": "Service not reachable", "detail": note}
@@ -1257,9 +1268,9 @@ class DeviceConnectBody(BaseModel):
     # username/password are optional ONLY when reusing a saved login via
     # credential_id (the sibling case — Window B/C reuse Window A's domain login
     # without re-typing). For a first-time connect they're required.
-    username: Optional[str] = None
-    password: Optional[str] = None
-    domain: Optional[str] = None
+    username: Optional[LoginText] = None
+    password: Optional[Password] = None
+    domain: Optional[LoginText] = None
     transport: Optional[str] = None
     credential_id: Optional[int] = None  # reuse a saved host login instead
 
@@ -1370,11 +1381,11 @@ def connect_discovered_device(
                        "os_family": asset.os_family})
     except Exception as exc:  # noqa: BLE001
         db.rollback()
-        reason = str(exc)[:300]
+        reason = _connect_error(prof, ip, exc)
         # Record WHY, on the row the operator is looking at.
         obs2 = db.get(DiscoveryObservation, observation_id)
         if obs2 is not None:
-            obs2.resolution_note = f"login failed: {reason}"
+            obs2.resolution_note = reason if reason.startswith("Login failed") else f"login failed: {reason}"
             db.commit()
         result["error"] = reason
     return result
@@ -1421,8 +1432,8 @@ def explain_nameless_devices(
 
 class ServiceConnectBody(BaseModel):
     kind: str                      # postgres | mysql | mssql | oracle | k8s | ldap | cisco
-    username: Optional[str] = None # k8s uses token-only (password field)
-    password: Optional[str] = None  # optional when credential_id reuses a saved login
+    username: Optional[LoginText] = None # k8s uses token-only (password field)
+    password: Optional[Password] = None  # optional when credential_id reuses a saved login
     port: Optional[int] = None
     database: Optional[str] = None # DB kinds: initial database (defaults per engine)
     credential_id: Optional[int] = None  # reuse a saved typed credential instead
@@ -1630,7 +1641,7 @@ def reconnect_asset(
                        "software": first.get("software"), "reading": True})
     except Exception as exc:  # noqa: BLE001
         db.rollback()
-        result["error"] = str(exc)[:300]
+        result["error"] = _connect_error(prof, ip, exc)
     return result
 
 
@@ -1852,7 +1863,7 @@ def connect_all_discovered(
                                 f"The login was never tested — the service is off or blocked."
                             )
                         elif cls == "auth":
-                            o2.resolution_note = f"login failed: {str(exc)[:250]}"
+                            o2.resolution_note = _connect_error(prof, o.ip_address, exc)
                         else:
                             o2.resolution_note = f"collect error: {str(exc)[:250]}"
                         wdb.commit()
@@ -2057,7 +2068,7 @@ def connect_selected(
                         o2 = wdb.get(DiscoveryObservation, oid)
                         if o2 is not None:
                             o2.resolution_note = (f"unreachable: could not reach WMI (135) on {o.ip_address}. The login was never tested."
-                                                  if cls == "unreachable" else f"login failed: {str(exc)[:250]}"
+                                                  if cls == "unreachable" else _connect_error(prof, o.ip_address, exc)
                                                   if cls == "auth" else f"collect error: {str(exc)[:250]}")
                             wdb.commit()
                         _sweep_update(tid, done=1, **({"unreachable": 1} if cls == "unreachable" else {"rejected": 1}))
@@ -2119,7 +2130,7 @@ def connect_selected(
                             o2.resolution_note = (f"unreachable: could not open {svc} on {o.ip_address}. "
                                                   f"The login was never tested.")
                         elif cls == "auth":
-                            o2.resolution_note = f"login failed: {str(exc)[:250]}"
+                            o2.resolution_note = _connect_error(prof, o.ip_address, exc)
                         else:
                             o2.resolution_note = f"collect error: {str(exc)[:250]}"
                         wdb.commit()
@@ -2282,16 +2293,24 @@ class CredentialIn(BaseModel):
     kind: str  # winrm | ssh | ldap
     # Optional: SNMP v2c is community-only and k8s is token-only — no username.
     # Enforced per-kind in create_credential for the kinds that do need one.
-    username: Optional[str] = Field(default=None, max_length=255)
+    username: Optional[LoginText] = Field(default=None, max_length=255)
     secret: str = Field(min_length=1)          # password / PEM key / community — write-only
     secret_kind: str = "password"              # password | ssh_key
-    domain: Optional[str] = None
+    domain: Optional[LoginText] = None
     port: Optional[int] = Field(default=None, ge=1, le=65535)
     winrm_transport: Optional[str] = None
     ssh_accept_unknown_hosts: bool = False
     applies_to_cidrs: Optional[List[str]] = None
     try_every_device: bool = False             # explicit choice needed when a device login has no subnets
     priority: int = 100
+
+    @model_validator(mode="after")
+    def _clean_password(self):
+        if self.secret_kind == "password":   # a key / JSON secret is kept byte for byte
+            self.secret = clean_password(self.secret)
+            if not self.secret:
+                raise ValueError("The password is empty.")
+        return self
 
 
 # Logins discovery tries on the devices it finds: with no subnets they are tried everywhere (account lockout,
@@ -2450,13 +2469,13 @@ class CredentialEditIn(BaseModel):
     """What changed on a saved login; omitted / blank = keep. The password / secret is write-only.
     host + database: database logins. domain: WinRM. test_host: the host a WinRM / SSH / Cisco / SNMP login is tested
     against (default: a host that already uses this login)."""
-    host: Optional[str] = Field(None, max_length=255, pattern=r"^[A-Za-z0-9._:\-\[\]]*$")
+    host: Optional[LoginText] = Field(None, max_length=255, pattern=r"^[A-Za-z0-9._:\-\[\]]*$")
     port: Optional[int] = Field(None, ge=1, le=65535)
-    username: Optional[str] = Field(None, max_length=200)
-    password: Optional[str] = Field(None, max_length=500)
-    database: Optional[str] = Field(None, max_length=200)
-    domain: Optional[str] = Field(None, max_length=255)
-    test_host: Optional[str] = Field(None, max_length=255, pattern=r"^[A-Za-z0-9._:\-\[\]]*$")
+    username: Optional[LoginText] = Field(None, max_length=200)
+    password: Optional[Password] = Field(None, max_length=500)
+    database: Optional[LoginText] = Field(None, max_length=200)
+    domain: Optional[LoginText] = Field(None, max_length=255)
+    test_host: Optional[LoginText] = Field(None, max_length=255, pattern=r"^[A-Za-z0-9._:\-\[\]]*$")
 
 
 @router.put("/credentials/{cred_id}")

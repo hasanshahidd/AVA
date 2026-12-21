@@ -33,7 +33,7 @@ _COLS = ("id", "name", "fqdn", "host_name", "asset_type", "asset_role", "platfor
          # loaded separately below, internal hosts only, so it never lands on every row.
          "environment", "data_classification", "department", "owning_team", "discovery_state",
          "cde_environment", "ephi_environment", "regulated_data_type", "compliance_scope",
-         "valuation", "purchase_cost", "cpu_cores", "memory_gb", "storage_gb")
+         "valuation", "purchase_cost", "cpu_cores", "memory_gb", "storage_gb", "parent_asset_id")
 # Only the small platform_properties sections the classifier reads — a full deep-scan
 # blob (services, tasks, users…) per asset would make this endpoint heavy at 5k assets.
 _PP_KEYS = ("fingerprint", "discovery_classification", "external_probe", "engine")

@@ -33,6 +33,7 @@ from grc.modules.sbp_inventory import service as sbp
 from grc.modules.asset_discovery.services.external_probe import fresh_tls
 from grc.modules.sbp_inventory.vendor_feeds import db_label
 from grc.services.connector_asset import edr_protection, reported_by
+from grc.modules.it_assets.hosts import runs_on_host
 
 EXTERNAL = ("Web application", "API", "Remote / admin service", "Domain / subdomain", "Unidentified")
 INTERNAL = ("Server", "Workstation / endpoint", "Database", "Network device",
@@ -417,6 +418,22 @@ def _top_products(count: Counter, names: Dict[str, Counter], vers: Dict[str, Cou
     return {"top": rows, "more": max(0, len(count) - cap)}
 
 
+def management(a) -> str:
+    """managed | discovered | baseline of ONE asset: an agent host is managed like a host we logged into."""
+    d = (getattr(a, "discovery_state", None) or "").strip().lower()
+    if d == "managed" or "agent" in {(getattr(a, "origin_source", None) or "").strip().lower(),
+                                     (getattr(a, "last_seen_source", None) or "").strip().lower()}:
+        return "managed"
+    return "discovered" if d == "discovered" else "baseline"
+
+
+def management_of(a, by_id: Dict[Any, Any]) -> str:
+    """Owner rule 2026-12-21: management belongs to hosts. Software on a host takes its host's state, so an app
+    on a managed PC is never counted as one more not-managed asset."""
+    host = by_id.get(getattr(a, "parent_asset_id", None)) if runs_on_host(a) else None
+    return management(host if host is not None else a)
+
+
 # ---------- roll-up ----------
 def _bucket() -> Dict[str, Any]:
     return {"n": 0, "sub": Counter(), "seen_30d": 0, "owner": 0, "cis": 0,
@@ -472,6 +489,8 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
     sw_hosts = tech_sites = 0
     sw_ids: Dict[str, List[int]] = {}       # software_key -> the hosts counted in sw_count (drill membership)
     tech_ids: Dict[str, List[int]] = {}     # external product -> the sites counted in tech_count
+    assets = list(assets)
+    by_id = {a.id: a for a in assets}       # a software child's host, for its management state
     for a in assets:
         total += 1
         fp = fingerprint(a)
@@ -568,10 +587,9 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
         # ── provenance ──
         o = (getattr(a, "origin_source", None) or "").strip().lower()
         origin_c[o if any(o == k for k, _ in ORIGIN_LABELS) else "unknown"] += 1
-        dstate = (getattr(a, "discovery_state", None) or "").strip().lower()
-        disc["managed" if dstate == "managed" else "discovered" if dstate == "discovered" else "baseline"] += 1
-        tg.update(origin=o if any(o == k for k, _ in ORIGIN_LABELS) else "unknown",
-                  mgmt="managed" if dstate == "managed" else "discovered" if dstate == "discovered" else "baseline")
+        mg = management_of(a, by_id)
+        disc[mg] += 1
+        tg.update(origin=o if any(o == k for k, _ in ORIGIN_LABELS) else "unknown", mgmt=mg)
         # ── ownership (team / department) ──
         team = getattr(a, "owning_team", None) or getattr(a, "department", None)
         if team:
