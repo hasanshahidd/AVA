@@ -550,7 +550,7 @@ export function CisCompliance({ q }: { q: Qs<CisOverview> }) {
     );
   }
   return (
-    <Card title="CIS benchmark compliance" sub="Hardening vs CIS benchmarks" href="/assets?tab=cis" cta="Open CIS" busy={busyOf(q)} className="xl:col-span-6" aside={<NotFiltered />}>
+    <Card title="CIS benchmark compliance" sub="Hardening vs CIS benchmarks" href="/assets?tab=cis" cta="Open CIS" busy={busyOf(q)} className="xl:col-span-4" aside={<NotFiltered />}>
       {body}
     </Card>
   );
@@ -584,7 +584,7 @@ export function CtemProgramme({ q }: { q: Qs<Ctem> }) {
     </ul>
   );
   return (
-    <Card title="CTEM programme" sub="Exposure-management scopes & cycles" href="/vulnerabilities/ctem-scopes" cta="Open CTEM" busy={busyOf(q)} className="xl:col-span-6" aside={<NotFiltered />}>
+    <Card title="CTEM programme" sub="Exposure-management scopes & cycles" href="/vulnerabilities/ctem-scopes" cta="Open CTEM" busy={busyOf(q)} className="xl:col-span-4" aside={<NotFiltered />}>
       {body}
     </Card>
   );
