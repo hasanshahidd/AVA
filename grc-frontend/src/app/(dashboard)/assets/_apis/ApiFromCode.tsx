@@ -84,8 +84,8 @@ export default function ApiFromCode() {
   return (
     <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-from-code>
       <div className="ix-head" style={{ margin: 0, padding: '10px 14px 9px' }}>
-        <h2 className="m-0 text-[13px]">Find more APIs · From code</h2>
-        <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">The routes each repository&apos;s code defines, the APIs it calls and the spec files it carries. Routes no spec or gateway lists are shadow APIs. Read again after each repo scan, or with the button.</p>
+        <h2 className="m-0 text-[13px]">APIs from code</h2>
+        <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">These are the code repositories your team gave CAIVA to scan (a GitHub / GitLab link or an uploaded source, saved in Asset Inventory as a repository). CAIVA reads each one&apos;s code after its scan: the API addresses it creates, the APIs it calls, and API files it carries. An address no API file or gateway lists is a hidden (shadow) API. Nothing here was added from outside your own scans.</p>
       </div>
       {msg && <div className="border-t border-[#EEF1F4] px-4 py-2 text-[11.5px] text-[#475569]" data-code-msg>{msg}</div>}
       {q.isLoading ? (

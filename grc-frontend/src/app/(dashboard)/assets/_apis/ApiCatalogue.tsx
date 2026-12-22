@@ -19,7 +19,7 @@ import { Fragment, type ReactNode, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Plug, Radar, Search, Upload } from 'lucide-react';
+import { BookOpen, Code2, FileText, Globe, Loader2, Monitor, Plug, Radar, Search, Smartphone, Table, Upload } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { Drill } from '@/components/interactive';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
@@ -29,7 +29,7 @@ import { ApiOwasp, ApiScheduleAndUsers, CatalogueScanBar, DepthSelect, OwaspSumm
 import { ApiCategoryBar, ApiClassification, CategoryChips } from './ApiCategoryControls';
 import ApiBankMap from './ApiBankMap';
 import ApiFromCode from './ApiFromCode';
-import { ApiSourcesPanel, SOURCES, type SourceKey, upload } from './ApiSourcesPanel';
+import { ApiSourcesPanel, type SourceKey, upload } from './ApiSourcesPanel';
 import { BTN, BTN_PRIMARY, INPUT, LBL, errText, useCategorised } from './apiCategories';
 
 type ApiRow = {
@@ -92,6 +92,8 @@ export default function ApiCatalogue({ view = 'list' }: { view?: ApiView }) {
   const all = q.data ?? [];
   const ctl = useCategorised(all);     // domain / channel / exposure / sensitivity filters + group-by
   const [src, setSrc] = useUrlState<string>('api.src', '');
+  const [showFilters, setShowFilters] = useState(false);
+  const activeFilters = (src ? 1 : 0) + Object.values(ctl.filters).filter(Boolean).length;
   const rows = src ? ctl.rows.filter((r) => (r.found_by ?? []).includes(src)) : ctl.rows;
   const bySource = all.reduce<Record<string, number>>((m, r) => { (r.found_by ?? []).forEach((f) => { m[f] = (m[f] ?? 0) + 1; }); return m; }, {});
   const pick = Number(pickStr) || null;
@@ -128,7 +130,12 @@ export default function ApiCatalogue({ view = 'list' }: { view?: ApiView }) {
           </div>)}
         <CatalogueScanBar selected={selected} total={rows.length} canScan={canScan}
           onDone={() => { setSelected([]); qc.invalidateQueries({ queryKey: KEY }); }} />
-        {all.length > 0 && (
+        <div className="flex items-center gap-2 border-t border-[#EEF1F4] px-4 py-2">
+          <button type="button" className={BTN} onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters} data-api-filters-toggle>
+            Filters{activeFilters ? ` (${activeFilters})` : ''}</button>
+          <span className="text-[11.5px] text-[#64748B]">{rows.length} of {all.length} APIs</span>
+        </div>
+        {showFilters && all.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 border-t border-[#EEF1F4] px-4 py-2 text-[11.5px]" data-api-input-types>
             <span className="font-semibold text-[#475569]">Input type:</span>
             <button type="button" onClick={() => setSrc('')} aria-pressed={!src}
@@ -138,7 +145,7 @@ export default function ApiCatalogue({ view = 'list' }: { view?: ApiView }) {
                 className={`rounded-full border px-2 py-0.5 ${src === k ? 'border-[#005B96] bg-[#EFF5FA] text-[#005B96]' : 'border-[#E2E8F0] text-[#334155]'}`}>{k} {n}</button>))}
             <Link href="/assets/apis/find" className={`${LINK} ml-auto`}>What each input type is</Link>
           </div>)}
-        <ApiCategoryBar ctl={ctl} shown={rows.length} total={all.length} />
+        {showFilters && <ApiCategoryBar ctl={ctl} shown={rows.length} total={all.length} />}
         {q.isLoading ? (
           <div className="flex items-center gap-2 px-4 py-8 text-[12.5px] text-[#64748B]"><Loader2 className="h-4 w-4 animate-spin" />Reading the API catalogue…</div>
         ) : q.isError ? (
@@ -192,32 +199,8 @@ export default function ApiCatalogue({ view = 'list' }: { view?: ApiView }) {
       </div>
       )}
       {view === 'find' && (
-      <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-step="find">
-        {head('Where APIs come from', 'Each source adds to the API list (same base URL = same API). Nothing is scanned until someone starts a scan.')}
-        {canCreate ? (
-          <div className="grid gap-3 px-4 pb-4 md:grid-cols-2" data-api-sources-bar>
-            <SourceGroup title="CAIVA finds them" text="From what is already in CAIVA. No file needed.">
-              <SourceRow label="Code repositories" help="Every repository in the inventory is read automatically after its repo scan: the APIs its code defines and calls.">
-                <Link href="/assets/apis/code" className={BTN}>Open</Link></SourceRow>
-              <SourceRow label="API gateways and connectors" help="Kong, Azure APIM, AWS API Gateway, Apigee: each sync adds the APIs the gateway publishes.">
-                <Link href="/admin/connectors" className={BTN}><Plug className="h-3.5 w-3.5" />Connectors</Link></SourceRow>
-              <SourceRow label="Websites in the inventory" help="Looks for a published API file (swagger.json, openapi.json, v3/api-docs) on every web asset.">
-                <button type="button" className={BTN} disabled={probe.isPending} onClick={() => { setProbeMsg(null); probe.mutate(); }}>
-                  {probe.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}Look now</button></SourceRow>
-              <SourceRow label="Suggestions from discovery" help="Hosts the agent, network or external discovery found whose name looks like an API. You confirm each one.">
-                <button type="button" className={BTN} onClick={() => setSourcing('candidates')}>Review</button></SourceRow>
-            </SourceGroup>
-            <SourceGroup title="You give a file or link" text="When the bank has the API description.">
-              <SourceRow label="API file" help="OpenAPI / Swagger (JSON or YAML), Postman collection or GraphQL schema.">
-                <button type="button" className={BTN_PRIMARY} onClick={() => setUploading(true)}><Upload className="h-3.5 w-3.5" />Upload</button></SourceRow>
-              {SOURCES.filter((x) => x.key !== 'candidates').map((x) => (
-                <SourceRow key={x.key} label={x.label} help={SOURCE_HELP[x.key]}>
-                  <button type="button" className={BTN} onClick={() => setSourcing(x.key)}>Add</button></SourceRow>))}
-            </SourceGroup>
-          </div>
-        ) : <p className="m-0 px-4 pb-3 text-[12px] text-[#64748B]">Adding APIs needs the inventory create permission.</p>}
-        {probeMsg && <div className="border-t border-[#EEF1F4] px-4 py-2 text-[11.5px] text-[#475569]" data-probe-result>{probeMsg}</div>}
-      </div>
+        <InputTypes canCreate={canCreate} probing={probe.isPending} probeMsg={probeMsg}
+          onProbe={() => { setProbeMsg(null); probe.mutate(); }} onUpload={() => setUploading(true)} onSource={(k) => setSourcing(k)} />
       )}
       {view === 'code' && <ApiFromCode />}
       {uploading && <UploadPanel onClose={() => setUploading(false)} onDone={(id) => { setUploading(false); qc.invalidateQueries({ queryKey: KEY }); setPick(String(id)); }} />}
@@ -382,14 +365,6 @@ function DetailPanel({ id, onClose }: { id: number; onClose: () => void }) {
   );
 }
 
-const SOURCE_HELP: Record<string, string> = {
-  manual: 'Type one API (name and base URL) or upload a CSV list.',
-  mobile: 'The bank\'s Android or iOS app file: CAIVA reads the API addresses inside it.',
-  web: 'The internet banking website: CAIVA reads the API calls its pages make.',
-  traffic: 'A browser HAR file or a web server access log: every API address seen in it.',
-  portal: 'The link to a developer portal or API file published on the web.',
-};
-
 const TABS: { v: ApiView; label: string; href: string }[] = [
   { v: 'list', label: 'API list', href: '/assets/apis' },
   { v: 'find', label: 'Find APIs', href: '/assets/apis/find' },
@@ -426,21 +401,73 @@ function HowItWorks() {
   );
 }
 
-function SourceGroup({ title, text, children }: { title: string; text: string; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-1.5 rounded-[11px] border border-[#E2E5EC] p-3">
-      <h3 className="m-0 text-[12.5px] font-semibold text-[#0F172A]">{title}</h3>
-      <p className="m-0 mb-1 text-[11.5px] text-[#64748B]">{text}</p>
-      {children}
-    </section>
-  );
-}
+type Input = { key: string; name: string; auto: boolean; icon: ReactNode; youDo: string; caivaDoes: string; tag: string; action: ReactNode };
 
-function SourceRow({ label, help, children }: { label: string; help: string; children: ReactNode }) {
+/** Find APIs: every input type as a card (automatic or you give it); the picked one says what you do, what CAIVA
+ *  does and the tag the API row gets, with its action. */
+function InputTypes({ canCreate, probing, probeMsg, onProbe, onUpload, onSource }: {
+  canCreate: boolean; probing: boolean; probeMsg: string | null; onProbe: () => void; onUpload: () => void; onSource: (k: SourceKey) => void;
+}) {
+  const [pick, setPick] = useState('code');
+  const ic = (C: typeof Plug) => <C className="h-5 w-5" aria-hidden />;
+  const add = (k: SourceKey, label = 'Add') => <button type="button" className={BTN} onClick={() => onSource(k)}>{label}</button>;
+  const INPUTS: Input[] = [
+    { key: 'code', name: 'Code repositories', auto: true, icon: ic(Code2), tag: 'Code',
+      youDo: 'Nothing more. The repositories are the ones your team already gave CAIVA for a code scan.',
+      caivaDoes: 'After each code scan it reads the code: the API addresses the code creates and the APIs it calls.',
+      action: <Link href="/assets/apis/code" className={BTN}>See repositories</Link> },
+    { key: 'connectors', name: 'Connectors', auto: true, icon: ic(Plug), tag: 'the connector name',
+      youDo: 'Connect it once on the Connectors page with "API discovery" on.',
+      caivaDoes: 'Every sync adds the APIs it knows: API gateways (Kong, Azure APIM, AWS API Gateway, Apigee), login systems (Okta, Auth0, Microsoft Entra), CMDB (ServiceNow and others), pen-test tools (Burp, Acunetix, Invicti, Cobalt, HackerOne, Bugcrowd).',
+      action: <Link href="/admin/connectors" className={BTN}>Open Connectors</Link> },
+    { key: 'web', name: 'Bank websites', auto: true, icon: ic(Globe), tag: 'Website',
+      youDo: 'Nothing. The websites already in Asset Inventory are used.',
+      caivaDoes: 'Looks on each website for a published API file (swagger.json, openapi.json, v3/api-docs).',
+      action: <button type="button" className={BTN} disabled={probing} onClick={onProbe}>{probing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}Look now</button> },
+    { key: 'candidates', name: 'Discovery suggestions', auto: true, icon: ic(Radar), tag: 'Discovery',
+      youDo: 'Confirm or ignore each suggestion.',
+      caivaDoes: 'Hosts the agent, network or internet discovery found whose name looks like an API (for example api.bank.pk).',
+      action: add('candidates', 'Review') },
+    { key: 'upload', name: 'API file', auto: false, icon: ic(Upload), tag: 'Uploaded',
+      youDo: 'Upload the Swagger / OpenAPI, Postman or GraphQL file from the developers.',
+      caivaDoes: 'Reads every action in the file: what it does and what data it takes.',
+      action: <button type="button" className={BTN_PRIMARY} onClick={onUpload}><Upload className="h-3.5 w-3.5" />Upload</button> },
+    { key: 'mobile', name: 'Mobile app file', auto: false, icon: ic(Smartphone), tag: 'Mobile app',
+      youDo: 'Upload the Android or iPhone app file.', caivaDoes: 'Opens the app and lists the API addresses it talks to.', action: add('mobile') },
+    { key: 'webfe', name: 'Internet banking pages', auto: false, icon: ic(Monitor), tag: 'Web front-end',
+      youDo: 'Give the internet banking website address.', caivaDoes: 'Reads the API calls its pages make.', action: add('web') },
+    { key: 'traffic', name: 'Traffic log', auto: false, icon: ic(FileText), tag: 'Traffic',
+      youDo: 'Upload a browser HAR file or a web server log.', caivaDoes: 'Lists every API address seen in the traffic.', action: add('traffic') },
+    { key: 'portal', name: 'Developer portal', auto: false, icon: ic(BookOpen), tag: 'Portal',
+      youDo: 'Paste the link of your or a partner\'s API portal.', caivaDoes: 'Opens the portal and reads the API files it links to.', action: add('portal') },
+    { key: 'manual', name: 'By hand or CSV', auto: false, icon: ic(Table), tag: 'By hand',
+      youDo: 'Type one API (name and address) or upload a list.', caivaDoes: 'Adds it as given. Its actions are known once a file or scan adds them.', action: add('manual') },
+  ];
+  const cur = INPUTS.find((x) => x.key === pick) ?? INPUTS[0];
+  const card = (x: Input) => (
+    <button key={x.key} type="button" onClick={() => setPick(x.key)} aria-pressed={pick === x.key} data-api-input={x.key}
+      className={`flex items-start gap-2.5 rounded-[10px] border bg-white px-3 py-2.5 text-left ${pick === x.key ? 'border-[#005B96] ring-1 ring-[#005B96] bg-[#F3F8FC]' : 'border-[#E2E5EC] hover:border-[#B8C2D0]'}`}>
+      <span className="mt-0.5 text-[#475569]">{x.icon}</span>
+      <span><b className="block text-[12.5px] font-semibold text-[#0F172A]">{x.name}</b>
+        <span className={`mt-1 inline-block rounded-full px-2 py-px text-[10.5px] font-semibold ${x.auto ? 'bg-[#E7F6EE] text-[#17643D]' : 'bg-[#EEF1F5] text-[#475569]'}`}>{x.auto ? 'Automatic' : 'You give it'}</span></span>
+    </button>
+  );
   return (
-    <div className="flex items-start justify-between gap-3 border-t border-[#EEF1F4] pt-1.5">
-      <span className="min-w-0"><b className="text-[12px] font-semibold text-[#0F172A]">{label}</b><span className="block text-[11.5px] text-[#64748B]">{help}</span></span>
-      <span className="shrink-0">{children}</span>
+    <div className="flex flex-col gap-3 rounded-[13px] border border-[#E2E5EC] bg-white p-4" data-api-step="find">
+      <div><h2 className="m-0 text-[13px]">Where APIs come from</h2>
+        <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">Pick an input type to see what you do and what CAIVA does. Every API found joins one API list (same address = same API, with a tag for each source). Nothing is scanned until someone starts a scan.</p></div>
+      <div><p className="m-0 mb-1.5 text-[11px] font-semibold uppercase tracking-[.04em] text-[#17643D]">Automatic: CAIVA finds them</p>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{INPUTS.filter((x) => x.auto).map(card)}</div></div>
+      <div><p className="m-0 mb-1.5 text-[11px] font-semibold uppercase tracking-[.04em] text-[#475569]">You give a file or link</p>
+        <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">{INPUTS.filter((x) => !x.auto).map(card)}</div></div>
+      <div className="grid gap-2 md:grid-cols-3" data-api-input-detail>
+        {[['You do', cur.youDo], ['CAIVA does', cur.caivaDoes], ['Shows in the API list as', `A "${cur.tag}" tag on the API row. Then: scan it (basic, medium, deep, super deep); problems go to the Vulnerability Register.`]].map(([k, v]) => (
+          <div key={k} className="rounded-[10px] bg-[#F6F7FB] px-3 py-2.5"><p className="m-0 text-[11px] font-semibold text-[#64748B]">{k}</p><p className="m-0 mt-0.5 text-[12.5px] leading-[1.5] text-[#0F172A]">{v}</p></div>))}
+      </div>
+      <div className="flex items-center gap-3">
+        {canCreate ? cur.action : <span className="text-[12px] text-[#64748B]">Adding APIs needs the inventory create permission.</span>}
+        {probeMsg && <span className="text-[11.5px] text-[#475569]" data-probe-result>{probeMsg}</span>}
+      </div>
     </div>
   );
 }
