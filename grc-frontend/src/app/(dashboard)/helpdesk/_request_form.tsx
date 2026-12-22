@@ -9,7 +9,7 @@
  * UI values: a person is {email, name}, a CI {id, name}, a multiple choice a string list, yes/no a boolean;
  * `answersPayload` turns them into what the server stores (email, CI id).
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Search, User, X } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Input, Select, Textarea } from "./_admin";
@@ -85,10 +85,36 @@ export function answersFromBlock(b: RequestFormBlock): FormAnswers {
   return out;
 }
 
-/** The shown questions as labelled controls; `showErrors` marks the required ones still empty. */
-export function FormFields({ questions, answers, onChange, showErrors, ci }: {
+const TEXT_SENT = 10; // typed answers read by "Fill with AI" (the API takes 16 texts; the details page sends 4)
+
+/** owner 22 Dec: "Fill with AI" bindings for a request form's questions, as fields "q<id>". The AI answers choices,
+ *  yes/no, AI tools and text; a person, CI, date or number stays the requester's pick. A multiple choice (and the AI
+ *  tools) travels as "\n"-joined values; typed text answers are also sent as text the AI reads. */
+export function aiFillBinds(qs: FormQuestion[], answers: FormAnswers, set: (fn: (a: FormAnswers) => FormAnswers) => void) {
+  const fields: Record<string, { value: string; set: (v: string) => void }> = {};
+  const text: Record<string, string> = {};
+  for (const q of qs) {
+    const id = String(q.id), v = answers[id], key = `q${q.id}`;
+    const put = (x: any) => set((a) => ({ ...a, [id]: x }));
+    if (q.field_type === "multiselect" || q.field_type === "aitool") {
+      fields[key] = { value: Array.isArray(v) ? v.join("\n") : "", set: (s) => put(s ? s.split("\n").filter(Boolean) : null) };
+    } else if (q.field_type === "yesno") {
+      fields[key] = { value: v === true ? "true" : v === false ? "false" : "", set: (s) => put(s === "true" ? true : s === "false" ? false : null) };
+    } else if (q.field_type === "select") {
+      fields[key] = { value: v ?? "", set: (s) => put(s || null) };
+    } else if (q.field_type === "text" || q.field_type === "textarea") {
+      fields[key] = { value: v ?? "", set: (s) => put(s) };
+      if (typeof v === "string" && v.trim() && Object.keys(text).length < TEXT_SENT) text[key] = v;
+    }
+  }
+  return { fields, text };
+}
+
+/** The shown questions as labelled controls; `showErrors` marks the required ones still empty; `tagFor` adds a tag
+ *  (e.g. the "AI" fill tag with Undo) next to a question's label. */
+export function FormFields({ questions, answers, onChange, showErrors, ci, tagFor }: {
   questions: FormQuestion[]; answers: FormAnswers; onChange: (a: FormAnswers) => void; showErrors?: boolean;
-  ci: "portal" | "agent";
+  ci: "portal" | "agent"; tagFor?: (q: FormQuestion) => ReactNode;
 }) {
   const set = (id: number, v: any) => onChange({ ...answers, [String(id)]: v });
   return (
@@ -96,7 +122,7 @@ export function FormFields({ questions, answers, onChange, showErrors, ci }: {
       {shownQuestions(questions, answers).map((q) => (
         <div key={q.id} className={q.field_type === "textarea" || q.field_type === "multiselect" || q.field_type === "aitool" ? "md:col-span-2" : ""}>
           <Question label={q.label} required={q.required}
-            tag={q.help_text ? <HowThisWorks compact>{q.help_text}</HowThisWorks> : undefined}
+            tag={q.help_text || tagFor ? <>{q.help_text && <HowThisWorks compact>{q.help_text}</HowThisWorks>}{tagFor?.(q)}</> : undefined}
             error={showErrors && q.required && isEmpty(answers[String(q.id)]) ? "Please answer this." : null}>
             <QuestionControl q={q} value={answers[String(q.id)]} onChange={(v) => set(q.id, v)} ci={ci} />
           </Question>
@@ -159,9 +185,10 @@ function QuestionControl({ q, value, onChange, ci }: { q: FormQuestion; value: a
   }
 }
 
-type Person = { email: string; name: string };
+type Person = { email: string; name: string; team?: boolean };
 
-/** Pick an active person from the directory (GET /helpdesk/form-people). */
+/** Pick an active person from the directory (GET /helpdesk/form-people). Before anything is typed it lists the
+ *  requester, then their team, then other people (owner 22 Dec). */
 function PersonPicker({ label, value, onChange }: { label: string; value: Person | null; onChange: (p: Person | null) => void }) {
   const [q, setQ] = useState("");
   const [people, setPeople] = useState<Person[]>([]);
@@ -208,7 +235,8 @@ function PersonPicker({ label, value, onChange }: { label: string; value: Person
             : people.map((p) => (
               <button key={p.email} type="button" onClick={() => { onChange(p); setOpen(false); setQ(""); }}
                 className="block w-full px-3 py-2 text-left hover:bg-[#F6F7FB]">
-                <span className="block truncate text-[13px] text-[#0F172A]">{p.name}</span>
+                <span className="flex items-center gap-2 text-[13px] text-[#0F172A]"><span className="truncate">{p.name}</span>
+                  {p.team && <span className="shrink-0 rounded-full bg-[#005B96]/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-[#005B96]">Your team</span>}</span>
                 <span className="block truncate text-[11px] text-slate-400">{p.email}</span>
               </button>
             ))}

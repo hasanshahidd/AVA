@@ -39,7 +39,7 @@ import {
 } from "../_portal_ui";
 import { readWizard, wizardSearch } from "./_wizard_url";
 import { GENERAL, groupCategories, normalise, searchItems, type Group, type Item } from "./_catalogue";
-import { FormFields, answerText, answersPayload, missingQuestions, shownQuestions, type FormAnswers } from "../../_request_form";
+import { FormFields, aiFillBinds, answerText, answersPayload, missingQuestions, shownQuestions, type FormAnswers } from "../../_request_form";
 
 // Catalogue / template descriptions may be editor HTML (or older plain text): cards and search use the text.
 const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
@@ -234,15 +234,19 @@ export default function RequestSomething() {
   // AI on the details: fills "How soon" and "Who is it for" from the notes, never over the requester's answers,
   // and (deploy 4) rewrites the notes into a clear request for this item, asking for what is missing as "Username: ___"
   const notesText = isEmptyHtml(notes) ? "" : htmlToText(notes);
+  // owner 22 Dec: the item's own request form is answered too (choices, yes/no, AI tools, text) from what was typed
+  const qFill = aiFillBinds(item?.form || [], form, setForm);
   const fill = useAutoFill({
     form: "portal_request_details",
-    text: { notes: notesText, request: item?.name || "", category: item?.category || "", service: item?.service || "" },
+    text: { notes: notesText, request: item?.name || "", category: item?.category || "", service: item?.service || "", ...qFill.text },
     paused: draft.restored,
     fields: {
       urgency: { value: urgency, set: (v) => setUrgency(asLevel(v, "medium")) },
       impact: { value: affected, set: (v) => setAffected(asLevel(v, "")) },
       notes: { value: notes, set: (v) => setNotes(v), refine: (ai) => refineDetails(ai, notes, notesText) },
+      ...qFill.fields,
     },
+    extra: item?.requestItemId != null && item.form.length ? { request_item: item.requestItemId } : undefined,
   });
 
   const answerLines = (): string[] => (item?.fields || []).map((f) => {
@@ -370,7 +374,8 @@ export default function RequestSomething() {
                     </div>
                   )}
                   {item.form.length > 0 && (
-                    <FormFields questions={item.form} answers={form} onChange={setForm} showErrors={errAt === S_DETAILS} ci="portal" />
+                    <FormFields questions={item.form} answers={form} onChange={setForm} showErrors={errAt === S_DETAILS} ci="portal"
+                      tagFor={(q) => <FillTagChip fill={fill} field={`q${q.id}`} />} />
                   )}
                   <Question label="Anything else we should know?" required={item.key === OTHER_KEY} tag={<FillTagChip fill={fill} field="notes" />}
                     error={errAt === S_DETAILS && item.key === OTHER_KEY && isEmptyHtml(notes) ? "Describe what you need." : null}

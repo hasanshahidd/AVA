@@ -577,29 +577,67 @@ def r_save_form(rid: int, body: FormIn, db: Session = Depends(get_db), user: GRC
 PEOPLE_MIN_CHARS = 2
 
 
-def search_people(db: Session, q: Optional[str]) -> List[dict]:
+def search_people(db: Session, q: Optional[str], me: Optional[GRCUser] = None) -> List[dict]:
     term = (q or "").strip()[:100]
-    if len(term) < PEOPLE_MIN_CHARS:  # a requester never browses the directory: they type a name first
-        return []
+    if len(term) < PEOPLE_MIN_CHARS:  # owner 22 Dec: an empty box lists the requester and their team first
+        return browse_people(db, me) if me is not None else []
     like = "%" + term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
     rows = (db.query(GRCUser).filter(GRCUser.is_active.is_(True), GRCUser.email.isnot(None),
                                      or_(GRCUser.email.ilike(like, escape="\\"), GRCUser.display_name.ilike(like, escape="\\"),
                                          GRCUser.username.ilike(like, escape="\\")))
             .order_by(GRCUser.display_name.asc(), GRCUser.email.asc()).limit(PEOPLE_MAX).all())
-    return [{"email": u.email.lower(), "name": u.display_name or u.username or u.email} for u in rows]
+    return [_person(u) for u in rows]
+
+
+def _person(u: GRCUser, team: bool = False) -> dict:
+    return {"email": u.email.lower(), "name": u.display_name or u.username or u.email, "team": team}
+
+
+def browse_people(db: Session, me: GRCUser) -> List[dict]:
+    """The box before anything is typed: the requester, then the people in their teams, then other active
+    people by name, PEOPLE_MAX in all (names and emails only, as a 2-letter search already shows)."""
+    from ...models import TeamMember
+    teams = [t for (t,) in db.query(TeamMember.team_id).filter(TeamMember.user_id == me.id)]
+    mates = {u for (u,) in db.query(TeamMember.user_id).filter(TeamMember.team_id.in_(teams))} if teams else set()
+    active = db.query(GRCUser).filter(GRCUser.is_active.is_(True), GRCUser.email.isnot(None))
+    by_name = (GRCUser.display_name.asc(), GRCUser.email.asc())
+    first = active.filter(GRCUser.id.in_(mates | {me.id})).order_by(*by_name).limit(PEOPLE_MAX).all()
+    first.sort(key=lambda u: u.id != me.id)  # the requester on top (sort is stable: the rest stay by name)
+    seen = {u.id for u in first}
+    rest = active.filter(~GRCUser.id.in_(seen)).order_by(*by_name).limit(PEOPLE_MAX - len(first)).all() \
+        if len(first) < PEOPLE_MAX else []
+    return [_person(u, team=u.id != me.id) for u in first] + [_person(u) for u in rest]
 
 
 @router.get("/form-people")
-def r_form_people(q: Optional[str] = None, db: Session = Depends(get_db),
+def r_form_people(q: Optional[str] = None, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                   _: bool = Depends(_require_any("helpdesk:requests:view_own", "helpdesk:tickets:view"))):
-    return {"people": search_people(db, q)}
+    return {"people": search_people(db, q, user)}
 
 
 @router.get("/form-ai-tools")
-def r_form_ai_tools(_: bool = Depends(_require_any("helpdesk:requests:view_own", "helpdesk:tickets:view"))):
-    """F16: the AI tools an 'aitool' question offers: the live AI catalogue (names only, no inventory data)."""
+def r_form_ai_tools(db: Session = Depends(get_db),
+                    _: bool = Depends(_require_any("helpdesk:requests:view_own", "helpdesk:tickets:view"))):
+    """F16: the AI tools an 'aitool' question offers: the live AI catalogue, names only. Owner 22 Dec: the tools
+    already found on this organization's hosts (Inventory > AI) come first, marked in_use (no host data)."""
+    return {"tools": ai_tools_for_form(db, tenant_id(db))}
+
+
+def ai_tools_in_use(db: Session, tid: int) -> set:
+    """Catalogue keys of the AI tools found on this tenant's hosts."""
+    from ...models import ITAsset
+    from sqlalchemy import String, cast
+    rows = db.query(ITAsset.platform_properties).filter(
+        ITAsset.tenant_id == tid, cast(ITAsset.platform_properties, String).like('%"ai_items"%'))
+    return {i["key"] for (pp,) in rows if isinstance(pp, dict)
+            for i in (pp.get("ai_items") or []) if isinstance(i, dict) and i.get("key")}
+
+
+def ai_tools_for_form(db: Session, tid: int) -> List[dict]:
     from grc.modules.ai_inventory.catalogue import tool_choices
-    return {"tools": tool_choices()}
+    used = ai_tools_in_use(db, tid)
+    tools = [{**t, "in_use": t["key"] in used} for t in tool_choices()]
+    return sorted(tools, key=lambda t: not t["in_use"])  # stable: each group stays by name
 
 
 # ─── per-ticket values (detail page) ─────────────────────────────────────────

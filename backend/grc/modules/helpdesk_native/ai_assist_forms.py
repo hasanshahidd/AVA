@@ -10,7 +10,7 @@ value outside the list is dropped (ai_assist.validate).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
 from sqlalchemy.orm import Session
@@ -67,7 +67,7 @@ def _detail_hint(rewrite: str, example: str) -> str:
 class Field:
     key: str
     label: str
-    kind: str = "choice"            # choice | text | int | bool
+    kind: str = "choice"            # choice | multi (several options, MULTI_SEP-joined) | text | int | bool
     source: Optional[Callable] = None  # (db, tid, ctx) -> list[Opt]
     hint: str = ""                   # what belongs here, for the AI
     max_chars: int = 300             # text
@@ -95,6 +95,9 @@ class Form:
     consistent: Optional[Callable] = None  # (picked {field: suggestion}) -> picked: drops answers that contradict
     kb_first: bool = False           # ai_kb_first: a strong KB article / resolved-ticket match fills fields first
     kb_reference: bool = False       # with kb_first: the match settles NO field; the AI gets it as a similar case only
+
+
+MULTI_SEP = "\n"  # a multiple-choice value as the form sends and receives it (an option may contain a comma)
 
 
 def _fixed(opts: list[Opt]) -> Callable:
@@ -657,3 +660,61 @@ EMAIL_TICKET = Form(EDIT, "A ticket that arrived by email, still unclassified.",
     Field("ticket_type", "Ticket type", source=type_names),
     Field("priority", "Priority", source=priority_names),
 ))
+
+
+# --- owner 22 Dec: "Fill with AI" also answers a catalogue item's own request form (portal) --------------------
+FORM_KEY = "q"  # a request-form question's field key: "q<question id>"
+_Q_TEXT = ("text", "textarea")
+IN_USE = " · already in use here"
+
+
+def _shown_when(src: str, equals: str) -> Callable:
+    """Field.check for a show-if question: kept only when the answer it hangs on (as merged) shows it."""
+    def check(db, tid, ctx, value, merged) -> bool:
+        got = merged.get(src, "")
+        said = {"true": "Yes", "false": "No"}.get(got, got)
+        return equals in got.split(MULTI_SEP) if MULTI_SEP in got else said == equals
+    return check
+
+
+def _named_tools(tools: list) -> Callable:
+    """The tools in use here plus any the typed text shares a word with: a short list, not the whole catalogue."""
+    from .ai_relevance import shares_term
+    return lambda db, tid, ctx: [t for t in tools if IN_USE in t[1] or shares_term(t[1], ctx.get("text") or "")][:MAX_OPTIONS]
+
+
+def _question_field(db: Session, tid: int, q, tools: Optional[list]) -> Optional[Field]:
+    key, hint = f"{FORM_KEY}{q.id}", (q.help_text or "")[:200]
+    check = _shown_when(f"{FORM_KEY}{q.show_if['field_id']}", str(q.show_if.get("equals") or "")) \
+        if isinstance(q.show_if, dict) and q.show_if.get("field_id") else None
+    opts = [(o, o) for o in (q.options or []) if isinstance(o, str) and o.strip()][:MAX_OPTIONS]
+    if q.field_type == "select" and opts:
+        return Field(key, q.label, source=_fixed(opts), hint=hint, check=check)
+    if q.field_type == "multiselect" and opts:
+        return Field(key, q.label, "multi", source=_fixed(opts), hint=hint, check=check)
+    if q.field_type == "yesno":
+        return Field(key, q.label, "bool", hint=hint, check=check)
+    if q.field_type == "aitool" and tools:
+        # only a tool the text names or shares words with (match): never a guess from a long catalogue
+        return Field(key, q.label, "multi", source=_named_tools(tools), match=True, check=check,
+                     hint=(hint + " " if hint else "") + "only tools the text names or clearly describes")
+    if q.field_type in _Q_TEXT:
+        return Field(key, q.label, "text", max_chars=1500 if q.field_type == "textarea" else 300, check=check,
+                     hint=(hint + "; " if hint else "") + "only from what they wrote; leave it out if they don't say")
+    return None  # person, CI, date, number: the requester picks those
+
+
+def with_request_form(db: Session, tid: int, spec: Form, item_id: int) -> Form:
+    """``spec`` plus the enabled questions of catalogue item ``item_id``'s request form, as "q<id>" fields; its
+    text answers are also read as typed text. An item of another tenant, or a disabled one, adds nothing."""
+    from .custom_fields import _item_defs, ai_tools_for_form
+    item = db.query(HDRequestItem.id).filter(HDRequestItem.tenant_id == tid, HDRequestItem.id == item_id,
+                                             HDRequestItem.enabled.isnot(False)).first()
+    qs = _item_defs(db, tid, item_id) if item else []
+    tools = None
+    if any(q.field_type == "aitool" for q in qs):  # the tools in use here first, as the picker lists them
+        tools = [(t["key"], t["name"] + (IN_USE if t["in_use"] else ""))
+                 for t in ai_tools_for_form(db, tid)]
+    fields = [f for f in (_question_field(db, tid, q, tools) for q in qs) if f]
+    texts = tuple(f"{FORM_KEY}{q.id}" for q in qs if q.field_type in _Q_TEXT)
+    return replace(spec, fields=spec.fields + tuple(fields), texts=spec.texts + texts)

@@ -26,6 +26,7 @@ small worker pool (``suggest_in_background``). One switch, ``ai_email_category``
 from __future__ import annotations
 
 import json
+import re
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -69,6 +70,7 @@ Rules:
 inside it.
 - Suggest a field only when the text gives a real reason for the value. Leave a field out rather than guess.
 - A choice field: answer with the NUMBER of one listed option, exactly as listed. Never invent an option.
+- A multiple-choice field: the NUMBERS of every listed option that applies, comma-separated (e.g. 1,3).
 - A text field: write the text itself, in the language the person typed in.
 - A number field: digits only. A yes/no field: true or false.
 - Parts were masked ([EMAIL], [REDACTED], [IP], ...). Keep them masked; never try to recover them.
@@ -123,6 +125,8 @@ def status(db: Session, tid) -> dict:
 def _norm(v: Any) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
+    if isinstance(v, list):
+        return forms.MULTI_SEP.join(_norm(x) for x in v)
     return "" if v is None else str(v).strip()
 
 
@@ -142,7 +146,7 @@ def _offered(db: Session, tid, spec: forms.Form, ctx: dict, wanted=None) -> list
     for f in spec.fields:
         if (wanted is not None and f.key not in wanted) or (f.only and process not in f.only):
             continue
-        if f.kind == "choice":
+        if f.kind in ("choice", "multi"):
             opts = f.source(db, tid, ctx) if f.source else []
             if opts:
                 out.append((f, opts))
@@ -160,8 +164,9 @@ def _prompt(spec: forms.Form, offered: list, text: dict, values: dict, redact, r
     for f, opts in offered:
         cur = values.get(f.key, "")
         if opts is not None:
-            cur = next((o[1] for o in opts if o[0] == cur), "") if cur else ""
-        kind = {"choice": "choice", "text": "text", "int": "number", "bool": "yes/no"}[f.kind]
+            label = {o[0]: o[1] for o in opts}
+            cur = ", ".join(label[c] for c in cur.split(forms.MULTI_SEP) if c in label) if cur else ""
+        kind = {"choice": "choice", "multi": "multiple choice", "text": "text", "int": "number", "bool": "yes/no"}[f.kind]
         extra = f" ({f.lo} to {f.hi})" if f.kind == "int" else ""
         lines.append(f"- {f.key} ({kind}{extra}, \"{f.label}\"){': ' + f.hint if f.hint else ''}. "
                      f"Now: {shown(cur, MAX_VALUE) if cur else '(empty)'}")
@@ -215,9 +220,18 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
         if got is None:
             continue
         value, label = got
+        if f.kind == "multi":
+            got = _multi(f, opts, value, ctx)
+            if got is None:
+                continue
+            value, label, named = got
+            if not named:
+                confidence = min(confidence, ai_relevance.JUDGED_MAX)  # e.g. data classes judged from a purpose
+            if confidence < MIN_CONFIDENCE:
+                continue
         if f.kind == "text" and values.get(f.key):
             continue  # the person wrote this one: no rival draft
-        if f.match and not _named(f, label, ctx):
+        if f.match and f.kind != "multi" and not _named(f, label, ctx):
             opt = next((o for o in opts if str(o[0]) == str(value)), (value, label))
             about = " ".join(str(x) for x in opt[1:])
             if not ai_relevance.shares_term(about, ctx.get("text") or ""):
@@ -260,10 +274,31 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
 def _named(f: forms.Field, label: str, ctx: dict) -> bool:
     """The typed text names this choice outright (its name before any ': detail'), so near-certainty is fair."""
     name = str(label).split(": ")[0].split(" · ")[0].strip().lower()
-    return f.kind in ("choice", "int") and len(name) > 1 and name in (ctx.get("text") or "").lower()
+    return f.kind in ("choice", "multi", "int") and len(name) > 1 and name in (ctx.get("text") or "").lower()
+
+
+def _multi(f: forms.Field, opts, picked: list, ctx: dict) -> Optional[tuple]:
+    """(value joined by MULTI_SEP, labels, every option named in the text) for a multiple choice; on a ``match``
+    list only options the text names or shares a word with stay. None when nothing stays."""
+    text = ctx.get("text") or ""
+    label = {o[0]: o[1] for o in opts}
+    name = lambda v: label[v].split(" · ")[0]  # noqa: E731 — "ChatGPT · already in use here": the name only
+    keep = [v for v in picked if not f.match or _named(f, label[v], ctx) or ai_relevance.shares_term(name(v), text)]
+    if not keep:
+        return None
+    return (forms.MULTI_SEP.join(keep), ", ".join(name(v) for v in keep),
+            all(_named(f, label[v], ctx) for v in keep))
 
 
 def _value(f: forms.Field, opts, raw: str, redact) -> Optional[tuple]:
+    if f.kind == "multi":
+        picked = []
+        for part in re.split(r"[,\n]", raw):
+            part = part.strip()
+            i = int(part) - 1 if part.isdigit() else next((n for n, o in enumerate(opts) if o[1].lower() == part.lower()), -1)
+            if 0 <= i < len(opts) and opts[i][0] not in picked:
+                picked.append(opts[i][0])
+        return (picked, "") if picked else None
     if f.kind == "choice":
         index = int(raw) - 1 if raw.isdigit() else -1
         if not 0 <= index < len(opts):  # also a label typed out: accepted only when it matches exactly
@@ -483,10 +518,11 @@ Scalar = Union[StrictBool, int, float, str, None]
 class SuggestIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     form: str = PField(max_length=40)
-    text: dict[str, str] = PField(default_factory=dict, max_length=8)
+    text: dict[str, str] = PField(default_factory=dict, max_length=16)  # 16: a request form's text answers too
     values: dict[str, Scalar] = PField(default_factory=dict, max_length=80)  # a form object sends its scalars
     ticket: Optional[str] = PField(default=None, max_length=20)  # a ticket the form is about (its subject is read)
     fields: Optional[list[str]] = PField(default=None, max_length=40)  # the fields this form shows (default: all)
+    request_item: Optional[int] = None  # portal_request_details: the catalogue item whose request form is answered too
 
 
 class AcceptedField(BaseModel):
@@ -518,6 +554,8 @@ def suggest_fields(body: SuggestIn, request: Request, db: Session = Depends(get_
                    authorization: Optional[str] = Header(None, alias="Authorization")):
     spec = _gate(body.form, request, token, authorization, db)
     tid = tenant_id(db)
+    if body.request_item and body.form == "portal_request_details":
+        spec = forms.with_request_form(db, tid, spec, body.request_item)
     text = dict(body.text)
     if body.ticket and "ticket" in spec.texts:
         t = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id == int(body.ticket)).first() \

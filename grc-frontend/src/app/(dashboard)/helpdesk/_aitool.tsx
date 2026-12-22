@@ -3,13 +3,14 @@
 /**
  * F16: the "AI tools" answer type, shared by request-form questions and ticket custom fields. The value is a
  * list of AI catalogue keys; the choices come from GET /helpdesk/form-ai-tools (the live catalogue, names only).
- * The server rejects any key that is not a catalogue tool. Private file: not a route.
+ * The server rejects any key that is not a catalogue tool. Owner 22 Dec: the tools found on this organization's hosts
+ * (Inventory > AI) come first from the server, marked "Already in use here". Private file: not a route.
  */
 import { useEffect, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { apiClient } from "@/lib/api";
 
-export type AiTool = { key: string; name: string; category_label: string; provider: string };
+export type AiTool = { key: string; name: string; category_label: string; provider: string; in_use?: boolean };
 
 let cache: Promise<AiTool[]> | null = null;
 const loadTools = () => {
@@ -80,7 +81,8 @@ export function AiToolPicker({ label, value, onChange }: { label: string; value:
             : shown.map((t) => (
               <button key={t.key} type="button" onClick={() => { set([...picked, t.key]); setQ(""); }}
                 className="block w-full px-3 py-2 text-left hover:bg-[#F6F7FB]">
-                <span className="block truncate text-[13px] text-[#0F172A]">{t.name}</span>
+                <span className="flex items-center gap-2 text-[13px] text-[#0F172A]"><span className="truncate">{t.name}</span>
+                  {t.in_use && <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700">Already in use here</span>}</span>
                 <span className="block truncate text-[11px] text-slate-400">{[t.provider, t.category_label].filter(Boolean).join(" · ")}</span>
               </button>
             ))}

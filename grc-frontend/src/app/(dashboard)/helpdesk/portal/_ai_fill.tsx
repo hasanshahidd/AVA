@@ -77,10 +77,12 @@ const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 
 export type AutoFill = ReturnType<typeof useAutoFill>;
 
-export function useAutoFill({ form, text, fields }: {
+export function useAutoFill({ form, text, fields, extra }: {
   form: string;
   text: Record<string, string>;
   fields: Record<string, Bind>;
+  /** more of the request body, e.g. { request_item } so a catalogue item's own questions are answered too */
+  extra?: Record<string, unknown>;
   /** kept for callers; r13: the AI never asks on its own, only on "Fill with AI" */
   paused?: boolean;
 }) {
@@ -89,11 +91,14 @@ export function useAutoFill({ form, text, fields }: {
   const [tags, setTags] = useState<Record<string, FillTag>>({});
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const live = useRef({ fields, text, tags });
-  live.current = { fields, text, tags };
+  const live = useRef({ fields, text, tags, extra });
+  live.current = { fields, text, tags, extra };
   // the value each field had when the form opened: a field still holding it is free to fill
   const baseline = useRef<Record<string, string> | null>(null);
   if (baseline.current === null) baseline.current = Object.fromEntries(Object.entries(fields).map(([k, b]) => [k, str(b.value)]));
+  for (const [k, b] of Object.entries(fields)) { // a field that appears later (a request form's question): its first value
+    if (!(k in baseline.current)) baseline.current[k] = str(b.value);
+  }
   const owned = useRef<Set<string>>(new Set()); // undone or edited by the requester: never filled again
   const inflight = useRef<AbortController | null>(null);
 
@@ -135,7 +140,7 @@ export function useAutoFill({ form, text, fields }: {
     const values = Object.fromEntries(Object.entries(live.current.fields).map(([k, b]) => [k, b.refine ? "" : str(b.value)]));
     try {
       const r = await apiClient.post("/helpdesk/ai/suggest-fields",
-        { form, text: live.current.text, values, fields: Object.keys(values) }, { signal: ctl.signal, timeout: TIMEOUT_MS });
+        { form, text: live.current.text, values, fields: Object.keys(values), ...live.current.extra }, { signal: ctl.signal, timeout: TIMEOUT_MS });
       if (ctl.signal.aborted) return;
       const list: Suggestion[] = Array.isArray(r.data?.suggestions) ? r.data.suggestions : [];
       const patch = Object.fromEntries(list.map((s) => [s.field, { value: str(s.value), label: s.label, reason: s.reason }]));
