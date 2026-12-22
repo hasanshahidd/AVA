@@ -81,6 +81,13 @@ export function CatalogueScanBar({ selected, total, canScan, onDone }: { selecte
   );
 }
 
+/** OWASP API Top 10 (2023) in plain words, for the table headers. */
+export const OWASP_PLAIN: Record<string, string> = {
+  API1: 'Sees other customers\' data', API2: 'Weak login', API3: 'Shows too much data', API4: 'No limits (can be flooded)',
+  API5: 'User can do admin actions', API6: 'Business flow abuse', API7: 'Tricked into calling other servers', API8: 'Bad settings',
+  API9: 'Forgotten or hidden APIs', API10: 'Trusts outside APIs blindly',
+};
+
 type Summary = {
   categories: Record<string, string>; catalogue: Record<string, number>; total: number;
   apis: { id: number; name: string; categories: Record<string, number>; severities: Record<string, number>; total: number }[];
@@ -98,7 +105,7 @@ export function ApiOwasp({ id }: { id: number }) {
       <h3 className="m-0 mb-1.5 text-[12.5px]">OWASP API Top 10 (2023)</h3>
       {hit.length ? (
         <div className="flex flex-wrap gap-1.5">{hit.map((c) => (
-          <span key={c} title={d.categories[c]} className="rounded border border-[#F3C9C9] bg-[#FDF3F3] px-1.5 py-0.5 text-[11.5px] text-[#8A2B2B]"><b>{c}</b> {d.categories[c]}: {mine[c]}</span>))}</div>
+          <span key={c} title={d.categories[c]} className="rounded border border-[#F3C9C9] bg-[#FDF3F3] px-1.5 py-0.5 text-[11.5px] text-[#8A2B2B]"><b>{c}</b> {OWASP_PLAIN[c] ?? d.categories[c]}: {mine[c]}</span>))}</div>
       ) : <p className="m-0 text-[12px] text-[#64748B]">No open findings in an OWASP API category. Scan the API to check it.</p>}
     </section>
   );
@@ -114,12 +121,13 @@ export function OwaspSummary({ onPick }: { onPick: (id: number) => void }) {
   return (
     <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-owasp-summary>
       <div className="px-4 pb-1.5 pt-2.5"><h2 className="m-0 text-[13px]">OWASP API Top 10 (2023)</h2>
-        <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">{d.total} open API finding{d.total === 1 ? '' : 's'} by category, all APIs; worst APIs first.</p></div>
+        <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">The 10 most common API weaknesses in the world list (OWASP, 2023), which auditors ask for. Each number is a problem a scan found; {d.total} open now. Worst APIs first.</p></div>
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-[11.5px]">
           <thead><tr className="text-left text-[10.5px] uppercase tracking-[.04em]">
             <th className="ix-thead px-3 py-1.5">API</th>
-            {cats.map((c) => <th key={c} className="ix-thead px-2 py-1.5 text-right" title={d.categories[c]}>{c}</th>)}
+            {cats.map((c) => <th key={c} className="ix-thead px-2 py-1.5 text-right align-bottom normal-case tracking-normal" title={d.categories[c]}>
+              <span className="block text-[10px] uppercase text-[#64748B]">{c}</span><span className="block text-[11px] font-semibold leading-tight">{OWASP_PLAIN[c] ?? d.categories[c]}</span></th>)}
             <th className="ix-thead px-3 py-1.5 text-right">Total</th></tr></thead>
           <tbody>
             <tr className="border-b border-[#EEF1F4] font-semibold"><td className="px-3 py-1.5">All APIs</td>

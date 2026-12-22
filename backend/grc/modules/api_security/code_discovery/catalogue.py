@@ -310,6 +310,9 @@ def _close_stale(db, tid, prev: set, now: set) -> int:
 
 def _link(db, tid, api: ITAsset, repo: ITAsset, user) -> None:
     service.ensure_edge(db, tid, api, repo, RUNS_IN, "API list from the code", user)
+    p = api.platform_properties or {}
+    if "Code" not in (p.get("found_by") or []):   # the API list's "found by" / input type shows the code too
+        api.platform_properties = {**p, "found_by": sorted({*(p.get("found_by") or []), "Code"})}
 
 
 # ── the whole step ────────────────────────────────────────────────────────────────────────────

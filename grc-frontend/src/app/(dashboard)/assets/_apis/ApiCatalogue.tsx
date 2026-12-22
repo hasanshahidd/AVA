@@ -151,7 +151,7 @@ export default function ApiCatalogue({ view = 'list' }: { view?: ApiView }) {
           <div className="px-4 py-8 text-[12.5px] text-[#B23A3A]">The API catalogue could not be loaded. Reload the page to try again.</div>
         ) : all.length === 0 ? (
           <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-center text-[12.5px] text-[#64748B]">
-            <Plug className="h-5 w-5 text-[#94A3B8]" />No APIs yet. Add them under <button type="button" className={LINK} onClick={toFind}>Find APIs</button>: upload a spec, find specs on web assets, connect a gateway, read a repository, or add them by hand.
+            <Plug className="h-5 w-5 text-[#94A3B8]" />No APIs with a live address yet (APIs read from code are under <Link href="/assets/apis/code" className={LINK}>From code</Link> until their live address is added). Add them under <button type="button" className={LINK} onClick={toFind}>Find APIs</button>: upload a spec, find specs on web assets, connect a gateway, read a repository, or add them by hand.
           </div>
         ) : (
           <table className="w-full table-fixed border-collapse">
@@ -197,6 +197,7 @@ export default function ApiCatalogue({ view = 'list' }: { view?: ApiView }) {
         )}
       </div>
       )}
+      {view === 'list' && <FoundInCode onAdded={() => qc.invalidateQueries({ queryKey: KEY })} />}
       {view === 'find' && (
         <InputTypes canCreate={canCreate} probing={probe.isPending} probeMsg={probeMsg}
           onProbe={() => { setProbeMsg(null); probe.mutate(); }} onUpload={() => setUploading(true)} onSource={(k) => setSourcing(k)} />
@@ -424,7 +425,7 @@ function InputTypes({ canCreate, probing, probeMsg, onProbe, onUpload, onSource 
       caivaDoes: 'Looks on each website for a published API file (swagger.json, openapi.json, v3/api-docs).',
       action: <button type="button" className={BTN} disabled={probing} onClick={onProbe}>{probing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}Look now</button> },
     { key: 'candidates', name: 'Discovery suggestions', auto: true, icon: ic(Radar), tag: 'Discovery',
-      youDo: 'Confirm or ignore each suggestion.',
+      youDo: 'Open Review and, for each server, click Probe (CAIVA checks it for an API file) or ignore it.',
       caivaDoes: 'Hosts the agent, network or internet discovery found whose name looks like an API (for example api.bank.pk).',
       action: add('candidates', 'Review') },
     { key: 'upload', name: 'API file', auto: false, icon: ic(Upload), tag: 'Uploaded',
@@ -465,8 +466,56 @@ function InputTypes({ canCreate, probing, probeMsg, onProbe, onUpload, onSource 
       </div>
       <div className="flex items-center gap-3">
         {canCreate ? cur.action : <span className="text-[12px] text-[#64748B]">Adding APIs needs the inventory create permission.</span>}
+        {probing && <span className="text-[11.5px] text-[#475569]">Visiting each website in the inventory for an API file. This can take a few minutes; you can leave this page.</span>}
         {probeMsg && <span className="text-[11.5px] text-[#475569]" data-probe-result>{probeMsg}</span>}
       </div>
+    </div>
+  );
+}
+
+type CodeRepo = { id: number; name: string; url: string | null;
+  read: { status: string; routes: number; undocumented: number; linked_apis: { id: number }[] } | null };
+
+/** APIs read from code but with no live address yet: they need one to be scanned. Adding it creates the API
+ *  (by hand, POST /sources/manual) and links the repository to it (POST /code/repos/{id}/read), so the API's
+ *  operations and the "Code" tag come from the code. */
+function FoundInCode({ onAdded }: { onAdded: () => void }) {
+  const { hasPermission } = usePermissions();
+  const canCreate = hasPermission('assets:asset_inventory:create');
+  const q = useQuery({ queryKey: ['api-code-repos'], queryFn: async () => (await apiClient.get('/api-security/code/repos')).data.repos as CodeRepo[] });
+  const [addr, setAddr] = useState<Record<number, string>>({});
+  const [msg, setMsg] = useState<Record<number, string>>({});
+  const add = useMutation({
+    mutationFn: async (r: CodeRepo) => {
+      const name = (r.url ?? r.name).replace(/\.git$/, '').split('/').filter(Boolean).slice(-1)[0] || r.name;
+      const made = (await apiClient.post('/api-security/sources/manual', { name, base_url: (addr[r.id] ?? '').trim(), notes: `Found in code: ${r.url ?? r.name}` })).data as { id: number };
+      await apiClient.post(`/api-security/code/repos/${r.id}/read`, { api_asset_id: made.id });
+      return r.id;
+    },
+    onSuccess: (id) => { setMsg((m) => ({ ...m, [id]: 'Added to the API list. Its actions fill in from the code in a minute; then scan it.' })); q.refetch(); onAdded(); },
+    onError: (e, r) => setMsg((m) => ({ ...m, [r.id]: errText(e) })),
+  });
+  const rows = (q.data ?? []).filter((r) => r.read?.status === 'done' && r.read.routes > 0 && !r.read.linked_apis.length);
+  if (!rows.length) return null;
+  return (
+    <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-found-in-code>
+      <div className="px-4 pb-1.5 pt-2.5"><h2 className="m-0 text-[13px]">Found in code, live address not known yet</h2>
+        <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">These repositories build APIs, but the code does not say where they run. Give the address where each one runs (for example https://api.bank.pk) to add it to the list above and scan it.</p></div>
+      {rows.map((r) => (
+        <div key={r.id} className="flex flex-wrap items-center gap-2 border-t border-[#EEF1F4] px-4 py-2" data-found-in-code={r.id}>
+          <span className="min-w-[220px] flex-1">
+            <Link href={`/assets/apis/code?api.code=${r.id}`} className={LINK}>{r.name}</Link>
+            <span className="block text-[11.5px] text-[#64748B]">{r.read!.routes} API addresses in the code, {r.read!.undocumented} not in any API file</span>
+          </span>
+          {canCreate && <>
+            <input className={`${INPUT} w-[260px]`} placeholder="https://api.bank.pk" aria-label={`Live address of ${r.name}`}
+              value={addr[r.id] ?? ''} onChange={(e) => setAddr((a) => ({ ...a, [r.id]: e.target.value }))} />
+            <button type="button" className={BTN_PRIMARY} disabled={add.isPending || !/^https?:\/\/.{3,}/.test((addr[r.id] ?? '').trim())}
+              onClick={() => { setMsg((m) => ({ ...m, [r.id]: '' })); add.mutate(r); }}>Add to API list</button>
+          </>}
+          {msg[r.id] && <span className="basis-full text-[11.5px] text-[#475569]">{msg[r.id]}</span>}
+        </div>
+      ))}
     </div>
   );
 }

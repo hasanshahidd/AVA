@@ -294,6 +294,8 @@ def test_gateway_routes_count_as_documented_and_manual_link_is_kept(engine, db, 
     assert routes[("POST", "/api/loans")]["documented"]                       # gateway prefix /loans in front
     assert not routes[("GET", "/status")]["documented"] and routes[("GET", "/status")]["api_asset_id"] == api.id
     assert db.query(AssetRelationship).filter_by(relationship_type="runs_in").count() == 1
+    db.expire_all()
+    assert "Code" in db.get(ITAsset, api.id).platform_properties["found_by"]   # the API list shows the code as a source
     _run(engine, repo.id, path=str(tmp_path))                                  # no api_asset_id: the link stays
     assert json.loads(db.query(ApiCodeRead).one().result)["linked_apis"][0]["id"] == api.id
 

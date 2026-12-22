@@ -78,7 +78,14 @@ export default function ApiFromCode() {
     onSuccess: (r) => { setMsg(r.already_running ? 'This repository is already being read.' : 'Reading the repository: cloning and reading its code takes a minute or two.'); qc.invalidateQueries({ queryKey: KEY }); },
     onError: (e) => setMsg(errText(e)),
   });
-  const rows = q.data ?? [];
+  const allRows = q.data ?? [];
+  const rows = allRows.filter((r) => r.url);   // an uploaded source has no link to download again, so its APIs cannot be read
+  const hiddenUploads = allRows.length - rows.length;
+  const remove = useMutation({
+    mutationFn: (id: number) => apiClient.delete(`/assets/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
+    onError: (e) => setMsg(errText(e)),
+  });
   const pick = Number(pickStr) || null;
 
   return (
@@ -88,6 +95,10 @@ export default function ApiFromCode() {
         <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">These are the code repositories your team gave CAIVA to scan (a GitHub / GitLab link or an uploaded source, saved in Asset Inventory as a repository). CAIVA reads each one&apos;s code after its scan: the API addresses it creates, the APIs it calls, and API files it carries. An address no API file or gateway lists is a hidden (shadow) API. Nothing here was added from outside your own scans.</p>
       </div>
       {msg && <div className="border-t border-[#EEF1F4] px-4 py-2 text-[11.5px] text-[#475569]" data-code-msg>{msg}</div>}
+      <div className="border-t border-[#EEF1F4] bg-[#F8FAFC] px-4 py-2 text-[11.5px] text-[#475569]" data-code-howto>
+        Click a repository to see its API addresses. These show the doors the code builds; to <b>scan</b> them, the API needs its live address: add it in the API list (Find APIs) and link it here, then scan it there.
+        {hiddenUploads > 0 && ` ${hiddenUploads} uploaded source${hiddenUploads === 1 ? ' is' : 's are'} not listed: an upload cannot be downloaded again to read.`}
+      </div>
       {q.isLoading ? (
         <div className="flex items-center gap-2 px-4 py-8 text-[12.5px] text-[#64748B]"><Loader2 className="h-4 w-4 animate-spin" />Loading repositories…</div>
       ) : q.isError ? (
@@ -120,7 +131,11 @@ export default function ApiFromCode() {
                 <td className={`${TD} text-right tabular-nums`}>{r.read?.outbound ?? '—'}</td>
                 <td className={`${TD} text-right tabular-nums`}>{r.read ? <span className={r.read.unsafe_calls ? 'font-semibold text-[#B23A3A]' : ''}>{r.read.unsafe_calls}</span> : '—'}</td>
                 <td className={`${TD} text-right`} onClick={(e) => e.stopPropagation()}>
-                  {canRead && r.url && (
+                  {r.read?.status === 'failed' && (
+                    <span className="mr-2 inline-flex flex-col items-end text-left text-[11px] text-[#B23A3A]">Can&apos;t download: the link is dead or the repo is private
+                      {canRead && <button type="button" className="font-semibold text-[#B23A3A] hover:underline" disabled={remove.isPending}
+                        onClick={() => { if (window.confirm(`Remove ${r.name} from CAIVA? It is deleted from Asset Inventory with its scan results. This cannot be undone.`)) remove.mutate(r.id); }}>Remove this repository</button>}</span>)}
+                  {canRead && r.url && r.read?.status !== 'failed' && (
                     <button type="button" className={BTN} disabled={start.isPending || r.read?.status === 'running'} onClick={() => { setMsg(null); start.mutate({ id: r.id }); }}>
                       <RefreshCw className="h-3.5 w-3.5" />Read APIs from code
                     </button>
