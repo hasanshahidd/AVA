@@ -108,15 +108,14 @@ def test_matching_again_uses_the_scan_matcher_one_asset_at_a_time(monkeypatch):
     db.commit()
     calls = []
 
-    def match(db_, tid, aid, target):
-        calls.append((tid, aid, target))
+    def match(db_, tid, aid, target, write=True):
+        calls.append((tid, aid, target, write))
         if aid == 286:
             raise RuntimeError("grype down")      # one failure does not stop the next asset
         return 0
     monkeypatch.setattr(service, "_software_cve_findings", match)
-    monkeypatch.setattr(service, "_enrich_cve_metadata", lambda *a: 0)
     rc._rematch(engine, [(1, 286), (1, 287), (2, 287), (1, 999)])   # wrong tenant / gone: skipped
-    assert calls == [(1, 286, "pc1"), (1, 287, "10.0.0.7")]
+    assert calls == [(1, 286, "pc1", False), (1, 287, "10.0.0.7", False)]   # close-only: write=False
 
 
 def test_a_cve_naming_no_affected_version_is_not_proof():
@@ -131,3 +130,47 @@ def test_a_cve_naming_no_affected_version_is_not_proof():
                        hit("CVE-2026-111497", "Node.js", ">= 23.0.0, < 24.22.1 (unknown)",
                            "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*")]}
     assert [m["vulnerability"]["id"] for m in sw_match.proven(doc, "windows")["matches"]] == ["CVE-2026-111497"]
+
+
+def test_close_only_closes_the_dropped_cve_keeps_the_proven_and_inserts_nothing():
+    """write=False re-judge: the asset's open software findings NOT in the current proven set close; the proven
+    one stays open; no new row is written."""
+    from grc.modules.pentest import service, sw_match
+    engine = create_engine("sqlite://")
+    for m in (ITAsset, Vulnerability):
+        m.__table__.create(engine)
+    db = sessionmaker(bind=engine)()
+    db.add(ITAsset(id=286, tenant_id=1, name="pc", asset_type="workstation", os_family="windows",
+                   host_name="pc1", detected_software_json=[{"name": "Mozilla Firefox", "version": "162.0.1",
+                                                             "publisher": "Mozilla"}]))
+    db.add_all([_v(1, 286, "Mozilla Firefox@162.0.1"),    # still proven -> kept
+                _v(2, 286, "Mozilla Firefox@162.0.1"),    # unbounded CVE, no longer proven -> closed
+                _v(3, 286, "Mozilla Firefox@162.0.1", status="accepted")])  # a decision -> untouched
+    db.commit()
+    keep = db.get(Vulnerability, 1).vuln_id
+
+    # grype+proven now proves only finding 1's vuln_id
+    import types
+    def fake_run(lane, argv, **kw):
+        return {"stdout": '{"matches": []}', "rc": 0}
+    monkey = {}
+    orig_run = service._lane_container_run
+    orig_parse_mod = __import__("grc.modules.pentest.repo_scan_tools", fromlist=["_parse_grype"])
+    service._lane_container_run = fake_run
+    orig_parse = orig_parse_mod._parse_grype
+    orig_parse_mod._parse_grype = lambda *a, **k: [{"vid": keep}]
+    orig_proven = sw_match.proven
+    sw_match.proven = lambda doc, fam=None: {"matches": [{"x": 1}]}   # non-empty so we reach the parse
+    try:
+        before = db.query(Vulnerability).count()
+        n = service._software_cve_findings(db, 1, 286, "pc1", write=False)
+    finally:
+        service._lane_container_run = orig_run
+        orig_parse_mod._parse_grype = orig_parse
+        sw_match.proven = orig_proven
+
+    assert n == 1 and db.query(Vulnerability).count() == before      # inserted nothing
+    assert db.get(Vulnerability, 1).status == "open"
+    assert db.get(Vulnerability, 2).status == "auto_closed_fixed"
+    assert db.get(Vulnerability, 2).closed_by == "MATCHER_RECHECK"
+    assert db.get(Vulnerability, 3).status == "accepted"
