@@ -69,7 +69,7 @@ export default function AssetsPage() {
   useEffect(() => {
     if (tabParam !== 'apis') return;
     const q = new URLSearchParams(Array.from(searchParams.entries()).filter(([k]) => k.startsWith('api.')));
-    router.replace(`/assets/apis${q.toString() ? `?${q}` : ''}`);
+    router.replace(`/assets/apis${q.has('api.code') ? '/code' : ''}${q.toString() ? `?${q}` : ''}`);
   }, [tabParam, searchParams, router]);
   const hasRegisterFilters = Array.from(searchParams.keys()).some((k) => k.startsWith('f.') || k.startsWith('r.') || k === 'view' || k === 'scan_mode' || k === 'scan_depth');
   const activeView: 'overview' | 'inventory' | 'network' | 'cis' | 'history' | 'software' | 'ai' =

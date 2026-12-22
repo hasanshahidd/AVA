@@ -1,7 +1,7 @@
 'use client';
 
 /*
- * IT Asset > APIs (/assets/apis): the whole API flow in one tab, in this order:
+ * IT Asset > APIs, split into sub-pages (ApiTabs): /assets/apis (list + detail), /find (sources), /code, /overview (map + OWASP). Parts:
  *   1. Bank API map (ApiBankMap): who calls -> gateway -> what the APIs do; a box filters the list.
  *   2. API list: filters, categories, found by, scan bar; the OWASP API Top 10 table under it.
  *   3. API detail (DetailPanel, ?api.pick=<id>): operations, findings, OWASP, scan, code repos, found by.
@@ -17,6 +17,7 @@
  */
 import { Fragment, type ReactNode, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Plug, Radar, Search, Upload } from 'lucide-react';
 import apiClient from '@/lib/api';
@@ -61,7 +62,10 @@ function FindingsNum({ ids, name }: { ids: number[]; name: string }) {
   );
 }
 
-export default function ApiCatalogue() {
+export type ApiView = 'list' | 'find' | 'code' | 'overview';
+
+/** IT Asset > APIs, one sub-page per view (ApiTabs): the list, where APIs come from, APIs read from code, the overview. */
+export default function ApiCatalogue({ view = 'list' }: { view?: ApiView }) {
   const qc = useQueryClient();
   const { hasPermission } = usePermissions();
   const canCreate = hasPermission('assets:asset_inventory:create');
@@ -87,10 +91,13 @@ export default function ApiCatalogue() {
   });
   const all = q.data ?? [];
   const ctl = useCategorised(all);     // domain / channel / exposure / sensitivity filters + group-by
-  const rows = ctl.rows;
+  const [src, setSrc] = useUrlState<string>('api.src', '');
+  const rows = src ? ctl.rows.filter((r) => (r.found_by ?? []).includes(src)) : ctl.rows;
+  const bySource = all.reduce<Record<string, number>>((m, r) => { (r.found_by ?? []).forEach((f) => { m[f] = (m[f] ?? 0) + 1; }); return m; }, {});
   const pick = Number(pickStr) || null;
 
-  const toFind = () => document.getElementById('api-find-more')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const router = useRouter();
+  const toFind = () => router.push('/assets/apis/find');
   const head = (title: string, text: string, right?: ReactNode) => (
     <div className="ix-head flex flex-wrap items-start justify-between gap-3" style={{ margin: 0, padding: '10px 14px 9px' }}>
       <div><h2 className="m-0 text-[13px]">{title}</h2><p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">{text}</p></div>
@@ -99,22 +106,38 @@ export default function ApiCatalogue() {
   );
 
   return (
-    <div className="flex flex-col gap-2.5 pb-3" data-api-catalogue>
+    <div className="flex flex-col gap-2.5 pb-3" data-api-catalogue={view}>
+      <ApiTabs view={view} />
+      {view === 'list' && <HowItWorks />}
+      {view === 'overview' && <>
       <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-step="map">
-        {head('1 · Bank API map', 'Who calls the APIs, which gateway they pass, and what they do. Click a box to filter the API list below.')}
+        {head('Bank API map', 'Who calls the APIs, which gateway they pass, and what they do. Click a box to filter the API list below.')}
         <div className="px-4 pb-3">
           {all.length ? <ApiBankMap ctl={ctl} /> : (
             <p className="m-0 py-3 text-[12px] text-[#64748B]">The map fills in once the list has APIs. <button type="button" className={LINK} onClick={toFind}>Find APIs</button> to start.</p>)}
         </div>
       </div>
+      <OwaspSummary onPick={(id) => setPick(String(id))} />
+      </>}
+      {view === 'list' && (
       <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-step="list">
-        {head('2 · API list', 'Every API the bank has and the sources that found it. Click a row for its detail: operations, findings, OWASP, scan. Scans are read-only except super deep on an API marked test environment.',
+        {head('API list', 'Every API the bank has and the sources that found it. Click a row for its detail: operations, findings, OWASP, scan. Scans are read-only except super deep on an API marked test environment.',
           <div className="flex items-center gap-3 text-[11.5px]">
             <Link href="/reports?asset_category=api" className={LINK} title="Report Builder with the API asset category">Report on APIs</Link>
             {canCreate && <button type="button" className={BTN} onClick={toFind}><Search className="h-3.5 w-3.5" />Find more APIs</button>}
           </div>)}
         <CatalogueScanBar selected={selected} total={rows.length} canScan={canScan}
           onDone={() => { setSelected([]); qc.invalidateQueries({ queryKey: KEY }); }} />
+        {all.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-[#EEF1F4] px-4 py-2 text-[11.5px]" data-api-input-types>
+            <span className="font-semibold text-[#475569]">Input type:</span>
+            <button type="button" onClick={() => setSrc('')} aria-pressed={!src}
+              className={`rounded-full border px-2 py-0.5 ${!src ? 'border-[#005B96] bg-[#EFF5FA] text-[#005B96]' : 'border-[#E2E8F0] text-[#334155]'}`}>All {all.length}</button>
+            {Object.entries(bySource).sort((a, b) => b[1] - a[1]).map(([k, n]) => (
+              <button key={k} type="button" onClick={() => setSrc(src === k ? '' : k)} aria-pressed={src === k}
+                className={`rounded-full border px-2 py-0.5 ${src === k ? 'border-[#005B96] bg-[#EFF5FA] text-[#005B96]' : 'border-[#E2E8F0] text-[#334155]'}`}>{k} {n}</button>))}
+            <Link href="/assets/apis/find" className={`${LINK} ml-auto`}>What each input type is</Link>
+          </div>)}
         <ApiCategoryBar ctl={ctl} shown={rows.length} total={all.length} />
         {q.isLoading ? (
           <div className="flex items-center gap-2 px-4 py-8 text-[12.5px] text-[#64748B]"><Loader2 className="h-4 w-4 animate-spin" />Reading the API catalogue…</div>
@@ -122,7 +145,7 @@ export default function ApiCatalogue() {
           <div className="px-4 py-8 text-[12.5px] text-[#B23A3A]">The API catalogue could not be loaded. Reload the page to try again.</div>
         ) : all.length === 0 ? (
           <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-center text-[12.5px] text-[#64748B]">
-            <Plug className="h-5 w-5 text-[#94A3B8]" />No APIs yet. Add them under <button type="button" className={LINK} onClick={toFind}>4 · Find more APIs</button>: upload a spec, find specs on web assets, connect a gateway, read a repository, or add them by hand.
+            <Plug className="h-5 w-5 text-[#94A3B8]" />No APIs yet. Add them under <button type="button" className={LINK} onClick={toFind}>Find APIs</button>: upload a spec, find specs on web assets, connect a gateway, read a repository, or add them by hand.
           </div>
         ) : (
           <table className="w-full table-fixed border-collapse">
@@ -167,23 +190,36 @@ export default function ApiCatalogue() {
           </table>
         )}
       </div>
-      <OwaspSummary onPick={(id) => setPick(String(id))} />
-      <div id="api-find-more" className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-step="find">
-        {head('4 · Find more APIs', 'Every way CAIVA finds the bank\'s APIs. Each source adds to the list above (same base URL = same API) and nothing is scanned until you start a scan.')}
+      )}
+      {view === 'find' && (
+      <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-step="find">
+        {head('Where APIs come from', 'Each source adds to the API list (same base URL = same API). Nothing is scanned until someone starts a scan.')}
         {canCreate ? (
-          <div className="flex flex-wrap items-center gap-2 px-4 pb-3" data-api-sources-bar>
-            <button type="button" className={BTN_PRIMARY} onClick={() => setUploading(true)}><Upload className="h-3.5 w-3.5" />Upload spec</button>
-            <button type="button" className={BTN} disabled={probe.isPending} onClick={() => { setProbeMsg(null); probe.mutate(); }}
-              title="Look for swagger.json, openapi.json and v3/api-docs on the web assets in the inventory">
-              {probe.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}Find specs on web assets
-            </button>
-            {SOURCES.map((s) => <button key={s.key} type="button" className={BTN} onClick={() => setSourcing(s.key)}>{s.label}</button>)}
-            <Link href="/admin/connectors" className={BTN} title="Kong, Azure APIM, AWS API Gateway, Apigee and other connectors with API discovery on"><Plug className="h-3.5 w-3.5" />Gateways and connectors</Link>
+          <div className="grid gap-3 px-4 pb-4 md:grid-cols-2" data-api-sources-bar>
+            <SourceGroup title="CAIVA finds them" text="From what is already in CAIVA. No file needed.">
+              <SourceRow label="Code repositories" help="Every repository in the inventory is read automatically after its repo scan: the APIs its code defines and calls.">
+                <Link href="/assets/apis/code" className={BTN}>Open</Link></SourceRow>
+              <SourceRow label="API gateways and connectors" help="Kong, Azure APIM, AWS API Gateway, Apigee: each sync adds the APIs the gateway publishes.">
+                <Link href="/admin/connectors" className={BTN}><Plug className="h-3.5 w-3.5" />Connectors</Link></SourceRow>
+              <SourceRow label="Websites in the inventory" help="Looks for a published API file (swagger.json, openapi.json, v3/api-docs) on every web asset.">
+                <button type="button" className={BTN} disabled={probe.isPending} onClick={() => { setProbeMsg(null); probe.mutate(); }}>
+                  {probe.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}Look now</button></SourceRow>
+              <SourceRow label="Suggestions from discovery" help="Hosts the agent, network or external discovery found whose name looks like an API. You confirm each one.">
+                <button type="button" className={BTN} onClick={() => setSourcing('candidates')}>Review</button></SourceRow>
+            </SourceGroup>
+            <SourceGroup title="You give a file or link" text="When the bank has the API description.">
+              <SourceRow label="API file" help="OpenAPI / Swagger (JSON or YAML), Postman collection or GraphQL schema.">
+                <button type="button" className={BTN_PRIMARY} onClick={() => setUploading(true)}><Upload className="h-3.5 w-3.5" />Upload</button></SourceRow>
+              {SOURCES.filter((x) => x.key !== 'candidates').map((x) => (
+                <SourceRow key={x.key} label={x.label} help={SOURCE_HELP[x.key]}>
+                  <button type="button" className={BTN} onClick={() => setSourcing(x.key)}>Add</button></SourceRow>))}
+            </SourceGroup>
           </div>
         ) : <p className="m-0 px-4 pb-3 text-[12px] text-[#64748B]">Adding APIs needs the inventory create permission.</p>}
         {probeMsg && <div className="border-t border-[#EEF1F4] px-4 py-2 text-[11.5px] text-[#475569]" data-probe-result>{probeMsg}</div>}
       </div>
-      <ApiFromCode />
+      )}
+      {view === 'code' && <ApiFromCode />}
       {uploading && <UploadPanel onClose={() => setUploading(false)} onDone={(id) => { setUploading(false); qc.invalidateQueries({ queryKey: KEY }); setPick(String(id)); }} />}
       {pick && <DetailPanel id={pick} onClose={() => setPick(null)} />}
       {sourcing && <ApiSourcesPanel initial={sourcing} onClose={() => setSourcing(null)} onDone={() => qc.invalidateQueries({ queryKey: KEY })} />}
@@ -277,7 +313,7 @@ function DetailPanel({ id, onClose }: { id: number; onClose: () => void }) {
               {a.source_url ? <span className="block text-[11px] text-[#64748B]">{a.source_url}</span> : null}
               {a.gateway ? <span className="block text-[11px] text-[#64748B]">gateway {a.gateway} · <Link href="/admin/connectors" className={LINK}>connectors</Link></span> : null}</dd>
             <dt className="text-[#64748B]">Code</dt><dd className="m-0" data-api-detail-repos>{code.data?.repos.length ? code.data.repos.map((r, i) => (
-              <span key={r.id}>{i ? ', ' : ''}<Link href={`/assets/apis?api.code=${r.id}`} className={LINK}>{r.name ?? `repository ${r.id}`}</Link></span>))
+              <span key={r.id}>{i ? ', ' : ''}<Link href={`/assets/apis/code?api.code=${r.id}`} className={LINK}>{r.name ?? `repository ${r.id}`}</Link></span>))
               : <span className="text-[#94A3B8]">no repository linked: read one under From code</span>}</dd>
             <dt className="text-[#64748B]">Open findings</dt><dd className="m-0"><FindingsNum ids={a.open_finding_ids} name={a.name} /> in the Vulnerability Register · <Link href={`/assets/${a.id}`} className="text-[#005B96] hover:underline">open the asset</Link></dd>
           </dl>
@@ -343,5 +379,68 @@ function DetailPanel({ id, onClose }: { id: number; onClose: () => void }) {
         </div>
       )}
     </RightSlidePanel>
+  );
+}
+
+const SOURCE_HELP: Record<string, string> = {
+  manual: 'Type one API (name and base URL) or upload a CSV list.',
+  mobile: 'The bank\'s Android or iOS app file: CAIVA reads the API addresses inside it.',
+  web: 'The internet banking website: CAIVA reads the API calls its pages make.',
+  traffic: 'A browser HAR file or a web server access log: every API address seen in it.',
+  portal: 'The link to a developer portal or API file published on the web.',
+};
+
+const TABS: { v: ApiView; label: string; href: string }[] = [
+  { v: 'list', label: 'API list', href: '/assets/apis' },
+  { v: 'find', label: 'Find APIs', href: '/assets/apis/find' },
+  { v: 'code', label: 'From code', href: '/assets/apis/code' },
+  { v: 'overview', label: 'Overview', href: '/assets/apis/overview' },
+];
+
+function ApiTabs({ view }: { view: ApiView }) {
+  return (
+    <nav className="flex flex-wrap gap-1 rounded-[11px] border border-[#E2E5EC] bg-[#F6F7FB] p-1" aria-label="API pages" data-api-tabs>
+      {TABS.map((t) => (
+        <Link key={t.v} href={t.href} aria-current={view === t.v ? 'page' : undefined}
+          className={`rounded-[8px] px-3 py-1.5 text-[12.5px] font-semibold ${view === t.v ? 'bg-white text-[#005B96] shadow-sm' : 'text-[#475569] hover:text-[#0F172A]'}`}>{t.label}</Link>))}
+    </nav>
+  );
+}
+
+/** The flow in one line: where APIs come from, the list, the scan, where results go. */
+function HowItWorks() {
+  const steps: [string, string, string | null][] = [
+    ['1 · Find APIs', 'From code, gateways, websites, or a file you give', '/assets/apis/find'],
+    ['2 · API list', 'One row per API, below', null],
+    ['3 · Scan', 'Pick APIs, pick basic, medium, deep or super deep', null],
+    ['4 · Results', 'Problems go to the Vulnerability Register; fixed ones close on rescan', '/vulnerabilities'],
+  ];
+  return (
+    <ol className="m-0 grid list-none gap-2 p-0 sm:grid-cols-4" data-api-how>
+      {steps.map(([t, d, href]) => (
+        <li key={t} className="rounded-[11px] border border-[#E2E5EC] bg-white px-3 py-2">
+          {href ? <Link href={href} className="text-[12.5px] font-semibold text-[#005B96] hover:underline">{t}</Link> : <b className="text-[12.5px] font-semibold text-[#0F172A]">{t}</b>}
+          <span className="block text-[11.5px] text-[#64748B]">{d}</span>
+        </li>))}
+    </ol>
+  );
+}
+
+function SourceGroup({ title, text, children }: { title: string; text: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-1.5 rounded-[11px] border border-[#E2E5EC] p-3">
+      <h3 className="m-0 text-[12.5px] font-semibold text-[#0F172A]">{title}</h3>
+      <p className="m-0 mb-1 text-[11.5px] text-[#64748B]">{text}</p>
+      {children}
+    </section>
+  );
+}
+
+function SourceRow({ label, help, children }: { label: string; help: string; children: ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-3 border-t border-[#EEF1F4] pt-1.5">
+      <span className="min-w-0"><b className="text-[12px] font-semibold text-[#0F172A]">{label}</b><span className="block text-[11.5px] text-[#64748B]">{help}</span></span>
+      <span className="shrink-0">{children}</span>
+    </div>
   );
 }
