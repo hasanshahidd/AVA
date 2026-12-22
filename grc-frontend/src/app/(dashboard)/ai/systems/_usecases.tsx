@@ -29,6 +29,9 @@ function SystemPicker({ u, meta, canManage }: { u: UseCase; meta: Meta; canManag
         <option value="">Not linked</option>
         {meta.systems.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
       </select>
+      {!u.system && u.decision === 'approved' && (
+        <Link href={`/ai/systems?tab=systems&from_uc=${u.ticket_id}`} onClick={(e) => e.stopPropagation()} className="mt-0.5 text-[11px] font-semibold hover:underline"
+          style={{ color: T.base }} data-action="system-from-use-case">+ Create AI system from this</Link>)}
       {m.isError && <span role="alert" className="text-[11px]" style={{ color: T.danger }}>{errText(m.error)}</span>}
     </span>
   );

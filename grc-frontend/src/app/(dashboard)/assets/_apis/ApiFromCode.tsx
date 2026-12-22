@@ -175,7 +175,7 @@ function RepoPanel({ id, canRead, onClose, onRead, reading }: { id: number; canR
             <dt className="text-[#64748B]">Frameworks</dt><dd className="m-0">{r.frameworks.join(', ') || 'none recognised'}{r.files_read != null ? ` · ${r.files_read} files read` : ''}{r.truncated ? ' · list cut at the limit' : ''}</dd>
             <dt className="text-[#64748B]">APIs it serves</dt>
             <dd className="m-0">{r.linked_apis.length ? r.linked_apis.map((a, i) => (
-              <span key={a.id}>{i ? ', ' : ''}<Link href={`/assets?tab=apis&api.pick=${a.id}`} className="font-semibold text-[#005B96] hover:underline">{a.name}</Link></span>
+              <span key={a.id}>{i ? ', ' : ''}<Link href={`/assets/apis?api.pick=${a.id}`} className="font-semibold text-[#005B96] hover:underline">{a.name}</Link></span>
             )) : <span className="text-[#94A3B8]">none in the catalogue: pick one below, or upload its spec</span>}</dd>
           </dl>
 

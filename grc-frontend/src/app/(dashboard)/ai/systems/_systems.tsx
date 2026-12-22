@@ -15,8 +15,8 @@ import { Empty, Failed, Loading, TD, TH, btn, compact, errText, input, label, pr
 import { Box, DENSE } from '../../admin/ai-guardrails/_box';
 import { confirmDialog } from '../../helpdesk/_confirm';
 import {
-  QK, critHref, deleteSystem, vendorHref, gatewayRequestsHref, getSystemUsage, getSystems, hostAiHref, hostShadowHref, hostUsageHref, routeHref, saveSystem, toolHref,
-  type AiSystem, type Meta, type Stage, type SystemBody,
+  QK, critHref, deleteSystem, vendorHref, gatewayRequestsHref, getSystemUsage, getSystems, getUseCases, hostAiHref, hostShadowHref, hostUsageHref, linkUseCase, routeHref, saveSystem, toolHref,
+  type AiSystem, type Meta, type Stage, type SystemBody, type UseCase,
 } from './_api';
 import { FilterBar, FilterSelect, LINK, Muted, PAGE, Pager, PickList, ScoreChip, StageChip, levelOf, matches } from './_ui';
 
@@ -81,16 +81,32 @@ function SystemUsagePanel({ id, linked }: { id: number; linked: number }) {
   );
 }
 
-function SystemForm({ meta, editing, canManage, onDone }: {
-  meta: Meta; editing: AiSystem | null; canManage: boolean; onDone: () => void;
+/** A new system filled from an approved Help Desk use case: name, purpose, owner (matched by name), data and AI tools. */
+function fromUseCaseBody(meta: Meta, u: UseCase): SystemBody {
+  const owner = u.owner ? meta.users.find((x) => x.name.toLowerCase() === u.owner!.toLowerCase()) : undefined;
+  const tools = new Set(meta.ai_tools.map((t) => t.key));
+  return {
+    ...EMPTY, name: u.subject, purpose: u.purpose, owner_user_id: owner?.id ?? null,
+    data_classes: u.data_classes.filter((c) => meta.data_classes.includes(c)),
+    ai_item_keys: u.ai_tools.map((t) => t.key).filter((k) => tools.has(k)),
+    notes: `From Help Desk use case #${u.ticket_id}${u.affected ? `. Affects: ${u.affected}` : ''}`,
+  };
+}
+
+function SystemForm({ meta, editing, canManage, onDone, fromUseCase }: {
+  meta: Meta; editing: AiSystem | null; canManage: boolean; onDone: () => void; fromUseCase?: UseCase | null;
 }) {
   const qc = useQueryClient();
-  const [f, setF] = useState<SystemBody>(editing ? bodyOf(editing) : EMPTY);
+  const [f, setF] = useState<SystemBody>(editing ? bodyOf(editing) : fromUseCase ? fromUseCaseBody(meta, fromUseCase) : EMPTY);
   const set = <K extends keyof SystemBody>(k: K, v: SystemBody[K]) => setF((x) => ({ ...x, [k]: v }));
   const txt = (v: string) => (v.trim() ? v : null);
   const save = useMutation({
     mutationFn: saveSystem,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['ai-systems'] }); onDone(); },
+    onSuccess: async (saved) => {
+      // made from a use case: link that Help Desk ticket to the new system
+      if (fromUseCase && !editing) await linkUseCase({ ticketId: fromUseCase.ticket_id, systemId: saved.id });
+      qc.invalidateQueries({ queryKey: ['ai-systems'] }); onDone();
+    },
   });
   const del = useMutation({
     mutationFn: deleteSystem,
@@ -210,6 +226,9 @@ function Links({ s }: { s: AiSystem }) {
 export function SystemsTab({ meta }: { meta: Meta }) {
   const q = useQuery({ queryKey: QK.systems, queryFn: getSystems });
   const [panel, setPanel] = useState<{ s: AiSystem | null } | null>(null);
+  const [fromUc, setFromUc] = useUrlState<string>('from_uc', '', undefined, 'replace');
+  const ucs = useQuery({ queryKey: QK.useCases, queryFn: getUseCases, enabled: !!fromUc });
+  const fromUseCase = fromUc ? (ucs.data?.use_cases ?? []).find((u) => String(u.ticket_id) === fromUc) ?? null : null;
   const [search, setSearch] = useUrlState<string>('q', '', undefined, 'replace');
   const [stage, setStage] = useState('');
   const [page, setPage] = useState(0);
@@ -267,9 +286,11 @@ export function SystemsTab({ meta }: { meta: Meta }) {
           </>
         )}
       </Box>
-      <RightSlidePanel isOpen={panel != null} onClose={() => setPanel(null)} width="w-full max-w-2xl"
-        title={panel?.s ? panel.s.name : 'Register an AI system'} subtitle={panel?.s && !canManage ? 'You can view this system; changing it needs the AI governance manage permission.' : undefined}>
+      <RightSlidePanel isOpen={panel != null || (!!fromUseCase && canManage)} onClose={() => { setPanel(null); setFromUc(''); }} width="w-full max-w-2xl"
+        title={panel?.s ? panel.s.name : fromUseCase && !panel ? `Register an AI system from use case #${fromUseCase.ticket_id}` : 'Register an AI system'} subtitle={panel?.s && !canManage ? 'You can view this system; changing it needs the AI governance manage permission.' : undefined}>
         {panel && <SystemForm key={panel.s?.id ?? 'new'} meta={meta} editing={panel.s} canManage={canManage} onDone={() => setPanel(null)} />}
+        {!panel && fromUseCase && canManage && <SystemForm key={`uc-${fromUseCase.ticket_id}`} meta={meta} editing={null} canManage={canManage}
+          fromUseCase={fromUseCase} onDone={() => setFromUc('')} />}
       </RightSlidePanel>
     </div>
   );

@@ -1,7 +1,7 @@
 'use client';
 
 /*
- * Inventory -> APIs (/assets?tab=apis): the whole API flow in one tab, in this order:
+ * IT Asset > APIs (/assets/apis): the whole API flow in one tab, in this order:
  *   1. Bank API map (ApiBankMap): who calls -> gateway -> what the APIs do; a box filters the list.
  *   2. API list: filters, categories, found by, scan bar; the OWASP API Top 10 table under it.
  *   3. API detail (DetailPanel, ?api.pick=<id>): operations, findings, OWASP, scan, code repos, found by.
@@ -277,7 +277,7 @@ function DetailPanel({ id, onClose }: { id: number; onClose: () => void }) {
               {a.source_url ? <span className="block text-[11px] text-[#64748B]">{a.source_url}</span> : null}
               {a.gateway ? <span className="block text-[11px] text-[#64748B]">gateway {a.gateway} · <Link href="/admin/connectors" className={LINK}>connectors</Link></span> : null}</dd>
             <dt className="text-[#64748B]">Code</dt><dd className="m-0" data-api-detail-repos>{code.data?.repos.length ? code.data.repos.map((r, i) => (
-              <span key={r.id}>{i ? ', ' : ''}<Link href={`/assets?tab=apis&api.code=${r.id}`} className={LINK}>{r.name ?? `repository ${r.id}`}</Link></span>))
+              <span key={r.id}>{i ? ', ' : ''}<Link href={`/assets/apis?api.code=${r.id}`} className={LINK}>{r.name ?? `repository ${r.id}`}</Link></span>))
               : <span className="text-[#94A3B8]">no repository linked: read one under From code</span>}</dd>
             <dt className="text-[#64748B]">Open findings</dt><dd className="m-0"><FindingsNum ids={a.open_finding_ids} name={a.name} /> in the Vulnerability Register · <Link href={`/assets/${a.id}`} className="text-[#005B96] hover:underline">open the asset</Link></dd>
           </dl>

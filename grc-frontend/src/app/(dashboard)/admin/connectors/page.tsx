@@ -62,7 +62,7 @@ const CLOUD_API_SOURCES = new Set(['kong', 'azure_apim', 'aws_api_gateway', 'api
 
 function FindsApisBadge({ on }: { on?: boolean }) {
   return (
-    <Link href="/assets?tab=apis" onClick={(e) => e.stopPropagation()}
+    <Link href="/assets/apis" onClick={(e) => e.stopPropagation()}
       className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-sky-50 text-sky-700 hover:underline"
       title={(on === undefined ? 'API discovery: the APIs this connector reports are added to the API list (switch in the connection settings).'
         : on ? 'API discovery is on for this connection.' : 'API discovery is off for this connection.') + ' Click to open the API list.'}>

@@ -480,7 +480,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
               {showScope &&
                 field(
                   <>Asset categories ({assetCategories.length}/{ASSET_CATEGORY_OPTIONS.length})
-                    {assetCategories.includes('api') && <Link href="/assets?tab=apis" className="ml-1.5 normal-case text-[#005B96] hover:underline">API list</Link>}</>,
+                    {assetCategories.includes('api') && <Link href="/assets/apis" className="ml-1.5 normal-case text-[#005B96] hover:underline">API list</Link>}</>,
                   <MultiSelectDropdown
                     title="Asset categories"
                     triggerVariant="input"

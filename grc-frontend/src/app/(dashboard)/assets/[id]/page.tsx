@@ -928,7 +928,7 @@ export default function AssetDetailPage() {
             {asset?.asset_type === 'api' && (
               <p className="mb-2 rounded-[8px] border border-[#D6E4EF] bg-[#F3F8FC] px-3 py-2 text-[12px] text-[#334155]" data-api-asset-note>
                 This asset is an API. Its operations, findings by OWASP API Top 10, scans and the code and connectors that found it are in its{' '}
-                <Link href={`/assets?tab=apis&api.pick=${assetId}`} className="font-semibold text-[#005B96] hover:underline">API detail</Link>.
+                <Link href={`/assets/apis?api.pick=${assetId}`} className="font-semibold text-[#005B96] hover:underline">API detail</Link>.
               </p>
             )}
             {activeTab === 'overview' && (
