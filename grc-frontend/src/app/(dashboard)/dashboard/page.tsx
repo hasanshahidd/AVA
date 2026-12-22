@@ -45,6 +45,9 @@ import {
 import { dnsName, externalUnitKey } from '@/lib/domains';
 import { EXTRAS_KEYS, useHelpDeskKpis } from '@/lib/dashboardExtrasApi';
 import { HelpDeskKpisLens } from './_components/HelpDeskKpisLens';
+import { AiGovernanceLens } from './_components/AiGovernanceLens';
+import { aiOverview, aiOverviewKey, type AiOverview } from '../assets/_ai/aiApi';
+import { usePermissions } from '@/hooks/usePermissions';
 import { periodRange } from '@/lib/helpdeskPeriod';
 import { OneWindow } from '@/components/interactive/OneWindow';
 
@@ -72,6 +75,7 @@ const KEYS = {
   ctem: ['exec-dashboard.ctem'],
   health: ['db-health', 'connections', 'dashboard'], // own key: the health page caches the items array
   licenses: ['licenses', 'summary'], // same key as the Licenses register's KPI strip
+  ai: [...aiOverviewKey], // same key as the AI Overview page
 };
 const ALL_KEYS = Object.values(KEYS);
 const get = (url: string) => async () => (await apiClient.get(url)).data;
@@ -137,6 +141,10 @@ export default function PerformancePage() {
   // Same 30-day window as the Help Desk dashboard's default, so both show identical numbers.
   // Recomputed each render (cheap) so the window rolls over at midnight; the date-based key dedupes.
   const helpdesk = useHelpDeskKpis(shared, periodRange(30));
+  // Not in `mine`: a viewer without AI access gets no AI row, not a "didn't load" count.
+  const { hasPermission } = usePermissions();
+  const ai = useQuery<AiOverview>({ queryKey: KEYS.ai, queryFn: aiOverview, enabled: hasPermission('assets:asset_inventory:view'),
+    retry: (n, err) => ![401, 403].includes((err as { response?: { status?: number } })?.response?.status ?? 0) && n < 1, ...shared });
   const mine = [summary, trends, history, risk, inv, assets, cis, easm, devices, ctem, licenses, helpdesk];
   const fetching = mine.some((q) => q.isFetching);
   // Sources that failed on their last attempt (inventory's fetcher returns null instead of throwing).
@@ -263,8 +271,9 @@ export default function PerformancePage() {
       {/* ── Module lenses ──
          Every 12-col row sums to 12 (no empty cell): row 1 = the four vuln tiles (their own
          full-width sub-grid); row 2 = Most-exposed (8) + Attack-surface (4); row 3 = the three
-         mid cards (4·3); row 4 = CIS (6) + CTEM (6); row 5 = Help Desk (12; hidden for viewers
-         without Help Desk access); row 6 = Software licenses (12, its own four-part band). Rows STRETCH (equal heights, common
+         mid cards (4·3); row 4 = CIS (4) + CTEM (4) + Health (4); row 5 = AI governance (12; hidden without AI
+         register access); row 6 = Help Desk (12; hidden for viewers
+         without Help Desk access); row 7 = Software licenses (12, its own four-part band). Rows STRETCH (equal heights, common
          baseline, no hole beside a short card) and each Card body is a flex column its content
          fills — lists spread, tables grow, empty / loading / error states centre in the full
          height — so there is no white card bottom either, in any state. */}
@@ -278,6 +287,7 @@ export default function PerformancePage() {
         <CisCompliance q={cis} />
         <CtemProgramme q={ctem} />
         <HealthLens q={health} />
+        {hasPermission('assets:asset_inventory:view') && <AiGovernanceLens q={ai} />}
         <HelpDeskKpisLens q={helpdesk} hideIfNoAccess className="md:col-span-2 xl:col-span-12" />
         <LicenseCompliance q={licenses} />
       </div>
