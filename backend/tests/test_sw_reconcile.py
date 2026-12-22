@@ -59,3 +59,23 @@ def test_linux_package_lists_are_recognised():
     assert sw_match.from_distro_list(DEB, "linux")
     assert sw_match.from_distro_list({"name": "nginx", "version": "1.26.3-3", "source": "agentless"}, "linux")
     assert not sw_match.from_distro_list(CHROME, "windows")
+
+
+def test_one_load_goes_through_every_batch(monkeypatch):
+    """The first 500 rows can all be kept (a Linux host's packages): the load must still reach the rows after them."""
+    monkeypatch.setattr(rc, "_DONE", {})
+    monkeypatch.setattr(rc, "BATCH", 2)
+    engine = create_engine("sqlite://")
+    for m in (ITAsset, Vulnerability):
+        m.__table__.create(engine)
+    db = sessionmaker(bind=engine)()
+    db.add_all([ITAsset(id=123, tenant_id=1, name="box", asset_type="server", os_family="linux",
+                        detected_software_json=[DEB]),
+                ITAsset(id=286, tenant_id=1, name="pc", asset_type="workstation", os_family="windows",
+                        detected_software_json=[CRD])]
+               + [_v(i, 123, "firefox@120.0+build1-0ubuntu1") for i in range(1, 6)]
+               + [_v(i, 286, "Chrome Remote Desktop@1.0") for i in range(6, 9)])
+    db.commit()
+
+    assert rc.close_stale_software_matches(db, [1]) == 3 and rc._DONE[1] is None
+    assert rc.close_stale_software_matches(db, [1]) == 0
