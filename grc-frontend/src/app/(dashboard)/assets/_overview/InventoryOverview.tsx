@@ -259,9 +259,10 @@ export default function InventoryOverview() {
           { label: 'End-of-life dated', value: share(d.eol.known, d.internal.total) || '0%', sub: `${nfmt(d.eol.known)} of ${nfmt(d.internal.total)}`, f: { eol: 'past,soon,known' }, n: d.eol.known },
           { label: 'Past vendor end-of-life', value: nfmt(d.eol.past), sub: `${nfmt(d.eol.soon)} due ≤90 days`, alarm: d.eol.past > 0, f: { eol: 'past' }, n: d.eol.past },
         ] : []} />
+      {/* Advisory exposure + Needs attention pair (6+6) so neither leaves a half-empty row; matrix spans full width below. */}
       <AdvisoryExposureCard className="xl:col-span-6" />
-      <ClassMatrix q={estateQ} className="xl:col-span-8" />
-      <AttentionCard estate={estateQ} inv={invQ} className="xl:col-span-4" />
+      <AttentionCard estate={estateQ} inv={invQ} className="xl:col-span-6" />
+      <ClassMatrix q={estateQ} className="xl:col-span-12" />
 
       {/* ── Richer estate lenses around the core ── */}
       {/* Equal-height rows (grid stretches each card to its taller sibling). Every card then fills
