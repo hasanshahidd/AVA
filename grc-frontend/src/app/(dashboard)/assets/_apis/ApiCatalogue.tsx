@@ -125,7 +125,6 @@ export default function ApiCatalogue({ view = 'list' }: { view?: ApiView }) {
       <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" data-api-step="list">
         {head('API list', 'Every API the bank has and the sources that found it. Click a row for its detail: operations, findings, OWASP, scan. Scans are read-only except super deep on an API marked test environment.',
           <div className="flex items-center gap-3 text-[11.5px]">
-            <Link href="/reports?asset_category=api" className={LINK} title="Report Builder with the API asset category">Report on APIs</Link>
             {canCreate && <button type="button" className={BTN} onClick={toFind}><Search className="h-3.5 w-3.5" />Find more APIs</button>}
           </div>)}
         <CatalogueScanBar selected={selected} total={rows.length} canScan={canScan}
