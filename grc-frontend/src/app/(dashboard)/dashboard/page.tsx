@@ -145,6 +145,8 @@ export default function PerformancePage() {
   const { hasPermission } = usePermissions();
   const ai = useQuery<AiOverview>({ queryKey: KEYS.ai, queryFn: aiOverview, enabled: hasPermission('assets:asset_inventory:view'),
     retry: (n, err) => ![401, 403].includes((err as { response?: { status?: number } })?.response?.status ?? 0) && n < 1, ...shared });
+  const aiDenied = [401, 403].includes((ai.error as { response?: { status?: number } } | null)?.response?.status ?? 0);
+  const showAi = hasPermission('assets:asset_inventory:view') && !aiDenied;
   const mine = [summary, trends, history, risk, inv, assets, cis, easm, devices, ctem, licenses, helpdesk];
   const fetching = mine.some((q) => q.isFetching);
   // Sources that failed on their last attempt (inventory's fetcher returns null instead of throwing).
@@ -271,9 +273,9 @@ export default function PerformancePage() {
       {/* ── Module lenses ──
          Every 12-col row sums to 12 (no empty cell): row 1 = the four vuln tiles (their own
          full-width sub-grid); row 2 = Most-exposed (8) + Attack-surface (4); row 3 = the three
-         mid cards (4·3); row 4 = CIS (4) + CTEM (4) + Health (4); row 5 = AI governance (12; hidden without AI
-         register access); row 6 = Help Desk (12; hidden for viewers
-         without Help Desk access); row 7 = Software licenses (12, its own four-part band). Rows STRETCH (equal heights, common
+         mid cards (4·3); row 4 = CIS (4) + CTEM (4) + Health (4); row 5 = Help Desk (12; hidden for viewers
+         without Help Desk access); row 6 = AI governance (6) + Software licenses (6), each four parts as 2 × 2 (licenses
+         takes all 12 when the viewer has no AI register access). Rows STRETCH (equal heights, common
          baseline, no hole beside a short card) and each Card body is a flex column its content
          fills — lists spread, tables grow, empty / loading / error states centre in the full
          height — so there is no white card bottom either, in any state. */}
@@ -287,9 +289,10 @@ export default function PerformancePage() {
         <CisCompliance q={cis} />
         <CtemProgramme q={ctem} />
         <HealthLens q={health} />
-        {hasPermission('assets:asset_inventory:view') && <AiGovernanceLens q={ai} />}
         <HelpDeskKpisLens q={helpdesk} hideIfNoAccess className="md:col-span-2 xl:col-span-12" />
-        <LicenseCompliance q={licenses} />
+        {/* one row: AI governance (6) + Software licenses (6); without the AI card, licenses takes the whole row */}
+        {showAi && <AiGovernanceLens q={ai} />}
+        <LicenseCompliance q={licenses} half={showAi} />
       </div>
       </div>
     </div>

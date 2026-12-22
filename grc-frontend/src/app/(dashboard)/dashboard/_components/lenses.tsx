@@ -597,14 +597,16 @@ export function CtemProgramme({ q }: { q: Qs<Ctem> }) {
 // unlicensed count is still surfaced — that is the figure an auditor asks for first. "Unlicensed" counts
 // INSTALLS (a product on 3 hosts is 3). `under_licensed` is the backend's second name for over_deployed
 // (same count), so it is never shown or added a second time. Money arrives in the tenant's primary currency.
-export function LicenseCompliance({ q }: { q: Qs<LicenseSummary> }) {
+/** half: shares its row with the AI governance card (6 of 12 columns, its four parts as 2 × 2). */
+export function LicenseCompliance({ q, half = false }: { q: Qs<LicenseSummary>; half?: boolean }) {
   const s = q.data;
   let body: ReactNode;
   if (q.isLoading) body = <Loading rows={4} />;
   else if (!s) body = <Unavailable what="License compliance" href="/licenses" />;
-  else if (!s.tracked_products) body = (
+  // nothing found installed and no license entered: the only case with nothing to show
+  else if (!s.tracked_products && !s.unlicensed_count && !s.entitlement_lines) body = (
     <Empty icon={<KeyRound size={16} />}
-      title={s.unlicensed_count ? `${plural(s.unlicensed_count, 'installed copy', 'installed copies')} ${s.unlicensed_count === 1 ? 'has' : 'have'} no license on record` : 'No licenses tracked yet'}
+      title="No licenses tracked yet"
       body="Record the software licenses you own and CAIVA compares them with what scans found installed — surfacing unlicensed software, over-deployment and upcoming renewals."
       href="/licenses" cta="Add entitlements" />
   );
@@ -617,27 +619,32 @@ export function LicenseCompliance({ q }: { q: Qs<LicenseSummary> }) {
       { key: 'ok', label: 'Compliant', n: s.compliant, c: BAND.contained.c },
       { key: 'over', label: 'Over-deployed', n: s.over_deployed, c: SEV.critical.c },
     ];
-    const divider = 'xl:border-l xl:border-[#F1F3F7] xl:pl-6';
+    const divider = half ? '' : 'xl:border-l xl:border-[#F1F3F7] xl:pl-6';
+    const rowEnd = half ? 'sm:border-l sm:border-[#F1F3F7] sm:pl-6' : divider;   // 2 × 2: only the right-hand parts get the line
     const coverage = s.assets_with_inventory != null && s.assets_total != null
       ? `Software inventory collected on ${nfmt(s.assets_with_inventory)} of ${nfmt(s.assets_total)} assets. `
       : '';
     body = (
       <div className="flex flex-1 flex-col">
-        <div className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2 xl:grid-cols-4">
+        <div className={`grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2 ${half ? '' : 'xl:grid-cols-4'}`}>
           <div className="min-w-0">
             <Eyebrow>Compliance</Eyebrow>
             <p className="m-0 mt-1 flex flex-wrap items-baseline gap-x-2">
               <span className="text-[30px] font-semibold leading-none tabular-nums text-[#0F172A]">{s.compliance_pct == null ? '—' : `${Math.round(s.compliance_pct)}%`}</span>
-              <span className="text-[11.5px] text-[#64748B]">{nfmt(s.compliant)} of {plural(s.tracked_products, 'product')} compliant</span>
+              <span className="text-[11.5px] text-[#64748B]">{s.tracked_products ? `${nfmt(s.compliant)} of ${plural(s.tracked_products, 'product')} compliant` : 'no purchased license entered yet'}</span>
             </p>
             <div className="mt-3"><StackBar parts={parts} label="Tracked products by license status" height={12} /></div>
-            <div className="mt-2.5"><PartLegend parts={parts} total={s.tracked_products} /></div>
+            {s.tracked_products
+              ? <div className="mt-2.5"><PartLegend parts={parts} total={s.tracked_products} /></div>
+              : <p className="m-0 mt-2.5 text-[11.5px] leading-[1.5] text-[#64748B]">Fills in once you add the licenses you own. <Link href="/licenses" className="font-semibold text-[#005B96] hover:underline">Add licenses</Link></p>}
           </div>
 
-          <div className={`min-w-0 ${divider}`}>
-            <Eyebrow className="mb-1">Exposure</Eyebrow>
+          <div className={`min-w-0 ${rowEnd}`}>
+            <Eyebrow className="mb-1">Unlicensed &amp; exposure</Eyebrow>
             <StatRows rows={[
               { label: 'Unlicensed installs', tip: 'Installations with no valid entitlement on record', n: s.unlicensed_count, c: SEV.critical.ink },
+              ...(s.unlicensed_products != null ? [{ label: 'Products with no license', tip: 'Different software products found installed with no license on record', n: s.unlicensed_products, c: SEV.high.ink }] : []),
+              ...(s.unlicensed_assets != null ? [{ label: 'Assets with unlicensed software', n: s.unlicensed_assets }] : []),
               { label: 'Over-deployed products', tip: 'More installed than entitled', n: s.over_deployed, c: SEV.critical.ink },
             ]} />
             <p className="m-0 mt-1.5 text-[11px] leading-[1.45] text-[#64748B]">
@@ -647,6 +654,19 @@ export function LicenseCompliance({ q }: { q: Qs<LicenseSummary> }) {
                   ? <>Shortfall to cover: <b className="font-semibold text-[#0F172A]">{money(exposure, cur, true)}</b>{unpriced ? ` (+${nfmt(unpriced)} unpriced)` : ''}</>
                   : unpriced ? `${nfmt(unpriced)} shortfall${unpriced === 1 ? '' : 's'} can’t be priced — no unit cost recorded.` : ''}
             </p>
+            {!!s.top_unlicensed?.length && (
+              <div className="mt-2">
+                <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#94A3B8]">Most installed with no license</p>
+                <ul className="m-0 mt-1 list-none p-0">
+                  {s.top_unlicensed.slice(0, 3).map((t) => (
+                    <li key={t.name} className="flex items-baseline gap-1.5 py-[3px] text-[11.5px]" title={`${t.name}: ${nfmt(t.installs)} installs on ${plural(t.assets, 'asset')}`}>
+                      <Link href={`/licenses?view=unlicensed&f.q=${encodeURIComponent(t.name)}`} className="min-w-0 flex-1 truncate text-[#334155] hover:text-[#005B96] hover:underline">{t.name}</Link>
+                      <b className="shrink-0 font-semibold tabular-nums text-[#0F172A]">{nfmt(t.installs)}</b>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
 
           <div className={`min-w-0 ${divider}`}>
@@ -662,7 +682,7 @@ export function LicenseCompliance({ q }: { q: Qs<LicenseSummary> }) {
             </p>
           </div>
 
-          <div className={`min-w-0 ${divider}`}>
+          <div className={`min-w-0 ${rowEnd}`}>
             <Eyebrow className="mb-2">Spend &amp; savings</Eyebrow>
             <div className="grid grid-cols-2 gap-3">
               <Figure label="Annual spend" value={s.annual_spend > 0 ? money(s.annual_spend, cur, true) : '—'} sub={s.annual_spend > 0 ? 'from unit costs recorded' : 'no unit costs recorded'} />
@@ -681,7 +701,7 @@ export function LicenseCompliance({ q }: { q: Qs<LicenseSummary> }) {
     );
   }
   return (
-    <Card title="Software license compliance" sub="Licenses owned vs software found installed" href="/licenses" cta="Open Licenses" busy={busyOf(q)} className="md:col-span-2 xl:col-span-12" aside={<NotFiltered />}>
+    <Card title="Software license compliance" sub="Licenses owned vs software found installed" href="/licenses" cta="Open Licenses" busy={busyOf(q)} className={`md:col-span-2 ${half ? 'xl:col-span-6' : 'xl:col-span-12'}`} aside={<NotFiltered />}>
       {body}
     </Card>
   );

@@ -1338,8 +1338,27 @@ def compute_summary(db: Session, tenant_id: int) -> Dict[str, Any]:
                              for ev, l in upcoming[:5]],
         "assets_total": st.stats.get("assets"),
         "assets_with_inventory": st.stats.get("assets_with_inventory"),
+        **_unlicensed_top(db, tenant_id),
         "as_of": now.isoformat(),
     }
+
+
+TOP_UNLICENSED = 5
+
+
+def _unlicensed_top(db: Session, tenant_id: int) -> Dict[str, Any]:
+    """For the dashboard card: how many products have installs with no license on record, how many assets hold
+    them, and the biggest ones. shortcut: grouped on the detected name, so version variants of one product count
+    apart here (the register merges them); upgrade to _unlicensed_aggregates if the card must match it exactly."""
+    A = LicenseAssignment
+    base = db.query(A).filter(A.tenant_id == tenant_id, A.entitlement_id.is_(None))
+    products = base.with_entities(func.count(func.distinct(A.detected_name))).scalar() or 0
+    assets = base.with_entities(func.count(func.distinct(A.asset_id))).scalar() or 0
+    n = func.count(A.id)
+    top = (base.with_entities(A.detected_name, n, func.count(func.distinct(A.asset_id)))
+           .group_by(A.detected_name).order_by(n.desc(), A.detected_name).limit(TOP_UNLICENSED).all())
+    return {"unlicensed_products": int(products), "unlicensed_assets": int(assets),
+            "top_unlicensed": [{"name": name or "Unknown", "installs": int(c), "assets": int(a)} for name, c, a in top]}
 
 
 # ── the register (GET /licenses) ────────────────────────────────────────────

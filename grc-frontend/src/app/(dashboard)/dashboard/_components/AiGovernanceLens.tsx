@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * AI governance lens for the Performance dashboard: one full-width row (its own 12 columns, so no other row moves).
+ * AI governance lens for the Performance dashboard: half a row (6 of 12 columns), beside Software licenses.
  *
  * Source: GET /ai-inventory/overview, the same call and cache key as the AI Overview page, so every number
  * matches that screen. Parts the viewer may not see (evaluations, gateway: assets:ai_governance:view) are
@@ -19,8 +19,9 @@ import { NotFiltered } from './ix';
 import { busyOf, type Qs } from './lenses';
 
 const HREF = '/ai/overview';
-const SPAN = 'md:col-span-2 xl:col-span-12';
-const DIVIDER = 'xl:border-l xl:border-[#F1F3F7] xl:pl-6';
+// Half a row: it shares the row with Software licenses, its four parts as 2 × 2 (left line on the right-hand parts only).
+const SPAN = 'md:col-span-2 xl:col-span-6';
+const DIVIDER = 'sm:border-l sm:border-[#F1F3F7] sm:pl-6';
 
 export function AiGovernanceLens({ q }: { q: Qs<AiOverview> & { error?: unknown } }) {
   const code = (q.error as { response?: { status?: number } } | undefined)?.response?.status;
@@ -63,10 +64,9 @@ function Parts({ d }: { d: AiOverview }) {
   const decided = parts.reduce((s, p) => s + p.n, 0);
   const gw = d.gateway;
   const ev = d.evaluations;
-  const cols = d.governance ? 'xl:grid-cols-4' : 'xl:grid-cols-2';
   return (
     <div className="flex flex-1 flex-col">
-      <div className={`grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2 ${cols}`}>
+      <div className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2">
         <div className="min-w-0">
           <Eyebrow>AI found</Eyebrow>
           <p className="m-0 mt-1 flex flex-wrap items-baseline gap-x-2">
@@ -90,7 +90,7 @@ function Parts({ d }: { d: AiOverview }) {
         </div>
 
         {d.governance && (
-          <div className={`min-w-0 ${DIVIDER}`}>
+          <div className="min-w-0">
             <Eyebrow className="mb-2">AI gateway · last 7 days</Eyebrow>
             {gw?.totals.requests ? (
               <div className="grid grid-cols-2 gap-3">

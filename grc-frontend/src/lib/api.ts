@@ -4479,6 +4479,10 @@ export interface LicenseSummary {
   /** Coverage: how many assets actually have a software inventory behind these numbers. */
   assets_total?: number | null;
   assets_with_inventory?: number | null;
+  /** installs with no license on record: distinct products, assets holding them, the biggest products */
+  unlicensed_products?: number;
+  unlicensed_assets?: number;
+  top_unlicensed?: { name: string; installs: number; assets: number }[];
   as_of?: string;
 }
 

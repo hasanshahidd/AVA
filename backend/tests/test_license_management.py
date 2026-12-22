@@ -222,7 +222,9 @@ def test_unlicensed_install_has_no_entitlement_and_is_listed(db):
     u = out["unlicensed"][0]
     assert (u["name"], u["install_count"], u["publisher"]) == ("Acme Draw 4", 2, "Acme Corp")
     assert [a["name"] for a in u["assets"]] == ["pc0", "pc1"] and u["reason"] == "no_entitlement"
-    assert S.compute_summary(db, TID)["unlicensed_count"] == 2
+    s = S.compute_summary(db, TID)
+    assert s["unlicensed_count"] == 2 and s["unlicensed_products"] == 1 and s["unlicensed_assets"] == 2
+    assert s["top_unlicensed"] == [{"name": "Acme Draw 4", "installs": 2, "assets": 2}]   # the dashboard card's list
     rows = db.query(LicenseAssignment).filter(LicenseAssignment.entitlement_id.is_(None)).all()
     assert len(rows) == 2
 
