@@ -22,6 +22,8 @@ def _v(id_, asset, comp, tenant=1, source="software:cpe", status="open", prefix=
 
 def test_only_matches_the_current_matcher_rejects_are_closed(monkeypatch):
     monkeypatch.setattr(rc, "_DONE", {})
+    again = []
+    monkeypatch.setattr(rc, "_queue_rematch", lambda db, tid, ids: again.append((tid, sorted(ids))))
     engine = create_engine("sqlite://")
     for m in (ITAsset, Vulnerability):
         m.__table__.create(engine)
@@ -49,6 +51,7 @@ def test_only_matches_the_current_matcher_rejects_are_closed(monkeypatch):
     status = {v.id: v.status for v in db.query(Vulnerability).all()}
     assert status == {1: "auto_closed_fixed", 2: "open", 3: "open", 4: "open", 5: "accepted",
                       6: "open", 7: "open", 8: "open"}
+    assert again == [(1, [286])]       # Chrome still looked up, never seen by this matcher: matched again; not the Linux box
     v = db.get(Vulnerability, 1)
     assert v.closed_by == "MATCHER_RECHECK" and v.closure_evidence["basis"] == "software_not_matched_any_more"
     assert v.closure_evidence["asset_id"] == 286 and v.closed_at is not None
@@ -64,6 +67,7 @@ def test_linux_package_lists_are_recognised():
 def test_one_load_goes_through_every_batch(monkeypatch):
     """The first 500 rows can all be kept (a Linux host's packages): the load must still reach the rows after them."""
     monkeypatch.setattr(rc, "_DONE", {})
+    monkeypatch.setattr(rc, "_queue_rematch", lambda *a: None)
     monkeypatch.setattr(rc, "BATCH", 2)
     engine = create_engine("sqlite://")
     for m in (ITAsset, Vulnerability):
@@ -79,3 +83,51 @@ def test_one_load_goes_through_every_batch(monkeypatch):
 
     assert rc.close_stale_software_matches(db, [1]) == 3 and rc._DONE[1] is None
     assert rc.close_stale_software_matches(db, [1]) == 0
+
+
+def test_only_programs_not_seen_by_this_matcher_are_matched_again():
+    from datetime import timedelta
+    assets = {286: ("windows", [CHROME, CRD]), 123: ("linux", [DEB])}
+    old, new = rc._STARTED - timedelta(hours=15), rc._STARTED + timedelta(minutes=1)
+    rows = [(1, "AIPT-REPO-286-grype-0001", "Google Chrome@120.0.6099.71", new),      # seen by this matcher
+            (2, "AIPT-REPO-123-grype-0002", "firefox@120.0+build1-0ubuntu1", old)]    # distro list: never
+    assert rc._judge(rows, assets) == ([], set())
+    rows.append((3, "AIPT-REPO-286-grype-0003", "Google Chrome@120.0.6099.71", old))
+    rows.append((4, "AIPT-REPO-286-grype-0004", "Chrome Remote Desktop@1.0", old))
+    assert rc._judge(rows, assets) == ([4], {286})
+
+
+def test_matching_again_uses_the_scan_matcher_one_asset_at_a_time(monkeypatch):
+    from grc.modules.pentest import service
+    monkeypatch.setattr(rc, "_REMATCHED", set())
+    engine = create_engine("sqlite://")
+    ITAsset.__table__.create(engine)
+    db = sessionmaker(bind=engine)()
+    db.add_all([ITAsset(id=286, tenant_id=1, name="pc", asset_type="workstation", host_name="pc1"),
+                ITAsset(id=287, tenant_id=1, name="pc2", asset_type="workstation", ip_address="10.0.0.7")])
+    db.commit()
+    calls = []
+
+    def match(db_, tid, aid, target):
+        calls.append((tid, aid, target))
+        if aid == 286:
+            raise RuntimeError("grype down")      # one failure does not stop the next asset
+        return 0
+    monkeypatch.setattr(service, "_software_cve_findings", match)
+    monkeypatch.setattr(service, "_enrich_cve_metadata", lambda *a: 0)
+    rc._rematch(engine, [(1, 286), (1, 287), (2, 287), (1, 999)])   # wrong tenant / gone: skipped
+    assert calls == [(1, 286, "pc1"), (1, 287, "10.0.0.7")]
+
+
+def test_a_cve_naming_no_affected_version_is_not_proof():
+    """grype's own answer (offline DB, Firefox 162.0.1 / Node.js 24.19.0): CVE-2007-2176 names every Firefox
+    ("none (unknown)"), so it is dropped; a CVE with a version range is kept."""
+    from grc.modules.pentest import sw_match
+
+    def hit(cve, art, rng, cpe):
+        return {"vulnerability": {"id": cve}, "artifact": {"name": art},
+                "matchDetails": [{"type": "cpe-match", "found": {"versionConstraint": rng, "cpes": [cpe]}}]}
+    doc = {"matches": [hit("CVE-2007-2176", "Mozilla Firefox", "none (unknown)", "cpe:2.3:a:mozilla:firefox:*:*:*:*:*:*:*:*"),
+                       hit("CVE-2026-111497", "Node.js", ">= 23.0.0, < 24.22.1 (unknown)",
+                           "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*")]}
+    assert [m["vulnerability"]["id"] for m in sw_match.proven(doc, "windows")["matches"]] == ["CVE-2026-111497"]
