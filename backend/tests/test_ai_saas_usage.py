@@ -121,13 +121,14 @@ def test_governance_permission_gates():
     from grc.modules.ai_inventory.router import saas_router
     from grc.permissions import PERMISSION_MATRIX
     sub = next(s for m in PERMISSION_MATRIX if m["module"] == "assets" for s in m["submodules"] if s["name"] == "ai_governance")
-    assert sub["actions"] == ["view", "view_users"]
+    assert sub["actions"] == ["view", "view_users", "manage"]   # manage: change the AI registers (ai_systems)
     gates = {}
     for r in saas_router.routes:
         dep = r.dependant.dependencies[0].call
         gates[r.path] = dep.__closure__[0].cell_contents
     assert gates == {"/ai-inventory/saas": "assets:ai_governance:view",
                      "/ai-inventory/saas/users": "assets:ai_governance:view_users",
+                     "/ai-inventory/shadow": "assets:ai_governance:view",
                      "/ai-inventory/settings": "admin:settings:edit"}
 
 

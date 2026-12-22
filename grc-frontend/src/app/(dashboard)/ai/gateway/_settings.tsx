@@ -133,6 +133,10 @@ function GuardrailsCard({ feature }: { feature: string }) {
         </span>
         <Link href="/admin/ai-guardrails" className={btn} style={{ borderColor: T.base, color: T.base }}>Open AI guardrails →</Link>
       </div>
+      <p className="border-t px-4 py-2 text-[12.5px]" style={{ borderColor: T.line, color: T.ink2 }} data-own-rules-link>
+        Pakistani data (CNIC, NTN, passport, mobile numbers, names) is hidden here too, and your own words and patterns can hide or stop a call:{' '}
+        <Link href="/admin/ai-guardrails#own-rules" className="font-semibold hover:underline" style={{ color: T.base }}>Your own block rules</Link>.
+      </p>
     </Box>
   );
 }

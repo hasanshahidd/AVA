@@ -1,0 +1,13 @@
+openapi: 3.0.3
+info: {title: Payments Service, version: "2.0"}
+servers:
+  - url: https://payments.bank.test/payments
+paths:
+  /v2/accounts:
+    get: {responses: {"200": {description: ok}}}
+  /v2/accounts/{id}:
+    get: {responses: {"200": {description: ok}}}
+  /v2/accounts/{id}/close:
+    post: {responses: {"200": {description: ok}}}
+  /v2/accounts/{id}/statements:
+    get: {responses: {"200": {description: ok}}}

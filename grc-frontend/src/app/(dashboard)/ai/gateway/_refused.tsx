@@ -15,6 +15,7 @@ import { Empty, Failed, Loading, TD, TH, btn, compact, when } from '@/components
 const PAGE_SIZE = 25;
 const REASON_COLOR: Record<RefusalReason, string> = {
   invalid_key: '#64748B', unknown_key: '#B45309', key_revoked: '#B91C1C', key_expired: '#B45309', pc_blocked: '#7C3AED',
+  mcp_server: '#0E7490', mcp_tool: '#0E7490',
 };
 
 export function RefusedTable({ range, keyId, q }: { range: Range; keyId?: string; q?: string }) {

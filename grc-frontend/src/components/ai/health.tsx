@@ -17,6 +17,8 @@ export type HealthRow = {
   p50_ms: number | null; p95_ms: number | null; p99_ms: number | null; ttft_p50_ms: number | null;
   tokens_per_s: number | null; baseline_p50_ms: number | null; last_success: string | null; last_error: string | null;
   blocked?: number;
+  /** AI gateway: calls a backup answered or tried (route), or failed tries a backup took over (account, model) */
+  failovers?: number;
 };
 
 const STATUS: Record<HealthStatus, { label: string; c: string; bg: string; dot: string }> = {

@@ -20,8 +20,8 @@ GROUPS: List[Tuple[str, str, str]] = [
 # default feature scope ("all" or a list of feature keys)
 GUARDRAILS: List[Dict] = [
     dict(key="pii", group="input", label="Hide personal data",
-         description="Finds names, e-mail addresses, phone numbers, national ID and card numbers and replaces them "
-                     "before the text leaves CAIVA.",
+         description="Finds names (also Pakistani names in English or Urdu script), e-mail addresses, phone numbers, "
+                     "CNIC, NTN, passport, IBAN and card numbers and replaces them before the text leaves CAIVA.",
          modes=["block", "redact", "warn", "log"], enabled=True, mode="redact", locked=True,
          powered_by="Microsoft Presidio (spaCy en_core_web_sm)", features="all"),
     dict(key="secrets", group="input", label="Hide passwords and keys",
@@ -29,6 +29,12 @@ GUARDRAILS: List[Dict] = [
                      "them before the text leaves CAIVA.",
          modes=["block", "redact", "warn", "log"], enabled=True, mode="redact", locked=True,
          powered_by="Microsoft Presidio pattern recognizers (rules in the NeMo rail config)", features="all"),
+    # Each rule sets its own action (hide or stop); the row's mode is not used.
+    dict(key="own_rules", group="input", label="Your own block rules",
+         description="Words and patterns your organisation names (project code names, internal terms, its own ID "
+                     "formats). Each rule either hides what it finds or stops the request.",
+         modes=["redact"], enabled=True, mode="redact", locked=False,
+         powered_by="CAIVA (Python regex, checked for safe patterns, with a time limit)", features="all"),
     dict(key="injection", group="input", label="Stop prompt attacks",
          description="Stops text that tries to override CAIVA's instructions (\"ignore previous instructions\", "
                      "role-play jailbreaks, hidden system prompts), including text hidden inside scan data.",
@@ -100,6 +106,7 @@ FEATURES: List[Tuple[str, str, Tuple[str, ...]]] = [
     ("network_assistant", "Network assistant (Ask about your network)", ("modules/netsvc/",)),
     ("llm_evaluations", "LLM evaluations (observed, not enforced)", ("modules/ai_evaluations/",)),
     ("customer_gateway", "Customer AI gateway (your apps' calls)", ()),
+    ("customer_mcp", "Customer MCP gateway (your apps' tool calls)", ()),
     ("guardrail_test", "Guardrail test (Administration)", ()),
     ("guardrail_self_check", "Guardrail self-check (optional)", ()),
     ("other", "Other AI use", ()),

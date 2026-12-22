@@ -11,10 +11,11 @@ Required role permissions: securityhub:GetFindings, sts:GetCallerIdentity.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from .api_gateway_base import GatewayApi, api_discovery_on, owner_from, upsert_found_apis
 from .aws_inspector import AwsInspectorConnector, _try_import_boto3
 from .base import CloudFinding, ConnectorSyncResult, ext_id, norm_severity, upsert_findings
 
@@ -41,6 +42,7 @@ class AwsSecurityHubConnector(AwsInspectorConnector):
         "role_arn": "arn:aws:iam::<your-aws-account>:role/CAIVA-SecurityHub-Reader",
         "external_id": "",
         "regions": ["us-east-1"],
+        "api_discovery": True,
     }
 
     def fetch_findings(self) -> List[CloudFinding]:
@@ -49,12 +51,16 @@ class AwsSecurityHubConnector(AwsInspectorConnector):
             raise RuntimeError("boto3_not_installed")
         session = boto3.Session(**self._assume_role(boto3))
         out: List[CloudFinding] = []
+        self.apis: Dict[str, GatewayApi] = {}  # API resources named in the findings (API discovery)
         for region in self.credentials.get("regions") or []:
             hub = session.client("securityhub", region_name=region)
             pages = hub.get_paginator("get_findings").paginate(
                 Filters=_FILTERS, PaginationConfig={"PageSize": 100, "MaxItems": _MAX_FINDINGS - len(out)})
             for page in pages:
-                out.extend(_to_finding(f, region) for f in page.get("Findings", []))
+                for f in page.get("Findings", []):
+                    out.append(_to_finding(f, region))
+                    apis = [api_of(r, region) for r in f.get("Resources") or []]
+                    self.apis.update((a.resource_id, a) for a in apis if a)
             if len(out) >= _MAX_FINDINGS:
                 break
         return out
@@ -67,7 +73,47 @@ class AwsSecurityHubConnector(AwsInspectorConnector):
             result.errors.append(f"fetch:{str(exc)[:200]}")
             return result
         result.extra["fetched"] = len(findings)
-        return upsert_findings(db, self.connector_id, self.provider, self.vendor, findings, result)
+        result = upsert_findings(db, self.connector_id, self.provider, self.vendor, findings, result)
+        if getattr(self, "apis", None) and api_discovery_on(self.credentials, default=True):
+            from ....models import CloudConnector
+            row = db.query(CloudConnector).filter(CloudConnector.id == self.connector_id).first()
+            if row:
+                result.extra["api_discovery"] = upsert_found_apis(db, row.tenant_id, self.provider, self.display_label,
+                                                                  list(self.apis.values()))
+        return result
+
+
+def _execute_api(api_id: str, region: str, stage: str = "") -> str:
+    return f"https://{api_id}.execute-api.{region}.amazonaws.com/{'' if stage == '$default' else stage}".rstrip("/")
+
+
+def api_of(res: Dict[str, Any], region: str) -> Optional[GatewayApi]:
+    """An API named by an ASFF resource: API Gateway REST / HTTP / WebSocket API or stage, AppSync GraphQL API.
+    Base URLs match the AWS API Gateway connector's (execute-api host + stage), so both land on one asset."""
+    rtype, rid = res.get("Type") or "", str(res.get("Id") or "")
+    region = res.get("Region") or region
+    d = ((res.get("Details") or {}).get(rtype)) or {}
+    parts = rid.split("/")  # arn:aws:apigateway:<region>::/restapis|apis/<id>[/stages/<stage>]
+    base = name = version = auth = None
+    if rtype == "AwsApiGatewayV2Api":
+        base, name, version = d.get("ApiEndpoint"), d.get("Name"), d.get("Version")
+    elif rtype == "AwsApiGatewayRestApi":
+        base, name, version = (_execute_api(d["Id"], region) if d.get("Id") else None), d.get("Name"), d.get("Version")
+    elif rtype in ("AwsApiGatewayStage", "AwsApiGatewayV2Stage") and "stages" in parts:
+        i = parts.index("stages")
+        stage = d.get("StageName") or (parts[i + 1] if len(parts) > i + 1 else "")
+        base, name = (_execute_api(parts[i - 1], region, stage) if i >= 1 else None), f"{parts[i - 1]} {stage}".strip()
+    elif rtype == "AwsAppSyncGraphQlApi":
+        api_id = d.get("ApiId") or d.get("Id")
+        base = f"https://{api_id}.appsync-api.{region}.amazonaws.com/graphql" if api_id else None
+        name, auth = d.get("Name"), d.get("AuthenticationType")
+    else:
+        return None
+    types = (d.get("EndpointConfiguration") or {}).get("Types") or []
+    return GatewayApi(resource_id=rid or str(base), name=name or rid.rsplit("/", 1)[-1], base_url=base,
+                      version=version or None, auth_type=auth, owner=owner_from(res.get("Tags")),
+                      internet_facing=(None if not types else "PRIVATE" not in types),
+                      details={"resource_type": rtype, "region": region}, raw=res)
 
 
 def _to_finding(f: Dict[str, Any], region: str) -> CloudFinding:

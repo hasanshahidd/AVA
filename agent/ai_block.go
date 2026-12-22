@@ -11,6 +11,13 @@
 // "Also block on Linux and Mac" switch is on) stop the processes and remove the execute permission from the tool's
 // program files, putting the saved mode back exactly on unblock (ai_block_posix.go).
 //
+// 1.5.4: an item with mode "deny_run" (the admin chose "Stop + keep stopped") also denies Everyone the right to run
+// each of its program files that sits in the tool's own folder (icacls /deny *S-1-1-0:(X), the Windows twin of the
+// Linux/Mac chmod -x), and only processes running from that folder are stopped. Unblock, or the mode dropped, removes
+// the deny again. An agent without administrator rights reports "needs_admin" instead of failing.
+//
+// Every name this leaves on a PC (firewall rules) starts with blockRulePrefix: the bank build renames that one constant.
+//
 // What was done is kept next to agent.json (ai-block.json, with full program paths: they stay on this PC) and only
 // changes are posted to /api/agents/ai-block-results (program FILE names only). A pass runs when the list changes,
 // and every 5 minutes while something is blocked, to stop a relaunched tool and cover a newly installed one.
@@ -43,13 +50,16 @@ const (
 )
 
 const (
-	blockNotWindows = "Blocking works on Windows PCs only for now. This PC reports the tool but does not block it."
-	blockNotFound   = "Not found on this PC: no running program and no program in its install folder."
+	blockDenyRun       = "deny_run"
+	blockNeedsAdminWin = "needs admin: the CAIVA agent must run as administrator (the installer runs it as LocalSystem) to block programs. Reinstall it with the CAIVA installer."
+	blockNotWindows    = "Blocking works on Windows PCs only for now. This PC reports the tool but does not block it."
+	blockNotFound      = "Not found on this PC: no running program and no program in its install folder."
 )
 
 type blockWant struct {
 	Key  string `json:"key"`
 	Name string `json:"name"`
+	Mode string `json:"mode,omitempty"` // 1.5.4: "deny_run" = also keep its programs from starting
 }
 
 // blockApplied is what this PC did for one key (persisted).
@@ -58,6 +68,7 @@ type blockApplied struct {
 	Detail   string            `json:"detail,omitempty"`
 	Programs []string          `json:"programs,omitempty"` // full paths: never sent
 	Modes    map[string]uint32 `json:"modes,omitempty"`    // Linux/macOS: path -> its mode before the block
+	Denied   []string          `json:"denied,omitempty"`   // Windows: programs denied the right to run (full paths)
 }
 
 type blockResult struct {
@@ -74,6 +85,9 @@ type blocker interface {
 	ruleExists(name string) bool
 	addRule(name, exe string) error
 	delRule(name string) error
+	own(key, exe string) bool // runs from the tool's own folder (never a program that only shares its name)
+	denyRun(exe string) error
+	allowRun(exe string) error
 }
 
 // blockRuleName: the firewall rule name for a catalogue key (letters, digits, . _ - only).
@@ -124,15 +138,18 @@ func blockReconcile(goos string, want []blockWant, applied map[string]blockAppli
 	report := func(key string, a blockApplied) {
 		prev, had := applied[key]
 		next[key] = a
-		if !had || prev.State != a.State || !blockSame(prev.Programs, a.Programs) || (a.State == "failed" && prev.Detail != a.Detail) {
+		if !had || prev.State != a.State || !blockSame(prev.Programs, a.Programs) || !blockSame(prev.Denied, a.Denied) ||
+			(a.State == "failed" && prev.Detail != a.Detail) {
 			out = append(out, blockResult{Key: key, State: a.State, Detail: a.Detail, Programs: blockNames(a.Programs)})
 		}
 	}
 	wanted := map[string]bool{}
+	deny := map[string]bool{}
 	keys := []string{}
 	for _, w := range want {
 		if w.Key != "" && !wanted[w.Key] {
 			wanted[w.Key] = true
+			deny[w.Key] = w.Mode == blockDenyRun
 			keys = append(keys, w.Key)
 		}
 	}
@@ -149,11 +166,16 @@ func blockReconcile(goos string, want []blockWant, applied map[string]blockAppli
 			continue
 		}
 		a := applied[k]
-		if goos == "windows" && (a.State == "blocked" || a.State == "failed") {
+		if goos == "windows" && (a.State == "blocked" || a.State == "failed" || (a.State == "needs_admin" && len(a.Programs) > 0)) {
+			if left, err := blockAllowAll(b, a.Denied); err != nil {
+				report(k, blockApplied{State: "failed", Detail: "Could not let the program run again: " + err.Error(), Programs: a.Programs, Denied: left})
+				continue
+			}
 			name := blockRuleName(k)
 			if b.ruleExists(name) {
 				if err := b.delRule(name); err != nil {
 					report(k, blockApplied{State: "failed", Detail: "Could not remove the block: " + err.Error(), Programs: a.Programs})
+					// the deny-run entries were already removed above: nothing left to record for them
 					continue
 				}
 			}
@@ -177,12 +199,18 @@ func blockReconcile(goos string, want []blockWant, applied map[string]blockAppli
 	exes, pids, err := b.find(keys)
 	if err != nil {
 		for _, k := range keys {
-			report(k, blockApplied{State: "failed", Detail: "Could not list the programs: " + err.Error(), Programs: applied[k].Programs})
+			// keep what is denied: it must still be undone when the tool is allowed again
+			report(k, blockApplied{State: "failed", Detail: "Could not list the programs: " + err.Error(), Programs: applied[k].Programs,
+				Denied: applied[k].Denied})
 		}
 		return next, out
 	}
 	for _, k := range keys {
-		for _, pid := range pids[k] {
+		for i, pid := range pids[k] {
+			// keep stopped: only a process from the tool's own folder (find lists a process's pid and path in step)
+			if deny[k] && (i >= len(exes[k]) || !b.own(k, exes[k][i])) {
+				continue
+			}
 			_ = b.kill(pid) // a process that already ended is fine; the firewall rule still blocks it
 		}
 		progs := blockUniq(exes[k])
@@ -195,6 +223,8 @@ func blockReconcile(goos string, want []blockWant, applied map[string]blockAppli
 			continue
 		}
 		if prev.State == "blocked" && blockSame(prev.Programs, progs) {
+			denied, err := blockDenyPass(b, k, progs, prev.Denied, deny[k])
+			report(k, blockDenyResult(progs, denied, err))
 			continue
 		}
 		name := blockRuleName(k)
@@ -215,11 +245,97 @@ func blockReconcile(goos string, want []blockWant, applied map[string]blockAppli
 			}
 		}
 		if len(errs) > 0 {
-			report(k, blockApplied{State: "failed", Programs: progs,
+			report(k, blockApplied{State: "failed", Programs: progs, Denied: prev.Denied,
 				Detail: fmt.Sprintf("Firewall rule added for %d of %d programs. %s", added, len(progs), errs[0])})
 			continue
 		}
-		report(k, blockApplied{State: "blocked", Programs: progs})
+		denied, err := blockDenyPass(b, k, progs, prev.Denied, deny[k])
+		report(k, blockDenyResult(progs, denied, err))
+	}
+	return next, out
+}
+
+// blockDenyPass (Windows, every pass): with keep-stopped on, deny each program from the tool's own folder the right
+// to run (re-applied each pass, so a deny removed on the PC comes back); programs denied before but no longer wanted
+// (mode dropped, program gone from the list) may run again. Returns what is denied now.
+func blockDenyPass(b blocker, key string, progs, before []string, on bool) ([]string, error) {
+	var denied []string
+	var first error
+	if on {
+		for _, exe := range progs {
+			if !b.own(key, exe) {
+				continue
+			}
+			if err := b.denyRun(exe); err != nil {
+				if first == nil {
+					first = fmt.Errorf("%s: %w", blockBase(exe), err)
+				}
+				continue
+			}
+			denied = append(denied, exe)
+		}
+	}
+	var drop []string
+	for _, exe := range before {
+		if !blockHas(denied, exe) {
+			drop = append(drop, exe)
+		}
+	}
+	left, err := blockAllowAll(b, drop)
+	if first == nil {
+		first = err
+	}
+	return blockUniq(append(denied, left...)), first
+}
+
+func blockDenyResult(progs, denied []string, err error) blockApplied {
+	a := blockApplied{State: "blocked", Programs: progs, Denied: denied}
+	if err != nil {
+		a.State, a.Detail = "failed", "Blocked from the network, but not every program could be kept from starting. "+err.Error()
+	}
+	return a
+}
+
+// blockAllowAll removes our deny from each program; a program that is gone needs nothing. Returns the ones left.
+func blockAllowAll(b blocker, exes []string) ([]string, error) {
+	var left []string
+	var first error
+	for _, exe := range exes {
+		if err := b.allowRun(exe); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			left = append(left, exe)
+			if first == nil {
+				first = fmt.Errorf("%s: %w", blockBase(exe), err)
+			}
+		}
+	}
+	return left, first
+}
+
+func blockHas(list []string, s string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// blockNeedsAdmin: a Windows agent without administrator rights changes nothing and says so for every wanted tool
+// (what an earlier, elevated run did stays recorded, so it can still be removed later).
+func blockNeedsAdmin(want []blockWant, applied map[string]blockApplied) (map[string]blockApplied, []blockResult) {
+	next := map[string]blockApplied{}
+	for k, v := range applied {
+		next[k] = v
+	}
+	var out []blockResult
+	for _, w := range want {
+		a := applied[w.Key]
+		if w.Key == "" || a.State == "needs_admin" {
+			continue
+		}
+		a.State, a.Detail = "needs_admin", blockNeedsAdminWin
+		next[w.Key] = a
+		out = append(out, blockResult{Key: w.Key, State: a.State, Detail: a.Detail})
 	}
 	return next, out
 }
@@ -243,9 +359,14 @@ func blockStatePath() string { return filepath.Join(filepath.Dir(statePath()), "
 
 // blockLoad: a state file that cannot be read stops the pass: on Linux/macOS it holds the modes to put back, and
 // starting over would record already-changed modes as the originals.
-func blockLoad() (map[string]blockApplied, error) {
+func blockLoad() (map[string]blockApplied, error) { return blockLoadFrom(blockStatePath()) }
+
+// blockSave: see blockSaveTo.
+func blockSave(m map[string]blockApplied) error { return blockSaveTo(blockStatePath(), m) }
+
+func blockLoadFrom(path string) (map[string]blockApplied, error) {
 	m := map[string]blockApplied{}
-	b, err := os.ReadFile(blockStatePath())
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return m, nil
 	}
@@ -253,23 +374,23 @@ func blockLoad() (map[string]blockApplied, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("%s is damaged: %w", blockStatePath(), err)
+		return nil, fmt.Errorf("%s is damaged: %w", path, err)
 	}
 	return m, nil
 }
 
-// blockSave writes a new file and renames it over the old one, so a crash never leaves half a file.
-func blockSave(m map[string]blockApplied) error {
+// blockSaveTo writes a new file and renames it over the old one, so a crash never leaves half a file.
+func blockSaveTo(path string, m map[string]blockApplied) error {
 	b, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	_ = os.MkdirAll(filepath.Dir(blockStatePath()), 0o700)
-	tmp := blockStatePath() + ".tmp"
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, blockStatePath())
+	return os.Rename(tmp, path)
 }
 
 var (
@@ -281,7 +402,7 @@ var (
 func blockSig(want []blockWant, unixOn bool) string {
 	ks := make([]string, 0, len(want))
 	for _, w := range want {
-		ks = append(ks, w.Key)
+		ks = append(ks, w.Key+":"+w.Mode)
 	}
 	sort.Strings(ks)
 	return fmt.Sprintf("%t|%s", unixOn, strings.Join(ks, ","))
@@ -306,7 +427,9 @@ func blockRun(apiToken string, want []blockWant, unixOn bool) {
 	}
 	var next map[string]blockApplied
 	var results []blockResult
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && len(want) > 0 && !agentPrivileged() {
+		next, results = blockNeedsAdmin(want, applied)
+	} else if runtime.GOOS == "windows" {
 		var b blocker = winBlocker{} // unblock only: no catalogue needed
 		if len(want) > 0 {
 			if wb, err := newWinBlocker(apiToken); err != nil {
@@ -357,6 +480,9 @@ func (noBlocker) kill(int) error               { return errors.New("not supporte
 func (noBlocker) ruleExists(name string) bool  { return winBlocker{}.ruleExists(name) }
 func (noBlocker) addRule(string, string) error { return errors.New("not supported") }
 func (noBlocker) delRule(name string) error    { return winBlocker{}.delRule(name) }
+func (noBlocker) own(string, string) bool      { return false }
+func (noBlocker) denyRun(string) error         { return errors.New("not supported") }
+func (noBlocker) allowRun(exe string) error    { return winBlocker{}.allowRun(exe) }
 
 // ─── Windows: processes, install folders, netsh ──────────────────────────────
 
@@ -523,3 +649,34 @@ func (winBlocker) delRule(name string) error {
 	_, err := netsh("delete", "rule", "name="+name)
 	return err
 }
+
+func (w winBlocker) own(key, exe string) bool {
+	return w.idx != nil && blockSafe(exe) && !actionProtected(exe) && actionOwnFolder(w.idx, key, exe)
+}
+
+// icacls runs icacls on one file. *S-1-1-0 is Everyone in every Windows language.
+func icacls(exe string, args ...string) error {
+	if _, err := os.Stat(exe); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), blockCmdTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "icacls", append([]string{exe}, args...)...).CombinedOutput()
+	if err != nil {
+		s := strings.Join(strings.Fields(string(out)), " ")
+		if len(s) > 200 {
+			s = s[:200]
+		}
+		if s == "" {
+			s = err.Error()
+		}
+		return errors.New(s)
+	}
+	return nil
+}
+
+func (winBlocker) denyRun(exe string) error { return icacls(exe, "/deny", "*S-1-1-0:(X)") }
+
+// shortcut: removes every deny entry for Everyone on that file, also one someone set by hand before us; we record our
+// own in ai-block.json, so only files we denied are touched.
+func (winBlocker) allowRun(exe string) error { return icacls(exe, "/remove:d", "*S-1-1-0") }

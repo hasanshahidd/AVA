@@ -925,6 +925,12 @@ export default function AssetDetailPage() {
       <AssetRecordShell asset={asset} overviewData={overviewData} software={softwareProfile?.is_software ? softwareProfile : null} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}
         search={<AssetSearch A={overviewData} asset={asset} advisories={advByAsset?.items} software={!!softwareProfile?.is_software} />}>
             <AgentlessReadingNote assetId={assetId} />
+            {asset?.asset_type === 'api' && (
+              <p className="mb-2 rounded-[8px] border border-[#D6E4EF] bg-[#F3F8FC] px-3 py-2 text-[12px] text-[#334155]" data-api-asset-note>
+                This asset is an API. Its operations, findings by OWASP API Top 10, scans and the code and connectors that found it are in its{' '}
+                <Link href={`/assets?tab=apis&api.pick=${assetId}`} className="font-semibold text-[#005B96] hover:underline">API detail</Link>.
+              </p>
+            )}
             {activeTab === 'overview' && (
               <>
                 {/* External (EASM) assets: scanning-scope authorization sits above

@@ -58,7 +58,9 @@ type usageSource struct {
 	// Recent is read from Recent on first (recent activity shows at once), the older part afterwards. Only for
 	// sources whose lines stand alone (no header).
 	RecentField string `json:"recent_field"`
-	dropOK      map[string]bool
+	// Every: read one file of this source at most every this many seconds (a browser history changes all day long)
+	Every  int `json:"every"`
+	dropOK map[string]bool
 }
 
 type usageSpec struct {
@@ -92,6 +94,14 @@ func usageMarker(f *usageFile) string {
 }
 
 var usageRunning atomic.Bool
+
+// usageReadAt: when a file of a source with Every was last read to its end (only one pass runs at a time).
+var usageReadAt = map[string]time.Time{}
+
+// usageTooSoon: f's source reads at most every Every seconds and its last full read is more recent than that.
+func usageTooSoon(f *usageFile, now time.Time) bool {
+	return f.src.Every > 0 && now.Sub(usageReadAt[f.path]) < time.Duration(f.src.Every)*time.Second
+}
 
 func usageStatePath() string { return filepath.Join(filepath.Dir(statePath()), "ai-usage-state.json") }
 
@@ -785,7 +795,7 @@ func usageRun(apiToken string, deadline time.Time) (bool, error) {
 				return false, err
 			}
 		case "sqlite":
-			if next.Mark[f.path] == usageMarker(f) {
+			if next.Mark[f.path] == usageMarker(f) || usageTooSoon(f, time.Now()) {
 				continue
 			}
 			rows, done, err := usageDBRows(f, next.Cur, spec.StringCap)
@@ -800,6 +810,9 @@ func usageRun(apiToken string, deadline time.Time) (bool, error) {
 			}
 			if err := add(f, rows); err != nil {
 				return false, err
+			}
+			if done && f.src.Every > 0 {
+				usageReadAt[f.path] = time.Now() // only once its rows are on their way: a failed push is retried next pass
 			}
 		default: // jsonl, markdown
 			usageTailFirst(f, &next, recent)

@@ -140,7 +140,7 @@ func TestUnixFailuresAreReportedAndKept(t *testing.T) {
 	f := newFakeUnix()
 	f.err = errors.New(blockNeedsRoot)
 	_, res := blockReconcileUnix(cursor, nil, true, f, f.save)
-	if len(res) != 1 || res[0].State != "failed" || res[0].Detail != "Could not block here: "+blockNeedsRoot {
+	if len(res) != 1 || res[0].State != "needs_admin" || res[0].Detail != "Could not block here: "+blockNeedsRoot {
 		t.Fatalf("no root: %+v", res)
 	}
 

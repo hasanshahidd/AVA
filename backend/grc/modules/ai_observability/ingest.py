@@ -49,7 +49,7 @@ CLOCK_SKEW = timedelta(hours=24)
 OVERFLOW_FP = "overflow"
 OVERFLOW_EVENT = "ai.otel_source_overflow"
 COST_METRICS = ("cost.usage", "cost_usage")
-LEAK_PII = ["EMAIL_ADDRESS", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "PK_CNIC"]
+LEAK_PII = ["EMAIL_ADDRESS", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "PK_CNIC", "PK_NTN", "PK_PASSPORT"]
 KINDS = ("invoke_agent", "chat", "execute_tool", "other")
 ANSWER_KINDS = ("invoke_agent", "chat")      # a failed one of these is a failed answer (an error)
 _CHAT_OPS = {"chat", "text_completion", "generate_content", "completion"}

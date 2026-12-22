@@ -131,3 +131,9 @@ func (posixBlocker) chmod(path string, m fs.FileMode) error {
 	defer f.Close()
 	return f.Chmod(m)
 }
+
+// agentPrivileged: the agent runs as root.
+func agentPrivileged() bool { return os.Geteuid() == 0 }
+
+// actionStop sends TERM, waits up to 5 s, then KILLs what is left.
+func actionStop(pids []int) { posixBlocker{}.stop(pids) }

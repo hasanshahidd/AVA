@@ -7,15 +7,19 @@ from grc.models import AuditLog, ITAsset, Tenant, Vulnerability, VulnerabilityAs
 from grc.modules.ai_inventory.models import AiApproval
 
 
-def make_db(threaded: bool = False):
+def make_db(threaded: bool = False, path: str = ""):
     # threaded: one shared connection usable from TestClient's worker thread (an in-memory DB is per connection)
-    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool) if threaded \
+    # path: a file database, so code that opens its own session gets its own connection (as on Postgres)
+    eng = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False}) if path else \
+        create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool) if threaded \
         else create_engine("sqlite://")
 
     # pysqlite's own BEGIN handling breaks SAVEPOINT; let SQLAlchemy emit BEGIN (documented SQLAlchemy recipe)
     @event.listens_for(eng, "connect")
     def _connect(dbapi_conn, _rec):
         dbapi_conn.isolation_level = None
+        if path:
+            dbapi_conn.execute("PRAGMA journal_mode=WAL")   # a reader never blocks the other session's write
 
     @event.listens_for(eng, "begin")
     def _begin(conn):

@@ -777,6 +777,7 @@ class ComplianceAgent(Base):
     mode = Column(String(20), default="collector")  # collector | endpoint
     os_family = Column(String(50), nullable=True)   # windows | linux | macos
     agent_version = Column(String(50), nullable=True)
+    privileged = Column(Boolean, nullable=True)     # runs as admin / LocalSystem / root (heartbeat, agent 1.5.4+)
     hostname = Column(String(255), nullable=True)
     ip_address = Column(String(50), nullable=True)
 

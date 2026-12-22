@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, Optional
 logger = logging.getLogger(__name__)
 
 # The network and key jobs give their database connection back while they wait on the PC, so more can run at once.
-DEFAULT_WORKERS = {"host": 8, "ai_usage": 4, "ai_net": 8, "ai_keys": 8}
+DEFAULT_WORKERS = {"host": 8, "ai_usage": 4, "ai_net": 8, "ai_keys": 8, "enforce": 2}   # enforce: software_enforce/agentless.py
 
 _lock = threading.Lock()
 _queues: Dict[str, "queue.Queue[Callable[[], None]]"] = {}

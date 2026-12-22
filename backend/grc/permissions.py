@@ -215,9 +215,18 @@ PERMISSION_MATRIX = [
             {
                 # AI governance (AI Discovery, plan §8.12). `view_users` is separate from `view`: the per-user
                 # cloud-AI usage list is personal data, so seeing the service list never implies seeing people.
+                # `manage`: change the AI registers (AI systems, use case links, AI risks, AI vendors); `view` only reads them.
                 "name": "ai_governance",
                 "display_name": "AI Governance",
-                "actions": ["view", "view_users"]
+                "actions": ["view", "view_users", "manage"]
+            },
+            {
+                # Software enforcement (software_enforce/): reject any software found on PCs and act on it there
+                # (stop now, keep stopped, later uninstall, allow again). Administrators always can; give it to
+                # others with the preset "Software Enforcement" role. Never implied by asset_inventory:edit.
+                "name": "software_enforcement",
+                "display_name": "Software Enforcement",
+                "actions": ["enforce"]
             }
         ]
     },

@@ -256,7 +256,7 @@ _EXPOSED_ORDER = ("Remote access (SSH / RDP / VNC)", "Database port", "Admin pan
 _ADMIN_TITLE = re.compile(r"cpanel|\bwhm\b|webmin|plesk|phpmyadmin|directadmin|adminer|esxi|vsphere|proxmox|"
                           r"fortigate|pfsense|opnsense|sonicwall|\bidrac\b|\bilo\b|jenkins|grafana|kibana|portainer|"
                           r"router login|admin(istrator)? (login|panel|console)")
-_API_LABEL = re.compile(r"^(api|apis|graphql|gateway|apigw|rest)([-\d]|$)")
+from grc.modules.api_security.spec_parser import API_HOST_LABEL as _API_LABEL  # noqa: E402 — the one API vocabulary
 _CDN = re.compile(r"cloudflare|akamai|fastly|incapsula|imperva|sucuri|cloudfront|edgecast|stackpath|bunny")
 _CLOUD = re.compile(r"amazon|\baws\b|google|microsoft|azure|digitalocean|linode|oracle|alibaba|tencent|"
                     r"hetzner|\bovh|vultr|\bibm\b|scaleway")

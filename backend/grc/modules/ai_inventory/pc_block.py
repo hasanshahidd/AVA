@@ -30,8 +30,11 @@ SETTING = "ai_block_rejected_on_pcs"
 SETTING_UNIX = "ai_block_on_linux_mac"
 AGENT_MIN = (1, 5, 0)          # first agent that blocks (Windows)
 UNIX_MIN = (1, 5, 1)           # first agent that blocks on Linux and macOS
-STATES = ("blocked", "unblocked", "failed", "not_supported", "not_found")
-_AUDITED = {"blocked": "ai_inventory.pc_block", "failed": "ai_inventory.pc_block",
+DENY_MIN = (1, 5, 4)           # first agent that also denies the program the right to run on Windows ("keep stopped")
+DENY_RUN = "deny_run"
+# needs_admin (1.5.4): the agent does not run as administrator / LocalSystem / root, so it could not block
+STATES = ("blocked", "unblocked", "failed", "not_supported", "not_found", "needs_admin")
+_AUDITED = {"blocked": "ai_inventory.pc_block", "failed": "ai_inventory.pc_block", "needs_admin": "ai_inventory.pc_block",
             "unblocked": "ai_inventory.pc_unblock"}
 MAX_RESULTS = 200
 
@@ -95,12 +98,20 @@ def wanted_for_agent(db: Session, agent) -> Optional[List[Dict[str, str]]]:
         return None
     try:
         with db.begin_nested():
-            keys = wanted_keys(db, agent.tenant_id, agent.asset_id)
+            amap = approval_map(db, agent.tenant_id)
+            keys = wanted_keys(db, agent.tenant_id, agent.asset_id, amap)
     except Exception:  # noqa: BLE001
         import logging
         logging.getLogger(__name__).warning("AI block list not read for agent %s", agent.id, exc_info=True)
         return None
-    return [{"key": k, "name": entry(k)["name"]} for k in keys]
+    deny = _version_tuple(agent.agent_version) >= DENY_MIN   # older agents never get "mode" (they would ignore it anyway)
+    out = []
+    for k in keys:
+        item = {"key": k, "name": entry(k)["name"]}
+        if deny and getattr(_decision(amap, k, agent.asset_id), "block_mode", None) == DENY_RUN:
+            item["mode"] = DENY_RUN
+        out.append(item)
+    return out
 
 
 def _clean(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -144,6 +155,7 @@ def record_results(db: Session, agent, results: Iterable[Dict[str, Any]]) -> int
         if action and changed:
             name = entry(r["key"])["name"]
             what = {"blocked": f"Blocked {name} on {pc}", "failed": f"Could not block {name} on {pc}",
+                    "needs_admin": f"Could not block {name} on {pc}: the agent needs administrator rights",
                     "unblocked": f"Removed the block on {name} from {pc}"}[r["state"]]
             if r["programs"]:
                 what += f" ({', '.join(r['programs'])})"
@@ -241,9 +253,10 @@ def pc_status(db: Session, tenant_id: int, key: Optional[str] = None, asset_id: 
                     **st, "programs": (row.programs if row else None) or [],
                     "updated_at": row.updated_at.isoformat() if row and row.updated_at and st["state"] == row.state else None})
     dec = _decision(amap, key, None) if key else None
+    rejected = dec is not None and dec.status == "rejected"
     return {"enabled": on, "unix_enabled": unix_on, "blockable": _blockable(key) if key else None,
-            "block_on_pcs": (dec.block_on_pcs is not False) if dec is not None and dec.status == "rejected" else None,
-            "pcs": out}
+            "block_on_pcs": (dec.block_on_pcs is not False) if rejected else None,
+            "block_mode": dec.block_mode if rejected else None, "pcs": out}
 
 
 # Catalogue domains that also carry the vendor's API (api.openai.com, api.anthropic.com...). Rejecting the chat app must not

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plug, Plus, RefreshCw, CheckCircle, AlertCircle, Loader2, X, ExternalLink,
@@ -49,7 +50,26 @@ const CLOUD_PROVIDERS = [
   { provider: 'prisma_cloud', label: 'Prisma Cloud', icon: CloudGlyph, description: 'Open CSPM policy alerts via a read-only Prisma Cloud access key.' },
   { provider: 'lacework', label: 'Lacework FortiCNAPP', icon: CloudGlyph, description: 'Active host CVEs per machine via a Lacework API key.' },
   { provider: 'oci_cloud_guard', label: 'Oracle Cloud Guard', icon: CloudGlyph, description: 'Active Cloud Guard problems across the tenancy via a read-only OCI signing key.' },
+  // API gateways (API Security): each API becomes an IT asset; no-auth routes and traffic signals become findings.
+  { provider: 'kong', label: 'Kong Gateway / Konnect', icon: CloudGlyph, description: 'Services, routes and auth plugins via a read-only Kong admin or Konnect token.' },
+  { provider: 'azure_apim', label: 'Azure API Management', icon: AzureIcon, description: 'APIs, operations, auth policies and last-day traffic via a reader service principal.' },
+  { provider: 'aws_api_gateway', label: 'AWS API Gateway', icon: AwsIcon, description: 'REST and HTTP APIs, routes, authorizers and CloudWatch error rates. Assume-role, no AWS key stored.' },
+  { provider: 'apigee', label: 'Google Apigee', icon: GcpIcon, description: 'API proxies, deployments, auth policies and analytics via a read-only service account.' },
 ] as const;
+
+// Cloud connectors that add the APIs they read to the API list ("api_discovery" in the credentials JSON, on by default).
+const CLOUD_API_SOURCES = new Set(['kong', 'azure_apim', 'aws_api_gateway', 'apigee', 'aws_security_hub']);
+
+function FindsApisBadge({ on }: { on?: boolean }) {
+  return (
+    <Link href="/assets?tab=apis" onClick={(e) => e.stopPropagation()}
+      className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-sky-50 text-sky-700 hover:underline"
+      title={(on === undefined ? 'API discovery: the APIs this connector reports are added to the API list (switch in the connection settings).'
+        : on ? 'API discovery is on for this connection.' : 'API discovery is off for this connection.') + ' Click to open the API list.'}>
+      {on === undefined ? 'Finds APIs' : on ? 'APIs on' : 'APIs off'}
+    </Link>
+  );
+}
 
 export default function ConnectorsAdminPage() {
   const [openSetupFor, setOpenSetupFor] = useState<ConnectorProviderMeta | null>(null);
@@ -482,6 +502,7 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <h4 className="min-w-0 truncate text-sm font-semibold text-slate-900" title={label}>{label}</h4>
+            {CLOUD_API_SOURCES.has(provider) && <FindsApisBadge />}
             {conns.length > 0 && (
               <Drill entity="connectors" scope="none" filters={{ kind: 'cloud', provider }} count={conns.length} label={`${label} connections`} variant="none" className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{conns.length} connected
@@ -748,6 +769,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: Provid
                 <CheckCircle className="h-2.5 w-2.5" />{connections.length} connected
               </Drill>
             )}
+            {provider.fields.some((f) => f.key === 'api_discovery') && <FindsApisBadge />}
             {provider.beta && (
               <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase bg-amber-100 text-amber-700">
                 Beta
@@ -786,6 +808,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit, autoSync }: Provid
               >
                 {c.connection_name}
               </button>
+              {provider.fields.some((f) => f.key === 'api_discovery') && <FindsApisBadge on={c.provider_config?.api_discovery === 'true'} />}
               <ConnTimer conn={c} autoSync={autoSync} />
               <button
                 type="button"

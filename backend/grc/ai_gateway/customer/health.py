@@ -10,6 +10,9 @@ the route's provider.
 - degraded:    20+ calls counted and error rate >= 5 % or p95 latency > 2x the 7-day median latency;
 - low_traffic: fewer than 20 counted calls in the window and not down (too few calls to judge the rates);
 - idle:        no calls in the window; otherwise healthy.
+Failover ("If it fails, try"): "failovers" on a route is how many of its calls a backup answered or tried; on an
+account or a model it is how many times it failed and a backup was tried, and those failed tries count as its
+errors (the call's log row is under the backup that answered, so they would not show otherwise).
 """
 from __future__ import annotations
 
@@ -110,15 +113,18 @@ def _dimension(db: Session, tid: int, name: str, now: datetime, labels: Dict[Any
         *week, R.outcome == "ok").group_by(*cols)}
     last_err = {tuple(r[:-1]): r[-1] for r in db.query(*cols, func.max(R.created_at)).filter(
         *week, _provider_error()).group_by(*cols)}
-    groups = set(window) | set(last_ok) | set(last_err) | (set(labels) if always else set())
+    fo, fo_classes = _failovers(name, [r for rs in window.values() for r in rs])
+    groups = set(window) | set(last_ok) | set(last_err) | set(fo) | (set(labels) if always else set())
     recent = _last_calls(db, week, cols)
     out = []
     for g in groups:
         rows = window.get(g, [])
+        failed_tries = fo.get(g, 0) if name != "route" else 0    # an account's or model's tries a backup took over
         counted = [r for r in rows if r.outcome == "ok" or is_provider_error(r.error_class)]
         ok = [r for r in counted if r.outcome == "ok"]
-        errors = len(counted) - len(ok)
-        rate = round(errors / len(counted), 4) if counted else 0.0
+        n = len(counted) + failed_tries
+        errors = n - len(ok)
+        rate = round(errors / n, 4) if n else 0.0
         lat = [r.latency_ms for r in ok if r.latency_ms is not None]
         p95 = _pct(lat, 0.95)
         last = recent.get(g, []) if counted else []
@@ -126,15 +132,33 @@ def _dimension(db: Session, tid: int, name: str, now: datetime, labels: Dict[Any
         out.append({
             "id": g[0], "label": labels.get(g, str(g[0]) if g[0] is not None else "(none)"),
             **({"provider": g[1]} if name == "model" else {}),
-            "status": status(len(counted), rate, p95, base.get(g), last, *rates),
-            "requests": len(rows), "counted": len(counted), "successes": len(ok), "errors": errors, "error_rate": rate,
-            "errors_by_class": dict(Counter(r.error_class or "unknown" for r in rows if r.outcome == "error")),
+            "status": status(n, rate, p95, base.get(g), last, *rates),
+            "requests": len(rows) + failed_tries, "counted": n, "successes": len(ok), "errors": errors,
+            "error_rate": rate, "failovers": fo.get(g, 0),
+            "errors_by_class": dict(Counter(r.error_class or "unknown" for r in rows if r.outcome == "error")
+                                    + fo_classes.get(g, Counter())),
             "p50_ms": _pct(lat, 0.5), "p95_ms": p95, "p99_ms": _pct(lat, 0.99),
             "ttft_p50_ms": _pct([r.ttft_ms for r in ok if r.stream and r.ttft_ms is not None], 0.5),
             "tokens_per_s": _pct(tps, 0.5) if tps else None, "baseline_p50_ms": base.get(g),
             "last_success": iso(last_ok.get(g)), "last_error": iso(last_err.get(g))})
     rank = {"down": 0, "degraded": 1, "low_traffic": 2, "healthy": 3, "idle": 4}
     return sorted(out, key=lambda x: (rank[x["status"]], -x["requests"], str(x["label"]).lower()))
+
+
+def _failovers(name: str, rows: list) -> tuple:
+    """({group: failovers}, {group: Counter of failed tries' error classes}) for one dimension (see the module doc)."""
+    fo: Counter = Counter()
+    classes: Dict[tuple, Counter] = {}
+    for r in rows:
+        if name == "route":
+            if r.failovers:
+                fo[(r.route_name,)] += 1
+            continue
+        for a in r.attempts or []:
+            g = (a.get("connection_id"),) if name == "connection" else (a.get("model"), a.get("provider"))
+            fo[g] += 1
+            classes.setdefault(g, Counter())[a.get("error_class") or "unknown"] += 1
+    return fo, classes
 
 
 def health(db: Session, tid: int, now: Optional[datetime] = None) -> Dict[str, Any]:

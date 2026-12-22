@@ -189,7 +189,11 @@ func blockReconcileUnix(want []blockWant, applied map[string]blockApplied, on bo
 	if err != nil {
 		for _, k := range keys {
 			a := applied[k]
-			report(k, blockApplied{State: "failed", Detail: "Could not block here: " + err.Error(), Programs: a.Programs, Modes: a.Modes})
+			st := "failed"
+			if err.Error() == blockNeedsRoot {
+				st = "needs_admin" // 1.5.4: the fix is to run the agent as root, not a failure of the tool
+			}
+			report(k, blockApplied{State: st, Detail: "Could not block here: " + err.Error(), Programs: a.Programs, Modes: a.Modes})
 		}
 		return next, out
 	}

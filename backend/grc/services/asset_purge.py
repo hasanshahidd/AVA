@@ -35,6 +35,7 @@ _PURGE: Tuple[Tuple[str, str, str], ...] = (
     ("ai_sessions", "grc_ai_obs_sessions", f"tenant_id = :tid AND source_id IN ({_SRC})"),
     ("ai_sources", "grc_ai_obs_sources", f"id IN ({_SRC})"),
     ("ai_net_usage", "grc_ai_obs_net_usage", "tenant_id = :tid AND host_asset_id = :aid"),
+    ("ai_net_usage", "grc_ai_browser_visits", "tenant_id = :tid AND host_asset_id = :aid"),   # browser_history.py
     ("ai_items", "grc_ai_criticality_items", "tenant_id = :tid AND host_asset_id = :aid"),
     ("ai_items", "grc_ai_approvals", "tenant_id = :tid AND asset_id = :aid"),
     ("ai_items", "grc_ai_repo_webhooks", "tenant_id = :tid AND asset_id = :aid"),
@@ -43,6 +44,7 @@ _PURGE: Tuple[Tuple[str, str, str], ...] = (
     # the PC's gateway calls (payloads go with them); key budgets live in grc_ai_gateway_key_usage, untouched
     ("ai_gateway", "grc_ai_gateway_requests", "tenant_id = :tid AND host_asset_id = :aid"),
     ("ai_gateway", "grc_ai_gateway_refusals", "tenant_id = :tid AND host_asset_id = :aid"),
+    ("ai_gateway", "grc_ai_gateway_mcp_calls", "tenant_id = :tid AND host_asset_id = :aid"),
     ("findings", "grc_vulnerabilities", "tenant_id = :tid AND id = ANY(:vids)"),
     ("findings", "grc_reachability_snapshots", "tenant_id = :tid AND asset_id = :aid"),
     ("risk_history", "grc_asset_risk_snapshots", "tenant_id = :tid AND asset_id = :aid"),

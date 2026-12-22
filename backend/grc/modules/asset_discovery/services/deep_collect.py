@@ -1208,6 +1208,12 @@ def collect_host_rest(db: Session, asset: ITAsset, transport: str, first: Dict[s
     apply_posture(asset)
     db.add(asset)
     db.flush()
+    if transport != "wmi":
+        try:   # keep stopped on this PC: re-applied after each read (the agent does it every 5 minutes)
+            from grc.modules.software_enforce.agentless import start_after_read
+            start_after_read(db, asset)
+        except Exception:  # noqa: BLE001 — never fails the read
+            logger.info("deep_collect: software keep-stopped re-apply not queued for %s", asset.ip_address, exc_info=True)
 
 
 def _part1_saved(asset: ITAsset, first: Dict[str, Any]) -> bool:

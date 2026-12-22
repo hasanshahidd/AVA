@@ -41,6 +41,14 @@ class AdhocScanIn(BaseModel):
     credential_id: int | None = None  # saved credential to run the scan with (host/cloud/repo lanes)
 
 
+def _api_asset_tenant(db: Session, asset_id: int, user_tenants: list):
+    """The tenant of this asset when it is an API asset of one of the user's tenants, else None."""
+    from ....models import ITAsset
+    row = db.query(ITAsset.tenant_id).filter(ITAsset.id == asset_id, ITAsset.tenant_id.in_(user_tenants),
+                                             ITAsset.asset_type == "api").first()
+    return row[0] if row else None
+
+
 def _launch_find_scan(db: Session, asset_id: int, user_tenants: list, *,
                       allow_uncredentialed: bool, coverage: str,
                       lane: str | None = None, find_mcp: str | None = None,
@@ -50,6 +58,15 @@ def _launch_find_scan(db: Session, asset_id: int, user_tenants: list, *,
     `find_mcp` the scanner within it; when neither is given the asset's assess() auto-route is used.
     Raises HTTPException (404/409/422) the router surfaces as-is. Returns the queued job."""
     coverage = (coverage or "auto").lower()
+    api_tid = _api_asset_tenant(db, asset_id, user_tenants)
+    if lane == "api" or api_tid is not None:
+        # an API is scanned by the API lane only (read-only, rate-limited, catalogue host only), never the
+        # web primary scanner / host sweep
+        from ...api_security import runner as api_runner, service as api_service
+        try:
+            return api_runner.start_api_scan(db, api_tid if api_tid is not None else user_tenants[0], asset_id)
+        except api_service.CatalogueError as e:
+            raise HTTPException(status_code=409, detail=str(e))
     if coverage not in service._COVERAGE_MODES:
         raise HTTPException(status_code=422,
                             detail=f"coverage must be one of {', '.join(service._COVERAGE_MODES)}.")

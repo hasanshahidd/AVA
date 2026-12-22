@@ -83,6 +83,8 @@ def register(meta: ProviderMeta) -> None:
     if not meta.asset_fields:
         from .asset_fields import ASSET_FIELDS
         meta.asset_fields = list(ASSET_FIELDS.get(meta.provider, ()))
+    from .api_sources import add_toggle
+    add_toggle(meta)  # the "API discovery" switch, for a provider that can report APIs
     PROVIDER_REGISTRY[meta.provider] = meta
 
 

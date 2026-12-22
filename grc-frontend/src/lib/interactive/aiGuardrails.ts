@@ -16,8 +16,11 @@ export type GuardEvent = {
   error_type: string | null; guardrails: string[]; hits: GuardHit[]; redactions: number; confidence: string | null;
   tokens: number; cost: number | null; latency_ms: number;
 };
+/** One of the organisation's own rules (backend ai_gateway/own_rules.py): a word or a pattern that hides or stops. */
+export type OwnRule = { name: string; kind: 'keyword' | 'regex'; pattern: string; action: 'redact' | 'block' };
 export type GuardRow = { key: string; enabled: boolean; mode: string; features: 'all' | string[]; include_network?: boolean;
-  llm_self_check?: boolean; tools?: string[]; limits?: { daily_calls: number | null; monthly_tokens: number | null; monthly_cost_usd: number | null } };
+  llm_self_check?: boolean; tools?: string[]; limits?: { daily_calls: number | null; monthly_tokens: number | null; monthly_cost_usd: number | null };
+  rules?: OwnRule[] };
 export type GuardSettings = { guardrails: Record<string, Omit<GuardRow, 'key'>> };
 export type GuardCatalog = {
   groups: { key: string; label: string; description: string }[];
@@ -37,7 +40,7 @@ export type TestResult = {
 };
 
 export const GUARDRAIL_LABELS: Record<string, string> = {
-  pii: 'Hide personal data', secrets: 'Hide passwords and keys', injection: 'Stop prompt attacks', topic: 'Stay on security topics',
+  pii: 'Hide personal data', secrets: 'Hide passwords and keys', own_rules: 'Your own block rules', injection: 'Stop prompt attacks', topic: 'Stay on security topics',
   fact_check: 'Check facts against CAIVA data', format: "Check the answer's shape", leak: 'Stop leaks in answers',
   confidence: 'Label how sure the answer is', suggest_only: 'AI only suggests', human_approval: 'A person approves changes',
   tool_allowlist: 'Allowed AI tools only', audit: 'Record every AI call and keep within limits',

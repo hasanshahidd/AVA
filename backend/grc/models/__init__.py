@@ -54,11 +54,16 @@ from ._67_helpdesk_location_fields_models import *  # noqa: F401,F403 - HD locat
 # to stay isolated from other work; register them here so create_all builds them.
 from ..modules.advisories.models import *  # noqa: F401,F403 - Advisory ingestion/applicability tables
 from ..modules.ai_inventory.models import *  # noqa: F401,F403 - AI inventory approvals (grc_ai_approvals)
+from ..modules.software_enforce.models import *  # noqa: F401,F403 - software enforcement (grc_software_*)
 from ..modules.ai_models.models import *  # noqa: F401,F403 - AI model connections (grc_ai_model_connections)
 from ..modules.ai_keys.models import *  # noqa: F401,F403 - AI keys on PCs + provider usage (grc_ai_key_*)
 from ..modules.ai_evaluations.models import *  # noqa: F401,F403 - LLM evaluations (grc_ai_eval_*)
 from ..modules.ai_observability.models import *  # noqa: F401,F403 - AI observability (grc_ai_obs_*)
+from ..modules.ai_vendors.models import *  # noqa: F401,F403 - AI vendor facts on grc_vendors (grc_ai_vendor_profiles)
+from ..modules.ai_systems.models import *  # noqa: F401,F403 - AI systems register (grc_ai_systems, grc_ai_use_case_links)
 from ..modules.cis_dashboard.models import *  # noqa: F401,F403 - CIS dashboard (grc_cis_*)
+from ..modules.api_security.models import *  # noqa: F401,F403 - API catalogue specs (grc_api_specs)
+from ..modules.api_security.code_discovery.models import *  # noqa: F401,F403 - API list from the code (grc_api_code_reads)
 from ._71_helpdesk_rca_models import *  # noqa: F401,F403 - HD AI root cause analysis (ported from Avacom)
 from ._76_helpdesk_routing_release_models import *  # noqa: F401,F403 - HD skills routing, cluster suggestions, releases (night-e)
 from ._73_helpdesk_mail_notify_models import *  # noqa: F401,F403 - HD mailbox rules, notification prefs/digest, collab posts (night-b)
@@ -76,6 +81,7 @@ from ._90_helpdesk_ola_models import *  # noqa: F401,F403 - HD OLA targets + OLA
 from ._90_helpdesk_kb_governance_models import *  # noqa: F401,F403 - HD KB version history (r18)
 from ..ai_gateway.models import AICallPayload, AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log + captured CAIVA prompts
 from ..ai_gateway.customer.models import *  # noqa: F401,F403 - customer AI gateway keys, routes, request log
+from ..ai_gateway.customer.mcp_models import *  # noqa: F401,F403 - customer AI gateway: MCP servers, grants, tool calls
 from ._91_netmon_models import NetAlarm, NetEvent, NetIfSample, NetMaintenance, NetMonSettings  # noqa: F401 - network monitoring
 from ._92_netcfg_models import NetConfigDevice, NetConfigVersion, NetDeviceState  # noqa: F401 - config backup, device state
 from ._93_netflow_models import NetFlowBucket, NetFlowSeen  # noqa: F401 - traffic analysis (NetFlow / IPFIX / sFlow)

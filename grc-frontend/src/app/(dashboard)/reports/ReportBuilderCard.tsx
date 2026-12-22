@@ -7,6 +7,8 @@
 // the datasets already registered server-side; it builds no new engine.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { Table2, Download, Loader2, AlertCircle, Plus, X, BarChart3 } from 'lucide-react';
 import { MultiSelectDropdown } from '@/components/ui';
 import { assetsApi, reportingApi, type ReportDatasetMeta, type ReportFilter, type ReportFilterType } from '@/lib/api';
@@ -38,6 +40,7 @@ const ASSET_CATEGORIES: { value: string; label: string }[] = [
   { value: 'easm', label: 'Internet-facing (EASM)' },
   { value: 'pci', label: 'PCI scope (cardholder data)' },
   { value: 'adhoc', label: 'AI Pentest targets (ad-hoc)' },
+  { value: 'api', label: 'APIs (API catalogue)' },
 ];
 
 
@@ -109,7 +112,10 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
   const datasets = useMemo<ReportDatasetMeta[]>(() => (data ?? []).filter((d) => AVA_DATASETS.has(d.key)), [data]);
 
   const [dataset, setDataset] = useState('');
-  const [assetCategories, setAssetCategories] = useState<string[]>(['credential', 'uncredential', 'easm', 'pci']);
+  // ?asset_category=api (the APIs tab's "Report on APIs" link) starts with just that category
+  const linkedCategory = useSearchParams()?.get('asset_category');
+  const [assetCategories, setAssetCategories] = useState<string[]>(() =>
+    linkedCategory && ASSET_CATEGORIES.some((c) => c.value === linkedCategory) ? [linkedCategory] : ['credential', 'uncredential', 'easm', 'pci']);
   const showScope = dataset === 'assets' || dataset === 'sbp_inventory' || dataset === 'vulnerabilities';
   // How Ava sees each asset, with the live count the report would include for it.
   const { data: categoryCounts } = useQuery({
@@ -473,7 +479,8 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
               )}
               {showScope &&
                 field(
-                  `Asset categories (${assetCategories.length}/${ASSET_CATEGORY_OPTIONS.length})`,
+                  <>Asset categories ({assetCategories.length}/{ASSET_CATEGORY_OPTIONS.length})
+                    {assetCategories.includes('api') && <Link href="/assets?tab=apis" className="ml-1.5 normal-case text-[#005B96] hover:underline">API list</Link>}</>,
                   <MultiSelectDropdown
                     title="Asset categories"
                     triggerVariant="input"

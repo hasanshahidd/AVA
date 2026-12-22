@@ -76,6 +76,8 @@ celery_app = Celery(
         "grc.tasks.netflow",
         # Scheduled asset discovery — beat-driven campaign fan-out.
         "grc.tasks.discovery",
+        # Scheduled API scans (API catalogue) — beat-driven, same pattern as discovery.
+        "grc.tasks.api_security",
         # Help Desk CMDB ← inventory auto-sync (beat-driven, every 6h).
         "grc.tasks.helpdesk_cmdb",
         # Pen-test scan-job zombie reconciler — beat-driven server-side sweep so a
@@ -316,6 +318,13 @@ celery_app.conf.update(
         # tight tick just keeps the resolution fine without over-scanning.
         "discovery-scheduled-fan-out": {
             "task": "grc.tasks.discovery.discovery_scheduled_fan_out",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing"},
+        },
+        # Scheduled API scans: every 5 minutes; per-API and catalogue schedule_seconds + next_run_at
+        # decide what is queued, the tenant's parallel limit decides what starts.
+        "api-scan-scheduled-fan-out": {
+            "task": "grc.tasks.api_security.api_scan_fan_out",
             "schedule": 5 * 60,
             "options": {"queue": "parsing"},
         },

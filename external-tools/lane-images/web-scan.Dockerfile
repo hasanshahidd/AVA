@@ -1,6 +1,18 @@
 # ava-web-scan — SCAN lane image (Find / discovery / DAST) for AVA
-# Base image already pulled on host. Single stage by design; nothing pinned beyond the base tag.
+# Base image already pulled on host. One runtime stage; the small builder stage below only prepares
+# Spectral's node modules for the API lane (step 8), so npm itself never ships in the image.
 # Engine invocation: docker run --rm ava-web-scan "<tool> <args>"
+
+# API lane: Spectral CLI (Apache-2.0) + OWASP API Security ruleset (MIT), installed locally so the ruleset
+# resolves from node_modules (no CDN fetch at scan time). Non-fatal: an empty /opt/ava-api skips Spectral.
+FROM node:22-bookworm-slim AS api-node
+RUN mkdir -p /opt/ava-api && cd /opt/ava-api \
+    && ( npm init -y >/dev/null \
+         && npm install --omit=dev --no-audit --no-fund \
+              @stoplight/spectral-cli@6.17.1 @stoplight/spectral-owasp-ruleset@2.0.1 \
+         && printf 'extends:\n  - "@stoplight/spectral-owasp-ruleset"\n' > owasp-ruleset.yaml \
+         || echo "skip:spectral" )
+
 FROM kalilinux/kali-rolling:latest
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -122,6 +134,48 @@ RUN ( git clone --depth 1 https://github.com/m4ll0k/SecretFinder /opt/SecretFind
 # 6) trufflehog (core secrets scanner; vetted install script → /usr/local/bin). Non-fatal.
 RUN curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh \
       | sh -s -- -b /usr/local/bin || echo "skip trufflehog" ; true
+
+# 7) API Security lane (api_scan_tools.py): Schemathesis (MIT) for spec-driven API checks — pinned to v3,
+#    whose CLI (--base-url, -M, --rate-limit, --junit-xml, --stateful) the lane calls; and ZAP's OpenAPI +
+#    GraphQL add-ons for the Automation Framework import (usually bundled; installed here if missing).
+#    Non-fatal like every tool step: a missing tool makes that API tool skip honestly.
+RUN pipx install "schemathesis>=3.36,<4" || echo "skip pipx:schemathesis" ; \
+    zaproxy -cmd -addoninstall openapi -addoninstall graphql >/dev/null 2>&1 || echo "skip zap-addons" ; \
+    true
+
+# 8) API Security lane, phase 2 (api_scan_tools_extra.py). Pinned releases; every tool non-fatal.
+#    spectral (Apache-2.0) + OWASP ruleset (MIT) from the api-node stage; node binary only (no npm)
+#    CATS 16.0.1 (Apache-2.0) native binary; Hadrian 1.0.0 (Apache-2.0) binary + its REST templates
+#    graphql-cop 1.16 (MIT) in its own venv (it pins old requests); clairvoyance 2.5.5 (Apache-2.0) via pipx
+#    SecLists (MIT) api-endpoints.txt, pinned commit, ~4.5 KB, baked in (the lane must not need the mount)
+#    Not added: RESTler (needs .NET), jwt_tool (GPL-3, not in the image), kiterunner (dead since 2021; the
+#    copy from step 2c stays but the API lane never calls it).
+COPY --from=api-node /usr/local/bin/node /usr/local/bin/node
+COPY --from=api-node /opt/ava-api /opt/ava-api
+RUN set +e; cd /tmp; \
+  ( [ -e /opt/ava-api/node_modules/.bin/spectral ] \
+    && ln -sf /opt/ava-api/node_modules/.bin/spectral /usr/local/bin/spectral && echo "spectral ok" ) \
+    || echo "skip:spectral"; \
+  mkdir -p /tmp/cats && curl -fsSL -o cats.tgz \
+    https://github.com/Endava/cats/releases/download/cats-16.0.1/cats_linux_amd64_16.0.1.tar.gz \
+    && tar -xzf cats.tgz -C /tmp/cats && install -m 755 "$(find /tmp/cats -type f -name cats | head -n 1)" \
+       /usr/local/bin/cats && echo "cats ok" || echo "skip:cats"; \
+  mkdir -p /tmp/hadrian /tmp/hsrc /opt/hadrian && curl -fsSL -o hadrian.tgz \
+    https://github.com/praetorian-inc/hadrian/releases/download/v1.0.0/hadrian_1.0.0_linux_amd64.tar.gz \
+    && tar -xzf hadrian.tgz -C /tmp/hadrian \
+    && install -m 755 "$(find /tmp/hadrian -type f -name hadrian | head -n 1)" /usr/local/bin/hadrian \
+    && curl -fsSL -o hsrc.tgz https://github.com/praetorian-inc/hadrian/archive/refs/tags/v1.0.0.tar.gz \
+    && tar -xzf hsrc.tgz -C /tmp/hsrc --strip-components=1 && cp -r /tmp/hsrc/templates /opt/hadrian/ \
+    && echo "hadrian ok" || echo "skip:hadrian"; \
+  ( git clone --depth 1 --branch 1.16 https://github.com/dolevf/graphql-cop /opt/graphql-cop \
+    && python3 -m venv /opt/graphql-cop/.venv \
+    && /opt/graphql-cop/.venv/bin/pip install -q --no-cache-dir -r /opt/graphql-cop/requirements.txt \
+    && echo "graphql-cop ok" ) || echo "skip:graphql-cop"; \
+  pipx install "clairvoyance==2.5.5" || echo "skip pipx:clairvoyance"; \
+  curl -fsSL -o /opt/ava-api/api-endpoints.txt \
+    https://raw.githubusercontent.com/danielmiessler/SecLists/df3bd4f7903402e39b368a5c99b0fbba90d471b1/Discovery/Web-Content/api/api-endpoints.txt \
+    && echo "api wordlist ok" || echo "skip:api-wordlist"; \
+  rm -rf /tmp/cats /tmp/hadrian /tmp/hsrc /tmp/*.tgz /root/.npm /root/.cache; true
 
 # Wordlists (SecLists / rockyou) are mounted READ-ONLY at runtime — never baked in.
 VOLUME ["/wordlists"]

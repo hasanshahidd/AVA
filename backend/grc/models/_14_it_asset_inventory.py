@@ -433,6 +433,7 @@ ASSET_RELATIONSHIP_TYPES = (
     "replicates_to",  # A replicates data to B
     "member_of",      # A belongs to cluster/group B
     "subdomain_of",   # A (ftp.liztek.ca) is a DNS subdomain of apex B (liztek.ca)
+    "runs_in",        # API A is served by the code in repository B (API list from the code)
 )
 
 

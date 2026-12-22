@@ -4,7 +4,8 @@
 Shape (every key optional when saving; missing keys take the default):
     {"guardrails": {"<key>": {"enabled": bool, "mode": "block|redact|warn|log", "features": "all" | [keys],
                               # extras: pii.include_network, injection.llm_self_check, tool_allowlist.tools,
-                              #         audit.limits {daily_calls, monthly_tokens, monthly_cost_usd}
+                              #         audit.limits {daily_calls, monthly_tokens, monthly_cost_usd},
+                              #         own_rules.rules [{name, kind: keyword|regex, pattern, action: redact|block}]
                               }}}
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ import re
 from typing import Any, Dict, Optional
 
 from .catalog import FEATURE_KEYS, GUARDRAIL_BY_KEY, GUARDRAILS
+from .own_rules import validate_rules
 
 SETTINGS_KEY = "ai_guardrails"
 _TOOL_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
@@ -44,6 +46,8 @@ def default_settings() -> Dict[str, Any]:
             row["tools"] = list(DEFAULT_TOOLS)
         elif g["key"] == "audit":
             row["limits"] = {k: None for k in LIMIT_KEYS}
+        elif g["key"] == "own_rules":
+            row["rules"] = []
         out[g["key"]] = row
     return {"guardrails": out}
 
@@ -99,6 +103,8 @@ def validate(raw: Any) -> Dict[str, Any]:
                 if not isinstance(v, list) or not all(isinstance(t, str) and _TOOL_NAME.match(t) for t in v) or len(v) > 100:
                     raise ValueError("tool names may use letters, digits and _ . : - (up to 100 tools)")
                 cur["tools"] = sorted(set(v))
+            elif field == "rules" and "rules" in cur:
+                cur["rules"] = validate_rules(v)
             elif field == "limits" and "limits" in cur:
                 if not isinstance(v, dict) or set(v) - set(LIMIT_KEYS):
                     raise ValueError(f"limits accept only {', '.join(LIMIT_KEYS)}")

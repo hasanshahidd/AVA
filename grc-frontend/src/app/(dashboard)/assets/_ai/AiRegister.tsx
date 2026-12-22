@@ -22,6 +22,7 @@ import { useUrlState } from '@/lib/interactive/nav';
 import { HowThisWorks } from '../../helpdesk/_how';
 import { AiApprovalButtons, AiApprovalState, AiAssetPanel, AiTrack, ExposureCell, RiskChip } from './AiAssetPanel';
 import { AiSettingsCard } from './AiSettings';
+import { ProtectedSoftwareSummary } from '../_enforce/SoftwareEnforce';
 import { blobErrorMessage, saveBlob } from '@/lib/reportingExtrasApi';
 import {
   aiItems, aiItemsKey, aiSettings, downloadBlockList, aiSettingsKey, APPROVAL_LABEL, approvalApplies, catLabel, isGatewayRow, isUnapproved,
@@ -371,6 +372,8 @@ export default function AiRegister() {
       {settingsOpen && canSettings && (
         <RightSlidePanel isOpen onClose={() => setSettingsOpen(false)} title="AI discovery settings" subtitle="For the whole tenant; every change is audited." width="w-full max-w-lg">
           <AiSettingsCard />
+          <h3 className="m-0 mt-4 mb-2 text-[13px] font-semibold text-[#0F172A]">Protected software</h3>
+          <ProtectedSoftwareSummary />
         </RightSlidePanel>
       )}
     </div>

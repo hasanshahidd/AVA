@@ -27,3 +27,16 @@ export const EVIDENCE_RANGE = '90d';      // the longest the evidence endpoint r
 export const getEvidence = async (rule?: RuleKey) =>
   (await apiClient.get<Evidence>('/ai-observability/evidence', { params: { range: EVIDENCE_RANGE, rule } })).data;
 
+
+/** The AI registers' counts for "Needs your attention" (AI Systems, AI Vendors). Each part is null when it could not be read
+ *  (no permission, not set up), so one register never hides the others. */
+export type Registers = {
+  vendors: { total: number; review_overdue: number; never_reviewed: number; without_dpa: number } | null;
+  systems: { risks: { open: number; high_or_critical: number; past_review: number; without_owner: number } } | null;
+};
+const orNull = async <T,>(url: string): Promise<T | null> => { try { return (await apiClient.get<T>(url)).data; } catch { return null; } };
+export const getRegisters = async (): Promise<Registers> => {
+  const [vendors, systems] = await Promise.all([orNull<Registers['vendors']>('/ai/vendors/summary'), orNull<Registers['systems']>('/ai-systems/summary')]);
+  return { vendors, systems };
+};
+export const registersKey = ['ai-overview', 'registers'] as const;

@@ -22,6 +22,7 @@ import { confirmDialog } from '../../helpdesk/_confirm';
 import { KeyWatch, WhereUsedPanel, useRefreshKeys } from './_key_usage';
 import { AccountKeys, KeyPanel, firstKeyFor, type KeyPanelState } from './_keys';
 import { QK, getKeys, getRoutes, type Route } from './_api';
+import { FailoverEditor } from './_failover';
 
 type Provider = { key: string; label: string; self_hosted: boolean; default_url: string | null };
 type Conn = {
@@ -343,6 +344,7 @@ function ConnectionForm({ f, conn, providers, routes, ro, onClose, onSaved, onWh
           <span>Allow private network addresses (a model server on the LAN, such as Ollama or LM Studio). Cloud metadata and link-local addresses are always refused.</span>
         </label>
         {msg && <p role="status" className="text-[12px] font-semibold" style={{ color: msg === 'Saved.' ? T.success : T.danger }}>{msg}</p>}
+        {saved && form.id != null && <FailoverEditor connectionId={form.id} />}
         {saved && (
           <div className="flex flex-col gap-2 border-t pt-3" style={{ borderColor: T.border }}>
             <button type="button" onClick={runTest} disabled={ro || !!busy} data-action="test" className={`${btn} inline-flex items-center gap-1.5 self-start`} style={{ borderColor: T.base, color: T.base }}>

@@ -2,7 +2,7 @@
 
 /**
  * Settings tab: a summary strip (counts + last-30-day activity, every number clickable), then a compact table of the
- * 12 guardrails grouped in 4 bands (toggle · name · mode · scope · lock) beside a detail panel for the selected row
+ * guardrails grouped in 4 bands (toggle · name · mode · scope · lock) beside a detail panel for the selected row
  * (description, which AI features, options, limits, engine). Save / Cancel / Reset and "Test a prompt" sit on the strip.
  */
 import { useEffect, useMemo, useState } from 'react';
@@ -14,6 +14,7 @@ import { DENSE } from './_box';
 import { GuardTestModal } from './_test';
 import { GuardDetail, LockMark, Switch, type Row } from './_detail';
 import { SummaryStrip, type RowFilter } from './_summary';
+import { OwnRules, PakistaniData } from './_pk_rules';
 
 const clone = <X,>(x: X): X => JSON.parse(JSON.stringify(x));
 const errText = (e: unknown) => {
@@ -118,11 +119,12 @@ export function GuardSettingsTab() {
                             className="text-left text-[13px] font-semibold leading-snug hover:underline" style={{ color: row.enabled ? T.text : T.muted }}>{g.label}</button>
                         </td>
                         <td className="px-2 py-1.5">
+                          {g.key === 'own_rules' ? <span className="text-[12px] font-semibold" style={{ color: T.ink2 }} data-mode-per-rule>Set per rule</span> : (
                           <select value={row.mode} disabled={!can || !row.enabled} aria-label={`${g.label} mode`} data-mode-select={g.key}
                             onChange={(e) => setRow(g.key, { ...row, mode: e.target.value })}
                             className="w-full rounded-md border bg-white px-1.5 py-0.5 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-60" style={{ borderColor: T.border, color: T.text }}>
                             {g.modes.map((m) => <option key={m} value={m}>{MODE_LABELS[m]}</option>)}
-                          </select>
+                          </select>)}
                         </td>
                         <td className="px-2 py-1.5">
                           <button type="button" onClick={() => setSel(g.key)} data-scope={g.key}
@@ -140,6 +142,10 @@ export function GuardSettingsTab() {
         <GuardDetail g={selG} row={form.guardrails[selG.key]} features={d.catalog.features} locked={d.locked.includes(selG.key)}
           canChange={canRow(selG.key)} usage={selG.key === 'audit' ? d.usage : null} onChange={(next) => setRow(selG.key, next)} />
       </div>
+      <PakistaniData on={form.guardrails.pii.enabled} onTest={() => setTesting(true)} />
+      {form.guardrails.own_rules && (
+        <OwnRules row={form.guardrails.own_rules} can={canRow('own_rules')} settings={form} onChange={(next) => setRow('own_rules', next)} />
+      )}
       <GuardTestModal open={testing} onClose={() => setTesting(false)} settings={form} features={d.catalog.features} />
     </div>
   );

@@ -323,6 +323,10 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
             <Row k="Last seen" v={fmt(v.last_seen)} />
             {/* Assessment TYPE, not the raw engine/tool name (e.g. "ai-pentest:hexstrike"). */}
             <Row k="Source" v={assessmentType(v.source || v.report_name)} />
+            {/* a rejected / unapproved AI tool: who else uses it, and where, is on its Shadow AI row */}
+            {AI_TOOL_TITLE.test(v.title || '') && (
+              <Link href={`/ai/shadow?view=uses&focus=name:${encodeURIComponent((v.title || '').replace(AI_TOOL_TITLE, '').trim())}`}
+                style={{ display: 'inline-block', marginTop: 6, fontSize: 12, fontWeight: 600, color: '#005B96' }}>See it in Shadow AI →</Link>)}
           </RailCard>
         </aside>
       </div>
@@ -330,6 +334,7 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
   );
 }
 
+const AI_TOOL_TITLE = /^(Rejected|Unapproved) AI tool:\s*/;
 const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 function RailCard({ title, children }: { title: string; children: React.ReactNode }) {
   return <section style={card}><div style={{ padding: '11px 14px', borderBottom: `1px solid ${BORDER2}` }}><h4 style={{ fontSize: 12, fontWeight: 600, margin: 0 }}>{title}</h4></div><div style={{ padding: '8px 14px 12px' }}>{children}</div></section>;

@@ -114,3 +114,23 @@ def test_installer_parts_fold_under_their_program_and_leave_the_host_list():
     deep = sd.profile_deep(host, "Python 3.12.10 (64-bit)")
     assert deep["components"] == ["Python 3.12.10 pip Bootstrap (64-bit)"]
     assert deep["install"]["Installed on"] == "2026-11-10"
+
+
+def test_mac_browser_extensions_land_where_the_windows_browser_read_keeps_them():
+    """details/macos.sh BPROF / BEXT lines -> software_facts.<browser>.properties.extensions (Shadow AI reads them)."""
+    from grc.modules.ai_inventory.shadow import _Rows, _extensions
+    raw = "\n".join(["BPROF\tchrome", "BEXT\tchrome\talice\tDefault\t" + "a" * 32 + "\t14.1.0\tGrammarly: AI Writing",
+                     "BEXT\tchrome\talice\tProfile 1\t" + "b" * 32 + "\t1.0\tDark Reader",
+                     "BPROF\tedge", "BPROF\tsafari", "BEXT\tfirefox\tbob\tx.default\t\t1\tno id"])
+    host = SimpleNamespace(id=7, software_details_json=None, platform_properties={"software_facts": {"edge": {"properties": {
+        "extensions": {"data": [{"name": "Old one"}]}}}}})
+    sd.store(host, "darwin", raw, "host_agent")
+    facts = host.platform_properties["software_facts"]
+    assert set(facts) == {"chrome", "edge"}                                      # unknown browser and id-less line dropped
+    assert [e["name"] for e in facts["chrome"]["properties"]["extensions"]["data"]] == ["Grammarly: AI Writing", "Dark Reader"]
+    assert facts["edge"]["properties"]["extensions"]["data"] == []                # nothing installed now: the old one is gone
+    rows = _Rows()
+    _extensions(rows, [SimpleNamespace(id=7, platform_properties=host.platform_properties)])
+    assert [(k[0], k[3]) for k in rows.by] == [("grammarly", "alice")]
+    sd.store(host, "linux", raw, "host_agent")                                    # only a Mac read writes browser facts
+

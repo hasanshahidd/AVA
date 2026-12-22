@@ -33,6 +33,7 @@ ROUTE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
 MAX_ROUTES_PER_KEY = 200
 MAX_DELETE_IDS = 1000
 MAX_BULK_KEYS = 500
+MAX_FALLBACKS = 5              # "If it fails, try" targets per route
 AUDIT_IDS = 5000               # ids listed in one deletion's audit row (the count is always exact)
 ACCOUNT = r"^(caiva|own|[0-9]{1,9})$"   # CAIVA's own model, any of the organization's own accounts, or one by id
 
@@ -322,6 +323,7 @@ class KeyIn(BaseModel):
     owner_type: Optional[Literal["person", "team", "app"]] = None
     owner_email: Optional[str] = Field(None, max_length=200)
     owner_team: Optional[str] = Field(None, max_length=120)
+    owner_user_id: Optional[int] = None   # a person from Users: their name and e-mail are taken from their account
     app_tag: Optional[str] = Field(None, max_length=64)
     allowed_routes: Optional[List[str]] = Field(None, max_length=MAX_ROUTES_PER_KEY)   # null: every route of its account
     connection_id: Optional[int] = None  # its account: CAIVA's own model (1A) or one of yours (1B); null: from the routes
@@ -366,6 +368,17 @@ def _account(db: Session, tid: int, conn_id: Optional[int], routes: Optional[Lis
     return found.pop() if found else None
 
 
+def _owner_user(db: Session, user_id: Optional[int]):
+    """The active CAIVA user a key belongs to, or None. Raises 422 when the id is not one."""
+    if user_id is None:
+        return None
+    from grc.models import GRCUser
+    u = db.query(GRCUser).filter(GRCUser.id == user_id, GRCUser.is_active.isnot(False)).first()
+    if u is None:
+        raise HTTPException(422, "That owner is not an active user of this organization.")
+    return u
+
+
 def _clean(body: "KeyIn", db: Session, tid: int, current: Optional[int] = None) -> dict:
     """current: the key's account now (a change that names none keeps it)."""
     name = body.name.strip()
@@ -379,8 +392,11 @@ def _clean(body: "KeyIn", db: Session, tid: int, current: Optional[int] = None) 
         if unknown:
             raise HTTPException(422, f"There is no route named '{unknown[0]}'.")
     conn_id = _account(db, tid, body.connection_id if body.connection_id is not None else current, routes)
-    return {"connection_id": conn_id, "name": name, "owner": (body.owner or "").strip() or None, "owner_type": body.owner_type,
-            "owner_email": _email(body.owner_email), "owner_team": (body.owner_team or "").strip() or None,
+    u = _owner_user(db, body.owner_user_id)
+    owner = (u.display_name or u.username or u.email) if u else ((body.owner or "").strip() or None)
+    return {"connection_id": conn_id, "name": name, "owner": owner, "owner_type": "person" if u else body.owner_type,
+            "owner_email": (u.email if u else None) or _email(body.owner_email), "owner_user_id": u.id if u else None,
+            "owner_team": (body.owner_team or "").strip() or (getattr(u, "department", None) if u else None) or None,
             "app_tag": (body.app_tag or "").strip() or None,
             "allowed_routes": routes, "budget_tokens": body.budget_tokens, "budget_usd": body.budget_usd,
             "budget_mode": body.budget_mode, "rpm_limit": body.rpm_limit, "tpm_limit": body.tpm_limit,
@@ -390,7 +406,7 @@ def _clean(body: "KeyIn", db: Session, tid: int, current: Optional[int] = None) 
 
 def _audited(k: AiGatewayKey) -> dict:
     return {f: (getattr(k, f).isoformat() if isinstance(getattr(k, f), datetime) else getattr(k, f))
-            for f in ("name", "owner", "owner_type", "owner_email", "owner_team", "app_tag", "allowed_routes", "connection_id",
+            for f in ("name", "owner", "owner_type", "owner_email", "owner_team", "owner_user_id", "app_tag", "allowed_routes", "connection_id",
                       "budget_tokens", "budget_usd", "budget_mode",
                       "rpm_limit", "tpm_limit", "max_concurrent", "max_output_tokens", "expires_at", "key_prefix",
                       "capture")}
@@ -604,11 +620,78 @@ def update_route(route_id: int, body: RouteIn, request: Request, db: Session = D
         for k in db.query(AiGatewayKey).filter(AiGatewayKey.tenant_id == tid, AiGatewayKey.allowed_routes.isnot(None)):
             if r.name in (k.allowed_routes or []):     # keys keep access under the new name
                 k.allowed_routes = sorted({fields["name"] if n == r.name else n for n in k.allowed_routes})
+    if r.fallbacks and _side(db, tid, fields["connection_id"]) != _side(db, tid, r.connection_id):
+        raise HTTPException(422, "This route has backups on the other side (CAIVA's own model or your own AI "
+                                 "accounts). Clear its 'If it fails, try' list first.")
     for f, v in fields.items():
         setattr(r, f, v)
     _audit(request, db, user, tid, "update", "ai_gateway_route", r.id, r.name, f"Changed the AI gateway route {r.name}",
            before, fields)
     _commit(db)
+    return _route_out(db, tid, r.id)
+
+
+class FallbackIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    connection_id: int
+    model: str = Field(..., min_length=1, max_length=200)
+
+
+class FallbacksIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    targets: List[FallbackIn] = Field(default_factory=list, max_length=MAX_FALLBACKS)
+    balance: Optional[Literal["off", "even", "fastest"]] = None   # None: leave as it is
+
+
+def _side(db: Session, tid: int, conn_id: Optional[int]) -> Optional[str]:
+    """caiva (CAIVA's own model) | own (one of the organization's accounts) | None (no such account)."""
+    from grc.modules.ai_models.models import CAIVA_SOURCE
+    from grc.modules.ai_models.service import get as get_connection
+    c = get_connection(db, tid, conn_id) if conn_id is not None else None
+    return None if c is None else "caiva" if c.source == CAIVA_SOURCE else "own"
+
+
+def _fallbacks(db: Session, tid: int, r: AiGatewayRoute, targets: List[FallbackIn]) -> Optional[List[dict]]:
+    """The route's "If it fails, try" list, checked: each an account + model of one of the tenant's routes, on the
+    same side as the route (owner rule: CAIVA's own model and your own AI accounts never mix, failover included),
+    not the route's own model, no repeats. The proxy checks the side again on every call (proxy._backups)."""
+    side = _side(db, tid, r.connection_id)
+    routed = set(db.query(AiGatewayRoute.connection_id, AiGatewayRoute.model).filter(AiGatewayRoute.tenant_id == tid))
+    out: List[dict] = []
+    for t in targets:
+        model = t.model.strip()
+        if (t.connection_id, model) == (r.connection_id, r.model):
+            raise HTTPException(422, f"'{model}' is this route's own model: choose another model as its backup.")
+        if any((o["connection_id"], o["model"]) == (t.connection_id, model) for o in out):
+            raise HTTPException(422, f"'{model}' is in the list twice.")
+        other = _side(db, tid, t.connection_id)
+        if other is None:
+            raise HTTPException(422, "Choose CAIVA's own model or one of your AI accounts.")
+        if other != side:
+            raise HTTPException(422, "CAIVA's own model can only fall back to CAIVA's own model, and your own AI "
+                                     "accounts only to your own AI accounts.")
+        if (t.connection_id, model) not in routed:
+            raise HTTPException(422, f"'{model}' is not a model of that account: tick it in the account first.")
+        out.append({"connection_id": t.connection_id, "model": model})
+    return out or None
+
+
+@router.put("/routes/{route_id}/fallbacks", description="Set the route's 'If it fails, try' list: backup account + "
+                                                        "model pairs, in order, on the same side as the route")
+def put_fallbacks(route_id: int, body: FallbacksIn, request: Request, db: Session = Depends(get_db),
+                  user=Depends(require_edit)):
+    tid = _tenant(db)
+    r = _route(db, tid, route_id)
+    before = {"fallbacks": r.fallbacks, "balance": r.balance}
+    r.fallbacks = _fallbacks(db, tid, r, body.targets)
+    if body.balance is not None:
+        r.balance = None if body.balance == "off" else body.balance
+    if not r.fallbacks:
+        r.balance = None          # nothing to spread over
+    _audit(request, db, user, tid, "update", "ai_gateway_route", r.id, r.name,
+           f"Changed what the AI gateway route {r.name} tries if it fails", before,
+           {"fallbacks": r.fallbacks, "balance": r.balance})
+    db.commit()
     return _route_out(db, tid, r.id)
 
 

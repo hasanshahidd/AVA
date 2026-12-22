@@ -44,7 +44,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.5.3"
+const agentVersion = "1.5.4"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -687,7 +687,8 @@ func deepCollect(apiToken string) string {
 }
 
 func heartbeat(apiToken string) {
-	rb, _, _ := post(base()+"/api/agents/heartbeat", apiToken, map[string]any{})
+	// 1.5.4: whether it can act on PCs (stop a rejected AI tool); older servers ignore the field
+	rb, _, _ := post(base()+"/api/agents/heartbeat", apiToken, map[string]any{"privileged": agentPrivileged()})
 	var r struct {
 		AgentVersion string `json:"agent_version"`
 	}
@@ -938,6 +939,11 @@ func cisRun(apiToken string) {
 		AiBlock  *[]blockWant `json:"ai_block"` // 1.5.0: rejected AI tools to block here; nil = server did not say
 		// 1.5.1: the tenant turned on "Also block on Linux and Mac"; absent (an older server) = off
 		AiBlockUnix bool `json:"ai_block_unix"`
+		// 1.5.4: signed one-time actions on rejected AI tools (stop now / preview) and the server's public key
+		SwActions []aiAction `json:"sw_actions"` // 1.5.4: signed one-time actions (sw_enforce.go, ai_actions.go)
+		SwBlock   *[]swWant  `json:"sw_block"`   // 1.5.4: software to keep stopped; nil = server did not say
+		BrBlock   *[]brWant  `json:"br_block"`   // 1.5.4: websites / extensions to block in the browsers (sw_browser.go)
+		ActionKey string     `json:"action_key"`
 	}
 	if json.Unmarshal(rb, &jr) != nil {
 		return
@@ -945,6 +951,13 @@ func cisRun(apiToken string) {
 	if jr.AiBlock != nil {
 		blockRun(apiToken, *jr.AiBlock, jr.AiBlockUnix) // quick unless the list changed or 5 minutes passed (ai_block.go)
 	}
+	if jr.SwBlock != nil {
+		swBlockRun(apiToken, *jr.SwBlock, jr.ActionKey) // same pacing as the AI block (sw_enforce.go)
+	}
+	if jr.BrBlock != nil {
+		brRun(apiToken, *jr.BrBlock, jr.ActionKey)
+	}
+	actionsStart(apiToken, jr.SwActions, jr.ActionKey) // background: a stop can wait a few seconds (ai_actions.go)
 	if jr.AiUsage {
 		usageStart(apiToken)
 	}

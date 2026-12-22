@@ -74,6 +74,9 @@ def _load() -> Dict[str, Any]:
                 "nlp_engine_name": "spacy", "models": [{"lang_code": "en", "model_name": "en_core_web_sm"}],
             }).create_engine()
             analyzer = AnalyzerEngine(nlp_engine=nlp, supported_languages=["en"])
+            # Presidio's generic phone finder takes any long digit run (order and tracking numbers); our own phone
+            # patterns (rails/config.yml) need a phone-only signal, the same on both paths.
+            analyzer.registry.remove_recognizer("PhoneRecognizer")
             for rec in sdd["recognizers"]:
                 analyzer.registry.add_recognizer(PatternRecognizer.from_dict(rec))
             st["analyzer"], st["anonymizer"] = analyzer, AnonymizerEngine()
@@ -95,11 +98,11 @@ def _version(dist: str) -> str:
 
 
 # How a masked value reads (<CNIC>, <IBAN>); other entities keep their own name (<CREDIT_CARD>, <EMAIL_ADDRESS>).
-LABELS = {"PK_CNIC": "CNIC", "IBAN_CODE": "IBAN"}
+LABELS = {"PK_CNIC": "CNIC", "IBAN_CODE": "IBAN", "PK_NTN": "NTN", "PK_PASSPORT": "PASSPORT"}
 
 
 _READABLE = {**LABELS, "CREDIT_CARD": "card number", "EMAIL_ADDRESS": "e-mail address", "PHONE_NUMBER": "phone number",
-             "US_SSN": "US SSN", "PERSON": "name"}
+             "US_SSN": "US SSN", "PERSON": "name", "PK_PASSPORT": "passport number"}
 
 
 def label(entity: str) -> str:
@@ -182,12 +185,36 @@ def find(text: str, entities: List[str]) -> List[Hit]:
             part = text[off:off + _CHUNK]
             for r in st["analyzer"].analyze(text=part, language="en", entities=entities, score_threshold=threshold):
                 hits.append(Hit(r.entity_type, r.start + off, r.end + off, float(r.score)))
+        if "IBAN_CODE" in entities:   # Presidio's IBAN recognizer misses Pakistani IBANs (PK36SCBL...)
+            hits.extend(Hit("IBAN_CODE", m.start(), m.end(), 1.0) for m in _IBAN_RE.finditer(text) if iban_ok(m.group()))
     else:
         for ent in entities:
             ok = _VALID.get(ent, bool)
             for rx, score in st["fallback_re"].get(ent, []):
                 hits.extend(Hit(ent, m.start(), m.end(), score) for m in rx.finditer(text) if ok(m.group()))
-    return _dedupe([h for h in hits if not _not_a_name(text, h) and not _bare_number_noise(text, h)])
+    if "PERSON" in entities:   # Pakistani names spaCy misses (Roman Urdu word list, Urdu script), on both paths
+        from . import pk_names
+        hits.extend(Hit("PERSON", s, e, score) for s, e, score in pk_names.find(text))
+    return _dedupe([h for h in hits if not _not_a_name(text, h) and not _bare_number_noise(text, h)
+                    and not _lacks_context(text, h)])
+
+
+# An NTN (1234567-8) or a passport number (AB1234567) has no checksum anyone publishes and the same shape as many
+# ordinary IDs (ticket numbers, KB5034441): each counts only with its own word within 40 characters either side.
+_CONTEXT_WORDS = {
+    "PK_NTN": re.compile(r"\b(?:ntn|national\s+tax|tax\s*(?:payer|number|no|id|registration)|fbr|strn)\b|ٹیکس|این\s*ٹی\s*این",
+                         re.IGNORECASE),
+    "PK_PASSPORT": re.compile(r"passport|پاسپورٹ", re.IGNORECASE),
+}
+_CONTEXT_WINDOW = 40
+
+
+def _lacks_context(text: str, h: Hit) -> bool:
+    words = _CONTEXT_WORDS.get(h.entity)
+    if words is None:
+        return False
+    near = text[max(0, h.start - _CONTEXT_WINDOW):h.start] + " " + text[h.end:h.end + _CONTEXT_WINDOW]
+    return not words.search(near)
 
 
 # A bare 13-digit number is far more often a millisecond time stamp (1734012345678) than a CNIC or a card: an undashed
@@ -216,13 +243,15 @@ _PROMPT_VERBS = frozenset(
     "create generate review check find classify extract convert outline suggest recommend define name answer "
     "provide fix improve simplify shorten expand evaluate rate score identify detect validate verify".split())
 _SENTENCE_START = re.compile(r"(?:^|[.!?:;\n]\s*)$")
+# A religious figure is not a customer's personal data ("Prophet Muhammad", "Saint Thomas").
+_RELIGIOUS_TITLE = re.compile(r"(?i)^(?:prophet|holy|saint|st\.?|pope|lord)\s")
 
 
 def _not_a_name(text: str, h: Hit) -> bool:
     if h.entity != "PERSON":
         return False
     word = text[h.start:h.end]
-    if any(ch.isdigit() for ch in word):
+    if any(ch.isdigit() for ch in word) or _RELIGIOUS_TITLE.match(word):
         return True
     return (word.isalpha() and word.lower() in _PROMPT_VERBS
             and bool(_SENTENCE_START.search(text[max(0, h.start - 3):h.start])))

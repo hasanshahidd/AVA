@@ -333,7 +333,7 @@ def request_view(r: AiGatewayRequest, full: bool = False, hosts: Optional[Dict[i
            "client_ip": r.client_ip,
            "host": {"id": r.host_asset_id, "name": (hosts or {}).get(r.host_asset_id)} if r.host_asset_id else None,
            "machine": machine_label(r.client_ip, (hosts or {}).get(r.host_asset_id) if r.host_asset_id else None),
-           "connection_id": r.connection_id,
+           "connection_id": r.connection_id, "failovers": r.failovers or 0,
            "account": ({"kind": a["kind"], "name": a["name"], "label": a["label"]} if a
                        else {"kind": "removed", "name": None, "label": "Removed account"} if r.connection_id else None)}
     if full:
@@ -342,6 +342,9 @@ def request_view(r: AiGatewayRequest, full: bool = False, hosts: Optional[Dict[i
         out.update(error_message=r.error_message, guardrail_hits=r.guardrail_hits or [],
                    finish_reason=r.finish_reason, timings=r.timings or {}, tokens_total=total,
                    tokens_per_s=tokens_per_s(r), content_deleted_by=r.content_deleted_by,
+                   attempts=[{**t, "account": ((accounts or {}).get(t.get("connection_id")) or {}).get("label",
+                                                                                                  "Removed account")}
+                             for t in r.attempts or [] if isinstance(t, dict)],
                    content_deleted_at=iso(r.content_deleted_at))
     return out
 
@@ -379,7 +382,7 @@ def key_view(k: AiGatewayKey, used: Optional[Dict[str, float]] = None, refused: 
              accts: Optional[Dict[int, Dict[str, Any]]] = None) -> Dict[str, Any]:
     used = used or {"requests": 0, "tokens": 0, "cost_usd": 0.0}
     return {"id": k.id, "name": k.name, "owner": k.owner, "owner_type": k.owner_type, "owner_email": k.owner_email,
-            "owner_team": k.owner_team, "app_tag": k.app_tag,
+            "owner_team": k.owner_team, "owner_user_id": k.owner_user_id, "app_tag": k.app_tag,
             "prefix": k.key_prefix, "last4": k.key_last4, "status": K.state(k),
             "allowed_routes": k.allowed_routes, "capture": k.capture is not False, "budget_tokens": k.budget_tokens, "budget_usd": k.budget_usd,
             "budget_mode": k.budget_mode, "rpm_limit": k.rpm_limit, "tpm_limit": k.tpm_limit,
@@ -432,7 +435,7 @@ def route_view(r: AiGatewayRoute, conn: Any = None, stats: Optional[Dict[str, An
     from grc.modules.ai_models.adapters import PROVIDERS
     p = pricing.call_price(conn.provider, r.model, overrides, by_name=True) if conn else None
     return {"id": r.id, "name": r.name, "connection_id": r.connection_id, "model": r.model, "description": r.description,
-            "max_output_tokens": r.max_output_tokens, "enabled": bool(r.enabled), "created_at": iso(r.created_at), "updated_at": iso(r.updated_at),
+            "max_output_tokens": r.max_output_tokens, "enabled": bool(r.enabled), "fallbacks": list(r.fallbacks or []), "balance": r.balance or "off", "created_at": iso(r.created_at), "updated_at": iso(r.updated_at),
             "connection": ({"id": conn.id, "name": conn.name, "provider": conn.provider,
                             "provider_label": PROVIDERS.get(conn.provider, conn.provider)} if conn else None),
             "price_basis": p["set_by"] if p else None,
@@ -550,6 +553,8 @@ def purge(db: Session, tenant_id: int, now: Optional[datetime] = None) -> Dict[s
         db.commit()
     from .models import AiGatewayRefusal as F
     db.query(F).filter(F.tenant_id == tenant_id, F.last_at < log_cut).delete(synchronize_session=False)
+    from .mcp import purge as purge_mcp
+    purge_mcp(db, tenant_id, log_cut)        # MCP tool calls: same retention as the request log
     Rv = AiGatewayReservation
     db.query(Rv).filter(Rv.tenant_id == tenant_id, Rv.created_at < now - timedelta(seconds=RESERVATION_TTL_S)).delete(
         synchronize_session=False)

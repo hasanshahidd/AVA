@@ -136,7 +136,7 @@ def test_xlsx_is_styled_and_keeps_bank_headers_verbatim(db):
 
 def test_asset_category_counts_match_the_report_filter(db):
     counts = rr.asset_category_counts(db=db, user=USER)["counts"]
-    assert set(counts) == {"credential", "uncredential", "easm", "pci", "adhoc"}
+    assert set(counts) == {"credential", "uncredential", "easm", "pci", "adhoc", "api"}
     for cat, n in counts.items():
         q = rr.QueryBody(dataset="assets", asset_categories=[cat])
         assert rr.query_dataset(q, db=db, user=USER)["total"] == n

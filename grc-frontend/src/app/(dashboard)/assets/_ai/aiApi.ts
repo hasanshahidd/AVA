@@ -257,30 +257,63 @@ export function aiTrackEntry(r: AiItem, inventory?: any[] | null): { softwareKey
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 /** Tenant switches (admin:settings:edit): AI discovery on / off, and cloud-AI use under people's names (default: pseudonyms). */
-export type AiSettings = { ai_discovery_enabled: boolean; ai_saas_named_users: boolean; ai_block_rejected_on_pcs: boolean; ai_block_on_linux_mac: boolean };
+export type AiSettings = { ai_discovery_enabled: boolean; ai_saas_named_users: boolean; ai_block_rejected_on_pcs: boolean; ai_block_on_linux_mac: boolean;
+  /** Shadow AI: department names whose AI use counts as higher risk */
+  ai_shadow_sensitive_departments?: string[];
+  /** Shadow AI: full URLs of AI-site visits from the PCs' browser histories (default off: site and day only) */
+  ai_browser_full_urls: boolean };
 export const aiSettingsKey = ['ai-inventory', 'settings'] as const;
 export const aiSettings = async () => (await apiClient.get<AiSettings>('/ai-inventory/settings')).data;
 export const saveAiSettings = async (body: Partial<AiSettings>) => (await apiClient.put<AiSettings>('/ai-inventory/settings', body)).data;
 
 export async function setAiApproval(body: { catalogue_key: string; status: AiApprovalStatus; conditions?: string | null; asset_id?: number | null;
-  block_on_pcs?: boolean }) {
+  block_on_pcs?: boolean; block_mode?: '' | 'deny_run' }) {
   return (await apiClient.post('/ai-inventory/approvals', body)).data;
 }
 
 /* ─── blocking rejected AI tools on PCs (backend ai_inventory/pc_block.py) ── */
 
-export type AiPcBlockState = 'blocked' | 'failed' | 'not_supported' | 'not_found' | 'pending';
+export type AiPcBlockState = 'blocked' | 'failed' | 'not_supported' | 'not_found' | 'pending' | 'needs_admin';
 export const PC_BLOCK_LABEL: Record<AiPcBlockState, string> = {
   blocked: 'Blocked', failed: 'Block failed', not_supported: 'Not supported', not_found: 'Not on this PC', pending: 'Waiting for the PC',
+  needs_admin: 'Needs admin rights',
 };
 /** One tool on one PC. programs are file names only. */
 export type AiPcBlock = { host_asset_id: number; host_name: string | null; key: string; name: string; state: AiPcBlockState;
   detail: string | null; programs: string[]; updated_at: string | null };
 /** enabled: the tenant switch; unix_enabled: also on Linux and Mac; block_on_pcs: the tool's rejection blocks it (null: not rejected for the organization) */
-export type AiPcBlocks = { enabled: boolean; unix_enabled?: boolean; blockable: boolean | null; block_on_pcs: boolean | null; pcs: AiPcBlock[] };
+export type AiPcBlocks = { enabled: boolean; unix_enabled?: boolean; blockable: boolean | null; block_on_pcs: boolean | null;
+  block_mode?: 'deny_run' | null; pcs: AiPcBlock[] };
 export const aiPcBlocksKey = (p: { key?: string; asset_id?: number }) => ['ai-inventory', 'pc-blocks', p.key ?? null, p.asset_id ?? null] as const;
 export const aiPcBlocks = async (p: { key?: string; asset_id?: number }) =>
   (await apiClient.get<AiPcBlocks>('/ai-inventory/pc-blocks', { params: p })).data;
+/* ─── one-time actions on PCs: stop now / preview, through the shared software enforcement API (backend
+ *     software_enforce/, target_type "ai", assets:software_enforcement:enforce) ── */
+
+export type AiPcActionKind = 'stop' | 'preview';
+export type AiPcActionState = 'queued' | 'sent' | 'done' | 'partly' | 'not_found' | 'changed' | 'refused' | 'needs_admin' | 'not_supported'
+  | 'failed' | 'expired' | 'cancelled';
+export const PC_ACTION_LABEL: Record<AiPcActionState, string> = {
+  queued: 'Waiting for the PC', sent: 'Sent to the PC', done: 'Done', partly: 'Partly done', not_found: 'Not running',
+  changed: 'Changed on the PC', refused: 'Refused by the PC', needs_admin: 'Needs admin rights', not_supported: 'Not possible', failed: 'Failed', expired: 'Expired', cancelled: 'Cancelled (no longer rejected)',
+};
+export type AiPcAction = { id: number; host_asset_id: number; host_name: string | null; key: string; kind: AiPcActionKind;
+  via: 'agent' | 'agentless' | null; state: AiPcActionState; detail: string | null; programs: string[];
+  result: { stopped?: number; still_running?: number; privileged?: boolean; notice?: boolean };
+  requested_at: string | null; finished_at: string | null; expires_at: string };
+/** per PC, before acting: can it act there, or why not */
+export type AiPcPlan = { key: string; name: string; enabled: boolean; signing: boolean; can_act: number;
+  pcs: { host_asset_id: number; host_name: string | null; via: 'agent' | null; os_family: string | null; agent_version: string | null;
+    privileged: boolean | null; online: boolean; can: boolean; reason: string | null; note: string | null }[] };
+export const aiPcActionsKey = (p: { key?: string; asset_id?: number }) => ['ai-inventory', 'pc-actions', p.key ?? null, p.asset_id ?? null] as const;
+export const aiPcActions = async (p: { key?: string; asset_id?: number }) =>
+  (await apiClient.get<{ actions: AiPcAction[] }>('/software-enforcement/actions', { params: { target_type: 'ai', target_key: p.key, asset_id: p.asset_id } })).data;
+/** asked before the rejection is saved; kind keep = the standing block (agent 1.5.0+) */
+export const aiPcPlan = async (key: string, kind: 'stop' | 'keep') =>
+  (await apiClient.get<AiPcPlan>('/software-enforcement/plan', { params: { target_type: 'ai', target_key: key, kind } })).data;
+export const requestAiPcAction = async ({ key, ...body }: { key: string; kind: AiPcActionKind; asset_ids?: number[] }) =>
+  (await apiClient.post<{ queued: number; not_possible: number; actions: AiPcAction[] }>('/software-enforcement/actions', { target_type: 'ai', target_key: key, ...body })).data;
+
 /** The web domains of the AI tools rejected for the whole organization, as a CSV block list for a proxy (a blob). */
 export const downloadBlockList = async () =>
   (await apiClient.get('/ai-inventory/block-list.csv', { responseType: 'blob' })).data as Blob;

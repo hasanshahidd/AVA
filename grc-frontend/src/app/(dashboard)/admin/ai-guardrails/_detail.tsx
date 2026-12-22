@@ -41,7 +41,7 @@ export function GuardDetail({ g, row, features, locked, canChange, usage, onChan
       <header className="flex items-start justify-between gap-2 border-b px-4 py-2.5" style={{ background: T.soft, borderColor: T.border }}>
         <div className="min-w-0">
           <h2 className="flex items-center gap-1.5 text-[14px] font-bold leading-snug" style={{ color: T.text }}>{g.label}{locked && <LockMark />}</h2>
-          <p className="text-[12px]" style={{ color: T.muted }}>{row.enabled ? `On · ${MODE_LABELS[row.mode] ?? row.mode}` : 'Off'}</p>
+          <p className="text-[12px]" style={{ color: T.muted }}>{!row.enabled ? 'Off' : g.key === 'own_rules' ? `On · ${(row.rules ?? []).length} rule${(row.rules ?? []).length === 1 ? '' : 's'}` : `On · ${MODE_LABELS[row.mode] ?? row.mode}`}</p>
         </div>
       </header>
       <div className="flex flex-col gap-3 px-4 py-3">
@@ -79,6 +79,9 @@ function Options({ g, row, off, onChange, usage }: { g: string; row: Row; off: b
       </label>
     </div>
   );
+  if (g === 'own_rules') {
+    return <div><H>Rules</H><a href="#own-rules" className="text-[12.5px] font-semibold hover:underline" style={{ color: T.base }} data-own-rules-link>Add, change and test the rules in &ldquo;Your own block rules&rdquo; below</a></div>;
+  }
   if (g === 'pii') return check('include_network', 'Also hide IP addresses and internal host names', 'Off by default: fix advice needs to name the host.');
   if (g === 'injection') return check('llm_self_check', 'Also ask the AI to double-check', 'One extra AI call per request, shown in AI usage.');
   if (g === 'tool_allowlist') {

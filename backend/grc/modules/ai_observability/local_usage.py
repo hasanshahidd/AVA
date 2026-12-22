@@ -1343,10 +1343,18 @@ def _store_push_once(db: Session, tenant_id: int, host, payload: Any, origin: st
     b = ingest.Batch(db, tenant_id, None, None)
     b.text_left, b.max_new_turns, b.max_new_sessions = TEXT_BUDGET, MAX_TURNS_PER_PUSH, MAX_TURNS_PER_PUSH
     files = _clean_files(payload)
+    # sources with a sink (browser histories) are counted there: no AI Observability app, session or rule check
+    sunk = [f for f in files if USAGE_SOURCES[f["key"]].get("sink")]
+    sunk_rows = sum(sink(db, tenant_id, host, [f for f in sunk if USAGE_SOURCES[f["key"]]["sink"] is sink], origin)
+                    for sink in {USAGE_SOURCES[f["key"]]["sink"] for f in sunk})
+    files = [f for f in files if not USAGE_SOURCES[f["key"]].get("sink")]
     srcs: Dict[str, AiObsSource] = {}
     for key in {f["key"] for f in files} | set((payload.get("progress") or {}) if isinstance(payload, dict) else {}):
-        if key in USAGE_SOURCES:
+        if key in USAGE_SOURCES and not USAGE_SOURCES[key].get("sink"):
             srcs[key] = source_for(b, host, key, now)
+    if sunk and not files and not srcs:     # only sunk rows (browser histories): no AI Observability work
+        db.commit()
+        return {"files": len(sunk), "lines": sum(len(f["lines"]) for f in sunk), "sunk": sunk_rows}
     for f in files:
         recs = PARSERS[USAGE_SOURCES[f["key"]]["format"]](f["lines"], f["path"])
         _Store(b, srcs[f["key"]], f, origin).apply(recs)
@@ -1532,7 +1540,7 @@ def wanted_since(db: Session, tenant_id: int, host_id: int) -> Optional[str]:
     return w.replace(microsecond=0).isoformat() + "Z" if w else None
 
 
-def _source_spec(k: str, v: Dict[str, Any]) -> Dict[str, Any]:
+def _source_spec(k: str, v: Dict[str, Any], full: bool = False) -> Dict[str, Any]:
     """One program as the collectors see it: where (globs and listing roots per OS), how (kind) and what to keep.
     kind jsonl / markdown: new lines since the last read; json: the whole file again when it changed;
     sqlite: the rows of each query past its cursor, on a copy of the database (+ its -wal)."""
@@ -1545,8 +1553,10 @@ def _source_spec(k: str, v: Dict[str, Any]) -> Dict[str, Any]:
         out["recent_field"] = v["recent_field"]
     if v.get("siblings") or v.get("header"):        # the reader wants a {"$file": ...} first line (header_line)
         out["header"], out["siblings"] = True, list(v.get("siblings") or [])
+    if v.get("every"):                              # read one file at most this often (seconds): a busy browser history
+        out["every"] = int(v["every"])
     if out["kind"] == "sqlite":
-        qs = v.get("queries") or [{"query": v["query"], "cursor": v["cursor"]}]
+        qs = (full and v.get("queries_full")) or v.get("queries") or [{"query": v["query"], "cursor": v["cursor"]}]
         out["queries"] = [{"query": q["query"], "cursor": q["cursor"]} for q in qs]
         out["max_rows"] = SQLITE_MAX_ROWS
     if out["kind"] == "json":
@@ -1664,14 +1674,22 @@ def register(sources: Dict[str, Dict[str, Any]], parsers: Dict[str, Any]) -> Non
     PARSERS.update(parsers)
 
 
-def agent_spec(db: Session, tenant_id: int) -> Dict[str, Any]:
+def _version(v: Optional[str]) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in (v or "").split("."))
+
+
+def agent_spec(db: Session, tenant_id: int, agent_version: Optional[str] = None) -> Dict[str, Any]:
     """What the agent reads: each program's files, how far back (the telemetry retention) and the longest string kept
-    per field (short when text capture is off: model names and ids survive, prompts do not)."""
+    per field (short when text capture is off: model names and ids survive, prompts do not). agent_version: the
+    asking agent's (a source with min_agent goes only to agents that new); None = the agentless scan, which reads all."""
     from . import keys as K
+    from grc.modules.ai_inventory.browser_history import full_urls_on
+    full = full_urls_on(db, tenant_id)
     cfg = K.settings_of(K.tenant_row(db))
     # with text capture, history older than the text retention would only be deleted again: start there
     days = min(cfg["retention_days"], cfg["payload_retention_days"]) if cfg["capture_text"] else cfg["retention_days"]
-    return {"sources": [_source_spec(k, v) for k, v in USAGE_SOURCES.items()],
+    return {"sources": [_source_spec(k, v, full) for k, v in USAGE_SOURCES.items()
+                        if agent_version is None or _version(agent_version) >= _version(v.get("min_agent"))],
             "since": (datetime.utcnow() - timedelta(days=days)).replace(microsecond=0).isoformat() + "Z",
             "text": cfg["capture_text"], "string_cap": STRING_CAP_TEXT if cfg["capture_text"] else STRING_CAP_NO_TEXT,
             # the agent reads these days first (newest activity shows at once), then the older history
@@ -1811,3 +1829,5 @@ def _load_readers() -> None:
 
 
 _load_readers()
+from grc.modules.ai_inventory import browser_history as _browser_history  # noqa: E402  browser histories (Shadow AI)
+register(_browser_history.sources(), {})

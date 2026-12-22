@@ -57,7 +57,7 @@ def resolve_map(resolver: Optional[Resolver] = None, *, now: Optional[float] = N
     with _lock:
         if _cache["map"] and now - _cache["at"] < CACHE_SECONDS:
             return _cache["map"]
-    names = [(p + d, e["key"]) for e in ENTRIES for d in e["domains"] for p in PREFIXES]
+    names = [(p + d, e["key"]) for e in ENTRIES if not e.get("web") for d in e["domains"] for p in PREFIXES]
     with ThreadPoolExecutor(max_workers=16) as pool:
         answers = list(pool.map(lambda n: (n[1], list((resolver or system_resolve)(n[0]) or [])), names))
     keys: Dict[str, set] = {}

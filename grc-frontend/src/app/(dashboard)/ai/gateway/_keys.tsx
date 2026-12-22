@@ -19,6 +19,7 @@ import { QK, errText, getKeys, getRoutes, type GatewayKey, type Issued, type Key
 import { Connect } from './_connect';
 import { BulkForm, Issued as IssuedList, OWNER_TYPES } from './_bulk';
 import { CostTotal, money } from './_parts';
+import { FailoverEditor } from './_failover';
 import { Empty, Failed, Loading, StatusChip, TD, TH, UsageBar, btn, compact, dateOnly, input, label, primary, usd, when } from '@/components/ai/ui';
 
 const EMPTY: KeyBody = {
@@ -45,7 +46,7 @@ function useDeleteKey() {
 }
 
 const bodyOf = (k: GatewayKey): KeyBody => ({
-  name: k.name, owner: k.owner, owner_type: k.owner_type, owner_email: k.owner_email, owner_team: k.owner_team, app_tag: k.app_tag,
+  name: k.name, owner: k.owner, owner_type: k.owner_type, owner_email: k.owner_email, owner_user_id: k.owner_user_id ?? null, owner_team: k.owner_team, app_tag: k.app_tag,
   allowed_routes: k.allowed_routes, budget_tokens: k.budget_tokens, budget_usd: k.budget_usd, budget_mode: k.budget_mode,
   rpm_limit: k.rpm_limit, tpm_limit: k.tpm_limit, max_concurrent: k.max_concurrent, max_output_tokens: k.max_output_tokens,
   expires_at: k.expires_at, capture: k.capture, connection_id: k.connection_id,
@@ -72,8 +73,8 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
   const teams = (teamsQ.data ?? []).filter((t) => t.is_active !== false);
   const pickOwner = (v: string) => {
     const u = people.find((x) => personName(x) === v);
-    setF((x) => u ? { ...x, owner: v, owner_type: 'person' as OwnerType, owner_email: u.email, owner_team: x.owner_team ?? u.department ?? null }
-      : { ...x, owner: v || null });
+    setF((x) => u ? { ...x, owner: v, owner_type: 'person' as OwnerType, owner_email: u.email, owner_user_id: u.id, owner_team: x.owner_team ?? u.department ?? null }
+      : { ...x, owner: v || null, owner_user_id: null });
   };
   const save = useMutation({
     mutationFn: async () => {
@@ -406,6 +407,11 @@ export function KeysTab({ openRequests }: { openRequests: (f: Record<string, str
           </div>
         )}
       </Box>
+      {caiva && (
+        <Box title="If it fails, try" sub="Backup models for CAIVA's own model, tried in order when it fails.">
+          <FailoverEditor connectionId={caiva.id} boxed />
+        </Box>
+      )}
       <KeyPanel panel={panel} setPanel={setPanel} />
     </div>
   );

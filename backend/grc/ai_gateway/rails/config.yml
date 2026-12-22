@@ -77,8 +77,21 @@ rails:
           patterns:
             - {name: "international", regex: "(?<![\\w+.\\-/:])\\+(?=(?:[ .()\\-]{0,2}\\d){8,15}(?!\\d))\\d{1,3}(?:[ .\\-]?\\(?\\d{1,5}\\)?){1,6}(?!\\d|[.\\-]\\d)", score: 0.75}
             - {name: "pk mobile", regex: "(?<![\\w+.\\-/:])03\\d{2}[ \\-]?\\d{7}(?!\\d|[.\\-]\\d)", score: 0.7}
+            - {name: "pk mobile 0092", regex: "(?<![\\w+.\\-/:])0092[ \\-]?3\\d{2}[ \\-]?\\d{7}(?!\\d|[.\\-]\\d)", score: 0.75}
             - {name: "landline 0-area", regex: "(?<![\\w+.\\-/:])\\(?0\\d{2,4}\\)?[ \\-]\\d{3,4}[ \\-]?\\d{3,5}(?!\\d|[.\\-]\\d)", score: 0.6}
             - {name: "landline (area)", regex: "(?<![\\w+.\\-/:(])\\(\\d{2,5}\\)[ \\-]?\\d{3,4}[ \\-]\\d{3,5}(?!\\d|[.\\-]\\d)", score: 0.6}
+        # Pakistan NTN (7 digits + check digit) and passport (2 letters + 7 digits). Neither has a public checksum, so
+        # each counts only with "NTN"/"tax" or "passport" near it (detectors._lacks_context).
+        - name: "Pakistan NTN"
+          supported_language: "en"
+          supported_entity: "PK_NTN"
+          patterns:
+            - {name: "ntn", regex: "(?<![\\w-])\\d{7}-?\\d(?![\\w-]|\\.\\d)", score: 0.8}
+        - name: "Pakistan passport"
+          supported_language: "en"
+          supported_entity: "PK_PASSPORT"
+          patterns:
+            - {name: "passport", regex: "(?<![\\w-])(?!KB)[A-Z]{2}\\d{7}(?![\\w-])", score: 0.8}
         - name: "Internal host name"
           supported_language: "en"
           supported_entity: "HOSTNAME"
@@ -86,10 +99,10 @@ rails:
             - {name: "internal fqdn", regex: "(?i)\\b[a-z0-9][a-z0-9-]*(\\.[a-z0-9-]+)*\\.(local|corp|internal|lan|intra|intranet|ad|domain)\\b", score: 0.7}
       input:
         score_threshold: 0.4
-        entities: [PERSON, EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, IBAN_CODE, US_SSN, PK_CNIC]
+        entities: [PERSON, EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, IBAN_CODE, US_SSN, PK_CNIC, PK_NTN, PK_PASSPORT]
       output:
         score_threshold: 0.4
-        entities: [EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, IBAN_CODE, US_SSN, PK_CNIC]
+        entities: [EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, IBAN_CODE, US_SSN, PK_CNIC, PK_NTN, PK_PASSPORT]
 
 # CAIVA-specific data the gateway reads from the same file (NeMo keeps `custom_data` for this).
 custom_data:

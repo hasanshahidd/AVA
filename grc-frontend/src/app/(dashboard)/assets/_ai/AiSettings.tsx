@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { aiSettings, aiSettingsKey, saveAiSettings, type AiSettings } from './aiApi';
 
-const ROWS: { key: keyof AiSettings; label: string; help: string; warn?: string }[] = [
+const ROWS: { key: Exclude<keyof AiSettings, 'ai_shadow_sensitive_departments'>; label: string; help: string; warn?: string }[] = [
   { key: 'ai_discovery_enabled', label: 'Find AI on the estate',
     help: 'Agents, agentless scans, the network probe, network traffic, identity providers and proxy logs look for AI tools and services. Off: nothing new is found; what was found stays listed.' },
   { key: 'ai_saas_named_users', label: "Store people's names for cloud AI use",
@@ -18,6 +18,9 @@ const ROWS: { key: keyof AiSettings; label: string; help: string; warn?: string 
   { key: 'ai_block_on_linux_mac', label: 'Also block on Linux and Mac',
     help: "Needs the switch above. On Linux and Mac computers with the CAIVA agent (1.5.1 or later, running as root), a rejected AI tool's programs are stopped and their permission to run is removed. These systems cannot block one program from the network, so this is how it is kept from starting again. Nothing is uninstalled or deleted, and the system's own programs are never touched. Approving the tool again, or turning this off, puts each program's permission back exactly as it was.",
     warn: 'Linux and Mac computers are often servers. Turn this on only when stopping a rejected AI tool on them is agreed.' },
+  { key: 'ai_browser_full_urls', label: 'Keep full addresses of AI website visits',
+    help: "PCs with the CAIVA agent (1.5.4 or later) or an agentless scan read the browsers' history and send only visits to AI websites of CAIVA's list. Off: only the website and the day are kept (for example chatgpt.com, 3 visits on 21 Dec). Other browsing never leaves the PC either way.",
+    warn: 'Turning this on keeps the full address of each AI website visit, which can show what a person worked on. Check your privacy policy and works agreements first.' },
 ];
 
 export function AiSettingsCard() {

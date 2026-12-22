@@ -42,6 +42,7 @@ from .base import (
     TranscribeAdapter,
     note_truncated,
 )
+from .api_sources import discover_apis
 from .registry import build_adapter, get_provider_meta
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,7 @@ def run_inline_sync(conn: IntegrationConnection, db: Session, actor_user_id: Opt
         adapter.cursors = last_cursors(db, conn.id, history.id)
 
         result = _dispatch_sync(adapter, conn, db, actor_user_id)
+        discover_apis(adapter, conn, db, result)  # the connector's "API discovery" switch (api_sources.py)
         # where this sync's per-item reads stopped: the next sync continues from there (providers/_device_reports.Rotation)
         result.details["cursors"] = dict(adapter.cursors or {})
         partly = _note_skipped_reads(adapter, result)
@@ -816,7 +818,7 @@ def _sync_cmdb(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
     from ...models import ITAsset
     result = SyncResult(success=True)
     try:
-        cis = adapter.fetch_cis(since=conn.last_sync_at, limit=SYNC_LIMITS["cis"])
+        cis = adapter.cis = adapter.fetch_cis(since=conn.last_sync_at, limit=SYNC_LIMITS["cis"])  # kept for API discovery
         note_truncated(result, "cis", len(cis))
     except Exception as exc:  # noqa: BLE001
         logger.exception("cmdb fetch_cis failed")

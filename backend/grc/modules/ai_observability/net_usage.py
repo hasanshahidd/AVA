@@ -25,51 +25,10 @@ from .models import AiObsNetUsage, AiObsRuleHit, AiObsSource
 logger = logging.getLogger(__name__)
 
 # key -> name and domain suffixes (a name matches its suffix or any sub-domain of it); "resolve": extra host names
-# resolved for "ip" matching where a suffix itself has no address. Public vendor domains (sign-in, app, API, files).
-AI_SERVICES: Dict[str, Dict[str, Any]] = {
-    "openai": {"name": "OpenAI (ChatGPT, API)", "domains": ["chatgpt.com", "openai.com", "oaiusercontent.com", "oaistatic.com"],
-               "resolve": ["api.openai.com", "chat.openai.com", "ab.chatgpt.com"]},
-    "anthropic": {"name": "Anthropic (Claude, API)", "domains": ["claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com"],
-                  "resolve": ["api.anthropic.com", "statsig.anthropic.com"]},
-    "microsoft-copilot": {"name": "Microsoft Copilot", "domains": ["copilot.microsoft.com", "copilot.cloud.microsoft", "sydney.bing.com"]},
-    "github-copilot": {"name": "GitHub Copilot", "domains": ["githubcopilot.com", "copilot-proxy.githubusercontent.com"],
-                       "resolve": ["api.githubcopilot.com", "api.individual.githubcopilot.com", "api.business.githubcopilot.com"]},
-    "google-gemini": {"name": "Google Gemini / AI Studio", "domains": ["gemini.google.com", "bard.google.com", "aistudio.google.com",
-                                                                        "generativelanguage.googleapis.com", "notebooklm.google.com"]},
-    "google-vertex": {"name": "Google Vertex AI", "domains": ["aiplatform.googleapis.com"]},
-    "azure-openai": {"name": "Azure OpenAI / AI Foundry", "domains": ["openai.azure.com", "services.ai.azure.com"]},
-    "amazon-q": {"name": "Amazon Q / CodeWhisperer", "domains": ["q.us-east-1.amazonaws.com", "codewhisperer.us-east-1.amazonaws.com"]},
-    "perplexity": {"name": "Perplexity", "domains": ["perplexity.ai", "pplx.ai"], "resolve": ["www.perplexity.ai", "api.perplexity.ai"]},
-    "mistral": {"name": "Mistral AI (Le Chat, API)", "domains": ["mistral.ai"], "resolve": ["chat.mistral.ai", "api.mistral.ai"]},
-    "deepseek": {"name": "DeepSeek", "domains": ["deepseek.com"], "resolve": ["chat.deepseek.com", "api.deepseek.com"]},
-    "xai": {"name": "xAI Grok", "domains": ["grok.com", "x.ai"], "resolve": ["api.x.ai"]},
-    "meta-ai": {"name": "Meta AI", "domains": ["meta.ai"], "resolve": ["www.meta.ai"]},
-    "huggingface": {"name": "Hugging Face", "domains": ["huggingface.co", "hf.co", "hf.space"]},
-    "cursor": {"name": "Cursor", "domains": ["cursor.sh", "cursor.com"], "resolve": ["api2.cursor.sh", "api3.cursor.sh"]},
-    "windsurf": {"name": "Windsurf / Codeium", "domains": ["codeium.com", "windsurf.com"], "resolve": ["server.codeium.com"]},
-    "tabnine": {"name": "Tabnine", "domains": ["tabnine.com"]},
-    "poe": {"name": "Poe", "domains": ["poe.com"]},
-    "character-ai": {"name": "Character.AI", "domains": ["character.ai", "c.ai"], "resolve": ["neo.character.ai"]},
-    "groq": {"name": "Groq", "domains": ["groq.com"], "resolve": ["api.groq.com", "console.groq.com"]},
-    "together": {"name": "Together AI", "domains": ["together.ai", "together.xyz"], "resolve": ["api.together.xyz"]},
-    "openrouter": {"name": "OpenRouter", "domains": ["openrouter.ai"]},
-    "cohere": {"name": "Cohere", "domains": ["cohere.com", "cohere.ai"], "resolve": ["api.cohere.com"]},
-    "you": {"name": "You.com", "domains": ["you.com"]},
-    "pi": {"name": "Pi (Inflection)", "domains": ["pi.ai"]},
-    "phind": {"name": "Phind", "domains": ["phind.com"]},
-    "qwen": {"name": "Qwen (Alibaba)", "domains": ["qwen.ai", "tongyi.aliyun.com", "dashscope.aliyuncs.com"],
-             "resolve": ["chat.qwen.ai"]},
-    "kimi": {"name": "Kimi (Moonshot AI)", "domains": ["kimi.com", "kimi.moonshot.cn", "moonshot.ai", "moonshot.cn"]},
-    "zhipu": {"name": "Zhipu GLM / Z.ai", "domains": ["z.ai", "chatglm.cn", "bigmodel.cn"], "resolve": ["chat.z.ai"]},
-    "manus": {"name": "Manus", "domains": ["manus.im"]},
-    "replicate": {"name": "Replicate", "domains": ["replicate.com"], "resolve": ["api.replicate.com"]},
-    "fireworks": {"name": "Fireworks AI", "domains": ["fireworks.ai"], "resolve": ["api.fireworks.ai"]},
-    "v0": {"name": "Vercel v0", "domains": ["v0.dev", "v0.app"]},
-    "lovable": {"name": "Lovable", "domains": ["lovable.dev", "lovable.app"]},
-    "bolt": {"name": "Bolt.new", "domains": ["bolt.new"]},
-    "midjourney": {"name": "Midjourney", "domains": ["midjourney.com"]},
-    "elevenlabs": {"name": "ElevenLabs", "domains": ["elevenlabs.io"], "resolve": ["api.elevenlabs.io"]},
-}
+# resolved for "ip" matching where a suffix itself has no address. From the one AI website list (ai_websites.json,
+# each tool's `net`), which the AI catalogue reads too, so a service and its tool share one entry.
+from grc.modules.ai_inventory.websites import net_services as _net_services
+AI_SERVICES: Dict[str, Dict[str, Any]] = dict(_net_services())
 ORIGINS = ("agent", "agentless")
 MATCHES = ("dns", "ip")
 MAX_ROWS = 2000                 # rows per push

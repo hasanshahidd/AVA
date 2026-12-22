@@ -250,15 +250,23 @@ class ApprovalIn(BaseModel):
     conditions: Optional[str] = None
     asset_id: Optional[int] = None   # host asset id for a per-host override; omit for estate-wide
     block_on_pcs: Optional[StrictBool] = None   # a rejection: also block it on PCs (pc_block.py); omit = keep
+    # "deny_run": stop + keep stopped (also deny running, agent 1.5.4+); "" back to the plain block; omit = keep.
+    # Needs assets:software_enforcement:enforce.
+    block_mode: Optional[str] = None
+
+
+ENFORCE = "assets:software_enforcement:enforce"   # software_enforce/router.py
 
 
 @router.post("/approvals", dependencies=[Depends(_edit)])
 def post_approval(body: ApprovalIn, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     from .approval import set_approval
     tid = _tenant(db, user)
+    if body.block_mode is not None and not check_permission(user, db, ENFORCE):
+        raise HTTPException(403, "Only an administrator or the Software Enforcement role can keep a tool stopped on PCs")
     try:
         return set_approval(db, tid, user.id, body.catalogue_key, body.status, body.conditions, body.asset_id,
-                            block_on_pcs=body.block_on_pcs)
+                            block_on_pcs=body.block_on_pcs, block_mode=body.block_mode)
     except ValueError as e:
         db.rollback()
         raise HTTPException(400, str(e))
@@ -344,6 +352,16 @@ def saas_users(key: Optional[str] = Query(None, max_length=64), days: int = Quer
     return {"rows": user_list(db, _tenant(db, user), key, days)}
 
 
+@saas_router.get("/shadow", dependencies=[Depends(require_tenant_permission(GOVERNANCE))])
+def shadow(days: int = Query(30, ge=1, le=90), db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    """Shadow AI: AI use IT has not approved (unreviewed tools, and rejected tools still seen), per tool, where seen
+    (desktop app / browser website / browser extension / AI key on PC / network connector), PC and person."""
+    from .shadow import shadow_view
+    # the person on proxy / sign-in rows is the /saas/users data: hidden without :view_users, as there
+    return shadow_view(db, _tenant(db, user), days,
+                       connector_people=check_permission(user, db, "assets:ai_governance:view_users"))
+
+
 # ─── AI discovery settings (Tenant.settings; changed like every tenant setting, with admin:settings:edit) ───
 _settings_edit = require_tenant_permission("admin:settings:edit")
 
@@ -355,14 +373,18 @@ class SettingsIn(BaseModel):
     ai_saas_named_users: Optional[StrictBool] = None
     ai_block_rejected_on_pcs: Optional[StrictBool] = None   # pc_block.py; off by default
     ai_block_on_linux_mac: Optional[StrictBool] = None      # pc_block.py; off by default, needs the switch above
+    ai_shadow_sensitive_departments: Optional[List[str]] = None   # shadow.py risk; department names, empty by default
+    ai_browser_full_urls: Optional[StrictBool] = None   # browser_history.py: full AI-site URLs from PCs; off by default
 
 
-def _settings_view(t) -> Dict[str, bool]:
+def _settings_view(t) -> Dict[str, Any]:
     s = t.settings or {}
     return {"ai_discovery_enabled": s.get("ai_discovery_enabled", True) is not False,   # same reads as the jobs
             "ai_saas_named_users": s.get("ai_saas_named_users") is True,
             "ai_block_rejected_on_pcs": s.get("ai_block_rejected_on_pcs") is True,
-            "ai_block_on_linux_mac": s.get("ai_block_on_linux_mac") is True}
+            "ai_block_on_linux_mac": s.get("ai_block_on_linux_mac") is True,
+            "ai_shadow_sensitive_departments": [str(d) for d in s.get("ai_shadow_sensitive_departments") or []],
+            "ai_browser_full_urls": s.get("ai_browser_full_urls") is True}
 
 
 def _tenant_row(db: Session, user: GRCUser):
@@ -385,6 +407,8 @@ def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_d
     t = _tenant_row(db, user)
     before = _settings_view(t)
     after = {**before, **{k: v for k, v in body.model_dump().items() if v is not None}}
+    after["ai_shadow_sensitive_departments"] = sorted({" ".join(str(d).split())[:150] for d in
+                                                       after["ai_shadow_sensitive_departments"] if str(d).strip()})[:100]
     if after == before:
         return after
     t.settings = {**(t.settings or {}), **after}   # a new dict: the JSON column saves only on reassignment

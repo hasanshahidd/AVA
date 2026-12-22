@@ -1,7 +1,8 @@
 """Customer AI gateway tables (registered by one import in grc/models/__init__.py; create_all builds them).
 
 grc_ai_gateway_keys      virtual keys: only the sha256 of the key is stored, plus a display prefix and last four.
-grc_ai_gateway_routes    route name (what an app sends as "model") -> AI model connection + model.
+grc_ai_gateway_routes    route name (what an app sends as "model") -> AI model connection + model, and its ordered
+                         "If it fails, try" backups (fallbacks: same side only, see proxy._backups).
 grc_ai_gateway_requests  one row per call: who, which route, outcome, tokens, cost, timing, guardrail verdicts.
                          No prompt or reply text: that is in the payload table, so the log stays light.
 grc_ai_gateway_payloads  the captured request messages and reply (plan §8.24), 1:1 with a request row; secrets
@@ -37,6 +38,7 @@ class AiGatewayKey(Base):
     owner_type = Column(String(8), nullable=True)            # person | team | app
     owner_email = Column(String(200), nullable=True)         # gets the budget alerts too
     owner_team = Column(String(120), nullable=True)          # a person's team
+    owner_user_id = Column(Integer, nullable=True)           # the CAIVA user who owns it (a person picked from Users)
     app_tag = Column(String(64), nullable=True, index=True)
     key_hash = Column(String(64), nullable=False, unique=True)   # sha256 hex of the whole key
     key_prefix = Column(String(80), nullable=False)          # "cvk_<tenant>." + first 4 of the secret
@@ -75,6 +77,12 @@ class AiGatewayRoute(Base):
     description = Column(String(300), nullable=True)
     max_output_tokens = Column(Integer, nullable=True)       # caps an app's max_tokens; None = no cap
     enabled = Column(Boolean, nullable=False, default=True)
+    # "If it fails, try", in order: [{"connection_id": int, "model": str}], each the account + model of another route
+    # on the same side (CAIVA's own model, or the organization's own accounts; never mixed). None = no backup.
+    fallbacks = Column(JSON, nullable=True)
+    # Spread calls over the route's model and its backups: None/"off" | "even" (take turns) | "fastest" (quickest first).
+    # The rest of the list stays the failover order. Same targets as failover (proxy._backups), so the same side only.
+    balance = Column(String(12), nullable=True)
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -99,7 +107,7 @@ class AiGatewayRequest(Base):
     route_name = Column(String(100), nullable=True)
     connection_id = Column(Integer, nullable=True)
     provider = Column(String(32), nullable=True)
-    model = Column(String(200), nullable=True)               # the route's model
+    model = Column(String(200), nullable=True)               # the model that answered (the route's, or a backup's)
     upstream_model = Column(String(200), nullable=True)      # what the provider said answered
     stream = Column(Boolean, nullable=False, default=False)
     status_code = Column(Integer, nullable=False)
@@ -118,6 +126,10 @@ class AiGatewayRequest(Base):
     guardrail_hits = Column(JSON, nullable=True)             # [{stage: prompt|answer, guardrail, mode, action, ...}]
     finish_reason = Column(String(20), nullable=True)
     timings = Column(JSON, nullable=True)                    # {step: ms since received}, see proxy.STEPS
+    # Failover: the targets that failed before the one in connection_id / model was tried, in order
+    # [{connection_id, provider, model, error_class, status, message, ms}]; failovers = their count (0: none).
+    attempts = Column(JSON, nullable=True)
+    failovers = Column(Integer, nullable=True, default=0)
     content_deleted_by = Column(String(200), nullable=True)  # who deleted the captured prompt and reply
     content_deleted_at = Column(DateTime, nullable=True)
 
@@ -209,8 +221,10 @@ class AiGatewayBlockedHost(Base):
 # (capture.ensure_columns calls ensure_columns).
 NEW_COLUMNS = {
     "grc_ai_gateway_keys": [("owner_type", "VARCHAR(8)"), ("owner_email", "VARCHAR(200)"), ("owner_team", "VARCHAR(120)"),
-                            ("connection_id", "INTEGER")],
-    "grc_ai_gateway_requests": [("client_ip", "VARCHAR(45)"), ("host_asset_id", "INTEGER"), ("cost_basis", "VARCHAR(8)")],
+                            ("connection_id", "INTEGER"), ("owner_user_id", "INTEGER")],
+    "grc_ai_gateway_routes": [("fallbacks", "JSON"), ("balance", "VARCHAR(12)")],
+    "grc_ai_gateway_requests": [("client_ip", "VARCHAR(45)"), ("host_asset_id", "INTEGER"), ("cost_basis", "VARCHAR(8)"),
+                                ("attempts", "JSON"), ("failovers", "INTEGER")],
 }
 
 

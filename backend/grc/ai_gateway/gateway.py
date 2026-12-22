@@ -131,7 +131,9 @@ def _scan_messages(call: Call, messages: List[dict]) -> List[dict]:
         new_parts = []
         for text in _texts(m.get("content")):
             call.hits.extend(rails.scan_injection(text, call.settings, call.feature, lambda t: _self_check(t)))
-            red, h = rails.scan_sensitive(text, call.settings, call.feature)
+            red, h = rails.scan_own_rules(text, call.settings, call.feature)
+            call.hits.extend(h)
+            red, h = rails.scan_sensitive(red, call.settings, call.feature)
             call.hits.extend(h)
             new_parts.append(red)
             seen.append(red)

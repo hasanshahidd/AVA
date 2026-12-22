@@ -45,6 +45,9 @@ import { TrackSoftware, toSetupEntry } from '@/components/assets/TrackSoftware';
 import { AiBadge } from '../../_ai/AiAssetPanel';
 import { usePermissions } from '@/hooks/usePermissions';
 import { swCatLabel, swCategoryOf } from '../_card-defs';
+import { ACTION_LABEL, ACTION_TONE, BLOCK_LABEL, ENFORCE_PERMISSION, enforceAsset, enforceKeys, softwareKey, type AssetItem } from '../../_enforce/enforceApi';
+import { KIND_LABEL, SoftwareEnforceDialog, type EnforceTarget } from '../../_enforce/SoftwareEnforce';
+import { reviewHref } from '../../_ai/aiApi';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -239,6 +242,10 @@ export default function SoftwarePanel({
   const { enabled: guideEnabled } = useGuide();
   const { hasPermission } = usePermissions();
   const canTrack = hasPermission('assets:asset_inventory:create');
+  const canEnforce = hasPermission(ENFORCE_PERMISSION);
+  const enforce = useQuery({ queryKey: enforceKeys.asset(assetId), queryFn: () => enforceAsset(assetId), refetchInterval: 30_000 });
+  const enforceOf = useMemo(() => new Map((enforce.data ?? []).map((x) => [x.target_key, x])), [enforce.data]);
+  const [enforcing, setEnforcing] = useState<EnforceTarget | null>(null);
 
   const detected = useQuery({
     queryKey: ['asset-detected-software', assetId],
@@ -372,7 +379,7 @@ export default function SoftwarePanel({
                   <table style={{ width: '100%', borderCollapse: 'collapse', }}>
                     <thead>
                       <tr>
-                        {['Name', 'Version', 'Publisher', 'Source', 'CVE check', 'Tracked as asset'].map((h, i) => (
+                        {['Name', 'Version', 'Publisher', 'Source', 'CVE check', 'Tracked as asset', 'On this PC'].map((h, i) => (
                           <th key={h || i} style={TH}>{h}</th>
                         ))}
                       </tr>
@@ -416,6 +423,10 @@ export default function SoftwarePanel({
                                   onDone={refresh}
                                 />
                               )}
+                            </td>
+                            <td style={{ padding: '8px 14px', minWidth: 140 }}>
+                              <EnforceCell item={enforceOf.get(softwareKey(String(s.name ?? ''), s.publisher))} aiKey={s.ai_key}
+                                onReject={canEnforce && s.name ? () => setEnforcing({ name: String(s.name), publisher: s.publisher, asset: { id: assetId, name: hostName ?? null } }) : undefined} />
                             </td>
                           </tr>
                         );
@@ -479,6 +490,31 @@ export default function SoftwarePanel({
           )}
         </div>
       </div>
+      {enforcing && <SoftwareEnforceDialog target={enforcing} onClose={() => setEnforcing(null)} />}
     </div>
+  );
+}
+
+const CHIP = 'inline-flex items-center rounded-md font-semibold whitespace-nowrap';
+
+/** What applies to this software on this PC (protected, rejected, kept stopped, the newest stop or check) and the
+ *  Reject button (assets:software_enforcement:enforce). AI tools are decided on the AI pages. */
+function EnforceCell({ item, aiKey, onReject }: { item?: AssetItem; aiKey?: string; onReject?: () => void }) {
+  if (aiKey) return <a href={reviewHref(aiKey)} className="text-[11px] font-semibold text-[#005B96] hover:underline">Decide on the AI page</a>;
+  if (item?.protected) return <span className={`${CHIP} bg-[#F1F4F6] text-[#64748B]`} style={{ fontSize: 10.5, padding: '2px 8px' }} title={item.protected}>Protected</span>;
+  const chips: [string, string, string | null][] = [];
+  if (item?.decision?.status === 'rejected') chips.push([item.decision.keep_stopped ? 'Rejected, keep stopped' : 'Rejected', 'bg-[#FBEAEA] text-[#B23A3A]', item.decision.reason]);
+  if (item?.block) chips.push([BLOCK_LABEL[item.block.state] ?? item.block.state, 'bg-[#FCEEE4] text-[#A4511F]', item.block.detail]);
+  if (item?.action) chips.push([`${KIND_LABEL[item.action.kind].replace(/^./, (c) => c.toUpperCase())}: ${ACTION_LABEL[item.action.state]}`, ACTION_TONE[item.action.state], item.action.detail]);
+  return (
+    <span className="flex flex-wrap items-center gap-1" data-sw-enforce-cell>
+      {chips.map(([label, tone, title]) => <span key={label} className={`${CHIP} ${tone}`} style={{ fontSize: 10.5, padding: '2px 8px' }} title={title ?? undefined}>{label}</span>)}
+      {onReject && (
+        <button type="button" onClick={onReject} title={item && !item.exact ? 'No install folder was recorded for it on this PC: it can be rejected, but not stopped.' : 'Reject it, stop it, or allow it again'}
+          className="cursor-pointer rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[2px] text-[11px] font-semibold text-[#334155] hover:bg-[#F6F7FB]" data-sw-reject>
+          {item?.decision ? 'Change…' : 'Reject…'}
+        </button>
+      )}
+    </span>
   );
 }

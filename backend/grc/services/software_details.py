@@ -207,11 +207,40 @@ def parse(os_key: str, raw: str) -> Dict[str, Dict[str, Any]]:
     return {k: _clean(v) for k, v in list(progs.items())[:MAX_PROGRAMS]}
 
 
+BROWSER_NAMES = {"chrome": "Google Chrome", "edge": "Microsoft Edge", "brave": "Brave", "vivaldi": "Vivaldi",
+                 "chromium": "Chromium", "opera": "Opera", "firefox": "Mozilla Firefox"}
+MAX_EXTENSIONS = 2000             # per browser and host
+
+
+def parse_browser_extensions(raw: str) -> Dict[str, List[Dict[str, Any]]]:
+    """details/macos.sh's BPROF / BEXT lines: browser -> [{user, profile, id, version, name}] (an empty list for a
+    browser whose data folder exists but holds no extension, so removed ones drop out)."""
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for line in (raw or "").splitlines():
+        c = line.rstrip("\r").split("\t")
+        if c[0] == "BPROF" and len(c) >= 2 and c[1] in BROWSER_NAMES:
+            out.setdefault(c[1], [])
+        elif c[0] == "BEXT" and len(c) >= 6 and c[1] in BROWSER_NAMES and c[4].strip():
+            exts = out.setdefault(c[1], [])
+            if len(exts) < MAX_EXTENSIONS:
+                exts.append({"user": c[2][:128], "profile": c[3][:160], "id": c[4][:200], "version": c[5][:64],
+                             "name": (c[6] if len(c) > 6 else "").strip()[:200]})
+    return out
+
+
 def store(host, os_key: str, raw: str, via: str, now: Optional[datetime] = None) -> int:
-    """Parse and keep the read on the host; returns how many programs it covers. The caller commits."""
+    """Parse and keep the read on the host; returns how many programs it covers. The caller commits.
+    On a Mac the read also lists the browsers' extensions: kept where the Windows / Linux browser read keeps them
+    (software_facts.<browser>.properties.extensions), which Shadow AI and the AI register read."""
     programs = parse(os_key, raw)
     host.software_details_json = {"read_at": (now or datetime.now(timezone.utc)).isoformat(), "via": via,
                                   "os": os_key, "programs": programs}
+    if (os_key or "").lower() == "darwin":
+        from grc.services.software_track import store_host_facts
+        for browser, exts in parse_browser_extensions(raw).items():
+            store_host_facts(host, browser, {"product": BROWSER_NAMES[browser],
+                                             "properties": {"extensions": {"status": "discovered", "data": exts}}},
+                             now.replace(tzinfo=None) if now else None, via=via)
     return len(programs)
 
 

@@ -112,6 +112,7 @@ const REL_LABEL: Record<string, [string, string]> = {
   replicates_to: ['replicates to', 'receives replication from'],
   member_of:     ['is a member of', 'has member'],
   subdomain_of:  ['is a subdomain of', 'has subdomain'],
+  runs_in:       ['runs in', 'holds the code of'],
 };
 // SVG text never wraps: cut a name to the room its box has (≈0.6 × font size per character), full name on hover
 const fit = (text: string, room: number, font: number) => {

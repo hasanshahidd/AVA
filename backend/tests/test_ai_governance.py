@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 import grc.modules.workflows  # noqa: F401  (registers actions)
 from grc.models import (CriticalityAssessmentActivity, CriticalityAssessmentComment, CriticalityAssessmentEvidence,
-                        GRCUser, HDApprovalChain, HDCustomField, HDIncidentCategory, HDRequestItem,
+                        GRCUser, HDApprovalChain, HDCustomField, HDIncidentCategory, HDRequestItem, HDRoleMap,
                         HDServiceCategory, HDTicket, ITAsset, ReportDefinition)
 from grc.modules.ai_inventory import catalogue as cat
 from grc.modules.ai_inventory import criticality as crit
@@ -42,7 +42,7 @@ def db(monkeypatch):
     s = make_db()
     ITAsset.__table__.metadata.create_all(s.get_bind(), tables=[m.__table__ for m in (
         GRCUser, HDServiceCategory, HDRequestItem, HDCustomField, HDApprovalChain, HDTicket, HDIncidentCategory,
-        WfWorkflow, ReportDefinition, AiCriticalityItem, CriticalityAssessmentActivity, CriticalityAssessmentComment,
+        HDRoleMap, WfWorkflow, ReportDefinition, AiCriticalityItem, CriticalityAssessmentActivity, CriticalityAssessmentComment,
         CriticalityAssessmentEvidence)])
     yield s
     s.close()
@@ -311,3 +311,32 @@ def test_ai_tools_are_searchable_per_tenant(db, flow):
     assert r["asset_ids"] == {h.id} and r["provider"] == "Ollama" and "tab=ai" in r["href"]
     assert data.EDGES[("assets", "ai_items")](c)[h.id] == {f"{h.id}:ollama", f"{h.id}:cursor"}
     assert {x["id"] for x in data.LOADERS["ai_items"](data.Ctx(db, [2], Grants(True, set())))} == {f"{other.id}:ollama"}
+
+
+def test_boot_heal_gives_an_already_seeded_tenant_the_ai_items(db):
+    """seed_itsm adds the AI items only to an empty tenant; the boot heal brings them to tenants seeded earlier."""
+    from grc.modules.helpdesk_native.itsm_seed import _heal_ai_request
+    db.add(HDServiceCategory(tenant_id=1, code="CAT-EMAIL-COLLABORATION", name="Email & Collaboration"))
+    db.commit()
+    _heal_ai_request(db, 1)
+    _heal_ai_request(db, 1)  # every boot: no duplicates
+    assert db.query(HDServiceCategory).filter_by(tenant_id=1, name="AI & Data").count() == 1
+    assert {i.code for i in db.query(HDRequestItem).filter_by(tenant_id=1)} >= {ITEM_CODE, USECASE_CODE}
+
+
+def test_boot_heal_names_the_security_role_and_survives_a_renamed_category(db):
+    from grc.modules.helpdesk_native.itsm_seed import _heal_ai_request
+    _heal_ai_request(db, 1)
+    db.query(HDServiceCategory).filter_by(tenant_id=1, name="AI & Data").one().name = "AI requests"
+    db.commit()
+    _heal_ai_request(db, 1)  # renamed by an admin: found by its code, no second category
+    assert db.query(HDServiceCategory).filter_by(tenant_id=1).count() == 1
+    assert [(r.code, r.name) for r in db.query(HDRoleMap).filter_by(tenant_id=1)] == [("ROLE-SEC", "Security")]
+
+
+def test_boot_heal_skips_a_tenant_with_ai_governance_off(db, monkeypatch):
+    from grc.modules.ai_inventory import service as ai_service
+    from grc.modules.helpdesk_native.itsm_seed import _heal_ai_request
+    monkeypatch.setattr(ai_service, "ai_discovery_enabled", lambda db, tid: False)
+    _heal_ai_request(db, 1)
+    assert db.query(HDServiceCategory).filter_by(tenant_id=1).count() == 0

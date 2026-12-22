@@ -1376,6 +1376,16 @@ def ensure_governance_baseline(db: Session, tid: int) -> int:
             + _ensure_sla_targets(db, tid))
 
 
+def _heal_ai_request(db: Session, tid: int) -> dict:
+    """The "AI & Data" Help Desk items (Request an AI tool, Register an AI use case). seed_itsm adds them only to an
+    empty tenant, so tenants seeded earlier never got them; the seed is idempotent, so run it on every boot."""
+    from grc.modules.ai_inventory.seed import seed_ai_request
+    from grc.modules.ai_inventory.service import ai_discovery_enabled
+    if not ai_discovery_enabled(db, tid):  # AI governance switched off for this tenant: no AI request category
+        return {}
+    return seed_ai_request(db, tid)
+
+
 def seed_itsm(db: Session, tid: int) -> dict:
     """§3 — idempotent ITSM seed. Order matters: columns exist before backfill,
     priorities exist before the SLAs reference them, and the SLA backfill runs
@@ -1460,13 +1470,16 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     from . import cancelled_end  # r10-a: cancelled tickets stamped as resolved before the rule
     from . import kb_visibility  # r13: platform how-to articles are agents-only
     from . import kb_capture  # deploy 4
+    from grc.modules.software_enforce.actions import seed_role as seed_software_enforcement_role
     for _heal in (dedupe_risk_matrix,  # r16: before the baseline re-adds a cell under its lower-case key
                   ensure_governance_baseline, _ensure_departments, sla_unify.unify,
                   category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status,
                   cancelled_end.heal, cancelled_end.heal_status,  # r16: a Cancelled status for every tenant
                   kb_visibility.heal, seed_hd_roles,  # r12: preset roles regain missing perms on boot
+                  seed_software_enforcement_role,  # the preset "Software Enforcement" role (software_enforce/actions.py)
                   approvals.heal_ended_pending,  # deploy 4: closed tickets no longer "Waiting for approval"
-                  kb_capture.apply_mode):  # deploy 4: earlier AI drafts follow "Publish for agents now"
+                  kb_capture.apply_mode,  # deploy 4: earlier AI drafts follow "Publish for agents now"
+                  _heal_ai_request):  # tenants seeded before AI Discovery get "AI & Data" (request an AI tool / register a use case)
         try:
             db.rollback()
             result = _heal(db, tid)

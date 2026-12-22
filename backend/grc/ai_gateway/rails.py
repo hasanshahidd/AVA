@@ -9,14 +9,14 @@ import json
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from . import detectors
+from . import detectors, own_rules
 from .settings import applies
 
 ACTION_OF_MODE = {"block": "blocked", "redact": "redacted", "warn": "warned", "log": "logged"}
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
-PII_INPUT = ["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "PK_CNIC"]
-PII_OUTPUT = ["EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "PK_CNIC"]
+PII_INPUT = ["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "PK_CNIC", "PK_NTN", "PK_PASSPORT"]
+PII_OUTPUT = ["EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "PK_CNIC", "PK_NTN", "PK_PASSPORT"]
 
 
 def hit(guardrail: str, mode: str, detail: str, count: int = 1) -> Dict[str, Any]:
@@ -61,6 +61,23 @@ def scan_sensitive(text: str, settings: Dict, feature: str, *, output: bool = Fa
         if leak["mode"] == "redact":
             out = out.replace(echo, "<INSTRUCTIONS>")
     return out, hits
+
+
+def scan_own_rules(text: str, settings: Dict, feature: str) -> Tuple[str, List[Dict]]:
+    """The organisation's own words and patterns: one hit per rule that matched, in that rule's mode (hide or stop).
+    A rule that runs out of time stops the request: the text it should hide or stop was not checked (fail closed)."""
+    row = applies(settings, "own_rules", feature)
+    if row is None or not text or not row.get("rules"):
+        return text, []
+    text, found = own_rules.apply(text, row["rules"])
+    hits = []
+    for rule, n, timed_out in found:
+        if timed_out:
+            hits.append(hit("own_rules", "block",
+                            f'Rule "{rule["name"]}" could not finish checking this text in time, so it was stopped'))
+        else:
+            hits.append(hit("own_rules", rule["action"], f'Rule "{rule["name"]}" matched {n} time{"s" if n != 1 else ""}', n))
+    return text, hits
 
 
 def instruction_echo(answer: str, system_text: str, size: int) -> Optional[str]:

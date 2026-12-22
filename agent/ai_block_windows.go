@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"io/fs"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -50,3 +51,14 @@ func (posixBlocker) find([]string) (unixFound, error) {
 func (posixBlocker) stop([]int)                       {}
 func (posixBlocker) mode(string) (fs.FileMode, error) { return 0, errors.New("not Linux or macOS") }
 func (posixBlocker) chmod(string, fs.FileMode) error  { return errors.New("not Linux or macOS") }
+
+// agentPrivileged: the agent runs elevated (LocalSystem, as the installer sets it up, or "Run as administrator").
+func agentPrivileged() bool { return windows.GetCurrentProcessToken().IsElevated() }
+
+// actionStop ends each process (TerminateProcess); one that already ended is fine.
+func actionStop(pids []int) {
+	for _, pid := range pids {
+		_ = winBlocker{}.kill(pid)
+	}
+	time.Sleep(actionCheckAfter)
+}

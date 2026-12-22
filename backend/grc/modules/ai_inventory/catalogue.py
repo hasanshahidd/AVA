@@ -18,7 +18,9 @@ import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
-CATALOGUE_VERSION = "2026.12.5"
+from . import websites as _web
+
+CATALOGUE_VERSION = "2026.12.6"
 
 CATEGORIES: Dict[str, str] = {
     "local_model_server": "Local model server",
@@ -149,15 +151,15 @@ ENTRIES: List[Dict[str, Any]] = [
     _e("claude", "Claude", "desktop_app", "Anthropic", "cloud", _CLOUD,
        match=r"^claude$|^claude \d|^claude desktop|^claude cowork", publisher=r"^anthropic", needles=["claude desktop"],
        procs=["claude"], paths={"win": ["%LOCALAPPDATA%\\AnthropicClaude\\claude.exe"], "mac": ["/Applications/Claude.app"]},
-       mcp_paths=_HOME_MCP["claude"], domains=("anthropic.com", "claude.ai"),
+       mcp_paths=_HOME_MCP["claude"], domains=_web.domains("claude"),
        data_note="Chats, files and connected data are processed by Anthropic."),
     _e("chatgpt", "ChatGPT desktop", "desktop_app", "OpenAI", "cloud", _CLOUD,
        match=r"^chatgpt\b", publisher=r"^openai", needles=["chatgpt"], procs=["chatgpt"],
-       paths={"mac": ["/Applications/ChatGPT.app"]}, domains=("openai.com", "chatgpt.com", "oaiusercontent.com"),
+       paths={"mac": ["/Applications/ChatGPT.app"]}, domains=_web.domains("chatgpt"),
        data_note="Chats, files and API calls are processed by OpenAI."),
     _e("copilot", "Microsoft Copilot", "desktop_app", "Microsoft", "cloud", _CLOUD,
        match=r"^(microsoft )?copilot$|^microsoft 365 copilot", needles=["microsoft copilot", "microsoft 365 copilot"],
-       procs=["copilot", "m365copilot"], domains=("copilot.microsoft.com", "copilot.cloud.microsoft"),
+       procs=["copilot", "m365copilot"], domains=_web.domains("copilot"),
        data_note="Prompts and Microsoft 365 data in scope are processed by Microsoft."),
     _e("gpt4all", "GPT4All", "desktop_app", "Nomic AI", "local", _LOCAL,
        match=r"^gpt4all\b", publisher=r"^nomic", needles=["gpt4all"], procs=["gpt4all", "chat"],
@@ -173,11 +175,11 @@ ENTRIES: List[Dict[str, Any]] = [
     _e("cursor", "Cursor", "coding_tool", "Anysphere", "cloud", _CLOUD,
        match=r"^cursor$|^cursor \(user\)|^cursor \d|^cursor agent", publisher=r"^anysphere", procs=["cursor"],
        paths={"win": ["%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"], "mac": ["/Applications/Cursor.app"]},
-       mcp_paths=_HOME_MCP["cursor"], domains=("cursor.com", "cursor.sh"),
+       mcp_paths=_HOME_MCP["cursor"], domains=_web.domains("cursor"),
        data_note="Code context and prompts are processed by Cursor (Anysphere) and its model providers."),
     _e("windsurf", "Windsurf", "coding_tool", "Codeium", "cloud", _CLOUD,
        match=r"^windsurf\b", publisher=r"^codeium", needles=["windsurf"], procs=["windsurf"],
-       mcp_paths=_HOME_MCP["windsurf"], domains=("windsurf.com",),
+       mcp_paths=_HOME_MCP["windsurf"], domains=_web.domains("windsurf"),
        data_note="Code context and prompts are processed by Windsurf (Codeium)."),
     _e("claude-code", "Claude Code", "coding_tool", "Anthropic", "cloud", _CLOUD,
        match=r"^claude[- ]code\b|^@anthropic-ai/claude-code", needles=["claude code", "claude-code"], procs=["claude"],
@@ -227,14 +229,14 @@ ENTRIES: List[Dict[str, Any]] = [
     # ── AI IDE extensions (VS Code ids, case-insensitive) ──
     _e("github-copilot", "GitHub Copilot", "ide_extension", "GitHub", "cloud", _CLOUD,
        match=r"github copilot", needles=["github copilot"], ide_ext=["github.copilot", "github.copilot-chat"],
-       mcp_paths=_HOME_MCP["vscode"], domains=("githubcopilot.com",),
+       mcp_paths=_HOME_MCP["vscode"], domains=_web.domains("github-copilot"),
        data_note="Code context is sent to GitHub Copilot."),
     _e("continue", "Continue", "ide_extension", "Continue", "hybrid", "Sends code to the model it is configured with (local or cloud).",
        ide_ext=["continue.continue"]),
     _e("codeium", "Codeium", "ide_extension", "Codeium", "cloud", _CLOUD, needles=["codeium"], ide_ext=["codeium.codeium"],
-       domains=("codeium.com",), data_note="Code context is sent to Codeium."),
+       domains=_web.domains("codeium"), data_note="Code context is sent to Codeium."),
     _e("tabnine", "Tabnine", "ide_extension", "Tabnine", "cloud", _CLOUD, match=r"^tabnine\b", needles=["tabnine"],
-       ide_ext=["tabnine.tabnine-vscode"], domains=("tabnine.com",), data_note="Code context is sent to Tabnine."),
+       ide_ext=["tabnine.tabnine-vscode"], domains=_web.domains("tabnine"), data_note="Code context is sent to Tabnine."),
     _e("cline", "Cline", "ide_extension", "Cline", "hybrid", "Sends code to the model it is configured with (local or cloud).",
        ide_ext=["saoudrizwan.claude-dev"]),
     _e("roo-code", "Roo Code", "ide_extension", "Roo Code", "hybrid", "Sends code to the model it is configured with (local or cloud).",
@@ -248,17 +250,17 @@ ENTRIES: List[Dict[str, Any]] = [
        ide_ext=["google.geminicodeassist"]),
     # ── Cloud AI services (seen as traffic / sign-ins / API use, not installs) ──
     _e("gemini", "Google Gemini", "cloud_ai_service", "Google", "cloud", _CLOUD, needles=["google gemini"],
-       domains=("gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com"),
+       domains=_web.domains("gemini"),
        data_note="Prompts and uploads are processed by Google."),
     _e("perplexity", "Perplexity", "cloud_ai_service", "Perplexity AI", "cloud", _CLOUD, match=r"^perplexity\b",
-       needles=["perplexity"], domains=("perplexity.ai",), data_note="Prompts and uploads are processed by Perplexity."),
+       needles=["perplexity"], domains=_web.domains("perplexity"), data_note="Prompts and uploads are processed by Perplexity."),
     _e("mistral", "Mistral AI", "cloud_ai_service", "Mistral AI", "cloud", _CLOUD, needles=["mistral ai"],
-       domains=("mistral.ai",), data_note="Prompts and API calls are processed by Mistral AI."),
+       domains=_web.domains("mistral"), data_note="Prompts and API calls are processed by Mistral AI."),
     _e("deepseek", "DeepSeek", "cloud_ai_service", "DeepSeek", "cloud", _CLOUD, match=r"^deepseek\b", needles=["deepseek"],
-       domains=("deepseek.com",), data_note="Prompts and uploads are processed by DeepSeek (servers in China)."),
+       domains=_web.domains("deepseek"), data_note="Prompts and uploads are processed by DeepSeek (servers in China)."),
     _e("huggingface", "Hugging Face", "cloud_ai_service", "Hugging Face", "cloud",
        "Models and datasets are downloaded from, and may be uploaded to, Hugging Face.", needles=["hugging face"],
-       domains=("huggingface.co", "hf.co"), data_note="Model downloads; uploads publish data to Hugging Face."),
+       domains=_web.domains("huggingface"), data_note="Model downloads; uploads publish data to Hugging Face."),
     # ── AI browser extensions (matched on the extension's manifest name; ids vary per store) ──
     _e("browser-ai-assistant", "AI assistant browser extension", "browser_extension", "various", "cloud", _CLOUD,
        browser_ext=[r"chatgpt", r"\bclaude\b", r"\bcopilot\b", r"\bgemini\b", r"perplexity", r"\bmonica\b",
@@ -322,6 +324,18 @@ def _pkg_key(prefix: str, pkg: str) -> str:
 _LIB = "Library used to build or call AI models."
 ENTRIES += [_e(_pkg_key("js", p), n, "js_library", "various", "local", _LIB, npm=[p]) for p, n in _NPM]
 ENTRIES += [_e(_pkg_key("go", p), n, "go_library", "various", "local", _LIB, gomod=[p]) for p, n in _GOMOD]
+
+# AI websites (ai_websites.json, the one list; the products above take their web domains from it too): a website-only
+# tool becomes a cloud AI service entry, so it can be approved or rejected; every entry the list knows gets its web
+# category and risk (Shadow AI). `web` marks the added entries: NetFlow address matching leaves them out (a shared
+# CDN address would drop existing matches).
+_KNOWN = {e["key"] for e in ENTRIES}
+ENTRIES += [{**_e(s["key"], s["name"], "cloud_ai_service", s["provider"], "cloud", _CLOUD, domains=s["domains"],
+                  data_note=f"Prompts and uploads are processed by {s['provider']}."),
+             "web": True} for s in _web.new_sites() if s["key"] not in _KNOWN]
+for _x in ENTRIES:
+    _s = _web.site(_x["key"])
+    _x["web_category"], _x["risk"] = (_s["category"], _s["risk"]) if _s else (None, None)
 
 _BY_KEY: Dict[str, Dict[str, Any]] = {e["key"]: e for e in ENTRIES}
 

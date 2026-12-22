@@ -522,7 +522,12 @@ _AI_GATEWAY_COLUMNS = {     # columns added after the gateway tables first shipp
                                 ("items", "JSON")],                       # one-question tests
     "grc_ai_eval_scorers": [("builtin_key", "VARCHAR(40)"), ("enabled", "BOOLEAN NOT NULL DEFAULT TRUE")],
     "grc_ai_eval_results": [("review", "JSON"), ("origin", "JSON")],      # a person's mark; real usage's source
-    "grc_ai_approvals": [("block_on_pcs", "BOOLEAN")],                  # "Also block on PCs" (ai_inventory/pc_block.py)
+    "grc_ai_approvals": [("block_on_pcs", "BOOLEAN"),                   # "Also block on PCs" (ai_inventory/pc_block.py)
+                         ("block_mode", "VARCHAR(16)")],                # "Stop + keep stopped" (pc_block.py, agent 1.5.4)
+    "grc_compliance_agents": [("privileged", "BOOLEAN")],                # agent runs as admin/root (software_enforce/)
+    "grc_software_actions": [("sig", "TEXT")],                           # agentless actions (software_enforce/agentless.py)
+    "grc_software_blocks": [("via", "VARCHAR(16)"), ("target", "TEXT"), ("applied", "JSON")],
+    "grc_ai_systems": [("host_ids", "JSON")],                           # the exact PCs and servers a system runs on
 }
 
 

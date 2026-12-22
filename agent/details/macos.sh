@@ -45,4 +45,61 @@ for a in /Applications/*.app /Applications/*/*.app /Users/*/Applications/*.app; 
     [ -n "$id" ] && cfg "$n" "$h/Library/Preferences/$id.plist" plist
   done
 done
+# Browser extensions per user and profile, for Shadow AI (same shape as the Windows / Linux browser read). Read-only and
+# bounded (20 profiles a browser, 200 extensions a profile); no paths or file contents are printed.
+#   BPROF browser (its data folder exists) | BEXT browser user profile id version name
+bmsg() { # extension-folder raw-name: a __MSG_x__ name from the extension's own messages (default locale, then English)
+  case "$2" in __MSG_*__) ;; *) printf '%s' "$2"; return 0;; esac
+  k="${2#__MSG_}"; k="${k%__}"; dl="$(plutil -extract default_locale raw -o - "$1/manifest.json" 2>/dev/null )"
+  for l in "$dl" en en_US en_GB; do
+    [ -n "$l" ] && [ -f "$1/_locales/$l/messages.json" ] || continue
+    for kk in "$k" "$(printf '%s' "$k" | tr 'A-Z' 'a-z')"; do
+      m="$(plutil -extract "$kk.message" raw -o - "$1/_locales/$l/messages.json" 2>/dev/null )"
+      [ -n "$m" ] && { printf '%s' "$m"; return 0; }
+    done
+  done
+  printf '%s' "$2"
+}
+bext() {
+  for h in /Users/*; do
+    [ -d "$h/Library" ] || continue
+    u="${h##*/}"
+    for b in "chrome|Google/Chrome" "edge|Microsoft Edge" "brave|BraveSoftware/Brave-Browser" "vivaldi|Vivaldi" "chromium|Chromium" "opera|com.operasoftware.Opera"; do
+      key="${b%%|*}"; base="$h/Library/Application Support/${b#*|}"
+      [ -d "$base" ] || continue
+      printf 'BPROF\t%s\n' "$key"
+      np=0
+      for x in "$base"/*/Extensions "$base"/Extensions; do
+        [ -d "$x" ] || continue
+        np=$((np + 1)); [ "$np" -le 20 ] || break
+        p="${x%/Extensions}"; p="${p##*/}"
+        ls "$x" 2>/dev/null | grep -E '^[a-p]{32}$' | head -200 | while read -r id; do
+          vd="$(ls -d "$x/$id"/*/ 2>/dev/null | tail -1)"; vd="${vd%/}"
+          [ -f "$vd/manifest.json" ] || continue
+          n="$(plutil -extract name raw -o - "$vd/manifest.json" 2>/dev/null )"
+          printf 'BEXT\t%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$u" "$p" "$id" "${vd##*/}" "$(bmsg "$vd" "$n" | tr '\t\n' '  ' | head -c 200)"
+        done
+      done
+    done
+    fb="$h/Library/Application Support/Firefox/Profiles"
+    [ -d "$fb" ] || continue
+    printf 'BPROF\tfirefox\n'
+    np=0
+    for x in "$fb"/*/extensions.json; do
+      [ -f "$x" ] || continue
+      np=$((np + 1)); [ "$np" -le 20 ] || break
+      p="${x%/extensions.json}"; p="${p##*/}"; i=0
+      while [ "$i" -lt 200 ]; do
+        id="$(plutil -extract "addons.$i.id" raw -o - "$x" 2>/dev/null )"; [ -n "$id" ] || break
+        t="$(plutil -extract "addons.$i.type" raw -o - "$x" 2>/dev/null )"; lc="$(plutil -extract "addons.$i.location" raw -o - "$x" 2>/dev/null )"
+        if [ "$t" = extension ]; then case "$lc" in app-builtin|app-system-*) ;; *)
+          printf 'BEXT\tfirefox\t%s\t%s\t%s\t%s\t%s\n' "$u" "$p" "$id" "$(plutil -extract "addons.$i.version" raw -o - "$x" 2>/dev/null )" \
+            "$(plutil -extract "addons.$i.defaultLocale.name" raw -o - "$x" 2>/dev/null | tr '\t\n' '  ' | head -c 200)";;
+        esac; fi
+        i=$((i + 1))
+      done
+    done
+  done
+}
+bext
 true

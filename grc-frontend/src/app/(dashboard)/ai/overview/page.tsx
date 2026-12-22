@@ -35,7 +35,7 @@ import {
 } from '../../assets/_ai/aiApi';
 import { getSettings, QK, RULE_LABEL, type Range, type RuleKey } from '../observability/_api';
 import { getBypass, type Bypass } from '../gateway/_api';
-import { getSummary, summaryKey, type UsageSummary } from './_summary';
+import { getRegisters, getSummary, registersKey, summaryKey, type Registers, type UsageSummary } from './_summary';
 import { Attention, AttentionDrawer, type AttentionItem } from './_attention';
 import {
   Bars, Delta, EvaluationsPanel, EventsList, GatewayPanel, HostsTable, Kpi, LINK, Panel, PanelEmpty, Spark, TrendChart, trendSince, ViewAll,
@@ -108,7 +108,7 @@ const names = (xs: (string | null | undefined)[], most = 3) => {
 
 /** What needs someone now, from every source on the page; a control that matters and is off is one of them.
  *  Every tile: a title line and one detail line (the tiles are the same height); it opens its drawer (_attention). */
-function attentionItems(d: AiOverview, s: UsageSummary | undefined, masking: boolean | null, bypass: Bypass | undefined, rangeLabel: string): AttentionItem[] {
+function attentionItems(d: AiOverview, s: UsageSummary | undefined, masking: boolean | null, bypass: Bypass | undefined, rangeLabel: string, reg?: Registers): AttentionItem[] {
   const k = d.kpis;
   const out: AttentionItem[] = [];
   const open = s?.open_findings;
@@ -132,7 +132,7 @@ function attentionItems(d: AiOverview, s: UsageSummary | undefined, masking: boo
     text: <>Chat text is kept <b>without masking</b></>, detail: 'Personal data in captured chats stays readable' });
   const unapproved = d.items.filter((i) => i.unapproved);
   const rejected = unapproved.filter((i) => i.approval === 'rejected').length;
-  if (k.unapproved) out.push({ key: 'unapproved', where: 'AI Observability > AI tools', tone: 'warning', href: '/ai/observability?tab=tools', action: 'Decide', label: 'AI tools not approved',
+  if (k.unapproved) out.push({ key: 'unapproved', where: 'Shadow AI', tone: 'warning', href: '/ai/shadow?view=tools', action: 'Decide', label: 'AI tools not approved',
     text: <><b>{plural(k.unapproved, 'AI tool')}</b> not approved (rejected or not reviewed yet)</>,
     detail: `${rejected.toLocaleString()} rejected · ${(unapproved.length - rejected).toLocaleString()} not reviewed: ${names(unapproved.map((i) => i.name), 2)}` });
   if (d.evaluations?.fail) out.push({ key: 'eval-fail', where: 'LLM evaluations', tone: 'warning', href: '/ai/evaluations?gate=fail', action: 'Open', label: 'Models that failed their evaluation gate',
@@ -142,6 +142,15 @@ function attentionItems(d: AiOverview, s: UsageSummary | undefined, masking: boo
   if (bypassPcs) out.push({ key: 'bypass', where: 'AI gateway > Bypassing the gateway', tone: 'warning', href: '/ai/gateway?tab=bypass', action: 'See them', label: 'PCs calling AI providers around the gateway',
     text: <><b>{plural(bypassPcs, 'PC')}</b> call AI providers around the gateway (last 7 days)</>,
     detail: `${names(bypass!.rows.map((r) => r.service_name))} · ${plural(bypass!.programs, 'program')}` });
+  const risks = reg?.systems?.risks;
+  if (risks?.high_or_critical) out.push({ key: 'ai-risks-high', where: 'AI Systems > Risks', tone: 'serious', href: '/ai/systems?tab=risks', action: 'Review', label: 'High or critical AI risks open',
+    text: <><b>{plural(risks.high_or_critical, 'AI risk')}</b> high or critical and still open</>, detail: `${plural(risks.open, 'open AI risk')} in all` });
+  if (risks?.past_review) out.push({ key: 'ai-risks-review', where: 'AI Systems > Risks', tone: 'warning', href: '/ai/systems?tab=risks', action: 'Review', label: 'AI risks past their review date',
+    text: <><b>{plural(risks.past_review, 'AI risk')}</b> past their review date</>, detail: risks.without_owner ? `${plural(risks.without_owner, 'open risk')} without an owner` : 'Review each one and set the next date' });
+  const v = reg?.vendors;
+  if (v && (v.review_overdue || v.never_reviewed)) out.push({ key: 'ai-vendors', where: 'AI Vendors', tone: 'warning', href: '/ai/vendors', action: 'Review', label: 'AI vendors to review',
+    text: <><b>{plural(v.review_overdue + v.never_reviewed, 'AI vendor')}</b> overdue or never reviewed</>,
+    detail: `${v.review_overdue.toLocaleString()} overdue · ${v.never_reviewed.toLocaleString()} never reviewed · ${v.without_dpa.toLocaleString()} without a data agreement` });
   if (d.governance && d.gateway && !d.gateway.routes.length) out.push({ key: 'gateway', where: 'AI gateway > Providers', tone: 'info', href: '/ai/gateway?tab=routes', action: 'Set up', label: 'Set up the AI gateway',
     text: <><b>AI gateway</b> not set up</>, detail: <>Staff reach AI providers with their own keys, outside CAIVA&apos;s guardrails</> });
   if (s && !s.totals.turns && !s.apps.length) out.push({ key: 'usage', where: 'AI Observability > Connect', tone: 'info', href: '/ai/observability?tab=onboarding', action: 'Set up', label: 'Connect AI usage',
@@ -161,6 +170,7 @@ export default function AiOverviewPage() {
     retry: (n, err) => status(err) !== 403 && n < 2 });
   const settings = useQuery({ queryKey: QK.settings, queryFn: getSettings, enabled: gov, staleTime: 300_000, retry: false });
   const bypass = useQuery({ queryKey: ['ai-gateway', 'bypass', '7d'], queryFn: () => getBypass('7d'), enabled: gov, staleTime: 300_000, retry: false });
+  const registers = useQuery({ queryKey: registersKey, queryFn: getRegisters, enabled: gov, staleTime: 300_000, retry: false });
   const [pick, setPick] = useUrlState<string>('ai.pick', '');
   const [attn, setAttn] = useUrlState<string>('attn', '');
   const [allHosts, setAllHosts] = useState(false);
@@ -230,7 +240,7 @@ export default function AiOverviewPage() {
   const ev = d.evaluations ?? null;
   const gw = d.gateway ?? null;
   const masking = settings.data ? (settings.data.capture_text ? settings.data.pii_mask : true) : null;
-  const attention = attentionItems(d, s, masking, bypass.data, rangeLabel);
+  const attention = attentionItems(d, s, masking, bypass.data, rangeLabel, registers.data);
   const attnItem = attention.find((i) => i.key === attn);
   const used = !!s && (s.totals.turns > 0 || s.totals.rule_hits > 0);
   const days = s ? s.days : [];
@@ -289,7 +299,7 @@ export default function AiOverviewPage() {
               </>}
               {!gov && <>
                 <Kpi n={k.unapproved.toLocaleString()} label="Not approved" icon={ShieldAlert} tone={k.unapproved ? '#9A6410' : undefined}
-                  href={registerHref({ unapproved: '1' })} sub="AI tools rejected or not reviewed" tip="AI tools whose approval is rejected or not reviewed yet." />
+                  href="/ai/shadow?view=tools" sub="AI tools rejected or not reviewed: who uses them, where" tip="AI tools whose approval is rejected or not reviewed yet." />
                 <Kpi n={k.exposed.toLocaleString()} label="Exposed" icon={AlertTriangle} tone={k.exposed ? '#B23A3A' : undefined}
                   href={registerHref({ exposed: '1' })} sub="AI items whose API listens on the network" tip="Its API listens on a network interface, so other machines can call it." />
               </>}

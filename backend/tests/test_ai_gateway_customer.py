@@ -28,6 +28,7 @@ from grc.ai_gateway import gateway
 from grc.ai_gateway.customer import alerts, keys as K, limits, proxy, router as admin, router_v1, stats
 from grc.ai_gateway.customer.models import (AiGatewayBlockedHost, AiGatewayKey, AiGatewayKeyUsage, AiGatewayPayload,
                                            AiGatewayRefusal, AiGatewayRequest, AiGatewayReservation, AiGatewayRoute)
+from grc.ai_gateway.customer.mcp_models import AiGatewayMcpCall, AiGatewayMcpGrant, AiGatewayMcpServer
 from grc.ai_gateway.models import AIGuardrailEvent
 from grc.ai_gateway.settings import default_settings
 from grc.models import AIUsageEvent, AuditLog, GRCUser, Permission, Role, RolePermission, Tenant, UserRole, get_db
@@ -65,7 +66,7 @@ def _tenant_db(slug, tid, name):
     eng = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Role, UserRole, Permission, RolePermission, AuditLog, AiModelConnection, AiGatewayKey,
               AiGatewayRoute, AiGatewayRequest, AiGatewayPayload, AiGatewayKeyUsage, AiGatewayReservation, WfEvent,
-              AiGatewayRefusal, AiGatewayBlockedHost,
+              AiGatewayRefusal, AiGatewayBlockedHost, AiGatewayMcpServer, AiGatewayMcpGrant, AiGatewayMcpCall,
               AIGuardrailEvent, AIUsageEvent):
         m.__table__.create(eng, checkfirst=True)
     make = sessionmaker(bind=eng, expire_on_commit=False)
@@ -231,6 +232,18 @@ def test_only_a_revoked_key_can_be_deleted(env):
     assert api(env).delete(f"/ai-gateway/keys/{k['id']}").json() == {"deleted": k["id"]}
     assert all(x["id"] != k["id"] for x in api(env).get("/ai-gateway/keys").json()["keys"])
     assert api(env).delete(f"/ai-gateway/keys/{k['id']}").status_code == 404
+
+
+def test_a_key_owner_picked_from_users_takes_their_name_and_email(env):
+    setup_gateway(env)
+    k = api(env).post("/ai-gateway/keys", json={"name": "Loan bot", "owner_user_id": 2, "owner": "typed over"})
+    assert k.status_code == 201, k.text
+    j = k.json()
+    assert (j["owner_user_id"], j["owner"], j["owner_email"], j["owner_type"]) == (2, "viewer", "v@bank.local", "person")
+    bad = api(env).post("/ai-gateway/keys", json={"name": "Ghost bot", "owner_user_id": 999})
+    assert bad.status_code == 422 and "not an active user" in bad.text
+    typed = api(env).post("/ai-gateway/keys", json={"name": "Team bot", "owner": "Retail team"}).json()
+    assert (typed["owner_user_id"], typed["owner"]) == (None, "Retail team")
 
 
 def test_key_route_allow_list_and_models_endpoint(env):

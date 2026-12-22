@@ -14,7 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import grc.modules.workflows  # noqa: F401  (registers triggers/actions/templates)
-from grc.models import (HDApprovalChain, HDCustomField, HDIncidentCategory, HDRequestItem, HDServiceCategory, HDTicket,
+from grc.models import (HDApprovalChain, HDCustomField, HDIncidentCategory, HDRequestItem, HDRoleMap, HDServiceCategory, HDTicket,
                         ITAsset, ReportDefinition)
 from grc.modules.workflows import actions as A
 from grc.modules.workflows import engine as E
@@ -29,7 +29,7 @@ T = 1
 def db():
     eng = create_engine("sqlite://")
     ITAsset.__table__.metadata.create_all(eng, tables=[m.__table__ for m in (
-        ITAsset, HDServiceCategory, HDRequestItem, HDCustomField, HDApprovalChain, HDTicket, WfWorkflow,
+        ITAsset, HDServiceCategory, HDRequestItem, HDCustomField, HDApprovalChain, HDTicket, HDRoleMap, WfWorkflow,
         ReportDefinition, HDIncidentCategory)])
     s = sessionmaker(bind=eng, autoflush=False)()
     yield s

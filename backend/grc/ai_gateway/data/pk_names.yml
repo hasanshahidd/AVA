@@ -1,0 +1,54 @@
+# Common Pakistani names, for the "Hide personal data" guardrail (detectors.pk_names). Kept modest on purpose:
+# one name word alone counts only next to a context word ("Mr", "customer", "s/o", "sahab", "جناب", "ولد"),
+# two or more name words in a row count by themselves ("Ali Raza", "محمد اقبال").
+# Left out on purpose: words that are also ordinary English or Urdu words (Butt, Rose; ملک = country, عمر = age).
+
+first_names: [
+  Muhammad, Mohammad, Mohammed, Ahmed, Ahmad, Ali, Hassan, Hasan, Hussain, Husain, Usman, Osman, Umar, Omar, Bilal,
+  Hamza, Imran, Kamran, Faisal, Fahad, Farhan, Asif, Arif, Tariq, Khalid, Shahid, Zahid, Sajid, Majid, Rashid,
+  Waseem, Wasim, Naveed, Junaid, Adnan, Irfan, Rizwan, Salman, Zubair, Nadeem, Saeed, Waqas, Waqar, Shoaib, Haris,
+  Asad, Saad, Talha, Abdullah, Abdul, Rehman, Rahman, Raza, Abbas, Haider, Haroon, Yasir, Nasir, Babar, Shahzad,
+  Atif, Aamir, Amir, Javed, Jawad, Fawad, Mohsin, Mudassar, Mubashir, Muneeb, Noman, Nouman, Owais, Qasim, Sohail,
+  Suleman, Sulaiman, Tahir, Tanveer, Umair, Usama, Waleed, Yousaf, Yusuf, Zeeshan, Zafar, Ehsan, Faraz, Ghulam,
+  Iftikhar, Ijaz, Ejaz, Ikram, Khurram, Mansoor, Mazhar, Nauman, Obaid, Rafiq, Riaz, Sarfraz, Shakeel, Shehzad,
+  Taimoor, Taimur, Wajid, Zulfiqar, Akram, Aslam, Azhar, Ashraf, Ayaz, Fahim, Hamid, Jamil, Kashif, Pervez, Parvez,
+  Ayesha, Aisha, Fatima, Fatimah, Zainab, Maryam, Mariam, Khadija, Sana, Sara, Sarah, Hina, Saba, Amna, Asma, Nida,
+  Mehwish, Sadia, Samina, Shazia, Rabia, Bushra, Nadia, Farah, Uzma, Iqra, Kiran, Rubina, Saima, Sidra, Sobia,
+  Tahira, Nazia, Fozia, Fouzia, Huma, Javeria, Mahnoor, Maham, Mehreen, Naila, Nargis, Noreen, Rida, Rimsha,
+  Sumaira, Tayyaba, Zara, Zoya, Anum, Aqsa, Areeba, Hira, Hafsa, Laiba, Madiha, Rukhsana, Shabana, Shagufta,
+  Shumaila, Yasmeen, Yasmin, Zubaida, Nasreen, Parveen, Samreen, Ambreen,
+]
+
+surnames: [
+  Khan, Malik, Sheikh, Shaikh, Chaudhry, Chaudhary, Choudhry, Qureshi, Siddiqui, Hashmi, Rizvi, Naqvi, Jafri, Zaidi,
+  Bukhari, Gillani, Gilani, Shah, Syed, Mirza, Baig, Awan, Abbasi, Rana, Raja, Bhatti, Cheema, Gondal, Warraich,
+  Bajwa, Janjua, Niazi, Afridi, Yousafzai, Khattak, Durrani, Marwat, Mengal, Bugti, Baloch, Jatoi, Memon, Soomro,
+  Bhutto, Junejo, Laghari, Leghari, Mughal, Ansari, Farooqi, Usmani, Iqbal, Akhtar, Anwar, Jamali, Kazmi, Tirmizi,
+  Lodhi, Sethi, Paracha, Kiyani, Kayani, Tiwana, Gujjar, Arain, Rajput, Khokhar, Tarar,
+]
+
+# Before a name (within a few words): English and Roman Urdu. Matched as whole words, any case.
+context_before: [
+  mr, mrs, ms, miss, dr, sir, madam, janab, mohtarma, begum, name, named, customer, client, applicant,
+  account holder, accountholder, beneficiary, employee, borrower, guarantor, nominee, depositor, cardholder,
+  card holder, signatory, remitter, s/o, d/o, w/o, son of, daughter of, wife of, dear,
+]
+# Right after a name.
+context_after: [sahab, sahib, saheb, sb, bhai, bhaiya, ji, baji, begum, bibi, sahiba]
+
+# Urdu script.
+urdu_names: [
+  محمد, احمد, علی, حسین, عثمان, بلال, حمزہ, عمران, کامران, فیصل, طارق, خالد, شاہد, زاہد, راشد, عبداللہ, عباس, حیدر,
+  یاسر, جاوید, اکرم, اسلم, اشرف, نواز, اقبال, عرفان, رضوان, سلمان, زبیر, ندیم, سعید, وقاص, شعیب, فاطمہ, عائشہ, زینب, مریم,
+  خدیجہ, سارہ, آمنہ, اسماء, سعدیہ, رابعہ, بشریٰ, نادیہ, شازیہ, ثمینہ, خان, شیخ, قریشی, صدیقی, چوہدری, اعوان, عباسی,
+  رانا, راجہ, بھٹی, نیازی, آفریدی, بلوچ, میمن, سومرو, بھٹو, مغل, انصاری, فاروقی, رضوی, نقوی, زیدی, بخاری, گیلانی,
+  مرزا, بیگ,
+]
+# Before an Urdu name: after one of these, the next one to three words are the name (up to a stop word).
+urdu_context_before: [نام, جناب, محترم, محترمہ, مسٹر, مسز, ڈاکٹر, بیگم, ولد, بنت, زوجہ, صارف, کھاتہ دار, درخواست گزار]
+urdu_context_after: [صاحب, صاحبہ, بھائی, بیگم]
+# Words that end a name after a context word (postpositions, pronouns, common verbs).
+urdu_stop: [
+  نے, کا, کی, کے, کو, سے, ہے, ہیں, ہوں, تھا, تھی, تھے, اور, میں, پر, یہ, وہ, آپ, ہم, تم, ان, اس, جو, کہ, بھی, نہیں,
+  صاحب, صاحبہ, بھائی, جی, نام, ولد, بنت, زوجہ, شکریہ, والا, والی, گا, گی, کر, کریں, دیں, ہو,
+]

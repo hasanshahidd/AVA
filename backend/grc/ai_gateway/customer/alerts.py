@@ -2,7 +2,8 @@
 ``notify_users`` to the tenant's Administrators (and the key's owner when it is an e-mail address), plus the
 workflow event ``ai.gateway_budget`` for budget alerts. Each budget threshold alerts once per key per month (the
 key's row is locked while checking, so two workers cannot both send it); an error spike, measured on the failing
-call's route, at most once per key per hour. Never raises: an alert must not fail a call."""
+call's route, at most once per key per hour. A call that failed over to a backup counts toward the spike (the
+route's own model failed), and the alert says how many calls a backup answered. Never raises: an alert must not fail a call."""
 from __future__ import annotations
 
 import logging
@@ -40,7 +41,7 @@ def _notify(db: Session, k: AiGatewayKey, subject: str, message: str) -> None:
                      subject=subject[:200], message=message)
 
 
-def after_call(db: Session, key_id: int, *, failed: bool, route: Optional[str] = None,
+def after_call(db: Session, key_id: int, *, failed: bool, failed_over: bool = False, route: Optional[str] = None,
                now: Optional[datetime] = None) -> None:
     """Run the budget and error-spike checks for a key after its call was logged. Commits (releasing the lock)."""
     try:
@@ -49,7 +50,7 @@ def after_call(db: Session, key_id: int, *, failed: bool, route: Optional[str] =
             return
         now = now or datetime.utcnow()
         _budget(db, k, now)
-        if failed:
+        if failed or failed_over:
             _spike(db, k, now, route)
         db.commit()
     except Exception:  # noqa: BLE001
@@ -94,14 +95,18 @@ def _spike(db: Session, k: AiGatewayKey, now: datetime, route: Optional[str] = N
     a = K.alerts_of(K.tenant_row(db))
     since = now - timedelta(minutes=a["spike_window_min"])
     scope = R.route_name == route if route is not None else R.route_name.is_(None)
-    total, errors = db.query(func.count(R.id), func.coalesce(func.sum(case((R.outcome == "error", 1), else_=0)), 0)).filter(
+    total, errors, saved = db.query(
+        func.count(R.id), func.coalesce(func.sum(case((R.outcome == "error", 1), else_=0)), 0),
+        func.coalesce(func.sum(case(((R.outcome != "error") & (R.failovers > 0), 1), else_=0)), 0)).filter(
         R.tenant_id == k.tenant_id, R.key_id == k.id, scope, R.created_at >= since).one()
-    if total < a["spike_min_calls"] or errors / total < a["spike_error_pct"] / 100:
+    failing = errors + saved          # a call a backup answered still means the route's own model failed
+    if total < a["spike_min_calls"] or failing / total < a["spike_error_pct"] / 100:
         return False
     on = f" on route '{route}'" if route else ""
-    _notify(db, k, f"AI gateway errors: key '{k.name}' failed {round(100 * errors / total)}% of calls{on}",
-            f"{errors} of {total} calls with key '{k.name}'{on} failed in the last {a['spike_window_min']} minutes. "
-            f"Open the request log to see the error classes.")
+    backup = f" ({saved} of them answered by a backup model)" if saved else ""
+    _notify(db, k, f"AI gateway errors: key '{k.name}' failed {round(100 * failing / total)}% of calls{on}",
+            f"{failing} of {total} calls with key '{k.name}'{on} failed in the last {a['spike_window_min']} minutes"
+            f"{backup}. Open the request log to see the error classes.")
     k.last_spike_alert_at = now
     return True
 

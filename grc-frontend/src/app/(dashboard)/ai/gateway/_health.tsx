@@ -12,7 +12,7 @@ import { ms, pct, when } from '@/components/ai/ui';
 
 const tip = (r: HealthRow) => [
   `${r.requests.toLocaleString()} calls in 15 min`, r.counted ? `${pct(r.error_rate)} errors` : null,
-  r.p95_ms != null ? `p95 ${ms(r.p95_ms)}` : null, r.last_error ? `last error ${when(r.last_error)}` : null,
+  r.p95_ms != null ? `p95 ${ms(r.p95_ms)}` : null, r.failovers ? `${r.failovers.toLocaleString()} failed over to a backup` : null, r.last_error ? `last error ${when(r.last_error)}` : null,
 ].filter(Boolean).join(' · ');
 
 export function HealthStrip({ openRequests }: { openRequests: (f: Record<string, string>) => void }) {

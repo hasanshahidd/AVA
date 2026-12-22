@@ -4,7 +4,7 @@ from sqlalchemy import BigInteger
 from ...models._00_base import (JSON, Base, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text,
                                 UniqueConstraint, datetime, relationship)
 
-__all__ = ["AiApproval", "AiCriticalityItem", "AiPcBlock", "AiRepoWebhook", "AiSaasUsage"]
+__all__ = ["AiApproval", "AiBrowserVisit", "AiCriticalityItem", "AiPcBlock", "AiRepoWebhook", "AiSaasUsage"]
 
 
 class AiApproval(Base):
@@ -20,6 +20,7 @@ class AiApproval(Base):
     status = Column(String(24), nullable=False, default="unreviewed")
     conditions = Column(Text, nullable=True)
     block_on_pcs = Column(Boolean, nullable=True)   # rejected: also block on PCs (NULL = yes, when the tenant switch is on)
+    block_mode = Column(String(16), nullable=True)  # NULL = today's block; "deny_run" = also deny running (agent 1.5.4+)
     decided_by = Column(Integer, nullable=True)
     decided_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -144,3 +145,31 @@ class AiSaasUsage(Base):
 
     __table_args__ = (UniqueConstraint("tenant_id", "catalogue_key", "source", "user_ref", "day", name="uq_ai_saas_usage"),
                       Index("ix_ai_saas_usage_tenant_day", "tenant_id", "day"))
+
+
+class AiBrowserVisit(Base):
+    """Visits to AI websites from a PC's browser history (browser_history.py), per (PC, browser file, site, UTC day).
+    The PC sends only AI sites (filtered there): host + day, never a title or content; full URLs only when the
+    tenant's ai_browser_full_urls switch is on. last_visit_id: a resent visit (id <= it) is not counted twice."""
+
+    __tablename__ = "grc_ai_browser_visits"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False)
+    host_asset_id = Column(Integer, nullable=False)
+    browser = Column(String(32), nullable=False)          # browser_history.BROWSERS key
+    profile = Column(String(160), nullable=False, default="")
+    user_name = Column(String(128), nullable=False, default="")
+    site = Column(String(253), nullable=False)            # the host name visited (chatgpt.com)
+    catalogue_key = Column(String(64), nullable=False)
+    day = Column(Date, nullable=False)                    # UTC
+    visits = Column(Integer, nullable=False, default=0)
+    last_visit_id = Column(BigInteger, nullable=False, default=0)
+    urls = Column(JSON, nullable=True)                    # only with ai_browser_full_urls on; at most URLS_KEPT
+    origin = Column(String(12), nullable=False)           # agent | agentless
+    first_seen = Column(DateTime, default=datetime.utcnow)
+    last_seen = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "host_asset_id", "browser", "profile", "user_name", "site", "day",
+                                       name="uq_ai_browser_visit"),
+                      Index("ix_ai_browser_visit_tenant_day", "tenant_id", "day"))

@@ -21,10 +21,11 @@ import { RequestDrawer } from './_detail';
 import { KeysTab } from './_keys';
 import { SettingsTab } from './_settings';
 import { ProvidersTab } from './_providers';
+import { McpTab } from './_mcp';
 
 const TABS = [
   { key: 'keys', label: "CAIVA's own model" }, { key: 'providers', label: 'Your own AI account' }, { key: 'activity', label: 'Activity' },
-  { key: 'settings', label: 'Settings' },
+  { key: 'mcp', label: 'Agent tools (MCP)' }, { key: 'settings', label: 'Settings' },
 ] as const;
 /** Old tabs, now inside another one (their links keep working). */
 const MERGED: Record<string, { tab: Tab; view?: ActivityView }> = {
@@ -91,6 +92,7 @@ export default function AiGatewayPage() {
             <ProvidersTab openRequests={openRequests} />
           </div>
         )}
+        {tab === 'mcp' && <McpTab />}
         {tab === 'settings' && <div className="max-w-3xl pb-4" data-gateway-settings><SettingsTab /></div>}
         {tab === 'activity' && (
           <div className="flex flex-col gap-3">

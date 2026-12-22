@@ -8,6 +8,11 @@ Guardrails use the same engine as CAIVA's own AI calls under the feature key ``c
 - other streams: passed through as they arrive; the prompt is still enforced and the answer is scanned afterwards in
   observe mode (logged as "observed", nothing changed).
 
+Failover ("If it fails, try", gap 7): a route lists backup targets (account + model). When the route's model fails
+with no connection, a timeout, a 5xx or a 429 before anything was sent to the app, the next backup the calling key
+may use is tried (_backups: same side only, the key's account and model ticks). Never once a stream has started.
+The log row names the target that answered and keeps each failed try with its reason (attempts, failovers).
+
 Async parts run on the event loop; every database or blocking step runs in a worker thread with its own session.
 Every call with an active key ends in one log row, whatever fails (an unexpected error is logged as internal_error).
 The key and the calling PC are checked before the body is parsed; a refused key or a blocked PC is counted in the
@@ -16,13 +21,14 @@ refusals table instead (one row per PC, key prefix and reason per minute: refusa
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import logging
 import struct
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -128,6 +134,11 @@ class Target:
     conn: Any = field(repr=False)
     max_tokens: Optional[int] = None                       # the app's max_tokens, capped by the key and the route
     reservation: Optional[Tuple[int, int, Optional[str]]] = None   # (row id, estimated tokens, Redis TPM window)
+    backups: List["Target"] = field(default_factory=list, repr=False)   # usable "If it fails, try" targets, in order
+
+    def switch_to(self, b: "Target") -> None:
+        """Fail over: the call now goes to (and is logged and priced as) the backup b."""
+        self.model, self.provider, self.connection_id, self.conn = b.model, b.provider, b.connection_id, b.conn
 
 
 @dataclass
@@ -154,6 +165,7 @@ class Rec:
     est_in: int = 0                          # the prompt's estimated tokens (chars / 4)
     out_chars: int = 0                       # answer characters received (text + tool arguments)
     usage_estimated: bool = False
+    attempts: List[dict] = field(default_factory=list)     # failed targets before the one that answered (failover)
 
     def mark(self, step: str, started: float) -> None:
         self.marks.setdefault(step, _elapsed(started))
@@ -372,7 +384,8 @@ def _admit(db, c: Caller, route_name: str, embeddings: bool, prompt_tokens: int,
                    "unsupported_model")
     caps = [v for v in (k.max_output_tokens, route.max_output_tokens) if v]
     out = min([max_tokens, *caps]) if max_tokens else min(caps, default=None)
-    target = Target(route.name, route.model, conn.provider, conn.id, conn, max_tokens=out)
+    target = spread(route, Target(route.name, route.model, conn.provider, conn.id, conn, max_tokens=out,
+                                  backups=_backups(db, k, route, conn, embeddings)))
     now = datetime.utcnow()
     calls, held_tokens, held_usd = in_flight(db, k, now)
     if k.max_concurrent and calls >= k.max_concurrent:
@@ -390,16 +403,110 @@ def _admit(db, c: Caller, route_name: str, embeddings: bool, prompt_tokens: int,
     if wait is not None:
         raise _with_target(GatewayError(429, "rate_limit_exceeded", "This key is over its per-minute limit.",
                                         kind="rate_limit_error", retry_after=wait, error_class="rate_limited"), target)
-    usd = pricing.cost_usd(conn.provider, route.model, {"input": prompt_tokens, "output": out or 0},
+    usd = pricing.cost_usd(target.provider, target.model, {"input": prompt_tokens, "output": out or 0},
                            pricing.tenant_overrides(db, k.tenant_id), by_name=True) or 0.0
     resv = AiGatewayReservation(tenant_id=k.tenant_id, key_id=k.id, request_id=c.rid, tokens=est, cost_usd=usd,
                                 window=window, created_at=now)
     db.add(resv)
     db.flush()
     target.reservation = (resv.id, est, window)
-    db.expunge(conn)            # the adapter reads it after this session is closed
+    for c in {id(x): x for x in (conn, *(b.conn for b in target.backups))}.values():
+        db.expunge(c)           # the adapter reads it after this session is closed
     db.commit()
     return target
+
+
+BALANCE_MODES = ("off", "even", "fastest")
+# shortcut: turns and speeds are kept in this process (production runs one backend process); with several workers each
+# keeps its own, which still spreads calls, just not in strict turns. Move to Redis if workers are added.
+_turns: Dict[Tuple[int, int], "itertools.count"] = {}
+_speed_ms: Dict[Tuple[int, str], float] = {}     # (connection id, model) -> smoothed time to answer
+SPEED_WEIGHT = 0.3                               # weight of the newest call in the smoothed time
+
+
+def spread(route: AiGatewayRoute, target: Target) -> Target:
+    """Load balancing: the first try goes to the route's model or one of its usable backups, by turns ("even") or the
+    quickest lately ("fastest"; one never timed yet goes first, so each gets measured). The others stay the failover
+    order. Only targets failover may use are in the pool, so the side, key and embeddings rules hold."""
+    mode = route.balance or "off"
+    if mode == "off" or not target.backups:
+        return target
+    pool = [replace(target, backups=[]), *target.backups]
+    if mode == "even":
+        n = next(_turns.setdefault((route.tenant_id, route.id), itertools.count())) % len(pool)
+        pool = pool[n:] + pool[:n]
+    else:
+        pool = sorted(pool, key=lambda t: _speed_ms.get((t.connection_id, t.model), 0.0))
+    first = pool[0]
+    return replace(target, model=first.model, provider=first.provider, connection_id=first.connection_id,
+                   conn=first.conn, backups=pool[1:])
+
+
+def note_speed(t: Target, ms: int) -> None:
+    key = (t.connection_id, t.model)
+    old = _speed_ms.get(key)
+    _speed_ms[key] = ms if old is None else old + SPEED_WEIGHT * (ms - old)
+
+
+def _backups(db, k: AiGatewayKey, route: AiGatewayRoute, conn, embeddings: bool) -> List[Target]:
+    """The route's "If it fails, try" targets this key may use, in order. Checked here on every call, not only when
+    saved (owner rule: CAIVA's own model and the organization's own accounts are never mixed, failover included):
+    - same side as the route's account: CAIVA's own model only backs up CAIVA's own model, own accounts own accounts;
+    - a key bound to one account spends only that account (so its backups are other models of that account);
+    - the target is the account + model of an enabled route, and a key limited to some models must have one ticked;
+    - embeddings only fail over to the same model (another model's vectors don't fit the caller's index), never to
+      Anthropic (no embeddings API)."""
+    from grc.modules.ai_models.models import CAIVA_SOURCE
+    from grc.modules.ai_models.service import get as get_connection
+    out: List[Target] = []
+    seen = {(route.connection_id, route.model)}
+    for fb in route.fallbacks or []:
+        cid, model = (fb.get("connection_id"), fb.get("model")) if isinstance(fb, dict) else (None, None)
+        if (cid, model) in seen or not isinstance(cid, int) or not isinstance(model, str):
+            continue
+        seen.add((cid, model))
+        if k.connection_id is not None and cid != k.connection_id:
+            continue
+        names = {n for (n,) in db.query(AiGatewayRoute.name).filter(
+            AiGatewayRoute.tenant_id == k.tenant_id, AiGatewayRoute.connection_id == cid, AiGatewayRoute.model == model,
+            AiGatewayRoute.enabled.is_(True))}
+        if not names or (k.allowed_routes is not None and not names & set(k.allowed_routes)):
+            continue
+        c = get_connection(db, k.tenant_id, cid)
+        if c is None or (c.source == CAIVA_SOURCE) != (conn.source == CAIVA_SOURCE) or (
+                embeddings and (c.provider == "anthropic" or model != route.model)):
+            continue
+        out.append(Target(route.name, model, c.provider, c.id, c))
+    return out
+
+
+RETRY_KINDS = ("network", "timeout", "rate_limited", "upstream")   # no connection, timeout, 429, the provider's 5xx
+
+
+def retryable(e: ModelCallError) -> bool:
+    """A failure another target may not share. A bad request, a refused key or an unknown model would fail anywhere."""
+    return e.kind in RETRY_KINDS or e.status == 429 or (e.status or 0) >= 500
+
+
+async def _failover(target: Target, rec: "Rec", attempt):
+    """await attempt() against target; on a retryable failure, switch target to its next backup and try again. Only
+    called before anything was sent to the app. Each failed try that led to another goes into rec.attempts; the last
+    failure is raised as the call's error."""
+    backups = list(target.backups)
+    while True:
+        t0 = time.monotonic()
+        try:
+            out = await attempt()
+            note_speed(target, _elapsed(t0))
+            return out
+        except ModelCallError as e:
+            if not backups or not retryable(e):
+                raise upstream_error(e)
+            rec.attempts.append({"connection_id": target.connection_id, "provider": target.provider,
+                                 "model": target.model, "error_class": f"upstream_{e.kind}", "status": e.status,
+                                 "message": str(e)[:200], "ms": _elapsed(t0)})
+            logger.info("AI gateway: %s failed over from %s (%s)", rec.endpoint, target.model, e.kind)
+            target.switch_to(backups.pop(0))
 
 
 def _account_name(db, k: AiGatewayKey) -> str:
@@ -587,7 +694,8 @@ def finalize(c: Optional[Caller], t: Optional[Target], rec: Rec) -> None:
             usage_estimated=rec.usage_estimated, cost_usd=cost, cost_basis=basis, latency_ms=rec.latency_ms,
             ttft_ms=rec.ttft_ms,
             guardrail_mode=rec.guardrail_mode, guardrail_decision=decision(rec.hits) if rec.guardrail_mode else None,
-            guardrail_hits=rec.hits or None, finish_reason=rec.finish_reason, timings=_timeline(rec.marks))
+            guardrail_hits=rec.hits or None, finish_reason=rec.finish_reason, timings=_timeline(rec.marks),
+            attempts=rec.attempts or None, failovers=len(rec.attempts))
         db.add(row)
         tokens = (rec.tokens_in or 0) + (rec.tokens_out or 0)
         count_usage(db, c.tenant_id, c.key_id, tokens, cost or 0.0, now)
@@ -602,7 +710,8 @@ def finalize(c: Optional[Caller], t: Optional[Target], rec: Rec) -> None:
         db.commit()
         settle_tokens(c.slug, c.key_id, c.tpm_limit, resv[2] if resv else None, resv[1] if resv else 0, tokens)
         from .alerts import after_call
-        after_call(db, c.key_id, failed=rec.outcome == "error", route=row.route_name, now=now)
+        after_call(db, c.key_id, failed=rec.outcome == "error", failed_over=bool(rec.attempts), route=row.route_name,
+                   now=now)
     except Exception:  # noqa: BLE001 - logging must never turn an answer into an error
         logger.exception("AI gateway: could not log request %s", c.rid)
         if db is not None:
@@ -699,12 +808,9 @@ async def embeddings(authorization: Optional[str], request_slug: Optional[str], 
         inputs = [m["content"] for m in msgs]
         rec.request_body = {"input": inputs}
         rec.mark("upstream_sent", started)
-        try:
-            with _scope(caller):     # the scope makes the adapter keep this call on AI usage under the gateway
-                result = await run_in_threadpool(lambda: adapters.embed(target.conn, inputs, model=target.model,
-                                                                        dimensions=parsed["dimensions"], timeout=UPSTREAM_TIMEOUT_S))
-        except ModelCallError as e:
-            raise upstream_error(e)
+        with _scope(caller):     # the scope makes the adapter keep this call on AI usage under the gateway
+            result = await _failover(target, rec, lambda: run_in_threadpool(lambda: adapters.embed(
+                target.conn, inputs, model=target.model, dimensions=parsed["dimensions"], timeout=UPSTREAM_TIMEOUT_S)))
         rec.mark("last_token", started)
         rec.usage(result)
         _resp, ahits = await run_in_threadpool(guard_answer, caller, call, None)
@@ -748,7 +854,7 @@ async def chat(authorization: Optional[str], request_slug: Optional[str], user_r
         rec.hits = hits
         rec.mark("input_guardrails", started)
         rec.request_body = {"messages": msgs, **({"tools": tools} if tools else {})}   # what the provider got
-        kw = dict(model=target.model, temperature=parsed["temperature"], max_tokens=target.max_tokens, tools=tools)
+        kw = dict(temperature=parsed["temperature"], max_tokens=target.max_tokens, tools=tools)   # model: target's
         if not parsed["stream"]:
             return await _chat_once(caller, target, rec, call, msgs, kw, rid, created, started)
         if await run_in_threadpool(answer_rules_enforced, caller.slug):
@@ -764,11 +870,9 @@ async def chat(authorization: Optional[str], request_slug: Optional[str], user_r
 
 async def _chat_once(caller, target, rec, call, msgs, kw, rid, created, started):
     rec.mark("upstream_sent", started)
-    try:
-        with _scope(caller):
-            result = await run_in_threadpool(lambda: adapters.chat(target.conn, msgs, timeout=UPSTREAM_TIMEOUT_S, **kw))
-    except ModelCallError as e:
-        raise upstream_error(e)
+    with _scope(caller):
+        result = await _failover(target, rec, lambda: run_in_threadpool(lambda: adapters.chat(
+            target.conn, msgs, model=target.model, timeout=UPSTREAM_TIMEOUT_S, **kw)))
     rec.mark("first_token", started)
     rec.mark("last_token", started)
     rec.usage(result)
@@ -780,8 +884,10 @@ async def _chat_once(caller, target, rec, call, msgs, kw, rid, created, started)
 
 
 async def _collect(target, msgs, kw, rec: Rec, started: float) -> Dict[str, Any]:
+    """The whole answer of one target (raises ModelCallError: nothing was sent to the app, so _failover may retry)."""
     done: Dict[str, Any] = {}
-    agen = adapters.chat(target.conn, msgs, stream=True, timeout=UPSTREAM_TIMEOUT_S, **kw)
+    rec.out_chars = 0                # a failed-over try starts the count again
+    agen = adapters.chat(target.conn, msgs, model=target.model, stream=True, timeout=UPSTREAM_TIMEOUT_S, **kw)
     try:
         async for ev in agen:
             if ev["type"] == "done":
@@ -793,8 +899,6 @@ async def _collect(target, msgs, kw, rec: Rec, started: float) -> Dict[str, Any]
                 raise GatewayError(502, "answer_too_large", f"The model's answer passed {BUFFER_MAX_CHARS:,} characters, "
                                    "the most the gateway holds to check an answer before sending it.",
                                    kind="api_error", error_class="answer_too_large")
-    except ModelCallError as e:
-        raise upstream_error(e)
     finally:
         await agen.aclose()
     rec.mark("last_token", started)
@@ -805,7 +909,7 @@ async def _chat_buffered(caller, target, rec, call, msgs, kw, rid, created, star
     rec.guardrail_mode = "buffered"
     rec.mark("upstream_sent", started)
     with _scope(caller):            # the stream takes the scope when it is opened, inside _collect
-        result = await _collect(target, msgs, kw, rec, started)
+        result = await _failover(target, rec, lambda: _collect(target, msgs, kw, rec, started))
     rec.usage(result)
     out, ahits = await run_in_threadpool(guard_answer, caller, call, _completion(rid, created, target.route_name, result))
     rec.hits += ahits
@@ -820,12 +924,15 @@ async def _chat_buffered(caller, target, rec, call, msgs, kw, rid, created, star
 async def _chat_passthrough(caller, target, rec, call, msgs, kw, rid, created, started, include_usage):
     rec.guardrail_mode = "observed"
     rec.mark("upstream_sent", started)
-    with _scope(caller):
-        agen = adapters.chat(target.conn, msgs, stream=True, timeout=UPSTREAM_TIMEOUT_S, **kw)
-    try:
-        first = await agen.__anext__()          # connect / HTTP errors still answer as a proper error status
-    except ModelCallError as e:
-        raise upstream_error(e)
+
+    async def open_stream():
+        with _scope(caller):
+            gen = adapters.chat(target.conn, msgs, model=target.model, stream=True, timeout=UPSTREAM_TIMEOUT_S, **kw)
+        return gen, await gen.__anext__()
+
+    # connect / HTTP errors before the first event still answer as a proper error status, and may fail over; once
+    # the body below starts sending, a failure ends the stream with an error event and never fails over
+    agen, first = await _failover(target, rec, open_stream)
     route = target.route_name
     state: Dict[str, Any] = {"final": {}, "ended": False, "cleaned": False}
 

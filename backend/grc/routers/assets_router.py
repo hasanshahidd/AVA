@@ -631,6 +631,15 @@ class _BulkDeletePayload(BaseModel):
     asset_ids: List[int]
 
 
+def _refuse_hand_made_api(new_type, current_type=None) -> None:
+    """400 when a hand edit would make an "api" asset (API Security: only the API catalogue makes one)."""
+    from ..modules.api_security.service import CatalogueError, refuse_hand_made_api
+    try:
+        refuse_hand_made_api(new_type, current_type)
+    except CatalogueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 # Fields the bulk editor may set — whitelisted so a client can't patch arbitrary
 # columns. Aliases map the UI's short names onto the real ITAsset columns.
 _BULK_FIELD_ALIASES = {"type": "asset_type", "lifecycle": "lifecycle_state"}
@@ -708,6 +717,9 @@ def bulk_update_assets(
         .all()
     )
     from ..services.asset_change_log import mark_source
+    for asset in assets:
+        if "asset_type" in clean:
+            _refuse_hand_made_api(clean["asset_type"], asset.asset_type)
     for asset in assets:
         mark_source(asset, "manual", user_id=getattr(current_user, "id", None))
         for col, value in clean.items():
@@ -899,6 +911,7 @@ def create_asset(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tenant not found"
         )
+    _refuse_hand_made_api(asset.asset_type)
     
     # Validate any manual criticality override up-front so we don't
     # persist a half-valid row. Override requires both a valid bucket
@@ -1854,6 +1867,8 @@ def update_asset(
         )
     
     update_data = asset_update.model_dump(exclude_unset=True)
+    if "asset_type" in update_data:
+        _refuse_hand_made_api(update_data["asset_type"], asset.asset_type)
 
     # The change journal (before_flush) records the field diff; label it as this user's edit.
     from ..services.asset_change_log import mark_source

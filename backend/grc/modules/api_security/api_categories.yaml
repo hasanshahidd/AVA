@@ -1,0 +1,128 @@
+# API categories for the bank API map and auto-classification (grc.modules.api_security.classify).
+# A bank adds its own: point API_CATEGORIES_EXTRA at a YAML file of the same shape; its domains,
+# channels and terms are merged over these (same key = replaced).
+#
+# Keywords are matched against whole words of paths, tags, operationIds, summaries, names and host names
+# ("fund-transfer", "fundTransfer" and "fund_transfer" are all the words fund + transfer).
+# business_function: written to the API asset (when nobody set one) so the existing criticality score
+# (grc.services.asset_criticality) and the Report Builder see the domain.
+
+domains:
+  accounts:
+    label: Accounts
+    business_function: Accounts (core banking)
+    sensitive: true
+    keywords: [account, accounts, balance, balances, iban, casa, deposit, deposits, ledger, "account summary", "mini statement"]
+  payments:
+    label: Payments / transfers
+    business_function: Payments / transfers
+    sensitive: true
+    keywords: [payment, payments, pay, transfer, transfers, payee, payees, beneficiary, beneficiaries, remit, remittance, ibft, ft, "fund transfer", "funds transfer", billpay, "bill payment", bills, biller, wallet, topup, "top up", p2p, qr, raast]
+  cards:
+    label: Cards
+    business_function: Cards (cardholder data, PCI)
+    sensitive: true
+    keywords: [card, cards, debitcard, creditcard, "debit card", "credit card", pan, cvv, "card limit", "block card", "card block", "card status", pin, tokenization]
+  loans:
+    label: Loans / financing
+    business_function: Loans / financing (core banking)
+    sensitive: true
+    keywords: [loan, loans, financing, finance, mortgage, emi, installment, instalment, "credit line", murabaha, ijara, ijarah, musharaka, lease, leasing, "auto finance", "car finance"]
+  customer:
+    label: Customer / KYC
+    business_function: Customer data / KYC (PII)
+    sensitive: true
+    keywords: [customer, customers, kyc, cnic, nic, nadra, profile, onboarding, "on boarding", aml, cdd, biometric, biometrics, verisys, "customer info"]
+  auth:
+    label: Authentication / identity
+    business_function: Authentication / identity
+    sensitive: true
+    keywords: [auth, authenticate, authentication, login, logout, signin, "sign in", signup, "sign up", register, registration, token, tokens, oauth, oauth2, openid, oidc, sso, session, sessions, password, mfa, 2fa, jwt, jwks, device, "device binding", mpin]
+  notifications:
+    label: Notifications (SMS / email / OTP)
+    business_function: Notifications
+    sensitive: false
+    keywords: [notification, notifications, notify, sms, email, emails, otp, push, alert, alerts, message, messages, messaging]
+  reports:
+    label: Reports / statements
+    business_function: Reports / statements (financial reporting)
+    sensitive: true
+    keywords: [report, reports, reporting, statement, statements, estatement, "e statement", export, analytics, mis, dashboard, certificate, "tax certificate"]
+  treasury:
+    label: Treasury / FX
+    business_function: Treasury / FX
+    sensitive: true
+    keywords: [treasury, fx, forex, "exchange rate", "exchange rates", rates, currency, currencies, "money market", deal, deals, kibor, nostro, vostro]
+  trade_finance:
+    label: Trade finance
+    business_function: Trade finance
+    sensitive: true
+    keywords: [trade, lc, lcs, "letter of credit", guarantee, guarantees, "bank guarantee", collection, collections, "bill of lading", swift, mt700]
+  internal:
+    label: Internal / HR / back-office
+    business_function: Internal / HR / back-office
+    sensitive: false
+    keywords: [hr, hrms, employee, employees, staff, payroll, salary, leave, attendance, backoffice, "back office", admin, administration, internal, intranet, ops, operations, branch, branches, audit, helpdesk]
+  partner:
+    label: Partner / open banking
+    business_function: Partner / B2B API
+    sensitive: true
+    keywords: [partner, partners, openbanking, "open banking", psd2, fintech, fintechs, aggregator, merchant, merchants, b2b, "third party", 1link, consent, consents]
+  other:
+    label: Other
+    business_function: null
+    sensitive: false
+    keywords: []
+
+channels:
+  mobile:
+    label: Mobile app
+    keywords: [mobile, mobileapp, "mobile app", mapp, mapi, ios, android, mb, mbanking]
+  web:
+    label: Web / internet banking
+    keywords: [web, ib, ebanking, "e banking", netbanking, "net banking", "internet banking", online, onlinebanking, portal, www, digital]
+  partner:
+    label: Partner / third party
+    keywords: [partner, partners, openbanking, "open banking", psd2, fintech, b2b, 1link, raast, aggregator, merchant, "third party", sandbox]
+  branch:
+    label: Branch / teller
+    keywords: [branch, teller, tellers, cbs, counter]
+  atm_pos:
+    label: ATM / POS / card switch
+    keywords: [atm, atms, pos, switch, iso8583, eft, postilion, "card switch", acquiring, issuing, hsm]
+  internal:
+    label: Internal (system to system)
+    keywords: [internal, intranet, corp, backoffice, "back office", hr, hrms, esb, middleware, batch]
+  outbound:
+    label: Outbound (bank calls others)
+    keywords: []
+
+# Host names (or a part of them) that belong to others: an API on such a host is one the bank calls.
+outbound_hosts: [nadra.gov.pk, sbp.org.pk, 1link.net.pk, 1link.com.pk, raast.sbp.org.pk, visa.com, mastercard.com,
+                 unionpay.com, paypak, swift.com, jazzcash, easypaisa]
+
+# Hosts that are never a bank API (libraries, schemas, stores, analytics) found in app packages and JS.
+ignore_hosts: [schemas.android.com, www.w3.org, w3.org, xmlpull.org, ns.adobe.com, apache.org, www.apache.org,
+               play.google.com, google.com, www.google.com, goo.gl, github.com, gstatic.com, fonts.googleapis.com,
+               google-analytics.com, www.google-analytics.com, googletagmanager.com, www.googletagmanager.com,
+               doubleclick.net, facebook.com, www.facebook.com, connect.facebook.net, twitter.com, x.com,
+               youtube.com, apple.com, www.apple.com, itunes.apple.com, json-schema.org, example.com,
+               www.example.com, example.org, localhost, schema.org, xml.org, crashlytics.com, cdn.jsdelivr.net,
+               unpkg.com, cdnjs.cloudflare.com, reactjs.org, react.dev, mozilla.org, developer.mozilla.org,
+               openstreetmap.org, sentry.io, ocsp.digicert.com, crl.digicert.com]
+
+# Data sensitivity: words in paths, parameter names and request/response field names.
+sensitivity:
+  pii:
+    label: Personal data (PII)
+    keywords: [cnic, nic, nicop, "national id", nationalid, passport, name, fullname, "full name", firstname, "first name",
+               lastname, "last name", fathername, "father name", mothername, "mother name", dob, birthdate, "date of birth",
+               dateofbirth, phone, phonenumber, mobile, mobileno, msisdn, email, emailaddress, address, ntn, gender, biometric]
+  financial:
+    label: Financial (balance, account, card)
+    keywords: [balance, balances, accountnumber, "account number", accountno, "account no", iban, pan, cardnumber,
+               "card number", cvv, cvc, expiry, expirydate, amount, transaction, transactions, statement, salary, ledger]
+  credentials:
+    label: Credentials / OTP
+    keywords: [password, passwd, pwd, pin, mpin, tpin, otp, passcode, secret, clientsecret, "client secret", apikey,
+               "api key", token, accesstoken, "access token", refreshtoken, "refresh token", privatekey, "private key"]

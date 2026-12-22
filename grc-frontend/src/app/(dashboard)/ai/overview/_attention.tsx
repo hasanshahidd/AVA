@@ -180,7 +180,7 @@ export function AttentionDrawer({ item, d, bypass, onClose, onOpenItem }: {
   const body: Record<string, ReactNode> = {
     'data-leak': <><Say>Secrets (keys, tokens, passwords) or personal data (card numbers, IBANs, CNICs) that people pasted into an AI app, read from the chats on their PCs. Each finding is open in the Vulnerabilities register until someone closes it; rotate any secret that left.</Say><Findings rule="data_leak" /></>,
     'rule-findings': <><Say>Findings the other AI usage rules raised: models outside the allow-list, risky tools run on sensitive hosts, AI services not on the approved list.</Say><Findings other /></>,
-    unapproved: <><Say>AI tools on your assets that are rejected or not reviewed yet. Decide once for the organization (or per PC) in AI Observability &gt; AI tools; a tool name opens its details.</Say><Items items={d.items.filter((i) => i.unapproved)} onOpenItem={onOpenItem} /></>,
+    unapproved: <><Say>AI tools on your assets that are rejected or not reviewed yet. Decide once for the organization (or per PC) in Shadow AI, which also shows who uses each one and where; a tool name opens its details.</Say><Items items={d.items.filter((i) => i.unapproved)} onOpenItem={onOpenItem} /></>,
     exposed: <><Say>AI servers whose API listens on the network, so other machines can call them (and read their models and prompts if there is no authentication).</Say><Items items={d.items.filter((i) => i.exposed)} onOpenItem={onOpenItem} exposed /></>,
     bypass: <><Say>Programs on these PCs reached an AI provider&apos;s API directly, not through the CAIVA AI gateway, so no guardrail saw what they sent. {bypass?.advice}</Say><BypassRows b={bypass} /></>,
     gateway: <>

@@ -9,9 +9,12 @@
  *                                -> findings drawer by id (the drawer total is the number)
  * Search, Match on and filters live in the URL (?c.swreg.*); the host picker too (?sw.pick=<title>), so Back
  * from an asset returns to the same list with the same picker open. "Track as asset" = components/assets/TrackSoftware.
+ * Reject / stop on PCs: "Reject…" per title (every PC where it is found) = _enforce/SoftwareEnforceDialog; the
+ * "Enforcement history" panel (?sw.enf=1) lists every decision and action; "Software control settings" (?sw.set=1,
+ * admin:settings:edit) holds the protected list and the "Allow uninstall on PCs" switch (the only place to change them).
  * Speed: one page of titles is drawn at a time (?sw.page, PAGE titles); search, filters and sort still cover every title.
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Loader2 } from 'lucide-react';
@@ -23,6 +26,8 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
 import { Mark } from '@/lib/interactive/mark';
 import { useUrlState } from '@/lib/interactive/nav';
+import { ENFORCE_PERMISSION } from '../_enforce/enforceApi';
+import { EnforcementHistory, ProtectedSoftwareCard, SoftwareEnforceDialog, type EnforceTarget } from '../_enforce/SoftwareEnforce';
 import { softwareRegister, softwareRegisterKey, type SoftwareHost, type SoftwareTitle } from '@/lib/interactive/softwareApi';
 
 const vulnCount = (r: SoftwareTitle) => r.finding_ids?.length ?? 0;
@@ -66,6 +71,11 @@ export default function SoftwareRegister() {
   const qc = useQueryClient();
   const { hasPermission } = usePermissions();
   const canTrack = hasPermission('assets:asset_inventory:create');
+  const canEnforce = hasPermission(ENFORCE_PERMISSION);
+  const [enforcing, setEnforcing] = useState<EnforceTarget | null>(null);
+  const [history, setHistory] = useUrlState<string>('sw.enf', '');
+  const canSettings = hasPermission('admin:settings:edit');
+  const [settingsOpen, setSettingsOpen] = useUrlState<string>('sw.set', '');
   const q = useQuery({ queryKey: softwareRegisterKey, queryFn: () => softwareRegister() });
   const all = useMemo(() => q.data?.rows ?? [], [q.data]);
   const L = useListSearch(DEF, all);
@@ -111,6 +121,16 @@ export default function SoftwareRegister() {
     <div className="flex flex-col gap-2.5 pb-3" data-software-register>
       <div className="flex flex-wrap items-center gap-2">
         <ListBar def={DEF} list={L} className="min-w-0 flex-1" views="inventory.software" />
+        <button type="button" onClick={() => setHistory('1')} data-sw-history-open
+          className="cursor-pointer rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[3px] text-[11.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">
+          Enforcement history
+        </button>
+        {canSettings && (
+          <button type="button" onClick={() => setSettingsOpen('1')} data-sw-settings-open
+            className="cursor-pointer rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[3px] text-[11.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">
+            Software control settings
+          </button>
+        )}
       </div>
 
       <div className="overflow-hidden rounded-[13px] border border-[#E2E5EC] bg-white" style={{ ['--ix-pad' as string]: '14px' }}>
@@ -152,7 +172,19 @@ export default function SoftwareRegister() {
                       </td>
                       <td className={`${TD} text-right tabular-nums`}><AssetsNum ids={r.asset_ids} known={known} label={`Assets with ${r.name} installed`} /></td>
                       {withVulns && <td className={`${TD} text-right tabular-nums`}><VulnsNum ids={r.finding_ids ?? []} name={r.name} /></td>}
-                      <td className={TD}>{trackCell(r)}</td>
+                      <td className={TD}>
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          {trackCell(r)}
+                          {canEnforce && (
+                            // shortcut: the first publisher names the title; a title with several publishers is rejected under that one
+                            <button type="button" onClick={() => setEnforcing({ name: r.name, publisher: r.publishers[0] ?? null })} data-sw-reject
+                              title={`Reject ${r.name} and stop it on every PC where it is found`}
+                              className="cursor-pointer whitespace-nowrap rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[3px] text-[11px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">
+                              Reject…
+                            </button>
+                          )}
+                        </span>
+                      </td>
                     </tr>
                     {many && r.versions.map((v) => (
                       <tr key={v.id} className="bg-[#FBFCFD]" data-software-version={v.version}>
@@ -185,6 +217,23 @@ export default function SoftwareRegister() {
         )}
       </div>
 
+      {enforcing && <SoftwareEnforceDialog target={enforcing} onClose={() => setEnforcing(null)} />}
+      {history && (
+        <RightSlidePanel isOpen onClose={() => setHistory(null)} title="Enforcement history" subtitle="Every reject / allow decision and every stop or check sent to a PC, newest first." width="w-full max-w-xl">
+          <EnforcementHistory />
+        </RightSlidePanel>
+      )}
+      {settingsOpen && canSettings && (
+        <RightSlidePanel isOpen onClose={() => setSettingsOpen(null)} title="Software control settings" subtitle="For the whole tenant, for all software (AI tools included); every change is audited." width="w-full max-w-lg">
+          <h3 className="m-0 mb-2 text-[13px] font-semibold text-[#0F172A]">Protected software</h3>
+          <ProtectedSoftwareCard />
+          {hasPermission('assets:ai_governance:view') && (
+            <p className="m-0 mt-3 text-[12px] text-[#475569]" data-sw-settings-shadow>
+              AI tools: see who uses each unapproved one, and where, and reject or allow it in{' '}
+              <Link href="/ai/shadow" className="font-semibold text-[#005B96] hover:underline">Shadow AI</Link>.
+            </p>)}
+        </RightSlidePanel>
+      )}
       {picked && (
         <RightSlidePanel isOpen onClose={() => setPick(null)} title={`Track ${picked.name} as an asset`}
           subtitle="Installed on several assets: track it on the host you want" width="w-full max-w-xl">

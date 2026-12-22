@@ -19,6 +19,11 @@ type fakeBlocker struct {
 	killed []int
 	addErr error
 	delErr error
+	// keep stopped (1.5.4)
+	owned   []string
+	denied  []string
+	allowed []string
+	denyErr error
 }
 
 func newFake() *fakeBlocker { return &fakeBlocker{rules: map[string][]string{}} }
@@ -33,6 +38,25 @@ func (f *fakeBlocker) addRule(name, exe string) error {
 		return f.addErr
 	}
 	f.rules[name] = append(f.rules[name], exe)
+	return nil
+}
+func (f *fakeBlocker) own(key, exe string) bool {
+	for _, o := range f.owned {
+		if o == exe {
+			return true
+		}
+	}
+	return false
+}
+func (f *fakeBlocker) denyRun(exe string) error {
+	if f.denyErr != nil {
+		return f.denyErr
+	}
+	f.denied = append(f.denied, exe)
+	return nil
+}
+func (f *fakeBlocker) allowRun(exe string) error {
+	f.allowed = append(f.allowed, exe)
 	return nil
 }
 func (f *fakeBlocker) delRule(name string) error {
@@ -160,5 +184,78 @@ func TestBlockSafeNeverWindowsOrSelf(t *testing.T) {
 	}
 	if !blockSafe(`C:\Users\a\AppData\Local\Programs\cursor\Cursor.exe`) {
 		t.Fatal("a tool's program refused")
+	}
+}
+
+func TestKeepStoppedDeniesOnlyOwnProgramsAndUndoesExactly(t *testing.T) {
+	f := newFake()
+	own, other := `C:\Program Files\Cursor\Cursor.exe`, `D:\tools\cursor.exe`
+	f.exes = map[string][]string{"cursor": {own, other}}
+	f.pids = map[string][]int{"cursor": {101, 202}}
+	f.owned = []string{own}
+	want := []blockWant{{Key: "cursor", Name: "Cursor", Mode: blockDenyRun}}
+	st, res := blockReconcile("windows", want, map[string]blockApplied{}, f)
+	if !reflect.DeepEqual(f.killed, []int{101}) || !reflect.DeepEqual(f.denied, []string{own}) {
+		t.Fatalf("killed %v denied %v (a name-only match must be left alone)", f.killed, f.denied)
+	}
+	if len(res) != 1 || res[0].State != "blocked" || !reflect.DeepEqual(st["cursor"].Denied, []string{own}) {
+		t.Fatalf("res %+v st %+v", res, st)
+	}
+	// next pass: the deny is applied again (it may have been removed on the PC), nothing new to report
+	f.denied = nil
+	st2, res := blockReconcile("windows", want, st, f)
+	if len(res) != 0 || !reflect.DeepEqual(f.denied, []string{own}) {
+		t.Fatalf("repeat: res %+v denied %v", res, f.denied)
+	}
+	// back to the plain block: the deny is removed, the firewall rule stays
+	st3, res := blockReconcile("windows", cursor, st2, f)
+	if len(res) != 1 || !reflect.DeepEqual(f.allowed, []string{own}) || len(st3["cursor"].Denied) != 0 || len(f.rules["CAIVA-AI-Block-cursor"]) != 2 {
+		t.Fatalf("mode dropped: res %+v allowed %v st %+v", res, f.allowed, st3)
+	}
+	// keep stopped again, then allowed again: deny and rule both removed
+	st4, _ := blockReconcile("windows", want, st3, f)
+	f.allowed = nil
+	_, res = blockReconcile("windows", nil, st4, f)
+	if len(res) != 1 || res[0].State != "unblocked" || !reflect.DeepEqual(f.allowed, []string{own}) || len(f.rules) != 0 {
+		t.Fatalf("allowed again: res %+v allowed %v rules %v", res, f.allowed, f.rules)
+	}
+}
+
+func TestKeepStoppedRemembersTheDenyWhenAPassFails(t *testing.T) {
+	f := newFake()
+	own := `C:\Program Files\Cursor\Cursor.exe`
+	f.exes, f.pids, f.owned = map[string][]string{"cursor": {own}}, map[string][]int{"cursor": {1}}, []string{own}
+	want := []blockWant{{Key: "cursor", Mode: blockDenyRun}}
+	st, _ := blockReconcile("windows", want, map[string]blockApplied{}, f)
+	f.err = errors.New("process list failed")
+	st, _ = blockReconcile("windows", want, st, f)
+	if !reflect.DeepEqual(st["cursor"].Denied, []string{own}) {
+		t.Fatalf("the deny was forgotten: %+v", st["cursor"])
+	}
+	f.err = nil
+	if _, res := blockReconcile("windows", nil, st, f); len(res) != 1 || !reflect.DeepEqual(f.allowed, []string{own}) {
+		t.Fatalf("allowed again must undo the deny: res %+v allowed %v", res, f.allowed)
+	}
+}
+
+func TestKeepStoppedReportsADenyThatFails(t *testing.T) {
+	f := newFake()
+	own := `C:\Program Files\Cursor\Cursor.exe`
+	f.exes, f.pids, f.owned = map[string][]string{"cursor": {own}}, map[string][]int{"cursor": {1}}, []string{own}
+	f.denyErr = errors.New("Access is denied.")
+	_, res := blockReconcile("windows", []blockWant{{Key: "cursor", Mode: blockDenyRun}}, map[string]blockApplied{}, f)
+	if len(res) != 1 || res[0].State != "failed" {
+		t.Fatalf("res %+v", res)
+	}
+}
+
+func TestWindowsBlockWithoutAdminSaysNeedsAdmin(t *testing.T) {
+	prev := map[string]blockApplied{"ollama": {State: "blocked", Programs: []string{`C:\o\ollama.exe`}}}
+	next, res := blockNeedsAdmin(cursor, prev)
+	if len(res) != 1 || res[0].State != "needs_admin" || next["cursor"].State != "needs_admin" || next["ollama"].State != "blocked" {
+		t.Fatalf("res %+v next %+v", res, next)
+	}
+	if _, res := blockNeedsAdmin(cursor, next); len(res) != 0 {
+		t.Fatalf("reported twice: %+v", res)
 	}
 }

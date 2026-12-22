@@ -1,0 +1,4144 @@
+{
+ "_about": "origin/main 77a13639, before the AI site lists were merged into ai_websites.json: every catalogue entry and network-watch service, which must stay as they are (test_ai_shadow).",
+ "catalogue": {
+  "aider": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Sends code to the model it is configured with (local or cloud).",
+   "data_handling": "Sends code to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "aider",
+   "match": "^aider\\b|^aider-chat\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Aider",
+   "needles": [
+    "aider-chat"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "aider"
+   ],
+   "provider": "Aider",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "amazon-q": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "amazonwebservices.amazon-q-vscode"
+   ],
+   "key": "amazon-q",
+   "match": "^amazon q\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Amazon Q Developer",
+   "needles": [
+    "amazon q developer"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Amazon",
+   "publisher": null,
+   "supplier_aliases": [
+    "Amazon Web Services",
+    "AWS"
+   ]
+  },
+  "anythingllm": {
+   "browser_ext": [],
+   "category": "ai_web_ui",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/api/ping",
+     "port": 3001
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "anythingllm",
+   "match": "anything ?llm",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "AnythingLLM",
+   "needles": [
+    "anythingllm",
+    "anything llm"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [
+    3001
+   ],
+   "procs": [
+    "anythingllm"
+   ],
+   "provider": "Mintplex Labs",
+   "publisher": "mintplex",
+   "supplier_aliases": [
+    "AnythingLLM"
+   ]
+  },
+  "auggie-cli": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by Augment Code.",
+   "data_note": "Code context and prompts are processed by Augment Code.",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "augment.vscode-augment"
+   ],
+   "key": "auggie-cli",
+   "match": "^auggie\\b|^augment\\b|^@augmentcode/auggie",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Augment (Auggie)",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.augment"
+    ],
+    "mac": [
+     "~/.augment"
+    ],
+    "win": [
+     "%USERPROFILE%\\.augment"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "auggie"
+   ],
+   "provider": "Augment Code",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "aws.bedrock.agent": {
+   "browser_ext": [],
+   "category": "cloud_ai_platform",
+   "data_flow": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_handling": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "aws.bedrock.agent",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Amazon Bedrock agents",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Amazon",
+   "publisher": null,
+   "supplier_aliases": [
+    "Amazon Web Services",
+    "AWS"
+   ]
+  },
+  "aws.bedrock.model": {
+   "browser_ext": [],
+   "category": "cloud_ai_platform",
+   "data_flow": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_handling": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "aws.bedrock.model",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Amazon Bedrock foundation models",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Amazon",
+   "publisher": null,
+   "supplier_aliases": [
+    "Amazon Web Services",
+    "AWS"
+   ]
+  },
+  "aws.sagemaker.endpoint": {
+   "browser_ext": [],
+   "category": "cloud_ai_platform",
+   "data_flow": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_handling": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "aws.sagemaker.endpoint",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Amazon SageMaker endpoints",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Amazon",
+   "publisher": null,
+   "supplier_aliases": [
+    "Amazon Web Services",
+    "AWS"
+   ]
+  },
+  "azure_openai.assistant": {
+   "browser_ext": [],
+   "category": "cloud_ai_platform",
+   "data_flow": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_handling": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "azure_openai.assistant",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Azure OpenAI / Foundry assistants and agents",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Microsoft",
+   "publisher": null,
+   "supplier_aliases": [
+    "Microsoft Ireland Operations"
+   ]
+  },
+  "azure_openai.deployment": {
+   "browser_ext": [],
+   "category": "cloud_ai_platform",
+   "data_flow": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_handling": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "azure_openai.deployment",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Azure OpenAI / Foundry model deployments",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Microsoft",
+   "publisher": null,
+   "supplier_aliases": [
+    "Microsoft Ireland Operations"
+   ]
+  },
+  "browser-ai-assistant": {
+   "browser_ext": [
+    "chatgpt",
+    "\\bclaude\\b",
+    "\\bcopilot\\b",
+    "\\bgemini\\b",
+    "perplexity",
+    "\\bmonica\\b",
+    "\\bmerlin\\b",
+    "\\bsider\\b",
+    "maxai",
+    "harpa",
+    "grammarly"
+   ],
+   "category": "browser_extension",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "browser-ai-assistant",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "AI assistant browser extension",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "chatgpt": {
+   "browser_ext": [],
+   "category": "desktop_app",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Chats, files and API calls are processed by OpenAI.",
+   "data_note": "Chats, files and API calls are processed by OpenAI.",
+   "deployment": "cloud",
+   "domains": [
+    "openai.com",
+    "chatgpt.com",
+    "oaiusercontent.com"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "chatgpt",
+   "match": "^chatgpt\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "ChatGPT desktop",
+   "needles": [
+    "chatgpt"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "mac": [
+     "/Applications/ChatGPT.app"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "chatgpt"
+   ],
+   "provider": "OpenAI",
+   "publisher": "^openai",
+   "supplier_aliases": [
+    "OpenAI OpCo",
+    "OpenAI Ireland"
+   ]
+  },
+  "cherry-studio": {
+   "browser_ext": [],
+   "category": "desktop_app",
+   "data_flow": "Sends chats to the model it is configured with (local or cloud).",
+   "data_handling": "Sends chats to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "cherry-studio",
+   "match": "^cherry studio\\b|^cherrystudio\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Cherry Studio",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "cherry studio",
+    "cherrystudio"
+   ],
+   "provider": "Cherry AI",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "claude": {
+   "browser_ext": [],
+   "category": "desktop_app",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Chats, files and connected data are processed by Anthropic.",
+   "data_note": "Chats, files and connected data are processed by Anthropic.",
+   "deployment": "cloud",
+   "domains": [
+    "anthropic.com",
+    "claude.ai"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "claude",
+   "match": "^claude$|^claude \\d|^claude desktop|^claude cowork",
+   "mcp_paths": {
+    "linux": [
+     "~/.config/Claude/claude_desktop_config.json"
+    ],
+    "mac": [
+     "~/Library/Application Support/Claude/claude_desktop_config.json"
+    ],
+    "win": [
+     "%APPDATA%\\Claude\\claude_desktop_config.json"
+    ]
+   },
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Claude",
+   "needles": [
+    "claude desktop"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "mac": [
+     "/Applications/Claude.app"
+    ],
+    "win": [
+     "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "claude"
+   ],
+   "provider": "Anthropic",
+   "publisher": "^anthropic",
+   "supplier_aliases": []
+  },
+  "claude-code": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "anthropic.claude-code"
+   ],
+   "key": "claude-code",
+   "match": "^claude[- ]code\\b|^@anthropic-ai/claude-code",
+   "mcp_paths": {
+    "linux": [
+     "~/.claude.json"
+    ],
+    "mac": [
+     "~/.claude.json"
+    ],
+    "win": [
+     "%USERPROFILE%\\.claude.json"
+    ]
+   },
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Claude Code",
+   "needles": [
+    "claude code",
+    "claude-code"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "claude"
+   ],
+   "provider": "Anthropic",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "cline": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Sends code to the model it is configured with (local or cloud).",
+   "data_handling": "Sends code to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "saoudrizwan.claude-dev"
+   ],
+   "key": "cline",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Cline",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Cline",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "codeium": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context is sent to Codeium.",
+   "data_note": "Code context is sent to Codeium.",
+   "deployment": "cloud",
+   "domains": [
+    "codeium.com"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "codeium.codeium"
+   ],
+   "key": "codeium",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Codeium",
+   "needles": [
+    "codeium"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Codeium",
+   "publisher": null,
+   "supplier_aliases": [
+    "Exafunction",
+    "Windsurf"
+   ]
+  },
+  "codex": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by OpenAI.",
+   "data_note": "Code context and prompts are processed by OpenAI.",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "codex",
+   "match": "^codex$|^codex (cli|\\d)|^openai codex|^@openai/codex",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Codex",
+   "needles": [
+    "openai codex",
+    "@openai/codex"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.codex"
+    ],
+    "mac": [
+     "~/.codex"
+    ],
+    "win": [
+     "%USERPROFILE%\\.codex"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "codex"
+   ],
+   "provider": "OpenAI",
+   "publisher": null,
+   "supplier_aliases": [
+    "OpenAI OpCo",
+    "OpenAI Ireland"
+   ]
+  },
+  "cody": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "sourcegraph.cody-ai"
+   ],
+   "key": "cody",
+   "match": "^(sourcegraph )?cody\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Sourcegraph Cody",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Sourcegraph",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "comfyui": {
+   "browser_ext": [],
+   "category": "ai_web_ui",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/system_stats",
+     "port": 8188
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "comfyui",
+   "match": "^comfy ?ui\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [
+    ".safetensors",
+    ".ckpt"
+   ],
+   "name": "ComfyUI",
+   "needles": [
+    "comfyui"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [
+    8188
+   ],
+   "procs": [
+    "comfyui"
+   ],
+   "provider": "Comfy Org",
+   "publisher": null,
+   "supplier_aliases": [
+    "ComfyUI"
+   ]
+  },
+  "continue": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Sends code to the model it is configured with (local or cloud).",
+   "data_handling": "Sends code to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "continue.continue"
+   ],
+   "key": "continue",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Continue",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Continue",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "copilot": {
+   "browser_ext": [],
+   "category": "desktop_app",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and Microsoft 365 data in scope are processed by Microsoft.",
+   "data_note": "Prompts and Microsoft 365 data in scope are processed by Microsoft.",
+   "deployment": "cloud",
+   "domains": [
+    "copilot.microsoft.com",
+    "copilot.cloud.microsoft"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "copilot",
+   "match": "^(microsoft )?copilot$|^microsoft 365 copilot",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Microsoft Copilot",
+   "needles": [
+    "microsoft copilot",
+    "microsoft 365 copilot"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "copilot",
+    "m365copilot"
+   ],
+   "provider": "Microsoft",
+   "publisher": null,
+   "supplier_aliases": [
+    "Microsoft Ireland Operations"
+   ]
+  },
+  "cursor": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by Cursor (Anysphere) and its model providers.",
+   "data_note": "Code context and prompts are processed by Cursor (Anysphere) and its model providers.",
+   "deployment": "cloud",
+   "domains": [
+    "cursor.com",
+    "cursor.sh"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "cursor",
+   "match": "^cursor$|^cursor \\(user\\)|^cursor \\d|^cursor agent",
+   "mcp_paths": {
+    "linux": [
+     "~/.cursor/mcp.json"
+    ],
+    "mac": [
+     "~/.cursor/mcp.json"
+    ],
+    "win": [
+     "%USERPROFILE%\\.cursor\\mcp.json"
+    ]
+   },
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Cursor",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "mac": [
+     "/Applications/Cursor.app"
+    ],
+    "win": [
+     "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "cursor"
+   ],
+   "provider": "Anysphere",
+   "publisher": "^anysphere",
+   "supplier_aliases": [
+    "Cursor"
+   ]
+  },
+  "deepseek": {
+   "browser_ext": [],
+   "category": "cloud_ai_service",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and uploads are processed by DeepSeek (servers in China).",
+   "data_note": "Prompts and uploads are processed by DeepSeek (servers in China).",
+   "deployment": "cloud",
+   "domains": [
+    "deepseek.com"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "deepseek",
+   "match": "^deepseek\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "DeepSeek",
+   "needles": [
+    "deepseek"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "DeepSeek",
+   "publisher": null,
+   "supplier_aliases": [
+    "Hangzhou DeepSeek Artificial Intelligence"
+   ]
+  },
+  "gcp.vertex.endpoint": {
+   "browser_ext": [],
+   "category": "cloud_ai_platform",
+   "data_flow": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_handling": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "gcp.vertex.endpoint",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Vertex AI endpoints",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Google",
+   "publisher": null,
+   "supplier_aliases": [
+    "Google Cloud",
+    "Google Ireland",
+    "Alphabet"
+   ]
+  },
+  "gcp.vertex.model": {
+   "browser_ext": [],
+   "category": "cloud_ai_platform",
+   "data_flow": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_handling": "Prompts and data are processed in the organisation's own cloud account, in the resource's region.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "gcp.vertex.model",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Vertex AI models",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Google",
+   "publisher": null,
+   "supplier_aliases": [
+    "Google Cloud",
+    "Google Ireland",
+    "Alphabet"
+   ]
+  },
+  "gemini": {
+   "browser_ext": [],
+   "category": "cloud_ai_service",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and uploads are processed by Google.",
+   "data_note": "Prompts and uploads are processed by Google.",
+   "deployment": "cloud",
+   "domains": [
+    "gemini.google.com",
+    "generativelanguage.googleapis.com",
+    "aistudio.google.com"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "gemini",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Google Gemini",
+   "needles": [
+    "google gemini"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Google",
+   "publisher": null,
+   "supplier_aliases": [
+    "Google Cloud",
+    "Google Ireland",
+    "Alphabet"
+   ]
+  },
+  "gemini-cli": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by Google.",
+   "data_note": "Code context and prompts are processed by Google.",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "gemini-cli",
+   "match": "^gemini[- ]cli\\b|^@google/gemini-cli",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Gemini CLI",
+   "needles": [
+    "@google/gemini-cli"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.gemini"
+    ],
+    "mac": [
+     "~/.gemini"
+    ],
+    "win": [
+     "%USERPROFILE%\\.gemini"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Google",
+   "publisher": null,
+   "supplier_aliases": [
+    "Google Cloud",
+    "Google Ireland",
+    "Alphabet"
+   ]
+  },
+  "gemini-code-assist": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_note": "",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "google.geminicodeassist"
+   ],
+   "key": "gemini-code-assist",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Gemini Code Assist",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Google",
+   "publisher": null,
+   "supplier_aliases": [
+    "Google Cloud",
+    "Google Ireland",
+    "Alphabet"
+   ]
+  },
+  "github-copilot": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context is sent to GitHub Copilot.",
+   "data_note": "Code context is sent to GitHub Copilot.",
+   "deployment": "cloud",
+   "domains": [
+    "githubcopilot.com"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "github.copilot",
+    "github.copilot-chat"
+   ],
+   "key": "github-copilot",
+   "match": "github copilot",
+   "mcp_paths": {
+    "linux": [
+     "~/.config/Code/User/mcp.json"
+    ],
+    "mac": [
+     "~/Library/Application Support/Code/User/mcp.json"
+    ],
+    "win": [
+     "%APPDATA%\\Code\\User\\mcp.json",
+     "%APPDATA%\\Code\\User\\settings.json"
+    ]
+   },
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "GitHub Copilot",
+   "needles": [
+    "github copilot"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "GitHub",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-anthropics-anthropic-sdk-go": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "github.com/anthropics/anthropic-sdk-go"
+   ],
+   "ide_ext": [],
+   "key": "go-anthropics-anthropic-sdk-go",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Anthropic Go SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-genai": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "google.golang.org/genai"
+   ],
+   "ide_ext": [],
+   "key": "go-genai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Google Gen AI Go SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-google-generative-ai-go": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "github.com/google/generative-ai-go"
+   ],
+   "ide_ext": [],
+   "key": "go-google-generative-ai-go",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Google Generative AI Go SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-mark3labs-mcp-go": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "github.com/mark3labs/mcp-go"
+   ],
+   "ide_ext": [],
+   "key": "go-mark3labs-mcp-go",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "MCP Go (mark3labs)",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-modelcontextprotocol-go-sdk": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "github.com/modelcontextprotocol/go-sdk"
+   ],
+   "ide_ext": [],
+   "key": "go-modelcontextprotocol-go-sdk",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "MCP Go SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-ollama-ollama": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "github.com/ollama/ollama"
+   ],
+   "ide_ext": [],
+   "key": "go-ollama-ollama",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Ollama Go API",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-openai-openai-go": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "github.com/openai/openai-go"
+   ],
+   "ide_ext": [],
+   "key": "go-openai-openai-go",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "OpenAI Go SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-sashabaranov-go-openai": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "github.com/sashabaranov/go-openai"
+   ],
+   "ide_ext": [],
+   "key": "go-sashabaranov-go-openai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "go-openai (OpenAI client)",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "go-tmc-langchaingo": {
+   "browser_ext": [],
+   "category": "go_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [
+    "github.com/tmc/langchaingo"
+   ],
+   "ide_ext": [],
+   "key": "go-tmc-langchaingo",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "LangChain Go",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "goose": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Sends code to the model it is configured with (local or cloud).",
+   "data_handling": "Sends code to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "goose",
+   "match": "^goose$|^goose (desktop|cli|\\d)",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Goose",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.config/goose"
+    ],
+    "mac": [
+     "~/.config/goose"
+    ],
+    "win": [
+     "%APPDATA%\\Block\\goose"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "goose"
+   ],
+   "provider": "Block",
+   "publisher": "^block\\b",
+   "supplier_aliases": []
+  },
+  "gpt4all": {
+   "browser_ext": [],
+   "category": "desktop_app",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/v1/models",
+     "port": 4891
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "gpt4all",
+   "match": "^gpt4all\\b",
+   "mcp_paths": {},
+   "model_dirs": {
+    "linux": [
+     "~/.local/share/nomic.ai/GPT4All"
+    ],
+    "mac": [
+     "~/Library/Application Support/nomic.ai/GPT4All"
+    ],
+    "win": [
+     "%LOCALAPPDATA%\\nomic.ai\\GPT4All"
+    ]
+   },
+   "model_ext": [
+    ".gguf"
+   ],
+   "name": "GPT4All",
+   "needles": [
+    "gpt4all"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [
+    4891
+   ],
+   "procs": [
+    "gpt4all",
+    "chat"
+   ],
+   "provider": "Nomic AI",
+   "publisher": "^nomic",
+   "supplier_aliases": [
+    "Nomic"
+   ]
+  },
+  "gpu": {
+   "browser_ext": [],
+   "category": "gpu",
+   "data_flow": "Hardware that runs local models.",
+   "data_handling": "Hardware that runs local models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "gpu",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "GPU for AI",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "nvidia-smi"
+   ],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "huggingface": {
+   "browser_ext": [],
+   "category": "cloud_ai_service",
+   "data_flow": "Models and datasets are downloaded from, and may be uploaded to, Hugging Face.",
+   "data_handling": "Model downloads; uploads publish data to Hugging Face.",
+   "data_note": "Model downloads; uploads publish data to Hugging Face.",
+   "deployment": "cloud",
+   "domains": [
+    "huggingface.co",
+    "hf.co"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "huggingface",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Hugging Face",
+   "needles": [
+    "hugging face"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Hugging Face",
+   "publisher": null,
+   "supplier_aliases": [
+    "HuggingFace"
+   ]
+  },
+  "jan": {
+   "browser_ext": [],
+   "category": "desktop_app",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/v1/models",
+     "port": 1337
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "jan",
+   "match": "^jan$|^jan \\d|^jan\\.ai\\b",
+   "mcp_paths": {},
+   "model_dirs": {
+    "linux": [
+     "~/.config/Jan/data/models"
+    ],
+    "mac": [
+     "~/Library/Application Support/Jan/data/models"
+    ],
+    "win": [
+     "%APPDATA%\\Jan\\data\\models"
+    ]
+   },
+   "model_ext": [
+    ".gguf"
+   ],
+   "name": "Jan",
+   "needles": [
+    "jan.ai"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [
+    1337
+   ],
+   "procs": [
+    "jan"
+   ],
+   "provider": "Jan (Menlo Research)",
+   "publisher": null,
+   "supplier_aliases": [
+    "Menlo Research",
+    "Jan"
+   ]
+  },
+  "jetbrains-ai-assistant": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by JetBrains and its model providers.",
+   "data_note": "Code context and prompts are processed by JetBrains and its model providers.",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "jetbrains-ai-assistant",
+   "match": "^jetbrains ai assistant",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "JetBrains AI Assistant",
+   "needles": [
+    "jetbrains ai assistant"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "JetBrains",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-ai": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-ai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Vercel AI SDK",
+   "needles": [],
+   "npm": [
+    "ai"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-anthropic-ai-sdk": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-anthropic-ai-sdk",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Anthropic SDK",
+   "needles": [],
+   "npm": [
+    "@anthropic-ai/sdk"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-cohere-ai": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-cohere-ai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Cohere SDK",
+   "needles": [],
+   "npm": [
+    "cohere-ai"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-google-genai": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-google-genai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Google Gen AI SDK",
+   "needles": [],
+   "npm": [
+    "@google/genai"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-google-generative-ai": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-google-generative-ai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Google Generative AI SDK",
+   "needles": [],
+   "npm": [
+    "@google/generative-ai"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-groq-sdk": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-groq-sdk",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Groq SDK",
+   "needles": [],
+   "npm": [
+    "groq-sdk"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-huggingface-inference": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-huggingface-inference",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Hugging Face Inference client",
+   "needles": [],
+   "npm": [
+    "@huggingface/inference"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-huggingface-transformers": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-huggingface-transformers",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Transformers.js",
+   "needles": [],
+   "npm": [
+    "@huggingface/transformers"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-langchain": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-langchain",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "LangChain",
+   "needles": [],
+   "npm": [
+    "langchain"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-llamaindex": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-llamaindex",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "LlamaIndex",
+   "needles": [],
+   "npm": [
+    "llamaindex"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-mistralai-mistralai": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-mistralai-mistralai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Mistral AI SDK",
+   "needles": [],
+   "npm": [
+    "@mistralai/mistralai"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-modelcontextprotocol-sdk": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-modelcontextprotocol-sdk",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "MCP TypeScript SDK",
+   "needles": [],
+   "npm": [
+    "@modelcontextprotocol/sdk"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-ollama": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-ollama",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Ollama JavaScript client",
+   "needles": [],
+   "npm": [
+    "ollama"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-onnxruntime-node": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-onnxruntime-node",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "ONNX Runtime for Node",
+   "needles": [],
+   "npm": [
+    "onnxruntime-node"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-openai": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-openai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "OpenAI SDK",
+   "needles": [],
+   "npm": [
+    "openai"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-replicate": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-replicate",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Replicate client",
+   "needles": [],
+   "npm": [
+    "replicate"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-tensorflow-tfjs": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-tensorflow-tfjs",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "TensorFlow.js",
+   "needles": [],
+   "npm": [
+    "@tensorflow/tfjs"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "js-xenova-transformers": {
+   "browser_ext": [],
+   "category": "js_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "js-xenova-transformers",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Transformers.js (Xenova)",
+   "needles": [],
+   "npm": [
+    "@xenova/transformers"
+   ],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "junie": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by JetBrains and its model providers.",
+   "data_note": "Code context and prompts are processed by JetBrains and its model providers.",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "junie",
+   "match": "^junie\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Junie",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.junie"
+    ],
+    "mac": [
+     "~/.junie"
+    ],
+    "win": [
+     "%USERPROFILE%\\.junie"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "junie"
+   ],
+   "provider": "JetBrains",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "kilo-code": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Sends code to the model it is configured with (local or cloud).",
+   "data_handling": "Sends code to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "kilocode.kilo-code"
+   ],
+   "key": "kilo-code",
+   "match": "^kilo[- ]code\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Kilo Code",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Kilo Code",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "kiro": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by Kiro (Amazon).",
+   "data_note": "Code context and prompts are processed by Kiro (Amazon).",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "kiro",
+   "match": "^kiro\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Kiro",
+   "needles": [
+    "kiro"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.kiro"
+    ],
+    "mac": [
+     "~/.kiro"
+    ],
+    "win": [
+     "%USERPROFILE%\\.kiro"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "kiro",
+    "kiro-cli"
+   ],
+   "provider": "Amazon",
+   "publisher": null,
+   "supplier_aliases": [
+    "Amazon Web Services",
+    "AWS"
+   ]
+  },
+  "llama-cpp": {
+   "browser_ext": [],
+   "category": "local_model_server",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/health",
+     "port": 8080
+    },
+    {
+     "path": "/v1/models",
+     "port": 8080
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "llama-cpp",
+   "match": "llama\\.?cpp|^llamafile\\b|^llama-server\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [
+    ".gguf"
+   ],
+   "name": "llama.cpp / llamafile",
+   "needles": [
+    "llama.cpp",
+    "llamafile"
+   ],
+   "npm": [],
+   "packages": [
+    "llama.cpp",
+    "llama-cpp"
+   ],
+   "paths": {},
+   "pip": [],
+   "ports": [
+    8080
+   ],
+   "procs": [
+    "llama-server",
+    "llama-cli",
+    "llamafile",
+    "server"
+   ],
+   "provider": "ggml.ai",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "lmstudio": {
+   "browser_ext": [],
+   "category": "local_model_server",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/v1/models",
+     "port": 1234
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "lmstudio",
+   "match": "^lm[ -]?studio\\b",
+   "mcp_paths": {},
+   "model_dirs": {
+    "linux": [
+     "~/.lmstudio/models",
+     "~/.cache/lm-studio/models"
+    ],
+    "mac": [
+     "~/.lmstudio/models",
+     "~/.cache/lm-studio/models"
+    ],
+    "win": [
+     "%USERPROFILE%\\.lmstudio\\models",
+     "%USERPROFILE%\\.cache\\lm-studio\\models"
+    ]
+   },
+   "model_ext": [
+    ".gguf",
+    ".safetensors"
+   ],
+   "name": "LM Studio",
+   "needles": [
+    "lm studio",
+    "lm-studio",
+    "lmstudio"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.lmstudio/bin/lms"
+    ],
+    "mac": [
+     "/Applications/LM Studio.app"
+    ],
+    "win": [
+     "%LOCALAPPDATA%\\Programs\\LM Studio\\LM Studio.exe"
+    ]
+   },
+   "pip": [],
+   "ports": [
+    1234
+   ],
+   "procs": [
+    "lm studio",
+    "lms"
+   ],
+   "provider": "Element Labs",
+   "publisher": "element labs",
+   "supplier_aliases": [
+    "LM Studio"
+   ]
+  },
+  "localai": {
+   "browser_ext": [],
+   "category": "local_model_server",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/readyz",
+     "port": 8080
+    },
+    {
+     "path": "/v1/models",
+     "port": 8080
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "localai",
+   "match": "^local[- ]?ai\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "LocalAI",
+   "needles": [
+    "localai"
+   ],
+   "npm": [],
+   "packages": [
+    "local-ai"
+   ],
+   "paths": {},
+   "pip": [],
+   "ports": [
+    8080
+   ],
+   "procs": [
+    "local-ai",
+    "localai"
+   ],
+   "provider": "LocalAI",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "mcp-config": {
+   "browser_ext": [],
+   "category": "mcp_config",
+   "data_flow": "MCP servers give an AI client tools (files, shell, network) on this host.",
+   "data_handling": "MCP servers give an AI client tools (files, shell, network) on this host.",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "mcp-config",
+   "match": null,
+   "mcp_paths": {
+    "linux": [
+     "~/.config/Code/User/mcp.json"
+    ],
+    "mac": [
+     "~/Library/Application Support/Code/User/mcp.json"
+    ],
+    "win": [
+     "%APPDATA%\\Code\\User\\mcp.json",
+     "%APPDATA%\\Code\\User\\settings.json"
+    ]
+   },
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "MCP agent tool config",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "mistral": {
+   "browser_ext": [],
+   "category": "cloud_ai_service",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and API calls are processed by Mistral AI.",
+   "data_note": "Prompts and API calls are processed by Mistral AI.",
+   "deployment": "cloud",
+   "domains": [
+    "mistral.ai"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "mistral",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Mistral AI",
+   "needles": [
+    "mistral ai"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Mistral AI",
+   "publisher": null,
+   "supplier_aliases": [
+    "Mistral"
+   ]
+  },
+  "model-files": {
+   "browser_ext": [],
+   "category": "model_file",
+   "data_flow": "Model weights stored on the host.",
+   "data_handling": "Model weights stored on the host.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "model-files",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {
+    "linux": [
+     "~/.cache/huggingface/hub"
+    ],
+    "mac": [
+     "~/.cache/huggingface/hub"
+    ],
+    "win": [
+     "%USERPROFILE%\\.cache\\huggingface\\hub"
+    ]
+   },
+   "model_ext": [
+    ".gguf",
+    ".safetensors",
+    ".bin",
+    ".ggml"
+   ],
+   "name": "Local model files",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "msty": {
+   "browser_ext": [],
+   "category": "desktop_app",
+   "data_flow": "Sends chats to the model it is configured with (local or cloud).",
+   "data_handling": "Sends chats to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "msty",
+   "match": "^msty\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Msty",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "msty",
+    "msty studio"
+   ],
+   "provider": "CloudStack",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "ollama": {
+   "browser_ext": [],
+   "category": "local_model_server",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/api/version",
+     "port": 11434
+    },
+    {
+     "path": "/api/tags",
+     "port": 11434
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "ollama",
+   "match": "^ollama\\b",
+   "mcp_paths": {},
+   "model_dirs": {
+    "linux": [
+     "~/.ollama/models",
+     "/usr/share/ollama/.ollama/models"
+    ],
+    "mac": [
+     "~/.ollama/models"
+    ],
+    "win": [
+     "%USERPROFILE%\\.ollama\\models"
+    ]
+   },
+   "model_ext": [
+    ".gguf"
+   ],
+   "name": "Ollama",
+   "needles": [
+    "ollama"
+   ],
+   "npm": [],
+   "packages": [
+    "ollama"
+   ],
+   "paths": {
+    "linux": [
+     "/usr/local/bin/ollama",
+     "/usr/bin/ollama"
+    ],
+    "mac": [
+     "/Applications/Ollama.app"
+    ],
+    "win": [
+     "%LOCALAPPDATA%\\Programs\\Ollama\\ollama.exe"
+    ]
+   },
+   "pip": [],
+   "ports": [
+    11434
+   ],
+   "procs": [
+    "ollama",
+    "ollama app",
+    "ollama_llama_server"
+   ],
+   "provider": "Ollama",
+   "publisher": "^ollama\\b",
+   "supplier_aliases": []
+  },
+  "open-interpreter": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Runs code on this host; sends prompts to the model it is configured with (local or cloud).",
+   "data_handling": "Runs code on this host; sends prompts to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "open-interpreter",
+   "match": "^open[- ]interpreter\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Open Interpreter",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "interpreter"
+   ],
+   "provider": "Open Interpreter",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "open-webui": {
+   "browser_ext": [],
+   "category": "ai_web_ui",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/health",
+     "port": 3000
+    },
+    {
+     "path": "/",
+     "port": 3000
+    },
+    {
+     "path": "/health",
+     "port": 8080
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "open-webui",
+   "match": "^open[- ]?webui\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Open WebUI",
+   "needles": [
+    "open-webui",
+    "open webui"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "open-webui"
+   ],
+   "ports": [
+    3000,
+    8080
+   ],
+   "procs": [
+    "open-webui"
+   ],
+   "provider": "Open WebUI",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "opencode": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Sends code to the model it is configured with (local or cloud).",
+   "data_handling": "Sends code to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "opencode",
+   "match": "^opencode\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "OpenCode",
+   "needles": [
+    "opencode-ai"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.local/share/opencode"
+    ],
+    "mac": [
+     "~/.local/share/opencode"
+    ],
+    "win": [
+     "%USERPROFILE%\\.local\\share\\opencode"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "opencode"
+   ],
+   "provider": "SST",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "perplexity": {
+   "browser_ext": [],
+   "category": "cloud_ai_service",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Prompts and uploads are processed by Perplexity.",
+   "data_note": "Prompts and uploads are processed by Perplexity.",
+   "deployment": "cloud",
+   "domains": [
+    "perplexity.ai"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "perplexity",
+   "match": "^perplexity\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Perplexity",
+   "needles": [
+    "perplexity"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Perplexity AI",
+   "publisher": null,
+   "supplier_aliases": [
+    "Perplexity"
+   ]
+  },
+  "py-anthropic": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-anthropic",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Anthropic SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "anthropic"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-chromadb": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-chromadb",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Chroma",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "chromadb"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-cohere": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-cohere",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Cohere SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "cohere"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-crewai": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-crewai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "CrewAI",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "crewai"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-diffusers": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-diffusers",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Diffusers",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "diffusers"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-google-genai": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-google-genai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Google Gen AI SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "google-genai"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-google-generativeai": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-google-generativeai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Google Generative AI SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "google-generativeai"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-huggingface-hub": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-huggingface-hub",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Hugging Face Hub client",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "huggingface-hub"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-langchain": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-langchain",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "LangChain",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "langchain"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-langgraph": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-langgraph",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "LangGraph",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "langgraph"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-litellm": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-litellm",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "LiteLLM",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "litellm"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-llama-cpp-python": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-llama-cpp-python",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "llama-cpp-python",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "llama-cpp-python"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-llama-index": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-llama-index",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "LlamaIndex",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "llama-index"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-mcp": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-mcp",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "MCP Python SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "mcp"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-mistralai": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-mistralai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Mistral AI SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "mistralai"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-ollama": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-ollama",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Ollama Python client",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "ollama"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-openai": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-openai",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "OpenAI SDK",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "openai"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-pyautogen": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-pyautogen",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "AutoGen",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "pyautogen"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-sentence-transformers": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-sentence-transformers",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Sentence Transformers",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "sentence-transformers"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-tensorflow": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-tensorflow",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "TensorFlow",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "tensorflow"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-torch": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-torch",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "PyTorch",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "torch"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "py-transformers": {
+   "browser_ext": [],
+   "category": "python_library",
+   "data_flow": "Library used to build or call AI models.",
+   "data_handling": "Library used to build or call AI models.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "py-transformers",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Hugging Face Transformers",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "transformers"
+   ],
+   "ports": [],
+   "procs": [],
+   "provider": "various",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "qwen-code": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by Alibaba Cloud (Qwen) or the configured provider.",
+   "data_note": "Code context and prompts are processed by Alibaba Cloud (Qwen) or the configured provider.",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "qwen-code",
+   "match": "^qwen[- ]code\\b|^@qwen-code/qwen-code",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Qwen Code",
+   "needles": [
+    "@qwen-code/qwen-code"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {
+    "linux": [
+     "~/.qwen"
+    ],
+    "mac": [
+     "~/.qwen"
+    ],
+    "win": [
+     "%USERPROFILE%\\.qwen"
+    ]
+   },
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Alibaba",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "roo-code": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Sends code to the model it is configured with (local or cloud).",
+   "data_handling": "Sends code to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "rooveterinaryinc.roo-cline"
+   ],
+   "key": "roo-code",
+   "match": null,
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Roo Code",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Roo Code",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "tabnine": {
+   "browser_ext": [],
+   "category": "ide_extension",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context is sent to Tabnine.",
+   "data_note": "Code context is sent to Tabnine.",
+   "deployment": "cloud",
+   "domains": [
+    "tabnine.com"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [
+    "tabnine.tabnine-vscode"
+   ],
+   "key": "tabnine",
+   "match": "^tabnine\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Tabnine",
+   "needles": [
+    "tabnine"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [],
+   "provider": "Tabnine",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "text-generation-webui": {
+   "browser_ext": [],
+   "category": "ai_web_ui",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/",
+     "port": 7860
+    },
+    {
+     "path": "/v1/models",
+     "port": 5000
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "text-generation-webui",
+   "match": "text[- ]generation[- ]webui|oobabooga",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [
+    ".gguf",
+    ".safetensors"
+   ],
+   "name": "text-generation-webui",
+   "needles": [
+    "text-generation-webui",
+    "oobabooga"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [
+    7860,
+    5000
+   ],
+   "procs": [
+    "text-generation-webui"
+   ],
+   "provider": "oobabooga",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "trae": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by Trae (ByteDance).",
+   "data_note": "Code context and prompts are processed by Trae (ByteDance).",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "trae",
+   "match": "^trae\\b",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Trae",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "trae"
+   ],
+   "provider": "ByteDance",
+   "publisher": "^bytedance",
+   "supplier_aliases": []
+  },
+  "vllm": {
+   "browser_ext": [],
+   "category": "local_model_server",
+   "data_flow": "Prompts and models stay on the host unless the API is exposed.",
+   "data_handling": "Prompts and models stay on the host unless the API is exposed.",
+   "data_note": "",
+   "deployment": "local",
+   "domains": [],
+   "fingerprints": [
+    {
+     "path": "/version",
+     "port": 8000
+    },
+    {
+     "path": "/v1/models",
+     "port": 8000
+    }
+   ],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "vllm",
+   "match": "^vllm\\b",
+   "mcp_paths": {},
+   "model_dirs": {
+    "linux": [
+     "~/.cache/huggingface/hub"
+    ]
+   },
+   "model_ext": [
+    ".safetensors"
+   ],
+   "name": "vLLM",
+   "needles": [
+    "vllm"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [
+    "vllm"
+   ],
+   "ports": [
+    8000
+   ],
+   "procs": [
+    "vllm"
+   ],
+   "provider": "vLLM project",
+   "publisher": null,
+   "supplier_aliases": []
+  },
+  "warp": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Terminal context and prompts are processed by Warp and its model providers.",
+   "data_note": "Terminal context and prompts are processed by Warp and its model providers.",
+   "deployment": "cloud",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "warp",
+   "match": "^warp$|^warp (terminal|\\d)|^warp\\.dev",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Warp (AI terminal)",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "warp",
+    "warp-terminal"
+   ],
+   "provider": "Warp",
+   "publisher": "^(denver technologies|warp\\.dev)",
+   "supplier_aliases": []
+  },
+  "windsurf": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Prompts and pasted data are sent to the vendor's cloud.",
+   "data_handling": "Code context and prompts are processed by Windsurf (Codeium).",
+   "data_note": "Code context and prompts are processed by Windsurf (Codeium).",
+   "deployment": "cloud",
+   "domains": [
+    "windsurf.com"
+   ],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "windsurf",
+   "match": "^windsurf\\b",
+   "mcp_paths": {
+    "linux": [
+     "~/.codeium/windsurf/mcp_config.json"
+    ],
+    "mac": [
+     "~/.codeium/windsurf/mcp_config.json"
+    ],
+    "win": [
+     "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json"
+    ]
+   },
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Windsurf",
+   "needles": [
+    "windsurf"
+   ],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "windsurf"
+   ],
+   "provider": "Codeium",
+   "publisher": "^codeium",
+   "supplier_aliases": [
+    "Exafunction",
+    "Windsurf"
+   ]
+  },
+  "zed": {
+   "browser_ext": [],
+   "category": "coding_tool",
+   "data_flow": "Sends code to the model it is configured with (local or cloud).",
+   "data_handling": "Sends code to the model it is configured with (local or cloud).",
+   "data_note": "",
+   "deployment": "hybrid",
+   "domains": [],
+   "fingerprints": [],
+   "gomod": [],
+   "ide_ext": [],
+   "key": "zed",
+   "match": "^zed$|^zed (editor|preview|\\d)",
+   "mcp_paths": {},
+   "model_dirs": {},
+   "model_ext": [],
+   "name": "Zed (AI agent)",
+   "needles": [],
+   "npm": [],
+   "packages": [],
+   "paths": {},
+   "pip": [],
+   "ports": [],
+   "procs": [
+    "zed"
+   ],
+   "provider": "Zed Industries",
+   "publisher": "^zed industries",
+   "supplier_aliases": []
+  }
+ },
+ "catalogue_version": "2026.12.5",
+ "net_services": {
+  "amazon-q": {
+   "domains": [
+    "q.us-east-1.amazonaws.com",
+    "codewhisperer.us-east-1.amazonaws.com"
+   ],
+   "name": "Amazon Q / CodeWhisperer",
+   "resolve": []
+  },
+  "anthropic": {
+   "domains": [
+    "claude.ai",
+    "claude.com",
+    "anthropic.com",
+    "claudeusercontent.com"
+   ],
+   "name": "Anthropic (Claude, API)",
+   "resolve": [
+    "api.anthropic.com",
+    "statsig.anthropic.com"
+   ]
+  },
+  "azure-openai": {
+   "domains": [
+    "openai.azure.com",
+    "services.ai.azure.com"
+   ],
+   "name": "Azure OpenAI / AI Foundry",
+   "resolve": []
+  },
+  "bolt": {
+   "domains": [
+    "bolt.new"
+   ],
+   "name": "Bolt.new",
+   "resolve": []
+  },
+  "character-ai": {
+   "domains": [
+    "character.ai",
+    "c.ai"
+   ],
+   "name": "Character.AI",
+   "resolve": [
+    "neo.character.ai"
+   ]
+  },
+  "cohere": {
+   "domains": [
+    "cohere.com",
+    "cohere.ai"
+   ],
+   "name": "Cohere",
+   "resolve": [
+    "api.cohere.com"
+   ]
+  },
+  "cursor": {
+   "domains": [
+    "cursor.sh",
+    "cursor.com"
+   ],
+   "name": "Cursor",
+   "resolve": [
+    "api2.cursor.sh",
+    "api3.cursor.sh"
+   ]
+  },
+  "deepseek": {
+   "domains": [
+    "deepseek.com"
+   ],
+   "name": "DeepSeek",
+   "resolve": [
+    "chat.deepseek.com",
+    "api.deepseek.com"
+   ]
+  },
+  "elevenlabs": {
+   "domains": [
+    "elevenlabs.io"
+   ],
+   "name": "ElevenLabs",
+   "resolve": [
+    "api.elevenlabs.io"
+   ]
+  },
+  "fireworks": {
+   "domains": [
+    "fireworks.ai"
+   ],
+   "name": "Fireworks AI",
+   "resolve": [
+    "api.fireworks.ai"
+   ]
+  },
+  "github-copilot": {
+   "domains": [
+    "githubcopilot.com",
+    "copilot-proxy.githubusercontent.com"
+   ],
+   "name": "GitHub Copilot",
+   "resolve": [
+    "api.githubcopilot.com",
+    "api.individual.githubcopilot.com",
+    "api.business.githubcopilot.com"
+   ]
+  },
+  "google-gemini": {
+   "domains": [
+    "gemini.google.com",
+    "bard.google.com",
+    "aistudio.google.com",
+    "generativelanguage.googleapis.com",
+    "notebooklm.google.com"
+   ],
+   "name": "Google Gemini / AI Studio",
+   "resolve": []
+  },
+  "google-vertex": {
+   "domains": [
+    "aiplatform.googleapis.com"
+   ],
+   "name": "Google Vertex AI",
+   "resolve": []
+  },
+  "groq": {
+   "domains": [
+    "groq.com"
+   ],
+   "name": "Groq",
+   "resolve": [
+    "api.groq.com",
+    "console.groq.com"
+   ]
+  },
+  "huggingface": {
+   "domains": [
+    "huggingface.co",
+    "hf.co",
+    "hf.space"
+   ],
+   "name": "Hugging Face",
+   "resolve": []
+  },
+  "kimi": {
+   "domains": [
+    "kimi.com",
+    "kimi.moonshot.cn",
+    "moonshot.ai",
+    "moonshot.cn"
+   ],
+   "name": "Kimi (Moonshot AI)",
+   "resolve": []
+  },
+  "lovable": {
+   "domains": [
+    "lovable.dev",
+    "lovable.app"
+   ],
+   "name": "Lovable",
+   "resolve": []
+  },
+  "manus": {
+   "domains": [
+    "manus.im"
+   ],
+   "name": "Manus",
+   "resolve": []
+  },
+  "meta-ai": {
+   "domains": [
+    "meta.ai"
+   ],
+   "name": "Meta AI",
+   "resolve": [
+    "www.meta.ai"
+   ]
+  },
+  "microsoft-copilot": {
+   "domains": [
+    "copilot.microsoft.com",
+    "copilot.cloud.microsoft",
+    "sydney.bing.com"
+   ],
+   "name": "Microsoft Copilot",
+   "resolve": []
+  },
+  "midjourney": {
+   "domains": [
+    "midjourney.com"
+   ],
+   "name": "Midjourney",
+   "resolve": []
+  },
+  "mistral": {
+   "domains": [
+    "mistral.ai"
+   ],
+   "name": "Mistral AI (Le Chat, API)",
+   "resolve": [
+    "chat.mistral.ai",
+    "api.mistral.ai"
+   ]
+  },
+  "openai": {
+   "domains": [
+    "chatgpt.com",
+    "openai.com",
+    "oaiusercontent.com",
+    "oaistatic.com"
+   ],
+   "name": "OpenAI (ChatGPT, API)",
+   "resolve": [
+    "api.openai.com",
+    "chat.openai.com",
+    "ab.chatgpt.com"
+   ]
+  },
+  "openrouter": {
+   "domains": [
+    "openrouter.ai"
+   ],
+   "name": "OpenRouter",
+   "resolve": []
+  },
+  "perplexity": {
+   "domains": [
+    "perplexity.ai",
+    "pplx.ai"
+   ],
+   "name": "Perplexity",
+   "resolve": [
+    "www.perplexity.ai",
+    "api.perplexity.ai"
+   ]
+  },
+  "phind": {
+   "domains": [
+    "phind.com"
+   ],
+   "name": "Phind",
+   "resolve": []
+  },
+  "pi": {
+   "domains": [
+    "pi.ai"
+   ],
+   "name": "Pi (Inflection)",
+   "resolve": []
+  },
+  "poe": {
+   "domains": [
+    "poe.com"
+   ],
+   "name": "Poe",
+   "resolve": []
+  },
+  "qwen": {
+   "domains": [
+    "qwen.ai",
+    "tongyi.aliyun.com",
+    "dashscope.aliyuncs.com"
+   ],
+   "name": "Qwen (Alibaba)",
+   "resolve": [
+    "chat.qwen.ai"
+   ]
+  },
+  "replicate": {
+   "domains": [
+    "replicate.com"
+   ],
+   "name": "Replicate",
+   "resolve": [
+    "api.replicate.com"
+   ]
+  },
+  "tabnine": {
+   "domains": [
+    "tabnine.com"
+   ],
+   "name": "Tabnine",
+   "resolve": []
+  },
+  "together": {
+   "domains": [
+    "together.ai",
+    "together.xyz"
+   ],
+   "name": "Together AI",
+   "resolve": [
+    "api.together.xyz"
+   ]
+  },
+  "v0": {
+   "domains": [
+    "v0.dev",
+    "v0.app"
+   ],
+   "name": "Vercel v0",
+   "resolve": []
+  },
+  "windsurf": {
+   "domains": [
+    "codeium.com",
+    "windsurf.com"
+   ],
+   "name": "Windsurf / Codeium",
+   "resolve": [
+    "server.codeium.com"
+   ]
+  },
+  "xai": {
+   "domains": [
+    "grok.com",
+    "x.ai"
+   ],
+   "name": "xAI Grok",
+   "resolve": [
+    "api.x.ai"
+   ]
+  },
+  "you": {
+   "domains": [
+    "you.com"
+   ],
+   "name": "You.com",
+   "resolve": []
+  },
+  "zhipu": {
+   "domains": [
+    "z.ai",
+    "chatglm.cn",
+    "bigmodel.cn"
+   ],
+   "name": "Zhipu GLM / Z.ai",
+   "resolve": [
+    "chat.z.ai"
+   ]
+  }
+ }
+}

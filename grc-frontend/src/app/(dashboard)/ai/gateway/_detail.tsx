@@ -12,6 +12,7 @@ import { confirmDialog } from '../../helpdesk/_confirm';
 import { QK, STEPS, deleteRequest, errText, errorLabel, getRequest, type DeleteLevel } from './_api';
 import { DecisionChip, Failed, Field, Loading, OutcomeChip, btn, compact, ms, when } from '@/components/ai/ui';
 import { BlockButton, Cost, Machine, useBlocking } from './_parts';
+import { FailedOver } from './_failover';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
 export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () => void }) {
@@ -66,6 +67,7 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
                 <OutcomeChip outcome={d.outcome} code={d.status_code} />
                 {d.error_class && <span className="text-[12.5px] font-semibold" style={{ color: T.danger }}>{errorLabel(d.error_class)}</span>}
                 <DecisionChip decision={d.guardrail_decision} />
+                {d.failovers > 0 && <FailedOver n={d.failovers} />}
                 {d.stream && <span className="rounded px-1.5 py-0.5 text-[11px] font-semibold" style={{ background: T.track, color: T.ink2 }}>Stream</span>}
               </div>
               {d.error_message && <p className="rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: '#FECACA', background: '#FEF2F2', color: T.danger }}>{d.error_message}</p>}
@@ -83,6 +85,19 @@ export function RequestDrawer({ id, onClose }: { id: number | null; onClose: () 
                 <Timeline timings={d.timings} steps={STEPS} total={d.latency_ms} start="Received"
                   empty="No timing was recorded (the call was refused before it reached a route)." />
               </Section>
+              {d.attempts.length > 0 && (
+                <Section title="Tried first (failed over)">
+                  <ol className="m-0 flex list-decimal flex-col gap-1 pl-5 text-[12.5px]" data-attempts>
+                    {d.attempts.map((a, i) => (
+                      <li key={i} style={{ color: T.ink2 }}>
+                        <span className="font-mono" style={{ color: T.text }}>{a.model}</span> · {a.account}: {errorLabel(a.error_class)}{a.status ? ` (${a.status})` : ''} after {ms(a.ms)}
+                        <span className="block text-[11.5px]" style={{ color: T.muted }}>{a.message}</span>
+                      </li>
+                    ))}
+                    <li style={{ color: T.ink2 }}><span className="font-mono" style={{ color: T.text }}>{d.model}</span> · {d.account?.label ?? 'Removed account'}: {d.outcome === 'error' ? 'failed too (the error above)' : 'answered'}</li>
+                  </ol>
+                </Section>
+              )}
               <Section title="Prompt and reply">
                 <ContentBlock status={d.content_status} content={d.content} deletedBy={d.content_deleted_by} deletedAt={d.content_deleted_at}
                   notCaptured="The prompt and reply were not stored: capture is off for this key or for the tenant, they passed the retention period, or the call was refused before its body was read." />

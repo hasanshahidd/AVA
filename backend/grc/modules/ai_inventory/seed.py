@@ -33,6 +33,7 @@ from grc.models import HDApprovalChain, HDCustomField, HDRequestItem, HDServiceC
 logger = logging.getLogger(__name__)
 
 CATEGORY = "AI & Data"
+CATEGORY_CODE = "CAT-AI-DATA"
 ITEM_CODE = "REQ-AI-TOOL"
 ITEM_NAME = "Request an AI tool"
 CHAIN_NAME = "AI tool approval"
@@ -111,10 +112,11 @@ REPORT_DATASET = "ai_usage_exposure"
 
 
 def _category(db: Session, tid: int) -> HDServiceCategory:
-    cat = (db.query(HDServiceCategory)
-           .filter(HDServiceCategory.tenant_id == tid, HDServiceCategory.name == CATEGORY).first())
+    q = db.query(HDServiceCategory).filter(HDServiceCategory.tenant_id == tid)
+    # by code first: an admin may rename "AI & Data", and the boot heal must not then add a second one
+    cat = q.filter(HDServiceCategory.code == CATEGORY_CODE).first() or q.filter(HDServiceCategory.name == CATEGORY).first()
     if cat is None:
-        cat = HDServiceCategory(tenant_id=tid, code="CAT-AI-DATA", name=CATEGORY, enabled=True,
+        cat = HDServiceCategory(tenant_id=tid, code=CATEGORY_CODE, name=CATEGORY, enabled=True,
                                 description="AI tools, models and data services")
         db.add(cat)
         db.flush()
@@ -246,6 +248,17 @@ def _report(db: Session, tid: int) -> bool:
     return True
 
 
+def _security_role(db: Session, tid: int) -> bool:
+    """Name ROLE-SEC "Security" so the portal's Approval line reads a word, not the code. Routing is unchanged until
+    someone maps people to it in Governance > Roles (then team lead, then Administrators)."""
+    from grc.models import HDRoleMap
+    if db.query(HDRoleMap.id).filter(HDRoleMap.tenant_id == tid, HDRoleMap.code == SECURITY_ROLE).first():
+        return False
+    db.add(HDRoleMap(tenant_id=tid, code=SECURITY_ROLE, name="Security", rbac_preset=None))
+    db.flush()
+    return True
+
+
 def seed_ai_request(db: Session, tid: int) -> dict:
     """Seed the AI request items, their workflows, the AI incident categories and fields, and the AI report for
     one tenant. Safe to run on every boot."""
@@ -260,6 +273,7 @@ def seed_ai_request(db: Session, tid: int) -> dict:
     if uc_created:
         _form(db, tid, uc.id, USECASE_FORM)
     chain = _chain(db, tid)
+    role = _security_role(db, tid)
     workflow = _workflow(db, tid)
     uc_workflow = _workflow(db, tid, WF_USECASE_SYSTEM_KEY)
     incidents = _incidents(db, tid)
@@ -267,5 +281,5 @@ def seed_ai_request(db: Session, tid: int) -> dict:
     db.commit()
     return {"request_item_id": ri.id, "item_created": created, "chain_created": chain,
             "workflow_created": workflow, "report_created": report, "tool_question_upgraded": upgraded,
-            "usecase_item_id": uc.id, "usecase_created": uc_created, "usecase_workflow_created": uc_workflow,
+            "usecase_item_id": uc.id, "security_role_created": role, "usecase_created": uc_created, "usecase_workflow_created": uc_workflow,
             "incident_tree_created": incidents}

@@ -42,7 +42,11 @@ export type RequestRow = {
   machine: string | null;
   /** the AI account the call ran on (null: refused before a model was chosen) */
   connection_id: number | null; account: { kind: AccountKind | 'removed'; name: string | null; label: string } | null;
+  /** how many targets failed before the one that answered ("If it fails, try"); 0: none */
+  failovers: number;
 };
+/** A target that failed before the next backup was tried. */
+export type Attempt = { connection_id: number; provider: string | null; model: string; error_class: string; status: number | null; message: string; ms: number; account: string };
 /** 1A: CAIVA's own model (CAIVA's key and bill). 1B: one of the organization's own AI accounts (its key, its bill). */
 export type AccountKind = 'caiva' | 'own';
 export const STEPS = [
@@ -55,6 +59,7 @@ export type RequestDetail = RequestRow & {
   timings: Partial<Record<Step, number>>; tokens_total: number | null; tokens_per_s: number | null;
   content_deleted_by: string | null; content_deleted_at: string | null;
   content_status: 'available' | 'restricted' | 'deleted' | 'not_captured'; content: Content | null;
+  attempts: Attempt[];
 };
 export type Facets = { accounts?: { id: number; name: string; kind: AccountKind }[]; keys: { id: number; name: string }[]; apps: string[]; routes: string[]; models: string[]; providers: string[]; error_classes: string[]; hosts: { id: number; name: string }[] };
 export type RequestPage = {
@@ -64,7 +69,7 @@ export type RequestPage = {
 export type Budget = { pct_tokens: number | null; pct_cost: number | null; pct: number | null; exceeded: boolean };
 export type OwnerType = 'person' | 'team' | 'app';
 export type GatewayKey = {
-  id: number; name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_team: string | null; app_tag: string | null; prefix: string; last4: string;
+  id: number; name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_user_id?: number | null; owner_team: string | null; app_tag: string | null; prefix: string; last4: string;
   status: 'active' | 'revoked' | 'expired'; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null;
   max_concurrent: number | null; max_output_tokens: number | null;
@@ -76,7 +81,7 @@ export type GatewayKey = {
   account_kind: AccountKind | 'mixed'; connection_id: number | null; connection_name: string | null; provider_label: string | null;
 };
 
-export type RefusalReason = 'invalid_key' | 'unknown_key' | 'key_revoked' | 'key_expired' | 'pc_blocked';
+export type RefusalReason = 'invalid_key' | 'unknown_key' | 'key_revoked' | 'key_expired' | 'pc_blocked' | 'mcp_server' | 'mcp_tool';
 /** Calls refused before a route, one row per PC, key prefix and reason per minute (never the key itself). */
 export type Refusal = {
   id: number; first_at: string; last_at: string; count: number; reason: RefusalReason; reason_label: string;
@@ -91,7 +96,7 @@ export type BlockedPc = {
   blocked_by: string | null; blocked_at: string; refused_30d: number;
 };
 export type KeyBody = {
-  name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_team: string | null; app_tag: string | null; allowed_routes: string[] | null; budget_tokens: number | null;
+  name: string; owner: string | null; owner_type: OwnerType | null; owner_email: string | null; owner_user_id?: number | null; owner_team: string | null; app_tag: string | null; allowed_routes: string[] | null; budget_tokens: number | null;
   budget_usd: number | null; budget_mode: 'block' | 'alert'; rpm_limit: number | null; tpm_limit: number | null; expires_at: string | null;
   max_concurrent: number | null; max_output_tokens: number | null; capture: boolean; connection_id: number | null;
 };
@@ -112,10 +117,20 @@ export type Bypass = {
 export type Connection = { id: number; name: string; provider: string; provider_label: string; models: string[]; source?: string | null };
 export type Route = {
   id: number; name: string; connection_id: number; model: string; description: string | null; max_output_tokens: number | null;
-  enabled: boolean; created_at: string; updated_at: string; connection: { id: number; name: string; provider: string; provider_label: string } | null;
+  enabled: boolean; created_at: string; updated_at: string;
+  /** "If it fails, try", in order: an account + model of another route on the same side */
+  fallbacks: Fallback[];
+  /** Spread calls over this model and its backups: off, take turns, or the quickest lately */
+  balance: Balance;
+  connection: { id: number; name: string; provider: string; provider_label: string } | null;
   price_basis: 'list' | 'tenant' | null;
   last_7d: { requests: number; errors: number; cost_usd: number };
 };
+
+export type Fallback = { connection_id: number; model: string };
+export type Balance = 'off' | 'even' | 'fastest';
+export const putFallbacks = async (routeId: number, targets: Fallback[], balance?: Balance) =>
+  (await apiClient.put<Route>(`/ai-gateway/routes/${routeId}/fallbacks`, { targets, balance })).data;
 
 export type Health = { as_of: string; thresholds: HealthThresholds; routes: HealthRow[]; connections: HealthRow[]; models: HealthRow[] };
 

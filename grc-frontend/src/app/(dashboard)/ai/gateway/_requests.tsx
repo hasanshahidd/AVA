@@ -16,6 +16,7 @@ import { QK, deleteRequests, errText, errorLabel, getKeys, getRequests, type Del
 import { RANGES } from './_overview';
 import { DecisionChip, Empty, Failed, Loading, OutcomeChip, Segmented, TD, TH, btn, compact, input, ms, when } from '@/components/ai/ui';
 import { Cost, Machine } from './_parts';
+import { FailedOver } from './_failover';
 import { RefusedTable } from './_refused';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 
@@ -246,6 +247,7 @@ export function RequestsTab({ preset, openRequest }: { preset: Record<string, st
                         <td className={TD}>
                           <span className="inline-flex max-w-full items-center gap-1.5">
                             <OutcomeChip outcome={x.outcome} code={x.status_code} />
+                            {x.failovers > 0 && <FailedOver n={x.failovers} />}
                             {x.error_class && <span className="truncate text-[11.5px]" style={{ color: T.muted }} title={errorLabel(x.error_class)}>{errorLabel(x.error_class)}</span>}
                           </span>
                         </td>

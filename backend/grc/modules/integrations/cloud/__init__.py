@@ -32,6 +32,10 @@ from .wiz import WizConnector
 from .prisma_cloud import PrismaCloudConnector
 from .lacework import LaceworkConnector
 from .oci_cloud_guard import OciCloudGuardConnector
+from .kong_gateway import KongGatewayConnector
+from .azure_apim import AzureApimConnector
+from .aws_api_gateway import AwsApiGatewayConnector
+from .apigee import ApigeeConnector
 
 # Self-register on import so the orchestrator can look up by provider
 # string without each adapter needing manual wiring.
@@ -39,7 +43,8 @@ register_connector(AwsInspectorConnector)
 register_connector(AzureDefenderConnector)
 register_connector(GcpSccConnector)
 for _cls in (AwsSecurityHubConnector, WizConnector, PrismaCloudConnector,
-             LaceworkConnector, OciCloudGuardConnector):
+             LaceworkConnector, OciCloudGuardConnector,
+             KongGatewayConnector, AzureApimConnector, AwsApiGatewayConnector, ApigeeConnector):  # API gateways
     register_connector(_cls)
 
 __all__ = [

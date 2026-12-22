@@ -1484,7 +1484,7 @@ def list_server_datasets(db: Session = Depends(get_db), user=Depends(require_aut
     }
 
 
-_ASSET_CATEGORIES = ("credential", "uncredential", "easm", "pci", "adhoc")
+_ASSET_CATEGORIES = ("credential", "uncredential", "easm", "pci", "adhoc", "api")
 _INVENTORY_CATEGORIES = ("credential", "uncredential", "easm", "pci")
 
 
@@ -1554,6 +1554,7 @@ def _apply_asset_categories(q, model: Any, categories: Optional[List[str]]):
         "uncredential": and_(not_adhoc, uncred),
         "pci": and_(not_adhoc, A.cde_environment.is_(True)),
         "adhoc": is_adhoc,
+        "api": and_(not_adhoc, A.asset_type == "api"),     # API catalogue (grc.modules.api_security)
     }
     cats = [c.strip().lower() for c in (categories or [])
             if isinstance(c, str) and c.strip().lower() in per_cat]

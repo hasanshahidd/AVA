@@ -354,11 +354,19 @@ export default function Header() {
                 {notifications.length === 0 ? (
                   <div className="px-4 py-6 text-center text-xs text-gray-400">No notifications</div>
                 ) : (
-                  notifications.map((n) => (
+                  notifications.map((n) => {
+                    // A message ending "Open: /path" (AI policies, workflows) opens that page; other links stay text.
+                    const m = /\n*Open: (\/[^\s]*)\s*$/.exec(n.message);
+                    const go = m?.[1];
+                    const text = m ? n.message.slice(0, m.index) : n.message;
+                    return (
                     <div
                       key={n.id}
-                      className={`flex gap-3 px-4 py-3 text-xs cursor-pointer ${!n.is_read ? 'bg-blue-50' : 'bg-white'}`}
-                      onClick={() => !n.is_read && markOneRead(n.id)}
+                      role={go ? 'link' : undefined}
+                      tabIndex={go ? 0 : undefined}
+                      className={`flex gap-3 px-4 py-3 text-xs cursor-pointer ${!n.is_read ? 'bg-blue-50' : 'bg-white'} ${go ? 'hover:bg-gray-50' : ''}`}
+                      onClick={() => { if (!n.is_read) markOneRead(n.id); if (go) { setNotifOpen(false); router.push(go); } }}
+                      onKeyDown={(e) => { if (go && e.key === 'Enter') { if (!n.is_read) markOneRead(n.id); setNotifOpen(false); router.push(go); } }}
                     >
                       <span className={`mt-0.5 h-2 w-2 flex-shrink-0 rounded-full ${
                         n.notification_type === 'error' ? 'bg-red-500' :
@@ -367,11 +375,12 @@ export default function Header() {
                       } ${n.is_read ? 'opacity-30' : ''}`} />
                       <div className="flex-1 min-w-0">
                         <p className={`font-medium leading-snug truncate ${!n.is_read ? 'text-gray-800' : 'text-gray-500'}`}>{n.subject}</p>
-                        {n.message && <p className="mt-0.5 text-gray-500 leading-snug">{n.message}</p>}
-                        <p className="mt-0.5 text-gray-400">{timeAgo(n.created_at)}</p>
+                        {text && <p className="mt-0.5 text-gray-500 leading-snug whitespace-pre-line">{text}</p>}
+                        <p className="mt-0.5 text-gray-400">{timeAgo(n.created_at)}{go && <span className="ml-2 font-semibold text-blue-600">Open</span>}</p>
                       </div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

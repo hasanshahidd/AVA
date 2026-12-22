@@ -44,7 +44,7 @@ STALE_AFTER = timedelta(minutes=10)
 # The agent version currently shipped in agent-dist. Returned on heartbeat so a
 # running agent self-updates when it differs (bump this AND the Go agentVersion
 # together, and rebuild the binaries, to roll a new version to the fleet).
-AGENT_VERSION = "1.5.3"
+AGENT_VERSION = "1.5.4"
 # First agent whose self-update reads the whole binary: older agents stop every download at 1 MiB and would
 # swap in a truncated, crashing binary (5 Dec 2026), so they are never offered an update; reinstall them instead.
 SAFE_UPDATER = (1, 3, 4)
@@ -1030,7 +1030,7 @@ def agent_ai_catalogue(authorization: Optional[str] = Header(default=None), db: 
         return {**cat, "enabled": False, "entries": []}
     from grc.modules.ai_observability.local_usage import agent_spec
     from grc.modules.ai_observability.net_usage import agent_spec as net_spec
-    return {**cat, "enabled": True, "usage": agent_spec(db, agent.tenant_id),   # agents >= 1.4.0 read AI usage
+    return {**cat, "enabled": True, "usage": agent_spec(db, agent.tenant_id, agent.agent_version or "0"),   # agents >= 1.4.0 read AI usage
             "net": net_spec()}                                                     # agents >= 1.4.1 watch AI services
 
 
@@ -1186,12 +1186,18 @@ def agent_collect_script(os_family: str, authorization: Optional[str] = Header(d
     raise HTTPException(404, "No deep probe for this OS")
 
 
+class HeartbeatIn(BaseModel):
+    privileged: Optional[bool] = None   # 1.5.4: runs as administrator / LocalSystem / root (older agents send {})
+
+
 @router.post("/heartbeat")
-def agent_heartbeat(authorization: Optional[str] = Header(default=None),
+def agent_heartbeat(body: Optional[HeartbeatIn] = None, authorization: Optional[str] = Header(default=None),
                     db: Session = Depends(get_db)):
     agent = _agent_by_api_token(db, authorization)
     now = datetime.utcnow()
     agent.last_heartbeat_at = now
+    if body is not None and body.privileged is not None:
+        agent.privileged = body.privileged
     if agent.status != "active":
         agent.status = "active"
     agent.updated_at = now
@@ -1368,6 +1374,23 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
     if block is not None:
         out["ai_block"] = block
         out["ai_block_unix"] = unix_enabled(db, agent.tenant_id)   # 1.5.1: Linux/macOS block only when this is true
+    # software enforcement, signed, only to 1.5.4+ (software_enforce/): one-time actions ("sw_actions": stop now /
+    # preview), the standing keep-stopped list of non-AI software ("sw_block") and the websites / extensions blocked
+    # in the browsers ("br_block")
+    from grc.modules.software_enforce import actions as sw_actions, browser as sw_browser, decisions as sw_decisions, \
+        signing as sw_signing
+    for field, read in (("sw_actions", sw_actions.for_agent), ("sw_block", sw_decisions.wanted_for_agent),
+                        ("br_block", sw_browser.wanted_for_agent)):
+        try:
+            got = read(db, agent)
+        except Exception:  # noqa: BLE001 — never break the CIS / software poll
+            import logging
+            db.rollback()
+            logging.getLogger(__name__).warning("%s not read for agent %s", field, agent.id, exc_info=True)
+            got = None
+        if got is not None:
+            out[field] = got
+            out["action_key"] = sw_signing.public_key()
     return out
 
 
@@ -1383,6 +1406,36 @@ def agent_ai_block_results(body: AiBlockResultsIn, authorization: Optional[str] 
     agent = _agent_by_api_token(db, authorization)
     from grc.modules.ai_inventory.pc_block import record_results
     return {"ok": True, "stored": record_results(db, agent, body.results)}
+
+
+@router.post("/sw-action-results")
+def agent_sw_action_results(body: AiBlockResultsIn, authorization: Optional[str] = Header(default=None),
+                            db: Session = Depends(get_db)):
+    """What the agent (1.5.4+) did with each signed "sw_actions" entry: done / partly / not_found / changed / refused
+    / needs_admin / not_supported / failed, counts, program file names; a preview also the exact files and processes
+    it would touch. Stored and audited by software_enforce/actions.py."""
+    agent = _agent_by_api_token(db, authorization)
+    from grc.modules.software_enforce.actions import record_results
+    return {"ok": True, "stored": record_results(db, agent, body.results)}
+
+
+@router.post("/br-block-results")
+def agent_br_block_results(body: AiBlockResultsIn, authorization: Optional[str] = Header(default=None),
+                           db: Session = Depends(get_db)):
+    """What the agent (1.5.4+) reports for its "br_block" (websites / extensions blocked in the browsers) entries.
+    software_enforce/browser.py."""
+    agent = _agent_by_api_token(db, authorization)
+    from grc.modules.software_enforce.browser import record_agent_results
+    return {"ok": True, "stored": record_agent_results(db, agent, body.results)}
+
+
+@router.post("/sw-block-results")
+def agent_sw_block_results(body: AiBlockResultsIn, authorization: Optional[str] = Header(default=None),
+                           db: Session = Depends(get_db)):
+    """What the agent (1.5.4+) reports for its "sw_block" (keep stopped) entries. software_enforce/decisions.py."""
+    agent = _agent_by_api_token(db, authorization)
+    from grc.modules.software_enforce.decisions import record_block_results
+    return {"ok": True, "stored": record_block_results(db, agent, body.results)}
 
 
 _IIS_NAME = _re.compile(r"internet information services|^iis\b(?!.*express)", _re.I)

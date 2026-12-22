@@ -30,7 +30,8 @@ from .models import AiGatewayBlockedHost, AiGatewayRefusal
 logger = logging.getLogger(__name__)
 
 REASONS = {"invalid_key": "Not a gateway key", "unknown_key": "Unknown key", "key_revoked": "Revoked key",
-           "key_expired": "Expired key", "pc_blocked": "PC blocked"}
+           "key_expired": "Expired key", "pc_blocked": "PC blocked",
+           "mcp_server": "MCP server not allowed", "mcp_tool": "MCP tool not allowed"}   # mcp.py
 OTHER_PREFIX = 6
 KEY_STATS_DAYS = 30            # "N refused attempts" on the Keys screen
 MAX_BLOCKED = 1000
