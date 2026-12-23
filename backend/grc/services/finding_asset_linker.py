@@ -300,6 +300,7 @@ def backfill_host_links(db: Session, tenant_id: int, *, commit: bool = False,
     # list. Applied after the loop so a matched scan (or a one-time manual assign)
     # teaches the asset that address — the next sync links it with no human touch.
     learned: Dict[int, Set[str]] = {}
+    touched: Set[int] = set()  # assets that got a newly linked finding
     if not exact and not nessus:
         return report
 
@@ -386,6 +387,7 @@ def backfill_host_links(db: Session, tenant_id: int, *, commit: bool = False,
             link_source=source, auto_linked=True,
         ))
         report["newly_linked"] += 1
+        touched.add(asset_id)
         # Teach the asset the address this finding was taken at. Matching by name
         # (or a manual assign) onto a machine whose IP has since moved records the
         # new IP, so future IP-only findings on it link with no human step.
@@ -408,6 +410,12 @@ def backfill_host_links(db: Session, tenant_id: int, *, commit: bool = False,
                 a.known_ips = merged
                 report["ips_learned"] += len(merged) - len(current)
 
+    # a finding held for a host now linked to an asset that already has the same CVE (from CAIVA or another
+    # scanner): one finding per asset + CVE (services/same_finding.py)
+    if touched:
+        from . import same_finding
+        db.flush()
+        report["merged"] = sum(same_finding.merge_asset(db, tenant_id, aid) for aid in touched)
     if commit:
         db.commit()
     return report

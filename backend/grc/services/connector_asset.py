@@ -21,6 +21,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from grc.services import same_finding
 
 logger = logging.getLogger(__name__)
 
@@ -463,7 +464,8 @@ def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batc
     `batches` = [(asset, host, [cve dicts])]. A CVE the connector stops reporting is closed as fixed, unless the
     read was cut short. A host whose CVE set did not change since the last sync is skipped (no rewrite).
     An analyst's decision on a finding (accepted, false positive, in progress...) is never reset, a CVE another
-    source already holds open on the host is not added twice, and one sync writes at most CVE_ROWS_PER_SYNC rows
+    source already holds open on the host is not added twice (the connector joins that finding's sources,
+    services/same_finding.py), and one sync writes at most CVE_ROWS_PER_SYNC rows
     (each new finding is classified, possibly by the AI model): the hosts left over follow on the next sync."""
     import hashlib
     from grc.models import Vulnerability
@@ -511,14 +513,19 @@ def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batc
         if (marks.get(provider) or {}).get("digest") == digest:
             continue
         status, held = _register_state(db, tenant_id, asset.id, [r["vid"] for r in rows], src)
-        rows = [r for r in rows if r["cve_id"] not in held]
+        start = datetime.utcnow()
+        for r in rows:  # another source's open finding of this CVE: the connector is listed on it, no new row
+            target = held.get(same_finding.norm_cve(r["cve_id"])) if r["vid"] not in status else None
+            if target is not None:
+                same_finding.attach(target, same_finding.source_key(src), seen_at=start, vuln_id=r["vid"],
+                                    severity=r["fields"].get("severity"), cvss=r["fields"].get("cvss_score"))
+        rows = [r for r in rows if r["vid"] in status or same_finding.norm_cve(r["cve_id"]) not in held]
         for r in rows:
             if r["vid"] in status:                   # an existing finding: the analyst's state stays
                 r["fields"].pop("status", None)
                 if status[r["vid"]] != "open":
                     for k in ("severity", "severity_authoritative"):
                         r["fields"].pop(k, None)
-        start = datetime.utcnow()
         written += len(rows)
         if rows:
             total += _write_rows(db, tenant_id, asset.id, _dedup_findings(rows))
@@ -526,7 +533,7 @@ def write_connector_vulns(db, *, tenant_id: int, provider: str, label: str, batc
                 _close_fixed_agent_findings(db, tenant_id, asset.id, start, _src_filter=(Vulnerability.source == src),
                                             _closed_by="CONNECTOR_VERIFIED", _basis=f"{provider}_no_longer_reports")
         elif complete:
-            _close_all_from(db, tenant_id, asset.id, src, provider)  # the connector now reports none open
+            _close_all_from(db, tenant_id, asset.id, src, provider, start)  # the connector now reports none open
         marks[provider] = {"digest": digest, "open": len(rows), "synced_at": datetime.now(timezone.utc).isoformat()}
         props["connector_vulns"] = marks
         asset.platform_properties = props
@@ -538,20 +545,28 @@ CVE_ROWS_PER_SYNC = 5_000
 
 
 def _register_state(db, tenant_id: int, asset_id: int, vids: List[str], src: str):
-    """({vuln_id: status} of these findings already in the register, {CVE ids another source holds open on
-    this asset})."""
+    """({vuln_id: status} of these findings already in the register, {CVE: another source's open finding of
+    it on this asset (the oldest)})."""
     from grc.models import Vulnerability as V, VulnerabilityAssetLink as L
     from grc.modules.pentest.service import _CLOSED_STATUSES
     status = dict(db.query(V.vuln_id, V.status).filter(V.tenant_id == tenant_id, V.vuln_id.in_(vids)).all()) if vids else {}
-    held = {c for (c,) in db.query(V.cve_id).join(L, L.vulnerability_id == V.id)
-            .filter(L.asset_id == asset_id, V.tenant_id == tenant_id, V.source != src, V.cve_id.isnot(None),
-                    V.status.notin_(tuple(_CLOSED_STATUSES))).distinct().all()}
+    held: Dict[str, object] = {}
+    for v in (db.query(V).join(L, L.vulnerability_id == V.id)
+              .filter(L.asset_id == asset_id, V.tenant_id == tenant_id, V.source != src, V.cve_id.isnot(None),
+                      V.status.notin_(tuple(_CLOSED_STATUSES))).order_by(V.id).all()):
+        held.setdefault(same_finding.norm_cve(v.cve_id), v)
+    held.pop(None, None)
     return {k: (v or "open") for k, v in status.items()}, held
 
 
-def _close_all_from(db, tenant_id: int, asset_id: int, src: str, provider: str) -> None:
+def _close_all_from(db, tenant_id: int, asset_id: int, src: str, provider: str,
+                    since: Optional[datetime] = None) -> None:
     """Close every open finding `src` holds on this asset, as fixed (the connector reports none any more).
-    Same closure fields as the pentest module's re-scan closure; decided states (accepted / false positive) stay."""
+    Same closure fields as the pentest module's re-scan closure; decided states (accepted / false positive) stay.
+    Findings `src` only joined (another source's, services/same_finding.py) and did not re-see from `since`
+    drop it, and close when nobody else still sees them."""
+    same_finding.release_unseen(db, tenant_id, asset_id, same_finding.source_key(src), since or datetime.utcnow(),
+                                closed_by="CONNECTOR_VERIFIED", basis=f"{provider}_no_longer_reports")
     from grc.models import Vulnerability as V, VulnerabilityAssetLink as L
     from grc.modules.pentest.service import _CLOSED_STATUSES
     now = datetime.utcnow()

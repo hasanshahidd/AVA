@@ -2,7 +2,7 @@ from grc.services.asset_change_log import change_source
 import ipaddress
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, or_
@@ -21,6 +21,7 @@ from grc.models import (
 from ..adapters.base_adapter import BaseAdapter, ConnectionTestResult
 from ..adapters.adapter_factory import build_adapter, get_transformer
 from grc.services.cpe_matcher import connection_auto_link_enabled
+from grc.services import same_finding
 
 logger = logging.getLogger(__name__)
 DEBUG_PAYLOADS = os.environ.get("INTEGRATIONS_DEBUG_PAYLOADS", "true").lower() == "true"
@@ -668,6 +669,7 @@ class SyncService:
                 "ext_id": external_asset_id,
                 "host_name": asset_ref.get("host_name", "") or (getattr(asset, "host_name", "") or ""),
                 "ip_address": asset_ref.get("ip_address", "") or (getattr(asset, "ip_address", "") or ""),
+                "asset_id": getattr(asset, "id", None),
                 "seen_ids": set(),
                 # Scanner-native plugin ids seen for this host — the second,
                 # identity-drift-proof absence check for closure.
@@ -825,7 +827,9 @@ class SyncService:
                         # before the fix. Decision states (accepted / FP /
                         # decommission-closed) are never scanner-overridden.
                         _reopenable = {"auto_closed_fixed", "remediated", "resolved", "verified", "closed"}
-                        if existing.status in _reopenable:
+                        # a row folded into another source's finding stays folded (settle() below moves
+                        # this sighting onto the kept finding)
+                        if existing.status in _reopenable and not same_finding.is_merged(existing):
                             decision_time = getattr(existing, "closed_at", None) or existing.resolved_at
                             if new_seen is not None and (decision_time is None or new_seen > decision_time):
                                 prior_status = existing.status
@@ -897,6 +901,11 @@ class SyncService:
                                         link_source="scanner",
                                         auto_linked=True,
                                     ))
+                            db.flush()
+                            # one finding per asset + CVE: list this scanner (and every CVE of the plugin) on
+                            # the finding, folded into another source's open finding of the same CVE
+                            same_finding.stamp_own(db_vuln, cves=transformed.get("cve_ids") or ())
+                            same_finding.settle(db, db_vuln, asset.id)
 
                         # Fan out enrichment for any vuln that has a CVE-ID.
                         # Wrapped in try/except so a broker/redis issue can
@@ -1203,6 +1212,9 @@ class SyncService:
                 if evidence is None:
                     continue
 
+                # another source (CAIVA's agent, another scanner) saw it since: still there, stays open
+                if same_finding.others_present(v, same_finding.row_key(v), evidence["ended_at"] - timedelta(days=1)):
+                    continue
                 v.status = "auto_closed_fixed"
                 v.scanner_status = "not-detected"
                 v.closed_at = now
@@ -1246,6 +1258,20 @@ class SyncService:
                     )
                 except Exception:
                     logger.exception("closure evidence write failed (non-fatal)")
+
+        # findings this scanner only joined (another source's row, same asset + CVE) that its covering re-scan
+        # no longer reports: drop it from them, and close one nobody else saw since (a day of slack: never a
+        # false "fixed" off a sighting from the same day)
+        key = same_finding.source_key(source, connection.id)
+        for ctx in host_contexts:
+            if ctx.get("fetch_failed") or ctx.get("degraded") or not ctx.get("asset_id"):
+                continue
+            variants = SyncService._host_variants(ctx.get("host_name"), ctx.get("ip_address"), ctx.get("ext_id"))
+            ended = [c["ended_at"] for c in cov_entries if variants & c["host_variants"]]
+            if ended:
+                stats["vulns_closed"] += same_finding.release_unseen(
+                    db, tenant_id, ctx["asset_id"], key, max(ended) - timedelta(days=1),
+                    closed_by="SCANNER_VERIFIED", basis="scanner_no_longer_reports", keep=ctx["seen_ids"])
 
         if closed_summaries:
             logger.info(

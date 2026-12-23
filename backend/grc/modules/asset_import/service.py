@@ -536,6 +536,8 @@ def link_vuln_to_asset(db: Session, vuln, assets) -> bool:
     db.add(VulnerabilityAssetLink(vulnerability_id=vuln.id, asset_id=a.id,
                                   link_source="import", auto_linked=True))
     db.flush()
+    from grc.services import same_finding  # the CVE may already be on this asset: one finding per asset + CVE
+    same_finding.settle(db, vuln, a.id)
     return True
 
 

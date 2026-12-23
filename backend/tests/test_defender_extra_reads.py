@@ -60,7 +60,7 @@ def register(monkeypatch):
     monkeypatch.setattr(service, "_write_rows", lambda db, tid, aid, rows: got["rows"].extend(rows) or len(rows))
     monkeypatch.setattr(service, "_close_fixed_agent_findings", lambda *a, **k: got["closed"].append(a[2]) or 0)
     monkeypatch.setattr(connector_asset, "_close_all_from", lambda *a: got["closed_all"].append(a[2]))
-    got["state"] = ({}, set())  # ({vid: status} already in the register, CVEs another source holds open)
+    got["state"] = ({}, {})  # ({vid: status} already in the register, {CVE: another source's open finding})
     monkeypatch.setattr(connector_asset, "_register_state", lambda *a: got["state"])
     return got
 
@@ -171,11 +171,13 @@ def test_an_analysts_decision_and_another_sources_cve_are_kept(db, register):
     first = {r["cve_id"]: r["vid"] for r in register["rows"]}
     register["rows"].clear()
     a.platform_properties = {}                                  # force a rewrite
-    register["state"] = ({first["CVE-2026-0001"]: "risk_accepted"}, {"CVE-2026-0002"})
+    agents = SimpleNamespace(status="open", source="agent:recon", seen_by=None)
+    register["state"] = ({first["CVE-2026-0001"]: "risk_accepted"}, {"CVE-2026-0002": agents})
     connector_asset.write_connector_vulns(db, tenant_id=1, provider="defender", label="Defender",
                                           batches=[(a, "ws1", cves)], complete=True)
     (row,) = register["rows"]                                   # 0002 is the agent's already: not added twice
     assert row["cve_id"] == "CVE-2026-0001"
+    assert "connector:defender" in agents.seen_by               # ... the connector is listed on it instead
     assert "status" not in row["fields"] and "severity" not in row["fields"]   # the decision stays
 
 

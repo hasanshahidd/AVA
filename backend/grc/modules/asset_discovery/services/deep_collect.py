@@ -317,6 +317,10 @@ def link_orphan_vulns_to_asset(db: Session, asset) -> int:
                 created_by=None, link_source="scanner", auto_linked=True,
             ))
             linked += 1
+        if linked:  # the asset may already have these CVEs from another source: one finding per asset + CVE
+            from grc.services import same_finding
+            db.flush()
+            same_finding.merge_asset(db, asset.tenant_id, asset.id)
         return linked
     except Exception:
         logging.getLogger(__name__).exception(
