@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "CAIVA Data Guard",
+  "short_name": "CAIVA Guard",
+  "version": "1.0.0",
+  "description": "Warns or blocks before card numbers, CNICs, IBANs, passwords and keys are pasted or sent to AI websites. No text leaves the PC.",
+  "minimum_chrome_version": "111",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["detect.js", "policy.js", "dialog.js", "content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "storage": { "managed_schema": "schema.json" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "action": { "default_title": "CAIVA Data Guard", "default_popup": "popup.html" },
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'" }
+}

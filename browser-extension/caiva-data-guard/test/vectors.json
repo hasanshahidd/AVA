@@ -1,0 +1,214 @@
+[
+ {
+  "text": "My card is 4111 1111 1111 1111, please check",
+  "kinds": {
+   "card": 1
+  },
+  "note": "card, spaces"
+ },
+ {
+  "text": "Pay with 5500-0000-0000-0004 today",
+  "kinds": {
+   "card": 1
+  },
+  "note": "card, dashes"
+ },
+ {
+  "text": "card 4012888888881881 expires 12/27",
+  "kinds": {
+   "card": 1
+  },
+  "note": "card, no separators"
+ },
+ {
+  "text": "My CNIC is 35202-1234567-1",
+  "kinds": {
+   "cnic": 1
+  },
+  "note": "CNIC dashed 5-7-1"
+ },
+ {
+  "text": "cnic 3520212345671",
+  "kinds": {
+   "cnic": 1
+  },
+  "note": "CNIC undashed, only next to the word CNIC"
+ },
+ {
+  "text": "IBAN PK36SCBL0000001123456702",
+  "kinds": {
+   "iban": 1
+  },
+  "note": "Pakistani IBAN, mod-97 valid"
+ },
+ {
+  "text": "Send to GB82 WEST 1234 5698 7654 32 please",
+  "kinds": {
+   "iban": 1
+  },
+  "note": "IBAN with spaces"
+ },
+ {
+  "text": "DE89370400440532013000",
+  "kinds": {
+   "iban": 1
+  },
+  "note": "IBAN, no context word"
+ },
+ {
+  "text": "NTN 1234567-8",
+  "kinds": {
+   "ntn": 1
+  },
+  "note": "NTN, only next to the word NTN / tax"
+ },
+ {
+  "text": "Passport number AB1234567",
+  "kinds": {
+   "passport": 1
+  },
+  "note": "passport, only next to the word passport"
+ },
+ {
+  "text": "email me at jane.roe@example.com",
+  "kinds": {
+   "email": 1
+  },
+  "note": "e-mail"
+ },
+ {
+  "text": "password=Winter2024!x",
+  "kinds": {
+   "secret": 1
+  },
+  "note": "password pair"
+ },
+ {
+  "text": "AWS key AKIAIOSFODNN7EXAMPLE",
+  "kinds": {
+   "secret": 1
+  },
+  "note": "AWS access key id (AWS's documented example)"
+ },
+ {
+  "text": "use sk-proj-abcdefghijklmnopqrstuvwxyz0123 for the call",
+  "kinds": {
+   "secret": 1
+  },
+  "note": "OpenAI-style sk- key"
+ },
+ {
+  "text": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+  "kinds": {
+   "secret": 1
+  },
+  "note": "JWT (jwt.io sample)"
+ },
+ {
+  "text": "postgres://admin:S3cretPass@db.internal:5432/app",
+  "kinds": {
+   "secret": 1
+  },
+  "note": "password in a URL; the user:pass@host is not also an e-mail"
+ },
+ {
+  "text": "Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456",
+  "kinds": {
+   "secret": 1
+  },
+  "note": "bearer token"
+ },
+ {
+  "text": "config = {\"api_key\": \"Zx9-Qw7-Lm3-Pt5\"}",
+  "kinds": {
+   "secret": 1
+  },
+  "note": "quoted api_key literal"
+ },
+ {
+  "text": "Card 4111111111111111 and CNIC 35202-1234567-1 and mail ali@bank.com.pk",
+  "kinds": {
+   "card": 1,
+   "cnic": 1,
+   "email": 1
+  },
+  "note": "three kinds in one text"
+ },
+ {
+  "text": "event at 1734012345678 ms",
+  "kinds": {},
+  "note": "negative: millisecond time stamp (13 digits)"
+ },
+ {
+  "text": "Order #100234567 shipped",
+  "kinds": {},
+  "note": "negative: order number"
+ },
+ {
+  "text": "Call me on 0300 1234567 or +92 300 1234567",
+  "kinds": {},
+  "note": "negative: phone numbers are not a browser kind"
+ },
+ {
+  "text": "4111 1111 1111 1112",
+  "kinds": {},
+  "note": "negative: card-shaped, Luhn fails"
+ },
+ {
+  "text": "PK36SCBL0000001123456703",
+  "kinds": {},
+  "note": "negative: IBAN-shaped, mod-97 fails"
+ },
+ {
+  "text": "GB82 WEST 1234 5698 7654 33",
+  "kinds": {},
+  "note": "negative: IBAN with spaces, mod-97 fails"
+ },
+ {
+  "text": "Install KB5034441 today",
+  "kinds": {},
+  "note": "negative: Windows KB number"
+ },
+ {
+  "text": "ref AB1234567 in the log",
+  "kinds": {},
+  "note": "negative: passport-shaped without the word passport"
+ },
+ {
+  "text": "ticket 1234567-8 closed",
+  "kinds": {},
+  "note": "negative: NTN-shaped without the word NTN"
+ },
+ {
+  "text": "version 1.2.3.4 and CVE-2021-44228",
+  "kinds": {},
+  "note": "negative: version and CVE id"
+ },
+ {
+  "text": "password=*** and token=<your token>",
+  "kinds": {},
+  "note": "negative: placeholders, not secrets"
+ },
+ {
+  "text": "2024-12-23 10:15:00 backup ran",
+  "kinds": {},
+  "note": "negative: date and time"
+ },
+ {
+  "text": "password: Pakistan2024",
+  "kinds": {
+   "secret": 1
+  },
+  "note": "unquoted password pair with a password-like value (a letter and a digit)"
+ },
+ {
+  "text": "password: required",
+  "kinds": {},
+  "note": "negative: unquoted password pair whose value is a plain word"
+ },
+ {
+  "text": "pwd = self.pwd",
+  "kinds": {},
+  "note": "negative: unquoted pair whose value is an attribute name"
+ }
+]

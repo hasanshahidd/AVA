@@ -195,7 +195,7 @@ export function AttentionDrawer({ item, d, bypass, onClose, onOpenItem }: {
       <ul className="m-0 flex list-none flex-col p-0">{(d.evaluations?.recent ?? []).filter((x) => x.gate === 'fail').map((x) => (
         <li key={x.experiment_id} className="border-b border-[#EEF1F4] py-1.5 text-[12px]"><Link href={`/ai/evaluations/${x.experiment_id}`} className={`font-semibold ${LINK}`}>{x.name}</Link>
           <span className="ml-1.5 font-mono text-[11px] text-[#64748B]">{x.model}</span>{x.failed.length ? <span className="block text-[11px] text-[#64748B]">Failed: {x.failed.join(', ')}</span> : null}</li>))}</ul></>,
-    masking: <Say>Chat text is kept as people typed it: personal data stays readable to whoever may read captured text. Turn masking on in AI Observability &gt; Rules (secrets are always masked).</Say>,
+    masking: <Say>Chat text is kept as people typed it: personal data stays readable to whoever may read captured text. Turn masking on in Data protection (secrets are always masked).</Say>,
     usage: <Say>No AI chats have been read yet. Install the CAIVA agent on PCs (or run an agentless scan) so it reads AI apps&apos; chat history, or point an app&apos;s telemetry at CAIVA.</Say>,
   };
   return (

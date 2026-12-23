@@ -48,6 +48,11 @@ _AUDIT_DROPPED_POLLING = (
     ("POST", "/reporting/query"),
     ("POST", "/reporting/aggregate"),
     ("POST", "/reporting/timeline"),
+    # Data protection: the test box body is the sensitive text itself (the route writes its own row without it, and a
+    # refused call must not log it either); the browser extension polls its policy and posts event batches.
+    ("POST", "/data-protection/test"),
+    ("GET", "/data-protection/browser/policy"),
+    ("POST", "/data-protection/browser/events"),
 )
 
 SENSITIVE_KEYS = {

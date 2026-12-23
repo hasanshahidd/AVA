@@ -12,8 +12,8 @@ export const SOURCE_NAME: Record<RealSource, string> = { gateway: 'AI gateway ca
 export const SOURCE_HREF: Record<RealSource, string> = { gateway: '/ai/gateway', observability: '/ai/observability' };
 /** Where each source turns on keeping prompt and reply text. */
 export const SOURCE_SETTINGS: Record<RealSource, { href: string; label: string }> = {
-  gateway: { href: '/ai/gateway?tab=settings', label: 'AI gateway → Settings ("Store prompts and replies")' },
-  observability: { href: '/ai/observability?settings=1', label: 'AI Observability → Settings ("Keep prompt, reply and tool text")' },
+  gateway: { href: '/ai/data-protection', label: 'Data protection → AI gateway ("Save prompts and replies")' },
+  observability: { href: '/ai/data-protection', label: 'Data protection → AI Observability ("Keep chat text")' },
 };
 
 /** The source's mark in a square tile, sized like BrandLogo so the two line up in a row. */

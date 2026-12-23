@@ -1,0 +1,20 @@
+/* options + popup */
+body{margin:0;font:14px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;color:#0B1F3A;background:#F5F7FB}
+header{background:#0B1F3A;color:#fff;padding:14px 20px;font-weight:600;font-size:15px}
+header small{display:block;font-weight:400;color:#B9C6DA;font-size:12px}
+main{padding:16px 20px;max-width:560px}
+label{display:block;font-weight:600;margin:12px 0 4px}
+input{box-sizing:border-box;width:100%;font:inherit;padding:8px 10px;border:1px solid #D0D5DD;border-radius:8px;background:#fff;color:inherit}
+input:focus-visible,button:focus-visible{outline:3px solid #84ADFF;outline-offset:1px}
+input[readonly]{background:#F2F4F7}
+.help{color:#475467;font-size:12px;margin:2px 0 0}
+.row{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+button{font:inherit;font-weight:600;border-radius:8px;padding:8px 14px;cursor:pointer;border:1px solid #D0D5DD;background:#fff;color:#0B1F3A}
+button.primary{background:#2F6FED;border-color:#2F6FED;color:#fff}
+.note{margin-top:14px;padding:10px 12px;border-radius:8px;background:#fff;border:1px solid #EAECF0}
+.ok{border-color:#ABEFC6;background:#ECFDF3;color:#067647}
+.bad{border-color:#FDA29B;background:#FEF3F2;color:#B42318}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}
+dt{color:#475467}dd{margin:0;font-weight:600}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#98A2B3}
+.dot.on{background:#17B26A}.dot.err{background:#D92D20}.dot.off{background:#F79009}

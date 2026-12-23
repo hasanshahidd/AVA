@@ -171,7 +171,7 @@ function KeyForm({ initial, onDone, editing }: { initial: KeyBody; editing: Gate
       </fieldset>
       <label className="flex items-start gap-2 text-[12.5px]">
         <input type="checkbox" className={`mt-0.5 ${focusRing}`} checked={f.capture} onChange={(e) => set('capture', e.target.checked)} />
-        <span><b>Store prompts and replies</b> for this key (when capture is on in Settings). Turn off for apps whose conversations must not be kept, such as an HR assistant.</span>
+        <span><b>Store prompts and replies</b> for this key (when saving is on in Data protection). Turn off for apps whose conversations must not be kept, such as an HR assistant.</span>
       </label>
       <span className="sr-only" aria-live="polite">{save.isPending ? 'Saving' : ''}</span>
       <div className="flex justify-end">

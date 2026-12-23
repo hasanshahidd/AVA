@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>CAIVA Data Guard - setup</title><link rel="stylesheet" href="ui.css"></head>
+<body>
+<header>CAIVA Data Guard<small>Stops card numbers, CNICs, passwords and keys from being sent to AI websites</small></header>
+<main>
+  <div id="managed" class="note" hidden>These settings are managed by your organisation and cannot be changed here.</div>
+  <form id="form" novalidate>
+    <label for="server_url">CAIVA server address</label>
+    <input id="server_url" type="url" placeholder="https://caiva.example.com/api" autocomplete="off" required>
+    <p class="help">From CAIVA: AI Governance &gt; Data Protection &gt; Browser &gt; Setup.</p>
+    <label for="key">Browser key</label>
+    <input id="key" type="password" placeholder="cdp_..." autocomplete="off" required>
+    <p class="help">A key made on the same page. It only lets this extension read the policy and report events.</p>
+    <label for="device_name">Device name (optional)</label>
+    <input id="device_name" type="text" maxlength="120" autocomplete="off">
+    <label for="user_email">User e-mail (optional)</label>
+    <input id="user_email" type="email" maxlength="200" autocomplete="off">
+    <div class="row">
+      <button type="submit" class="primary" id="save">Save</button>
+      <button type="button" id="test">Test connection</button>
+    </div>
+  </form>
+  <div id="result" class="note" role="status" aria-live="polite" hidden></div>
+</main>
+<script src="options.js"></script>
+</body>
+</html>

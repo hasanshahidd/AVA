@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "server_url": {
+      "title": "CAIVA server address",
+      "description": "The CAIVA API address, e.g. https://caiva.io/api (Data protection > Browser > Setup shows it).",
+      "type": "string"
+    },
+    "key": {
+      "title": "Browser key",
+      "description": "A cdp_ key made on Data protection > Browser > Keys.",
+      "type": "string"
+    },
+    "device_name": {
+      "title": "Device name",
+      "description": "Optional: the PC name shown with events (e.g. ${COMPUTERNAME} set by the deployment tool).",
+      "type": "string"
+    },
+    "user_email": {
+      "title": "User e-mail",
+      "description": "Optional: the user shown with events.",
+      "type": "string"
+    }
+  }
+}

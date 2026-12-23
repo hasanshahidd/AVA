@@ -59,6 +59,7 @@ from ..modules.ai_models.models import *  # noqa: F401,F403 - AI model connectio
 from ..modules.ai_keys.models import *  # noqa: F401,F403 - AI keys on PCs + provider usage (grc_ai_key_*)
 from ..modules.ai_evaluations.models import *  # noqa: F401,F403 - LLM evaluations (grc_ai_eval_*)
 from ..modules.ai_observability.models import *  # noqa: F401,F403 - AI observability (grc_ai_obs_*)
+from ..modules.data_protection.models import *  # noqa: F401,F403 - Data protection browser keys and events (grc_dp_*)
 from ..modules.ai_vendors.models import *  # noqa: F401,F403 - AI vendor facts on grc_vendors (grc_ai_vendor_profiles)
 from ..modules.ai_systems.models import *  # noqa: F401,F403 - AI systems register (grc_ai_systems, grc_ai_use_case_links)
 from ..modules.cis_dashboard.models import *  # noqa: F401,F403 - CIS dashboard (grc_cis_*)

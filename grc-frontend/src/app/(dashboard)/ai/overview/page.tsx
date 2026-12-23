@@ -128,7 +128,7 @@ function attentionItems(d: AiOverview, s: UsageSummary | undefined, masking: boo
   const exposed = d.items.filter((i) => i.exposed);
   if (k.exposed) out.push({ key: 'exposed', where: 'the AI register', tone: 'serious', href: registerHref({ exposed: '1' }), action: 'See them', label: 'AI servers answering on the network',
     text: <><b>{plural(k.exposed, 'AI item')}</b> answer on the network</>, detail: `Other machines can call them: ${names(exposed.map((i) => i.name))}` });
-  if (masking === false) out.push({ key: 'masking', where: 'AI Observability > Rules', tone: 'serious', href: '/ai/observability?tab=rules', action: 'Turn on', label: 'Chat text kept without masking',
+  if (masking === false) out.push({ key: 'masking', where: 'Data protection', tone: 'serious', href: '/ai/data-protection', action: 'Turn on', label: 'Chat text kept without masking',
     text: <>Chat text is kept <b>without masking</b></>, detail: 'Personal data in captured chats stays readable' });
   const unapproved = d.items.filter((i) => i.unapproved);
   const rejected = unapproved.filter((i) => i.approval === 'rejected').length;

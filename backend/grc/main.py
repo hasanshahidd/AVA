@@ -305,6 +305,10 @@ from .modules.ai_systems.router import router as ai_systems_router  # noqa: E402
 app.include_router(ai_systems_router)
 from .modules.ai_observability.router_ingest import router as ai_otel_ingest_router  # noqa: E402 - OTLP ingest, key auth (/otel/v1)
 app.include_router(ai_otel_ingest_router)
+from .modules.data_protection.router import router as data_protection_router  # noqa: E402 - Data protection page
+app.include_router(data_protection_router)
+from .modules.data_protection.router_ext import router as data_protection_ext_router  # noqa: E402 - browser extension, key auth
+app.include_router(data_protection_ext_router)
 app.include_router(helpdesk_router)
 app.include_router(chatbot_router)
 # Business Continuity Management — unique /bcm prefix, order-independent.

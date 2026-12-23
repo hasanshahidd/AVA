@@ -1,7 +1,7 @@
 'use client';
 
 /** PC usage rules (flag only): the rule settings (model allow-list, risky tools on production / PCI / internet-facing
- *  hosts, secrets or personal data in prompts, monthly budget, allowed AI services) and the sources with their approval
+ *  hosts, monthly budget, allowed AI services; the secrets-or-personal-data rule is shown and set on Data protection) and the sources with their approval
  *  and budget, both shown in Administration > AI guardrails; and Policy hits, the rule hits on the Observability
  *  dashboard (repeats of a rule in one session are one row) with their findings, a Help Desk ticket action and a CSV
  *  download (metadata only). */
@@ -39,9 +39,12 @@ export function RulesForm() {
     setTools(s.data.rules.risky_tools.tools.join('\n'));
   }, [s.data]);
   const save = useMutation({
-    mutationFn: () => {
-      const d = s.data!;
-      const rules: Rules = { ...r!, model_allowlist: { ...r!.model_allowlist, models: lines(models) }, risky_tools: { ...r!.risky_tools, tools: lines(tools) } };
+    mutationFn: async () => {
+      // the data-leak rule and the text settings belong to Data protection: sent back exactly as saved now (read fresh,
+      // so a change made there since this page loaded is not undone)
+      const d = await getSettings();
+      const rules: Rules = { ...r!, model_allowlist: { ...r!.model_allowlist, models: lines(models) }, risky_tools: { ...r!.risky_tools, tools: lines(tools) },
+        data_leak: d.rules.data_leak };
       return putSettings({ capture_text: d.capture_text, pii_mask: d.pii_mask, retention_days: d.retention_days, payload_retention_days: d.payload_retention_days, rules });
     },
     onSuccess: (d) => qc.setQueryData(QK.settings, d),
@@ -65,10 +68,11 @@ export function RulesForm() {
         <textarea className={field} style={{ borderColor: T.border }} rows={4} value={tools} disabled={ro || !r.risky_tools.enabled} onChange={(e) => setTools(e.target.value)} aria-label="Risky tools" />
         <p className="text-[11.5px]" style={{ color: T.muted }}>Shell and file-write tools run by an agent on a production, PCI-scope or internet-facing host (from the asset record) are a high finding.</p>
       </fieldset>
-      <fieldset className="flex flex-col gap-2 rounded-lg border p-3" style={{ borderColor: T.border }}>
-        <Toggle on={r.data_leak.enabled} set={(v) => set('data_leak', { enabled: v })} label="Secrets or personal data in prompts and tool calls" disabled={ro} />
-        <p className="text-[11.5px]" style={{ color: T.muted }}>Checked on every step even with text capture off; the text itself is never kept by this rule. A high finding.</p>
-      </fieldset>
+      <div className="flex flex-col gap-1 rounded-lg border p-3 text-[12.5px]" style={{ borderColor: T.border }} data-moved-to-data-protection>
+        <span className="font-semibold" style={{ color: T.text }}>Secrets or personal data in prompts and tool calls: {r.data_leak.enabled ? 'on' : 'off'}</span>
+        <span className="text-[11.5px]" style={{ color: T.muted }}>This rule, and saving and masking of chat text, are set on{' '}
+          <Link href="/ai/data-protection" className="font-semibold hover:underline" style={{ color: T.base }}>Data protection</Link>.</span>
+      </div>
       <fieldset className="flex flex-col gap-2 rounded-lg border p-3" style={{ borderColor: T.border }}>
         <Toggle on={r.budget.enabled} set={(v) => set('budget', { enabled: v })} label="Monthly budget per source" disabled={ro} />
         <label className="flex items-center gap-2 text-[12.5px]">US$

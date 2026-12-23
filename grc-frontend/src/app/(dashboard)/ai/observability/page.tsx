@@ -109,7 +109,7 @@ export default function AiObservabilityPage() {
             </button>
           ))}
         </nav>
-        <button type="button" onClick={openSettings} aria-haspopup="dialog" data-obs-settings title="Keep the text of AI chats or not, and for how long"
+        <button type="button" onClick={openSettings} aria-haspopup="dialog" data-obs-settings title="Where keeping and masking the text of AI chats is set"
           className={`inline-flex items-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-[12.5px] font-semibold ${focusRing}`} style={{ borderColor: T.border, color: T.base }}>
           <Settings2 size={14} aria-hidden /> Settings
         </button>
@@ -152,7 +152,7 @@ export default function AiObservabilityPage() {
       </OneWindow>
       {settingsOpen && (
         <RightSlidePanel isOpen onClose={() => setSettings(null)} title="AI Observability settings" width="w-full max-w-xl"
-          subtitle="Whether the text of AI prompts and replies is kept, and for how long.">
+          subtitle="Keeping and masking the text of AI chats is set on Data protection.">
           <OnboardingTab />
         </RightSlidePanel>
       )}

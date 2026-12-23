@@ -149,6 +149,7 @@ const navigation: NavEntry[] = [
       { name: 'AI Systems',                href: '/ai/systems',                    icon: ClipboardList, requiredPermissions: ['assets:ai_governance:view'] },
       { name: 'AI Vendors',                href: '/ai/vendors',                    icon: Building2,     requiredPermissions: ['assets:ai_governance:view'] },
       { name: 'Shadow AI',                 href: '/ai/shadow',                     icon: EyeOff,        requiredPermissions: ['assets:ai_governance:view'] },
+      { name: 'Data Protection',           href: '/ai/data-protection',            icon: ShieldCheck,   requiredPermissions: ['assets:ai_governance:view'] },
       { name: 'LLM Evaluations',           href: '/ai/evaluations',                icon: FlaskConical,  requiredPermissions: ['assets:ai_governance:view'] },
       { name: 'AI Gateway',                href: '/ai/gateway',                    icon: Network,       requiredPermissions: ['assets:ai_governance:view'] },
       { name: 'AI Observability',          href: '/ai/observability',              icon: Activity,      requiredPermissions: ['assets:ai_governance:view'] },
