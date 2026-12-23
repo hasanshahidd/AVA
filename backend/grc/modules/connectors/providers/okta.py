@@ -137,7 +137,8 @@ class OktaAdapter(SiemAdapter):
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         base = require_http_url(self.console_url, "Okta org URL")
-        rows = self._list(base, "/api/v1/devices", {"limit": 200}, limit, "devices read")
+        # expand=user: the only place Okta says whether the device is MDM-managed (page ceiling 20 with expand)
+        rows = self._list(base, "/api/v1/devices", {"limit": 20, "expand": "user"}, limit, "devices read")
         return [_device(r) for r in rows]
 
 
@@ -159,11 +160,18 @@ def _app_hosts(settings: Any, depth: int = 0) -> List[str]:
 def _device(r: Dict[str, Any]) -> EndpointDevice:
     p = r.get("profile") if isinstance(r.get("profile"), dict) else {}
     seen = parse_ts(r["lastUpdated"]) if r.get("lastUpdated") else None
+    emb = r.get("_embedded") if isinstance(r.get("_embedded"), dict) else {}
+    status = {str(u.get("managementStatus") or "").upper() for u in emb.get("users") or [] if isinstance(u, dict)}
+    status.discard("")
+    # the embedded users are people: only their enrolment's MDM status is kept (managed if any enrolment is)
+    raw = {k: v for k, v in r.items() if k != "_embedded"}
+    if status:
+        raw["managementStatus"] = "MANAGED" if "MANAGED" in status else min(status)
     return EndpointDevice(
         device_id=str(r.get("id")), host_name=p.get("displayName"),
         serial_number=p.get("serialNumber") or None,
         os_name=" ".join(x for x in (p.get("platform"), p.get("osVersion")) if x) or None,
-        last_seen=seen, raw=r)
+        last_seen=seen, raw=raw)
 
 
 

@@ -120,7 +120,7 @@ def test_freshservice_all_viewed_sets_no_open_ticket_ids(fs):
     assert not hasattr(ad, "open_ticket_ids") and "ticket views" not in ad.read_notes and ad.cursors == {}
 
 
-# ─── Freshservice CMDB: components per asset go round; an unread CI keeps its earlier fields ───
+# ─── Freshservice CMDB: components per asset go round (Network Adapter MAC only); an unread CI keeps its MAC ───
 
 @pytest.fixture()
 def db(monkeypatch):
@@ -138,7 +138,9 @@ def _fs_cmdb(monkeypatch):
     assets = [{"id": 100 + d, "display_id": d, "name": f"host{d}", "asset_type_id": 7,
                "type_fields": {"hostname_7": f"host{d}"}} for d in (14, 15, 16)]
     fake.add("GET", "/components", lambda m, u, kw: FakeResp(json={"components": [
-        {"component_type": "Processor", "component_data": [{"name": "cpu-" + u.split("/assets/")[1].split("/")[0]}]}]}))
+        {"component_type": "Processor", "component_data": [{"name": "cpu"}]},
+        {"component_type": "Network Adapter",
+         "component_data": [{"mac_address": "00:11:22:33:44:" + u.split("/assets/")[1].split("/")[0]}]}]}))
     fake.add("GET", "/api/v2/assets", lambda m, u, kw: FakeResp(json={"assets": assets if kw["params"]["page"] == 1 else []}))
     for path, key in (("/api/v2/applications", "applications"), ("/api/v2/relationship_types", "relationship_types"),
                       ("/api/v2/relationships", "relationships"), ("/api/v2/contracts", "contracts")):
@@ -146,7 +148,7 @@ def _fs_cmdb(monkeypatch):
     return fake
 
 
-def test_freshservice_cmdb_unread_ci_keeps_its_components(monkeypatch, db, two_a_sync):
+def test_freshservice_cmdb_unread_ci_keeps_its_component_mac(monkeypatch, db, two_a_sync):
     _fs_cmdb(monkeypatch)
     conn = SimpleNamespace(id=3, tenant_id=1, category="cmdb", integration_type="freshservice_assets",
                            provider_config={}, last_sync_at=None)
@@ -158,11 +160,11 @@ def test_freshservice_cmdb_unread_ci_keeps_its_components(monkeypatch, db, two_a
     def comps(host):
         a = db.query(ITAsset).filter(ITAsset.host_name == host).one()
         db.refresh(a)
-        return (a.platform_properties["connector_freshservice_assets"].get("all_fields") or {}).get(
-            "components.Processor.0.name")
-    assert (comps("host14"), comps("host15"), comps("host16")) == ("cpu-14", "cpu-15", None)
+        assert "all_fields" not in a.platform_properties["connector_freshservice_assets"]   # component lists not stored
+        return a.primary_mac[-2:] if a.primary_mac else None
+    assert (comps("host14"), comps("host15"), comps("host16")) == ("14", "15", None)
 
     nxt = freshservice_assets.META.adapter_cls(console_url="https://acme.freshservice.com", credentials={"api_key": "k"})
     nxt.cursors = ad.cursors                                          # continues after 15: reads 16, then 14
     assert sync_runner._dispatch_sync(nxt, conn, db).success
-    assert (comps("host14"), comps("host15"), comps("host16")) == ("cpu-14", "cpu-15", "cpu-16")   # 15 kept
+    assert (comps("host14"), comps("host15"), comps("host16")) == ("14", "15", "16")   # 15 kept

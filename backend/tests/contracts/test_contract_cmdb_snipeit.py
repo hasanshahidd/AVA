@@ -65,8 +65,7 @@ def test_offset_paged_import_with_telemetry(snipe):
     # checked out to a user = a person: never put on the asset (owner rule)
     assert (c.status, c.owner, c.criticality, c.environment) == ("Deployed", None, None, None)
     data = pick_fields(ASSET_FIELDS["snipeit"], c.raw)
-    assert (data["model_number"], data["default_location"], data["depreciation"], data["last_audit"], data["requestable"]) == \
-        ("A2442", "HQ Store", "Laptops 3y", "2026-01-05 10:00:00", True)
+    assert data == {'status_type': 'deployed'}  # Risk Posture fields only (owner rule 22 Dec)
     allf = flatten_record(c.raw)
     assert allf["book_value"] == "1,200.00" and "Jane" not in str(allf) and "Admin User" not in str(allf)
 

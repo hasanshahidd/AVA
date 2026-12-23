@@ -8,10 +8,10 @@ of the BMC Helix ITSM adapter (borrowed, not copied); the token is released
 after each run. Pull-only.
 
 BMC_ComputerSystem carries no IP / MAC address: they live on BMC_IPEndpoint (Address) and BMC_LANEndpoint
-(MACAddress), linked by BMC_HostedAccessPoint. Installed software is BMC_Product, linked by
-BMC_HostedSystemComponents. Both are read through BMC.CORE:BMC_BaseRelationship (Source.InstanceId /
-Destination.InstanceId / Source.ClassId / Destination.ClassId / Name, CDM BaseRelationship attributes),
-then the destination forms by InstanceId; each of these reads is optional and noted when refused.
+(MACAddress), linked by BMC_HostedAccessPoint, read through BMC.CORE:BMC_BaseRelationship (Source.InstanceId /
+Destination.InstanceId / Source.ClassId / Destination.ClassId / Name, CDM BaseRelationship attributes), then the
+endpoint forms by InstanceId, only to match the CI to an asset; each read is optional and noted when refused.
+Installed software (BMC_Product) is not read: connectors bring risk fields only, CAIVA's own scans give software.
 
 API reference: https://docs.bmc.com/docs/ars/91/developing/rest-api-overview
 """
@@ -33,8 +33,7 @@ _PAGE = 100
 _ID_BATCH = 50   # instance ids per OR-qualification
 _REL_FORM = "BMC.CORE:BMC_BaseRelationship"
 # Hosted classes read through the CI's relationships: destination ClassId -> (form, report name)
-_HOSTED = {"BMC_PRODUCT": ("BMC.CORE:BMC_Product", "installed products (BMC_Product)"),
-           "BMC_IPENDPOINT": ("BMC.CORE:BMC_IPEndpoint", "IP addresses (BMC_IPEndpoint)"),
+_HOSTED = {"BMC_IPENDPOINT": ("BMC.CORE:BMC_IPEndpoint", "IP addresses (BMC_IPEndpoint)"),
            "BMC_LANENDPOINT": ("BMC.CORE:BMC_LANEndpoint", "MAC addresses (BMC_LANEndpoint)")}
 
 
@@ -116,24 +115,15 @@ class BmcHelixCmdbAdapter(CmdbAdapter):
         return list(seen.values())
 
     def _related(self, ids: List[str]) -> Dict[str, Any]:
-        """The CI's relationships (BMC_BaseRelationship, the CI as source or destination) and, through them,
-        its installed products (BMC_HostedSystemComponents -> BMC_Product) and addresses (BMC_HostedAccessPoint
-        -> BMC_IPEndpoint / BMC_LANEndpoint). Each report is optional: a refused one is noted, the CI still lands."""
+        """The CI's addresses (BMC_HostedAccessPoint -> BMC_IPEndpoint / BMC_LANEndpoint), found through its
+        relationships (BMC_BaseRelationship). Each report is optional: a refused one is noted, the CI still lands."""
         known = set(ids)
         rels = kit.extra_read(self, "relationships (BMC_BaseRelationship)", lambda: self._relationships(ids))
-        by_ci: Dict[str, List[Dict[str, Any]]] = {}
         hosted: Dict[str, Dict[str, List[str]]] = {}   # destination class -> {destination id: [CI ids]}
         missed = 0
         for r in rels or []:
             src, dst = str(r.get("Source.InstanceId") or ""), str(r.get("Destination.InstanceId") or "")
-            hit = False
-            for me, other, role, cls in ((src, dst, "source", r.get("Destination.ClassId")),
-                                         (dst, src, "destination", r.get("Source.ClassId"))):
-                if me in known:
-                    hit = True
-                    by_ci.setdefault(me, []).append({"name": r.get("Name"), "relationship": r.get("ClassId"),
-                                                     "role": role, "class": cls, "with_id": other})
-            if not hit:
+            if src not in known and dst not in known:
                 missed += 1
             if src in known and str(r.get("Destination.ClassId") or "").upper() in _HOSTED:
                 hosted.setdefault(str(r["Destination.ClassId"]).upper(), {}).setdefault(dst, []).append(src)
@@ -149,27 +139,16 @@ class BmcHelixCmdbAdapter(CmdbAdapter):
                     found.setdefault(cls, {}).setdefault(ci, []).append(e)
             if got is None and dests:
                 found[cls] = None  # type: ignore[assignment]  # not read: the assets keep what they hold
-        return {"relationships": by_ci if rels is not None else None, **found}
+        return found
 
 
 def _with_related(v: Dict[str, Any], extra: Dict[str, Any]) -> ConfigurationItem:
     iid = str(v.get("InstanceId") or "")
-    rec = dict(v)
-    if extra.get("relationships") is not None:
-        rec["relationships"] = extra["relationships"].get(iid, [])
-    products = (extra.get("BMC_PRODUCT") or {}).get(iid) if extra.get("BMC_PRODUCT") is not None else None
     ips = [e.get("Address") for e in ((extra.get("BMC_IPENDPOINT") or {}).get(iid) or []) if e.get("Address")]
     macs = [e.get("MACAddress") for e in ((extra.get("BMC_LANENDPOINT") or {}).get(iid) or []) if e.get("MACAddress")]
-    if products is not None:
-        rec["installed_products"] = len(products)
-    if ips:
-        rec["ip_addresses"] = ips
-    if macs:
-        rec["mac_addresses"] = macs
-    ci = _to_ci(rec)
+    # the endpoints only match the CI to an asset: no relationship / address lists are stored (owner rule 22 Dec)
+    ci = _to_ci(v)
     ci.ip_address, ci.mac_address = ips[0] if ips else None, macs[0] if macs else None
-    ci.software = kit.programs(products, lambda e: kit.program(e.get("Name"), e.get("VersionNumber"),
-                                                               e.get("ManufacturerName"), "bmc_helix_cmdb"))
     return ci
 
 

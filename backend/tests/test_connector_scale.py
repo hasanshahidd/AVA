@@ -13,7 +13,6 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import AuditLog, ITAsset, SyncHistory
 from grc.modules.connectors import sync_runner
-from grc.modules.connectors.base import AssetTicket
 from grc.modules.connectors.providers import _device_reports as rep
 from grc.modules.connectors.registry import get_provider_meta
 from grc.services import connector_asset
@@ -82,7 +81,7 @@ def test_partial_record_keeps_the_fields_it_lacks():
                                   partial=True, **kw)
     sec = a.platform_properties["connector_wazuh"]
     assert sec["data"] == {"agent_status": "disconnected", "sca_score": 55}
-    assert sec["all_fields"] == {"status": "disconnected", "sca.score": 55}
+    assert "all_fields" not in sec                        # the vendor record is not kept (owner rule 2026-12-22)
     connector_asset.write_section(a, data={"agent_status": "active"}, raw={"status": "active"}, **kw)
     assert "sca_score" not in a.platform_properties["connector_wazuh"]["data"]   # a full read replaces
 
@@ -107,30 +106,21 @@ def test_cursors_come_from_the_newest_history_row_that_has_them(db):
     assert sync_runner.last_cursors(db, 8) == {}
 
 
-def test_partial_ticket_read_keeps_the_unread_open_tickets_and_drops_closed_ones(db):
-    a = ITAsset(tenant_id=1, name="WS1", host_name="ws1", asset_type="workstation", platform_properties={
-        "connector_freshservice": {"data": {"open_incidents": 2, "tickets": [
-            {"number": "11", "kind": "incident", "priority": "4", "opened_at": "2026-12-01T00:00:00+00:00",
-             "fields": {"custom_fields.zone": "dmz"}},
-            {"number": "12", "kind": "incident", "priority": "1", "opened_at": "2026-12-02T00:00:00+00:00"}]}}})
+def test_ticketing_writes_nothing_on_assets(db):
+    """Owner rule 2026-12-22: ticketing keeps no asset fields, so no tickets or assets are read for assets."""
+    a = ITAsset(tenant_id=1, name="WS1", host_name="ws1", asset_type="workstation", platform_properties={})
     db.add(a)
     db.commit()
-    meta = get_provider_meta("freshservice")
-    adapter = SimpleNamespace(priority_defaults={"critical": "4", "high": "3", "medium": "2", "low": "1"},
-                              asset_ticket_kinds=frozenset({"incident"}), open_ticket_ids={"11", "13"})
+    assert get_provider_meta("freshservice").asset_fields == []
+
+    def never(**_kw):
+        raise AssertionError("not read")
+    adapter = SimpleNamespace(fetch_asset_tickets=never, fetch_assets=never)
     conn = SimpleNamespace(id=3, tenant_id=1, integration_type="freshservice")
-    fresh = [AssetTicket(ticket_id="13", priority="3", host_name="ws1", name="ws1")]   # 11 not viewed this sync
-    before = {a.id: dict(a.platform_properties["connector_freshservice"]["data"])}
     result = SimpleNamespace(details={}, errors=[])
-    sync_runner._write_ticket_summaries(adapter, fresh, before, conn, db, meta, result)
-    assert not result.errors
-    data = db.get(ITAsset, a.id).platform_properties["connector_freshservice"]["data"]
-    assert data["open_incidents"] == 2                    # 13 (viewed) + 11 (still open, kept); 12 is closed
-    assert sorted(t["number"] for t in data["tickets"]) == ["11", "13"]
-    assert data["open_critical"] == 1 and data["open_high"] == 1
-    fields = db.get(ITAsset, a.id).platform_properties["connector_freshservice"]["all_fields"]
-    assert fields.get("tickets.0.fields.custom_fields.zone") == "dmz" or any(
-        k.endswith("custom_fields.zone") for k in fields)
+    sync_runner._write_ticket_assets(adapter, conn, db, result)
+    assert not result.errors and not result.details
+    assert db.get(ITAsset, a.id).platform_properties == {}
 
 
 # ─── JumpCloud System Insights: one sync holds a window of systems, the rest follow ──────────
@@ -148,6 +138,9 @@ def test_jumpcloud_insights_window_rotates_and_unread_systems_keep_their_fields(
             reply=lambda r: {"results": systems if r.query["skip"] == "0" else []})
     m.route("GET", "/api/v2/systeminsights/system_info", auth=header("x-api-key", "k1"), query={"limit", "skip"},
             reply=lambda r: info if r.query["skip"] == "0" else [])
+    boot = [{"system_id": s["_id"], "secure_boot": "1"} for s in systems]
+    m.route("GET", "/api/v2/systeminsights/secureboot", auth=header("x-api-key", "k1"), query={"limit", "skip"},
+            reply=lambda r: boot if r.query["skip"] == "0" else [])
     conn = SimpleNamespace(id=4, tenant_id=1, integration_type="jumpcloud", category="identity")
     m.start(monkeypatch)
     try:
@@ -165,7 +158,7 @@ def test_jumpcloud_insights_window_rotates_and_unread_systems_keep_their_fields(
     assert [d.partial for d in devices] == [False, True, False]       # s3, then round to s1
     sync_runner._write_devices(devices, conn, db, SimpleNamespace(details={}, errors=[]))
     s2 = db.query(ITAsset).filter(ITAsset.host_name == "mac-s2").one()
-    assert s2.platform_properties["connector_jumpcloud"]["all_fields"]["insights.system_info.cpu_brand"] == "M2"
+    assert s2.platform_properties["connector_jumpcloud"]["data"]["secure_boot"] == "1"   # kept from the first sync
 
 
 def test_scoped_software_read_replaces_only_the_programs_it_read(db):

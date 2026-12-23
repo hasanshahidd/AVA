@@ -85,11 +85,7 @@ def test_datadog_hosts_land_on_assets_and_score(monkeypatch, db):
     web, sec = _section(db, "datadog_siem", host_name="web01")
     assert (web.ip_address, web.primary_mac, web.os_version) == ("10.2.0.7", "0a:1b:2c:3d:4e:5f", "Ubuntu 22.04 jammy")
     assert sec["agent_status"] == "offline" and sec["record_id"] == "4101"
-    assert sec["data"].items() >= {"up": False, "agent_version": "7.52.0", "platform": "linux", "muted": False,
-                                   "sources": ["aws", "agent"], "apps": ["agent", "nginx"], "aws_name": "web01",
-                                   "unix_version": ["Ubuntu", "22.04", "jammy"], "cpu_pct": 3.2}.items()
-    assert sec["data"]["last_reported"] == datetime.fromtimestamp(NOW_EPOCH - 7200, timezone.utc).isoformat()
-    assert "windows_version" not in sec["data"]                              # empty list left out
+    assert sec["data"] == {"up": False, "muted": False}                     # risk fields only (owner rule 2026-12-22)
     assert _factors(web)["datadog_siem__up"]["score"] == 1.0
     db02, _ = _section(db, "datadog_siem", host_name="db02")
     assert db02.ip_address is None and _factors(db02)["datadog_siem__up"]["score"] == 0.0
@@ -138,7 +134,7 @@ def test_elastic_defend_endpoints(monkeypatch, db):
     dc, sec = _section(db, "elastic_security", host_name="dc01")
     assert dc.ip_address == "10.3.0.21" and dc.os_version == "Windows Server 2022 Datacenter"  # not loopback / IPv6
     assert sec["isolated"] is True and sec["agent_status"] == "offline"
-    assert sec["data"]["policy"] == "Protect servers" and sec["data"]["agent_version"] == "8.15.2"
+    assert sec["data"]["isolated"] is True and "agent_version" not in sec["data"]
     by = _factors(dc)
     assert by["elastic_security__host_status"]["score"] == 0.7
     assert by["elastic_security__policy_status"]["score"] == 1.0
@@ -200,13 +196,14 @@ def test_sentinel_heartbeat_machines(monkeypatch, db):
     web, sec = _section(db, "sentinel", host_name="vm-web01.contoso.local")
     assert web.ip_address == "10.5.0.4" and web.os_version == "Ubuntu 22.04"  # private IP, never the public one
     assert sec["agent_status"] == "stale"                                      # last heartbeat 10 days ago
-    assert sec["data"]["environment"] == "Azure" and sec["data"]["public_ip"] == "20.10.1.5"
-    assert sec["data"]["agent_category"] == "Azure Monitor Agent" and sec["data"]["agent_version"] == "1.33.1"
+    assert sec["data"]["last_heartbeat"] and "public_ip" not in sec["data"]   # risk fields only
     fs, fsec = _section(db, "sentinel", host_name="FILESRV")
     assert fs.ip_address is None and fsec["agent_status"] == "online"
     assert "azure_resource_id" not in fsec["data"]                            # empty values are left out
-    # nothing measured: the update / protection tables this workspace lacks were not read
-    assert not [k for k, f in _factors(fs).items() if k.startswith("sentinel__") and f["state"] == "measured"]
+    # only the heartbeat age is measured: the update / protection tables this workspace lacks were not read
+    by = _factors(fs)
+    assert [k for k, f in by.items() if k.startswith("sentinel__") and f["state"] == "measured"] == ["sentinel__last_heartbeat"]
+    assert by["sentinel__last_heartbeat"]["score"] == 0.0 and _factors(web)["sentinel__last_heartbeat"]["score"] > 0
 
 
 def test_sentinel_without_log_access_still_syncs_incidents(monkeypatch, db):
@@ -251,10 +248,7 @@ def test_sumo_installed_collectors(monkeypatch, db):
 
     web, sec = _section(db, "sumo_logic", host_name="web01.corp.local")
     assert sec["agent_status"] == "offline" and web.os_version == "Linux 5.15.0-1051-aws"
-    assert sec["data"].items() >= {"alive": False, "collector_version": "19.470-4", "os_arch": "amd64",
-                                   "category": "prod/web", "ephemeral": False, "collector_type": "Installable",
-                                   "os_name": "Linux", "time_zone": "UTC", "sync_mode": "UI"}.items()
-    assert "last_seen_alive" in sec["data"] and "description" not in sec["data"]
+    assert sec["data"] == {"alive": False}                                  # risk fields only (owner rule 2026-12-22)
     assert _factors(web)["sumo_logic__alive"]["score"] == 1.0
     pc = db.query(ITAsset).filter_by(host_name="FIN-PC-12").one()                 # no hostName: the collector name
     assert _factors(pc)["sumo_logic__alive"]["score"] == 0.0
@@ -293,7 +287,7 @@ def test_graylog_sidecars(monkeypatch, db):
 
     dc, sec = _section(db, "graylog", host_name="dc01")
     assert dc.ip_address == "10.4.0.10" and sec["agent_status"] == "online"
-    assert sec["data"]["collector_status"] == "failing" and sec["data"]["tags"] == ["dc", "windows"]
+    assert sec["data"]["collector_status"] == "failing" and "tags" not in sec["data"]
     assert _factors(dc)["graylog__collector_status"]["score"] == 1.0
     by = _factors(db.query(ITAsset).filter_by(host_name="proxy01").one())
     assert by["graylog__active"]["score"] == 1.0 and by["graylog__collector_status"]["score"] == 0.0
@@ -325,11 +319,11 @@ def test_splunk_metadata_hosts(monkeypatch, db):
     assert any(s.startswith("| metadata type=hosts index=*") for s in spl)
 
     web, sec = _section(db, "splunk", host_name="web01")
-    assert sec["data"]["first_seen"] == "2024-10-27T03:33:20+00:00" and sec["data"]["total_events"] == "48211"
-    assert {"last_event", "last_indexed"} <= set(sec["data"])
+    assert set(sec["data"]) == {"last_event"}                               # risk fields only (owner rule 2026-12-22)
     ip_host = db.query(ITAsset).filter_by(ip_address="10.9.0.4").one()          # an address-only host
     assert ip_host.host_name is None and ip_host.name == "10.9.0.4"
-    assert not [k for k in _factors(web) if k.startswith("splunk__")]
+    assert [k for k in _factors(web) if k.startswith("splunk__")] == ["splunk__last_event"]
+    assert _factors(web)["splunk__last_event"]["score"] == 0.0                   # logged a minute ago
 
 
 # ─── Rapid7 InsightIDR: POST /idr/v1/assets/_search ───────────────────
@@ -354,5 +348,5 @@ def test_insightidr_assets_match_by_name(monkeypatch, db):
     assert res.details["assets"] == {"devices": 2, "created": 1, "updated": 1}
     assert [c.query["size"] for c in m.requests_to("/idr/v1/assets/_search")] == ["1000", "1000"]
     db.refresh(known)
-    assert known.platform_properties["connector_rapid7_insightidr"]["data"] == {
-        "rrn": "rrn:uba:eu:6bcf:asset:83002c85d7c6", "name": "morbo.tor.acme.com"}
+    sec = known.platform_properties["connector_rapid7_insightidr"]
+    assert sec["record_id"] == "rrn:uba:eu:6bcf:asset:83002c85d7c6" and sec["data"] == {}   # no fields kept

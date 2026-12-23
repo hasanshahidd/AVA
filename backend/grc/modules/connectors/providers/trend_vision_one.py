@@ -13,10 +13,10 @@ GET /v3.0/endpointSecurity/endpoints/{agentGuid} per endpoint for what only the 
 (the only MAC source), os{}, description, recommendedActions, eppAgent engines / features / patterns.
 Optional Cyber Risk Exposure Management reads (need CREM credits and the role permission
 "Dashboards & Reports > Reports > Configure and download > View"; else noted on the sync):
-  * GET /v3.0/asrm/vulnerableDevices (top 200, nextLink): each device's CVE records -> the vulnerability
-    register (matched to the endpoint by device name, else IP) + counts;
-  * GET /v3.0/asrm/highRiskDevices (top 1000): the device risk score;
-  * GET /v3.0/asrm/attackSurfaceLocalApps (top 1000) + /{id}/devices: the installed applications per device.
+  * GET /v3.0/asrm/vulnerableDevices (top 200, nextLink): each device's CVE records, read only for how many
+    exploit attempts were seen on its open CVEs (matched to the endpoint by device name, else IP);
+  * GET /v3.0/asrm/highRiskDevices (top 1000): the device risk score.
+CVE lists and installed applications are not read into CAIVA: its own scans hold them (owner rule 2026-12-22).
 Reference: the public OpenAPI spec https://automation.trendmicro.com/sp-api-open-v3.0.json. Rate limits are
 counted per 60 s and not published; a 429 is retried after Retry-After.
 Regional bases: api.xdr.trendmicro.com (US), api.eu.xdr.trendmicro.com,
@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_BASE = "https://api.xdr.trendmicro.com"
 _DEVICE_TOP = 1000  # documented maximum `top` of the endpoint list
 _CREM_TOP = 200     # documented maximum `top` of asrm/vulnerableDevices
-_APPS_TOP = 1000    # documented maximum `top` of asrm/highRiskDevices and attackSurfaceLocalApps
+_RISKY_TOP = 1000   # documented maximum `top` of asrm/highRiskDevices
 _CVE_CLOSED = {"closed", "mitigated"}
 
 
@@ -130,58 +130,25 @@ class TrendVisionOneAdapter(SiemAdapter):
             f"{base}/vulnerableDevices", {"top": _CREM_TOP}, SYNC_LIMITS["devices"], "vulnerable devices"),
             empty_is_unknown=False)
         risky = rep.optional_report(self, "high-risk devices", lambda: self._items(
-            f"{base}/highRiskDevices", {"top": _APPS_TOP}, SYNC_LIMITS["devices"], "high-risk devices"),
+            f"{base}/highRiskDevices", {"top": _RISKY_TOP}, SYNC_LIMITS["devices"], "high-risk devices"),
             empty_is_unknown=False)
-        self._apps_scope = None
-        apps = rep.optional_report(self, "local applications", lambda: self._local_apps(base), kind="software")
         unmatched: Dict[str, int] = {}
 
-        def by_device(rows: Optional[List[Dict[str, Any]]], what: str, name_key: str, ip_key: str) -> Dict[str, Any]:
+        def by_device(rows: Optional[List[Dict[str, Any]]], what: str) -> Dict[str, Any]:
             out: Dict[str, List[Dict[str, Any]]] = {}
             for r in rows or []:
-                dev = match(r.get(name_key), r.get(ip_key))
+                dev = match(r.get("deviceName"), r.get("ip"))
                 if dev is None:
                     unmatched[what] = unmatched.get(what, 0) + 1
                 else:
                     out.setdefault(dev, []).append(r)
             return out
-        cves = by_device(vuln, "vulnerable devices", "deviceName", "ip")
-        scores = by_device(risky, "high-risk devices", "deviceName", "ip")
-        progs = by_device(apps, "local applications", "name", "ipAddresses")
+        cves = by_device(vuln, "vulnerable devices")
+        scores = by_device(risky, "high-risk devices")
         self.unmatched.update(unmatched)
-        cut_apps = rep.truncated(self, "local applications")
-        scope = None if cut_apps or apps is None else self._apps_scope  # the apps this sync read, when not all
-        # cut off, or a row we could not place (its device may be one of ours): never read as "fixed"
-        cut_vulns = vuln is not None and (len(vuln) >= SYNC_LIMITS["devices"] or bool(unmatched.get("vulnerable devices")))
-        if cut_vulns:
-            self.read_notes["vulnerable devices"] = "truncated"
         for d in devices:
             _attach(d, [c for row in cves.get(d.device_id, []) for c in row.get("cveRecords") or []]
-                    if vuln is not None else None,
-                    (scores.get(d.device_id) or [None])[0], None if cut_apps or apps is None
-                    else progs.get(d.device_id, [] if scope is not None else None))
-            d.vulnerabilities_complete = not cut_vulns  # a cut-off list never closes the CVEs it did not reach
-            if scope is not None:  # only these apps were read: the device's other programs and app count stay
-                d.software_scope, d.partial = scope, True
-                d.raw.get("crem", {}).pop("applications", None)
-
-    def _local_apps(self, base: str) -> List[Dict[str, Any]]:
-        """attackSurfaceLocalApps lists apps, not devices: each app's /devices rows, tagged with the app. One call
-        per app, so a share of the apps each sync (cursor "local applications per app"); when not all were read,
-        self._apps_scope = the names of the ones read (the devices' other programs stay)."""
-        out: List[Dict[str, Any]] = []
-        apps = self._items(f"{base}/attackSurfaceLocalApps", {"top": _APPS_TOP}, SYNC_LIMITS["software"],
-                           "local applications")
-        rot = rep.rotation(self, "local applications per app", apps, key=lambda a: a.get("id"))
-        for app in rot:
-            for dev in self._items(f"{base}/attackSurfaceLocalApps/{quote(str(app.get('id')), safe='')}/devices",
-                                   None, SYNC_LIMITS["software"], "local application devices"):
-                out.append({**dev, "_app": app})
-            if len(out) >= SYNC_LIMITS["software"]:
-                break
-        if not rep.finish(self, rot):
-            self._apps_scope = {str(a.get("name")) for a in rot.order[:rot.done] if a.get("name")}
-        return out[:SYNC_LIMITS["software"]]
+                    if vuln is not None else None, (scores.get(d.device_id) or [None])[0])
 
     def _details(self, guid: Any) -> Optional[Dict[str, Any]]:
         """GET /v3.0/endpointSecurity/endpoints/{agentGuid} (Endpoint Inventory view); None stops further
@@ -221,32 +188,13 @@ class TrendVisionOneAdapter(SiemAdapter):
         return items[:limit]
 
 
-def _attach(d: EndpointDevice, cve_records: Optional[List[Dict[str, Any]]], risky: Optional[Dict[str, Any]],
-            apps: Optional[List[Dict[str, Any]]]) -> None:
-    """The CREM reads onto the device: its own record (Vision One page) + the agent's shapes."""
+def _attach(d: EndpointDevice, cve_records: Optional[List[Dict[str, Any]]], risky: Optional[Dict[str, Any]]) -> None:
+    """The CREM reads onto the device's own record (Vision One page): exploit attempts on its open CVEs + risk score."""
     if cve_records is not None:
         open_ = [c for c in cve_records if str(c.get("mitigationStatus") or "").lower() not in _CVE_CLOSED]
-        d.vulnerabilities = [_crem_cve(c) for c in open_]
-        d.raw["crem"] = {**(rep.cve_summary(d.vulnerabilities) or {}),
-                         "exploit_attempts": sum(int(c.get("exploitAttemptCount") or 0) for c in open_),
-                         "high_exploit_activity": sum(1 for c in open_ if str(c.get("globalExploitActivityLevel") or "").lower() == "high"),
-                         "cves": sorted({c["cve"] for c in d.vulnerabilities if c["cve"]})}
+        d.raw["crem"] = {"exploit_attempts": sum(int(c.get("exploitAttemptCount") or 0) for c in open_)}
     if risky:
         d.raw.setdefault("crem", {})["risk_score"] = risky.get("riskScore")
-    if apps is not None:
-        d.software = [rep.program(a["_app"].get("name"), a["_app"].get("version"), a["_app"].get("vendor"),
-                                  "trend_vision_one", install_date=a.get("installedDateTime"),
-                                  path=a.get("installedFilePath")) for a in apps if (a.get("_app") or {}).get("name")]
-        d.raw.setdefault("crem", {})["applications"] = len(d.software)
-
-
-def _crem_cve(c: Dict[str, Any]) -> Dict[str, Any]:
-    kbs = ((c.get("mitigationOption") or {}).get("windowsRemediations") or {}).get("minimalKbs") or []
-    fix = ", ".join(str(k.get("kbId")) for k in kbs if isinstance(k, dict) and k.get("kbId")) or None
-    comps = c.get("affectedComponents") or []
-    return rep.cve(c.get("id"), software=", ".join(str(x) for x in comps[:3]), cvss=c.get("cvssScore"),
-                   severity=c.get("eventRiskLevel"), exploitability=c.get("globalExploitActivityLevel"), fix=fix,
-                   first_seen=c.get("publishedDateTime"))
 
 
 def _merge(detail: Dict[str, Any], listed: Dict[str, Any]) -> Dict[str, Any]:

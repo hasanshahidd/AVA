@@ -4,11 +4,10 @@ Reads devices via `GET /api/1.0/devices/all/?offset=&limit=` (HTTP Basic) →
 `{"Devices": [...], "total_count": N}`; each device carries `ip_addresses`
 and `mac_addresses` lists, `serial_no`, `hw_model`, `manufacturer`, `os` /
 `osver`, `type`, `service_level` (Device42's environment: Production, QA...),
-`in_service`, `customer` (the owning department) and `building`. Also read, each optional:
-software in use (`GET /api/1.0/software_details/` -> software, version, vendor, device_id /
-device, install_date, first_detected, last_updated) as the host's program list, and the
+`in_service`, `customer` (the owning department) and `building`. Also read, optional: the
 hardware models (`GET /api/2.0/hardwares/` -> hardware_models[].end_of_life_date /
-end_of_support_date) joined on the device's hw_model_id. Pull-only.
+end_of_support_date) joined on the device's hw_model_id. Software in use is not read: connectors
+bring risk fields only, CAIVA's own scans give software. Pull-only.
 
 API reference: https://api.device42.com/#!/Devices/getDevicesAll
 """
@@ -47,7 +46,7 @@ class Device42Adapter(CmdbAdapter):
         seen: set = set()
         while len(out) < kit.EXTRA_ROWS:
             rows = [r for r in self._get(path, {"offset": len(out), "limit": _PAGE}).get(key) or [] if isinstance(r, dict)]
-            ident = lambda r: (r.get("id"), r.get("device_id"), r.get("software_id"), r.get("hardware_id"))  # noqa: E731
+            ident = lambda r: (r.get("id"), r.get("hardware_id"))  # noqa: E731
             new = [r for r in rows if ident(r) not in seen]
             seen.update(ident(r) for r in new)
             out.extend(new)
@@ -72,28 +71,16 @@ class Device42Adapter(CmdbAdapter):
             if not rows or (total is not None and len(devices) >= int(total)):
                 break
         devices = devices[:limit]
-        ids = {str(d.get("device_id") or d.get("id")) for d in devices}
-        by_name = {str(d.get("name")).lower(): str(d.get("device_id") or d.get("id")) for d in devices if d.get("name")}
-        sw_rows = kit.extra_read(self, "software in use (software_details)",
-                                 lambda: self._list("/api/1.0/software_details/", "software_details"))
-        sw = kit.group(sw_rows or [], lambda r: str(r.get("device_id")) if str(r.get("device_id")) in ids
-                       else by_name.get(str(r.get("device") or "").lower()), ids, self, "software in use")
         models = kit.extra_read(self, "hardware model end of life (hardwares)",
                                 lambda: self._list("/api/2.0/hardwares/", "hardware_models"))
         eol = {str(m.get("hardware_id") or m.get("id")): m for m in models or []}
         cis = []
         for d in devices:
-            did, rec = str(d.get("device_id") or d.get("id")), dict(d)
+            rec = dict(d)
             m = eol.get(str(d.get("hw_model_id")))
             if m:
                 rec.update({k: m[k] for k in ("end_of_life_date", "end_of_support_date") if m.get(k)})
-            installed = sw.get(did) if sw_rows is not None else None
-            if installed is not None:
-                rec["software_in_use"] = len(installed)
-            ci = _to_ci(rec)
-            ci.software = kit.programs(installed, lambda r: kit.program(r.get("software"), r.get("version"),
-                                                                       r.get("vendor"), "device42"))
-            cis.append(ci)
+            cis.append(_to_ci(rec))
         return cis
 
 

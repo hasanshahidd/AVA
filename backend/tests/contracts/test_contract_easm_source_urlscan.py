@@ -72,8 +72,9 @@ def test_newest_result_keeps_a_request_summary_without_cookies(urlscan, monkeypa
                               {"request": {"type": "Script", "request": {"url": "https://cdn.example/x.js"}},
                                "response": {"response": {"status": 404}}}]}})
     card = collect(monkeypatch, "urlscan", {"api_key": KEY})["h0.bank.com"]["raw"]["connectors"]["urlscan"]
-    assert (card["data"]["request_count"], card["data"]["failed_request_count"]) == (2, 1)
-    assert card["data"]["request_types"] == ["Document", "Script"]
+    assert card["data"] == {"overall_score": 0}  # Risk Posture fields only; the summary stays in the raw record
+    assert (card["raw"]["request_count"], card["raw"]["failed_request_count"]) == (2, 1)
+    assert card["raw"]["request_types"] == ["Document", "Script"]
     first = card["raw"]["requests"][0]
     assert first == {"url": "https://h0.bank.com/", "method": "GET", "type": "Document", "status": 200,
                      "mime_type": "text/html", "protocol": "h2", "ip": "198.51.100.0", "port": 443, "size": 1200,

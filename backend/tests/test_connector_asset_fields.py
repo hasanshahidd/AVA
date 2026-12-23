@@ -103,7 +103,8 @@ def test_defender_devices_land_on_assets_with_vendor_fields(mde, db):
     assert (sec["status"], sec["source"], sec["label"], sec["category"], sec["record_id"]) == (
         "discovered", "connector", "Microsoft Defender for Endpoint", "edr", "m1")
     assert sec["data"]["risk_score"] == "High" and sec["data"]["av_status"] == "Disabled"
-    assert sec["data"]["device_group"] == "Finance" and sec["data"]["tags"] == ["pci"]
+    assert sec["data"]["health"] == "Active"
+    assert "device_group" not in sec["data"] and "tags" not in sec["data"]   # owner rule 2026-12-22: risk fields only
     assert (sec["agent_status"], sec["isolated"]) == ("online", False)
     assert "ipAddresses" not in sec["data"]                          # only registered fields, never the whole record
     assert known.os_version == "Windows 11 23H2 (agent)"            # agent value wins
@@ -201,9 +202,10 @@ def test_crowdstrike_nested_policy_fields_score_and_fill_hardware(cs, db):
     assert res.success, res.errors
     a = db.query(ITAsset).one()
     d = a.platform_properties["connector_crowdstrike"]["data"]
-    assert (d["prevention_applied"], d["rfm"], d["product_type"], d["domain"]) == (False, "yes", "Server", "bank.local")
+    assert (d["prevention_applied"], d["rfm"]) == (False, "yes")
+    assert "product_type" not in d and "domain" not in d                     # asset details come from CAIVA's own scans
     assert "last_login_user" not in str(d)                                    # personal data is not kept
-    assert (a.manufacturer, a.model, a.serial_number) == ("Dell Inc.", "PowerEdge R650", "SN1")
+    assert (a.manufacturer, a.model, a.serial_number) == (None, None, "SN1")   # serial = identity; maker/model from scans
     cat = tel.catalog()
     by = {f["factor"]: f for f in tel.asset_telemetry(a, {"now": datetime.utcnow(), "by_asset": {}},
                                                      tel.default_config(cat), cat=cat)["factors"]}
@@ -233,8 +235,7 @@ def test_cmdb_writes_its_section_and_keeps_the_marker(sdm, db):
     a = db.query(ITAsset).one()
     assert a.platform_properties["cmdb"]["broadcom_cmdb"]["ci_type"] == "Server"      # push-back marker unchanged
     sec = a.platform_properties["connector_broadcom_cmdb"]
-    assert (sec["category"], sec["data"]["ci_type"], sec["data"]["status"], sec["data"]["family"]) == (
-        "cmdb", "Server", "Active", "Hardware.Server")
+    assert sec["category"] == "cmdb" and "family" not in sec["data"]          # only Risk Posture fields are kept
     assert [r.changes["detail"] for r in db.query(AuditLog).all()] == ["Asset created from Broadcom CMDB"]
 
 
@@ -294,7 +295,7 @@ def test_reported_by_facets_and_field_filter(mde, monkeypatch):
     f = facet_counts(s, [1])
     assert f["reported_by"] == {"defender": {"label": "Microsoft Defender for Endpoint", "category": "edr", "count": 2}}
     assert f["connector_fields"]["defender.risk_score"]["values"] == {"High": 1, "SomethingNew": 1}
-    assert f["connector_fields"]["defender.device_group"]["values"] == {"Finance": 1}
+    assert f["connector_fields"]["defender.health"]["values"] == {"Active": 2}
     assert s.query(ITAsset).filter(section_present("defender")).count() == 2
     hits = s.query(ITAsset).filter(field_equals("defender", "risk_score", "High")).all()
     assert [a.host_name for a in hits] == ["ws1.bank.local"]
@@ -381,7 +382,8 @@ def test_connector_host_lands_in_the_same_shape_as_an_agent_host(db):
                                      columns={"os_version": "Windows11", "primary_mac": "90CCDF1CC690"}, raw=raw)[0]
 
     a = sync()
-    assert (a.os_version, a.os_family, a.os_normalized, a.os_build) == ("Windows 11", "windows", "windows-11-26H2", "26H2")
+    # the Windows release (Defender's "version") is no longer kept (owner rule 2026-12-22): the build comes from scans
+    assert (a.os_version, a.os_family, a.os_normalized, a.os_build) == ("Windows 11", "windows", "windows-11", None)
     assert a.primary_mac == "90:cc:df:1c:c6:90"
     # values this connector stored before it shaped them are corrected in place
     a.os_version, a.primary_mac = "Windows11", "90CCDF1CC690"

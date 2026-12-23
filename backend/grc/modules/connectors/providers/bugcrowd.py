@@ -1,8 +1,9 @@
 """Bugcrowd adapter — bug-bounty / pentest inbound.
 
-Pulls submissions Bugcrowd's triage team validated (state triaged, unresolved
-or resolved) and maps each to an ExploitConfirmation, the same signal the other
-pen-test adapters feed.
+Pulls submissions Bugcrowd's triage team validated and not yet fixed (state
+triaged or unresolved) and maps each to an ExploitConfirmation, the same signal
+the other pen-test adapters feed. Every sync reads them all: the list is the
+whole open set, so a submission resolved since stops counting on the asset.
 
 Auth: `Authorization: Token <username>:<password>` with an API credential from
 Bugcrowd → Profile → API Credentials, and
@@ -22,13 +23,13 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, FETCH_TIMEOUT, cves_in, finding_of, finding_severity, host_of, note_read, ok, parse_ts, probe
+from ._adapter_kit import FETCH_TIMEOUT, cves_in, finding_of, finding_severity, host_of, note_read, ok, parse_ts, probe
 
 logger = logging.getLogger(__name__)
 
 VENDOR = "Bugcrowd"
 API = "https://api.bugcrowd.com"
-VALIDATED_STATES = ("triaged", "unresolved", "resolved")
+VALIDATED_STATES = ("triaged", "unresolved")  # open; "resolved" = fixed
 _PAGE = 100
 _INCLUDE = "cvss_vector,target"  # documented include= values that describe the finding, not a person
 SEVERITY = {1: "critical", 2: "high", 3: "medium", 4: "low", 5: "info"}  # P1..P5
@@ -49,7 +50,7 @@ class BugcrowdAdapter(PenTestAdapter):
         return probe(VENDOR, lambda: ok(VENDOR, self._get({"page[limit]": 1}), "submission list"))
 
     def fetch_exploits(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[ExploitConfirmation]:
-        since = aware(since)
+        self.open_scope = None
         out: List[ExploitConfirmation] = []
         page = 0
         while True:
@@ -66,16 +67,14 @@ class BugcrowdAdapter(PenTestAdapter):
             rows = body.get("data") or []
             included = {(i.get("type"), str(i.get("id"))): i for i in body.get("included") or [] if isinstance(i, dict)}
             for s in rows:
-                conf = _to_confirmation(_with_included(s, included))
-                if since and conf.timestamp < since:
-                    return out  # sorted newest-first: everything after this is older
                 if (s.get("attributes") or {}).get("state") in VALIDATED_STATES:
-                    out.append(conf)
+                    out.append(_to_confirmation(_with_included(s, included)))
                     if len(out) >= limit:
                         return out
             if len(rows) < _PAGE:
                 break
             page += 1
+        self.open_scope = "all"  # every open submission was read
         return out
 
 
@@ -115,8 +114,8 @@ META = ProviderMeta(
     provider="bugcrowd",
     label="Bugcrowd",
     category="pentest",
-    description="Pull Bugcrowd submissions validated by Bugcrowd triage (triaged, unresolved, "
-                "resolved). Confirmed findings boost the linked vulnerabilities' priority.",
+    description="Pull open Bugcrowd submissions validated by Bugcrowd triage (triaged, unresolved). "
+                "Confirmed findings boost the linked vulnerabilities' priority.",
     auth_method="token",
     fields=[
         ProviderField(key="api_username", label="API username", kind="text", required=True,

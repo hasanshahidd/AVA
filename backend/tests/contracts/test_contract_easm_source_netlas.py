@@ -65,7 +65,7 @@ def test_host_summary_per_name(netlas, monkeypatch):
         "source": []})
     obs = collect(monkeypatch, "netlas", {"api_key": KEY})
     card = obs["h7.bank.com"]["raw"]["connectors"]["netlas"]
-    assert card["data"]["host_ports"] == [443] and card["data"]["host_software"] == ["Nginx"]
+    assert "host_ports" not in card["data"] and "host_software" not in card["data"]  # risk fields only
     assert (card["data"]["ioc_count"], card["data"]["ioc_tags"]) == (1, ["malware"])
     assert card["raw"]["host"]["type"] == "domain"
     assert len(m.requests_to(r"/api/host/.*")) == 25           # every name, the attacker's name never asked

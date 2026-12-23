@@ -138,18 +138,16 @@ def write_section(asset, *, provider: str, label: str, category: str, connection
                   extra: Optional[Dict[str, Any]] = None, raw: Optional[Dict[str, Any]] = None,
                   partial: bool = False) -> None:
     """Replace this provider's section on the asset (a new dict, so the JSON column is marked dirty).
-    `raw` is the vendor's whole record: kept flattened in `all_fields` so nothing it sends is lost.
+    `raw` is not kept: owner rule 2026-12-22, only the template fields (risk + show-only) land on the asset.
     `partial`: this sync read only part of the record, so every earlier field it lacks is kept."""
     props = dict(getattr(asset, "platform_properties", None) or {})
     old = props.get(section_key(provider)) if partial else None
     old = old if isinstance(old, dict) else {}
-    fields = {**(old.get("all_fields") or {}), **(flatten_record(raw) if isinstance(raw, dict) and raw else {})}
     props[section_key(provider)] = {
         "status": "discovered", "source": "connector", "provider": provider, "label": label,
         "category": category, "connection_id": connection_id, "record_id": record_id,
         "last_seen": _iso(last_seen), "synced_at": datetime.now(timezone.utc).isoformat(),
         "data": {**(old.get("data") or {}), **(data or {})}, **(extra or {}),
-        **({"all_fields": dict(list(fields.items())[-_MAX_ALL_FIELDS:])} if fields else {}),
     }
     asset.platform_properties = props
 

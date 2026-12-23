@@ -1,5 +1,6 @@
-"""Defender's extra reports (antivirus health, software inventory, open CVEs) land where the host agent puts
-the same data: platform_properties.defender, detected_software_json and the vulnerability register.
+"""Defender's extra reports: antivirus health lands where the host agent puts it (platform_properties.defender);
+the software export only gives an end-of-support count. Owner rule 2026-12-22: the program list and the CVE export
+are no longer read (CAIVA's own scans bring them), so nothing reaches detected_software_json or the register.
 
 Real HTTP against the strict vendor mock (an unknown path / query parameter fails the request), the real sync
 runner and a real SQLAlchemy session. The register writer itself (_write_rows, Postgres-only) is captured.
@@ -65,7 +66,7 @@ def register(monkeypatch):
     return got
 
 
-def _mde(monkeypatch, *, software=True, cves=True):
+def _mde(monkeypatch, *, software=True):
     def auth(r):
         return r.headers.get("authorization") == "Bearer tok1"
 
@@ -80,9 +81,6 @@ def _mde(monkeypatch, *, software=True, cves=True):
     if software:  # without the route the mock answers 404, like an app that lacks Software.Read.All
         m.route("GET", "/api/machines/SoftwareInventoryByMachine", auth=auth, query={"pageSize"},
                 reply=lambda r: {"value": SOFTWARE})
-    if cves:
-        m.route("GET", "/api/machines/SoftwareVulnerabilitiesByMachine", auth=auth, query={"pageSize"},
-                reply=lambda r: {"value": CVES})
     m.start(monkeypatch)
     return m
 
@@ -108,25 +106,12 @@ def test_defender_reports_land_where_the_agent_puts_them(monkeypatch, db, regist
     assert av["status"] == "discovered" and av["source"] == "connector"
     assert av["data"]["antivirus_enabled"] is True and av["data"]["signature_age_days"] == 10
     data = pp["connector_defender"]["data"]
-    assert (data["av_signatures_current"], data["open_cves"], data["critical_cves"], data["programs"],
-            data["end_of_support_programs"]) == ("False", 2, 1, 2, 1)
-    names = {s["name"] for s in a.detected_software_json}
-    assert {"Google Chrome", "Microsoft Office"} <= names
-    assert all(s["source"] == "defender" for s in a.detected_software_json)
-    rows = register["rows"]
-    assert sorted(r["cve_id"] for r in rows) == ["CVE-2026-0001", "CVE-2026-0002"]
-    assert {r["fields"]["source"] for r in rows} == {"connector:defender"}
-    assert next(r for r in rows if r["cve_id"] == "CVE-2026-0001")["fields"]["severity"] == "critical"  # CVSS 9.8
-    assert register["closed"] and res.details["extra_reads"]["vulnerabilities"] == "2 rows"
-    assert res.details["assets"]["vulnerabilities"] == 2
-
-    register["rows"].clear()                                    # same CVEs next sync: nothing rewritten
-    m = _mde(monkeypatch)
-    try:
-        assert _sync(db).success
-    finally:
-        m.stop()
-    assert register["rows"] == []
+    assert (data["av_signatures_current"], data["end_of_support_programs"]) == ("False", 1)
+    assert "open_cves" not in data and "programs" not in data
+    assert not a.detected_software_json                         # the program list is not kept
+    # the CVE export is not requested (the strict mock would 404 it) and nothing reaches the register
+    assert "vulnerabilities" not in res.details.get("extra_reads", {})
+    assert register["rows"] == [] and register["closed"] == [] and register["closed_all"] == []
 
 
 def test_a_refused_report_leaves_the_asset_as_it_was(monkeypatch, db, register):
@@ -137,7 +122,7 @@ def test_a_refused_report_leaves_the_asset_as_it_was(monkeypatch, db, register):
                                                                                    "realtime_protection": False}}})
     db.add(a)
     db.commit()
-    m = _mde(monkeypatch, software=True, cves=False)
+    m = _mde(monkeypatch, software=False)
     try:
         res = _sync(db)
     finally:
@@ -146,8 +131,9 @@ def test_a_refused_report_leaves_the_asset_as_it_was(monkeypatch, db, register):
     db.refresh(a)
     assert a.detected_software_json == agent_sw                 # the agent's list wins
     assert a.platform_properties["defender"]["data"] == {"antivirus_enabled": True, "realtime_protection": False}
+    assert "end_of_support_programs" not in a.platform_properties["connector_defender"]["data"]
     assert register["rows"] == [] and register["closed_all"] == []
-    assert res.details["extra_reads"]["vulnerabilities"].startswith("not read")
+    assert res.details["extra_reads"]["software inventory"].startswith("not read")
 
 
 def test_passive_defender_drops_only_the_block_it_wrote():
@@ -161,11 +147,12 @@ def test_passive_defender_drops_only_the_block_it_wrote():
 
 
 def test_an_analysts_decision_and_another_sources_cve_are_kept(db, register):
-    from grc.modules.connectors.providers.defender import _cve
+    from grc.modules.connectors.providers._device_reports import cve
     a = ITAsset(tenant_id=1, name="WS1", asset_type="workstation")
     db.add(a)
     db.commit()
-    cves = [_cve(c) for c in CVES]
+    cves = [cve(c["cveId"], software=c["softwareName"], vendor=c["softwareVendor"], version=c["softwareVersion"],
+                severity=c["vulnerabilitySeverityLevel"], cvss=c.get("cvssScore")) for c in CVES]
     connector_asset.write_connector_vulns(db, tenant_id=1, provider="defender", label="Defender",
                                           batches=[(a, "ws1", cves)], complete=True)
     first = {r["cve_id"]: r["vid"] for r in register["rows"]}
@@ -177,21 +164,6 @@ def test_an_analysts_decision_and_another_sources_cve_are_kept(db, register):
     (row,) = register["rows"]                                   # 0002 is the agent's already: not added twice
     assert row["cve_id"] == "CVE-2026-0001"
     assert "status" not in row["fields"] and "severity" not in row["fields"]   # the decision stays
-
-
-def test_an_empty_vulnerability_export_wipes_nothing(monkeypatch, db, register):
-    global CVES
-    saved, CVES = CVES, []
-    try:
-        m = _mde(monkeypatch)
-        try:
-            res = _sync(db)
-        finally:
-            m.stop()
-    finally:
-        CVES = saved
-    assert res.details["extra_reads"]["vulnerabilities"].startswith("empty")
-    assert register["closed_all"] == [] and register["rows"] == []
 
 
 def test_the_sync_history_keeps_the_worst_events_when_there_are_many(monkeypatch):

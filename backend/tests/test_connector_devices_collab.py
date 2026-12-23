@@ -1,9 +1,9 @@
-"""Collaboration room / desk devices -> assets -> Risk Posture factors.
+"""Collaboration room / desk devices and chat servers: not read by the sync, never written on assets.
 
-Webex Control Hub devices, Zoom Rooms devices and Intune devices read through the Office 365 app,
-each over real HTTP against a strict vendor mock (tests/vendor_mock.py) shaped like the vendor's API
-reference, written by the real sync runner (collab branch) and scored by the real Risk Posture telemetry.
-A missing device scope (403) must leave the collab sync successful.
+Chat / e-mail connectors keep no asset fields (owner rule 22 Dec 2026), so the sync runner's collab branch
+skips fetch_devices. The adapters' device reads (Webex Control Hub, Zoom Rooms, Intune through Office 365,
+Mattermost / Rocket.Chat / Zulip servers) stay tested at adapter level against strict vendor mocks
+(tests/vendor_mock.py): no personal data in the record, no off-API links followed.
 """
 import os
 
@@ -22,8 +22,6 @@ from grc.modules.connectors.providers.office365 import Office365Adapter
 from grc.modules.connectors.providers.webex import WebexAdapter
 from grc.modules.connectors.providers.zoom import ZoomAdapter
 from grc.modules.connectors.registry import get_provider_meta
-from grc.modules.risk_posture import telemetry as tel
-from grc.services.connector_asset import score_value
 
 from tests.vendor_mock import VendorMock, bearer
 
@@ -45,16 +43,6 @@ def db(monkeypatch):
 def _conn(provider):
     return SimpleNamespace(id=7, tenant_id=1, category="collab", integration_type=provider,
                            provider_config={}, last_sync_at=None)
-
-
-def _factors(asset):
-    cat = tel.catalog()
-    t = tel.asset_telemetry(asset, {"now": datetime.utcnow(), "by_asset": {}}, tel.default_config(cat), cat=cat)
-    return {f["factor"]: f for f in t["factors"]}
-
-
-def _field(provider, key):
-    return next(f for f in get_provider_meta(provider).asset_fields if f.key == key)
 
 
 # ─── Webex ────────────────────────────────────────────────────────────
@@ -107,53 +95,6 @@ def _webex():
     return WebexAdapter(console_url=None, credentials={"access_token": "wx-tok"}, config={})
 
 
-def test_webex_devices_land_on_assets_and_score(monkeypatch, db):
-    known = ITAsset(tenant_id=1, name="old-dx80", asset_type="infrastructure", serial_number="FOC1923NVVN")
-    db.add(known)
-    db.commit()
-    m = _webex_mock(monkeypatch)
-    try:
-        res = sync_runner._dispatch_sync(_webex(), _conn("webex"), db)
-    finally:
-        m.stop()
-    assert res.success, res.errors
-    assert res.details["assets"] == {"devices": 2, "created": 1, "updated": 1}
-    assert [r.query.get("max") for r in m.requests_to("/v1/devices")] == ["100", "100"]
-
-    db.refresh(known)
-    sec = known.platform_properties["connector_webex"]
-    assert sec["category"] == "collab" and sec["record_id"] == "DEV-1"
-    data = sec["data"]
-    assert data["connection_status"] == "connected_with_issues" and data["upgrade_channel"] == "beta"
-    assert data["error_codes"] == ["sipprofileregistration"] and data["workspace_id"] == "WS-1"
-    assert data["last_seen"] == "2023-08-15T14:04:00.444Z" and data["active_interface"] == "wired"
-    assert "PERSON-SECRET" not in str(sec) and "sample_device@" not in str(sec)    # no personal data kept
-    assert data["workspace_name"] == "SFO-12 Board" and data["workspace_health"] == "warning"
-    assert data["calling_device_id"] == "CALL-1" and data["workspace_capacity"] == 12
-    assert "board-room@" not in str(sec) and "Jane" not in str(sec) and "board@bank" not in str(sec)
-    assert (known.ip_address, known.primary_mac, known.model) == ("10.20.0.31", "11:22:33:44:aa:ff", "Cisco Webex DX80")
-
-    by = _factors(known)
-    # measured (not stale) although lastSeen is old: the status is what Control Hub reports now
-    assert by["webex__connection_status"]["state"] == "measured"
-    assert by["webex__connection_status"]["score"] == 0.5
-    assert by["webex__workspace_health"]["score"] == 0.5 and by["webex__workspace_health"]["label"].startswith("Cisco Webex")
-    board = db.query(ITAsset).filter(ITAsset.serial_number == "FOC2222").one()
-    assert board.origin_source == "connector" and board.last_seen_source == "collab:webex"
-    assert _factors(board)["webex__connection_status"]["score"] == 1.0
-
-
-def test_webex_device_scope_missing_keeps_collab_sync_ok(monkeypatch, db):
-    m = _webex_mock(monkeypatch, devices_status=403)
-    try:
-        res = sync_runner._dispatch_sync(_webex(), _conn("webex"), db)
-    finally:
-        m.stop()
-    assert res.success and not res.errors
-    assert "403" in res.details["devices_error"]
-    assert db.query(ITAsset).count() == 0
-
-
 def test_webex_next_link_off_the_api_is_not_followed(monkeypatch):
     m = VendorMock("webexapis.com", "evil.example.com")
     m.route("GET", "/v1/devices", auth=bearer("wx-tok"), required={"max"},
@@ -165,12 +106,6 @@ def test_webex_next_link_off_the_api_is_not_followed(monkeypatch):
         m.stop()
     assert [d.device_id for d in devs] == ["DEV-2"] and len(m.requests_to("/v1/devices")) == 1
     assert all(c.host == "webexapis.com" for c in m.calls)
-
-
-def test_webex_scores_only_documented_status_values():
-    f = _field("webex", "connection_status")
-    assert score_value(f, "disconnected") == 1.0 and score_value(f, "connected") == 0.0
-    assert score_value(f, "offline_deep_sleep") is None and score_value(f, "unknown") is None
 
 
 # ─── Zoom Rooms ───────────────────────────────────────────────────────
@@ -230,54 +165,6 @@ def _zoom():
                        config={"zoom_account_id": "acc", "organiser_email": "sec@bank.example"}, oauth_tokens=dict(TOKENS))
 
 
-def test_zoom_room_devices_land_on_assets_and_score(monkeypatch, db):
-    m = _zoom_mock(monkeypatch)
-    try:
-        res = sync_runner._dispatch_sync(_zoom(), _conn("zoom"), db)
-    finally:
-        m.stop()
-    assert res.success, res.errors
-    assert res.details["assets"] == {"devices": 2, "created": 2, "updated": 0}
-    pc = db.query(ITAsset).filter(ITAsset.serial_number == "6NRN2A0").one()
-    sec = pc.platform_properties["connector_zoom"]
-    assert sec["data"] == {"status": "Offline", "device_type": "Zoom Rooms Computer", "room": "Board Room",
-                           "hostname": "ZR-BOARD", "ip_address": "10.30.0.12", "serial_number": "6NRN2A0",
-                           "device_id": "{0.0.1.00000000}.{eff76542-ac52-4c78-bd90-67f968bab16f}",
-                           "room_status": "Offline", "room_id": "R1", "location_id": "L1", "room_tags": ["TAG-1"],
-                           "app_version": "5.9.1 (2581)", "device_system": "Win10 Build 19043.1266",
-                           "firmware": "1.1.1", "manufacturer": "Poly", "model": "Studio X50",
-                           "mac_addresses": ["01-23-45-67-89-AB"], "room_type": "ZoomRoom", "room_capacity": 14,
-                           "room_calendar_id": "CAL-1", "room_hidden": False, "room_under_construction": False,
-                           "room_pro_device": True, "room_checkin": True, "waiting_room": False,
-                           "meeting_passcode": True, "scheduled_meeting_passcode": True,
-                           "encryption_type": "enhanced_encryption", "e2e_meetings": False, "auto_security": True,
-                           "remote_support": True, "weekly_restart": True, "offline_alert": True}
-    assert (pc.host_name, pc.ip_address, pc.primary_mac) == ("ZR-BOARD", "10.30.0.12", "01:23:45:67:89:ab")
-    assert (pc.manufacturer, pc.model) == ("Poly", "Studio X50")
-    assert "1315-2376" not in str(pc.platform_properties)                   # Zoom Room activation code dropped
-    assert "ROOM-PASS-9" not in str(pc.platform_properties) and "it-desk@" not in str(pc.platform_properties)
-    assert _factors(pc)["zoom__status"]["score"] == 1.0
-    assert _factors(pc)["zoom__waiting_room"]["score"] == 1.0 and _factors(pc)["zoom__meeting_passcode"]["score"] == 0.0
-    ctrl = db.query(ITAsset).filter(ITAsset.host_name == "ZR-BOARD-CTRL").one()
-    assert _factors(ctrl)["zoom__status"]["score"] == 0.0
-
-
-def test_zoom_rooms_scope_missing_keeps_collab_sync_ok(monkeypatch, db):
-    m = _zoom_mock(monkeypatch, rooms_status=403)
-    try:
-        res = sync_runner._dispatch_sync(_zoom(), _conn("zoom"), db)
-    finally:
-        m.stop()
-    assert res.success and not res.errors
-    assert "403" in res.details["devices_error"]
-    assert db.query(ITAsset).count() == 0
-
-
-def test_zoom_scores_only_documented_status_values():
-    f = _field("zoom", "status")
-    assert score_value(f, "Offline") == 1.0 and score_value(f, "Online") == 0.0 and score_value(f, "Busy") is None
-
-
 # ─── Office 365 (Intune managed devices through the same Graph app) ─────
 
 def _o365_mock(monkeypatch, *, devices_status=200):
@@ -307,37 +194,6 @@ def _o365_mock(monkeypatch, *, devices_status=200):
 def _o365():
     return Office365Adapter(console_url=None, credentials={"client_id": "c", "client_secret": "s"},
                             config={"ms_tenant_id": "t", "organiser_upn": "sec@bank.example"}, oauth_tokens=dict(TOKENS))
-
-
-def test_office365_intune_devices_land_on_assets_and_score(monkeypatch, db):
-    m = _o365_mock(monkeypatch)
-    try:
-        res = sync_runner._dispatch_sync(_o365(), _conn("office365"), db)
-    finally:
-        m.stop()
-    assert res.success, res.errors
-    a = db.query(ITAsset).filter(ITAsset.serial_number == "SN-O365").one()
-    sec = a.platform_properties["connector_office365"]
-    assert sec["data"]["compliance"] == "noncompliant" and sec["data"]["encrypted"] is False
-    assert "jane" not in str(sec).lower()                                   # no UPN / e-mail / user name
-    by = _factors(a)
-    assert by["office365__compliance"]["score"] == 1.0 and by["office365__encrypted"]["score"] == 1.0
-    assert by["office365__jailbroken"]["score"] == 0.0
-    # per-device GET (batched): the fields the list leaves empty, and nothing personal asked for
-    assert sec["data"]["ethernet_mac"] == "AABBCCDDEEFF" and sec["data"]["memory"] == 17179869184
-    asked = [q["url"] for c in m.requests_to(r"/v1\.0/\$batch", "POST") for q in c.json["requests"]]
-    assert asked == ["/deviceManagement/managedDevices/md-1?$select=id,ethernetMacAddress,physicalMemoryInBytes"]
-    assert res.details["extra_reads"]["Intune device details"] == "1 of 1 read"
-
-
-def test_office365_intune_permission_missing_keeps_collab_sync_ok(monkeypatch, db):
-    m = _o365_mock(monkeypatch, devices_status=403)
-    try:
-        res = sync_runner._dispatch_sync(_o365(), _conn("office365"), db)
-    finally:
-        m.stop()
-    assert res.success and not res.errors
-    assert "403" in res.details["devices_error"]
 
 
 # ─── Self-hosted chat servers: Mattermost, Rocket.Chat, Zulip ──────────
@@ -509,66 +365,6 @@ def _mm(url="https://mm.bank.example"):
     return MattermostAdapter(console_url=url, credentials={"access_token": "mm-tok"}, config={})
 
 
-def test_mattermost_cluster_nodes_land_on_assets_and_score(monkeypatch, db):
-    m = _mm_mock(monkeypatch)
-    try:
-        res = sync_runner._dispatch_sync(_mm(), _conn("mattermost"), db)
-    finally:
-        m.stop()
-    assert res.success, res.errors
-    assert res.details["assets"] == {"devices": 2, "created": 2, "updated": 0}
-    a = db.query(ITAsset).filter(ITAsset.host_name == "mm-app-1").one()
-    assert a.ip_address == "10.40.0.11" and a.last_seen_source == "collab:mattermost"
-    sec = a.platform_properties["connector_mattermost"]
-    assert sec["record_id"] == "node-a" and sec["data"]["version"] == "10.5.2" and sec["data"]["license_sku"] == "enterprise"
-    assert "Jane" not in str(sec) and "jane@" not in str(sec)              # licence contact is personal
-    assert "GOOGLE-KEY-SECRET" not in str(sec)                              # API keys handed to clients
-    assert sec["data"]["users_monthly_active"] == 420 and sec["data"]["file_bytes"] == 123456789
-    assert res.details["reports"]["audits"]["count"] == 1 and "SESSION-SECRET" not in str(res.details)
-    assert res.details["extra_reads"]["audits"] == "1 rows"
-    # support packet: the node's own diagnostics.yaml, read in memory; logs never unpacked
-    sp = sec["data"]
-    assert a.os_version and "ubuntu" in a.os_version.lower()
-    assert (sp["os_id"], sp["kernel"], sp["db_type"], sp["db_version"]) == ("ubuntu", "5.15.0-125-generic", "postgres", "16.4")
-    assert sp["cluster_leader"] is True and sp["memory_mb"] == 32096 and sp["config_store"] == "database"
-    assert sp["ldap_server"] == "Microsoft Active Directory" and sp["tls_cert_expires"].startswith("2025-01-01")
-    assert sec["all_fields"]["support_packet.server.hostname"] == "mm-app-1"
-    assert db.query(ITAsset).filter(ITAsset.host_name == "mm-app-2").one().platform_properties[
-        "connector_mattermost"]["data"]["cluster_leader"] is False
-    assert res.details["extra_reads"]["support packet"] == "read"
-    by = _factors(a)
-    assert by["mattermost__server_status"]["score"] == 0.0 and by["mattermost__filestore_status"]["score"] == 1.0
-    assert by["mattermost__runs_as_root"]["score"] == 1.0 and by["mattermost__enforce_mfa"]["score"] == 0.5
-    assert by["mattermost__open_server"]["score"] == 0.5 and by["mattermost__public_links"]["score"] == 0.0
-    assert by["mattermost__audit_logging"]["score"] == 1.0 and by["mattermost__tls_cert_expires"]["score"] == 1.0
-
-
-def test_mattermost_plain_bot_token_lands_the_server_url(monkeypatch, db):
-    m = _mm_mock(monkeypatch, cluster_status=403)
-    try:
-        res = sync_runner._dispatch_sync(_mm(), _conn("mattermost"), db)
-    finally:
-        m.stop()
-    assert res.success and not res.errors and "devices_error" not in res.details
-    assert res.details["extra_reads"]["audits"].startswith("not read: ")      # no read_audits: a note, not a failure
-    assert res.details["extra_reads"]["support packet"].startswith("not read: ")  # no console permission / licence
-    assert "reports" not in res.details
-    a = db.query(ITAsset).one()
-    assert a.host_name == "mm.bank.example" and a.platform_properties["connector_mattermost"]["record_id"] == "mm.bank.example"
-
-
-def test_mattermost_device_failure_keeps_messaging_sync_ok(monkeypatch, db):
-    m = VendorMock("mm.bank.example")
-    m.route("GET", "/api/v4/users/me", auth=bearer("mm-tok"), reply={"id": "U1"})
-    m.start(monkeypatch)                                                  # no server routes: 404s
-    try:
-        res = sync_runner._dispatch_sync(_mm(), _conn("mattermost"), db)
-    finally:
-        m.stop()
-    assert res.success and not res.errors and "404" in res.details["devices_error"]
-    assert db.query(ITAsset).count() == 0
-
-
 def test_vendor_cloud_chat_servers_are_not_assets(monkeypatch):
     from grc.modules.connectors.providers.rocketchat import RocketChatAdapter
     from grc.modules.connectors.providers.zulip import ZulipAdapter
@@ -616,8 +412,7 @@ RC_INSTANCES = {"success": True, "instances": [{"address": "10.50.0.5", "broadca
                                                                    "extraInformation": {"host": "10.50.0.5", "port": "3000"}}}]}
 
 
-def test_rocketchat_server_lands_on_an_asset(monkeypatch, db):
-    from grc.modules.connectors.providers.rocketchat import RocketChatAdapter
+def _rc_mock(monkeypatch):
     m = VendorMock("chat.bank.example")
     m.route("GET", "/api/v1/me", reply={"_id": "UID1", "username": "caiva"})
     m.route("GET", "/api/v1/statistics", auth=lambda r: r.headers.get("x-auth-token") == "rc-tok", query=set(),
@@ -625,20 +420,13 @@ def test_rocketchat_server_lands_on_an_asset(monkeypatch, db):
     m.route("GET", "/api/info", reply=RC_INFO)
     m.route("GET", "/api/v1/instances.get", auth=lambda r: r.headers.get("x-auth-token") == "rc-tok", reply=RC_INSTANCES)
     m.start(monkeypatch)
-    try:
-        res = sync_runner._dispatch_sync(RocketChatAdapter(console_url="https://chat.bank.example",
-                                                           credentials={"auth_token": "rc-tok", "user_id": "UID1"},
-                                                           config={}), _conn("rocketchat"), db)
-    finally:
-        m.stop()
-    assert res.success, res.errors
-    a = db.query(ITAsset).one()
-    assert (a.host_name, a.os_version) == ("chat.bank.example", "Linux 6.17.0-1017-aws")
-    sec = a.platform_properties["connector_rocketchat"]
-    assert sec["data"]["mongo_version"] == "8.0.0" and sec["data"]["deploy_method"] == "docker"
-    assert "STATS-SECRET" not in str(sec) and "Dev Person" not in str(sec)
-    assert sec["data"]["users_total"] == 412 and sec["data"]["users_email_2fa"] == 35 and sec["data"]["commit_hash"] == "abc123"
-    assert sec["all_fields"]["instances.0.instanceRecord.extraInformation.host"] == "10.50.0.5"
+    return m
+
+
+def _rc():
+    from grc.modules.connectors.providers.rocketchat import RocketChatAdapter
+    return RocketChatAdapter(console_url="https://chat.bank.example", credentials={"auth_token": "rc-tok", "user_id": "UID1"},
+                             config={})
 
 
 # GET /api/v1/server_settings (zulip.com/api/get-server-settings)
@@ -664,26 +452,49 @@ ZULIP_REALM = {"result": "success", "msg": "", "queue_id": "Q-1", "last_event_id
                "realm_plan_type": 1, "realm_org_type": 10, "realm_date_created": 1700000000, "realm_video_chat_provider": 1}
 
 
-def test_zulip_server_lands_on_an_asset_and_scores(monkeypatch, db):
-    from grc.modules.connectors.providers.zulip import ZulipAdapter
+def _zulip_mock(monkeypatch):
     m = VendorMock("chat.bank.example")
     m.route("GET", "/api/v1/users/me", reply={"result": "success", "msg": "", "user_id": 5})
     m.route("GET", "/api/v1/server_settings", query=set(), reply=ZULIP_SETTINGS)
     m.route("POST", "/api/v1/register", form={"fetch_event_types": '["realm"]'}, reply=ZULIP_REALM)
     m.start(monkeypatch)
+    return m
+
+
+def _zulip():
+    from grc.modules.connectors.providers.zulip import ZulipAdapter
+    return ZulipAdapter(console_url="https://chat.bank.example",
+                        credentials={"bot_email": "bot@bank.example", "api_key": "k"}, config={})
+
+
+# provider: (adapter, vendor mock, the device / server read the sync must no longer call)
+NO_DEVICE_READ = {
+    "webex": (_webex, _webex_mock, "/v1/devices"),
+    "zoom": (_zoom, _zoom_mock, "/v2/rooms"),
+    "office365": (_o365, _o365_mock, "/v1.0/deviceManagement/managedDevices"),
+    "mattermost": (_mm, _mm_mock, "/api/v4/cluster/status"),
+    "rocketchat": (_rc, _rc_mock, "/api/v1/statistics"),
+    "zulip": (_zulip, _zulip_mock, "/api/v1/server_settings"),
+}
+
+
+@pytest.mark.parametrize("provider", sorted(NO_DEVICE_READ))
+def test_collab_sync_reads_no_devices_and_writes_no_asset(monkeypatch, db, provider):
+    make, mock, device_route = NO_DEVICE_READ[provider]
+    known = ITAsset(tenant_id=1, name="known", host_name="chat.bank.example", serial_number="FOC1923NVVN",
+                    asset_type="infrastructure")      # would have matched a Webex device / the chat server
+    db.add(known)
+    db.commit()
+    m = mock(monkeypatch)
     try:
-        res = sync_runner._dispatch_sync(ZulipAdapter(console_url="https://chat.bank.example",
-                                                      credentials={"bot_email": "bot@bank.example", "api_key": "k"},
-                                                      config={}), _conn("zulip"), db)
+        res = sync_runner._dispatch_sync(make(), _conn(provider), db)
     finally:
         m.stop()
     assert res.success, res.errors
-    a = db.query(ITAsset).one()
-    data = a.platform_properties["connector_zulip"]["data"]
-    assert a.host_name == "chat.bank.example" and data["version"] == "9.4" and data["auth_saml"] is True
-    assert _factors(a)["zulip__web_public"]["score"] == 0.5
-    assert _factors(a)["zulip__invite_required"]["score"] == 1.0 and _factors(a)["zulip__auth_dev"]["score"] == 0.0
-    assert data["message_retention_days"] == -1 and "Q-1" not in str(a.platform_properties)
+    assert "assets" not in res.details and "devices_error" not in res.details
+    assert m.requests_to(device_route) == []
+    db.refresh(known)
+    assert db.query(ITAsset).count() == 1 and f"connector_{provider}" not in (known.platform_properties or {})
 
 
 def _raws(monkeypatch):
@@ -729,18 +540,9 @@ def test_whole_collab_record_reaches_the_asset(monkeypatch):
         assert leaks == [], provider
 
 
-def test_collab_score_rules_are_well_formed():
+def test_collab_connectors_keep_no_asset_fields():
     for provider in ("webex", "zoom", "mattermost", "rocketchat", "zulip", "slack", "msteams", "smtp_email", "office365"):
-        for f in get_provider_meta(provider).asset_fields:
-            if f.column:
-                assert hasattr(ITAsset, f.column), (provider, f.key)
-            if f.score:
-                assert f.type in {"enum", "bool", "date"} and 0 < f.weight <= 100, (provider, f.key)
-                assert f.type != "date" or set(f.score) == {"past"}, (provider, f.key)
-                assert all(k == k.lower() and 0 <= v <= 1 for k, v in f.score.items()), (provider, f.key)
-    assert score_value(_field("mattermost", "runs_as_root"), True) == 1.0
-    assert score_value(_field("mattermost", "server_status"), "UNHEALTHY") == 1.0
-    assert score_value(_field("mattermost", "enforce_mfa"), "true") == 0.0
+        assert get_provider_meta(provider).asset_fields == [], provider
 
 
 # ─── collab without a device list, and the Risk Posture catalog ────────
@@ -754,23 +556,6 @@ def test_collab_adapter_without_devices_is_untouched():
     assert res.success and res.details == {"probe": {}}
 
 
-def test_collab_category_carries_only_scored_device_fields():
-    cat = tel.catalog()["collab"]
-    assert set(cat["factors"]) == {"webex__connection_status", "zoom__status", "office365__compliance",
-                                   "office365__encrypted", "office365__jailbroken", "office365__threat_state",
-                                   "mattermost__server_status", "mattermost__database_status",
-                                   "mattermost__filestore_status", "mattermost__runs_as_root",
-                                   "mattermost__enforce_mfa", "mattermost__open_server", "mattermost__public_links",
-                                   "mattermost__audit_logging", "mattermost__saml_idp_cert_expires",
-                                   "mattermost__tls_cert_expires",
-                                   "zulip__web_public",
-                                   # vendor fields that clearly mean risk (the rest of each template is display only)
-                                   "webex__workspace_health", "zoom__waiting_room", "zoom__meeting_passcode",
-                                   "mattermost__license_expires", "zulip__auth_dev", "zulip__invite_required",
-                                   "msteams__health_status", "msteams__os_freshness", "smtp_email__encrypted",
-                                   "smtp_email__tls_version", "smtp_email__cert_expires"}
-    for k in cat["factors"]:  # every factor names its connector and field (Risk Posture shows where a score came from)
-        f = cat["factors"][k]
-        assert f["label"].split(": ", 1)[0] == get_provider_meta(f["provider"]).label
-        assert f["source"].endswith(f".connector_{f['provider']}.data.{k.split('__', 1)[1]}")
-    assert cat["factors"]["webex__connection_status"]["weight"] == 15.0
+def test_risk_posture_has_no_collab_factors():
+    from grc.modules.risk_posture import telemetry as tel
+    assert not (tel.catalog().get("collab") or {}).get("factors")

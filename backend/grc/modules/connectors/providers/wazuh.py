@@ -12,12 +12,11 @@ with search_after (from/size stops at OpenSearch's 10,000-hit window); vulnerabi
 CVE in `data.vulnerability.cve`, network alerts their source address in `data.srcip`.
 
 Per agent (manager API, spec v4.14): the whole GET /agents record, EVERY SCA policy result (GET /sca/{id}; the
-worst one stays the scored "sca"), and the syscollector inventory: hardware, os, packages, hotfixes, ports,
-processes, netiface, netaddr. The inventory is read in bulk from GET /experimental/syscollector/{kind} (needs
+worst one stays the scored "sca"), and the syscollector inventory: hardware, os, hotfixes, ports, processes,
+netiface, netaddr. The inventory is read in bulk from GET /experimental/syscollector/{kind} (needs
 `experimental_features: true` in the API config) and else per agent from GET /syscollector/{id}/{kind}. The
-syscollector users / groups lists are not read (people: owner rule).
-Vulnerabilities (Wazuh 4.8+): the indexer's `wazuh-states-vulnerabilities-*` state index (scroll); before 4.8,
-GET /vulnerability/{agent_id}. The open CVEs go to the vulnerability register.
+syscollector users / groups lists are not read (people: owner rule). Installed packages and vulnerabilities are not
+read: connector software and CVEs do not go to the asset (owner rule, 22 Dec 2026).
 Rate limit: the manager API allows `max_request_per_minute` (300 by default) across ALL users, so manager calls
 are spaced to 250 a minute and a 429 is retried.
 """
@@ -40,9 +39,8 @@ logger = logging.getLogger(__name__)
 
 _PAGE = 500
 _INV_PAGE = 10_000      # syscollector page size (the API accepts up to 100,000)
-_VULN_PAGE = 10_000     # indexer scroll page
 _THROTTLE = rep.Throttle(per_minute=250)  # under the manager's default 300 requests a minute (all users)
-_INVENTORY = ("hardware", "os", "packages", "hotfixes", "ports", "processes", "netiface", "netaddr")
+_INVENTORY = ("hardware", "os", "hotfixes", "ports", "processes", "netiface", "netaddr")
 
 
 class WazuhAdapter(SiemAdapter):
@@ -204,7 +202,7 @@ class WazuhAdapter(SiemAdapter):
             return None
         return [p for p in items if isinstance(p, dict)]
 
-    # ─── syscollector inventory + vulnerabilities (optional) ─────────
+    # ─── syscollector inventory (optional) ────────────────────────────
 
     def _extra_reads(self, devices: List[EndpointDevice]) -> None:
         ids = [d.device_id for d in devices]
@@ -221,18 +219,9 @@ class WazuhAdapter(SiemAdapter):
                 rep.group(rows, lambda r: r.get("agent_id"))
             rep.count_unmatched(self, what, inv[kind], ids)
         read_inv = self._inventory_per_agent(per_agent, ids, inv) if per_agent else None
-        self._vuln_read: Optional[Set[str]] = None
-        vulns = rep.optional_report(self, "vulnerabilities", lambda: self._vulnerabilities(ids), kind="vulns",
-                                    empty_is_unknown=False)
-        by_agent = rep.group(vulns, lambda r: r.get("agent_id"))
-        rep.count_unmatched(self, "vulnerabilities", by_agent, ids)
-        complete = not rep.truncated(self, "vulnerabilities")
         for d in devices:
-            read_vulns = vulns is not None and (self._vuln_read is None or d.device_id in self._vuln_read)
-            _attach(d, {k: (None if rows is None else rows.get(d.device_id)) for k, rows in inv.items()},
-                    by_agent.get(d.device_id, []) if read_vulns else None, complete)
-            d.partial = d.partial or (read_inv is not None and d.device_id not in read_inv) or (
-                vulns is not None and not read_vulns)
+            _attach(d, {k: (None if rows is None else rows.get(d.device_id)) for k, rows in inv.items()})
+            d.partial = d.partial or (read_inv is not None and d.device_id not in read_inv)
 
     def _pages(self, path: str, limit: int) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
@@ -276,54 +265,6 @@ class WazuhAdapter(SiemAdapter):
                 inv[kind] = {a: rows for a, rows in got[kind].items() if a in read}
         return read
 
-    def _vulnerabilities(self, ids: List[str]) -> List[Dict[str, Any]]:
-        """Open CVEs per agent: the 4.8+ state index, else the pre-4.8 manager endpoint (a bounded share of the
-        agents per sync; self._vuln_read = the agents read)."""
-        try:
-            return self._scroll("wazuh-states-vulnerabilities-*")
-        except LookupError:  # no state index: a manager before 4.8
-            rot = rep.rotation(self, "vulnerabilities per agent", ids, key=str)
-            out: List[Dict[str, Any]] = []
-            for agent_id in rot:
-                out += [{**_legacy_vuln(r), "agent_id": agent_id}
-                        for r in self._pages(f"/vulnerability/{agent_id}", SYNC_LIMITS["vulns"] - len(out))]
-                if len(out) >= SYNC_LIMITS["vulns"]:
-                    break  # this agent counts as not read: its rows are dropped below and read next sync
-            self._vuln_read = rot.read_keys
-            rep.finish(self, rot)
-            return [r for r in out if r["agent_id"] in self._vuln_read]
-
-    def _scroll(self, index: str) -> List[Dict[str, Any]]:
-        """Every vulnerability state document, each page converted as it arrives (raw hits are not kept)."""
-        url, auth = self._indexer()
-        resp = requests.post(f"{url}/{index}/_search", params={"scroll": "2m"}, auth=auth, verify=self.verify_ssl,
-                             json={"size": _VULN_PAGE, "query": {"match_all": {}}}, timeout=120)
-        if resp.status_code == 404 or (resp.status_code == 200 and
-                                       ((resp.json() or {}).get("_shards") or {}).get("total") == 0):
-            raise LookupError(index)  # no such index (a wildcard matching nothing answers 0 shards)
-        hits: List[Dict[str, Any]] = []
-        sid = None
-        try:
-            while True:
-                if resp.status_code != 200:
-                    raise http_error("Wazuh indexer vulnerability search", resp)
-                body = resp.json() or {}
-                sid, batch = body.get("_scroll_id"), (body.get("hits") or {}).get("hits") or []
-                hits.extend(_state_vuln(h.get("_source") or {}) for h in batch)
-                del body
-                if not batch or not sid or len(hits) >= SYNC_LIMITS["vulns"]:
-                    break
-                resp = requests.post(f"{url}/_search/scroll", auth=auth, verify=self.verify_ssl, timeout=120,
-                                     json={"scroll": "2m", "scroll_id": sid})
-        finally:
-            if sid:  # free the scroll context; a failure here only lets it time out
-                try:
-                    requests.delete(f"{url}/_search/scroll", auth=auth, verify=self.verify_ssl, timeout=20,
-                                    json={"scroll_id": sid})
-                except Exception:  # noqa: BLE001
-                    pass
-        return hits[:SYNC_LIMITS["vulns"]]
-
 
 _SCA_WORKERS = 8
 
@@ -340,25 +281,8 @@ def _sca_fields(policies: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
                             "below_50": sum(1 for p in scored if float(p.get("score") or 0) < 50)}}
 
 
-def _state_vuln(doc: Dict[str, Any]) -> Dict[str, Any]:
-    """One wazuh-states-vulnerabilities document (Wazuh 4.8+ vulnerability detection)."""
-    v, pkg = doc.get("vulnerability") or {}, doc.get("package") or {}
-    return {"agent_id": str((doc.get("agent") or {}).get("id") or ""),
-            **rep.cve(v.get("id"), software=pkg.get("name"), version=pkg.get("version"), severity=v.get("severity"),
-                      cvss=(v.get("score") or {}).get("base"),
-                      exploitability="under evaluation" if v.get("under_evaluation") else None,
-                      first_seen=v.get("detected_at"))}
-
-
-def _legacy_vuln(r: Dict[str, Any]) -> Dict[str, Any]:
-    """One GET /vulnerability/{agent_id} row (Wazuh before 4.8)."""
-    return rep.cve(r.get("cve"), software=r.get("name"), version=r.get("version"), severity=r.get("severity"),
-                   cvss=r.get("cvss3_score") or r.get("cvss2_score"), first_seen=r.get("detection_time"))
-
-
-def _attach(d: EndpointDevice, inv: Dict[str, Optional[List[Dict[str, Any]]]],
-            vulns: Optional[List[Dict[str, Any]]], complete: bool) -> None:
-    """Syscollector + vulnerabilities onto the device: its own record (Wazuh page) + the agent's shapes."""
+def _attach(d: EndpointDevice, inv: Dict[str, Optional[List[Dict[str, Any]]]]) -> None:
+    """Syscollector onto the device: its own record (Wazuh page) + the agent's shapes."""
     reads: Dict[str, Any] = {}
     hw = (inv.get("hardware") or [None])[0]
     if hw:
@@ -378,13 +302,6 @@ def _attach(d: EndpointDevice, inv: Dict[str, Optional[List[Dict[str, Any]]]],
         if os_.get("hostname"):
             reads["identity"] = {"hostname": os_["hostname"]}
         d.raw["syscollector_os"] = {k: v for k, v in os_.items() if k != "agent_id"}
-    pkgs = inv.get("packages")
-    if pkgs is not None:
-        d.software = [rep.program(r.get("name"), r.get("version"), r.get("vendor"), "wazuh",
-                                  architecture=r.get("architecture"), format=r.get("format"),
-                                  install_date=r.get("install_time"), location=r.get("location"))
-                      for r in pkgs if r.get("name")]
-        d.raw["packages"] = len(d.software)
     kbs = inv.get("hotfixes")
     if kbs:
         reads["windows_update"] = rep.hotfixes(r.get("hotfix") for r in kbs)
@@ -402,11 +319,6 @@ def _attach(d: EndpointDevice, inv: Dict[str, Optional[List[Dict[str, Any]]]],
     procs = inv.get("processes")
     if procs is not None:
         d.raw["processes"] = {"running": len(procs), "names": sorted({str(p.get("name")) for p in procs if p.get("name")})[:500]}
-    if vulns is not None:
-        d.vulnerabilities, d.vulnerabilities_complete = [{k: v for k, v in c.items() if k != "agent_id"}
-                                                         for c in vulns if c.get("cve")], complete
-        d.raw["vulnerabilities"] = {**(rep.cve_summary(d.vulnerabilities) or {}),
-                                    "cves": sorted({c["cve"] for c in d.vulnerabilities})}
     d.host_reads = {k: {x: y for x, y in v.items() if y not in (None, "")} if isinstance(v, dict) else v
                     for k, v in reads.items()} or None
 

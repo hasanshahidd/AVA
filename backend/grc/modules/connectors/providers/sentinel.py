@@ -23,12 +23,11 @@ resource-centric Logs API with a second token for https://api.loganalytics.azure
 
 Needs read access to the workspace's logs (Sentinel Reader or Log Analytics Reader).
 Optional tables, read when the workspace holds them (else noted on the sync; a missing table answers 400):
-  * ConfigurationData (Change Tracking & Inventory, ConfigDataType "Software"): each machine's installed software,
-    the latest record per program over 7 days (the inventory re-reports what is installed);
   * UpdateSummary (Update Management, retired 2024 but kept in older workspaces): missing update counts;
   * ProtectionStatus (antimalware assessment): the machine's antimalware state and signatures.
-Reference: learn.microsoft.com/azure/azure-monitor/reference/tables/{heartbeat,configurationdata,updatesummary,
-protectionstatus}.
+Installed software (ConfigurationData) is not read: connector software lists do not go to the asset (owner rule,
+22 Dec 2026).
+Reference: learn.microsoft.com/azure/azure-monitor/reference/tables/{heartbeat,updatesummary,protectionstatus}.
 """
 from __future__ import annotations
 
@@ -40,7 +39,7 @@ from urllib.parse import quote
 
 from .. import guarded_http as requests
 
-from ..base import (SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
+from ..base import (ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
                     agent_status_from_last_seen)
 from ..registry import ProviderField, ProviderMeta
 from . import _device_reports as rep
@@ -60,11 +59,6 @@ _HEARTBEAT_KQL = """Heartbeat
 | summarize arg_max(TimeGenerated, *) by Computer
 | top {limit} by TimeGenerated desc"""
 _RETENTION = "P730D"  # Log Analytics' longest interactive retention: every machine the workspace still holds
-_SOFTWARE_KQL = """ConfigurationData
-| where ConfigDataType == "Software"
-| summarize arg_max(TimeGenerated, *) by Computer, SoftwareName, Publisher
-| project Computer, SoftwareName, CurrentVersion, Publisher, SoftwareType, TimeGenerated
-| take {limit}"""
 _UPDATES_KQL = """UpdateSummary
 | summarize arg_max(TimeGenerated, *) by Computer"""
 _PROTECTION_KQL = """ProtectionStatus
@@ -188,28 +182,20 @@ class SentinelAdapter(BearerTokenMixin, SiemAdapter):
     def _extra_reads(self, devices: List[EndpointDevice]) -> None:
         rep.start(self)
         key = lambda r: str(r.get("Computer") or "").lower()  # noqa: E731
-        sw = rep.group(rep.optional_report(self, "installed software", lambda: self._kql(
-            _SOFTWARE_KQL.format(limit=SYNC_LIMITS["software"]), "P7D", "ConfigurationData"), kind="software"), key)
         upd = rep.group(rep.optional_report(self, "update summary", lambda: self._kql(
             _UPDATES_KQL, "P7D", "UpdateSummary")), key)
         prot = rep.group(rep.optional_report(self, "protection status", lambda: self._kql(
             _PROTECTION_KQL, "P7D", "ProtectionStatus")), key)
         names = [str(d.device_id).lower() for d in devices]
-        for what, rows in (("installed software", sw), ("update summary", upd), ("protection status", prot)):
+        for what, rows in (("update summary", upd), ("protection status", prot)):
             rep.count_unmatched(self, what, rows, names)
-        cut = rep.truncated(self, "installed software")
         for d in devices:
             k = str(d.device_id).lower()
-            _attach(d, None if cut or k not in sw else sw[k], (upd.get(k) or [None])[0], (prot.get(k) or [None])[0])
+            _attach(d, (upd.get(k) or [None])[0], (prot.get(k) or [None])[0])
 
 
-def _attach(d: EndpointDevice, sw: Optional[List[Dict[str, Any]]], upd: Optional[Dict[str, Any]],
-            prot: Optional[Dict[str, Any]]) -> None:
+def _attach(d: EndpointDevice, upd: Optional[Dict[str, Any]], prot: Optional[Dict[str, Any]]) -> None:
     """The optional tables onto the machine: its own record (Sentinel page) + the agent's shapes."""
-    if sw is not None:
-        d.software = [rep.program(r.get("SoftwareName"), r.get("CurrentVersion"), r.get("Publisher"), "sentinel",
-                                  type=r.get("SoftwareType")) for r in sw if r.get("SoftwareName")]
-        d.raw["installed_software"] = len(d.software)
     if upd:
         d.raw["update_summary"] = {c: upd.get(c) for c in _UPDATE_COLS if upd.get(c) not in (None, "")}
     if prot:

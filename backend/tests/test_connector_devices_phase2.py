@@ -113,7 +113,8 @@ def test_intune_devices_land_on_assets_and_score(monkeypatch, db):
     assert sec["data"]["compliance"] == "noncompliant" and sec["data"]["encrypted"] is False
     assert "userPrincipalName" not in str(sec)                     # no personal data kept
     assert known.os_version == "Windows 11 (agent)"               # agent value wins
-    assert (known.manufacturer, known.model, known.primary_mac) == ("Dell Inc.", "Latitude 7440", "a1:b2:c3:d4:e5:f6")
+    # maker / model are no longer column fields (asset details come from CAIVA's own scans)
+    assert (known.manufacturer, known.model, known.primary_mac) == (None, None, "a1:b2:c3:d4:e5:f6")
     assert reported_by(known)[0]["provider"] == "entra"
 
     by = _factors(known)
@@ -216,17 +217,20 @@ def test_okta_devices_paged_and_matched_by_serial(monkeypatch, db):
     page1 = [{"id": "g1", "status": "ACTIVE", "lastUpdated": NOW,
               "profile": {"displayName": "Jane's MacBook", "platform": "MACOS", "osVersion": "14.5",
                           "serialNumber": "FVFG1234", "diskEncryptionType": "NONE", "secureHardwarePresent": True,
-                          "registered": True, "manufacturer": "Apple", "model": "MacBookPro18,1"}}]
+                          "registered": True, "manufacturer": "Apple", "model": "MacBookPro18,1"},
+              "_embedded": {"users": [{"managementStatus": "NOT_MANAGED", "screenLockType": "BIOMETRIC",
+                                       "user": {"id": "u1", "profile": {"login": "jane@bank.com"}}}]}}]
     page2 = [{"id": "g2", "status": "ACTIVE", "lastUpdated": NOW,
               "profile": {"displayName": "Pixel 8", "platform": "ANDROID", "osVersion": "14",
                           "diskEncryptionType": "FULL", "secureHardwarePresent": True}}]
 
     def devices(r):
+        assert r.query.get("expand") == "user"  # the MDM status is only on the embedded users
         if r.query.get("after") == "c2":
             return page2
-        return 200, page1, {"Link": '<https://acme.okta.com/api/v1/devices?limit=200&after=c2>; rel="next"'}
+        return 200, page1, {"Link": '<https://acme.okta.com/api/v1/devices?limit=20&expand=user&after=c2>; rel="next"'}
     m = VendorMock("acme.okta.com")
-    m.route("GET", "/api/v1/devices", auth=header("authorization", "SSWS t1"), query={"limit", "after"}, reply=devices)
+    m.route("GET", "/api/v1/devices", auth=header("authorization", "SSWS t1"), query={"limit", "after", "expand"}, reply=devices)
     m.start(monkeypatch)
     try:
         devs = OktaAdapter(console_url="https://acme.okta.com", credentials={"api_token": "t1"}).fetch_devices()
@@ -239,3 +243,6 @@ def test_okta_devices_paged_and_matched_by_serial(monkeypatch, db):
     db.refresh(known)
     assert known.platform_properties["connector_okta"]["data"]["disk_encryption"] == "NONE"
     assert _factors(known)["okta__disk_encryption"]["score"] == 1.0
+    assert known.platform_properties["connector_okta"]["data"]["managed"] == "NOT_MANAGED"
+    assert _factors(known)["okta__managed"]["score"] == 1.0
+    assert "jane@bank.com" not in str(known.platform_properties)  # the embedded user is a person: not kept

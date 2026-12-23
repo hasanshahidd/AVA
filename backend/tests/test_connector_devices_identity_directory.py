@@ -66,19 +66,17 @@ def test_skipped_providers_have_no_device_template():
         assert ASSET_FIELDS[p]
 
 
-def test_templates_have_unique_keys_and_keep_the_earlier_scores():
+def test_templates_have_unique_keys_and_shares_total_100():
     for p in ("google_workspace", "duo", "freeipa_directory", "entra", "okta", "jumpcloud"):
         keys = [f.key for f in ASSET_FIELDS[p]]
         assert len(keys) == len(set(keys)), p
-    weights = {(p, f.key): f.weight for p in ("entra", "okta", "jumpcloud") for f in ASSET_FIELDS[p] if f.score}
-    assert {
-        ("entra", "compliance"): 40, ("entra", "encrypted"): 30, ("entra", "jailbroken"): 30,
-        ("entra", "threat_state"): 25, ("okta", "disk_encryption"): 30, ("okta", "secure_hardware"): 10,
-        ("jumpcloud", "disk_encryption"): 30}.items() <= weights.items()
+        assert sum(f.weight for f in ASSET_FIELDS[p] if f.score) == 100, p  # owner rule 22 Dec: shares total 100
+        assert not any(getattr(f, "column", None) for f in ASSET_FIELDS[p]), p  # no asset-detail columns
+    # a directory variant reads the same devices and scores them like its identity connector
     for twin, ident in (("entra_directory", "entra"), ("okta_directory", "okta"), ("jumpcloud_directory", "jumpcloud"),
                         ("google_directory", "google_workspace"), ("duo_directory", "duo")):
-        assert [(f.key, f.path) for f in ASSET_FIELDS[twin]] == [(f.key, f.path) for f in ASSET_FIELDS[ident]]
-        assert not any(f.score for f in ASSET_FIELDS[twin])
+        assert [(f.key, f.path, f.score, f.weight) for f in ASSET_FIELDS[twin]] == \
+            [(f.key, f.path, f.score, f.weight) for f in ASSET_FIELDS[ident]]
     # a server's "e-mail sign-in on" switch, a count of users with e-mail 2FA, a workspace's allowed sign-up
     # domain and a server's e-mail notification health are not personal data
     assert not any(("activationLock" in f.path or "email" in f.path.lower())
@@ -167,29 +165,30 @@ def test_google_devices_land_on_assets_and_score(monkeypatch, db):
     db.refresh(known)
     sec = known.platform_properties["connector_google_workspace"]
     assert sec["category"] == "identity" and sec["record_id"] == "c1"
-    assert sec["data"]["auto_update_end"].startswith("2019-07-01") and sec["data"]["org_unit"] == "/Branches/Karachi"
-    assert (sec["data"]["cpu"], sec["data"]["tpm_firmware"], sec["data"]["lan_ip"]) == (
-        "Intel(R) Core(TM) i5-1235U", "2.3.3", "10.20.4.17")
+    assert sec["data"]["auto_update_end"].startswith("2019-07-01")
+    # risk fields only: org unit, CPU, TPM, LAN IP are asset details (owner rule 22 Dec)
+    assert set(sec["data"]) == {"auto_update_end", "boot_mode", "os_compliance", "status"}
     assert "bank.com" not in str(sec["data"])                       # owner e-mails never kept as fields
     assert known.os_version == "ChromeOS (agent)" and known.primary_mac == "a0:b1:c2:d3:e4:f5"
     by = _factors(known)
-    assert by["google_workspace__auto_update_end"]["score"] == 0.8 and by["google_workspace__boot_mode"]["score"] == 0.0
+    assert by["google_workspace__auto_update_end"]["score"] == 1.0 and by["google_workspace__boot_mode"]["score"] == 0.0
     assert by["google_workspace__os_compliance"]["score"] == 0.6
 
     dev = db.query(ITAsset).filter(ITAsset.serial_number == "5CD999").one()
     assert dev.origin_source == "connector" and dev.last_seen_source == "identity:google_workspace"
-    assert dev.model == "Acer Chromebook Spin" and dev.os_version == "ChromeOS 124.0.6367.111"
+    # model / maker are no longer column fields (asset details come from CAIVA's own scans)
+    assert dev.model is None and dev.os_version == "ChromeOS 124.0.6367.111"
     db_ = _factors(dev)
     assert db_["google_workspace__boot_mode"]["score"] == 1.0 and db_["google_workspace__auto_update_end"]["score"] == 0.0
 
     phone = db.query(ITAsset).filter(ITAsset.serial_number == "R58N12").one()
     pdata = phone.platform_properties["connector_google_workspace"]["data"]
-    assert pdata["mobile_type"] == "ANDROID" and pdata["password"] == "On"
+    assert "mobile_type" not in pdata and pdata["password"] == "On"
     assert "bank.com" not in str(pdata) and "Jo Khan" not in str(pdata)
     pb = _factors(phone)
     assert pb["google_workspace__compromised"]["score"] == 1.0 and pb["google_workspace__encryption"]["score"] == 1.0
     assert pb["google_workspace__unknown_sources"]["score"] == 1.0 and pb["google_workspace__adb"]["score"] == 0.0
-    assert phone.manufacturer == "Google" and phone.primary_mac == "aa:bb:cc:dd:ee:01"
+    assert phone.manufacturer is None and phone.primary_mac == "aa:bb:cc:dd:ee:01"
 
 
 def test_google_one_scope_not_delegated_keeps_the_other(monkeypatch, db):
@@ -225,10 +224,9 @@ def test_google_directory_imports_people_then_devices(monkeypatch, db):
     assert res.details["assets"] == {"devices": 2, "created": 2, "updated": 0}
     dev = db.query(ITAsset).filter(ITAsset.serial_number == "5CD999").one()
     assert dev.last_seen_source == "directory:google_directory"
-    # the directory twin shows the vendor's fields but does not score them: the identity connector's copy does,
-    # so one fact never counts twice when both are connected
+    # the directory twin scores like its identity connector (owner rule 22 Dec)
     assert dev.platform_properties["connector_google_directory"]["data"]["boot_mode"]
-    assert "google_directory__boot_mode" not in _factors(dev)
+    assert _factors(dev)["google_directory__boot_mode"]["score"] == 1.0
 
 
 # ─── Microsoft Entra directory: the inherited Intune list is optional ──
@@ -400,17 +398,11 @@ def test_freeipa_directory_imports_people_then_hosts(monkeypatch, db):
 
     db.refresh(known)
     data = known.platform_properties["connector_freeipa_directory"]["data"]
-    assert data == {"os": "RHEL 9.4", "platform": "x86_64", "location": "DC-1 rack 4", "locality": "Karachi",
-                    "host_class": ["db", "pci"], "enrolled": True, "otp_pending": False,
-                    "managed_by": "db01.ipa.bank.local", "description": "Core banking DB",
-                    "principal": "host/db01.ipa.bank.local@IPA.BANK.LOCAL", "mac_addresses": "00:15:5D:01:02:03",
-                    "host_name": "db01.ipa.bank.local", "host_id": "h-1", "unconstrained_delegation": True,
-                    "protocol_transition": False, "preauth_required": True, "host_groups": "db-servers"}
+    assert data == {"enrolled": True, "otp_pending": False, "unconstrained_delegation": True,
+                    "protocol_transition": False, "preauth_required": True}  # risk fields only (owner rule 22 Dec)
     assert _factors(known)["freeipa_directory__unconstrained_delegation"]["score"] == 1.0
     assert known.os_version == "RHEL 9.4" and known.host_name == "db01.ipa.bank.local"
     new = db.query(ITAsset).filter(ITAsset.host_name == "new01.ipa.bank.local").one()
     assert new.last_seen_source == "directory:freeipa_directory"
-    assert new.platform_properties["connector_freeipa_directory"]["data"] == {
-        "enrolled": False, "otp_pending": True, "managed_by": "new01.ipa.bank.local",
-        "host_name": "new01.ipa.bank.local", "host_id": "h-2"}
+    assert new.platform_properties["connector_freeipa_directory"]["data"] == {"enrolled": False, "otp_pending": True}
     assert _factors(new)["freeipa_directory__enrolled"]["score"] == 1.0

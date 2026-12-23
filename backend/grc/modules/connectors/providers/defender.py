@@ -19,14 +19,14 @@ and **Machine.Read.All** for the device inventory: GET /api/machines
 (healthStatus, lastSeen) plus GET /api/machineactions (the newest successful
 Isolate vs Unisolate per machine = network isolation) and GET /api/deviceavinfo
 (antivirus health). Optional, read when admin-consented: **Software.Read.All**
-(GET /api/machines/SoftwareInventoryByMachine -> the host's programs) and
-**Vulnerability.Read.All** (GET /api/machines/SoftwareVulnerabilitiesByMachine ->
-its open CVEs, a current snapshot). A report the app may not read is skipped and
-noted on the sync; what the asset holds from it stays. Lists page via
+(GET /api/machines/SoftwareInventoryByMachine, only to count programs past end of
+support: owner rule 2026-12-22, programs and CVEs come from CAIVA's own scans, so the
+program list and the CVE export are not read). A report the app may not read is
+skipped and noted on the sync; what the asset holds from it stays. Lists page via
 @odata.nextLink.
 More per-device exports (same pageSize / nextLink paging, 30 calls a minute):
   * Software.Read.All: SoftwareInventoryNoProductCodeByMachine (programs without a CPE, added to the list),
-    HardwareFirmwareInventoryByMachine (manufacturer / model / BIOS), BrowserExtensionsInventoryByMachine;
+    BrowserExtensionsInventoryByMachine;
   * Vulnerability.Read.All: SecureConfigurationsAssessmentByMachine (misconfigurations),
     certificateAssessmentByMachine (expired certificates).
 Not read: /machines/{id}/logonusers (people: owner rule), per-machine recommendations / missing KBs (one call
@@ -192,8 +192,6 @@ class DefenderAdapter(SiemAdapter):
         av = self._by_machine("/api/deviceavinfo", {"$top": 10000}, limit, "antivirus health", "machineId")
         sw = self._by_machine("/api/machines/SoftwareInventoryByMachine", {"pageSize": _EXPORT_PAGE},
                               SYNC_LIMITS["software"], "software inventory", "deviceId")
-        cves = self._by_machine("/api/machines/SoftwareVulnerabilitiesByMachine", {"pageSize": _EXPORT_PAGE},
-                                SYNC_LIMITS["vulns"], "vulnerabilities", "deviceId")
         extra = {what: self._by_machine(f"/api/machines/{path}", {"pageSize": _EXPORT_PAGE}, SYNC_LIMITS[kind], what, key)
                  for what, path, kind, key in _EXTRA_EXPORTS}
         if self.read_notes.get("software inventory") == "truncated":
@@ -203,11 +201,10 @@ class DefenderAdapter(SiemAdapter):
             more = extra["software without a product code"]
             sw = {mid: sw.get(mid, []) + [{k[:1].lower() + k[1:]: v for k, v in r.items()} for r in more.get(mid, [])]
                   for mid in {*sw, *more}}
-        complete = self.read_notes.get("vulnerabilities") != "truncated"
         ids = {str(m.get("id")) for m in machines}
-        self.unmatched = {what: n for what, rows in (("software inventory", sw), ("vulnerabilities", cves), *extra.items())
+        self.unmatched = {what: n for what, rows in (("software inventory", sw), *extra.items())
                           if rows and (n := sum(1 for k in rows if k not in ids))}
-        return [_machine_to_device(m, isolated.get(m.get("id")), av, sw, cves, complete, extra) for m in machines]
+        return [_machine_to_device(m, isolated.get(m.get("id")), av, sw, extra) for m in machines]
 
     def _by_machine(self, path: str, params: Dict[str, Any], limit: int, what: str,
                     key: str) -> Optional[Dict[str, List[Dict[str, Any]]]]:
@@ -262,7 +259,6 @@ class DefenderAdapter(SiemAdapter):
 # (what, export path, SYNC_LIMITS kind, the export's device-id key)
 # The docs' tables spell fields PascalCase, their JSON examples camelCase (as the existing exports): read both.
 _EXTRA_EXPORTS = (("software without a product code", "SoftwareInventoryNoProductCodeByMachine", "software", "deviceId"),
-                  ("hardware and firmware", "HardwareFirmwareInventoryByMachine", "software", "deviceId"),
                   ("browser extensions", "BrowserExtensionsInventoryByMachine", "software", "deviceId"),
                   ("secure configuration", "SecureConfigurationsAssessmentByMachine", "vulns", "deviceId"),
                   ("certificates", "certificateAssessmentByMachine", "software", "deviceId"))
@@ -276,48 +272,25 @@ _HEALTH = {"active": "online", "inactive": "inactive", "impairedcommunication": 
            "nosensordata": "unhealthy", "nosensordataimpairedcommunication": "unhealthy"}
 
 
-def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool], av=None, sw=None, cves=None,
-                       complete: bool = True, extra=None) -> EndpointDevice:
+def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool], av=None, sw=None, extra=None) -> EndpointDevice:
     mid = str(m.get("id"))
     av_row = (av or {}).get(mid, [None])[0]
-    programs = [_program(r) for r in sw[mid]] if sw is not None and mid in sw else None
-    open_cves = [_cve(r) for r in cves.get(mid, [])] if cves is not None else None
     raw = dict(m)
     if av_row:
         raw["avHealth"] = {k: v for k, v in av_row.items() if k not in _AV_IDS}
-    if programs is not None or open_cves is not None:
-        raw["tvm"] = {k: v for k, v in {
-            "programs": len(programs) if programs is not None else None,
-            "end_of_support": sum(1 for p in programs or [] if p.get("end_of_support")) if programs is not None else None,
-            "open_cves": len(open_cves) if open_cves is not None else None,
-            "critical_cves": sum(1 for c in open_cves or [] if c["severity"] == "critical") if open_cves is not None else None,
-        }.items() if v is not None}
-    reads = _extra_blocks(mid, extra or {}, raw)
+    if sw is not None and mid in sw:  # only the end-of-support count; the program list is never kept
+        raw["tvm"] = {"end_of_support": sum(1 for r in sw[mid] if _program(r).get("end_of_support"))}
+    _extra_blocks(mid, extra or {}, raw)
     dev = _device(m, isolated, raw)
-    dev.software, dev.vulnerabilities, dev.vulnerabilities_complete = programs, open_cves, complete
-    dev.host_reads = {**(_av_block(av_row) if av is not None else {}), **reads} or None
+    dev.host_reads = _av_block(av_row) if av is not None else None
     return dev
 
 
-def _extra_blocks(mid: str, extra: Dict[str, Any], raw: Dict[str, Any]) -> Dict[str, Any]:
-    """The extra exports onto the machine record (Defender page) and the agent's firmware block."""
+def _extra_blocks(mid: str, extra: Dict[str, Any], raw: Dict[str, Any]) -> None:
+    """The extra exports onto the machine record as counts (Defender page and Risk Posture)."""
     def rows(what: str) -> Optional[List[Dict[str, Any]]]:
         got = extra.get(what)
         return None if got is None else got.get(mid, [])
-    reads: Dict[str, Any] = {}
-    hw = rows("hardware and firmware")
-    if hw:
-        kind = lambda r: str(_f(r, "componentType") or "").lower()  # noqa: E731
-        system = next((r for r in hw if kind(r) in ("hardware", "system")), {})
-        bios = next((r for r in hw if kind(r) in ("bios", "firmware")), {})
-        raw["hardware"] = {"manufacturer": _f(system, "manufacturer"), "model": _f(system, "componentName"),
-                           "bios_vendor": _f(bios, "manufacturer"), "bios_version": _f(bios, "componentVersion"),
-                           "components": [f"{_f(r, 'componentType')}: {_f(r, 'manufacturer') or ''} "
-                                          f"{_f(r, 'componentName') or ''} {_f(r, 'componentVersion') or ''}".strip()
-                                          for r in hw]}
-        if bios:
-            reads["firmware"] = {"bios": {"vendor": _f(bios, "manufacturer") or "",
-                                          "version": _f(bios, "componentVersion") or ""}}
     ext = rows("browser extensions")
     if ext is not None:
         raw["browser_extensions"] = {"total": len(ext), "high_risk": sum(
@@ -336,7 +309,6 @@ def _extra_blocks(mid: str, extra: Dict[str, Any], raw: Dict[str, Any]) -> Dict[
         exp = [_f(r, "expirationDate") or _f(r, "notAfter") for r in certs]
         raw["certificates"] = {"total": len(certs),
                                "expired": sum(1 for e in exp if e and _aware(_parse_ts(str(e))) < now)}
-    return reads
 
 
 _AV_IDS = ("id", "machineId", "computerDnsName", "osKind", "osPlatform", "osVersion", "rbacGroupId", "rbacGroupName")
@@ -349,20 +321,6 @@ def _program(r: Dict[str, Any]) -> Dict[str, Any]:
     eos = str(r.get("endOfSupportStatus") or "").strip()
     return {"name": label or name, "version": r.get("softwareVersion") or None, "vendor": vendor or None,
             "source": "defender", **({"end_of_support": eos} if eos and eos.lower() not in ("none", "") else {})}
-
-
-def _cve(r: Dict[str, Any]) -> Dict[str, Any]:
-    """An open-CVE export row. Severity follows the register's rule (CVSS score first, then Defender's label)
-    so the Defender tab's counts match the vulnerability register."""
-    from grc.modules.pentest.dedup_tables import severity_from_cvss
-    vendor, name = str(r.get("softwareVendor") or ""), str(r.get("softwareName") or "")
-    label = _SEV_WORDS.get(str(r.get("vulnerabilitySeverityLevel") or "").lower(), "info")
-    return {"cve": str(r.get("cveId") or "").strip(), "software": name, "vendor": vendor,
-            "version": str(r.get("softwareVersion") or ""),
-            "severity": (severity_from_cvss(r["cvssScore"]) if r.get("cvssScore") is not None else None) or label,
-            "cvss": r.get("cvssScore"), "exploitability": r.get("exploitabilityLevel"),
-            "fix": r.get("recommendedSecurityUpdate") or r.get("recommendedSecurityUpdateId"),
-            "first_seen": r.get("firstSeenTimestamp")}
 
 
 def _av_block(av: Optional[Dict[str, Any]]) -> Dict[str, Optional[Dict[str, Any]]]:

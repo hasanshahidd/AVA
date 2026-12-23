@@ -10,10 +10,10 @@
 Dropdown ids (manufacturer, model, location, state, type) come back as names
 thanks to `expand_dropdowns`. IP/MAC live on the network ports (`_networkports`:
 mac + NetworkName.IPAddress[].name) and fill the CI's address. getAllItems takes no
-with_softwares / with_infocoms (those are Get-an-item only), so the computers' link
-tables are read in bulk and joined: Infocom (financial + warranty), Item_OperatingSystem
-(+ the OperatingSystem* dropdowns that name it), Item_SoftwareVersion (+ SoftwareVersion,
-Software), Contract_Item (+ Contract). Each is optional and noted when refused. Pull-only.
+with_infocoms (Get-an-item only), so the computers' link tables are read in bulk and
+joined: Infocom (financial + warranty) and Item_OperatingSystem (+ the OperatingSystem*
+dropdowns that name it). Each is optional and noted when refused. Installed software and
+contracts are not read: connectors bring risk fields only, CAIVA's own scans give software. Pull-only.
 
 API reference: https://github.com/glpi-project/glpi/blob/main/apirest.md
 """
@@ -135,15 +135,9 @@ class GlpiAdapter(CmdbAdapter):
             return {str(r.get("id")): r for r in rows or []}
 
         out: Dict[str, Any] = {"infocom": links("Infocom", "financial and warranty (Infocom)"),
-                               "os": links("Item_OperatingSystem", "operating system (Item_OperatingSystem)"),
-                               "software": links("Item_SoftwareVersion", "software installs (Item_SoftwareVersion)"),
-                               "contracts": links("Contract_Item", "contracts (Contract_Item)")}
+                               "os": links("Item_OperatingSystem", "operating system (Item_OperatingSystem)")}
         if out["os"]:
             out["os_names"] = {t: names(t) for t in _OS_TABLES}
-        if out["software"]:
-            out["versions"], out["softwares"] = names("SoftwareVersion"), names("Software", expand=True)
-        if out["contracts"]:
-            out["contract_rows"] = names("Contract", expand=True)
         return out
 
 
@@ -167,11 +161,6 @@ def _warranty_end(info: Dict[str, Any]) -> Optional[str]:
     return (end - timedelta(days=1)).isoformat()
 
 
-def _contract_end(c: Dict[str, Any]) -> Optional[str]:
-    """Contract end: begin_date + duration months (GLPI Contract), when both are set."""
-    return _warranty_end({"warranty_date": c.get("begin_date"), "warranty_duration": c.get("duration")})
-
-
 def _with_extras(c: Dict[str, Any], x: Dict[str, Any]) -> ConfigurationItem:
     cid = str(c.get("id"))
     rec = dict(c)
@@ -188,29 +177,8 @@ def _with_extras(c: Dict[str, Any], x: Dict[str, Any]) -> ConfigurationItem:
                                         if o.get(k) not in (None, "")})
         os_name = " ".join(str(rec["operating_system"][k]) for k in ("operatingsystems_id", "operatingsystemversions_id")
                            if rec["operating_system"].get(k)) or None
-    software = None
-    if x.get("software") is not None:
-        vers, sws = x.get("versions") or {}, x.get("softwares") or {}
-        rows = [r for r in x["software"].get(cid, []) if not r.get("is_deleted")]
-        software = []
-        for r in rows:
-            v = vers.get(str(r.get("softwareversions_id"))) or {}
-            sw = sws.get(str(v.get("softwares_id"))) or {}
-            software.append(kit.program(sw.get("name"), v.get("name"), sw.get("manufacturers_id") or None, "glpi"))
-        software = [p for p in software if p] if rows else None
-        if software is not None:
-            rec["software_installs"] = len(software)
-    if x.get("contracts") is not None and x["contracts"].get(cid):
-        cons = x.get("contract_rows") or {}
-        rec["contracts"] = [{k: v for k, v in {
-            "name": (cons.get(str(r.get("contracts_id"))) or {}).get("name"),
-            "number": (cons.get(str(r.get("contracts_id"))) or {}).get("num"),
-            "type": (cons.get(str(r.get("contracts_id"))) or {}).get("contracttypes_id"),
-            "begin": (cons.get(str(r.get("contracts_id"))) or {}).get("begin_date"),
-            "end": _contract_end(cons.get(str(r.get("contracts_id"))) or {})}.items() if v not in (None, "", 0)}
-            for r in x["contracts"][cid]]
     ci = _to_ci(rec)
-    ci.os_name, ci.software = os_name, software
+    ci.os_name = os_name
     ports = _ports(c.get("_networkports"))
     ci.mac_address = next((p["mac"] for p in ports if p.get("mac")), None)
     ci.ip_address = next((ip for p in ports for ip in p.get("ips", [])), None)

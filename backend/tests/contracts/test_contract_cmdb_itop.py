@@ -93,8 +93,7 @@ def test_page_paged_import_with_telemetry(itop):
     assert "Paul Martin" not in str(flatten_record(c.raw))
     assert {json.loads(q.form["json_data"])["output_fields"] for q in m.requests_to("/webservices/rest.php")} == {"*+"}
     data = pick_fields(ASSET_FIELDS["itop"], c.raw)
-    assert (data["rack"], data["rack_units"], data["os_licence"], data["organization"]) == \
-        ("LYN-R07", "2", "RHEL Premium", "Retail Banking")
+    assert data == {'business_criticity': 'high'}  # Risk Posture fields only (owner rule 22 Dec)
     allf = flatten_record(c.raw)
     assert allf["fields.physicalinterface_list.0.macaddress"] == "00:50:56:01:02:03" and "Paul" not in str(allf)
 

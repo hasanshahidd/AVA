@@ -7,10 +7,11 @@ pen-test adapters feed.
 
 Auth: `X-Auth: <API key>` (Profile → API Key). Vulnerabilities:
 GET {url}/api/v1/vulnerabilities?q=status:open&l=100&c=<cursor>, cursor paging
-via pagination.cursors ([current, next]; a single entry = last page), every page. Each finding is read in full:
-GET /vulnerabilities/{id} (VulnerabilityDetails: description, impact, recommendation, references, CVSS 2/3/4,
-request, details), GET /vulnerabilities/{id}/http_response (the response the proof came back in) and its
-target (GET /targets/{target_id}, once per target). Docs: https://www.acunetix.com/support/docs/api/
+via pagination.cursors ([current, next]; a single entry = last page), every page, every sync: the open list
+is the whole open set (a fixed finding leaves it, so it stops counting on the asset). A finding seen since the
+last sync is read in full: GET /vulnerabilities/{id} (VulnerabilityDetails: description, impact, recommendation,
+references, CVSS 2/3/4, request, details) and GET /vulnerabilities/{id}/http_response (the response the proof came
+back in). Docs: https://www.acunetix.com/support/docs/api/
 """
 from __future__ import annotations
 
@@ -49,31 +50,32 @@ class AcunetixAdapter(PenTestAdapter):
 
     def fetch_exploits(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[ExploitConfirmation]:
         since = aware(since)
+        self.open_scope = None
         out: List[ExploitConfirmation] = []
         params: Dict[str, Any] = {"q": "status:open", "l": 100}
-        targets: Dict[str, Any] = {}
         while True:
             body = ok(VENDOR, self._get("/vulnerabilities", params), "vulnerability list").json() or {}
             for v in body.get("vulnerabilities") or []:
                 if int(v.get("confidence") or 0) < CONFIRMED:
                     continue
                 conf = _to_confirmation(v)
-                if not since or conf.timestamp >= since:
-                    conf.raw = self._details(v, targets)
+                if not since or conf.timestamp >= since:  # an older one was read in full by an earlier sync
+                    conf.raw = self._details(v)
                     conf.finding = _finding(conf.raw)
-                    out.append(conf)
-                    if len(out) >= limit:
-                        return out
+                out.append(conf)
+                if len(out) >= limit:
+                    return out
             cursors = (body.get("pagination") or {}).get("cursors") or []
             cursor = cursors[1] if len(cursors) > 1 else None  # [current, next]
             if not cursor:
                 break
             params = {**params, "c": cursor}
+        self.open_scope = "all"  # every open finding was read
         return out
 
-    def _details(self, v: Dict[str, Any], targets: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _details(self, v: Dict[str, Any]) -> Dict[str, Any]:
         """The list row merged with GET /vulnerabilities/{id} (description, impact, recommendation,
-        request, references, CVSS), plus its HTTP response and its target. The list row alone is kept if
+        request, references, CVSS), plus its HTTP response. The list row alone is kept if
         the details read fails; a failed extra read is noted."""
         vid = v.get("vuln_id")
         out = dict(v)
@@ -87,13 +89,6 @@ class AcunetixAdapter(PenTestAdapter):
                                                             "HTTP response read").text)
         if body:
             out["http_response"] = body[:20000]
-        tid = v.get("target_id")
-        if tid and targets is not None:
-            if tid not in targets:
-                targets[tid] = extra_read(self, "target", lambda: ok(VENDOR, self._get(f"/targets/{tid}"),
-                                                                     "target read").json())
-            if isinstance(targets[tid], dict):
-                out["target"] = targets[tid]
         return out
 
 

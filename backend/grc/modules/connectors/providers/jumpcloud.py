@@ -79,7 +79,7 @@ class JumpCloudAdapter(SiemAdapter):
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         """Every system (v1 /systems, all pages), then the fleet-wide System Insights tables, joined on system_id:
         hardware / OS / uptime / Secure Boot / TPM / firewall / security center / BitLocker / disk encryption /
-        patches / network interfaces, and the installed programs (macOS apps, Windows programs, Linux packages).
+        patches / network interfaces. Installed software is not read (CAIVA's agent / agentless scan owns it).
         A table the key may not read (or that is empty, e.g. System Insights off) is noted and changes nothing.
         One sync holds the System Insights rows of at most _INSIGHTS_WINDOW systems (memory): the rest follow on the
         next syncs (cursor "System Insights systems") and keep what their assets hold meanwhile."""
@@ -102,15 +102,12 @@ class JumpCloudAdapter(SiemAdapter):
         rep.finish(self, rot)
         tables = {t: self._insights(t, ids, window) for t in _INSIGHTS}
         for t in _INSIGHTS:  # a cut-off table would give the last systems a short / wrong read: not used at all
-            if self.read_notes.get(t) == "truncated" and t not in _SOFTWARE_TABLES:
+            if self.read_notes.get(t) == "truncated":
                 tables[t] = None
-        software = {t: tables.pop(t) for t in _SOFTWARE_TABLES}
-        sw_ok = any(v is not None for v in software.values()) and not any(
-            self.read_notes.get(t) == "truncated" for t in _SOFTWARE_TABLES)  # a cut-off table shortens a list
         devices = []
         for r in rows:
             mine = _sid(r) in window
-            d = _system_to_device(r, tables if mine else None, software if sw_ok and mine else None)
+            d = _system_to_device(r, tables if mine else None)
             d.partial = not mine
             devices.append(d)
         return devices
@@ -168,14 +165,12 @@ _MANY_ROWS = ("bitlocker_info", "disk_encryption", "patches", "windows_security_
 # user_groups, groups (per-user groups on macOS / Linux), wifi_networks (the places a laptop has joined).
 # windows_crashes is listed by the spec without a documented GET.
 _LIST_TABLES = ("services", "scheduled_tasks", "startup_items", "launchd", "usb_devices", "mounts", "disk_info",
-                "logical_drives", "certificates", "crashes", "chrome_extensions", "firefox_addons", "safari_extensions",
-                "ie_extensions", "browser_plugins", "python_packages", "appcompat_shims", "alf_exceptions",
+                "logical_drives", "certificates", "crashes", "appcompat_shims", "alf_exceptions",
                 "alf_explicit_auths", "azure_instance_tags", "cups_destinations", "dns_resolvers", "etc_hosts",
                 "interface_addresses", "managed_policies", "shared_folders", "shared_resources",
                 "system_controls")  # system_controls last: thousands of sysctl rows a Mac
-_EXTENSION_TABLES = ("chrome_extensions", "firefox_addons", "safari_extensions", "ie_extensions", "browser_plugins")
-_SOFTWARE_TABLES = ("apps", "programs", "linux_packages")
-_INSIGHTS = _ONE_ROW + _MANY_ROWS + _LIST_TABLES + _SOFTWARE_TABLES
+# Not read: software lists (apps, programs, linux_packages, python_packages, browser extensions / plugins).
+_INSIGHTS = _ONE_ROW + _MANY_ROWS + _LIST_TABLES
 _INSIGHT_IDS = ("system_id", "collection_time")
 # Row keys naming a person (or a crash dump's memory) are dropped; a home-folder name inside a path becomes "~".
 _ROW_DROP = frozenset(_INSIGHT_IDS + ("uid", "user_uuid", "username", "sid", "ssid", "bssid", "network_name",
@@ -191,8 +186,7 @@ def _sid(r: Dict[str, Any]) -> str:
     return str(r.get("_id") or r.get("id"))
 
 
-def _system_to_device(r: Dict[str, Any], tables: Optional[Dict[str, Any]] = None,
-                      software: Optional[Dict[str, Any]] = None) -> EndpointDevice:
+def _system_to_device(r: Dict[str, Any], tables: Optional[Dict[str, Any]] = None) -> EndpointDevice:
     # remoteIP is the public / NAT address many systems share, so only a local interface address identifies the host
     ip = next((n.get("address") for n in r.get("networkInterfaces") or []
                if isinstance(n, dict) and n.get("family") == "IPv4" and not n.get("internal") and n.get("address")), None)
@@ -216,12 +210,6 @@ def _system_to_device(r: Dict[str, Any], tables: Optional[Dict[str, Any]] = None
                 if n.get("mac") and n.get("physical_adapter") in (1, True, "1") and n.get("enabled") in (1, True, "1")),
                None) or next((n for n in rows.get("interface_details") or [] if n.get("mac")
                               and n.get("mac") != "00:00:00:00:00:00"), None)
-    programs = None
-    if software is not None:  # macOS apps, Windows programs, Linux packages: one list per system
-        progs = [_program(t, p) for t in _SOFTWARE_TABLES for p in ((software.get(t) or {}).get(sid) or [])]
-        programs = progs or None
-        if progs:
-            raw["insights"] = {**raw.get("insights", {}), "programs": len(progs)}
     dev = EndpointDevice(
         device_id=sid, host_name=r.get("hostname") or r.get("displayName"),
         ip_address=ip, mac_address=(nic or {}).get("mac") or None,
@@ -229,7 +217,7 @@ def _system_to_device(r: Dict[str, Any], tables: Optional[Dict[str, Any]] = None
         os_name=" ".join(x for x in (r.get("os"), r.get("version")) if x) or None,
         agent_status="online" if r.get("active") else agent_status_from_last_seen(seen) or "offline",
         last_seen=seen, raw=raw)
-    dev.software, dev.host_reads = programs, reads or None
+    dev.host_reads = reads or None
     return dev
 
 
@@ -304,9 +292,7 @@ def _insight_counts(rows: Dict[str, Any]) -> Dict[str, Any]:
         out["certificates_summary"] = {"count": len(machine), "expired": sum(1 for e in ends if e and e < now),
                                "expiring_30d": sum(1 for e in ends if e and now <= e < now + timedelta(days=30)),
                                "self_signed": sum(1 for c in machine if _flag(c.get("self_signed")))}
-    if any(rows.get(t) is not None for t in _EXTENSION_TABLES):
-        out["browser_extensions"] = sum(len(rows.get(t) or []) for t in _EXTENSION_TABLES)
-    for t in ("startup_items", "launchd", "mounts", "crashes", "python_packages", "appcompat_shims", "shared_folders",
+    for t in ("startup_items", "launchd", "mounts", "crashes", "appcompat_shims", "shared_folders",
               "shared_resources", "alf_exceptions", "etc_hosts", "managed_policies"):
         if rows.get(t) is not None:
             out[f"{t}_count"] = n(t)
@@ -345,17 +331,6 @@ def _windows_update(patches: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"hotfix_count": len(hf), "last_hotfix": hf[0]["id"] if hf else "", "last_installed": hf[0]["installed"] if hf else "",
             "days_since_last_patch": (datetime.now(timezone.utc) - last).days if last else None,
             "recent_hotfixes": hf[:8], "installed_hotfixes": hf}
-
-
-def _program(table: str, p: Dict[str, Any]) -> Dict[str, Any]:
-    """A System Insights program row as the agent's inventory item."""
-    if table == "apps":
-        return {"name": p.get("display_name") or p.get("bundle_name") or p.get("name") or "",
-                "version": p.get("bundle_short_version") or p.get("bundle_version") or None, "vendor": None,
-                "source": "jumpcloud"}
-    vendor = p.get("publisher") if table == "programs" else p.get("maintainer_or_vendor")
-    return {"name": p.get("name") or "", "version": p.get("version") or None, "vendor": vendor or None,
-            "source": "jumpcloud"}
 
 
 def _to_event(row: Dict[str, Any]) -> SecurityEvent:

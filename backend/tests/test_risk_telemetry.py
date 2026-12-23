@@ -242,7 +242,7 @@ def test_a_category_added_to_the_registry_later_is_picked_up(monkeypatch):
     monkeypatch.setitem(registry.PROVIDER_REGISTRY, "newndr", registry.ProviderMeta(provider="newndr", label="New NDR", category="ndr", description="", auth_method="api_key"))
     cat = tel.catalog()
     assert "alerts" in cat["ndr"]["factors"] and "vuln_scanner" not in cat and "newndr" in cat["ndr"]["providers"]
-    assert "alerts" not in cat["ticketing"]["factors"]   # ticketing scores only the fields it writes on the asset
+    assert "ticketing" not in cat   # ticketing writes nothing on assets (owner rule 2026-12-22): no Risk Posture type
     cfg = tel.validate_config(v2(categories={"ndr": {"sources": {"newndr": {"share": 12}}}}), cat)
     assert cfg["categories"]["ndr"]["sources"]["newndr"] == {"share": 12.0, "items": {"alerts": {"enabled": True, "share": 100.0}}}
 
@@ -340,20 +340,21 @@ def test_telemetry_adds_an_uplift_and_explains_it(db):
     tel.load_index(db, 1, NOW)
     asset = db.get(ITAsset, 1)
     out = tel.with_telemetry(db, 1, asset, BASE)
-    # only SIEM measures it: connector score = Splunk's alerts (share 100) x 1.0 = 1.0; uplift = (100 - 50) x 1.0 x 20% = 10
-    assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"], out["telemetry"]["base_score"]) == (60.0, "elevated", 10.0, 50.0)
-    assert out["contributions"] == {**BASE["contributions"], "telemetry": 10.0}
+    # only SIEM measures it: connector score = Splunk's alerts (share 50, next to its "latest event" field, not measured
+    # here) x 1.0 = 0.5; uplift = (100 - 50) x 0.5 x 20% = 5
+    assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"], out["telemetry"]["base_score"]) == (55.0, "elevated", 5.0, 50.0)
+    assert out["contributions"] == {**BASE["contributions"], "telemetry": 5.0}
     assert abs(sum(out["contributions"].values()) - out["score"]) < 0.05                       # the rows add up to the total
     for k in ("components", "weights", "known_dimensions", "data_quality"):                     # the base model is untouched
         assert out[k] == BASE[k]
     f = _factor(out["telemetry"], "siem.alerts")
     assert (f["key"], f["providers"], f["provider_labels"], f["connections"], f["value"], f["count"], f["points"], f["share"], f["last_seen"]) == \
-        ("siem.splunk.alerts", ["splunk"], ["Splunk"], ["splunk-1-0"], "2 critical", 2, 10.0, 100.0, NOW.isoformat())
+        ("siem.splunk.alerts", ["splunk"], ["Splunk"], ["splunk-1-0"], "2 critical", 2, 5.0, 50.0, NOW.isoformat())
     assert BASE["score"] == 50.0 and "telemetry" not in BASE["contributions"]                  # the base result is not mutated
     for cfg in (tel.validate_config(v2(weight=0)), tel.validate_config(v2(enabled=False))):  # X = 0 / off: unchanged
         assert {k: v for k, v in tel.with_telemetry(db, 1, asset, BASE, cfg).items() if k != "telemetry"} == BASE
-    # connector bar 60 next to the main bar 80: connector data takes 60 / 140 of the gap = 50 + 50 x 1.0 x 60/140
-    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config(v2(weight=60)))["score"] == 71.4
+    # connector bar 60 next to the main bar 80: connector data takes 60 / 140 of the gap = 50 + 50 x 0.5 x 60/140
+    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config(v2(weight=60)))["score"] == 60.7
 
 
 def test_factor_points_sum_to_the_uplift(db):
@@ -624,17 +625,18 @@ def test_an_old_saved_config_converts_its_weights_into_shares():
         "edr": {"weight": 30, "factors": {"detections": {"weight": 50}, "agent_health": {"weight": 50}, "isolation": {"enabled": False, "weight": 15},
                                           "defender__risk_score": {"enabled": False, "weight": 30}},
                 "connectors": {"crowdstrike": {"weight": 50}},
-                "custom_factors": {"defender__aad_joined": {"enabled": True, "weight": 25, "rule": {"when": False}}}}}}
+                "custom_factors": {"sentinelone__user_actions_needed": {"enabled": True, "weight": 25, "rule": {"empty": True}}}}}}
     cfg = tel.validate_config(old, FULL)                           # converted, and the result is a valid new-shape config
     assert cfg["version"] == 2 and cfg["weight"] == 30.0           # X scaled: 45 x 20 / 30
     assert (cfg["categories"]["siem"]["sources"]["splunk"]["share"], cfg["categories"]["siem"]["fresh_days"],
             cfg["categories"]["identity"]["sources"]["okta"]["share"]) == (40.0, 3, 0.0)
     cs = cfg["categories"]["edr"]["sources"]["crowdstrike"]["items"]
-    assert {k: e["share"] for k, e in cs.items() if k in ("detections", "agent_health", "isolation") and e["enabled"]} == {"detections": 24.0, "agent_health": 25.0}   # 50 / 205 each; the tie goes to the first key
+    assert {k: e["share"] for k, e in cs.items() if k in ("detections", "agent_health", "isolation") and e["enabled"]} == {"detections": 25.0, "agent_health": 25.0}   # 50 / 200 each
     assert cs["isolation"] == {"enabled": False, "share": 0.0}
     assert sum(e["share"] for e in cs.values() if e["enabled"]) == 100   # the old connector weight scaled all of it alike: gone
     de = cfg["categories"]["edr"]["sources"]["defender"]["items"]
-    assert de["defender__risk_score"]["enabled"] is False and de["defender__aad_joined"]["rule"] == {"when": False}
+    assert de["defender__risk_score"]["enabled"] is False
+    assert cfg["categories"]["edr"]["sources"]["sentinelone"]["items"]["sentinelone__user_actions_needed"]["rule"] == {"empty": True}
     assert sum(e["share"] for e in de.values() if e["enabled"]) == 100
     assert tel.validate_config(cfg, FULL) == cfg                   # saved again unchanged
 
@@ -723,7 +725,7 @@ def test_fields_endpoint_counts_reporting_assets_and_filled_fields(db, monkeypat
                 IntegrationConnection(tenant_id=2, integration_type="crowdstrike", category="edr", connection_name="cs",
                                       console_url="https://fixture.invalid", is_active=True, status="connected")])
     db.get(ITAsset, 1).platform_properties = {"connector_defender": DEF_SEC(risk_score="High", av_status="")}
-    db.get(ITAsset, 2).platform_properties = {"connector_defender": DEF_SEC(risk_score="Low", tags=[])}
+    db.get(ITAsset, 2).platform_properties = {"connector_defender": DEF_SEC(risk_score="Low", health=None)}
     db.get(ITAsset, 4).platform_properties = {"connector_defender": DEF_SEC(risk_score="High")}   # tenant 2: not counted
     db.commit()
     out = tr.get_fields(db, SimpleNamespace(id=1))["providers"]
@@ -731,7 +733,7 @@ def test_fields_endpoint_counts_reporting_assets_and_filled_fields(db, monkeypat
     p = out[0]
     assert (p["assets_reported"], p["category_label"], p["connected"]) == (2, "Endpoint / EDR", True)
     by = {f["key"]: f["assets_with_value"] for f in p["fields"]}
-    assert (by["risk_score"], by["av_status"], by["tags"], by["exposure_level"]) == (2, 0, 0, 0)
+    assert (by["risk_score"], by["av_status"], by["health"], by["exposure_level"]) == (2, 0, 0, 0)
 
 
 def test_a_stale_saved_key_drops_itself_and_keeps_every_other_share():

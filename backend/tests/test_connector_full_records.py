@@ -1,28 +1,9 @@
-"""Connectors ask the vendor for every documented field, and fall back without losing the sync."""
+"""Connectors fall back without losing the sync when a vendor refuses part of a read."""
 import os
 
 os.environ.setdefault("SESSION_SECRET", "test-connector-full-records")
 
-from grc.modules.connectors.providers import lansweeper, trend_vision_one
-
-
-def test_lansweeper_keeps_the_base_fields_and_the_other_requests_when_a_site_rejects_a_new_path():
-    ad = lansweeper.LansweeperAdapter(console_url=None, credentials={"api_token": "t"}, config={"site_id": "s"})
-    asked = []
-
-    def gql(query, variables=None):
-        asked.append(query)
-        if "cloudEnvName" in query:
-            raise RuntimeError("Lansweeper: GraphQL error: unknown field")
-        return {"site": {"assetResources": {"items": [{"key": "a1", "assetBasicInfo": {"name": "h1"}}],
-                                            "pagination": {"next": None}}}}
-
-    ad._gql = gql
-    cis = ad.fetch_cis()
-    assert [c.source_id for c in cis] == ["a1"]
-    assert len(asked) == 1 + len(lansweeper._chunks())          # the base paths, then every further request
-    refused = [k for k, v in ad.read_notes.items() if v.startswith("not read")]
-    assert len(refused) == 1 and all(len(c) <= 30 for c in lansweeper._chunks())
+from grc.modules.connectors.providers import trend_vision_one
 
 
 class _Resp:

@@ -78,8 +78,7 @@ def test_offset_paged_import_with_telemetry(sn, monkeypatch):
     assert (c.status, c.owner, c.environment, c.criticality) == ("Operational", None, "Production", None)
     assert c.raw == _row(7)  # the whole CI record, not a field selection
     data = pick_fields(ASSET_FIELDS["servicenow_cmdb"], c.raw)
-    assert (data["asset_tag"], data["cpu_core_count"], data["discovery_source"], data["chassis_type"]) == \
-        ("P00007", "32", "ServiceNow", "Rack Mount Chassis")
+    assert data == {'install_status': 'Installed', 'warranty_end': '2027-03-31'}  # Risk Posture fields only (owner rule 22 Dec)
     allf = flatten_record(c.raw)
     assert allf["u_rack_slot"] == "R12-U4" and allf["managed_by_group"] == "Linux Ops"  # custom + group fields kept
     assert not {"assigned_to", "managed_by", "owned_by", "sys_created_by"} & set(allf)  # people dropped

@@ -53,8 +53,7 @@ def test_paged_import_maps_fields_and_telemetry(sdm):
     # resp_contact names a person: never put on the asset (owner rule), even when an old config maps it
     assert (db.status, db.owner, db.criticality, db.environment) == ("Active", None, None, None)
     data = pick_fields(ASSET_FIELDS["broadcom_cmdb"], db.raw)  # X-Obj-Attrs "*" brings every attribute
-    assert (data["asset_num"], data["acquired"], data["warranty_end"], data["product_version"], data["loc_room"]) == \
-        ("A-0042", 1609459200, 1735603200, "Gen10", "DC1-R3")
+    assert data == {'warranty_end': 1735603200}  # Risk Posture fields only (owner rule 22 Dec)
     allf = flatten_record(db.raw)
     assert allf["serial_number"] == "SN-123" and "Doe" not in str(allf) and "jdoe" not in str(allf)
 

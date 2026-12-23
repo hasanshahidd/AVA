@@ -16,12 +16,8 @@ Methods used:
   * network   v1.1 getNetworkInventoryItems    (managed computers + VMs, page/perPage)
   * network   v1.0 getManagedEndpointDetails   (state, lastSeen, isIsolated, agent, malwareStatus, policy,
                                                 modules, riskScore; includeScanLogs adds lastSuccessfulScan)
-
-  * patchManagement v1.0 getInstalledPatches / getMissingPatches (added April 2025; read when the key has the
-                                                Patch Management API and the licence): installed KBs -> the
-                                                host's Windows updates; missing patches with their CVEs -> the
-                                                vulnerability register (one read per patch severity, which the
-                                                patch rows do not carry)
+Patches (installed KBs, missing patches and their CVEs) are not read: CAIVA's own Windows patch check and
+scans hold them (owner rule 2026-12-22).
 A JSON-RPC failure comes back as HTTP 200 with an `error` member; it is raised
 as a clean RuntimeError. includeLastLoggedUsers is never asked for (personal data).
 Rate limit (support article 77209-394430): 10 requests a second per API key; calls are spaced to stay under
@@ -35,7 +31,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from . import _device_reports as rep
 from ._common import find_cves, http_error, parse_ts, require, sev_from_score, since_or_default
@@ -44,9 +40,7 @@ logger = logging.getLogger(__name__)
 
 VENDOR = "Bitdefender GravityZone"
 _DEFAULT_URL = "https://cloud.gravityzone.bitdefender.com"
-_PER_PAGE = 100  # getIncidentsList / patch methods page size (patch methods: max 100)
-# patch severity filter: 0 None, 1 Low, 2 Moderate, 3 Important, 4 Critical, 5 Unassigned
-_PATCH_SEV = {0: "info", 1: "low", 2: "medium", 3: "high", 4: "critical", 5: "info"}
+_PER_PAGE = 100  # page size of the paged JSON-RPC lists (incidents, network inventory)
 _THROTTLE = rep.Throttle(per_minute=540)  # under the 10 requests a second per key
 _BANDS = ((80, "critical"), (60, "high"), (30, "medium"), (1, "low"))
 _STATE = {1: "online", 2: "offline", 3: "inactive"}  # 3 = suspended
@@ -126,35 +120,7 @@ class GravityZoneAdapter(SiemAdapter):
             detail = self._call("v1.0/jsonrpc/network", "getManagedEndpointDetails",
                                 {"endpointId": item.get("id"), "options": {"includeScanLogs": True}}) or {}
             out.append(_device(item, detail))
-        self._patches(out, root)
         return out
-
-    def _patches(self, devices: List[EndpointDevice], company: Any) -> None:
-        """Installed and missing patches per endpoint (patchManagement service), joined on endpointId."""
-        rep.start(self)
-        path = "v1.0/jsonrpc/patchManagement"
-        installed = rep.group(rep.optional_report(self, "installed patches", lambda: self._pages(
-            path, "getInstalledPatches", {}, SYNC_LIMITS["software"]), kind="software"), lambda r: r.get("endpointId"))
-
-        def missing() -> List[Dict[str, Any]]:
-            rows: List[Dict[str, Any]] = []
-            for code, word in _PATCH_SEV.items():
-                rows += [{**r, "_severity": word} for r in self._pages(
-                    path, "getMissingPatches", {"companyId": company, "filters": {"severity": code}},
-                    SYNC_LIMITS["vulns"] - len(rows))]
-                if len(rows) >= SYNC_LIMITS["vulns"]:
-                    break
-            return rows
-        gaps = rep.optional_report(self, "missing patches", missing, kind="vulns", empty_is_unknown=False)
-        by_ep = rep.group(gaps, lambda r: r.get("endpointId"))
-        ids = [d.device_id for d in devices]
-        rep.count_unmatched(self, "installed patches", installed, ids)
-        rep.count_unmatched(self, "missing patches", by_ep, ids)
-        complete = not rep.truncated(self, "missing patches")
-        cut = rep.truncated(self, "installed patches")
-        for d in devices:
-            _attach_patches(d, None if cut or d.device_id not in installed else installed[d.device_id],
-                            by_ep.get(d.device_id, []) if gaps is not None else None, complete)
 
 
 def _incident_to_event(i: Dict[str, Any]) -> SecurityEvent:
@@ -171,26 +137,6 @@ def _incident_to_event(i: Dict[str, Any]) -> SecurityEvent:
         message=f"{i.get('status') or ''} / action {i.get('mainAction') or 'n/a'}".strip(" /"),
         raw=i,
     )
-
-
-def _attach_patches(d: EndpointDevice, installed: Optional[List[Dict[str, Any]]],
-                    missing: Optional[List[Dict[str, Any]]], complete: bool) -> None:
-    if installed is not None:
-        d.raw["patches_installed"] = len(installed)
-        kbs = [r.get("kbNumber") for r in installed if r.get("operatingSystem") == 1 and r.get("kbNumber")]
-        if kbs:  # Windows KBs: the agent's windows_update block
-            d.host_reads = {**(d.host_reads or {}), "windows_update": rep.hotfixes(kbs)}
-    if missing is not None:
-        d.vulnerabilities, d.vulnerabilities_complete = [
-            rep.cve(c, software=r.get("name"), vendor=", ".join(r.get("vendorNames") or []),
-                    severity=r.get("_severity"), fix=r.get("kbNumber") or r.get("name"),
-                    first_seen=r.get("releaseDate"))
-            for r in missing for c in r.get("cves") or []], complete
-        d.raw["missing_patches"] = {
-            "total": len(missing), "security": sum(1 for r in missing if r.get("type") == 0),
-            "critical": sum(1 for r in missing if r.get("_severity") == "critical"),
-            "cves": len({c["cve"] for c in d.vulnerabilities}),
-            "kbs": sorted({str(r.get("kbNumber")) for r in missing if r.get("kbNumber")})}
 
 
 def _device(item: Dict[str, Any], detail: Dict[str, Any]) -> EndpointDevice:
