@@ -2,12 +2,15 @@
 
 Pulls issues Burp reported with CERTAIN confidence (Burp confirmed the
 behaviour, e.g. an out-of-band interaction or a reflected payload) at high or
-medium severity from recently completed scans, and maps each to an
-ExploitConfirmation, the same signal the other pen-test adapters feed.
+medium severity from each site's newest succeeded scan, and maps each to an
+ExploitConfirmation, the same signal the other pen-test adapters feed. Every sync
+reads them all: a site's newest scan is its whole open set, so an issue a later
+scan no longer reports stops counting on the asset.
 
 Auth: an API user's key in the `Authorization` header of POST {url}/graphql/v1.
-Queries used: scans (succeeded, newest first, every page by offset) and scan(id){issues} (every page), each
-issue with every documented Issue / IssueType field and its evidence (request / response segments, HTTP
+Queries used: scans (succeeded, newest first, every page by offset) and scan(id){issues} (every page) of each
+site's newest scan; a scan that ended since the last sync has each issue with every documented Issue / IssueType
+field and its evidence (request / response segments, HTTP
 interactions, descriptive evidence) and tickets; an older Burp that rejects a field steps down a selection.
 Docs: https://portswigger.net/burp/documentation/enterprise/api-documentation/graphql-api
 """
@@ -100,28 +103,37 @@ class BurpEnterpriseAdapter(PenTestAdapter):
 
     def fetch_exploits(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[ExploitConfirmation]:
         since = aware(since)
+        self.open_scope = None
         out: List[ExploitConfirmation] = []
+        for scan in self._newest_scans():
+            ended = parse_ts(scan.get("end"))
+            old = since and ended < since  # its issues were read in full by an earlier sync
+            start = 0
+            while True:  # issues(start, count) paging, every page
+                variables = {"id": scan["id"], "start": start, "count": _ISSUE_PAGE}
+                issues = ((self._gql(ISSUES_Q, variables) if old else self._issues(variables))
+                          .get("scan") or {}).get("issues") or []
+                for i in issues:
+                    if i.get("confidence") == "certain" and i.get("severity") in CONFIRMED_SEVERITIES:
+                        out.append(_to_confirmation(i, scan, ended))
+                        if len(out) >= limit:
+                            return out
+                if len(issues) < _ISSUE_PAGE:
+                    break
+                start += _ISSUE_PAGE
+        self.open_scope = "all"  # every site's newest scan was read
+        return out
+
+    def _newest_scans(self) -> List[Dict[str, Any]]:
+        """The newest succeeded scan of each site (scans come newest first)."""
+        newest: Dict[str, Dict[str, Any]] = {}
         offset = 0
         while True:
             scans = self._gql(SCANS_Q, {"limit": _SCAN_PAGE, "offset": offset}).get("scans") or []
             for scan in scans:
-                ended = parse_ts(scan.get("end"))
-                if since and ended < since:
-                    return out  # newest first — the rest were pulled by an earlier sync
-                start = 0
-                while True:  # issues(start, count) paging, every page
-                    issues = (self._issues({"id": scan["id"], "start": start, "count": _ISSUE_PAGE})
-                              .get("scan") or {}).get("issues") or []
-                    for i in issues:
-                        if i.get("confidence") == "certain" and i.get("severity") in CONFIRMED_SEVERITIES:
-                            out.append(_to_confirmation(i, scan, ended))
-                            if len(out) >= limit:
-                                return out
-                    if len(issues) < _ISSUE_PAGE:
-                        break
-                    start += _ISSUE_PAGE
+                newest.setdefault(scan.get("site_name") or str(scan.get("id")), scan)
             if len(scans) < _SCAN_PAGE:
-                return out
+                return list(newest.values())
             offset += _SCAN_PAGE
 
 

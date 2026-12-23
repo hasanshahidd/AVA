@@ -72,9 +72,6 @@ def _wazuh_mock(monkeypatch, scores):
             reply={"data": {"affected_items": [], "total_affected_items": 0}})
     m.route("POST", "/wazuh-alerts-\\*/_search", auth=basic("admin", "ipw"), json={"query"},
             reply={"hits": {"hits": []}})
-    m.route("POST", "/wazuh-states-vulnerabilities-\\*/_search", auth=basic("admin", "ipw"), query={"scroll"},
-            json={"query", "size"}, reply={"_scroll_id": "s1", "_shards": {"total": 1}, "hits": {"hits": []}})
-    m.route("DELETE", "/_search/scroll", auth=basic("admin", "ipw"), reply={"succeeded": True})
     m.start(monkeypatch)
     return m
 
@@ -92,6 +89,7 @@ def _wazuh_sync(monkeypatch, db, scores, cursors):
     finally:
         m.stop()
     assert res.success, res.errors
+    assert not m.requests_to(r".*vulnerab.*|/_search/scroll")      # CVEs are not read from Wazuh (owner rule 2026-12-22)
     return res, ad, {a.host_name: a.platform_properties["connector_wazuh"]["data"] for a in db.query(ITAsset)}
 
 
@@ -112,16 +110,6 @@ def test_wazuh_sca_reads_a_share_per_sync_and_unread_agents_keep_their_score(mon
     assert ad.cursors["sca per agent"] == "002"
 
 
-def test_wazuh_pre_48_cves_per_agent_unread_agents_are_not_read_as_clean(monkeypatch, one_per_sync):
-    ad = WazuhAdapter(console_url="https://w", credentials={"password": "pw"})
-    ad.read_notes = {}
-    monkeypatch.setattr(ad, "_scroll", lambda index: (_ for _ in ()).throw(LookupError(index)))
-    monkeypatch.setattr(ad, "_pages", lambda path, limit: [{"cve": "CVE-2026-1", "name": "x"}])
-    rows = ad._vulnerabilities(["001", "002"])
-    assert {r["agent_id"] for r in rows} == {"001"} and ad._vuln_read == {"001"}
-    assert ad.read_notes["vulnerabilities per agent"].startswith("read 1 of 2")
-
-
 def test_wazuh_syscollector_per_agent_fallback_rotates(monkeypatch, one_per_sync):
     ad = WazuhAdapter(console_url="https://w", credentials={"password": "pw"})
     ad.read_notes, inv = {}, {}
@@ -132,30 +120,22 @@ def test_wazuh_syscollector_per_agent_fallback_rotates(monkeypatch, one_per_sync
     assert ad.cursors == {"syscollector per agent": "001"}
 
 
-# ─── SentinelOne: per-agent applications when the fleet export is gone ──────
+# ─── SentinelOne: installed applications are no longer read (owner rule 2026-12-22) ──────
 
-def test_sentinelone_per_agent_applications_rotate(monkeypatch, one_per_sync):
+def test_sentinelone_reads_no_applications(monkeypatch):
     auth = header("Authorization", "ApiToken t")
     m = VendorMock("s1.example.com")
     m.route("GET", "/web/api/v2.1/agents", auth=auth, query={"limit", "cursor"},
             reply={"data": [{"id": "a1", "computerName": "pc1"}, {"id": "a2", "computerName": "pc2"}],
                    "pagination": {}})
-    m.route("GET", "/web/api/v2.1/installed-applications", auth=auth, reply=(410, {"errors": ["gone"]}))
-    m.route("GET", "/web/api/v2.1/agents/applications", auth=auth, required={"ids"},
-            reply=lambda r: {"data": [{"name": f"app-{r.query['ids']}", "version": "1"}]})
     m.start(monkeypatch)
     try:
         ad = SentinelOneAdapter(console_url="https://s1.example.com", credentials={"api_token": "t"})
-        devs = {d.device_id: d for d in ad.fetch_devices()}
-        assert [p["name"] for p in devs["a1"].software] == ["app-a1"] and not devs["a1"].partial
-        assert devs["a2"].software is None and devs["a2"].partial          # its turn is the next sync
-        assert ad.read_notes["installed applications per agent"].startswith("read 1 of 2")
-        ad2 = SentinelOneAdapter(console_url="https://s1.example.com", credentials={"api_token": "t"})
-        ad2.cursors = dict(ad.cursors)
-        devs = {d.device_id: d for d in ad2.fetch_devices()}
-        assert [p["name"] for p in devs["a2"].software] == ["app-a2"] and devs["a1"].software is None
+        devs = ad.fetch_devices()
     finally:
         m.stop()
+    assert {d.device_id for d in devs} == {"a1", "a2"} and all(d.software is None for d in devs)
+    assert not m.requests_to(r".*applications.*")
 
 
 # ─── Trend Vision One: endpoint details ─────────────────────────────────────
@@ -178,43 +158,29 @@ def test_trend_endpoint_details_rotate_and_unread_endpoints_are_partial(monkeypa
     assert ad.read_notes["endpoint details"].startswith("read 1 of 2")
 
 
-def test_trend_local_apps_rotate_and_devices_keep_their_other_programs(one_per_sync):
+def test_trend_crem_reads_no_local_apps():
+    """Installed applications are no longer read from Trend (owner rule 2026-12-22)."""
     from grc.modules.connectors.base import EndpointDevice
-    apps = [{"id": "p1", "name": "7-Zip"}, {"id": "p2", "name": "PuTTY"}]
+    urls = []
 
     def items(url, params, limit, action):
-        if url.endswith("/attackSurfaceLocalApps"):
-            return apps
-        if "/attackSurfaceLocalApps/" in url:
-            return [{"name": "ws1", "installedFilePath": url.split("/")[-2]}]
-        raise RuntimeError("Trend Vision One returned 403")    # no CREM licence for the other reports
-    scopes = []
-    cursors: dict = {}
-    for _ in range(2):
-        ad = TrendVisionOneAdapter(console_url="https://api.xdr.trendmicro.com", credentials={"api_token": "t"})
-        ad.cursors, ad._items = cursors, items
-        rep.start(ad)
-        d = EndpointDevice(device_id="g1", host_name="ws1", raw={})
-        ad._crem([d])
-        assert d.partial and ad.read_notes["local applications per app"].startswith("read 1 of 2")
-        assert "applications" not in d.raw.get("crem", {})      # a count over part of the apps: the earlier stays
-        scopes.append((d.software_scope, [p["name"] for p in d.software]))
-    assert scopes == [({"7-Zip"}, ["7-Zip"]), ({"PuTTY"}, ["PuTTY"])]
+        urls.append(url)
+        raise RuntimeError("Trend Vision One returned 403")    # no CREM licence
+    ad = TrendVisionOneAdapter(console_url="https://api.xdr.trendmicro.com", credentials={"api_token": "t"})
+    ad._items = items
+    rep.start(ad)
+    d = EndpointDevice(device_id="g1", host_name="ws1", raw={})
+    ad._crem([d])
+    assert urls and not any("LocalApps" in u for u in urls) and d.software is None
 
 
-# ─── CrowdStrike: Spotlight / Discover pages converted as they arrive ──────
+# ─── CrowdStrike: Discover pages converted as they arrive ──────
 
 def test_crowdstrike_rows_are_converted_per_page():
-    raw = {"id": "v1", "aid": "aid1", "status": "open", "created_timestamp": NOW, "description": "x" * 5000,
-           "apps": [{"product_name_version": "Chrome 120", "vendor_normalized": "Google"}],
-           "cve": {"id": "CVE-2026-1001", "base_score": 9.8, "severity": "CRITICAL", "exprt_rating": "CRITICAL",
-                   "cisa_info": {"is_cisa_kev": True}, "references": ["r"] * 100}}
-    row = crowdstrike._spotlight_row(raw)
-    assert "description" not in row and row["aid"] == "aid1"
-    app = crowdstrike._discover_row({"name": "Chrome", "host": {"aid": "aid1", "hostname": "x"}, "last_used_user_name": "bob"})
-    assert app["host"] == {"aid": "aid1"} and "last_used_user_name" not in app
+    app = crowdstrike._discover_row({"name": "Chrome", "is_suspicious": True, "host": {"aid": "aid1", "hostname": "x"},
+                                     "last_used_user_name": "bob"})
+    assert app == {"is_suspicious": True, "is_malicious": None, "host": {"aid": "aid1"}}
     d = SimpleNamespace(raw={}, agent_status=None, host_reads=None)
-    crowdstrike._attach(d, None, [row], [app], True)
-    assert d.vulnerabilities == [crowdstrike._spotlight_cve(raw)]                  # the register row is unchanged
-    assert (d.raw["spotlight"]["kev_cves"], d.raw["spotlight"]["exprt_critical"]) == (1, 1)
-    assert d.software[0]["name"] == "Chrome"
+    crowdstrike._attach(d, None, [app])
+    assert d.raw["discover"] == {"suspicious": 1, "malicious": 0}
+    assert not hasattr(d, "software") and not hasattr(d, "vulnerabilities")   # no programs / CVEs from Falcon

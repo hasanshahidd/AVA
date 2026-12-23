@@ -125,7 +125,6 @@ export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
         </div>
         <div className="flex flex-wrap border-t border-[#f0f3f5]">
           <Stat label="Template fields reported" value={`${page.fields_reported} / ${page.fields_total}`} sub="fields this connector can fill" />
-          <Stat label="Values received" value={page.all_fields.length} sub={`everything ${page.label} sent`} />
           <Stat label="Risk Posture factors" value={`${page.risk.at_risk} at risk`} sub={`${page.risk.measured} of ${page.risk.scored} measured`} />
           <Stat label="Alerts on this asset" value={page.alerts_total ?? page.alerts.length} />
           <Stat label="Last seen by vendor" value={fmt(page.last_seen) || '—'} />
@@ -171,12 +170,6 @@ export function ConnectorPage({ page }: { page: ConnectorAssetPage }) {
               </table>
             </div>
           ) : <Muted>{page.label} has reported no alerts for this asset in its recent syncs</Muted>}
-        </Card>
-
-        <Card title={`Everything ${page.label} sent`} meta={`${page.all_fields.length} values, A-Z`} span={2}>
-          {page.all_fields.length
-            ? <div className="grid sm:grid-cols-2 gap-x-6">{page.all_fields.map((r) => <Row key={r.path} label={r.path} value={fmt(r.value)} />)}</div>
-            : <Muted>Shown after the next sync: this asset was last synced before full records were kept</Muted>}
         </Card>
       </div>
     </div>

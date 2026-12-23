@@ -267,13 +267,16 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session,
         return result
     if cat == "pentest":
         result = adapter.run_sync(since=conn.last_sync_at)
-        _write_exploits(getattr(adapter, "exploits", None) or [], conn, db, result)
+        _write_exploits(getattr(adapter, "exploits", None) or [], conn, db, result,
+                        scope=getattr(adapter, "open_scope", None))
         if getattr(adapter, "read_notes", None):  # which optional reads were refused or cut short
             result.details["extra_reads"] = adapter.read_notes
         return result
     if cat == "collab":
         result = adapter.run_sync()
-        if hasattr(adapter, "fetch_devices"):  # room / desk devices, where the vendor lists them
+        meta = get_provider_meta(conn.integration_type)
+        # room / desk devices, where the vendor lists them; none read while the provider keeps no asset fields
+        if hasattr(adapter, "fetch_devices") and meta and meta.asset_fields:
             try:
                 devices = adapter.fetch_devices(limit=SYNC_LIMITS["devices"])
                 note_truncated(result, "devices", len(devices))
@@ -682,7 +685,7 @@ def _collab_extras(adapter, conn: IntegrationConnection, db: Session, result: Sy
         else:
             result.details["workspace"] = flatten_record(raw)
             meta, asset = get_provider_meta(conn.integration_type), None
-            if host and raw and meta:
+            if host and raw and meta and meta.asset_fields:
                 try:
                     with db.begin_nested():
                         asset, _ = upsert_reported_asset(db, tenant_id=conn.tenant_id, meta=meta, connection_id=conn.id,
@@ -692,10 +695,10 @@ def _collab_extras(adapter, conn: IntegrationConnection, db: Session, result: Sy
                 except Exception as exc:  # noqa: BLE001 - kept on the history above
                     db.rollback()
                     result.errors.append(f"workspace: {exc}")
-            if asset is None:
-                _count_unmatched(result, "workspace", 1)
-            else:
+            if asset is not None:
                 result.details["workspace_asset_id"] = asset.id
+            elif meta and meta.asset_fields:  # no fields kept = no link tried, so nothing is "unmatched"
+                _count_unmatched(result, "workspace", 1)
     for name, rows in (getattr(adapter, "reports", None) or {}).items():
         result.details.setdefault("reports", {})[name] = {
             "count": len(rows), "rows": [flatten_record(r) for r in rows[:EVENTS_KEPT]]}
@@ -1090,15 +1093,18 @@ def _write_devices(devices, conn: IntegrationConnection, db: Session, result: Sy
 _EXPLOIT_IDS_KEEP = SYNC_LIMITS["exploits"]
 
 
-def _write_exploits(confirms, conn: IntegrationConnection, db: Session, result: SyncResult) -> None:
+def _write_exploits(confirms, conn: IntegrationConnection, db: Session, result: SyncResult,
+                    scope: Optional[str] = None) -> None:
     """Confirmed exploits land on the asset they hit (matched only: a pentest target outside the
-    inventory is not created). Each sync pulls only new confirmations, so they add to what the asset
-    already carries. Display only: Risk Posture scores them from the sync history, never twice.
+    inventory is not created). The severity counts are those of the findings still open (`_open_findings`):
+    `scope` "all" = the adapter read every open finding, so one an asset still counts but the read lacks is
+    closed; "target" = each target's rows are its whole open set; None = the read holds changes only.
     Each new confirmation is also a finding in the vulnerability register (source connector:<provider>,
     linked to that asset). Targets / findings that match no asset are counted in details["unmatched"]."""
     meta = get_provider_meta(conn.integration_type)
-    if not confirms or not meta:
+    if not meta or not (confirms or scope == "all"):
         return
+    read = {c.source_id for c in confirms} if scope == "all" else None
     groups: Dict[tuple, list] = {}
     no_target = 0
     for c in confirms:
@@ -1112,13 +1118,15 @@ def _write_exploits(confirms, conn: IntegrationConnection, db: Session, result: 
     for (host, ip), rows in groups.items():
         try:
             with db.begin_nested():
-                hit = _apply_exploits(db, conn, meta, host, ip, rows, batches)
+                hit = _apply_exploits(db, conn, meta, host, ip, rows, batches, read=read, fresh=scope == "target")
             matched += hit
             if not hit:
                 unmatched["targets"] += 1
                 unmatched["findings"] += len(rows)
         except Exception as exc:  # noqa: BLE001 - one target must not lose the rest
             result.errors.append(f"exploit target {host or ip}: {exc}")
+    if read is not None:
+        _close_unread(db, conn, meta, read)
     db.commit()
     result.details["assets"] = {"targets": len(groups), "matched": matched}
     if unmatched["findings"]:
@@ -1163,9 +1171,11 @@ def _finding_rows(meta, confirms) -> List[Dict[str, Any]]:
     return out
 
 
-def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, rows, batches=None) -> int:
-    """Merge one target's new confirmations into its asset's section; 1 when the target is an asset.
-    `batches` collects (asset, host, register rows) of the new confirmations for the register writer."""
+def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, rows, batches=None, *,
+                    read=None, fresh: bool = False) -> int:
+    """Merge one target's confirmations into its asset's section; 1 when the target is an asset.
+    `batches` collects (asset, host, register rows) of the new confirmations for the register writer;
+    `read` / `fresh` as in _open_findings."""
     from types import SimpleNamespace
     from ...services.connector_asset import section_key, write_section
     asset = _match_ci_asset(db, conn.tenant_id, SimpleNamespace(
@@ -1176,15 +1186,18 @@ def _apply_exploits(db: Session, conn: IntegrationConnection, meta, host, ip, ro
     old = (asset.platform_properties or {}).get(section_key(meta.provider)) or {}
     seen = list(old.get("exploit_ids") or [])
     new = [c for c in rows if c.source_id not in seen]
-    if not new:
+    opened = _open_findings(old.get("open_findings"), rows, read, fresh)
+    if not new and opened == old.get("open_findings"):
         return 1
-    data = _exploit_summary(meta, old.get("data"), new)
+    data = _exploit_summary(meta, old.get("data"), new, opened)
     latest = data.get("last_exploited")
     write_section(asset, provider=meta.provider, label=meta.label, category=meta.category,
-                  connection_id=conn.id, record_id=new[-1].source_id, data=data, last_seen=latest,
+                  connection_id=conn.id, record_id=new[-1].source_id if new else old.get("record_id"), data=data,
+                  last_seen=latest,
                   extra={"exploit_ids": (seen + [c.source_id for c in new])[-_EXPLOIT_IDS_KEEP:],
-                         # every field of each confirmation, keyed by its id, added to what earlier syncs kept
-                         "all_fields": _merge_exploit_fields(old.get("all_fields"), new)})
+                         "open_findings": opened})
+    if not new:
+        return 1
     try:
         with db.begin_nested():  # the finding mark-up must never lose the asset section above
             _mark_proven(db, conn, meta, asset, new)
@@ -1199,10 +1212,50 @@ _SEVERITIES_HIGH_FIRST = ("critical", "high", "medium", "low", "info")
 FINDING_PREFIX = "finding."  # template paths into the newest confirmation's vendor record
 
 
-def _exploit_summary(meta, kept: Optional[Dict[str, Any]], new) -> Dict[str, Any]:
-    """The asset's pentest card: confirmations summed over every sync (counts, CVEs, names, severity
-    counts and the highest severity), plus the template's `finding.*` fields read from the newest
-    confirmation's vendor record."""
+def _open_findings(old, rows, read=None, fresh: bool = False) -> Dict[str, str]:
+    """{finding id: severity} the tool reports open on the asset now: the earlier ones (minus those a full
+    `read` of every open finding lacks; none when `fresh`, the rows being the target's whole open set),
+    then this sync's rows."""
+    kept = {} if fresh else {k: v for k, v in (old or {}).items() if read is None or k in read}
+    out = {**kept, **{c.source_id: c.severity or "" for c in rows}}
+    return dict(list(out.items())[-_EXPLOIT_IDS_KEEP:])
+
+
+def _with_open_counts(data: Dict[str, Any], opened: Dict[str, str]) -> Dict[str, Any]:
+    """The section data with the severity counts and highest severity of the findings still open. A tool
+    that rates nothing (and never did) stays "not measured": no counts at all."""
+    out = {k: v for k, v in (data or {}).items() if k != "highest_severity"}
+    rated = [s for s in opened.values() if s in _SEVERITIES_HIGH_FIRST]
+    if rated or any(f"{s}_count" in out for s in _SEVERITIES_HIGH_FIRST):
+        out.update({f"{s}_count": rated.count(s) for s in _SEVERITIES_HIGH_FIRST})
+        highest = next((s for s in _SEVERITIES_HIGH_FIRST if s in rated), None)
+        if highest:
+            out["highest_severity"] = highest
+    return out
+
+
+def _close_unread(db: Session, conn: IntegrationConnection, meta, read) -> None:
+    """After a full read of the tool's open findings: an asset of this connection still counting a finding
+    the read lacks (fixed, closed, or no longer reported) is recounted without it."""
+    from ...models import ITAsset
+    from ...services.connector_asset import section_key, section_present
+    key = section_key(meta.provider)
+    for asset in db.query(ITAsset).filter(ITAsset.tenant_id == conn.tenant_id, section_present(meta.provider)).all():
+        sec = (asset.platform_properties or {}).get(key)
+        if not isinstance(sec, dict) or sec.get("connection_id") not in (None, conn.id):
+            continue
+        opened = _open_findings(sec.get("open_findings"), (), read)
+        if opened == sec.get("open_findings"):
+            continue
+        asset.platform_properties = {**asset.platform_properties, key: {
+            **sec, "open_findings": opened, "data": _with_open_counts(sec.get("data"), opened),
+            "synced_at": datetime.now(timezone.utc).isoformat()}}
+
+
+def _exploit_summary(meta, kept: Optional[Dict[str, Any]], new, opened: Dict[str, str]) -> Dict[str, Any]:
+    """The asset's pentest card: confirmations summed over every sync (count, CVEs, names), the severity
+    counts and highest severity of the findings still open (`opened`), plus the template's `finding.*` fields
+    read from the newest confirmation's vendor record."""
     from ...services.connector_asset import _iso, pick_fields
     data = dict(kept or {})
     latest = max([_iso(c.timestamp) for c in new if c.timestamp] + [data.get("last_exploited") or ""]) or None
@@ -1213,30 +1266,14 @@ def _exploit_summary(meta, kept: Optional[Dict[str, Any]], new) -> Dict[str, Any
         "exploits": list(dict.fromkeys([*(c.exploit_name for c in new if c.exploit_name),
                                         *(data.get("exploits") or [])])),
     })
-    rated = [c.severity for c in new if getattr(c, "severity", None) in _SEVERITIES_HIGH_FIRST]
-    if rated or any(f"{s}_count" in data for s in _SEVERITIES_HIGH_FIRST):  # no vendor severity: not measured
-        for s in _SEVERITIES_HIGH_FIRST:
-            data[f"{s}_count"] = int(data.get(f"{s}_count") or 0) + rated.count(s)
-        data["highest_severity"] = next((s for s in _SEVERITIES_HIGH_FIRST if data[f"{s}_count"]), None)
+    data = _with_open_counts(data, opened)
     vendor = [f for f in meta.asset_fields if f.path.startswith(FINDING_PREFIX)]
-    newest = max(new, key=lambda c: _iso(c.timestamp) or "")
-    if (_iso(newest.timestamp) or "") >= ((kept or {}).get("last_exploited") or ""):  # an older one never wins
+    newest = max(new, key=lambda c: _iso(c.timestamp) or "") if new else None
+    if newest and (_iso(newest.timestamp) or "") >= ((kept or {}).get("last_exploited") or ""):  # an older one never wins
         for f in vendor:  # the newest finding's fields replace the previous one's
             data.pop(f.key, None)
         data.update(pick_fields(vendor, {FINDING_PREFIX[:-1]: newest.raw or {}}))
     return {k: v for k, v in data.items() if v is not None}
-
-
-def _merge_exploit_fields(kept, new) -> Dict[str, Any]:
-    """The whole vendor record of each new confirmation, flattened under `exploit.<id>`, on top of the
-    fields earlier syncs kept; the newest win when the cap is reached."""
-    from ...services.connector_asset import _MAX_ALL_FIELDS, flatten_record
-    fresh: Dict[str, Any] = {}
-    for c in new:
-        if c.raw:
-            flatten_record(c.raw, f"exploit.{c.source_id}", fresh)
-    merged = {**(kept or {}), **fresh}
-    return dict(list(merged.items())[-_MAX_ALL_FIELDS:])
 
 
 # A finding in one of these states is done with; an old confirmation must not reopen its priority.

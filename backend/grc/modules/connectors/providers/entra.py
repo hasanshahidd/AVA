@@ -29,7 +29,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import (SYNC_LIMITS, AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
+from ..base import (AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
                     agent_status_from_last_seen)
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import aware, host_of, ok, probe, same_origin
@@ -190,7 +190,7 @@ class EntraAdapter(SiemAdapter):
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
         """Intune managed devices, each with its single-GET-only properties (Ethernet MAC, RAM), Windows protection
-        state and detected apps, and the Entra device record (compliance, trust type, management) joined on
+        state, and the Entra device record (compliance, trust type, management) joined on
         azureADDeviceId; Entra devices Intune does not manage land on their own. A report the app may not read is
         noted in read_notes and changes nothing on the assets; raises only when neither list can be read."""
         self.read_notes: Dict[str, str] = {}
@@ -216,7 +216,6 @@ class EntraAdapter(SiemAdapter):
         detail = self._intune_details(ids) if ids else {}
         protection = self._intune_protection([str(r.get("id")) for r in rows if r.get("id")
                                               and str(r.get("operatingSystem") or "").lower() == "windows"])
-        apps = self._detected_apps(set(ids)) if ids else None
         by_dev = {str(d.get("deviceId")): d for d in entra or [] if d.get("deviceId")}
         out: List[EndpointDevice] = []
         for r in rows:
@@ -228,10 +227,7 @@ class EntraAdapter(SiemAdapter):
             prot = (protection or {}).get(mid)
             if prot:
                 raw["windowsProtectionState"] = prot
-            if apps is not None:
-                raw["detectedAppCount"] = len(apps.get(mid, []))
             dev = _managed_device(raw)
-            dev.software = apps.get(mid) if apps is not None and mid in apps else None
             dev.host_reads = _protection_block(prot) if prot else None
             out.append(dev)
         out.extend(_entra_device(d) for d in by_dev.values())  # registered / joined but not managed by Intune
@@ -289,44 +285,6 @@ class EntraAdapter(SiemAdapter):
             return None
         return {i: {k: v for k, v in got[u].items() if not k.startswith("@")} for i, u in urls.items() if u in got}
 
-    def _detected_apps(self, device_ids: set) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-        """managed device id -> its programs, from GET /deviceManagement/detectedApps and each app's managedDevices.
-        None when the report could not be read, so every asset keeps the list it has."""
-        what = "Intune detected apps"
-        try:
-            apps = graph_list(self._get, VENDOR, "/deviceManagement/detectedApps", None, SYNC_LIMITS["software"], what)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Entra %s not read: %s", what, exc)
-            self.read_notes[what] = f"not read: {str(exc)[:200]}"
-            return None
-        if not apps:
-            self.read_notes[what] = "empty: kept what the assets hold"
-            return None
-        urls = {f"/deviceManagement/detectedApps/{a['id']}/managedDevices?$select=id": a for a in apps if a.get("id")}
-        got = self._batch(list(urls), what + " (devices per app)")
-        if got is None:
-            return None
-        if len(got) < len(urls):  # an app whose devices were not read would vanish from every list: keep them all
-            self.read_notes[what] = f"cut short: {len(urls) - len(got)} of {len(urls)} apps not read, lists kept"
-            return None
-        out: Dict[str, List[Dict[str, Any]]] = {}
-        missing: set = set()
-        for url, body in got.items():
-            members = [m for m in body.get("value") or [] if isinstance(m, dict)]
-            nxt = body.get("@odata.nextLink")
-            if nxt and same_origin(nxt, _GRAPH_BASE):  # an app on more devices than one page holds
-                members += graph_list(self._get, VENDOR, nxt, None, SYNC_LIMITS["devices"], what)
-            for m in members:
-                mid = str(m.get("id"))
-                if mid in device_ids:
-                    out.setdefault(mid, []).append(_program(urls[url]))
-                else:
-                    missing.add(mid)
-        if missing:  # devices the app list names that the managed-device read did not return
-            self.unmatched[what] = len(missing)
-        self.read_notes[what] = f"{len(apps)} apps on {len(out)} devices"
-        return out
-
 
 def graph_list(get, vendor: str, path: str, params: Optional[Dict[str, Any]], limit: int,
                action: str) -> List[Dict[str, Any]]:
@@ -361,12 +319,6 @@ _BATCH_SIZE = 20  # Graph JSON batching ceiling
 # remoteAssistanceSessionUrl (secrets).
 _SINGLE_GET_ONLY = ("ethernetMacAddress", "physicalMemoryInBytes")
 _SINGLE_GET_SELECT = ",".join(("id",) + _SINGLE_GET_ONLY)
-
-
-def _program(app: Dict[str, Any]) -> Dict[str, Any]:
-    """An Intune detectedApp as the agent's inventory item."""
-    return {"name": app.get("displayName") or "", "version": app.get("version") or None,
-            "vendor": app.get("publisher") or None, "source": "intune"}
 
 
 def _protection_block(p: Dict[str, Any]) -> Dict[str, Optional[Dict[str, Any]]]:

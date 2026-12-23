@@ -1,9 +1,8 @@
-"""EDR connectors keep the vendor's whole device record: for each of the 9 EDRs a record in the
+"""EDR connectors read the vendor's device record: for each of the 9 EDRs a record in the
 vendor's documented shape goes through the adapter's own device mapper, and then
   * every registered asset field (asset_fields.py) resolves from it (template paths match the shape),
-  * all_fields (flatten_record) keeps fields the template does not name,
-  * personal data (logged-on users, people, e-mails) and sensor secrets never reach the asset.
-No network."""
+  * personal data (logged-on users, people, e-mails) and sensor secrets never reach the device record.
+Only the template fields land on the asset (owner rule 2026-12-22: no all_fields). No network."""
 import os
 
 os.environ.setdefault("SESSION_SECRET", "test-edr-full-record")
@@ -58,13 +57,6 @@ CROWDSTRIKE = {  # POST /devices/entities/devices/v2
     "policies": [{"policy_type": "prevention", "policy_id": "p1", "applied": True}], "serial_number": "SN2",
 }
 CS_STATE = {"id": "d1", "cid": "c1", "state": "online", "last_seen": T}  # GET /devices/entities/online-state/v1
-CS_VULN = {  # GET /spotlight/combined/vulnerabilities/v1 (facet cve, remediation)
-    "id": "v1", "aid": "d1", "cid": "c1", "status": "open", "created_timestamp": T,
-    "apps": [{"product_name_version": "Chrome 120", "vendor_normalized": "Google", "product_name_normalized": "Chrome"}],
-    "cve": {"id": "CVE-2026-0001", "base_score": 9.8, "severity": "CRITICAL", "exprt_rating": "CRITICAL",
-            "cisa_info": {"is_cisa_kev": True, "due_date": T}},
-    "remediation": {"entities": [{"id": "r1", "action": "Update Google Chrome to 121"}]},
-}
 CS_APP = {  # GET /discover/combined/applications/v1
     "id": "app1", "name": "Chrome", "vendor": "Google", "version": "120", "category": "Browser",
     "installation_timestamp": T, "last_used_timestamp": T, "is_suspicious": False, "is_malicious": False,
@@ -97,12 +89,6 @@ SENTINELONE = {  # GET /web/api/v2.1/agents
     "hasContainerizedWorkload": False, "updatedAt": T, "policyUpdatedAt": T, "licenseKey": "secret-license",
     "tags": {"sentinelone": [{"key": "pci", "value": "yes", "assignedBy": "bob", "assignedById": "u9"}]},
 }
-S1_APP = {"id": "ia1", "type": "app", "name": "7-Zip", "version": "23.01", "publisher": "Igor Pavlov",
-          "installedAt": T, "riskLevel": "high", "agentId": "a1"}            # GET /installed-applications
-S1_KB = {"id": "ia2", "type": "kb", "name": "KB5034441", "installedAt": T, "agentId": "a1"}
-S1_RISK = {"id": "r1", "cveId": "CVE-2026-0002", "severity": "CRITICAL", "baseScore": "9.1",   # application risks
-           "applicationName": "7-Zip", "applicationVendor": "Igor Pavlov", "applicationVersion": "23.01",
-           "endpointId": "a1", "endpointName": "ws3", "detectionDate": T, "mitigationStatus": "not mitigated"}
 CARBON_BLACK = {  # POST /appservices/v6/orgs/{org}/devices/_search
     "id": 11, "name": "ws4", "os": "WINDOWS", "os_version": "Windows 11 x64", "sensor_version": "4.0",
     "status": "REGISTERED", "sensor_states": ["ACTIVE"], "sensor_pending_update": False, "quarantined": False,
@@ -126,11 +112,6 @@ CARBON_BLACK = {  # POST /appservices/v6/orgs/{org}/devices/_search
     "cloud_provider_account_id": "acc", "cloud_provider_tags": ["env=prod"], "infrastructure_provider": "VMW",
     "device_meta_data_item_list": [{"key_name": "OS_MAJOR_VERSION", "key_value": "Windows 11"}],
 }
-CB_SUMMARY = {"device_id": 11, "vuln_count": 1, "severity": "CRITICAL", "highest_risk_score": 9.4,   # summary/_search
-              "last_sync_ts": T, "sync_status": "COMPLETED", "sync_type": "SCHEDULED"}
-CB_PRODUCT = {"os_product_id": "1", "product_info": {"vendor": "Microsoft", "product": "Edge", "version": "120"},
-              "vuln_info": {"cve_id": "CVE-2026-0003", "cvss_v3_score": 9.6, "severity": "CRITICAL",
-                            "fixed_by": "121", "easily_exploitable": True, "created_at": T}}
 CYBEREASON = {  # POST /rest/sensors/query
     "sensorId": "s1", "pylumId": "p1", "guid": "g", "fqdn": "ws5.bank.local", "machineName": "ws5",
     "internalIpAddress": "10.0.0.5", "externalIpAddress": "203.0.113.5", "siteName": "HQ", "groupName": "Desks",
@@ -245,11 +226,6 @@ TREND_CVE = {"id": "CVE-2026-0004", "cvssScore": 8.8, "eventRiskLevel": "high", 
              "mitigationStatus": "notMitigated", "exploitAttemptCount": 2, "affectedComponents": ["openssl"],
              "publishedDateTime": T,                                        # asrm/vulnerableDevices cveRecords[]
              "mitigationOption": {"windowsRemediations": {"minimalKbs": [{"kbId": "KB5034441"}]}}}
-TREND_APP = {"id": "ws8", "installedDateTime": T, "installedFilePath": "C:/Program Files/7-Zip",
-             "_app": {"id": "la1", "name": "7-Zip", "version": "23.01", "vendor": "Igor Pavlov"}}
-GZ_INSTALLED = {"endpointId": "ep9", "name": "2024-01 Cumulative Update", "kbNumber": "KB5034441", "operatingSystem": 1}
-GZ_MISSING = {"endpointId": "ep9", "name": "2024-02 Cumulative Update", "kbNumber": "KB5034763", "type": 0,
-              "cves": ["CVE-2026-0005"], "vendorNames": ["Microsoft"], "releaseDate": T, "_severity": "critical"}
 
 DEFENDER_EXTRA = {  # the extra per-device exports (JSON examples spell fields camelCase)
     "hardware and firmware": {"m1": [
@@ -269,40 +245,23 @@ def _with(device, attach, *args):
 
 
 CASES = {
-    "defender": lambda: defender._machine_to_device(  # with the antivirus-health and vulnerability exports
+    "defender": lambda: defender._machine_to_device(  # with the antivirus-health and software exports
         DEFENDER, False, {"m1": [{"machineId": "m1", "avMode": "0", **{k: "x" for k in (
             "avIsSignatureUpToDate", "avIsEngineUpToDate", "avIsPlatformUpToDate", "avSignatureVersion",
             "avEngineVersion", "avPlatformVersion", "quickScanResult", "fullScanResult")},
             "avSignaturePublishTime": T, "quickScanTime": T, "fullScanTime": T}]},
-        {"m1": [{"softwareName": "chrome", "endOfSupportStatus": "EOS Version"}]},
-        {"m1": [{"cveId": "CVE-2026-1", "vulnerabilitySeverityLevel": "Critical"}]}, True, DEFENDER_EXTRA),
+        {"m1": [{"softwareName": "chrome", "endOfSupportStatus": "EOS Version"}]}, DEFENDER_EXTRA),
     "crowdstrike": lambda: _with(crowdstrike._host_to_device(CROWDSTRIKE), crowdstrike._attach,
-                                 CS_STATE, [crowdstrike._spotlight_row(CS_VULN)],  # pages are converted as read
-                                 [crowdstrike._discover_row(CS_APP)], True),
-    "sentinelone": lambda: _with(sentinelone._agent_to_device(SENTINELONE), sentinelone._attach,
-                                 [S1_APP, S1_KB], [S1_RISK], True),
-    "carbon_black": lambda: _with(carbon_black._device(CARBON_BLACK), carbon_black._attach_va,
-                                  CB_SUMMARY, [CB_PRODUCT], True),
+                                 CS_STATE, [crowdstrike._discover_row(CS_APP)]),  # pages are converted as read
+    "sentinelone": lambda: _with(sentinelone._agent_to_device(SENTINELONE), sentinelone._attach),
+    "carbon_black": lambda: carbon_black._device(CARBON_BLACK),
     "cybereason": lambda: cybereason._sensor_to_device(CYBEREASON),
-    "cortex_xdr": lambda: _with(cortex_xdr._endpoint_to_device(CORTEX), cortex_xdr._attach,  # Host Insights (XQL)
-                                {"agent_id": "e1", "_time": 1764583200000,
-                                 "applications": [{"application_name": "7-Zip", "vendor": "Igor Pavlov",
-                                                   "version": "23.01"}]},
-                                [{"endpoint_id": "e1", "cves": ["CVE-2026-0008"], "severity": "HIGH",
-                                  "severity_score": 8.1}],
-                                {"CVE-2026-0008": {"cve_id": "CVE-2026-0008", "severity": "HIGH",
-                                                   "severity_score": 8.1, "affected_products": ["7-Zip"]}}),
+    "cortex_xdr": lambda: cortex_xdr._endpoint_to_device(CORTEX),
     "sophos_central": lambda: sophos_central._endpoint_to_device(SOPHOS),
     "trend_vision_one": lambda: _with(trend_vision_one._endpoint_to_device(trend_vision_one._merge(TREND_DETAIL, TREND_LIST)),
-                                      trend_vision_one._attach, [TREND_CVE], {"riskScore": 72}, [TREND_APP]),
-    "bitdefender_gravityzone": lambda: _with(bitdefender_gravityzone._device(GZ_ITEM, GZ_DETAIL),
-                                             bitdefender_gravityzone._attach_patches, [GZ_INSTALLED], [GZ_MISSING], True),
+                                      trend_vision_one._attach, [TREND_CVE], {"riskScore": 72}),
+    "bitdefender_gravityzone": lambda: bitdefender_gravityzone._device(GZ_ITEM, GZ_DETAIL),
 }
-# a vendor field the template does not name: it must still reach all_fields
-EXTRA = {"defender": "ipAddresses.0.operationalStatus", "crowdstrike": "cid", "sentinelone": "uuid",
-         "carbon_black": "organization_name", "cybereason": "upTime", "cortex_xdr": "endpoint_name",
-         "sophos_central": "health.services.serviceDetails.0.name", "trend_vision_one": "os.kernelVersion",
-         "bitdefender_gravityzone": "agent.fallbackEngine"}
 PERSONAL_OR_SECRET = ("username", "loggedon", "loggeduser", "login_user", "login_uid", "userprincipal",
                       "userdistinguished", "users", "person", "email", "first_name", "middle_name", "last_name",
                       "owner", "uninstall_code", "activation_code")
@@ -314,8 +273,8 @@ def test_whole_record_reaches_the_asset(provider):
     fields = PROVIDER_REGISTRY[provider].asset_fields
     data = pick_fields(fields, device.raw)
     assert sorted(f.key for f in fields if f.key not in data) == []          # every template path matches the shape
+    assert getattr(device, "software", None) is None and not getattr(device, "vulnerabilities", None)  # not read
     allf = flatten_record(device.raw)
-    assert EXTRA[provider] in allf                                            # unnamed vendor fields kept too
     leaks = [k for k in allf if any(w in k.lower() for w in PERSONAL_OR_SECRET)]
     assert leaks == []
 

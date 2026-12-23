@@ -1,14 +1,16 @@
 """HackerOne adapter — bug-bounty / PTaaS inbound.
 
-Pulls a program's triaged, retesting and resolved reports — vulnerabilities the
-HackerOne triage team reproduced on your assets — and maps each to an
-ExploitConfirmation, the same signal the other pen-test adapters feed.
+Pulls a program's triaged and retesting reports — vulnerabilities the HackerOne
+triage team reproduced on your assets and not yet resolved — and maps each to an
+ExploitConfirmation, the same signal the other pen-test adapters feed. Every sync
+reads them all: the list is the whole open set, so a report resolved (or closed
+as duplicate / informative / not applicable) since stops counting on the asset.
 
 Auth: HTTP basic with an organisation API token (identifier : token), created in
 Organization Settings → API Tokens with access to the program.
 Reports: GET https://api.hackerone.com/v1/reports?filter[program][]=<handle>
-  &filter[state][]=triaged&…&page[size]=100, JSON:API paging via links.next, every page; then
-GET /v1/reports/{id} per report for what only the single report carries (attachments, summaries, automated
+  &filter[state][]=triaged&…&page[size]=100, JSON:API paging via links.next, every page; then, for a report
+with activity since the last sync, GET /v1/reports/{id} for what only the single report carries (attachments, summaries, automated
 and custom remediation guidance). People are left off: reporter, collaborators, assignee and the activity
 feed (a conversation between named people) are not kept.
 Docs: https://api.hackerone.com/customer-resources/#reports-get-all-reports
@@ -23,14 +25,14 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import (FETCH_TIMEOUT, cves_in, cwe_in, extra_read, finding_of, finding_severity, host_of, iso_z,
+from ._adapter_kit import (FETCH_TIMEOUT, aware, cves_in, cwe_in, extra_read, finding_of, finding_severity, host_of,
                            note_read, ok, parse_ts, probe, same_origin)
 
 logger = logging.getLogger(__name__)
 
 VENDOR = "HackerOne"
 API = "https://api.hackerone.com/v1"
-VALIDATED_STATES = ("triaged", "retesting", "resolved")
+VALIDATED_STATES = ("triaged", "retesting")  # open; resolved / duplicate / informative ... = closed
 _PEOPLE = ("reporter", "collaborators", "assignee", "activities")  # relationships naming people: never kept
 
 
@@ -54,21 +56,25 @@ class HackerOneAdapter(PenTestAdapter):
             raise ValueError("HackerOne program handle missing")
         params: List[Any] = [("filter[program][]", handle), ("page[size]", 100)]
         params += [("filter[state][]", s) for s in VALIDATED_STATES]
-        if since:
-            params.append(("filter[last_activity_at__gt]", iso_z(since)))
+        since = aware(since)
+        self.open_scope = None
         out: List[ExploitConfirmation] = []
         url: Optional[str] = f"{API}/reports"
         while True:
             body = ok(VENDOR, self._get(url, params), "report list").json() or {}
             for r in body.get("data") or []:
-                out.append(_to_confirmation(self._full(r)))
+                active = (r.get("attributes") or {}).get("last_activity_at")
+                quiet = since and active and parse_ts(active) <= since  # read in full by an earlier sync
+                out.append(_to_confirmation(r if quiet else self._full(r)))
                 if len(out) >= limit:
                     return out
             url, params = (body.get("links") or {}).get("next"), None
-            if url and not same_origin(url, API):
-                note_read(self, "reports", "cut short: the next-page link left the HackerOne API host")
-            if not url or not same_origin(url, API):
+            if not url:
                 break
+            if not same_origin(url, API):
+                note_read(self, "reports", "cut short: the next-page link left the HackerOne API host")
+                return out
+        self.open_scope = "all"  # every open report was read
         return out
 
     def _full(self, r: Dict[str, Any]) -> Dict[str, Any]:
@@ -121,7 +127,7 @@ META = ProviderMeta(
     provider="hackerone",
     label="HackerOne",
     category="pentest",
-    description="Pull triaged and resolved HackerOne reports — researcher findings reproduced by "
+    description="Pull open (triaged, retesting) HackerOne reports — researcher findings reproduced by "
                 "HackerOne triage. Confirmed reports boost the linked vulnerabilities' priority.",
     auth_method="basic",
     fields=[

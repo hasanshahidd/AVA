@@ -69,11 +69,12 @@ def test_pentest_target_outside_inventory_is_not_created(h3, db):
     assert res.details["assets"] == {"targets": 1, "matched": 0} and db.query(ITAsset).count() == 0
 
 
-def test_pentest_counts_are_display_only_severity_scores():
-    # Risk Posture already scores confirmed exploits from the sync history: the count must not add a second
-    # factor. The worst proven severity is a separate signal, so it is the one pentest field that scores.
+def test_pentest_open_counts_score_beside_the_worst_severity():
+    # Owner rule 2026-12-22: the counts are "open now" (recounted from the open finding ids each sync), so they
+    # score next to the worst proven severity.
     factors = tel.catalog()["pentest"]["factors"]
-    assert [k for k in factors if k.startswith("nodezero__")] == ["nodezero__highest_severity"]
+    assert [k for k in factors if k.startswith("nodezero__")] == [
+        "nodezero__highest_severity", "nodezero__critical_count", "nodezero__high_count", "nodezero__medium_count"]
     recs = tel.normalise_records("pentest", "nodezero", 7, "NZ", {"exploits": [{"id": "w0", "ip": "10.0.0.5"}]}, None)
     assert recs[0]["ip"] == "10.0.0.5"
 
@@ -126,14 +127,10 @@ def test_azure_resource_id_is_parsed():
 def test_lansweeper_and_itop_request_every_registered_field():
     from grc.modules.connectors.asset_fields import ASSET_FIELDS
     from grc.modules.connectors.providers.itop import _ALL_FIELDS
-    from grc.modules.connectors.providers.lansweeper import _FIELDS, _FULL_FIELDS, _chunks
-    derived = {"warranty_end", "softwares_count", "vulnerabilities_count", "quickFixEngineerings_count",
-               "processes_count"}
-    for f in ASSET_FIELDS["lansweeper"]:  # asked directly, or as the leaves of a list path (index dropped)
-        q = f.path.replace(".0.", ".")
-        assert f.path in derived or any(p == q or p.startswith(q + ".") for p in _FULL_FIELDS), f.path
-    assert len(_FULL_FIELDS) == len(set(_FULL_FIELDS))
-    assert len(_FIELDS) <= 30 and all(len(c) <= 30 for c in _chunks())  # the Data API's per-request cap
+    from grc.modules.connectors.providers.lansweeper import _FIELDS
+    for f in ASSET_FIELDS["lansweeper"]:  # asked directly, a list path without its index
+        assert f.path.replace(".0.", ".") in _FIELDS, f.path
+    assert len(_FIELDS) == len(set(_FIELDS)) and len(_FIELDS) <= 30  # one request, the Data API's per-request cap
     assert _ALL_FIELDS == "*+"  # iTop: every attribute of each CI, so every registered field comes back
 
 
@@ -141,12 +138,15 @@ _CMDB = ("servicenow_cmdb", "bmc_helix_cmdb", "broadcom_cmdb", "device42", "fres
          "lansweeper", "snipeit", "itop")
 
 
-def test_cmdb_templates_are_rich_and_never_clash():
+def test_cmdb_templates_score_and_never_clash():
     from grc.modules.connectors.asset_fields import ASSET_FIELDS
     reserved = {"ci_type", "status", "owner", "criticality", "environment", "location"}  # written by _apply_ci
     for p in _CMDB:
         keys = [f.key for f in ASSET_FIELDS[p]]
-        assert len(keys) >= 13 and len(keys) == len(set(keys)) and not reserved & set(keys), p
+        assert len(keys) == len(set(keys)), p
+        # ServiceNow's scored "criticality" reads the same busines_criticality the CI's own criticality comes from
+        assert reserved & set(keys) <= ({"criticality"} if p == "servicenow_cmdb" else set()), p
+        assert any(f.score for f in ASSET_FIELDS[p]), p          # each CMDB keeps Risk Posture fields
 
 
 def test_cmdb_person_references_never_reach_all_fields():
@@ -164,9 +164,9 @@ def test_itop_warranty_lands_and_scores():
     from grc.services.connector_asset import pick_fields, score_value
     meta = get_provider_meta("itop")
     data = pick_fields(meta.asset_fields, {"fields": {"end_of_warranty": "2024-01-31", "asset_number": "", "cpu": "8"}})
-    assert data == {"warranty_end": "2024-01-31", "cpu": "8"}
+    assert data == {"warranty_end": "2024-01-31"}                 # cpu is an asset detail: no longer kept
     warranty = next(f for f in meta.asset_fields if f.key == "warranty_end")
-    assert score_value(warranty, data["warranty_end"]) == 0.5
+    assert score_value(warranty, data["warranty_end"]) == 1.0
 
 
 # ─── QRadar asset model ───────────────────────────────────────────────
@@ -176,7 +176,7 @@ QR_ASSETS = [
      "interfaces": [{"mac_address": "00:50:56:AA:BB:01", "ip_addresses": [{"value": "10.2.0.7", "type": "IPV4"}]}],
      "hostnames": [{"name": "db01.bank.local", "type": "DNS"}],
      "properties": [{"name": "Unified Name", "value": "db01"}, {"name": "Asset Type", "value": "Server"},
-                    {"name": "Business Owner", "value": "Jane Doe"}]},
+                    {"name": "Business Owner", "value": "Jane Doe"}, {"name": "Weight", "value": "7"}]},
     {"id": 2, "interfaces": [{"ip_addresses": [{"value": "10.2.0.8"}]}], "hostnames": [], "properties": []},
     {"id": 3, "interfaces": [], "hostnames": [{"name": "kiosk-3"}], "properties": []},
 ]
@@ -210,9 +210,7 @@ def test_qradar_asset_model_lands_on_assets(db, monkeypatch):
     assert res.success and res.details["assets"] == {"devices": 3, "created": 2, "updated": 1}
     db01 = db.query(ITAsset).filter_by(name="db01").one()
     sec = db01.platform_properties["connector_qradar"]
-    assert sec["data"] == {"asset_id": 1, "vulnerability_count": 12, "risk_score_sum": 74.5, "unified_name": "db01", "asset_type": "Server",
-                           "hostnames": ["db01.bank.local"], "ip_addresses": ["10.2.0.7"],
-                           "mac_addresses": ["00:50:56:AA:BB:01"]}
+    assert sec["data"] == {"weight": "7"}                        # owner rule 2026-12-22: the risk field only
     assert db01.ip_address == "10.2.0.7" and db01.primary_mac == "00:50:56:aa:bb:01"
     assert "Jane" not in str(db01.platform_properties)  # owner names are personal data: never kept
     assert len(m.requests_to("/api/asset_model/assets")) == 2  # paged by the Range header

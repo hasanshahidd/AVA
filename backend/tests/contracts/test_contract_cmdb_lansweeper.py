@@ -29,6 +29,7 @@ def _item(i):
             "assetCustom": {"serialNumber": f"LS-{i}", "manufacturer": "Lenovo", "model": "ThinkPad T14",
                             "location": "HQ", "stateName": "Active", "deviceVersion": "Gen 4",
                             "warrantyDate": "2027-05-01T00:00:00Z"},
+            "softwares": [{"name": "7-Zip"}], "vulnerabilities": [{"cve": "CVE-2024-1234"}],
             "operatingSystem": {"caption": "Microsoft Windows 11 Enterprise", "version": "23H2", "buildNumber": "22631"}}
 
 
@@ -88,16 +89,16 @@ def test_test_connection_ok_bad_token_and_wrong_site(ls):
 
 def test_cursor_paged_import_with_telemetry(ls):
     cis = _a().fetch_cis()
-    # 3 pages of the base paths, then 3 pages for each further request of 30 paths
-    assert len(cis) == 1200 and len(ls.requests_to(URL)) == 3 * (1 + len(lansweeper._chunks()))
+    # one request per page of 500: the matching paths and the risk fields, never software or CVEs
+    assert len(cis) == 1200 and len(ls.requests_to(URL)) == 3 and len(lansweeper._FIELDS) <= 30
     assert {c.host for c in ls.calls} == {"api.lansweeper.com"}
     c = cis[0]
     assert (c.source_id, c.host_name, c.fqdn, c.ip_address, c.serial_number, c.model, c.os_name) == \
         ("asset-1", "ws0001", "ws0001.corp.local", "10.8.0.1", "LS-1", "ThinkPad T14", "Microsoft Windows 11 Enterprise")
     assert (c.status, c.owner, c.criticality, c.environment) == ("Active", None, None, None)
-    data = pick_fields(ASSET_FIELDS["lansweeper"], c.raw)  # the widened field list comes back
-    assert (data["sub_type"], data["scanner_type"], data["device_version"], data["os_version"], data["os_build"]) == \
-        ("Laptop", "LsAgent", "Gen 4", "23H2", "22631")
+    data = pick_fields(ASSET_FIELDS["lansweeper"], c.raw)
+    assert data["warranty_end"] == "2027-05-01T00:00:00Z"
+    assert c.software is None and c.vulnerabilities is None and "softwares" not in c.raw and "vulnerabilities" not in c.raw
     allf = flatten_record(c.raw)
     assert allf["assetCustom.warrantyDate"] == "2027-05-01T00:00:00Z" and "jdoe" not in str(allf)  # userName never asked
 

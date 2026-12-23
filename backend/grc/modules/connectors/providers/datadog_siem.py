@@ -13,13 +13,8 @@ Docs: https://docs.datadoghq.com/api/latest/security-monitoring/#get-a-list-of-s
 Device list: GET https://api.{site}/api/v1/hosts (start/count paging, at most 1000 a page),
 the hosts seen in the last 7 days with their Agent metadata. Needs `hosts_read`.
 Docs: https://docs.datadoghq.com/api/latest/hosts/#get-all-hosts
-Optional per-host reads (Cloud Security Vulnerabilities; else noted on the sync):
-  * GET /api/v2/security/sboms?filter[asset_type]=Host (`security_monitoring_findings_read`): each host's
-    CycloneDX bill of materials -> its installed packages;
-  * GET /api/v2/security/vulnerabilities?filter[asset.type]=Host&filter[asset.name]=<host> (`appsec_vm_read`;
-    marked deprecated by Datadog, still served): the host's open / in-progress CVEs -> the vulnerability register.
-Both page through links.next. Host retention is 7 days on Datadog's side (the window below is that retention).
-Docs: https://docs.datadoghq.com/api/latest/security-monitoring/#list-vulnerabilities and #list-assets-sboms
+Host retention is 7 days on Datadog's side (the window below is that retention). Host SBOMs and CVEs are not read:
+connector software and CVEs do not go to the asset (owner rule, 22 Dec 2026).
 """
 from __future__ import annotations
 
@@ -30,10 +25,8 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
-from . import _device_reports as rep
-from ._adapter_kit import same_origin
 from ._common import find_cves, first, http_error, iso_z, parse_ts, require, sev_word, since_or_default
 
 logger = logging.getLogger(__name__)
@@ -112,93 +105,7 @@ class DatadogSiemAdapter(SiemAdapter):
             hosts.extend(batch)
             if len(batch) < count:
                 break
-        devices = [_host_to_device(h) for h in hosts[:limit]]
-        self._extra_reads(devices)
-        return devices
-
-    def _linked(self, path: str, params: Dict[str, Any], limit: int, what: str) -> List[Dict[str, Any]]:
-        """Every page of a v2 security list, following links.next (same Datadog site only)."""
-        url: Optional[str] = self._url(path)
-        out: List[Dict[str, Any]] = []
-        while url and len(out) < limit:
-            resp = rep.with_retry(lambda u=url, p=params: requests.get(u, headers=self._headers(), params=p,
-                                                                      verify=self.verify_ssl, timeout=60))
-            if resp.status_code != 200:
-                raise http_error(f"{VENDOR} {what}", resp)
-            body = resp.json() or {}
-            out.extend(d for d in body.get("data") or [] if isinstance(d, dict))
-            nxt = (body.get("links") or {}).get("next")
-            url, params = (nxt, None) if nxt and same_origin(nxt, self._url("/")) else (None, None)
-        return out[:limit]
-
-    def _extra_reads(self, devices: List[EndpointDevice]) -> None:
-        rep.start(self)
-        names = {str(d.host_name or "").lower(): d.device_id for d in devices if d.host_name}
-        boms = rep.optional_report(self, "host SBOMs", lambda: self._linked(
-            "/api/v2/security/sboms", {"filter[asset_type]": "Host"}, SYNC_LIMITS["devices"], "SBOMs"))
-        by_host: Dict[str, List[Dict[str, Any]]] = {}
-        for b in boms or []:
-            dev = names.get(_bom_host(b).lower())
-            if dev is None:
-                self.unmatched["host SBOMs"] = self.unmatched.get("host SBOMs", 0) + 1
-            else:
-                by_host[dev] = _bom_components(b)
-        vulns = rep.optional_report(self, "vulnerabilities", lambda: self._host_vulns(devices), kind="vulns",
-                                    empty_is_unknown=False)
-        by_dev = rep.group(vulns, lambda r: r.get("_device"))
-        complete = not rep.truncated(self, "vulnerabilities")
-        for d in devices:
-            _attach(d, by_host.get(d.device_id) if boms is not None else None,
-                    by_dev.get(d.device_id, []) if vulns is not None else None, complete)
-
-    def _host_vulns(self, devices: List[EndpointDevice]) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
-        for d in devices:
-            if not d.host_name:
-                continue
-            out += [{**v, "_device": d.device_id} for v in self._linked(
-                "/api/v2/security/vulnerabilities", {"filter[asset.type]": "Host", "filter[asset.name]": d.host_name},
-                SYNC_LIMITS["vulns"] - len(out), "vulnerabilities")]
-            if len(out) >= SYNC_LIMITS["vulns"]:
-                break
-        return out
-
-
-_OPEN = {"open", "inprogress"}  # Muted is an analyst decision; Remediated / AutoClosed are gone
-
-
-def _bom_host(b: Dict[str, Any]) -> str:
-    a = b.get("attributes") or {}
-    return str(a.get("asset_name") or ((((a.get("bom") or {}).get("metadata") or {}).get("component") or {})
-                                      .get("name")) or b.get("id") or "")
-
-
-def _bom_components(b: Dict[str, Any]) -> List[Dict[str, Any]]:
-    comps = (((b.get("attributes") or {}).get("bom") or {}).get("components")) or []
-    return [rep.program(c.get("name"), c.get("version"), (c.get("supplier") or {}).get("name"), "datadog_siem",
-                        purl=c.get("purl"), type=c.get("type")) for c in comps if isinstance(c, dict) and c.get("name")]
-
-
-def _attach(d: EndpointDevice, software: Optional[List[Dict[str, Any]]], vulns: Optional[List[Dict[str, Any]]],
-            complete: bool) -> None:
-    if software is not None:
-        d.software = software
-        d.raw["sbom_packages"] = len(software)
-    if vulns is not None:
-        rows = []
-        for v in vulns:
-            a = v.get("attributes") or {}
-            if str(a.get("status") or "").lower().replace(" ", "") not in _OPEN:
-                continue
-            base, lib, risks = (a.get("cvss") or {}).get("base") or {}, a.get("library") or {}, a.get("risks") or {}
-            rows += [rep.cve(c, software=lib.get("name"), version=lib.get("version"), severity=base.get("severity"),
-                             cvss=base.get("score"),
-                             exploitability="exploit available" if risks.get("exploit_available") else None,
-                             fix="fix available" if a.get("fix_available") else None,
-                             first_seen=a.get("first_detection")) for c in a.get("cve_list") or []]
-        d.vulnerabilities, d.vulnerabilities_complete = rows, complete
-        d.raw["vulnerabilities"] = {**(rep.cve_summary(rows) or {}), "cves": sorted({r["cve"] for r in rows}),
-                                    "exploit_available": sum(1 for r in rows if r["exploitability"])}
+        return [_host_to_device(h) for h in hosts[:limit]]
 
 
 def _host_to_device(h: Dict[str, Any]) -> EndpointDevice:

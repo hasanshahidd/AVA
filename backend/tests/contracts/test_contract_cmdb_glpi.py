@@ -24,7 +24,8 @@ def _pc(i):
             # rest of the documented Computer record (apirest.md, expand_dropdowns)
             "otherserial": f"INV-{i}", "contact": "mmartin", "users_id": "Luc Bernard", "groups_id": "Finance",
             "autoupdatesystems_id": "GLPI Native Inventory", "uuid": f"4201F465-{i:04d}", "ticket_tco": "120.5000",
-            "date_mod": "2026-11-02 09:00:00", "is_dynamic": 1}
+            "date_mod": "2026-11-02 09:00:00", "is_dynamic": 1,
+            "last_inventory_update": "2026-11-01 09:00:00"}
 
 
 @pytest.fixture()
@@ -101,8 +102,7 @@ def test_range_paged_import_with_telemetry(glpi):
     assert (c.status, c.owner, c.criticality, c.environment) == ("In use", "IT Paris", None, None)
     assert c.raw["serial"] == "GL-10" and c.raw["_networkports"]["NetworkPortEthernet"][0]["name"] == "eth0"
     data = pick_fields(ASSET_FIELDS["glpi"], c.raw)
-    assert (data["inventory_source"], data["group"], data["tech_group"], data["uuid"], data["tco"]) == \
-        ("GLPI Native Inventory", "Finance", "IT Paris", "4201F465-0010", "120.5000")
+    assert data == {'last_inventory': '2026-11-01 09:00:00'}  # Risk Posture fields only (owner rule 22 Dec)
     allf = flatten_record(c.raw)
     assert allf["_networkports.NetworkPortEthernet.0.mac"] == "00:50:56:00:00:0a"
     assert "Marie" not in str(allf) and "Luc" not in str(allf) and "mmartin" not in str(allf)  # people dropped

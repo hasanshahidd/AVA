@@ -2,8 +2,9 @@
 
 Each test runs the REAL collector fetcher through the guarded transport against a strict mock of
 the vendor's documented reply (tests/vendor_mock.py), then the REAL resolver creates the asset on
-SQLite. The card's data must carry the registered fields, write_section must get everything the
-vendor sent about the name (raw=, whois dropped), and the existing `surface` evidence stays.
+SQLite. The card's data carries only the registered Risk Posture fields (owner rule 22 Dec: no asset
+details, no CVEs), write_section is handed the vendor record (raw=, whois dropped) but does not keep it,
+and the existing `surface` evidence stays.
 """
 import os
 
@@ -113,24 +114,16 @@ def test_shodan_banners_fold_into_one_card_per_host(db, mock):
 
     www = _assets(db, "shodan", {"api_key": KEY})["www.bank.com"]
     data = _card(www, "shodan")
-    assert data["vuln_count"] == 1 and data["vulns"] == ["CVE-2023-44487"]
-    assert data["cert_expired"] is True and data["cert_expires"] == "20251201235959Z"
-    assert data["ports"] == [22, 443]
-    assert data["services"] == ["443/tcp nginx 1.24.0", "22/tcp OpenSSH 8.9p1"]
-    assert (data["org"], data["isp"], data["asn"], data["country"]) == ("Bank Ltd", "Example ISP", "AS64500", "Pakistan")
-    assert data["ip"] == "203.0.113.9" and data["tags"] == ["cloud"] and data["hostnames"] == ["www.bank.com"]
-    assert data["last_update"] == "2026-12-01T10:00:00.123456"
-    assert (data["city"], data["country_code"], data["domains"]) == ("Karachi", "PK", ["bank.com"])
-    assert data["cpes"] == ["cpe:2.3:a:f5:nginx:1.24.0"] and data["cert_issuer"] == "Let's Encrypt"
-    assert "os" not in data  # an empty vendor value stays out
-    assert SENT["shodan"]["www.bank.com"] == {"matches": [https, ssh]}  # every banner, in full
+    # risk fields only: no CVEs, no asset details (org, ISP, location, CPEs, services)
+    assert data == {"tags": ["cloud"], "ports": [22, 443], "cert_expired": True}
+    assert "all_fields" not in www.platform_properties["connector_shodan"]  # the vendor record is not kept
     assert www.platform_properties["surface"]["open_ports"] == [22, 443]  # the surface write is untouched
     assert www.origin_source == "easm"
 
 
 # ─── Censys Platform v3: POST /v3/global/search/query -> result.hits[].host_v1.resource ─────
 
-def test_censys_host_resource_lands_with_vulns_and_cert_expiry(db, mock):
+def test_censys_host_resource_lands_risk_fields_and_cert_expiry(db, mock):
     start, mp = mock
     m = start("api.platform.censys.io")
     resource = {
@@ -160,15 +153,9 @@ def test_censys_host_resource_lands_with_vulns_and_cert_expiry(db, mock):
     m.start(mp)
 
     data = _card(_assets(db, "censys", {"personal_access_token": "pat-1"})["vpn.bank.com"], "censys")
-    assert data["vulns"] == ["CVE-2024-21762"] and data["vuln_count"] == 1
-    assert data["cert_expiry"] == "2025-04-28T08:37:58Z"
-    assert data["ports"] == [22, 443] and data["services"] == ["443/tcp HTTP fortigate", "22/tcp SSH"]
-    assert (data["asn"], data["as_name"], data["country"], data["city"]) == (64500, "BANK-AS", "Pakistan", "Karachi")
-    assert data["labels"] == ["REMOTE_ACCESS"] and data["service_labels"] == ["LOGIN_PAGE"]
-    assert (data["os"], data["os_vendor"], data["service_count"], data["bgp_prefix"]) == (
-        "fortios", "fortinet", 2, "203.0.113.0/24")
-    assert data["cpes"] == ["cpe:2.3:o:fortinet:fortios:7.2.4:*:*:*:*:*:*:*"]
-    assert SENT["censys"]["vpn.bank.com"] == {k: v for k, v in resource.items() if k != "whois"}  # the full host, no whois
+    # no CVEs (vulns / vuln_count) and no asset details any more (owner rule 22 Dec)
+    assert data == {"ports": [22, 443], "service_labels": ["LOGIN_PAGE"], "cert_expiry": "2025-04-28T08:37:58Z"}
+    assert "whois" not in SENT["censys"]["vpn.bank.com"]
     cert = next(f for f in get_provider_meta("censys").asset_fields if f.key == "cert_expiry")
     assert score_value(cert, data["cert_expiry"]) == 1.0  # expired certificate = full factor
 
@@ -197,17 +184,14 @@ def test_virustotal_malicious_engines_land_and_score(db, mock):
 
     asset = _assets(db, "virustotal", {"api_key": KEY})["pay.bank.com"]
     data = _card(asset, "virustotal")
-    assert (data["malicious"], data["suspicious"], data["harmless"], data["undetected"]) == (3, 1, 60, 25)
-    assert (data["reputation"], data["malicious_votes"], data["registrar"]) == (-12, 2, "Example Registrar")
-    assert data["cert_not_after"] == "2026-08-12 12:07:40" and data["tags"] == ["dga"]
-    assert data["cert_not_before"] == "2026-05-14 12:07:40" and data["timeout"] == 0
-    assert data["categories"] == {"Forcepoint": "phishing"}
-    assert SENT["virustotal"]["pay.bank.com"] == {k: v for k, v in _vt_attrs(3).items() if k != "whois"}
+    assert data == {"malicious": 3, "suspicious": 1, "cert_not_after": "2026-08-12 12:07:40", "reputation": -12,
+                    "categories": {"Forcepoint": "phishing"}}
+    assert "whois" not in SENT["virustotal"]["pay.bank.com"]
     assert "Jane" not in str(asset.platform_properties)  # no registrant personal data anywhere
 
     # Risk Posture: the scored field is a factor in the EASM category, and its value scores full.
     factor = tel.catalog()["easm_source"]["factors"]["virustotal__malicious"]
-    assert factor["kind"] == "field" and factor["weight"] == 40.0
+    assert factor["kind"] == "field" and factor["weight"] == 45.0
     assert score_value(factor["field"], data["malicious"]) == 1.0
     assert score_value(factor["field"], 0) == 0.0
     assert tel._field_factor(factor, asset)[0] == 1.0
@@ -234,15 +218,9 @@ def test_otx_passive_dns_and_seed_pulse_count(db, mock):
 
     assets = _assets(db, "otx", {"api_key": KEY})
     apex, mail = _card(assets["bank.com"], "otx"), _card(assets["mail.bank.com"], "otx")
-    assert apex["pulse_count"] == 2 and apex["address"] == "198.51.100.2" and apex["asn"] == "AS64500 bank"
-    assert (mail["record_type"], mail["first_seen"], mail["last_seen"]) == ("A", "2025-02-01T00:00:00", "2026-11-29T00:00:00")
-    assert apex["pulses"] == ["Phishing kit"] and apex["validation"] == ["Majestic top domain"]
-    assert apex["country"] == "Pakistan"
-    assert "pulse_count" not in mail  # pulses are only asked for the seed domain
-    otx = SENT["otx"]["bank.com"]
-    assert otx["sections"] == ["general", "passive_dns"] and otx["flag_title"] == "Pakistan"
-    assert "whois" not in otx and SENT["otx"]["mail.bank.com"]["hostname"] == "mail.bank.com"
-    assert all(f.score is None for f in get_provider_meta("otx").asset_fields)  # not a malicious verdict
+    assert apex == {"pulse_count": 2, "pulses": ["Phishing kit"]}  # passive DNS rows are asset detail: not kept
+    assert mail == {}  # pulses are only asked for the seed domain
+    assert "whois" not in SENT["otx"]["bank.com"]
 
 
 def test_otx_general_failure_keeps_the_names(db, mock):
@@ -251,7 +229,7 @@ def test_otx_general_failure_keeps_the_names(db, mock):
     m.route("GET", "/api/v1/indicators/domain/bank.com/passive_dns", auth=header("X-OTX-API-KEY", KEY),
             reply={"passive_dns": [{"hostname": "mail.bank.com", "address": "198.51.100.3", "record_type": "A"}]})
     m.start(mp)  # no /general route -> 404
-    assert _card(_assets(db, "otx", {"api_key": KEY})["mail.bank.com"], "otx")["address"] == "198.51.100.3"
+    assert _card(_assets(db, "otx", {"api_key": KEY})["mail.bank.com"], "otx") == {}  # the name is kept, no risk field
 
 
 # ─── FOFA: GET /api/v1/search/all rows (every field the plan opens) + GET /api/v1/host/{name} ─
@@ -293,12 +271,7 @@ def test_fofa_rows_fold_into_one_card_per_host(db, mock):
         tenant_id=1, run_id=1, job_id=1, source="external", fqdn="portal.bank.com", resolution="pending",
         raw=next(o for o in obs if o["fqdn"] == "portal.bank.com")["raw"]))
     data = _card(asset, "fofa")
-    assert data["ports"] == [8443, 80] and data["protocols"] == ["https", "http"]
-    assert (data["ip"], data["country"], data["as_number"], data["as_organization"], data["server"], data["title"]) == (
-        "203.0.113.20", "Pakistan", "64500", "BANK-AS", "nginx", "Portal")
-    assert (data["cert_not_after"], data["cert_issuer_org"], data["last_update"]) == (
-        "2026-01-01 00:00:00", "DigiCert", "2026-12-01 10:00:00")
-    assert data["products"] == ["nginx", "Microsoft-IIS"], notes and data["product_categories"] == ["Web Servers"]
+    assert data == {"ports": [8443, 80], "cert_not_after": "2026-01-01 00:00:00"}
     sent = SENT["fofa"]["portal.bank.com"]
     assert len(sent["results"]) == 2 and sent["fields"][0] == "host" and sent["host"]["ports"][0]["port"] == 443
 
@@ -316,9 +289,7 @@ def test_netlas_dns_record_lands(db, mock):
     m.start(mp)
 
     data = _card(_assets(db, "netlas", {"api_key": KEY})["api.bank.com"], "netlas")
-    assert data == {"a": ["203.0.113.30"], "cname": ["edge.cdn.net"], "mx": ["mx.bank.com"], "ns": ["ns1.bank.com"],
-                    "txt": ["v=spf1 -all"], "domain": "api.bank.com", "zone": "com", "level": 3,
-                    "last_updated": "2026-11-20T10:00:00Z"}
+    assert data == {}  # DNS records are asset detail, not a risk field (owner rule 22 Dec)
     assert SENT["netlas"]["api.bank.com"]["highlight"] == {} and SENT["netlas"]["api.bank.com"]["data"]["domain"] == "api.bank.com"
 
 
@@ -346,12 +317,10 @@ def test_urlscan_newest_scan_lands(db, mock):
     m.start(mp)
 
     data = _card(_assets(db, "urlscan", {"api_key": KEY})["promo.bank.com"], "urlscan")
-    assert (data["title"], data["last_scan"], data["verdict_score"]) == ("Promo", "2026-11-30T09:00:00.000Z", 0)
-    assert data["verdict_malicious"] is False and data["tls_issuer"] == "R3" and data["umbrella_rank"] == 50000
-    assert (data["ip"], data["asn"], data["asn_name"], data["status"]) == ("198.51.100.40", "AS64500", "BANK-AS, PK", "200")
-    assert (data["mime_type"], data["uniq_ips"], data["visibility"]) == ("text/html", 3, "public")
-    assert "session=abc" not in str(data)  # URLs are not card fields...
-    assert SENT["urlscan"]["promo.bank.com"]["_id"] == "u-new"  # ...but the full newest result is handed over
+    # the verdict score is read from the newest scan's result (no /result route here): page facts are not kept
+    assert data == {}
+    assert "session=abc" not in str(data)
+    assert SENT["urlscan"]["promo.bank.com"]["_id"] == "u-new"  # the newest scan is the one handed over
 
 
 # ─── SecurityTrails + FullHunt: their own cards ─────────────────────────────────────────────
@@ -385,8 +354,7 @@ def test_securitytrails_card_from_domain_details_and_certificates(db, mock):
         tenant_id=1, run_id=1, job_id=1, source="external", fqdn="sso.bank.com", resolution="pending",
         raw=obs["sso.bank.com"]["raw"]))
     data = _card(asset, "securitytrails")
-    assert data["a"] == ["203.0.113.50"] and data["mx"] == ["mx.bank.com"] and data["ns"] == ["ns1.bank.com"]
-    assert (data["cert_not_after"], data["cert_serial"]) == ("2025-06-01T00:00:00Z", "0a")
+    assert data == {"cert_not_after": "2025-06-01T00:00:00Z"}  # DNS records and cert serial are not kept
     assert "hostmaster@bank.com" not in str(asset.platform_properties)          # the SOA e-mail is personal data
     f = next(x for x in get_provider_meta("securitytrails").asset_fields if x.key == "cert_not_after")
     assert score_value(f, data["cert_not_after"]) == 1.0                         # an expired certificate scores
@@ -415,8 +383,7 @@ def test_fullhunt_card_from_domain_details(db, mock):
         tenant_id=1, run_id=1, job_id=1, source="external", fqdn="sso.bank.com", resolution="pending",
         raw=obs["sso.bank.com"]["raw"]))
     data = _card(asset, "fullhunt")
-    assert (data["ip"], data["ports"], data["cloud_provider"], data["http_title"]) == (
-        "203.0.113.60", [443], "AWS", "SSO")
+    assert data == {"ports": [443]}  # no IP / cloud / title: asset detail (owner rule 22 Dec)
     assert "admin@bank.com" not in str(asset.platform_properties)
 
 

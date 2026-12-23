@@ -21,7 +21,7 @@ from grc.services.connector_asset import flatten_record, pick_fields, score_valu
 NOW = datetime.now(timezone.utc)
 PERSONAL = ("email", "mail", "upn", "username", "user_name", "imei", "meid", "udid", "phone", "users")
 
-# GET /api/v1/devices (Device object, Okta Management API)
+# GET /api/v1/devices?expand=user (Device object + _embedded.users, Okta Management API)
 OKTA_DEVICE = {
     "id": "guo4a5u7JHHhjXrMK0g4", "status": "ACTIVE", "created": "2026-01-10T10:00:00.000Z",
     "lastUpdated": "2026-12-12T10:00:00.000Z", "resourceType": "UDDevice", "resourceId": "guo4a5u7JHHhjXrMK0g4",
@@ -32,6 +32,8 @@ OKTA_DEVICE = {
                 "sid": "S-1-5-21-1180699209-877415012-3182924384-1004", "tpmPublicKeyHash": "3hBK4kLgbn1QZx0c",
                 "managed": False, "imei": "35-209900-176148-1", "udid": "00008030-001A"},
     "_links": {"self": {"href": "https://bank.okta.com/api/v1/devices/guo4a5u7JHHhjXrMK0g4"}},
+    "_embedded": {"users": [{"managementStatus": "NOT_MANAGED", "screenLockType": "BIOMETRIC",
+                             "user": {"id": "00u1", "profile": {"login": "ana@bank.com", "email": "ana@bank.com"}}}]},
 }
 
 # GET /api/systems (components.schemas.system, JumpCloud API v1)
@@ -153,13 +155,8 @@ JC_TABLES = _si(
     wifi_status={"sys-m": [{"security_type": "WPA2 Personal", "interface": "en0", "channel": 36}]},
     battery={"sys-m": [{"health": "Good", "condition": "Normal", "cycle_count": 212}]},
 )
-JC_SOFTWARE = _si(programs={"sys-w": [{"name": "7-Zip", "version": "23.01", "publisher": "Igor Pavlov"}]},
-                  apps={"sys-m": [{"display_name": "Safari", "bundle_short_version": "18.1", "name": "Safari.app"}]},
-                  linux_packages={})
-
-
 def _jc_devices():
-    return [jumpcloud._system_to_device({**JC_SYSTEM, "_id": sid}, JC_TABLES, JC_SOFTWARE) for sid in ("sys-w", "sys-m")]
+    return [jumpcloud._system_to_device({**JC_SYSTEM, "_id": sid}, JC_TABLES) for sid in ("sys-w", "sys-m")]
 
 
 CASES = {
@@ -188,7 +185,8 @@ def _score(provider, key, value):
 
 
 def test_identity_risk_rules():
-    assert _score("okta", "managed", False) == 1.0 and _score("okta", "managed", True) == 0.0
+    assert _score("okta", "managed", "NOT_MANAGED") == 1.0 and _score("okta", "managed", "MANAGED") == 0.0
+    assert okta._device(OKTA_DEVICE).raw["managementStatus"] == "NOT_MANAGED"   # lifted off the embedded users
     assert _score("jumpcloud", "last_contact", (NOW - timedelta(days=45)).isoformat()) == 1.0
     assert _score("jumpcloud", "last_contact", (NOW - timedelta(days=2)).isoformat()) == 0.0
     assert _score("jumpcloud", "ssh_root_login", True) == 1.0 and _score("jumpcloud", "policy_failed", 5) == 1.0
@@ -235,7 +233,7 @@ def test_ticket_summary_fills_every_ticketing_field():
 def test_ticket_summary_without_sla_data_leaves_it_unmeasured():
     s = sync_runner._ticket_summary(ADAPTER, [_t("INC1", "3")], {})
     assert "overdue_tickets" not in s and (s["open_critical"], s["open_high"]) == (0, 0)
-    assert _score("servicenow", "oldest_open_days", 180) == 1.0 and _score("servicenow", "oldest_open_days", 10) == 0.0
+    assert PROVIDER_REGISTRY["servicenow"].asset_fields == []   # ticketing keeps no asset fields (owner rule 22 Dec)
 
 
 def test_ticket_fields_keep_the_record_minus_people_and_free_text():

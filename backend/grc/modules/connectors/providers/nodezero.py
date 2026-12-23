@@ -6,7 +6,8 @@ ExploitConfirmation, the same signal metasploit.py / core_impact.py feed.
 
 Auth: POST {api}/v1/auth {"key": <API key>} -> {"token"} (a short-lived JWT),
 then GraphQL at POST {api}/v1/graphql with `Authorization: Bearer <token>`.
-Queries used: pentests_page (every page; completed ops) and weaknesses_page (per op, every page), each
+Queries used: pentests_page (every page; ops completed since the last sync) and weaknesses_page (per op, every
+page; a host's weaknesses come from the newest of those ops that reached it, which is its whole open set), each
 weakness with every documented scalar, its MITRE mappings, its Vuln (description, impact, mitigations,
 references, KEV / ransomware / exploit flags) and its proofs; a NodeZero that rejects a selection steps down.
 Docs: https://docs.horizon3.ai/api/ (GraphQL schema in the H3 API explorer).
@@ -125,10 +126,13 @@ class NodeZeroAdapter(PenTestAdapter):
 
     def fetch_exploits(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[ExploitConfirmation]:
         since = aware(since)
+        self.open_scope = None
         out: List[ExploitConfirmation] = []
-        for op in self._all_pentests():
-            if not op.get("completed_at") or (since and parse_ts(op["completed_at"]) < since):
-                continue  # running, or already pulled in an earlier sync
+        ops = [op for op in self._all_pentests()  # skip running ones and those pulled by an earlier sync
+               if op.get("completed_at") and not (since and parse_ts(op["completed_at"]) < since)]
+        reached: set = set()  # hosts a newer op already speaks for
+        for op in sorted(ops, key=lambda o: parse_ts(o["completed_at"]), reverse=True):
+            hosts: set = set()
             page = 0
             while True:
                 page += 1
@@ -136,12 +140,18 @@ class NodeZeroAdapter(PenTestAdapter):
                                          "page": {"page_num": page, "page_size": _PAGE}})
                 rows = (data.get("weaknesses_page") or {}).get("weaknesses") or []
                 for w in rows:
+                    if w.get("ip") in reached:
+                        continue
+                    hosts.add(w.get("ip"))
                     if w.get("has_proof"):
                         out.append(_to_confirmation(w, op))
                         if len(out) >= limit:
                             return out
                 if len(rows) < _PAGE:
                     break
+            reached |= hosts
+        # shortcut: a host the newest op reached with nothing proven keeps its older count; needs the op's host list
+        self.open_scope = "target"  # each host's rows are its whole open set
         return out
 
 

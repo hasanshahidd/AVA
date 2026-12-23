@@ -6,11 +6,8 @@ values so reference fields (manufacturer, model, location) arrive as names. No
 `sysparm_fields`: the Table API then returns every field of the CI record.
 Offset-paginated (`sysparm_offset` / `sysparm_limit`). Auth is the same Basic /
 OAuth bearer handling as the ServiceNow ticketing adapter (borrowed, not copied).
-Also read, each optional (a refused table is noted, the CIs still land): the CIs'
-software installations (`cmdb_sam_sw_install`, installed_on IN <sys_ids>: display_name /
-version / publisher, else norm_product / norm_version / norm_publisher) as the host's
-program list, and their relationships (`cmdb_rel_ci`, parent or child IN <sys_ids>).
-Both are read with sysparm_display_value=all so a reference keeps its sys_id. Pull-only.
+Installed software (cmdb_sam_sw_install) and relationships (cmdb_rel_ci) are not read:
+connectors bring risk fields only, CAIVA's own scans give software. Pull-only.
 
 API reference: https://developer.servicenow.com/dev.do#!/reference/api/latest/rest/c_TableAPI
 """
@@ -29,7 +26,6 @@ LABEL = "ServiceNow CMDB"
 _DEFAULT_TABLE = "cmdb_ci_computer"
 _DEFAULT_QUERY = "operational_status=1"  # Operational CIs only
 _PAGE = 200
-_IN_BATCH = 100  # CI sys_ids per installs / relationships query (keeps the URL bounded)
 
 
 class ServiceNowCmdbAdapter(CmdbAdapter):
@@ -74,80 +70,7 @@ class ServiceNowCmdbAdapter(CmdbAdapter):
             if len(page) < _PAGE:
                 break
             offset += _PAGE
-        rows = rows[:limit]
-        ids = [str(r.get("sys_id")) for r in rows if r.get("sys_id")]
-        installs = kit.extra_read(self, "software installs (cmdb_sam_sw_install)",
-                                  lambda: self._by_ci("cmdb_sam_sw_install", "installed_on", ids))
-        rels = kit.extra_read(self, "relationships (cmdb_rel_ci)", lambda: self._relationships(ids))
-        known = set(ids)
-        sw = kit.group(installs or [], lambda r: _value(r.get("installed_on")), known, self, "software installs")
-        by_ci: Dict[str, List[Dict[str, Any]]] = {}
-        for r in rels or []:
-            for side, other, role in (("parent", "child", "parent"), ("child", "parent", "child")):
-                me = _value(r.get(side))
-                if me in known:
-                    by_ci.setdefault(me, []).append({"type": _shown(r.get("type")), "role": role,
-                                                     "with": _shown(r.get(other)),
-                                                     "with_id": _value(r.get(other))})
-        cis = []
-        for r in rows:
-            sid = str(r.get("sys_id") or "")
-            if rels is not None:
-                r = {**r, "relationships": by_ci.get(sid, [])}
-            if installs is not None and sid in sw:
-                r = {**r, "software_installs": len(sw[sid])}
-            ci = _to_ci(r)
-            ci.software = kit.programs(sw.get(sid), _program) if installs is not None and sid in sw else None
-            cis.append(ci)
-        return cis
-
-    def _all(self, table: str, query: str) -> List[Dict[str, Any]]:
-        """Every row of a table matching `query`, display and stored value of every field (sysparm_display_value
-        = all), so a reference names the CI (value = sys_id) and shows its name (display_value)."""
-        out: List[Dict[str, Any]] = []
-        offset = 0
-        while True:
-            resp = check(self._request("GET", f"/api/now/table/{table}", params={
-                "sysparm_query": query, "sysparm_display_value": "all", "sysparm_exclude_reference_link": "true",
-                "sysparm_offset": str(offset), "sysparm_limit": str(_PAGE)}), LABEL, f"{table} read")
-            page = (resp.json() or {}).get("result") or []
-            out.extend(page)
-            if len(page) < _PAGE or len(out) >= kit.EXTRA_ROWS:
-                return out
-            offset += _PAGE
-
-    def _by_ci(self, table: str, ref: str, ids: List[str]) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
-        for i in range(0, len(ids), _IN_BATCH):
-            out.extend(self._all(table, f"{ref}IN{','.join(ids[i:i + _IN_BATCH])}"))
-        return out
-
-    def _relationships(self, ids: List[str]) -> List[Dict[str, Any]]:
-        """cmdb_rel_ci rows with one of these CIs as parent or child (each row once)."""
-        seen: Dict[str, Dict[str, Any]] = {}
-        for i in range(0, len(ids), _IN_BATCH):
-            chunk = ",".join(ids[i:i + _IN_BATCH])
-            for r in self._all("cmdb_rel_ci", f"parentIN{chunk}^ORchildIN{chunk}"):
-                seen[str(_value(r.get("sys_id")) or len(seen))] = r
-        return list(seen.values())
-
-
-def _value(v: Any) -> Optional[str]:
-    """Stored value of a sysparm_display_value=all field ({"display_value", "value"}) or a plain value."""
-    v = v.get("value") if isinstance(v, dict) else v
-    return str(v).strip() or None if v not in (None, "") else None
-
-
-def _shown(v: Any) -> Optional[str]:
-    v = (v.get("display_value") or v.get("value")) if isinstance(v, dict) else v
-    return str(v).strip() or None if v not in (None, "") else None
-
-
-def _program(r: Dict[str, Any]):
-    """A cmdb_sam_sw_install row: the discovered name / version / publisher, else the normalized ones."""
-    return kit.program(_shown(r.get("display_name")) or _shown(r.get("norm_product")),
-                       _shown(r.get("version")) or _shown(r.get("norm_version")),
-                       _shown(r.get("publisher")) or _shown(r.get("norm_publisher")), "servicenow_cmdb")
+        return [_to_ci(r) for r in rows[:limit]]
 
 
 def _to_ci(r: Dict[str, Any]) -> ConfigurationItem:

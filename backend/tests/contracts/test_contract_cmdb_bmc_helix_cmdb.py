@@ -85,8 +85,7 @@ def test_offset_paged_import_relogin_and_telemetry(ar):
     # OwnerName may name a person: never put on the asset (owner rule)
     assert (c.status, c.owner, c.criticality, c.environment) == ("Deployed", None, None, None)
     data = pick_fields(ASSET_FIELDS["bmc_helix_cmdb"], c.raw)  # every form field comes back (no `fields` param)
-    assert (data["type"], data["item"], data["region"], data["memory_kb"], data["dataset"]) == \
-        ("Processing Unit", "Server", "EMEA", 268435456, "BMC.ASSET")
+    assert data == {'lifecycle_status': 'Deployed'}  # Risk Posture fields only (owner rule 22 Dec)
     allf = flatten_record(c.raw)
     assert allf["SiteGroup"] == "Germany" and not {"Submitter", "LastModifiedBy", "OwnerContact", "OwnerName"} & set(allf)
     assert all("fields" not in q.query for q in m.requests_to(FORM))

@@ -43,3 +43,11 @@ def test_server_error_is_clean(st):
     _, state = st
     state["fail"] = True
     assert_server_error("securitytrails", {"api_key": KEY}, KEY)
+
+
+def test_a_renewed_name_carries_its_current_certificate_not_the_expired_old_one():
+    from grc.modules.asset_discovery.services import external_collect as ec
+    old = {"dns_names": ["www.bank.com"], "not_after": "2024-01-01T00:00:00Z", "serial_number": "old"}
+    new = {"dns_names": ["www.bank.com"], "not_after": "2099-01-01T00:00:00Z", "serial_number": "new"}
+    [rec] = ec._st_merge_certs([{"name": "www.bank.com", "_st_cert": c} for c in (old, new)])
+    assert (rec["vendor"]["cert_not_after"], rec["vendor"]["cert_serial"]) == ("2099-01-01T00:00:00Z", "new")

@@ -15,8 +15,8 @@ business_criticity (high / medium / low), managementip, serialnumber, brand_name
 model_name, location_name, osfamily_name + osversion_name. iTop has no environment
 attribute, so environment stays empty. "*+" also returns the CI's link sets:
 physicalinterface_list (IPInterface ipaddress / macaddress -> the CI's address),
-softwares_list (SoftwareInstance software_id / software_name / software_end_of_support /
-path / status; the version and vendor come from one `SELECT Software` read) and
+softwares_list (only its earliest SoftwareInstance.software_end_of_support is kept: the
+installed-software list itself is not, connectors bring risk fields only) and
 applicationsolution_list. contacts_list names people: dropped from the kept record
 (owner rule). Pull-only.
 
@@ -76,16 +76,7 @@ class ItopAdapter(CmdbAdapter):
     def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
         # `since` ignored: a full read keeps every CI current and the upsert is idempotent.
         kit.start(self)
-        objs = self._objects(self._class(), self._oql(), _ALL_FIELDS, limit)
-        used = {str(i.get("software_id")) for o in objs for i in (o.get("fields") or {}).get("softwares_list") or []
-                if isinstance(i, dict) and i.get("software_id")}
-        catalogue = None
-        if used:  # the version / vendor live on Software, not on the SoftwareInstance link
-            got = kit.extra_read(self, "software catalogue (Software)",
-                                 lambda: self._objects("Software", "SELECT Software", "name,vendor,version,type,end_of_support",
-                                                      kit.EXTRA_ROWS, "Software read"))
-            catalogue = {str(o.get("key")): o.get("fields") or {} for o in got or []} if got is not None else None
-        return [_to_ci(o, catalogue) for o in objs]
+        return [_to_ci(o) for o in self._objects(self._class(), self._oql(), _ALL_FIELDS, limit)]
 
     def _objects(self, cls: str, oql: str, fields: str, limit: int, action: str = "CI read") -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
@@ -102,24 +93,19 @@ class ItopAdapter(CmdbAdapter):
         return out[:limit]
 
 
-def _to_ci(obj: Dict[str, Any], catalogue: Optional[Dict[str, Dict[str, Any]]] = None) -> ConfigurationItem:
+def _to_ci(obj: Dict[str, Any]) -> ConfigurationItem:
     f = obj.get("fields") or {}
     g = lambda k: (str(f.get(k)).strip() or None) if f.get(k) not in (None, "") else None  # noqa: E731
     name = g("name") or g("serialnumber") or ""
     os_name = " ".join(x for x in (g("osfamily_name"), g("osversion_name")) if x) or None
     nics = [i for i in f.get("physicalinterface_list") or [] if isinstance(i, dict)]
     installs = [i for i in f.get("softwares_list") or [] if isinstance(i, dict)]
-    software = None
-    if installs and catalogue is not None:
-        software = kit.programs(installs, lambda i: kit.program(
-            (catalogue.get(str(i.get("software_id"))) or {}).get("name") or i.get("software_name"),
-            (catalogue.get(str(i.get("software_id"))) or {}).get("version"),
-            (catalogue.get(str(i.get("software_id"))) or {}).get("vendor"), "itop"))
-    # contacts_list (lnkContactToFunctionalCI contact_name) names people: not kept (owner rule)
-    raw = {**obj, "fields": {k: v for k, v in f.items() if k != "contacts_list"}}
-    if installs:  # software end of support per installed product (SoftwareInstance.software_end_of_support)
-        eos = sorted(str(i["software_end_of_support"]) for i in installs if i.get("software_end_of_support"))
-        raw = {**raw, "software_installs": len(installs), **({"software_eos_first": eos[0]} if eos else {})}
+    # contacts_list (lnkContactToFunctionalCI contact_name) names people; softwares_list is an installed-software
+    # list: neither is kept (owner rules), only the earliest software end of support
+    raw = {**obj, "fields": {k: v for k, v in f.items() if k not in ("contacts_list", "softwares_list")}}
+    eos = sorted(str(i["software_end_of_support"]) for i in installs if i.get("software_end_of_support"))
+    if eos:
+        raw["software_eos_first"] = eos[0]
     return ConfigurationItem(
         source_id=f"{obj.get('class')}::{obj.get('key')}", name=name, ci_type=g("finalclass") or obj.get("class"),
         host_name=name or None, fqdn=name if "." in name else None,
@@ -127,7 +113,7 @@ def _to_ci(obj: Dict[str, Any], catalogue: Optional[Dict[str, Dict[str, Any]]] =
         mac_address=next((str(i["macaddress"]) for i in nics if i.get("macaddress")), None),
         serial_number=g("serialnumber"), manufacturer=g("brand_name"), model=g("model_name"),
         os_name=os_name, location=g("location_name"), status=g("status"), raw=raw,
-        owner=g("org_name") or g("organization_name"), criticality=g("business_criticity"), software=software,
+        owner=g("org_name") or g("organization_name"), criticality=g("business_criticity"),
     )
 
 

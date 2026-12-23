@@ -265,17 +265,6 @@ def _no_whois(rec: Any) -> Dict[str, Any]:
     return {k: v for k, v in rec.items() if k not in ("whois", "whois_data")} if isinstance(rec, dict) else {}
 
 
-def _cve_row(cve: Any, *, software: Any = None, vendor: Any = None, version: Any = None, cvss: Any = None,
-             severity: Any = None, exploitability: Any = None) -> Optional[Dict[str, Any]]:
-    """One CVE a source names on a name's service, in the register writer's row shape (write_connector_vulns)."""
-    cve = str(cve or "").strip().upper()
-    if not cve.startswith("CVE-"):
-        return None
-    row = {"cve": cve, "software": software, "vendor": vendor, "version": version, "cvss": cvss,
-           "severity": str(severity).lower() if severity else None, "exploitability": exploitability}
-    return {k: v for k, v in row.items() if v not in (None, "")}
-
-
 def fetch_shodan(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_TIMEOUT,
                  notes: Optional[List[str]] = None, cursor: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Shodan passive DNS (subdomains) + host-search banners + each address's full host record.
@@ -283,8 +272,8 @@ def fetch_shodan(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_
     `GET /dns/domain/{domain}?page=n` yields the name list (`subdomains[]` bare labels and
     `data[]` {subdomain, type, value, last_seen}), 100 a page while `more` is true; the domain's `tags`
     land on the seed name and each name keeps its DNS records. `GET /shodan/host/search?query=hostname:{d}`
-    (100 matches a page, `total` overall, full banners with minify=false) adds ports / products / CPEs /
-    CVEs per in-scope hostname, and `GET /shodan/host/{ip}` (no query credits, 1 request a second) adds
+    (100 matches a page, `total` overall, full banners with minify=false) adds ports / products / CPEs
+    per in-scope hostname, and `GET /shodan/host/{ip}` (no query credits, 1 request a second) adds
     every other banner Shodan holds for that address. The enrichment is isolated so its failure never
     loses the names."""
     domain = _norm_domain(domain)
@@ -340,7 +329,6 @@ def fetch_shodan(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_
                     "open_ports": [m["port"]] if m.get("port") is not None else [],
                     "services": [svc] if svc else [],
                     "cpes": list(m.get("cpe23") or m.get("cpe") or []),
-                    "cve_rows": _shodan_cves(m),
                 })
                 _shodan_host(hosts.setdefault(h, {}), m)
                 if m.get("ip_str"):
@@ -375,7 +363,7 @@ def fetch_shodan(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_
                 if isinstance(b, dict) and (b.get("ip_str"), b.get("port"), b.get("transport")) not in seen:
                     _shodan_host(agg, b)
                     records.append({"name": h, "open_ports": [b["port"]] if b.get("port") is not None else [],
-                                    "cpes": list(b.get("cpe23") or b.get("cpe") or []), "cve_rows": _shodan_cves(b)})
+                                    "cpes": list(b.get("cpe23") or b.get("cpe") or [])})
             if host.get("last_update") and str(host["last_update"]) > str(agg.get("last_update") or ""):
                 agg["last_update"] = host["last_update"]
     records.extend(_rotated(notes, rot, read, lambda ip: names_by_ip[ip]))
@@ -387,16 +375,6 @@ def fetch_shodan(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_
 
 
 _SHODAN_HOST_SPACING_S = 1.0
-
-
-def _shodan_cves(m: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """A banner's `vulns` ({CVE: {cvss, epss, kev, verified, summary, references}}) as register rows."""
-    vulns = m.get("vulns") if isinstance(m.get("vulns"), dict) else {}
-    rows = [_cve_row(cve, software=m.get("product"), version=m.get("version"), cvss=(v or {}).get("cvss"),
-                     exploitability=("on CISA KEV" if (v or {}).get("kev") else
-                                     "verified by Shodan" if (v or {}).get("verified") else None))
-            for cve, v in vulns.items()]
-    return [r for r in rows if r]
 
 
 def _svc_text(port: Any, *parts: Any) -> str:
@@ -412,8 +390,8 @@ def _add(agg: Dict[str, Any], key: str, *values: Any) -> None:
 
 def _shodan_host(agg: Dict[str, Any], m: Dict[str, Any]) -> None:
     """Fold one Shodan banner (search match / host data[]) into a per-name summary keyed like Shodan's own
-    host object (/shodan/host/{ip}): ports, services, vulns, org, ASN, ISP, country, tags, plus the
-    banner's HTTP / TLS facts (datapedia.shodan.io property names)."""
+    host object (/shodan/host/{ip}): ports, services, org, ASN, ISP, country, tags, plus the
+    banner's HTTP / TLS facts (datapedia.shodan.io property names). Its CVEs are not read (owner rule)."""
     agg.setdefault("matches", []).append(m)
     for k in ("ip_str", "org", "isp", "asn", "os", "location"):
         if m.get(k) and not agg.get(k):
@@ -423,22 +401,9 @@ def _shodan_host(agg: Dict[str, Any], m: Dict[str, Any]) -> None:
         svc = _svc_text(f'{m["port"]}/{m.get("transport") or "tcp"}', m.get("product"), m.get("version"))
         if svc not in agg.setdefault("services", []):
             agg["services"].append(svc)
-    for k in ("hostnames", "domains", "tags", "vulns", "cpe23"):  # vulns: {CVE: {...}} -> its CVE ids
+    for k in ("hostnames", "domains", "tags", "cpe23"):
         if m.get(k):
             agg[k] = sorted(set(agg.get(k) or []) | set(m[k]))
-    vulns = m.get("vulns") if isinstance(m.get("vulns"), dict) else {}
-    for cve, v in vulns.items():
-        v = v if isinstance(v, dict) else {}
-        if v.get("kev"):
-            _add(agg, "kev_vulns", cve)
-        if v.get("verified"):
-            _add(agg, "verified_vulns", cve)
-        for k, top in (("cvss", "max_cvss"), ("epss", "max_epss")):
-            if isinstance(v.get(k), (int, float)) and v[k] > (agg.get(top) or 0):
-                agg[top] = v[k]
-    if agg.get("vulns"):  # only when Shodan names CVEs: no key is "not measured", never "none"
-        agg["vuln_count"] = len(agg["vulns"])
-        agg["kev_count"] = len(agg.get("kev_vulns") or [])
     _add(agg, "products", m.get("product"))
     _add(agg, "device_types", m.get("devicetype"))
     http = m.get("http") if isinstance(m.get("http"), dict) else {}
@@ -472,7 +437,7 @@ def fetch_censys(domain: str, token: Optional[str], organization_id: Optional[st
     `{query, page_size (max 100), page_token}`, no `fields`, so each hit is the whole Host resource
     ({ip, dns, autonomous_system, location, services[]{port, protocol, software[], vulns[], threats[],
     exposures[], misconfigs[], compromises[], cert, ...}}), paged by `result.next_page_token`. Every
-    in-scope DNS name on a host gets its ports, protocols, CPEs and CVEs.
+    in-scope DNS name on a host gets its ports, protocols and CPEs (its CVEs are not read: owner rule).
 
     Then the same search for the domain's web properties (`web.hostname`, the name itself or any name under
     it): hits[].webproperty_v1.resource {hostname, port, endpoints, software, vulns, threats, labels, cert,
@@ -500,7 +465,7 @@ def fetch_censys(domain: str, token: Optional[str], organization_id: Optional[st
             for name in (host.get("dns") or {}).get("names") or []:
                 records.append({"name": name, "ips": [host["ip"]] if host.get("ip") else [],
                                 "open_ports": sorted(ports), "services": services, "cpes": sorted(cpes),
-                                "vendor": vendor, "vendor_raw": raw, "cve_rows": _censys_cves(host)})
+                                "vendor": vendor, "vendor_raw": raw})
     webs: Dict[str, List[Dict[str, Any]]] = {}
     wq = f'web.hostname: "{domain}" or web.hostname=~`\\.{re.escape(domain)}$`'
     for wp in _censys_search(wq, "webproperty", token, organization_id, timeout, notes,
@@ -509,8 +474,7 @@ def fetch_censys(domain: str, token: Optional[str], organization_id: Optional[st
             webs.setdefault(_norm_name(wp["hostname"]), []).append(wp)
     for name, props in webs.items():
         records.append({"name": name, "open_ports": sorted({p["port"] for p in props if isinstance(p.get("port"), int)}),
-                        "vendor": _censys_web(props), "vendor_raw": {"web_properties": props},
-                        "cve_rows": _censys_cves({"services": props})})  # a web property carries software[] + vulns[]
+                        "vendor": _censys_web(props), "vendor_raw": {"web_properties": props}})
     return records
 
 
@@ -553,45 +517,18 @@ def _censys_web(props: List[Dict[str, Any]]) -> Dict[str, Any]:
         _add(out, "web_labels", *[lb.get("value") for lb in wp.get("labels") or [] if isinstance(lb, dict)])
         _add(out, "web_software", *[_svc_text(sw.get("vendor"), sw.get("product"), sw.get("version"))
                                     for sw in wp.get("software") or [] if isinstance(sw, dict) and sw.get("product")])
-        _add(out, "web_vulns", *[v.get("id") for v in wp.get("vulns") or [] if isinstance(v, dict)])
         _add(out, "web_threats", *[t.get("name") or t.get("id") for t in wp.get("threats") or [] if isinstance(t, dict)])
         for kind in ("exposures", "misconfigs", "compromises"):
             _add(out, "web_risks", *[r.get("name") or r.get("id") for r in wp.get(kind) or [] if isinstance(r, dict)])
         na = ((((wp.get("cert") or {}).get("parsed") or {}).get("validity_period") or {}).get("not_after"))
         if na and (not out.get("web_cert_not_after") or str(na) < str(out["web_cert_not_after"])):
             out["web_cert_not_after"] = na
-    if out.get("web_vulns"):  # only when Censys names CVEs: no key is "not measured", never "none"
-        out["web_vuln_count"] = len(out["web_vulns"])
     return out
 
 
-def _censys_cvss(v: Dict[str, Any]) -> Any:
-    m = v.get("metrics") or {}
-    for k in ("cvss_v31", "cvss_v30", "cvss_v40"):
-        if isinstance(m.get(k), dict) and m[k].get("score") is not None:
-            return m[k]["score"]
-    return None
-
-
-def _censys_cves(host: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """services[].vulns[] ({id, severity, kev[], metrics.cvss_v31.score, ...}) as register rows."""
-    rows = []
-    for s in host.get("services") or []:
-        if not isinstance(s, dict):
-            continue
-        sw = next((x for x in s.get("software") or [] if isinstance(x, dict)), {})
-        for v in s.get("vulns") or []:
-            if isinstance(v, dict):
-                rows.append(_cve_row(v.get("id"), software=sw.get("product"), vendor=sw.get("vendor"),
-                                     version=sw.get("version"), cvss=_censys_cvss(v),
-                                     severity=v.get("severity") if str(v.get("severity")).lower() != "unknown" else None,
-                                     exploitability="on CISA KEV" if v.get("kev") else None))
-    return [r for r in rows if r]
-
-
 def _censys_host(host: Dict[str, Any]) -> Dict[str, Any]:
-    """A Censys host resource -> what its card keeps: AS, location, labels, ports, services,
-    the CVE ids on its services and the soonest certificate expiry (cert.parsed.validity_period)."""
+    """A Censys host resource -> what its card keeps: AS, location, labels, ports, services, its
+    threats / exposures / misconfigs / compromises and the soonest certificate expiry (cert.parsed.validity_period)."""
     svcs = [s for s in host.get("services") or [] if isinstance(s, dict)]
     out = {k: host[k] for k in ("ip", "autonomous_system", "location", "labels", "operating_system",
                                 "service_count") if host.get(k)}
@@ -614,14 +551,6 @@ def _censys_host(host: Dict[str, Any]) -> Dict[str, Any]:
     out["services"] = [_svc_text(f'{s["port"]}/{s.get("transport_protocol") or "tcp"}', s.get("protocol"),
                                  *[sw.get("product") for sw in (s.get("software") or [])[:1] if isinstance(sw, dict)])
                        for s in svcs if s.get("port") is not None]
-    vulns = [v for s in svcs for v in s.get("vulns") or [] if isinstance(v, dict) and v.get("id")]
-    if vulns:  # only when Censys names CVEs: no key is "not measured", never "none"
-        ids = sorted({v["id"] for v in vulns})
-        kev = sorted({v["id"] for v in vulns if v.get("kev")})
-        out.update(vulns=ids, vuln_count=len(ids), kev_vulns=kev, kev_count=len(kev))
-        scores = [s for s in (_censys_cvss(v) for v in vulns) if isinstance(s, (int, float))]
-        if scores:
-            out["max_cvss"] = max(scores)
     network = (host.get("whois") or {}).get("network") if isinstance(host.get("whois"), dict) else None
     if isinstance(network, dict):
         out["network"] = {k: network.get(k) for k in ("name", "handle", "cidrs", "allocation_type") if network.get(k)}
@@ -716,7 +645,8 @@ def _st_fold(d: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _st_merge_certs(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Several certificates name one host: one record per name carrying all of them + the soonest expiry."""
+    """Several certificates name one host: one record per name carrying all of them + the newest one's dates.
+    /ssl status=all also lists renewed-away certificates: only the newest (latest not_after) is the one in use."""
     by_name: Dict[str, List[Dict[str, Any]]] = {}
     out = []
     for r in records:
@@ -726,13 +656,13 @@ def _st_merge_certs(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         else:
             by_name.setdefault(r["name"], []).append(c)
     for n, certs in by_name.items():
-        live = sorted((c for c in certs if c.get("not_after")), key=lambda c: str(c["not_after"]))
+        dated = [c for c in certs if c.get("not_after")]
         v: Dict[str, Any] = {"certificates": certs}
-        if live:
-            soonest = live[0]
-            v.update(cert_not_after=soonest["not_after"], cert_not_before=soonest.get("not_before"),
-                     cert_issuer=(soonest.get("issuer") or {}).get("organization"),
-                     cert_serial=soonest.get("serial_number"))
+        if dated:
+            current = max(dated, key=lambda c: str(c["not_after"]))
+            v.update(cert_not_after=current["not_after"], cert_not_before=current.get("not_before"),
+                     cert_issuer=(current.get("issuer") or {}).get("organization"),
+                     cert_serial=current.get("serial_number"))
         out.append({"name": n, "vendor": {k: x for k, x in v.items() if x not in (None, "", [])}})
     return out
 
@@ -1026,7 +956,8 @@ def fetch_netlas(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_
                  notes: Optional[List[str]] = None, cursor: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Netlas: domains search `GET /api/domains/?q=...` (DNS records per name) and responses search
     `GET /api/responses/?q=host:...` (every scanned service: port, protocol, http, certificate, cve[],
-    tag[], geo, isp, whois.asn), API key as Bearer, 20 a call by `start`. Services fold per host."""
+    tag[], geo, isp, whois.asn), API key as Bearer, 20 a call by `start`. Services fold per host; their
+    cve[] is not read (owner rule)."""
     domain = _norm_domain(domain)
     if not api_key:
         raise RuntimeError("Netlas API key missing")
@@ -1043,11 +974,8 @@ def fetch_netlas(domain: str, api_key: Optional[str], *, timeout: int = DEFAULT_
         if not name:
             continue
         port = data.get("port") if isinstance(data.get("port"), int) else None
-        rows = [_cve_row(c.get("name"), software=c.get("match_product"), cvss=c.get("base_score"),
-                         severity=c.get("severity"), exploitability="public exploit" if c.get("has_exploit") else None)
-                for c in data.get("cve") or [] if isinstance(c, dict)]
         records.append({"name": name, "ips": [data["ip"]] if data.get("ip") else [],
-                        "open_ports": [port] if port else [], "cve_rows": [r for r in rows if r],
+                        "open_ports": [port] if port else [],
                         "services": [{"port": port, "service_name": data.get("protocol")}] if port else []})
         _netlas_service(hosts.setdefault(name, {}), data)
     records.extend({"name": n, "vendor": {k: v for k, v in agg.items() if k != "responses"},
@@ -1099,16 +1027,6 @@ def _netlas_service(agg: Dict[str, Any], d: Dict[str, Any]) -> None:
     agg.setdefault("responses", []).append(d)
     _add(agg, "ports", d.get("port"))
     _add(agg, "protocols", d.get("protocol"))
-    for c in d.get("cve") or []:
-        if isinstance(c, dict) and c.get("name"):
-            _add(agg, "cves", c["name"])
-            if c.get("has_exploit"):
-                _add(agg, "cves_with_exploit", c["name"])
-            if isinstance(c.get("base_score"), (int, float)) and c["base_score"] > (agg.get("max_cvss") or 0):
-                agg["max_cvss"] = c["base_score"]
-    if agg.get("cves"):  # only when Netlas names CVEs: no key is "not measured", never "none"
-        agg["cve_count"] = len(agg["cves"])
-        agg["exploitable_cve_count"] = len(agg.get("cves_with_exploit") or [])
     _add(agg, "tags", *[t.get("name") for t in d.get("tag") or [] if isinstance(t, dict)])
     mis = d.get("misconfiguration")
     _add(agg, "misconfigurations", *[m.get("name") for m in (mis if isinstance(mis, list) else [mis])

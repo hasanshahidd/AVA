@@ -14,10 +14,29 @@ from sqlalchemy.orm import sessionmaker
 
 import grc.modules.connectors.providers  # noqa: F401 - registers every provider
 from grc.models import IntegrationConnection, ITAsset, Tenant
+from grc.modules.connectors.registry import AssetField, get_provider_meta
 from grc.modules.risk_posture import telemetry as tel
 from grc.modules.risk_posture.custom_fields import MAX_CUSTOM_FACTORS, rule_score
 
 NOW = datetime(2026, 12, 1, 12, 0, 0)
+
+# The trimmed catalogue (owner rule 2026-12-22) keeps almost no show-only fields, so the rule types are tested on a
+# small fake set of unscored fields added to the real SentinelOne / Defender metas.
+_FAKE_SHOW_ONLY = {
+    "sentinelone": [AssetField("agent_version", "Agent version", "agentVersion"),
+                    AssetField("last_scan", "Last full scan", "lastSuccessfulScanDate", "date"),
+                    AssetField("cpu_count", "CPUs", "cpuCount", "number")],
+    "defender": [AssetField("os_version", "OS version", "osVersion"),
+                 AssetField("tags", "Tags", "machineTags", "list"),
+                 AssetField("aad_joined", "Entra ID joined", "isAadJoined", "bool")],
+}
+
+
+@pytest.fixture(autouse=True)
+def _show_only_fields(monkeypatch):
+    for prov, extra in _FAKE_SHOW_ONLY.items():
+        meta = get_provider_meta(prov)
+        monkeypatch.setattr(meta, "asset_fields", list(meta.asset_fields) + extra)
 
 
 def _cfg(fk, rule, share=100, enabled=True, cat="edr"):
@@ -201,7 +220,7 @@ def test_fields_endpoint_shape_and_tenant_scoping(db, monkeypatch):
     assert (p["provider"], p["label"], p["category"], p["connected"]) == ("sentinelone", "SentinelOne", "edr", True)
     by_key = {f["key"]: f for f in p["fields"]}
     assert by_key["operational_state"]["seen_values"] == ["Disk Encrypted", "na"]    # tenant 2's value never shows
-    assert by_key["operational_state"]["builtin_rule"] is False and by_key["active_threats"]["builtin_rule"] is True
+    assert by_key["cpu_count"]["builtin_rule"] is False and by_key["active_threats"]["builtin_rule"] is True
     assert by_key["active_threats"]["factor"] == "sentinelone__active_threats" and by_key["active_threats"]["rule_words"]
     assert by_key["cpu_count"]["seen_values"] == [] and by_key["cpu_count"]["type"] == "number"
     assert set(by_key["cpu_count"]) == {"key", "label", "type", "builtin_rule", "factor", "rule_words", "weight", "seen_values", "assets_with_value", "example_asset"}

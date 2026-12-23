@@ -63,7 +63,7 @@ def test_offset_paged_import_with_telemetry(d42):
     assert (c.status, c.owner, c.environment, c.criticality) == ("out of service", "Treasury", "Production", None)
     assert (cis[1].status, cis[1].environment) == ("in service", "QA")
     data = pick_fields(ASSET_FIELDS["device42"], c.raw)
-    assert (data["cpu_cores"], data["rack"], data["virtual_host_flag"], data["agent_version"]) == (16, "A07", "yes", "18.00.00")
+    assert data == {'in_service': False}  # Risk Posture fields only (owner rule 22 Dec)
     assert flatten_record(c.raw)["custom_fields.0.value"] == "Sun 02:00"
 
 

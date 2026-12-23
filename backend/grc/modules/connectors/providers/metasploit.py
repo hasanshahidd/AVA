@@ -14,8 +14,7 @@ HTTP status msfrpcd chose (401 auth, 500 otherwise).
 CVEs come from each exploit module's own references (`module.info` →
 references [["CVE", "2017-0143"], ...]), falling back to a cve_YYYY_NNNN
 module name. Each session also keeps that module's info (name, rank, disclosure date, description,
-references) and the target's host record from the Metasploit database (`db.hosts` addresses=<ip>: OS,
-MAC, name, purpose). Loot and credentials are not read: they hold captured secrets.
+references). Loot and credentials are not read: they hold captured secrets.
 
 Encoding: MessagePack via `ormsgpack` (a pinned backend dependency). Ruby
 msgpack sends binary-encoded strings and integer session ids as map keys, so
@@ -34,7 +33,7 @@ from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import finding_of, note_read
+from ._adapter_kit import finding_of
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +60,6 @@ class MetasploitAdapter(PenTestAdapter):
         super().__init__(*args, **kwargs)
         self._cve_cache: Dict[str, List[str]] = {}
         self._module_info: Dict[str, Dict[str, Any]] = {}
-        self._hosts: Dict[str, Any] = {}
 
     # ─── Helpers ────────────────────────────────────────────────────
 
@@ -182,9 +180,6 @@ class MetasploitAdapter(PenTestAdapter):
             raw = dict(info)
             if self._module_info.get(exploit):
                 raw["module"] = self._module_info[exploit]
-            host_rec = self._host(ip) if ip else None
-            if host_rec:
-                raw["host"] = host_rec
 
             confirmations.append(ExploitConfirmation(
                 source_id=str(sess_id),
@@ -200,23 +195,6 @@ class MetasploitAdapter(PenTestAdapter):
             if len(confirmations) >= limit:
                 break
         return confirmations
-
-
-    def _host(self, ip: str) -> Optional[Dict[str, Any]]:
-        """The target's row in the Metasploit database (db.hosts), once per address; noted if no database."""
-        if ip in self._hosts:
-            return self._hosts[ip]
-        rec = None
-        if not getattr(self, "_no_db", False):
-            try:
-                reply = self._rpc("db.hosts", {"addresses": ip, "limit": 1})
-                rows = (reply or {}).get("hosts") if isinstance(reply, dict) else None
-                rec = next((h for h in rows or [] if isinstance(h, dict)), None)
-            except RuntimeError as exc:  # no database connected to msfrpcd
-                self._no_db = True
-                note_read(self, "db.hosts", f"not read: {str(exc)[:200]}")
-        self._hosts[ip] = rec
-        return rec
 
 
 def _finding(raw: Dict[str, Any], exploit: str, ip: Optional[str]) -> Dict[str, Any]:

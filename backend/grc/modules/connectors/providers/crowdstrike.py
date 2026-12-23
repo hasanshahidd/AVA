@@ -25,13 +25,12 @@ device inventory (GET /devices/queries/devices-scroll/v1 + POST
 /devices/entities/devices/v2: last_seen and containment status; GET
 /devices/entities/online-state/v1: online / offline now).
 Optional, read when the API client has the scope (else noted on the sync, the assets keep what they hold):
-  * **Vulnerabilities READ** (Falcon Spotlight): GET /spotlight/combined/vulnerabilities/v1, every open /
-    reopened vulnerability with its cve + remediation facets (`after` cursor, 5000 a page) -> the host's
-    open CVEs (vulnerability register) and counts on the CrowdStrike section;
   * **Assets READ** (Falcon Discover / Exposure Management): GET /discover/combined/applications/v1 per batch
-    of hosts (`after` cursor, 1000 a page) -> the host's installed applications.
-Reference: developer.crowdstrike.com/api-reference/collections/{spotlight,discover,hosts}; FalconPy endpoint
-modules (_spotlight_vulnerabilities.py, _discover.py, _hosts.py). Rate limits: 429 + X-Ratelimit-* headers,
+    of hosts (`after` cursor, 1000 a page) -> how many of the host's applications Falcon marks suspicious /
+    malicious (Risk Posture). CVEs and installed software are not read from CrowdStrike (CAIVA's own scans
+    hold them; owner rule 2026-12-22).
+Reference: developer.crowdstrike.com/api-reference/collections/{discover,hosts}; FalconPy endpoint
+modules (_discover.py, _hosts.py). Rate limits: 429 + X-Ratelimit-* headers,
 retried after Retry-After.
 """
 from __future__ import annotations
@@ -247,19 +246,12 @@ class CrowdStrikeAdapter(SiemAdapter):
         rep.start(self)
         aids = [d.device_id for d in devices]
         state = rep.optional_report(self, "online state", lambda: self._online_state(aids), empty_is_unknown=False)
-        vulns = rep.group(rep.optional_report(self, "spotlight vulnerabilities", self._spotlight, kind="vulns",
-                                              empty_is_unknown=False), lambda r: r.get("aid"))
         apps = rep.group(rep.optional_report(self, "discover applications", lambda: self._discover(aids),
                                              kind="software"), lambda r: (r.get("host") or {}).get("aid"))
-        rep.count_unmatched(self, "spotlight vulnerabilities", vulns, aids)
-        cut_apps = rep.truncated(self, "discover applications")  # a cut-off list would shorten a host's programs
-        read_vulns = "spotlight vulnerabilities" in self.read_notes and not self.read_notes[
-            "spotlight vulnerabilities"].startswith("not read")
+        cut_apps = rep.truncated(self, "discover applications")  # a cut-off list would undercount a host's apps
         online = {str(r.get("id")): r for r in state or []}
         for d in devices:
-            _attach(d, online.get(d.device_id), vulns.get(d.device_id, []) if read_vulns else None,
-                    None if cut_apps or d.device_id not in apps else apps[d.device_id],
-                    not rep.truncated(self, "spotlight vulnerabilities"))
+            _attach(d, online.get(d.device_id), None if cut_apps or d.device_id not in apps else apps[d.device_id])
 
     def _online_state(self, aids: List[str]) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
@@ -286,13 +278,6 @@ class CrowdStrikeAdapter(SiemAdapter):
             if not page or not after:
                 break
 
-    def _spotlight(self) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
-        self._cursor("/spotlight/combined/vulnerabilities/v1",
-                     {"filter": "status:['open','reopen']", "facet": ["cve", "remediation"],
-                      "limit": _SPOTLIGHT_PAGE}, SYNC_LIMITS["vulns"], out, _spotlight_row)
-        return out[:SYNC_LIMITS["vulns"]]
-
     def _discover(self, aids: List[str]) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for i in range(0, len(aids), _DISCOVER_HOSTS):
@@ -306,62 +291,27 @@ class CrowdStrikeAdapter(SiemAdapter):
 
 
 _STATE_BATCH = 100       # ids per online-state call
-_SPOTLIGHT_PAGE = 5000   # documented maximum `limit` of the combined vulnerabilities API
 _DISCOVER_PAGE = 1000    # documented maximum `limit` of the combined applications API
 _DISCOVER_HOSTS = 100    # host aids per Discover filter
 
 
-def _attach(d: EndpointDevice, state: Optional[Dict[str, Any]], vulns: Optional[List[Dict[str, Any]]],
-            apps: Optional[List[Dict[str, Any]]], complete: bool) -> None:
+def _attach(d: EndpointDevice, state: Optional[Dict[str, Any]], apps: Optional[List[Dict[str, Any]]]) -> None:
     """The per-host reports onto the device: its own record (CrowdStrike page) + the agent's shapes."""
     if state and str(state.get("state") or "").lower() in ("online", "offline"):
         d.agent_status = str(state["state"]).lower()   # the sensor's live state beats a last-seen guess
         d.raw["online_state"] = state["state"]
-    if vulns is not None:  # rows as _spotlight_row made them
-        d.vulnerabilities, d.vulnerabilities_complete = [{k: x for k, x in v.items() if k not in _ROW_ONLY}
-                                                         for v in vulns], complete
-        d.raw["spotlight"] = {**(rep.cve_summary(d.vulnerabilities) or {}),
-                              "kev_cves": sum(1 for v in vulns if v["kev"]),
-                              "exprt_critical": sum(1 for v in vulns if v["exprt_critical"]),
-                              "cves": sorted({c["cve"] for c in d.vulnerabilities if c["cve"]})}
-    if apps is not None:
-        d.software = [rep.program(a.get("name"), a.get("version"), a.get("vendor"), "crowdstrike",
-                                  install_date=a.get("installation_timestamp"), category=a.get("category"),
-                                  last_used=a.get("last_used_timestamp")) for a in apps if a.get("name")]
-        d.raw["discover"] = {"applications": len(d.software),
-                             "suspicious": sum(1 for a in apps if a.get("is_suspicious")),
+    if apps is not None:  # only Falcon's own verdict counts: the program list is CAIVA's (agent / agentless)
+        d.raw["discover"] = {"suspicious": sum(1 for a in apps if a.get("is_suspicious")),
                              "malicious": sum(1 for a in apps if a.get("is_malicious"))}
     if d.raw.get("bios_manufacturer") or d.raw.get("bios_version"):  # the agent's firmware block
         d.host_reads = {"firmware": {"bios": {"vendor": d.raw.get("bios_manufacturer") or "",
                                               "version": d.raw.get("bios_version") or ""}}}
 
 
-_ROW_ONLY = ("aid", "exprt_critical")
-_APP_KEYS = ("name", "version", "vendor", "installation_timestamp", "category", "last_used_timestamp", "is_suspicious",
-             "is_malicious")
-
-
-def _spotlight_row(v: Dict[str, Any]) -> Dict[str, Any]:
-    """One Spotlight vulnerability as the register row + the host it is on + the counts the device record keeps."""
-    return {**_spotlight_cve(v), "aid": v.get("aid"),
-            "exprt_critical": str((v.get("cve") or {}).get("exprt_rating")).upper() == "CRITICAL"}
-
-
 def _discover_row(a: Dict[str, Any]) -> Dict[str, Any]:
-    """One Discover application: the keys the program list and the device's counts read."""
-    return {**{k: a.get(k) for k in _APP_KEYS}, "host": {"aid": (a.get("host") or {}).get("aid")}}
-
-
-def _spotlight_cve(v: Dict[str, Any]) -> Dict[str, Any]:
-    c, app = v.get("cve") or {}, (v.get("apps") or [{}])[0] or v.get("app") or {}
-    ents = (v.get("remediation") or {}).get("entities") or []
-    fix = next((e.get("action") or e.get("title") for e in ents if isinstance(e, dict)), None)
-    return {**rep.cve(c.get("id"), software=app.get("product_name_version") or app.get("product_name_normalized"),
-                      vendor=app.get("vendor_normalized"),
-                      severity=c.get("severity"), cvss=c.get("base_score"),
-                      exploitability=c.get("exprt_rating") or c.get("exploit_status"), fix=fix,
-                      first_seen=v.get("created_timestamp")),
-            "kev": bool((c.get("cisa_info") or {}).get("is_cisa_kev"))}
+    """One Discover application: only the verdict flags the device's counts read."""
+    return {"is_suspicious": a.get("is_suspicious"), "is_malicious": a.get("is_malicious"),
+            "host": {"aid": (a.get("host") or {}).get("aid")}}
 
 
 def _host_to_device(h: Dict[str, Any]) -> EndpointDevice:
@@ -451,7 +401,7 @@ META = ProviderMeta(
         ProviderField(key="client_secret", label="API Client Secret",
                       kind="password", required=True,
                       help_text="Shown once when the API client is created. Scopes: Alerts READ, Hosts READ; "
-                                "optional Vulnerabilities READ (Spotlight CVEs) and Assets READ (installed apps)."),
+                                "optional Assets READ (suspicious / malicious applications)."),
     ],
     adapter_cls=CrowdStrikeAdapter,
     docs_url="https://falcon.crowdstrike.com/documentation/page/a2a7fc0e/crowdstrike-oauth2-based-apis",

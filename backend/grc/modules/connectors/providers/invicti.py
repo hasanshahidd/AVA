@@ -12,7 +12,9 @@ settings). Calls (https://www.netsparkercloud.com/swagger/docs/v1):
   * GET /api/1.0/issues/get/{id}   -> the same issue plus its History
   * GET /api/1.0/issues/getvulnerabilitycontent/{id} -> RequestContent, ResponseContent, InjectionContent
     (the HTTP proof)
-Every page is read. Dates in issue rows follow the account's DateFormat, so it is read from
+Every page is read, every sync: the confirmed, still-present issues are the whole open set (a fixed issue
+leaves it, so it stops counting on the asset); only an issue seen since the last sync gets the two detail
+reads. Dates in issue rows follow the account's DateFormat, so it is read from
 /account/me to parse LastSeenDate.
 """
 from __future__ import annotations
@@ -96,6 +98,7 @@ class InvictiAdapter(PenTestAdapter):
     def fetch_exploits(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[ExploitConfirmation]:
         since = aware(since)
         date_fmt = _strptime_format(self._me().get("DateFormat"))
+        self.open_scope = None
         out: List[ExploitConfirmation] = []
         page = 0
         while True:
@@ -107,13 +110,13 @@ class InvictiAdapter(PenTestAdapter):
                 if not (issue.get("LatestVulnerabilityIsConfirmed") and issue.get("IsPresent")):
                     continue  # not proven, or already fixed
                 seen = _parse(issue.get("LastSeenDate"), date_fmt)
-                if since and seen and seen < since:
-                    continue
-                out.append(_to_confirmation(self._full(issue), seen))
+                old = since and seen and seen < since  # read in full by an earlier sync
+                out.append(_to_confirmation(issue if old else self._full(issue), seen))
                 if len(out) >= limit:
                     return out
             if not body.get("HasNextPage"):
                 break
+        self.open_scope = "all"  # every open issue was read
         return out
 
 

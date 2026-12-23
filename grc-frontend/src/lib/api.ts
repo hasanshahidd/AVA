@@ -2881,7 +2881,6 @@ export interface ConnectorAssetPage {
   record_id: string | null; last_seen: string | null; synced_at: string | null; agent_status?: string | null; isolated?: boolean | null;
   fields_total: number; fields_reported: number; risk: { scored: number; measured: number; at_risk: number };
   groups: { title: string; fields: ConnectorPageField[] }[];
-  all_fields: { path: string; value: unknown }[];
   alerts: { id: string; kind: string; title: string; severity: string | null; observed_at: string | null; cves: string[] }[];
   alerts_total?: number;
 }

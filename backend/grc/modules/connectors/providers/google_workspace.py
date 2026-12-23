@@ -38,7 +38,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import (SYNC_LIMITS, AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
+from ..base import (AppFilter, AppGrant, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter,
                     agent_status_from_last_seen)
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, iso_z, ok, parse_ts, probe
@@ -162,9 +162,9 @@ class GoogleWorkspaceAdapter(SiemAdapter):
     devices_optional = True
 
     def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
-        """Every list, each with its own scope: ChromeOS and mobile devices (Directory API, projection=FULL, the
-        mobile ones with their installed apps) and the desktop endpoints Endpoint Verification reports (Cloud Identity
-        devices). One that is not delegated is skipped and noted; raises only when none can be read."""
+        """Every list, each with its own scope: ChromeOS and mobile devices (Directory API, projection=FULL) and the
+        desktop endpoints Endpoint Verification reports (Cloud Identity devices). One that is not
+        delegated is skipped and noted; raises only when none can be read."""
         self.read_notes: Dict[str, str] = {}
         out: List[EndpointDevice] = []
         errors: List[Exception] = []
@@ -172,7 +172,7 @@ class GoogleWorkspaceAdapter(SiemAdapter):
             try:
                 rows = self._device_rows(kind, scope, url, items, {**extra, _PAGE_PARAM[kind]: page}, limit - len(out))
                 if kind == "endpoint":
-                    rows = self._with_asset_tags(rows, scope, url, items, page)
+                    rows = [r for r in rows if r.get("deviceType") in _DESKTOP_TYPES]
                 out.extend(convert(r) for r in rows)
                 self.read_notes[f"{kind} devices"] = f"{len(rows)} rows"
             except Exception as exc:  # noqa: BLE001 - the other lists may still be readable
@@ -198,22 +198,6 @@ class GoogleWorkspaceAdapter(SiemAdapter):
             params = {**params, "pageToken": token}
         return rows[:max(0, limit)]
 
-    def _with_asset_tags(self, rows: List[Dict[str, Any]], scope: str, url: str, items: str,
-                         page: int) -> List[Dict[str, Any]]:
-        """Desktop endpoints of the USER_ASSIGNED_DEVICES view, plus the asset tag only the COMPANY_INVENTORY view
-        carries (best effort: without it the endpoints still land)."""
-        rows = [r for r in rows if r.get("deviceType") in _DESKTOP_TYPES]
-        try:
-            inv = self._device_rows("endpoint", scope, url, items, {"customer": "customers/my_customer",
-                                                                   "view": "COMPANY_INVENTORY", "pageSize": page},
-                                    SYNC_LIMITS["devices"])
-        except Exception as exc:  # noqa: BLE001
-            self.read_notes["endpoint asset tags"] = f"not read: {str(exc)[:200]}"
-            return rows
-        tags = {r.get("name"): r.get("assetTag") for r in inv if r.get("assetTag")}
-        self.read_notes["endpoint asset tags"] = f"{len(tags)} tags"
-        return [{**r, "assetTag": tags[r.get("name")]} if r.get("name") in tags else r for r in rows]
-
 
 def _chromeos_device(r: Dict[str, Any]) -> EndpointDevice:
     seen = parse_ts(r["lastSync"]) if r.get("lastSync") else None
@@ -235,17 +219,11 @@ _CHROME_PERSONAL = ("annotatedUser", "recentUsers")
 
 def _mobile_device(r: Dict[str, Any]) -> EndpointDevice:
     seen = parse_ts(r["lastSync"]) if r.get("lastSync") else None
-    apps = [a for a in r.get("applications") or [] if isinstance(a, dict)]
-    raw = {k: v for k, v in r.items() if k not in _MOBILE_PERSONAL and k != "applications"}
-    raw["applicationCount"] = len(apps)
-    dev = EndpointDevice(
+    raw = {k: v for k, v in r.items() if k not in _MOBILE_PERSONAL and k != "applications"}  # no app list kept
+    return EndpointDevice(
         device_id=str(r.get("resourceId") or r.get("deviceId")), host_name=r.get("serialNumber") or None,
         mac_address=r.get("wifiMacAddress") or None, serial_number=r.get("serialNumber") or None,
         os_name=r.get("os") or None, agent_status=agent_status_from_last_seen(seen), last_seen=seen, raw=raw)
-    # the installed apps the device reports (Android work profile / managed device): its program list
-    dev.software = [{"name": a.get("displayName") or a.get("packageName") or "", "version": a.get("versionName") or None,
-                     "vendor": None, "source": "google"} for a in apps] or None
-    return dev
 
 
 def _endpoint_device(r: Dict[str, Any]) -> EndpointDevice:

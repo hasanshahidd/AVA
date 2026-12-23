@@ -5,13 +5,12 @@ with HTTP Basic (`<api key>:X`) → `{"assets": [...]}`. Asset-type specific
 attributes live in `type_fields`, whose keys carry the asset-type id as a
 suffix (`hostname_21000123`, `serial_number_21000123`, ...), so they are read
 by prefix. Vendor / product / location are numeric references and are not
-guessed. Also read, each optional and noted when refused: software installations (GET
-/api/v2/applications, then /applications/{id}/installations: installation_machine_id = the
-device's display_id, version, installation_path, installation_date), relationships (GET
-/api/v2/relationships + /relationship_types), contracts (GET /api/v2/contracts +
-/contracts/{id}/associated-assets) and each asset's components (GET
-/api/v2/assets/{display_id}/components: Processor, Memory, Network Adapter mac_address /
-ip_addr, Hard Disk...). Rate-limited pages (429) are retried after Retry-After. Pull-only.
+guessed. Also read, each optional and noted when refused: contracts (GET /api/v2/contracts +
+/contracts/{id}/associated-assets; only the latest end date is kept) and each asset's components
+(GET /api/v2/assets/{display_id}/components), only for the Network Adapter mac_address / ip_addr
+that match an asset when type_fields lack them. Installed software and relationships are not read:
+connectors bring risk fields only, CAIVA's own scans give software. Rate-limited pages (429) are
+retried after Retry-After. Pull-only.
 
 API reference: https://api.freshservice.com/#view_all_assets
 """
@@ -30,9 +29,6 @@ from ._saas_http import base_url, check, http, probe
 LABEL = "Freshservice"
 _PAGE = 100  # Freshservice per_page maximum
 _SUFFIX = re.compile(r"_\d+$")
-_PEOPLE = ("requester", "agent")   # relationship ends that are people: kind kept, id not
-_CONTRACT_KEYS = ("id", "name", "contract_number", "contract_type_id", "status", "start_date", "end_date",
-                  "auto_renew", "cost", "vendor_id", "software_id", "license_type", "billing_cycle", "workspace_id")
 
 
 class FreshserviceAssetsAdapter(CmdbAdapter):
@@ -85,9 +81,6 @@ class FreshserviceAssetsAdapter(CmdbAdapter):
             page += 1
         assets = assets[:limit]
         known = {str(a.get("display_id")) for a in assets if a.get("display_id") is not None}
-        self._sw_scope = None
-        sw = self._software(known)
-        rels = self._relationships(known)
         contracts = self._contracts(known)
         # one call per asset: a share of the assets each sync (rep.Rotation), the rest on the following syncs
         rot = rep.rotation(self, "components per asset", known, key=str)
@@ -98,79 +91,30 @@ class FreshserviceAssetsAdapter(CmdbAdapter):
         comps_by = dict(comps) if comps is not None else {}
         cis = []
         for a in assets:
-            ci = _to_ci(a, sw, rels, contracts, comps_by, self._sw_scope)
-            # components (or the other applications' installations) wait for a later sync: the asset keeps them
-            ci.partial = str(a.get("display_id")) not in comps_by or self._sw_scope is not None
+            ci = _to_ci(a, contracts, comps_by)
+            # components wait for a later sync: the asset keeps what it holds
+            ci.partial = str(a.get("display_id")) not in comps_by
             cis.append(ci)
         return cis
 
-    def _software(self, known: set) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-        """display_id -> [{app, installation}] from GET /api/v2/applications and, per application that is
-        installed anywhere, GET /api/v2/applications/{id}/installations (installation_machine_id = the
-        device's display id). One call per application, so a share of them each sync (cursor "installations per
-        application"); when not all were read, self._sw_scope = the names of the ones read (other programs stay)."""
-        def read():
-            apps = [a for a in self._list("/api/v2/applications", "applications", "application")
-                    if a.get("installation_count") != 0]
-            rot = rep.rotation(self, "installations per application", apps, key=lambda a: a.get("id"))
-            rows = [{"app": app, "installation": inst} for app in rot
-                    for inst in self._list(f"/api/v2/applications/{app.get('id')}/installations", "installations")]
-            if not rep.finish(self, rot):
-                self._sw_scope = {str(a.get("name")) for a in rot.order[:rot.done] if a.get("name")}
-            return rows
-        got = kit.extra_read(self, "software installations (applications/{id}/installations)", read)
-        if got is None:
-            return None
-        return kit.group(got, lambda r: r["installation"].get("installation_machine_id"), known, self,
-                         "software installations")
-
-    def _relationships(self, known: set) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-        """display_id -> relationships from GET /api/v2/relationships, named by GET /api/v2/relationship_types.
-        A relationship to a requester / agent (a person) keeps only its kind, never who."""
-        got = kit.extra_read(self, "relationships (relationships)",
-                             lambda: self._list("/api/v2/relationships", "relationships"))
-        if got is None:
-            return None
-        types = {str(t.get("id")): t for t in (kit.extra_read(self, "relationship types (relationship_types)",
-                 lambda: self._list("/api/v2/relationship_types", "relationship_types")) or [])}
-        out: Dict[str, List[Dict[str, Any]]] = {}
-        missed = 0
-        for r in got:
-            t = types.get(str(r.get("relationship_type_id"))) or {}
-            hit = False
-            for side, other, word in (("primary", "secondary", "downstream_relation"),
-                                      ("secondary", "primary", "upstream_relation")):
-                if r.get(f"{side}_type") == "asset" and str(r.get(f"{side}_id")) in known:
-                    hit = True
-                    kind = r.get(f"{other}_type")
-                    out.setdefault(str(r[f"{side}_id"]), []).append({k: v for k, v in {
-                        "relation": t.get(word) or r.get("relationship_type_id"), "with_type": kind,
-                        "with_id": None if kind in _PEOPLE else r.get(f"{other}_id")}.items() if v is not None})
-            if not hit and "asset" in (r.get("primary_type"), r.get("secondary_type")):
-                missed += 1
-        kit.unmatched(self, "relationships", missed)
-        return out
-
-    def _contracts(self, known: set) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-        """display_id -> contracts, from GET /api/v2/contracts and GET /api/v2/contracts/{id}/associated-assets.
-        Contract people (approver, requester, notify_to) and the licence key are not kept."""
+    def _contracts(self, known: set) -> Optional[Dict[str, List[Any]]]:
+        """display_id -> contract end dates, from GET /api/v2/contracts and GET /api/v2/contracts/{id}/associated-assets."""
         def read():
             rows = []
             for c in self._list("/api/v2/contracts", "contracts"):
                 if not c.get("has_associated_assets"):
                     continue
                 for a in self._list(f"/api/v2/contracts/{c.get('id')}/associated-assets", "associated_assets"):
-                    rows.append({"display_id": a.get("display_id"), "contract": {k: c.get(k) for k in _CONTRACT_KEYS
-                                                                                 if c.get(k) not in (None, "")}})
+                    rows.append({"display_id": a.get("display_id"), "end_date": c.get("end_date")})
             return rows
         got = kit.extra_read(self, "contracts (contracts/{id}/associated-assets)", read)
         if got is None:
             return None
-        return {k: [r["contract"] for r in v] for k, v in
+        return {k: [r["end_date"] for r in v] for k, v in
                 kit.group(got, lambda r: r.get("display_id"), known, self, "contracts").items()}
 
 
-def _to_ci(a: Dict[str, Any], sw=None, rels=None, contracts=None, comps=None, scope=None) -> ConfigurationItem:
+def _to_ci(a: Dict[str, Any], contracts=None, comps=None) -> ConfigurationItem:
     tf = {_SUFFIX.sub("", k): v for k, v in (a.get("type_fields") or {}).items()}
     g = lambda k: (str(tf.get(k)).strip() or None) if tf.get(k) not in (None, "") else None  # noqa: E731
     name = (a.get("name") or "").strip() or g("hostname") or g("serial_number") or ""
@@ -180,23 +124,14 @@ def _to_ci(a: Dict[str, Any], sw=None, rels=None, contracts=None, comps=None, sc
     # Whole record (list + include=type_fields returns every attribute), type_fields keyed without the
     # asset-type suffix so registered paths read the same for every type: https://api.freshservice.com/#view_all_assets
     raw: Dict[str, Any] = {**a, "type_fields": tf}
-    installs = sw.get(did, [] if scope is not None else None) if sw is not None else None
-    if installs is not None and scope is None:  # a count over part of the applications: the earlier one stays
-        raw["software_installations"] = len(installs)
-    if rels is not None:
-        raw["relationships"] = rels.get(did, [])
     if contracts is not None and contracts.get(did):
-        raw["contracts"] = contracts[did]
-        ends = sorted(str(c["end_date"]) for c in contracts[did] if c.get("end_date"))
+        ends = sorted(str(e) for e in contracts[did] if e)
         if ends:
             raw["contract_latest_end"] = ends[-1]
     nic: Dict[str, Any] = {}
     if comps is not None and comps.get(did):
-        raw["components"] = {str(c.get("component_type")): c.get("component_data") for c in comps[did]}
         nic = next((d for c in comps[did] if str(c.get("component_type")).lower() == "network adapter"
                     for d in c.get("component_data") or [] if isinstance(d, dict)), {})
-    software = kit.programs(installs, lambda r: kit.program(
-        r["app"].get("name"), r["installation"].get("version"), None, "freshservice_assets"))
     return ConfigurationItem(
         source_id=str(a.get("display_id") or a.get("id") or name), name=name,
         host_name=host, fqdn=f"{host}.{g('domain')}" if host and g("domain") and "." not in host else None,
@@ -204,7 +139,6 @@ def _to_ci(a: Dict[str, Any], sw=None, rels=None, contracts=None, comps=None, sc
         mac_address=g("mac_address") or (nic.get("mac_address") or None),
         serial_number=g("serial_number"), os_name=os_name, status=g("asset_state"), raw=raw,
         criticality=(str(a.get("impact")).strip() or None) if a.get("impact") else None,  # low / medium / high
-        software=software, software_scope=scope if installs is not None else None,
     )
 
 

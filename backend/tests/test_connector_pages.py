@@ -33,7 +33,8 @@ def _asset(db):
     a = ITAsset(tenant_id=1, name="ws1", asset_type="infrastructure", platform_properties={
         "connector_defender": {"status": "discovered", "provider": "defender", "label": "Microsoft Defender",
                                "category": "edr", "last_seen": NOW, "synced_at": NOW,
-                               "data": {"risk_score": "High", "os_version": "10.0.22631", "first_seen": NOW}}})
+                               "data": {"risk_score": "High", "exposure_level": "Low", "health": "Active",
+                                        "os_version": "10.0.22631"}}})
     db.add(a)
     db.commit()
     return a
@@ -59,7 +60,9 @@ def test_page_lists_the_whole_template_grouped_while_connected(db):
     assert page["fields_total"] == len(tmpl) and page["fields_reported"] == 3
     risk = next(g for g in page["groups"] if g["title"] == RISK_GROUP)
     rs = next(f for f in risk["fields"] if f["key"] == "risk_score")
-    assert rs["scored"] and rs["risk"] == 1.0 and rs["weight"] == 30
+    assert rs["scored"] and rs["risk"] == 1.0 and rs["weight"] == 15
+    # a stored key outside the template (an older sync's os_version) is not shown: no "Other" group
+    assert not any(f["key"] == "os_version" for g in page["groups"] for f in g["fields"])
     labels = [f["label"] for f in risk["fields"]]
     assert labels == sorted(labels, key=str.lower)                       # A-Z inside a group
     assert any(not f["reported"] for g in page["groups"] for f in g["fields"])   # unreported fields stay listed
@@ -99,7 +102,8 @@ def test_every_template_field_gets_a_group():
             assert field_group(f)
 
 
-def test_whole_vendor_record_is_kept_without_personal_data(db):
+def test_the_whole_vendor_record_is_no_longer_kept(db):
+    """Owner rule 2026-12-22: only the template fields land on the asset; the raw record is dropped."""
     from grc.services.connector_asset import write_section
     a = ITAsset(tenant_id=1, name="ws9", asset_type="infrastructure", platform_properties={})
     raw = {"id": "m9", "osPlatform": "Windows11", "vmMetadata": {"cloudProvider": "Azure", "vmId": "v1"},
@@ -110,26 +114,8 @@ def test_whole_vendor_record_is_kept_without_personal_data(db):
                   record_id="m9", data={}, raw=raw)
     db.add(a)
     db.commit()
-    allf = a.platform_properties["connector_defender"]["all_fields"]
-    assert allf["vmMetadata.cloudProvider"] == "Azure" and allf["ipAddresses.0.macAddress"] == "AA"
-    assert allf["machineTags"] == ["pci", "prod"]
-    assert not any(w in k.lower() for k in allf for w in ("user", "logged", "imei", "person", "sip", "phone"))
+    sec = a.platform_properties["connector_defender"]
+    assert "all_fields" not in sec and "bob" not in str(sec)
     _connect(db, "defender", "edr")
     [page] = asset_pages(db, a)["pages"]
-    paths = [r["path"] for r in page["all_fields"]]
-    assert paths == sorted(paths, key=str.lower) and "osPlatform" in paths
-
-
-def test_pentest_records_accumulate_across_syncs_without_researcher_names():
-    from grc.modules.connectors.base import ExploitConfirmation
-    from grc.modules.connectors.sync_runner import _merge_exploit_fields
-
-    def conf(i, **raw):
-        return ExploitConfirmation(source_id=i, timestamp=datetime.now(timezone.utc), cve_ids=[], raw=raw)
-
-    first = _merge_exploit_fields(None, [conf("1", title="SQLi", attributes={"state": "triaged"},
-                                              relationships={"reporter": {"name": "alice"}})])
-    both = _merge_exploit_fields(first, [conf("2", title="XSS")])
-    assert both["exploit.1.title"] == "SQLi" and both["exploit.1.attributes.state"] == "triaged"
-    assert both["exploit.2.title"] == "XSS"
-    assert not any("reporter" in k for k in both)
+    assert "all_fields" not in page

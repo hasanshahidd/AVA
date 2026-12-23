@@ -29,12 +29,6 @@ _DEFAULT_CI_OBJECT = "nr"
 _DEFAULT_FILTER = "delete_flag=0"     # active records only
 _DEFAULT_PUSH_CLASS = "Discovered Hardware"
 _PAGE_SIZE = 100
-# CI relationships: the `hier` object (Tech Ref "Asset_Assignment Table", SQL / object name hier: hier_parent /
-# hier_child -> ca_owned_resource uuid, hier_log_date). Its REST attribute names are not documented, so every
-# attribute is read ("*") and a row is tied to a CI by any SREL whose @id is one of this import's CIs.
-_REL_OBJECT = "hier"
-_REL_DROP = ("last_mod_by", "hier_license_num")   # a contact (person) / a licence serial number (secret)
-
 # ConfigurationItem field → CA CMDB attribute.
 _DEFAULT_ATTR_MAP = {
     "name": "name",
@@ -103,15 +97,8 @@ class BroadcomCmdbAdapter(CaSdmRestMixin, CmdbAdapter):
     def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
         kit.start(self)
         amap = self._attr_map()
-        rows = self._all(self._ci_object(), self._filter(), limit)
-        rels = kit.extra_read(self, "relationships (hier)", lambda: self._all(_REL_OBJECT, None, kit.EXTRA_ROWS))
-        by_ci = _relations(rels, {str(r.get("@id")) for r in rows if r.get("@id")}, self) if rels is not None else None
-        cis = []
-        for r in rows:
-            if by_ci is not None:
-                r = {**r, "relationships": by_ci.get(str(r.get("@id")), [])}
-            cis.append(self._to_ci(r, amap))
-        return cis
+        # The `hier` relationships are not read: connectors bring risk fields only (owner rule 22 Dec).
+        return [self._to_ci(r, amap) for r in self._all(self._ci_object(), self._filter(), limit)]
 
     @staticmethod
     def _to_ci(rec: Dict[str, Any], amap: Dict[str, str]) -> ConfigurationItem:
@@ -186,25 +173,4 @@ META = ProviderMeta(
     adapter_cls=BroadcomCmdbAdapter,
     docs_url="https://techdocs.broadcom.com/us/en/ca-enterprise-software/business-management/ca-service-management/17-3.html",
 )
-
-
-def _relations(rows: List[Dict[str, Any]], known: set, adapter) -> Dict[str, List[Dict[str, Any]]]:
-    """CI @id -> its hier rows, raw minus _REL_DROP, each with `role` (the attribute naming this CI) and the other
-    end (`with` name, `with_id`). A row that names no CI of this import is counted as unmatched."""
-    out: Dict[str, List[Dict[str, Any]]] = {}
-    missed = 0
-    for row in rows:
-        refs = {k: v for k, v in row.items() if isinstance(v, dict) and v.get("@id") and k not in _REL_DROP}
-        mine = {k: str(v["@id"]) for k, v in refs.items() if str(v["@id"]) in known}
-        if not mine:
-            missed += 1
-            continue
-        kept = {k: (sym(v) if isinstance(v, dict) else v) for k, v in row.items()
-                if k not in _REL_DROP and not k.startswith("@")}
-        for role, ci in mine.items():
-            other = next(((k, v) for k, v in refs.items() if k != role), (None, {}))
-            out.setdefault(ci, []).append({**kept, "role": role, "with": sym(other[1]) or None,
-                                           "with_id": other[1].get("@id")})
-    kit.unmatched(adapter, "relationships", missed)
-    return out
 

@@ -80,8 +80,8 @@ def test_collector_pages_platform_search(censys, monkeypatch):
     assert len(m.requests_to("/v3/global/search/query")) == 3  # two host pages + the web property search
     shop = obs["shop.bank.com"]["raw"]
     card = shop["connectors"]["censys"]
-    assert shop["open_ports"] == [443] and card["data"]["web_labels"] == ["LOGIN_PAGE"]
-    assert card["data"]["web_vuln_count"] == 1 and [c["cve"] for c in card["cves"]] == ["CVE-2023-44487"]
+    assert shop["open_ports"] == [443]
+    assert "cves" not in card and "web_vuln_count" not in card["data"]  # Censys CVEs are not read (owner rule)
     assert card["raw"]["web_properties"][0]["port"] == 443
 
 

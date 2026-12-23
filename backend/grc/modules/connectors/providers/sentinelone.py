@@ -17,13 +17,8 @@ objects (newest-first, filtered by createdAt__gte when `since` is given);
 pages follow pagination.nextCursor. Devices: GET /web/api/v2.1/agents (same
 cursor paging): networkStatus "disconnected" = the agent is network-quarantined.
 
-Optional per-agent reports (read when the token's role has them; else noted on the sync and the assets keep
-what they hold), from the official v2.1 swagger (x-s1-required-permissions):
-  * GET /installed-applications (Applications Page.view; cursor, 1000 a page): every application, KB / patch and
-    browser extension with its agentId -> the agent's software list and installed KBs. The swagger marks it
-    deprecated, so when it is gone GET /agents/applications?ids=<agent> (Endpoints.view) is read per agent.
-  * GET /application-management/risks (Applications Page.viewRisks; cursor, 1000 a page): the application CVEs
-    -> the vulnerability register (joined on endpointId = the agent id, else the endpoint name) + counts.
+Installed applications, KBs and application CVEs are not read from SentinelOne: CAIVA's own agent /
+agentless scans and Windows patch check hold them (owner rule 2026-12-22).
 Rate limits: none published for these; 429 is retried after Retry-After.
 """
 from __future__ import annotations
@@ -34,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import SYNC_LIMITS, ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from . import _device_reports as rep
 from ._common import first
@@ -136,52 +131,10 @@ class SentinelOneAdapter(SiemAdapter):
         self._extra_reads(devices)
         return devices
 
-    # ─── optional per-agent reports ──────────────────────────────────
-
     def _extra_reads(self, devices: List[EndpointDevice]) -> None:
         rep.start(self)
-        ids = [d.device_id for d in devices]
-        self._apps_read = None  # the agents the per-agent fallback read this sync (None = the fleet export: all)
-        apps = rep.group(rep.optional_report(self, "installed applications", lambda: self._applications(ids),
-                                             kind="software"), lambda r: r.get("agentId"))
-        risks = rep.optional_report(self, "application risks", lambda: self._paged(
-            "/application-management/risks", {"limit": _PAGE}, SYNC_LIMITS["vulns"], "application risks"),
-            kind="vulns", empty_is_unknown=False)
-        by_name = {str(d.host_name or "").lower(): d.device_id for d in devices if d.host_name}
-        known = set(ids)
-        cves = rep.group(risks, lambda r: r.get("endpointId") if str(r.get("endpointId")) in known
-                         else by_name.get(str(r.get("endpointName") or "").lower(), r.get("endpointId")))
-        rep.count_unmatched(self, "application risks", cves, ids)
-        rep.count_unmatched(self, "installed applications", apps, ids)
-        cut_apps = rep.truncated(self, "installed applications")
-        complete = not rep.truncated(self, "application risks")
         for d in devices:
-            _attach(d, None if cut_apps or d.device_id not in apps else apps[d.device_id],
-                    cves.get(d.device_id, []) if risks is not None else None, complete)
-            d.partial = self._apps_read is not None and d.device_id not in self._apps_read
-
-    def _applications(self, ids: List[str]) -> List[Dict[str, Any]]:
-        """The fleet export (deprecated in v2.1, still served); per agent when the server no longer has it."""
-        try:
-            return self._paged("/installed-applications", {"limit": _PAGE}, SYNC_LIMITS["software"],
-                               "installed applications")
-        except RuntimeError as exc:
-            if "(404)" not in str(exc) and "(410)" not in str(exc):
-                raise
-        # one call per agent: a bounded share of the agents per sync, the rest on the next ones
-        rot = rep.rotation(self, "installed applications per agent", ids, key=str)
-        out: List[Dict[str, Any]] = []
-        for agent_id in rot:
-            resp = self._get("/agents/applications", params={"ids": agent_id})
-            if resp.status_code != 200:
-                raise RuntimeError(f"SentinelOne agent applications failed ({resp.status_code}): {resp.text[:200]}")
-            out.extend({**r, "agentId": agent_id, "type": "app", "installedAt": r.get("installedDate")}
-                       for r in (resp.json() or {}).get("data") or [] if isinstance(r, dict))
-            if len(out) >= SYNC_LIMITS["software"]:
-                break  # this agent counts as not read: its rows are dropped below and read next sync
-        self._apps_read = rot.read_keys
-        rep.finish(self, rot)
-        return [r for r in out if r["agentId"] in self._apps_read]
+            _attach(d)
 
     def _paged(self, path: str, params: Dict[str, Any], limit: int, action: str) -> List[Dict[str, Any]]:
         """Follow pagination.nextCursor (max 1000 rows per page) up to `limit` rows."""
@@ -201,39 +154,14 @@ class SentinelOneAdapter(SiemAdapter):
 
 
 _DISABLED_STATES = {"fully_disabled", "partially_disabled", "disabled_error", "db_corruption"}
-_KB_TYPES = {"kb", "patch"}
 
 
-def _attach(d: EndpointDevice, apps: Optional[List[Dict[str, Any]]], risks: Optional[List[Dict[str, Any]]],
-            complete: bool) -> None:
-    """The per-agent reports onto the device: its own record (SentinelOne page) + the agent's shapes."""
-    if apps is not None:
-        progs = [r for r in apps if str(r.get("type") or "app").lower() == "app"]
-        kbs = [r for r in apps if str(r.get("type") or "").lower() in _KB_TYPES]
-        d.software = [rep.program(r.get("name"), r.get("version"), r.get("publisher"), "sentinelone",
-                                  install_date=r.get("installedAt"), risk_level=r.get("riskLevel"))
-                      for r in progs if r.get("name")]
-        d.raw["applications"] = {"programs": len(d.software), "kbs": len(kbs),
-                                 "extensions": sum(1 for r in apps if str(r.get("type") or "").lower().endswith("extension")),
-                                 "high_risk": sum(1 for r in apps if str(r.get("riskLevel") or "").lower() in ("high", "critical"))}
-        if kbs:
-            d.host_reads = {**(d.host_reads or {}), "windows_update": rep.hotfixes(r.get("name") for r in kbs)}
-    if risks is not None:
-        d.vulnerabilities, d.vulnerabilities_complete = [_risk_cve(r) for r in risks], complete
-        d.raw["app_risks"] = {**(rep.cve_summary(d.vulnerabilities) or {}),
-                              "cves": sorted({c["cve"] for c in d.vulnerabilities if c["cve"]}),
-                              "not_mitigated": sum(1 for r in risks if str(r.get("mitigationStatus") or "").lower() == "not mitigated")}
+def _attach(d: EndpointDevice) -> None:
+    """The agent's security_products.antivirus entry (SentinelOne is the host's antivirus)."""
     state = str(d.raw.get("operationalState") or "").lower()
-    if state:  # the agent's security_products.antivirus entry (SentinelOne is the host's antivirus)
+    if state:
         av = rep.antivirus("SentinelOne", state not in _DISABLED_STATES, d.raw.get("isUpToDate"))
         d.host_reads = {**(d.host_reads or {}), **(av or {})}
-
-
-def _risk_cve(r: Dict[str, Any]) -> Dict[str, Any]:
-    return rep.cve(r.get("cveId"), software=r.get("applicationName") or r.get("application"),
-                   vendor=r.get("applicationVendor"), version=r.get("applicationVersion"), severity=r.get("severity"),
-                   cvss=r.get("baseScore") or r.get("nvdBaseScore"), exploitability=r.get("exploitCodeMaturity"),
-                   fix=r.get("remediationLevel"), first_seen=r.get("detectionDate"))
 
 
 # The license key and the last signed-in user's AD groups / tag assigners are not kept (secret / personal data).

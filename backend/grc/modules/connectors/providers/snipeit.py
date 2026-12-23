@@ -4,9 +4,7 @@ Reads hardware assets via `GET /api/v1/hardware?offset=&limit=` with a Bearer
 personal access token → `{"total": N, "rows": [...]}`. Model, manufacturer,
 category, status label and location arrive as `{"id", "name"}` objects; MAC /
 IP come from custom fields (any field whose name contains "MAC" / "IP").
-Also read (optional, noted when refused): the licence seats checked out to each
-asset (`GET /api/v1/licenses`, then `/api/v1/licenses/{id}/seats` ->
-assigned_asset); seats held by users are people and are skipped. Pull-only.
+Licence seats are not read: connectors bring risk fields only. Pull-only.
 
 API reference: https://snipe-it.readme.io/reference/hardware-list
 """
@@ -61,32 +59,7 @@ class SnipeItAdapter(CmdbAdapter):
     def fetch_cis(self, *, since: Optional[datetime] = None, limit: int = 5000) -> List[ConfigurationItem]:
         # `since` ignored: a full read keeps every CI current and the upsert is idempotent.
         kit.start(self)
-        assets = self._rows("/api/v1/hardware", "hardware", limit)
-        seats = kit.extra_read(self, "licence seats (licenses/{id}/seats)",
-                               lambda: self._seats({str(a.get("id")) for a in assets}))
-        return [_to_ci(a, seats) for a in assets]
-
-    def _seats(self, known: set) -> Dict[str, List[Dict[str, Any]]]:
-        """Asset id -> the licence seats checked out to that asset (GET /api/v1/licenses, then
-        /licenses/{id}/seats: LicenseSeatsTransformer assigned_asset). A seat held by a user is a person: skipped.
-        Kept per seat: the licence's name, manufacturer, category, expiry / termination, maintained, seat count;
-        never product_key / license_name / license_email / notes."""
-        rows: List[Dict[str, Any]] = []
-        for lic in self._rows("/api/v1/licenses", "licence", kit.EXTRA_ROWS):
-            if not lic.get("seats"):
-                continue
-            meta = {k: v for k, v in {
-                "license_id": lic.get("id"), "name": _name(lic.get("name")),
-                "manufacturer": _name(lic.get("manufacturer")), "category": _name(lic.get("category")),
-                "expiration_date": (lic.get("expiration_date") or {}).get("date"),
-                "termination_date": (lic.get("termination_date") or {}).get("date"),
-                "maintained": lic.get("maintained"), "seats": lic.get("seats")}.items() if v not in (None, "")}
-            for seat in self._rows(f"/api/v1/licenses/{lic.get('id')}/seats", "licence seat", kit.EXTRA_ROWS):
-                if isinstance(seat.get("assigned_asset"), dict):
-                    rows.append({"asset_id": seat["assigned_asset"].get("id"), **meta})
-        if not rows:
-            return {}
-        return kit.group(rows, lambda r: r.get("asset_id"), known, self, "licence seats")
+        return [_to_ci(a) for a in self._rows("/api/v1/hardware", "hardware", limit)]
 
 
 def _name(v: Any) -> Optional[str]:
@@ -102,11 +75,7 @@ def _custom(r: Dict[str, Any], needle: str) -> Optional[str]:
     return None
 
 
-def _to_ci(r: Dict[str, Any], seats: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> ConfigurationItem:
-    if seats is not None:  # read: the licences on this asset (none = an empty list); not read = absent
-        held = [{k: v for k, v in x.items() if k != "asset_id"} for x in seats.get(str(r.get("id")), [])]
-        ends = sorted(str(x["expiration_date"]) for x in held if x.get("expiration_date"))
-        r = {**r, "licenses": held, **({"license_first_expiry": ends[0]} if ends else {})}
+def _to_ci(r: Dict[str, Any]) -> ConfigurationItem:
     name = _name(r.get("name")) or _name(r.get("asset_tag")) or _name(r.get("serial")) or ""
     return ConfigurationItem(
         source_id=str(r.get("id") or name), name=name, ci_type=_name(r.get("category")),

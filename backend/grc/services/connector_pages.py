@@ -64,12 +64,6 @@ def build_page(meta: Any, section: Dict[str, Any], conn: Any) -> Dict[str, Any]:
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for f in meta.asset_fields:
         groups.setdefault(field_group(f), []).append(_field_row(f, data))
-    known = {f.key for f in meta.asset_fields}
-    extra = [{"key": k, "label": k.replace("_", " ").capitalize(), "type": "text", "value": v, "reported": True,
-              "facet": False, "scored": False, "weight": None, "risk": None, "template": False}
-             for k, v in data.items() if k not in known and v not in (None, "", [], {})]
-    if extra:
-        groups.setdefault(OTHER_GROUP, []).extend(extra)
     scored = [r for rows in groups.values() for r in rows if r["scored"]]
     return {
         "provider": meta.provider, "label": meta.label, "category": meta.category,
@@ -83,9 +77,6 @@ def build_page(meta: Any, section: Dict[str, Any], conn: Any) -> Dict[str, Any]:
                  "at_risk": sum(1 for r in scored if (r["risk"] or 0) > 0)},
         "groups": [{"title": g, "fields": sorted(groups[g], key=lambda r: r["label"].lower())}
                    for g in GROUP_ORDER if groups.get(g)],
-        # every value the vendor sent for this asset, A-Z (personal keys were dropped when stored)
-        "all_fields": [{"path": k, "value": v} for k, v in sorted((section.get("all_fields") or {}).items(),
-                                                                key=lambda kv: kv[0].lower())],
         "alerts": [],
     }
 

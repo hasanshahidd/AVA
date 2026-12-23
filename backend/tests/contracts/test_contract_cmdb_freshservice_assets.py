@@ -69,8 +69,7 @@ def test_page_paged_import_with_telemetry(fs):
     assert cis[1].criticality == "low"
     assert c.raw["type_fields"]["serial_number"] == "FS-1" and c.raw["asset_type_id"] == 21000123  # whole record
     data = pick_fields(ASSET_FIELDS["freshservice_assets"], c.raw)
-    assert (data["warranty_end"], data["cost"], data["discovery_enabled"], data["sources"]) == \
-        ("2024-07-26T12:25:04+05:30", 5000, True, ["Discovery Probe"])
+    assert data == {'asset_state': 'In Use', 'impact': 'high', 'warranty_end': '2024-07-26T12:25:04+05:30'}  # Risk Posture fields only (owner rule 22 Dec)
     allf = flatten_record(c.raw)
     assert allf["type_fields.os_version"] == "24.04" and "type_fields.last_login_by" not in allf
 

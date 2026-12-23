@@ -4,10 +4,11 @@ is wrong"; linkage must be visible).
 
 Real HTTP against the strict vendor mock (an unknown path answers 404, like a permission the app lacks), the real
 sync runner and a real SQLAlchemy session. Vendor records follow each vendor's API reference:
-- Entra: Intune managedDevices (+ single-GET properties and windowsProtectionState through $batch), detectedApps and
-  their managedDevices, and the Entra /devices objects.
-- JumpCloud: v1 /systems and the v2 System Insights tables (system_info, bitlocker_info, patches, programs, ...).
-- Google: Cloud Identity devices (Endpoint Verification desktops) and Directory API mobile apps.
+- Entra: Intune managedDevices (+ single-GET properties and windowsProtectionState through $batch) and the Entra
+  /devices objects. Intune detectedApps (installed software) is not read: CAIVA's agent / agentless scan owns it.
+- JumpCloud: v1 /systems and the v2 System Insights tables (system_info, bitlocker_info, patches, ...); no software
+  tables (apps, programs, linux_packages, python_packages, browser extensions).
+- Google: Cloud Identity devices (Endpoint Verification desktops) and Directory API mobile devices (no app list).
 Event / user reads follow every page past the old per-adapter page caps.
 """
 import os
@@ -151,10 +152,10 @@ def test_entra_reads_every_device_report_onto_the_matching_assets(monkeypatch, d
         m.stop()
     assert res.success and not res.errors and "devices_error" not in res.details
     # md-1 -> the existing serial match, aad-9 -> the existing host-name match, md-2 is new: no duplicate asset
-    assert res.details["assets"] == {"devices": 3, "created": 1, "updated": 2, "software_lists": 1}
+    assert res.details["assets"] == {"devices": 3, "created": 1, "updated": 2}
     assert db.query(ITAsset).count() == 3
-    assert res.details["unmatched"] == {"Intune detected apps": 1,             # md-gone counted, not dropped
-                                        "sign-in events naming a host not in inventory": 1}   # KIOSK-9
+    assert res.details["unmatched"] == {"sign-in events naming a host not in inventory": 1}   # KIOSK-9
+    assert not m.requests_to(r".*detectedApps.*")                                  # installed software is not read
     # the sign-in naming WS-0142 links to that asset through Risk Posture's matcher (case-insensitive host name)
     assert tel.match_asset(db, 1, {"host": "WS-0142", "ip": "203.0.113.7"}).id == ws.id
     assert res.details["extra_reads"]["Windows protection state"] == "1 of 1 read"
@@ -162,19 +163,20 @@ def test_entra_reads_every_device_report_onto_the_matching_assets(monkeypatch, d
     db.refresh(ws)
     sec = ws.platform_properties["connector_entra"]
     d = sec["data"]
-    assert (d["entra_compliant"], d["trust_type"], d["av_realtime"], d["dha_bitlocker"]) == (False, "AzureAd", False, "Off")
-    assert d["ram_bytes"] == 17179869184 and d["detected_apps"] == 2
+    assert (d["compliance"], d["av_device_state"], d["ownership"], d["entra_managed"]) == (
+        "noncompliant", "rebootPending", "company", True)
+    assert not {"entra_compliant", "trust_type", "dha_bitlocker", "ram_bytes", "detected_apps"} & set(d)  # not risk
     assert ws.primary_mac == "00:15:5d:01:02:03" and ws.os_version == "Windows 11 Pro (agent)"   # agent value kept
     assert "bank.com" not in str(sec)                                                          # UPN never kept
-    assert {p["name"] for p in ws.detected_software_json} == {"Google Chrome", "7-Zip"}
+    assert not ws.detected_software_json
     assert ws.platform_properties["defender"]["data"]["realtime_protection"] is False
     assert ws.platform_properties["defender"]["source"] == "connector"
     f = _factors(ws)
     assert f["entra__compliance"]["score"] == 1.0 and f["entra__encrypted"]["score"] == 1.0
     assert f["entra__av_signatures_overdue"]["score"] == 1.0 and f["entra__av_device_state"]["score"] == 0.4
-    assert f["entra__dha_secure_boot"]["score"] == 0.0
-    # one vendor fact scores once: Entra's isCompliant / BitLocker attestation / antivirus switches are shown only
-    assert not {"entra__entra_compliant", "entra__dha_bitlocker", "entra__av_on", "entra__av_realtime",
+    assert f["entra__dha_secure_boot"]["score"] == 0.0 and f["entra__av_on"]["score"] == 0.0
+    # one vendor fact scores once: Entra's isCompliant / BitLocker attestation / realtime / tamper are not kept
+    assert not {"entra__entra_compliant", "entra__dha_bitlocker", "entra__av_realtime",
                 "entra__av_tamper", "entra__entra_rooted"} & set(f)
     # every built-in rule names the connector and its field (Risk Posture shows which field raised the score)
     assert f["entra__av_device_state"]["label"].startswith("Microsoft Entra ID: ")
@@ -182,8 +184,7 @@ def test_entra_reads_every_device_report_onto_the_matching_assets(monkeypatch, d
 
     db.refresh(srv)
     s = srv.platform_properties["connector_entra"]["data"]
-    assert (s["trust_type"], s["entra_managed"]) == ("ServerAd", False)
-    assert srv.manufacturer == "Dell Inc." and srv.model == "PowerEdge R650"
+    assert s["entra_managed"] is False and "trust_type" not in s
     sf = _factors(srv)
     assert sf["entra__entra_managed"]["score"] == 1.0 and sf["entra__entra_last_signin"]["score"] == 1.0
 
@@ -296,38 +297,34 @@ def test_jumpcloud_system_insights_land_where_the_agent_puts_them(monkeypatch, d
     assert db.query(ITAsset).count() == 1 and res.details["assets"]["updated"] == 1     # linked by serial
     assert res.details["unmatched"] == {"System Insights system_info": 1}               # sys-gone counted
     assert not any(m.requests_to(rf"/api/v2/systeminsights/{t}") for t in PERSONAL_TABLES)   # people's tables
-    assert m.requests_to(r"/api/v2/systeminsights/(services|certificates|usb_devices|python_packages)")
-    assert res.details["extra_reads"]["apps"].startswith("not read")                    # 404 noted, nothing changed
+    assert m.requests_to(r"/api/v2/systeminsights/(services|certificates|usb_devices)")
+    assert not m.requests_to(  # installed software is not read: CAIVA's agent / agentless scan owns it
+        r"/api/v2/systeminsights/(apps|programs|linux_packages|python_packages|chrome_extensions|firefox_addons)")
+    assert res.details["extra_reads"]["services"].endswith("rows")
     db.refresh(pc)
     pp = pc.platform_properties
     d = pp[f"connector_{provider}"]["data"]
-    assert (d["hw_model"], d["wsc_firewall"], d["patch_count"], d["volumes_unprotected"]) == ("ProDesk 600", "Poor", 2, 1)
-    assert pc.model == "ProDesk 600" and pc.primary_mac == "aa:bb:cc:00:11:22"
+    assert (d["wsc_firewall"], d["disk_encryption"], d["certificates_expired"]) == ("Poor", True, 1)
+    assert not {"hw_model", "patch_count", "volumes_unprotected", "programs"} & set(d)   # not risk: not kept
+    assert pc.primary_mac == "aa:bb:cc:00:11:22"
     assert pp["bitlocker"]["data"] == [{"mount_point": "C:", "protection_status": "Off", "volume_status": "FullyDecrypted",
                                         "encryption_percentage": 0, "encryption_method": "None"}]
     wu = pp["windows_update"]["data"]
     assert wu["hotfix_count"] == 2 and wu["last_hotfix"] == "KB5048685" and wu["days_since_last_patch"] > 30
     assert pp["security_products"]["data"]["antivirus"] == [{"name": "Windows Defender", "enabled": True, "up_to_date": True}]
-    assert [p["name"] for p in pc.detected_software_json] == ["Mozilla Firefox"]
-    assert (d["certificates"], d["certificates_expired"], d["services"], d["services_running"], d["browser_extensions"]) \
-        == (2, 1, 2, 1, 1)
+    assert not pc.detected_software_json
     sec = pp[f"connector_{provider}"]
     assert "Ana Personal" not in str(sec) and "0x00" not in str(sec) and "S-1-5-21" not in str(sec)
-    ext = next(v for k, v in sec["all_fields"].items() if k.endswith("chrome_extensions.0.path"))
-    assert ext == "C:\\Users\\~\\AppData\\Local\\Google\\Chrome\\ext"   # the person's folder name removed
-    assert not any(k.endswith(".uid") for k in sec["all_fields"])
     f = _factors(pc)
     scored = {k for k in f if k.startswith(f"{provider}__")}
-    if provider == "jumpcloud":
-        assert f["jumpcloud__wsc_firewall"]["score"] == 1.0 and f["jumpcloud__days_since_patch"]["score"] > 0.0
-        assert f["jumpcloud__certificates_expired"]["score"] == 0.2
-        # one fact scores once: fde.active scores disk encryption, security_products scores antivirus
-        assert not {"jumpcloud__volumes_unprotected", "jumpcloud__wsc_antivirus"} & scored
-    else:
-        assert scored == set()   # the directory twin shows the same fields without scoring them again
+    # the directory twin counts risk like its identity connector (owner decision, 22 Dec 2026)
+    assert f[f"{provider}__wsc_firewall"]["score"] == 1.0 and f[f"{provider}__days_since_patch"]["score"] > 0.0
+    assert f[f"{provider}__certificates_expired"]["score"] == 0.2
+    # one fact scores once: fde.active scores disk encryption, security_products scores antivirus
+    assert not {f"{provider}__volumes_unprotected", f"{provider}__wsc_antivirus"} & scored
 
 
-# ─── Google Workspace: Endpoint Verification desktops + mobile apps ───────────
+# ─── Google Workspace: Endpoint Verification desktops + mobile devices ────────
 
 ENDPOINTS = [
     {"name": "devices/ev-1", "deviceType": "WINDOWS", "hostname": "HR-LT-11", "serialNumber": "PF3X",
@@ -371,7 +368,7 @@ def _google_mock(monkeypatch):
     return m
 
 
-def test_google_endpoints_and_mobile_apps(monkeypatch, db):
+def test_google_endpoints_and_mobile_devices(monkeypatch, db):
     lt = ITAsset(tenant_id=1, name="HR-LT-11", host_name="HR-LT-11", asset_type="workstation")
     db.add(lt)
     db.commit()
@@ -386,20 +383,22 @@ def test_google_endpoints_and_mobile_apps(monkeypatch, db):
     assert res.details["assets"]["devices"] == 3 and db.query(ITAsset).count() == 2   # lt matched, phone created
     db.refresh(lt)
     d = lt.platform_properties["connector_google_workspace"]["data"]
-    assert (d["encryption_state"], d["ev_av_enabled"], d["asset_tag"], d["safe_browsing"]) == (
-        "NOT_ENCRYPTED", False, "BANK-0042", "DISABLED")
+    assert (d["encryption_state"], d["ev_av_enabled"], d["safe_browsing"]) == ("NOT_ENCRYPTED", False, "DISABLED")
+    assert not {"asset_tag", "compromised_state"} & set(d)
+    assert all(r.query.get("view") != "COMPANY_INVENTORY" for r in m.requests_to("/v1/devices"))  # asset-tag view
     assert lt.serial_number == "PF3X" and lt.primary_mac == "a4:5e:60:01:02:03"
     assert "bank.com" not in str(lt.platform_properties)
     assert lt.platform_properties["windows_update"]["data"]["installed_hotfixes"] == [
         {"id": "KB5048685", "type": "", "installed": ""}]
     f = _factors(lt)
     assert f["google_workspace__encryption_state"]["score"] == 1.0 and f["google_workspace__ev_av_enabled"]["score"] == 1.0
-    assert f["google_workspace__safe_browsing"]["score"] == 1.0 and f["google_workspace__compromised_state"]["score"] == 0.0
+    assert f["google_workspace__safe_browsing"]["score"] == 1.0
 
     phone = db.query(ITAsset).filter(ITAsset.serial_number == "R58N12").one()
     sec = phone.platform_properties["connector_google_workspace"]
-    assert sec["data"]["mobile_app_count"] == 1 and [p["name"] for p in phone.detected_software_json] == ["WhatsApp"]
+    assert "mobile_app_count" not in sec["data"] and not phone.detected_software_json   # the app list is not kept
     assert "Jo Khan" not in str(sec) and "gmail.com" not in str(sec) and "bank.com" not in str(sec)
+    assert "WhatsApp" not in str(phone.platform_properties)
 
 
 # ─── No page caps: events and users follow every page to the central limit ────
