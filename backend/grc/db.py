@@ -295,7 +295,7 @@ def _ensure_vulnerability_exploit_class(engine: Engine) -> None:
     if not inspector.has_table("grc_vulnerabilities"):
         return
     cols = {c["name"] for c in inspector.get_columns("grc_vulnerabilities")}
-    if {"exploit_class", "exploit_status"} <= cols:
+    if {"exploit_class", "exploit_status", "seen_by"} <= cols:
         return
     with engine.begin() as conn:
         conn.execute(text(
@@ -304,6 +304,8 @@ def _ensure_vulnerability_exploit_class(engine: Engine) -> None:
         conn.execute(text(
             "ALTER TABLE grc_vulnerabilities ADD COLUMN IF NOT EXISTS exploit_status VARCHAR(30)"
         ))
+        # every source reporting the finding (services/same_finding.py)
+        conn.execute(text("ALTER TABLE grc_vulnerabilities ADD COLUMN IF NOT EXISTS seen_by JSON"))
 
 
 def _ensure_workflow_columns(engine: Engine) -> None:

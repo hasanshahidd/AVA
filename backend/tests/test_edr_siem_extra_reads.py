@@ -51,7 +51,7 @@ def register(monkeypatch):
                         lambda db, tid, aid, rows: got["rows"].extend({**r, "asset_id": aid} for r in rows) or len(rows))
     monkeypatch.setattr(service, "_close_fixed_agent_findings", lambda *a, **k: 0)
     monkeypatch.setattr(connector_asset, "_close_all_from", lambda *a: None)
-    monkeypatch.setattr(connector_asset, "_register_state", lambda *a: ({}, set()))
+    monkeypatch.setattr(connector_asset, "_register_state", lambda *a: ({}, {}))
     return got
 
 

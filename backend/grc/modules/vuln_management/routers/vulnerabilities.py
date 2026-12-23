@@ -275,6 +275,7 @@ def _build_vulnerability_response(v: Vulnerability, solution_count=None, ctx=Non
         closed_at=getattr(v, "closed_at", None),
         closed_by=getattr(v, "closed_by", None),
         closure_evidence=dict(getattr(v, "closure_evidence", None) or {}) or None,
+        seen_by=dict(getattr(v, "seen_by", None) or {}) or None,
         reopened_at=getattr(v, "reopened_at", None),
         reopen_count=getattr(v, "reopen_count", None),
     )

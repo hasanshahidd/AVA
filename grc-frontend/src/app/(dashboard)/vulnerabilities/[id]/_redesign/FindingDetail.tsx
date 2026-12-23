@@ -592,6 +592,12 @@ function Analysis({ v, asset, score, vTone, verdictKey, hasAsset, onExploit }: a
       <details style={card}>
         <summary style={{ listStyle: 'none', cursor: 'pointer', padding: '12px 16px', fontSize: 12.5, fontWeight: 600 }}>Data by source — every value, grouped by its authority</summary>
         <div style={{ padding: '0 16px 14px', display: 'grid', gap: 10 }}>
+          {/* one finding per asset + CVE: every scanner / agent / connector that reports it */}
+          {v.seen_by && Object.keys(v.seen_by).length > 0 && (
+            <SrcBlock title={`Seen by ${Object.keys(v.seen_by).length} source${Object.keys(v.seen_by).length > 1 ? 's' : ''}`} c="#1F7A5C"
+              rows={Object.entries(v.seen_by as Record<string, any>).map(([k, e]) => [k.replace('#', ' · connection '),
+                e?.present === false ? `no longer reports it (${fmt(e.gone_at)})` : `last seen ${fmt(e?.last_seen)}`] as [string, string])} />
+          )}
           <SrcBlock title="Scanner" c="#2E63A8" rows={[['CVSS', v.cvss_score != null ? `${v.cvss_score} / 10` : '—'], ['Affected', v.affected_component || v.plugin_family || '—'], ['First detected', fmt(v.first_detected || v.created_at)]]} />
           <SrcBlock title="NVD" c="#6A54C9" rows={[['CVE', v.cve_id || '—'], ['CVSS vector', v.cvss_vector || v.nvd_cvss_vector || '—'], ['Published', fmt(v.nvd_published_at)]]} />
           <SrcBlock title="EPSS · FIRST.org" c="#9A6410" rows={[['Probability', v.epss_score != null ? `${(v.epss_score * 100).toFixed(1)}%` : 'not enriched'], ['Percentile', v.epss_percentile != null ? `${Math.round(v.epss_percentile * 100)}th` : '—']]} />
