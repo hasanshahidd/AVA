@@ -298,6 +298,8 @@ def _ensure_vulnerability_exploit_class(engine: Engine) -> None:
     if {"exploit_class", "exploit_status", "seen_by"} <= cols:
         return
     with engine.begin() as conn:
+        # never queue behind a long query and block every page that reads findings; a timeout retries next start
+        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
         conn.execute(text(
             "ALTER TABLE grc_vulnerabilities ADD COLUMN IF NOT EXISTS exploit_class VARCHAR(40)"
         ))
